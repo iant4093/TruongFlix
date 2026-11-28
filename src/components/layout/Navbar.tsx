@@ -10,6 +10,7 @@ import { stopPlayback } from '../../services/player';
 import { isActiveDownload } from '../../services/torrents';
 import { formatClock, formatSpeed } from '../../lib/format';
 import { focusAndReveal } from '../../lib/scroll';
+import { onRestoring, restoringTo } from '../../lib/sectionMemory';
 import { setBarHidden, useMusicPlayer } from '../../music/player';
 import { EqBars } from '../../music/components/ui';
 
@@ -61,10 +62,16 @@ export default function Navbar() {
   const searchButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 20);
+    // While a section is being scrolled to its remembered place, the bar goes by where it's
+    // going, not the positions passed on the way (it flashed see-through and back).
+    const onScroll = () => setScrolled((restoringTo() ?? window.scrollY) > 20);
     onScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    const off = onRestoring(onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      off();
+    };
   }, []);
 
   useEffect(() => {
@@ -84,11 +91,15 @@ export default function Navbar() {
   return (
     <header
       data-nav-fixed=""
-      className="fixed inset-x-0 top-0 z-50 flex h-[68px] items-center px-[4%] transition-colors duration-300 ease-in-out"
-      style={{
-        background: scrolled ? '#141414' : 'linear-gradient(180deg, rgba(0,0,0,0.7) 10%, transparent)',
-      }}
+      className="fixed inset-x-0 top-0 z-50 flex h-[68px] items-center px-[4%]"
+      style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0.7) 10%, transparent)' }}
     >
+      {/* The solid bar fades in over the gradient (a gradient can't fade into a colour, so it
+          used to switch at once). */}
+      <div
+        aria-hidden
+        className={`pointer-events-none absolute inset-0 -z-10 bg-[#141414] transition-opacity duration-300 ease-in-out ${scrolled ? 'opacity-100' : 'opacity-0'}`}
+      />
       <button onClick={() => setView('home')} className="mr-6 shrink-0 xl:mr-10" aria-label="TruongFlix home">
         <Wordmark className="text-[1.9rem]" />
       </button>

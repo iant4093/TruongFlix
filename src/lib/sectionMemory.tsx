@@ -55,6 +55,21 @@ export function useSectionState<T>(key: string, initial: T | (() => T)) {
 }
 
 const USER_INPUT = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+
+/** Where a section being entered is being scrolled to (null when none is): the page passes through
+ *  other positions on the way, which the navbar shouldn't follow. */
+let restoring: number | null = null;
+const restoringListeners = new Set<() => void>();
+function setRestoring(target: number | null) {
+  if (restoring === target) return;
+  restoring = target;
+  for (const listener of restoringListeners) listener();
+}
+export const restoringTo = () => restoring;
+export function onRestoring(listener: () => void) {
+  restoringListeners.add(listener);
+  return () => void restoringListeners.delete(listener);
+}
 const RESTORE_LIMIT_MS = 2000;
 
 /**
@@ -68,6 +83,7 @@ export function SectionMemory({ section, active = true, children }: { section: s
     if (!active) return;
     visited.add(section);
     const target = scroll.get(section) ?? 0;
+    setRestoring(target);
     // Place the new section before its fade starts. If it grows after mounting, move only
     // when more of the remembered position is reachable. Reaching the bottom can load another page.
     window.scrollTo({ top: target, behavior: 'instant' });
@@ -78,6 +94,7 @@ export function SectionMemory({ section, active = true, children }: { section: s
     const started = performance.now();
     const stop = () => {
       waiting = false;
+      setRestoring(null);
       cancelAnimationFrame(frame);
       for (const type of USER_INPUT) window.removeEventListener(type, cancel, true);
     };
@@ -102,6 +119,8 @@ export function SectionMemory({ section, active = true, children }: { section: s
     if (waiting) {
       for (const type of USER_INPUT) window.addEventListener(type, cancel, { capture: true, passive: true });
       frame = requestAnimationFrame(attempt);
+    } else {
+      setRestoring(null);
     }
 
     const record = () => {
