@@ -938,8 +938,9 @@ pub fn song_fallback_queries(want: &WantSong) -> Vec<String> {
 }
 
 /// Words Soulseek's server silently drops searches for: any search with one gets no answers
-/// (seen 27–28 Nov 2026: even "beatles", "madonna", "rihanna" or "mafia" alone).
-const DROPPED: &[&str] = &["beatles", "madonna", "rihanna", "mafia", "lemonade", "ymca", "pusha", "clipse"];
+/// (seen 27–28 Nov 2026: even "beatles" or "mafia" alone). "madonna" and "rihanna" are only
+/// thinned out (a few answers now and then), so they're still searched.
+const DROPPED: &[&str] = &["beatles", "mafia", "lemonade", "ymca", "pusha", "clipse"];
 /// Names and titles the server ignores too. From 2,553 searches of a day's imports (28 Nov 2026):
 /// each got no answers every time while a search for the same song without it did. More are
 /// learned as the app searches (`learn_from`).
@@ -1366,7 +1367,8 @@ mod tests {
         // "fame monster" is a phrase the server drops: those searches would only spend the budget.
         assert_eq!(song_fallback_queries(&gaga), ["poker face"]);
         let long = WantSong { title: "Only Girl (In The World)".into(), artists: vec!["Rihanna".into()], album: Some("Loud".into()), length_ms: None };
-        assert_eq!(song_fallback_queries(&long), ["only girl loud", "only girl"]);
+        // "rihanna" is only thinned out, not dropped: the artist with the album is still tried.
+        assert_eq!(song_fallback_queries(&long), ["only girl loud", "rihanna loud", "only girl"]);
         let single = WantSong { title: "We Found Love".into(), artists: vec!["Rihanna".into()], album: Some("We Found Love".into()), length_ms: None };
         assert_eq!(song_fallback_queries(&single), ["we found love"]);
     }
