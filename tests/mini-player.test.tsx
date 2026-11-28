@@ -122,7 +122,7 @@ describe('the mini player', () => {
   };
   const frame = () => document.querySelector('[data-mini-player]') as HTMLElement;
   const press = (el: Element, x: number, y: number) => fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: x, clientY: y });
-  const move = (x: number, y: number) => fireEvent.pointerMove(frame(), { pointerId: 1, clientX: x, clientY: y });
+  const move = (x: number, y: number, buttons = 1) => fireEvent.pointerMove(frame(), { pointerId: 1, buttons, clientX: x, clientY: y });
   const release = (el: Element, x: number, y: number) => fireEvent.pointerUp(el, { pointerId: 1, clientX: x, clientY: y });
 
   it('still expands on a click that wobbles less than the threshold', async () => {
@@ -220,6 +220,36 @@ describe('the mini player', () => {
     await act(async () => expanding);
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'player_layout').at(-1)).toEqual(['player_layout', { rect: null }]);
     expect(useLibraryStore.getState().playerMini).toBe(false);
+  });
+
+  it('forgets a press let go off the frame, so hovering later does not drag it', async () => {
+    reduceMotion();
+    render(<MiniPlayer />);
+    const video = screen.getByLabelText('Expand player');
+    press(video, 700, 500);
+    // Released over the page, before it became a drag: the frame never sees the pointerup.
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 900, clientY: 100 });
+    move(300, 250, 0);
+    expect(useMiniLayout.getState().free).toBeNull();
+    // And a new press is not refused.
+    press(video, 700, 500);
+    move(500, 400);
+    expect(useMiniLayout.getState().free).not.toBeNull();
+  });
+
+  it('treats a buttonless move over the frame as the end of a missed press', () => {
+    render(<MiniPlayer />);
+    const video = screen.getByLabelText('Expand player');
+    press(video, 700, 500);
+    // No window pointerup either (say, it was let go outside the app window).
+    move(300, 250, 0);
+    expect(useMiniLayout.getState().free).toBeNull();
+    move(200, 200, 0);
+    expect(useMiniLayout.getState().free).toBeNull();
+    // A fresh press drags as usual.
+    press(video, 700, 500);
+    move(500, 400);
+    expect(useMiniLayout.getState().free).not.toBeNull();
   });
 
   it('follows the window as it resizes', () => {
