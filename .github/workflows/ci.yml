@@ -155,6 +155,18 @@ jobs:
           if ($probe.ExitCode -ne 0) { throw "Source browser smoke exited with code $($probe.ExitCode)" }
           Write-Output $report.message
 
+      - name: Check the built-in keys
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          VITE_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+        run: |
+          # A release without them would have no TMDB or subtitle access, and setup no longer asks.
+          [ -n "$VITE_TMDB_API_KEY" ] || { echo "::error::The TMDB_API_KEY secret is missing"; exit 1; }
+          [ -n "$VITE_OPENSUBTITLES_API_KEY" ] || { echo "::error::The OPENSUBTITLES_API_KEY secret is missing"; exit 1; }
+          echo "Built-in keys: present"
+
       - name: Build installers
         shell: bash
         env:
