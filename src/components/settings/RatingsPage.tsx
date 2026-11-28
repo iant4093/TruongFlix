@@ -1,3 +1,4 @@
+import { BUILT_IN, ownKey } from '../../services/builtInKeys';
 import { useMemo, useState } from 'react';
 import { open as openExternal } from '@tauri-apps/plugin-shell';
 import { ExternalLink, RefreshCw } from 'lucide-react';
@@ -17,20 +18,29 @@ export default function RatingsPage() {
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const scanning = useLibraryStore((s) => s.scan.running);
   const toast = useLibraryStore((s) => s.toast);
-  const [tmdbKey, setTmdbKey] = useState(settings.tmdb_api_key);
+  // The field holds a key of the user's own ('' while the built-in one is in use).
+  const own = ownKey('tmdb_api_key', settings.tmdb_api_key) as string;
+  const [tmdbKey, setTmdbKey] = useState(own);
 
   return (
     <Page title="Ratings & data" description="Where titles, artwork and ratings come from.">
-      <Group title="TMDB" footer="Required. Artwork, title logos, cast, episode details, age ratings and trailers come from The Movie Database.">
+      <Group
+        title="TMDB"
+        footer={
+          BUILT_IN.tmdb_api_key
+            ? 'Artwork, title logos, cast, episode details, age ratings and trailers come from The Movie Database. TruongFlix has its own key built in; paste one of yours to use it instead. This product uses the TMDB API but is not endorsed or certified by TMDB.'
+            : 'Required. Artwork, title logos, cast, episode details, age ratings and trailers come from The Movie Database.'
+        }
+      >
         <Row label="API key" stacked>
           <TmdbKeyField value={tmdbKey} onChange={setTmdbKey} />
-          {tmdbKey.trim() !== settings.tmdb_api_key && (
+          {tmdbKey.trim() !== own && (
             <button
               onClick={async () => {
                 // Without a key nothing can be matched (and setup would open again at launch).
-                if (!tmdbKey.trim()) return toast('TruongFlix needs a TMDB API key. Paste a new one to replace it.', 'error');
+                if (!tmdbKey.trim() && !BUILT_IN.tmdb_api_key) return toast('TruongFlix needs a TMDB API key. Paste a new one to replace it.', 'error');
                 await updateSettings({ tmdb_api_key: tmdbKey.trim() });
-                toast('TMDB API key saved', 'success');
+                toast(tmdbKey.trim() ? 'TMDB API key saved' : 'Using the built-in TMDB key', 'success');
               }}
               className={`${BTN_PRIMARY} mt-3`}
             >

@@ -4,36 +4,23 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useModalDialog } from '../../hooks/useModalDialog';
 import { runScan } from '../../services/scanner';
-import {
-  FolderList,
-  OpenSubtitlesFields,
-  TmdbKeyField,
-  VlcSetup,
-  type SubtitleSettingsValue,
-} from '../common/SetupControls';
+import { FolderList } from '../common/SetupControls';
 import { Wordmark } from '../layout/Navbar';
 import BackupSettings from '../settings/BackupSettings';
 
-const STEPS = ['welcome', 'tmdb', 'vlc', 'subtitles', 'folders'] as const;
+const STEPS = ['welcome', 'folders'] as const;
 type Step = (typeof STEPS)[number];
 
-/** First-run setup: TMDB key → VLC check/install → media folders → first scan. */
+/** First-run setup: media folders → first scan. The app's own TMDB and OpenSubtitles keys are
+ *  built in (see services/builtInKeys), and the built-in player needs nothing set up (an installed
+ *  VLC is found by itself when asked for); keys of one's own and VLC are in Settings. */
 export default function OnboardingModal() {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const setOpen = useLibraryStore((s) => s.setOnboardingOpen);
 
   const [step, setStep] = useState<Step>('welcome');
-  const [apiKey, setApiKey] = useState(settings.tmdb_api_key);
-  const [keyOk, setKeyOk] = useState(!!settings.tmdb_api_key);
-  const [vlcPath, setVlcPath] = useState(settings.vlc_executable_path);
   const [dirs, setDirs] = useState<string[]>(settings.media_directories);
-  const [subs, setSubs] = useState<SubtitleSettingsValue>({
-    apiKey: settings.opensubtitles_api_key,
-    language: settings.subtitle_language,
-    username: settings.opensubtitles_username,
-    password: settings.opensubtitles_password,
-  });
   const [saving, setSaving] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
@@ -46,19 +33,13 @@ export default function OnboardingModal() {
 
   const finish = async () => {
     setSaving(true);
-    await updateSettings({
-      tmdb_api_key: apiKey.trim(),
-      vlc_executable_path: vlcPath,
-      media_directories: dirs,
-      opensubtitles_api_key: subs.apiKey.trim(),
-      subtitle_language: subs.language,
-    });
+    await updateSettings({ media_directories: dirs });
     setSaving(false);
     setOpen(false);
     void runScan();
   };
 
-  const canContinue = step === 'tmdb' ? keyOk && !!apiKey.trim() : step === 'folders' ? dirs.length > 0 : true;
+  const canContinue = step === 'folders' ? dirs.length > 0 : true;
 
   return (
     <motion.div
@@ -115,48 +96,9 @@ export default function OnboardingModal() {
               </div>
             ))}
 
-            {step === 'tmdb' && (
-              <div className="space-y-5">
-                <StepHeader n={1} title="Connect to TMDB" />
-                <p className="text-nf-secondary">
-                  TruongFlix uses The Movie Database to fetch posters, backdrops, title logos, cast and episode details.
-                  Paste your free API key below.
-                </p>
-                <TmdbKeyField
-                  value={apiKey}
-                  onChange={(v) => {
-                    setApiKey(v);
-                    setKeyOk(false);
-                  }}
-                  onValidated={setKeyOk}
-                />
-              </div>
-            )}
-
-            {step === 'vlc' && (
-              <div className="space-y-5">
-                <StepHeader n={2} title="Set up playback" />
-                <p className="text-nf-secondary">
-                  TruongFlix uses its built-in player by default. You can set up VLC as an optional fallback.
-                </p>
-                <VlcSetup value={vlcPath} onChange={setVlcPath} />
-              </div>
-            )}
-
-            {step === 'subtitles' && (
-              <div className="space-y-5">
-                <StepHeader n={3} title="Subtitles" optional />
-                <p className="text-nf-secondary">
-                  Add an OpenSubtitles API key to search and download subtitles from any movie or episode page.
-                  You can skip this step and add a key later in Settings.
-                </p>
-                <OpenSubtitlesFields value={subs} onChange={(patch) => setSubs((s) => ({ ...s, ...patch }))} />
-              </div>
-            )}
-
             {step === 'folders' && (
               <div className="space-y-5">
-                <StepHeader n={4} title="Choose your media folders" />
+                <StepHeader n={1} title="Choose your media folders" />
                 <p className="text-nf-secondary">
                   Pick the folders that hold your movies and TV shows. Messy scene-release names are fine — TruongFlix
                   will figure them out.
@@ -173,7 +115,7 @@ export default function OnboardingModal() {
               <ChevronLeft className="h-4 w-4" /> Back
             </button>
             <div className="flex items-center gap-1.5">
-              {STEPS.slice(1).map((s) => (
+              {STEPS.length > 2 && STEPS.slice(1).map((s) => (
                 <span key={s} className={`h-1.5 rounded-full transition-all ${s === step ? 'w-6 bg-nf-red' : 'w-1.5 bg-white/25'}`} />
               ))}
             </div>
@@ -183,7 +125,7 @@ export default function OnboardingModal() {
               </button>
             ) : (
               <button onClick={next} disabled={!canContinue} className="nf-btn-red">
-                {(step === 'vlc' && !vlcPath) || (step === 'subtitles' && !subs.apiKey.trim()) ? 'Skip for now' : 'Next'}
+                Next
               </button>
             )}
           </div>
@@ -196,9 +138,11 @@ export default function OnboardingModal() {
 function StepHeader({ n, title, optional }: { n: number; title: string; optional?: boolean }) {
   return (
     <div>
-      <div className="text-xs font-semibold uppercase tracking-widest text-nf-muted">
-        Step {n} of 4{optional ? ' · Optional' : ''}
-      </div>
+      {STEPS.length > 2 && (
+        <div className="text-xs font-semibold uppercase tracking-widest text-nf-muted">
+          Step {n} of {STEPS.length - 1}{optional ? ' · Optional' : ''}
+        </div>
+      )}
       <h2 className="mt-1 text-3xl font-bold">{title}</h2>
     </div>
   );

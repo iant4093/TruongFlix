@@ -1,3 +1,4 @@
+import { ownKey, withBuiltInKeys } from '../services/builtInKeys';
 import { create } from 'zustand';
 import * as db from '../services/db';
 import { setApiKey } from '../services/tmdb';
@@ -319,7 +320,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   // StrictMode runs the startup effect twice in development; a late second run would reopen the profile gate.
   init: () => (initRun ??= (async () => {
-    const settings = await db.getSettings();
+    const settings = withBuiltInKeys(await db.getSettings());
     setApiKey(settings.tmdb_api_key);
     set({ settings });
     const profiles = await db.listProfiles();
@@ -406,8 +407,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   setAnalysis: (analysis) => set({ analysis }),
 
   updateSettings: async (patch) => {
-    for (const [k, v] of Object.entries(patch)) await db.saveSetting(k as keyof Settings, v as string | string[] | boolean | number | object);
-    const settings = { ...get().settings, ...patch };
+    // Only a key of the user's own is ever saved (never the built-in one).
+    for (const [k, v] of Object.entries(patch)) await db.saveSetting(k as keyof Settings, ownKey(k, v) as string | string[] | boolean | number | object);
+    const settings = withBuiltInKeys({ ...get().settings, ...patch });
     if (patch.tmdb_api_key !== undefined) setApiKey(settings.tmdb_api_key);
     set({ settings });
   },

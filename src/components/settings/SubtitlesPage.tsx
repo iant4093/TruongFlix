@@ -1,3 +1,4 @@
+import { BUILT_IN, ownKey } from '../../services/builtInKeys';
 import { useEffect, useState } from 'react';
 import type { SubtitleStyle } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -19,8 +20,9 @@ export default function SubtitlesPage() {
   const style = settings.subtitle_style;
   const set = (patch: Partial<SubtitleStyle>) => void updateSettings({ subtitle_style: { ...style, ...patch } });
 
+  const ownApiKey = ownKey('opensubtitles_api_key', settings.opensubtitles_api_key) as string;
   const [subs, setSubs] = useState<SubtitleSettingsValue>({
-    apiKey: settings.opensubtitles_api_key,
+    apiKey: ownApiKey,
     language: settings.subtitle_language,
     username: settings.opensubtitles_username,
     password: settings.opensubtitles_password,
@@ -31,7 +33,7 @@ export default function SubtitlesPage() {
     if (subs.language && subs.language !== settings.subtitle_language) void updateSettings({ subtitle_language: subs.language });
   }, [subs.language]); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty =
-    subs.apiKey.trim() !== settings.opensubtitles_api_key ||
+    subs.apiKey.trim() !== ownApiKey ||
     subs.language !== settings.subtitle_language ||
     subs.username.trim() !== settings.opensubtitles_username ||
     subs.password !== settings.opensubtitles_password;
@@ -42,7 +44,7 @@ export default function SubtitlesPage() {
       opensubtitles_username: subs.username.trim(),
       opensubtitles_password: subs.password,
     });
-    toast(subs.apiKey.trim() ? 'Subtitle settings saved' : 'Subtitle downloads turned off', 'success');
+    toast(subs.apiKey.trim() || BUILT_IN.opensubtitles_api_key ? 'Subtitle settings saved' : 'Subtitle downloads turned off', 'success');
   };
 
   const bg = style.background;
@@ -92,7 +94,11 @@ export default function SubtitlesPage() {
       >
         <Row
           label="Account"
-          description="An API key turns on subtitle search. Signing in to a free account raises the daily download limit."
+          description={
+            BUILT_IN.opensubtitles_api_key
+              ? 'Subtitle search works as it is. Signing in to a free account raises the daily download limit; a key of your own is optional.'
+              : 'An API key turns on subtitle search. Signing in to a free account raises the daily download limit.'
+          }
           stacked
         >
           <OpenSubtitlesFields value={subs} onChange={(patch) => setSubs((s) => ({ ...s, ...patch }))} showAccount />

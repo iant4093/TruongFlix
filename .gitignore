@@ -10,3 +10,7 @@ src-tauri/bin
 src-tauri/tauri.macos.conf.json
 .DS_Store
 *.log
+
+# Local build keys (TruongFlix's own TMDB / OpenSubtitles keys)
+.env.local
+.env.*.local

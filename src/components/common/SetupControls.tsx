@@ -1,3 +1,4 @@
+import { BUILT_IN } from '../../services/builtInKeys';
 import { useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { open as openExternal } from '@tauri-apps/plugin-shell';
@@ -215,7 +216,7 @@ export function OpenSubtitlesFields({ value, onChange, showAccount }: SubtitleFi
   const verify = async () => {
     setStatus({ kind: 'checking' });
     try {
-      const r = await verifyOpenSubtitles(value.apiKey, showAccount ? value.username : '', showAccount ? value.password : '');
+      const r = await verifyOpenSubtitles(value.apiKey.trim() || BUILT_IN.opensubtitles_api_key, showAccount ? value.username : '', showAccount ? value.password : '');
       setStatus({
         kind: 'ok',
         text: r.logged_in
@@ -237,14 +238,14 @@ export function OpenSubtitlesFields({ value, onChange, showAccount }: SubtitleFi
             onChange({ apiKey: e.target.value });
             setStatus({ kind: 'idle' });
           }}
-          placeholder="OpenSubtitles API key (optional)"
+          placeholder={BUILT_IN.opensubtitles_api_key ? 'Built in · paste a key of your own to use it instead' : 'OpenSubtitles API key (optional)'}
           spellCheck={false}
           className="nf-input font-mono text-sm"
         />
         <button
           type="button"
           onClick={verify}
-          disabled={!value.apiKey.trim() || status.kind === 'checking'}
+          disabled={(!value.apiKey.trim() && !BUILT_IN.opensubtitles_api_key) || status.kind === 'checking'}
           className="nf-btn-ghost"
         >
           {status.kind === 'checking' ? <Spinner className="h-4 w-4" tone="inherit" /> : 'Verify'}
