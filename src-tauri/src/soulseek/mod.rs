@@ -228,12 +228,13 @@ fn network_down(error: &str) -> bool {
     error.starts_with("Couldn’t reach") || error.contains("Not connected to server")
 }
 
-/// Opens (or closes) our listening port on the home router to match a new session.
-fn open_port(login: &Login, listening: bool) {
-    if listening {
-        router::keep_open(login.port);
-    } else {
-        router::close();
+/// Opens (or closes) our listening port on the home router to match a new session: the port the
+/// session really listens on (after a reconnect, the old session can still hold the configured one
+/// for a moment, and the library then listens on another).
+fn open_port(client: &Client) {
+    match client.listen_port() {
+        Some(port) => router::keep_open(port),
+        None => router::close(),
     }
 }
 
@@ -280,9 +281,9 @@ pub async fn slsk_connect(app: AppHandle, username: String, password: String, po
         SESSION.lock().unwrap().take();
         set_status(&handle, Status { state: "connecting", username: username.clone(), message: String::new() });
         match log_in(&login) {
-            Ok((client, listening)) => {
-                note(format!("Logged in (listening on port {}, sharing {} folders)", login.port, login.shared.len()));
-                open_port(&login, listening);
+            Ok((client, _)) => {
+                note(format!("Logged in (listening on port {}, sharing {} folders)", client.listen_port().unwrap_or(0), login.shared.len()));
+                open_port(&client);
                 *LOGIN.lock().unwrap() = Some(login);
                 Ok(go_online(&handle, client))
             }
@@ -337,13 +338,14 @@ fn watch_session(app: AppHandle, client: Arc<Client>) {
                     return;
                 }
                 match log_in(&login) {
-                    Ok((fresh, listening)) => {
+                    Ok((fresh, _)) => {
                         // Logging in takes a few seconds: check again before taking over.
                         if superseded() {
                             return;
                         }
                         note("Reconnected");
-                        open_port(&login, listening);
+                        router::network_ok();
+                        open_port(&fresh);
                         go_online(&app, fresh);
                         return;
                     }
@@ -352,7 +354,7 @@ fn watch_session(app: AppHandle, client: Arc<Client>) {
                         // The internet itself is gone, not just Soulseek: with the port open, that
                         // may be the router choking on everyone connecting in.
                         if router::is_open() && network_down(&e) {
-                            router::give_up();
+                            router::network_failed();
                         }
                         message = e;
                     }
@@ -782,7 +784,14 @@ fn picked_offers(copy: &PickedCopy) -> Result<Vec<Offer>, Stop> {
 
 /// Queries in flight. The library files results by query, so everything searching for the same
 /// words shares one search, and its results are dropped once the last one is done with them.
-static QUERIES: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+static QUERIES: Mutex<Option<HashMap<String, Shared>>> = Mutex::new(None);
+
+/// A search several jobs share: how many use it, and whether it has really gone out (a job waiting
+/// for its turn to send it may be cancelled before it does: the next one then sends it).
+struct Shared {
+    users: usize,
+    sent: bool,
+}
 
 struct Searching<'a> {
     client: &'a Client,
@@ -845,22 +854,30 @@ impl<'a> Searching<'a> {
             if self.queries.contains(&query) {
                 continue;
             }
-            let fresh = {
+            let key = query_key(self.client, &query);
+            let sent = {
                 let mut map = QUERIES.lock().unwrap();
-                let n = map.get_or_insert_with(HashMap::new).entry(query_key(self.client, &query)).or_insert(0);
-                *n += 1;
-                *n == 1
+                let shared = map.get_or_insert_with(HashMap::new).entry(key.clone()).or_insert(Shared { users: 0, sent: false });
+                shared.users += 1;
+                shared.sent
             };
             self.queries.push(query.clone());
-            if fresh {
+            if !sent {
                 if !search_turn(self.cancel) {
                     return Err(CANCELLED.into());
                 }
-                // Sends the search and returns at once; results collect in the background.
-                self.client.search(&query, Duration::ZERO).map_err(|e| {
-                    note(format!("Search “{query}” couldn’t be sent: {e}"));
-                    format!("Soulseek search failed: {e}")
-                })?;
+                // Another job may have sent it while this one waited for its turn.
+                let already = QUERIES.lock().unwrap().as_ref().and_then(|m| m.get(&key)).is_some_and(|s| s.sent);
+                if !already {
+                    // Sends the search and returns at once; results collect in the background.
+                    self.client.search(&query, Duration::ZERO).map_err(|e| {
+                        note(format!("Search “{query}” couldn’t be sent: {e}"));
+                        format!("Soulseek search failed: {e}")
+                    })?;
+                    if let Some(shared) = QUERIES.lock().unwrap().as_mut().and_then(|m| m.get_mut(&key)) {
+                        shared.sent = true;
+                    }
+                }
             }
         }
         Ok(())
@@ -910,9 +927,9 @@ impl Drop for Searching<'_> {
         let map = map.get_or_insert_with(HashMap::new);
         for query in &self.queries {
             let key = query_key(self.client, query);
-            if let Some(n) = map.get_mut(&key) {
-                *n -= 1;
-                if *n == 0 {
+            if let Some(shared) = map.get_mut(&key) {
+                shared.users -= 1;
+                if shared.users == 0 {
                     map.remove(&key);
                     let _ = self.client.forget_search(query);
                 }

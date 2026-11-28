@@ -48,8 +48,6 @@ struct Open {
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 /// Where the routers not to open again are kept (the app's data folder).
 static STATE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-/// How long a router whose internet dropped while open is left alone.
-const LEAVE_ALONE: Duration = Duration::from_secs(7 * 24 * 3600);
 const OFF_FILE: &str = "router-off.json";
 /// The port being kept open (0: none). Bumping `TURN` stops the thread that keeps it open.
 static KEPT: Mutex<u16> = Mutex::new(0);
@@ -146,35 +144,80 @@ pub fn is_open() -> bool {
 pub fn give_up() {
     let router = OPEN.lock().unwrap().as_ref().map(|o| (o.port, o.gateway.control.to_string()));
     let Some((port, control)) = router else { return };
-    if let Some(dir) = STATE_DIR.lock().unwrap().clone() {
-        leave_alone(&dir, &control, now_secs() + LEAVE_ALONE.as_secs());
-    }
-    super::note(format!("Your internet dropped while port {port} was open on your router, so it’s closed again (some routers can’t take everyone connecting in at once)"));
+    let days = STATE_DIR.lock().unwrap().clone().map(|dir| leave_alone(&dir, &control, now_secs())).unwrap_or(1);
+    super::note(format!(
+        "Your router stopped answering while port {port} was open on it, so it’s closed again and left alone for {} (some routers can’t take everyone connecting in at once)",
+        if days == 1 { "a day".to_string() } else { format!("{days} days") }
+    ));
     // The router may be down: closing is tried in the background, and the opening lapses within the
     // hour anyway now that nothing renews it.
     std::thread::spawn(close);
+}
+
+/// Reconnects in a row that found the internet gone (while a port was open).
+static NETWORK_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A reconnect worked: the network is back.
+pub fn network_ok() {
+    NETWORK_FAILS.store(0, Ordering::SeqCst);
+}
+
+/// A reconnect found the internet gone. The router is only blamed (and its port closed) when the
+/// evidence points at it: gone on two tries in a row (not a blip, or waking from sleep before the
+/// Wi-Fi is back), this computer still on its network, and the router itself not answering (else
+/// it's the internet or Soulseek that's down, not the router).
+pub fn network_failed() {
+    let fails = NETWORK_FAILS.fetch_add(1, Ordering::SeqCst) + 1;
+    if fails < 2 || local_address().is_err() {
+        return;
+    }
+    let control = OPEN.lock().unwrap().as_ref().map(|o| o.gateway.control.clone());
+    let Some(control) = control else { return };
+    if !answers(&control) {
+        give_up();
+    }
+}
+
+/// Whether the router takes a connection at its control address (within 2 s).
+fn answers(control: &Url) -> bool {
+    use std::net::ToSocketAddrs;
+    let (Some(host), Some(port)) = (control.host_str(), control.port_or_known_default()) else { return true };
+    let Ok(mut addrs) = (host, port).to_socket_addrs() else { return true };
+    addrs.next().is_some_and(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok())
 }
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Routers left alone, and until when (seconds since 1970).
-fn left_alone_list(dir: &Path) -> std::collections::HashMap<String, u64> {
+/// How long a router is left alone: a day the first time, a week after that.
+const FIRST_LEAVE_DAYS: u64 = 1;
+const AGAIN_LEAVE_DAYS: u64 = 7;
+
+/// Routers left alone: until when (seconds since 1970), and how many times they have been.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+struct LeftAlone {
+    until: u64,
+    times: u32,
+}
+
+fn left_alone_list(dir: &Path) -> std::collections::HashMap<String, LeftAlone> {
     std::fs::read_to_string(dir.join(OFF_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn leave_alone(dir: &Path, control: &str, until: u64) {
+/// Leaves a router alone from `now`; returns for how many days.
+fn leave_alone(dir: &Path, control: &str, now: u64) -> u64 {
     let mut list = left_alone_list(dir);
-    let now = now_secs();
-    list.retain(|_, t| *t > now);
-    list.insert(control.to_string(), until);
+    let times = list.get(control).map_or(0, |e| e.times) + 1;
+    let days = if times == 1 { FIRST_LEAVE_DAYS } else { AGAIN_LEAVE_DAYS };
+    list.insert(control.to_string(), LeftAlone { until: now + days * 24 * 3600, times });
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(dir.join(OFF_FILE), serde_json::to_string(&list).unwrap_or_default());
+    days
 }
 
 fn left_alone(dir: &Path, control: &str, now: u64) -> bool {
-    left_alone_list(dir).get(control).is_some_and(|until| *until > now)
+    left_alone_list(dir).get(control).is_some_and(|e| e.until > now)
 }
 
 /// Closes the port (on sign-out and when the app quits).
@@ -313,16 +356,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_router_whose_internet_dropped_is_left_alone_for_a_week() {
+    fn a_router_that_stopped_answering_is_left_alone_a_day_then_a_week() {
         let dir = tempfile::tempdir().unwrap();
         let control = "http://192.168.0.1:1900/ctl/IPConn";
+        let day = 24 * 3600;
         assert!(!left_alone(dir.path(), control, 1000));
-        leave_alone(dir.path(), control, 1000 + LEAVE_ALONE.as_secs());
+        assert_eq!(leave_alone(dir.path(), control, 1000), 1);
         assert!(left_alone(dir.path(), control, 2000));
         // Another router (another network) isn't.
         assert!(!left_alone(dir.path(), "http://10.0.0.1:5000/ctl/IPConn", 2000));
-        // A week later it's tried again.
-        assert!(!left_alone(dir.path(), control, 1001 + LEAVE_ALONE.as_secs()));
+        // A day later it's tried again; the next time, it's left a week.
+        assert!(!left_alone(dir.path(), control, 1001 + day));
+        assert_eq!(leave_alone(dir.path(), control, 2 * day), 7);
+        assert!(left_alone(dir.path(), control, 8 * day));
+    }
+
+    #[test]
+    fn a_router_is_only_blamed_when_it_doesnt_answer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let up = Url::parse(&format!("http://127.0.0.1:{}/ctl", listener.local_addr().unwrap().port())).unwrap();
+        assert!(answers(&up));
+        drop(listener);
+        assert!(!answers(&up));
     }
 
     #[test]
