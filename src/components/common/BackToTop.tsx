@@ -17,7 +17,7 @@ export function pageScroller(): HTMLElement {
 }
 
 /** Something covers the page: a dialog's scroll lock, an overlay hiding its overflow, or the full-screen player. */
-function pageCovered(): boolean {
+export function pageCovered(): boolean {
   const html = document.documentElement;
   return html.classList.contains('nf-scroll-locked') || html.classList.contains('player-mode') || html.style.overflowY === 'hidden';
 }

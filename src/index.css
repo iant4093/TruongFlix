@@ -47,8 +47,10 @@
   img {
     -webkit-user-drag: none;
   }
+  /* Vertical scrollbars are drawn by src/components/common/OverlayScrollbars.tsx (.nf-sb below);
+     the native ones take no room. Containers that set `scrollbar-width` keep their own choice. */
   ::-webkit-scrollbar {
-    width: 10px;
+    width: 0;
     height: 10px;
   }
   ::-webkit-scrollbar-track {
@@ -112,6 +114,54 @@ html { -webkit-tap-highlight-color: transparent; }
   .nf-closing, .nf-closing * { animation-duration: 1ms !important; }
   .nf-press:active { transform: none; }
 }
+/* Overlay scrollbar (src/components/common/OverlayScrollbars.tsx). The strip is the grabbable area;
+   the track inside it is thin at rest and widens, darkens and brightens its thumb under the pointer. */
+.nf-sb {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 0;
+  width: 18px;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  transition: opacity 0.3s ease;
+}
+.nf-sb.is-visible { opacity: 1; pointer-events: auto; transition-duration: 0.12s; }
+.nf-sb-page { left: auto; right: 0; height: auto; bottom: var(--tf-music-bar, 0px); z-index: 54; }
+.nf-sb-track {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  right: 2px;
+  width: 6px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.04);
+  pointer-events: none;
+  transition: width 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+.nf-sb.is-wide .nf-sb-track {
+  width: 14px;
+  background: rgb(10 10 10 / 0.78);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 0 12px rgb(0 0 0 / 0.5);
+}
+.nf-sb-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.38);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.3);
+  transition: left 0.16s ease, right 0.16s ease, background-color 0.16s ease;
+  will-change: transform;
+}
+.nf-sb.is-wide .nf-sb-thumb { left: 1px; right: 1px; background: rgb(255 255 255 / 0.6); }
+.nf-sb.is-dragging .nf-sb-thumb { background: rgb(255 255 255 / 0.9); }
+@media (prefers-reduced-motion: reduce) {
+  .nf-sb, .nf-sb-track, .nf-sb-thumb { transition: none; }
+}
+
 /* A scroll lock (src/lib/scrollLock.ts) keeps the scrollbar's width, so the page doesn't widen. */
 html.nf-scroll-locked { overflow-y: hidden; padding-right: var(--nf-scroll-gap, 0px); }
 html.nf-scroll-locked [data-nav-fixed],
