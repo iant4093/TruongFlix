@@ -270,6 +270,7 @@ pub async fn slsk_connect(app: AppHandle, username: String, password: String, po
         }
     }
     if let Ok(dir) = tauri::Manager::path(&app).app_data_dir() {
+        matching::remember_dropped_in(dir.join("soulseek-dropped.json"));
         router::remember_in(dir);
     }
     let login = Login { username: username.clone(), password, port, shared };
@@ -888,12 +889,19 @@ impl<'a> Searching<'a> {
 impl Drop for Searching<'_> {
     fn drop(&mut self) {
         let mut most = 0;
+        let mut counts = Vec::new();
         for query in &self.queries {
             let results = self.client.get_search_results(query);
+            counts.push((query.clone(), results.len()));
             let files: usize = results.iter().map(|r| r.files.len()).sum();
             let audio = results.iter().flat_map(|r| r.files.iter()).filter(|f| matching::AUDIO.contains(&extension(&f.name).as_str())).count();
             most = most.max(results.len());
             note(format!("Search “{query}”: {} people answered, {files} files ({audio} audio) in {:.0}s", results.len(), self.started.elapsed().as_secs_f64()));
+        }
+        // Words the server drops are learned from searches for the same thing (not when cancelled
+        // early, when "no answers" means nothing).
+        if !self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) && self.started.elapsed() >= SONG_SEARCH_MIN {
+            matching::learn_from(&counts);
         }
         // Recent searches set the pace of the next ones (it eases back as answers get fewer).
         let before = ANSWERED.load(Ordering::Relaxed);
@@ -1297,13 +1305,19 @@ fn find_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &Ato
     if let Some(phrase) = blocked_phrase(client, &format!("{} {}", req.artist, req.want.title)) {
         return Err(miss("blocked", format!("Soulseek blocks searches for “{phrase}”, so this song can’t be found there.")));
     }
-    let queries = matching::song_queries(&req.want);
+    // A first search with a phrase the server drops would only spend a search: the backups go
+    // first then.
+    let mut queries: Vec<String> = matching::song_queries(&req.want).into_iter().filter(|q| !matching::dropped(q)).collect();
+    let mut fallback = matching::song_fallback_queries(&req.want);
+    if queries.is_empty() && !fallback.is_empty() {
+        queries.push(fallback.remove(0));
+    }
     if queries.is_empty() {
         return Err(miss("no-match", "This song’s title has nothing to search for.".into()));
     }
     let mut search = Searching::start(client, queries, Some(cancel)).map_err(search_error)?;
     let started = Instant::now();
-    let mut backups = matching::song_fallback_queries(&req.want).into_iter().peekable();
+    let mut backups = fallback.into_iter().peekable();
     // Each search gets its own time to be answered: the clock restarts when a backup goes out.
     let mut last_sent = Instant::now();
     let (mut seen, mut offers, mut found) = (usize::MAX, Vec::new(), Vec::new());

@@ -925,7 +925,8 @@ pub fn song_fallback_queries(want: &WantSong) -> Vec<String> {
         }
     }
     // The title without the words the server is known to drop, with the artist.
-    let kept: Vec<String> = title.iter().filter(|w| !DROPPED.contains(&w.as_str())).cloned().collect();
+    let gone = dropped_words();
+    let kept: Vec<String> = title.iter().filter(|w| !gone.contains(w.as_str())).cloned().collect();
     if !kept.is_empty() && kept.len() < title.len() && !artist.is_empty() {
         out.push(artist.iter().chain(kept.iter()).cloned().collect::<Vec<_>>().join(" "));
     }
@@ -938,15 +939,138 @@ pub fn song_fallback_queries(want: &WantSong) -> Vec<String> {
 
 /// Words Soulseek's server silently drops searches for: any search with one gets no answers
 /// (seen 27–28 Nov 2026: even "beatles", "madonna", "rihanna" or "mafia" alone).
-const DROPPED: &[&str] = &["beatles", "madonna", "rihanna", "mafia"];
-/// Names the server ignores too (see `song_fallback_queries`): backup searches with them are
-/// left out, as they'd only spend a search.
-const DROPPED_NAMES: &[&str] = &["frank ocean", "lady gaga", "weeknd", "kanye west"];
+const DROPPED: &[&str] = &["beatles", "madonna", "rihanna", "mafia", "lemonade", "ymca", "pusha", "clipse"];
+/// Names and titles the server ignores too. From 2,553 searches of a day's imports (28 Nov 2026):
+/// each got no answers every time while a search for the same song without it did. More are
+/// learned as the app searches (`learn_from`).
+const DROPPED_NAMES: &[&str] = &[
+    "frank ocean",
+    "lady gaga",
+    "fame monster",
+    "weeknd",
+    "kanye west",
+    "kanye",
+    "my beautiful dark twisted fantasy",
+    "kendrick lamar",
+    "lil wayne",
+    "village people",
+];
 
-/// Whether a search has a word or name the server drops.
-fn dropped(query: &str) -> bool {
-    let padded = format!(" {query} ");
-    DROPPED.iter().chain(DROPPED_NAMES).any(|d| padded.contains(&format!(" {d} ")))
+/// Phrases learned to be dropped (see `learn_from`), and evidence still building up. Kept in the
+/// app's data folder so a restart doesn't learn them all again.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Learned {
+    /// Phrase → times a search with it got no answers while one for the same thing without it did.
+    strikes: std::collections::HashMap<String, u32>,
+    /// Recent searches that were answered: a phrase seen in one isn't dropped.
+    #[serde(skip)]
+    answered: std::collections::VecDeque<String>,
+}
+
+/// Strikes after which a phrase counts as dropped.
+const DROPPED_AFTER: u32 = 2;
+/// Answered searches kept to clear phrases with.
+const ANSWERED_KEPT: usize = 400;
+
+static LEARNED: std::sync::Mutex<Option<Learned>> = std::sync::Mutex::new(None);
+static LEARNED_FILE: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where learned phrases are kept (set when signing in); loads what's there.
+pub fn remember_dropped_in(file: std::path::PathBuf) {
+    let loaded: Learned = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut learned = LEARNED.lock().unwrap();
+    let now = learned.get_or_insert_with(Learned::default);
+    for (phrase, n) in loaded.strikes {
+        let e = now.strikes.entry(phrase).or_insert(0);
+        *e = (*e).max(n);
+    }
+    *LEARNED_FILE.lock().unwrap() = Some(file);
+}
+
+fn has_phrase(query: &str, phrase: &str) -> bool {
+    format!(" {query} ").contains(&format!(" {phrase} "))
+}
+
+/// The runs of words in `empty` that aren't in `answered` ("kanye west runaway" against
+/// "runaway": "kanye west").
+fn missing_runs(empty: &str, answered: &str) -> Vec<String> {
+    let have: std::collections::HashSet<&str> = answered.split_whitespace().collect();
+    let mut runs = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    for w in empty.split_whitespace() {
+        if have.contains(w) {
+            if !run.is_empty() {
+                runs.push(run.join(" "));
+                run.clear();
+            }
+        } else {
+            run.push(w);
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run.join(" "));
+    }
+    runs
+}
+
+/// Learns from one round of searches for the same thing (each with how many people answered):
+/// what a search that got no answers had that an answered one didn't gets a strike. A phrase
+/// seen in an answered search is cleared.
+pub fn learn_from(results: &[(String, usize)]) {
+    let answered: Vec<&str> = results.iter().filter(|(_, n)| *n > 0).map(|(q, _)| q.as_str()).collect();
+    let mut changed = false;
+    {
+        let mut guard = LEARNED.lock().unwrap();
+        let learned = guard.get_or_insert_with(Learned::default);
+        for q in &answered {
+            learned.answered.push_back(q.to_string());
+            if learned.answered.len() > ANSWERED_KEPT {
+                learned.answered.pop_front();
+            }
+            let before = learned.strikes.len();
+            learned.strikes.retain(|phrase, _| !has_phrase(q, phrase));
+            changed |= learned.strikes.len() != before;
+        }
+        if !answered.is_empty() {
+            for (q, _) in results.iter().filter(|(_, n)| *n == 0) {
+                // Against the answered search sharing the most with it (the closest sibling).
+                let Some(best) = answered.iter().max_by_key(|a| q.split_whitespace().filter(|w| a.split_whitespace().any(|x| x == *w)).count()) else { continue };
+                for phrase in missing_runs(q, best) {
+                    if learned.answered.iter().any(|a| has_phrase(a, &phrase)) {
+                        continue;
+                    }
+                    *learned.strikes.entry(phrase).or_insert(0) += 1;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        save_learned();
+    }
+}
+
+fn save_learned() {
+    let Some(file) = LEARNED_FILE.lock().unwrap().clone() else { return };
+    let text = LEARNED.lock().unwrap().as_ref().and_then(|l| serde_json::to_string(l).ok());
+    if let Some(text) = text {
+        let _ = std::fs::write(file, text);
+    }
+}
+
+/// Phrases learned to be dropped.
+fn learned_dropped() -> Vec<String> {
+    LEARNED.lock().unwrap().as_ref().map(|l| l.strikes.iter().filter(|(_, n)| **n >= DROPPED_AFTER).map(|(p, _)| p.clone()).collect()).unwrap_or_default()
+}
+
+/// Whether a search has a word or name the server drops (known, or learned).
+pub fn dropped(query: &str) -> bool {
+    DROPPED.iter().chain(DROPPED_NAMES).any(|d| has_phrase(query, d)) || learned_dropped().iter().any(|d| has_phrase(query, d))
+}
+
+/// Every word of every dropped phrase (known or learned): the title is searched without them.
+fn dropped_words() -> std::collections::HashSet<String> {
+    DROPPED.iter().chain(DROPPED_NAMES).map(|s| s.to_string()).chain(learned_dropped()).flat_map(|p| p.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
 #[cfg(test)]
@@ -975,6 +1099,26 @@ mod tests {
         // The files found must still be this song.
         assert!(song_matches(&want, &offer("a", r"Music\Travis Scott\ESCAPE PLAN - MAFIA\02 MAFIA.flac", Some(160), None)));
         assert!(!song_matches(&want, &offer("a", r"Music\Travis Scott\ESCAPE PLAN - MAFIA\01 ESCAPE PLAN.flac", Some(160), None)));
+    }
+
+    #[test]
+    fn dropped_phrases_are_learned_from_searches_for_the_same_song() {
+        assert_eq!(missing_runs("kanye west runaway", "runaway"), ["kanye west"]);
+        assert_eq!(missing_runs("mafia escape plan mafia", "travis scott escape plan"), ["mafia", "mafia"]);
+        // Two rounds where "drake dropped" gets nothing but "drake" alone (another song) does.
+        let phrase = "zzlearnedphrase";
+        assert!(!dropped(&format!("someone {phrase} song")));
+        learn_from(&[(format!("someone {phrase} song"), 0), ("someone song".into(), 12)]);
+        assert!(!dropped(&format!("someone {phrase} song")), "one strike isn't enough");
+        learn_from(&[(format!("other {phrase} title"), 0), ("other title".into(), 3)]);
+        assert!(dropped(&format!("anyone {phrase}")), "two strikes: dropped");
+        // Seen answered: it isn't dropped after all.
+        learn_from(&[(format!("a {phrase} b"), 5)]);
+        assert!(!dropped(&format!("anyone {phrase}")));
+        // No answered sibling: nothing is learned (the server may just be busy).
+        learn_from(&[("zzbusy one".into(), 0), ("zzbusy two".into(), 0)]);
+        learn_from(&[("zzbusy one".into(), 0), ("zzbusy two".into(), 0)]);
+        assert!(!dropped("zzbusy one"));
     }
 
     #[test]
@@ -1219,7 +1363,8 @@ mod tests {
         assert_eq!(song_queries(&nights), ["frank ocean nights"]);
         assert_eq!(song_fallback_queries(&nights), ["nights blonde", "nights"]);
         let gaga = WantSong { title: "Poker Face".into(), artists: vec!["Lady Gaga".into()], album: Some("The Fame Monster (Deluxe)".into()), length_ms: None };
-        assert_eq!(song_fallback_queries(&gaga), ["poker face the fame monster", "the fame monster", "poker face"]);
+        // "fame monster" is a phrase the server drops: those searches would only spend the budget.
+        assert_eq!(song_fallback_queries(&gaga), ["poker face"]);
         let long = WantSong { title: "Only Girl (In The World)".into(), artists: vec!["Rihanna".into()], album: Some("Loud".into()), length_ms: None };
         assert_eq!(song_fallback_queries(&long), ["only girl loud", "only girl"]);
         let single = WantSong { title: "We Found Love".into(), artists: vec!["Rihanna".into()], album: Some("We Found Love".into()), length_ms: None };
