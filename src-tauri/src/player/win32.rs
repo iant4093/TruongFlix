@@ -225,6 +225,22 @@ pub fn set_layout(mini: Option<(f64, f64, f64, f64)>) {
     sync();
 }
 
+/// mpv draws into a child window of its own (made on its thread), and that window takes the mouse:
+/// in the mini player only the page's bar could be dragged, not the picture. A disabled child's
+/// mouse input goes to its parent, the popup, which passes it through to the page (HTTRANSPARENT).
+unsafe fn pass_mouse_through(video: HWND) {
+    unsafe extern "system" fn disable(child: HWND, _: LPARAM) -> windows_sys::core::BOOL {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+        if IsWindowEnabled(child) != 0 {
+            EnableWindow(child, 0);
+        }
+        1
+    }
+    if !video.is_null() {
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows(video, Some(disable), 0);
+    }
+}
+
 /// Keeps the popup glued to the main window (move/resize/fullscreen/minimize, and hidden while
 /// TruongFlix runs in the background).
 pub fn sync() {
@@ -241,6 +257,8 @@ pub fn sync() {
             }
             return;
         }
+        pass_mouse_through(video);
+        pass_mouse_through(secondary);
         let client = client_rect_on_screen(main);
         if let Some((left, right)) = *MULTIVIEW.lock().unwrap() {
             position_pane(video, main, main, client, left);
@@ -319,5 +337,42 @@ pub fn destroy_window(window: isize) {
     let _ = VIDEO.compare_exchange(window, 0, Ordering::AcqRel, Ordering::Acquire);
     unsafe {
         DestroyWindow(window as HWND);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WindowFromPoint, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+
+    /// With real windows: a child inside the video popup that takes clicks (as mpv's own window
+    /// does) gets the mouse until it's disabled; then a point over the picture reaches the window
+    /// underneath (the page). Shows windows for a moment, so it's run by hand:
+    /// `cargo test --lib mouse_reaches_the_page -- --ignored`
+    #[test]
+    #[ignore]
+    fn mouse_reaches_the_page_through_the_mini_player_picture() {
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            // Windows that take clicks, standing in for the page and for mpv's window.
+            let button = wide("Button");
+            let main = CreateWindowExW(0, button.as_ptr(), wide("page").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 200, 600, 400, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+            assert!(!main.is_null());
+            let mut origin = POINT { x: 0, y: 0 };
+            ClientToScreen(main, &mut origin);
+            let video = create_popup(RECT { left: origin.x + 50, top: origin.y + 50, right: origin.x + 350, bottom: origin.y + 250 }).unwrap();
+            SetWindowLongPtrW(video, GWLP_HWNDPARENT, main as isize);
+            ShowWindow(video, SW_SHOWNOACTIVATE);
+            let mpv = CreateWindowExW(0, button.as_ptr(), wide("mpv").as_ptr(), WS_CHILD | WS_VISIBLE, 0, 0, 300, 200, video, std::ptr::null_mut(), instance, std::ptr::null());
+            let over_picture = POINT { x: origin.x + 200, y: origin.y + 150 };
+            let before = WindowFromPoint(over_picture);
+            pass_mouse_through(video);
+            let after = WindowFromPoint(over_picture);
+            DestroyWindow(video);
+            DestroyWindow(main);
+            assert_eq!(before, mpv, "before: mpv's window takes the mouse");
+            assert_eq!(after, main, "after: the point reaches the page");
+        }
     }
 }

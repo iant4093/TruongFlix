@@ -21,6 +21,7 @@ export default function OnboardingModal() {
 
   const [step, setStep] = useState<Step>('welcome');
   const [dirs, setDirs] = useState<string[]>(settings.media_directories);
+  const [musicDirs, setMusicDirs] = useState<string[]>(settings.music_directories ?? []);
   const [saving, setSaving] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
@@ -33,13 +34,14 @@ export default function OnboardingModal() {
 
   const finish = async () => {
     setSaving(true);
-    await updateSettings({ media_directories: dirs });
+    await updateSettings({ media_directories: dirs, music_directories: musicDirs });
     setSaving(false);
     setOpen(false);
     void runScan();
   };
 
-  const canContinue = step === 'folders' ? dirs.length > 0 : true;
+  // Video, music or both: either is enough to start.
+  const canContinue = step === 'folders' ? dirs.length > 0 || musicDirs.length > 0 : true;
 
   return (
     <motion.div
@@ -98,12 +100,24 @@ export default function OnboardingModal() {
 
             {step === 'folders' && (
               <div className="space-y-5">
-                <StepHeader n={1} title="Choose your media folders" />
+                <StepHeader n={1} title="Choose your folders" />
                 <p className="text-nf-secondary">
-                  Pick the folders that hold your movies and TV shows. Messy scene-release names are fine — TruongFlix
-                  will figure them out.
+                  Pick the folders that hold your movies, shows and music. Messy file names are fine: TruongFlix will
+                  figure them out. You can add more later in Settings.
                 </p>
-                <FolderList value={dirs} onChange={setDirs} />
+                <div className="space-y-2">
+                  <h3 className="text-sm font-semibold text-white/80">Movies &amp; TV</h3>
+                  <FolderList value={dirs} onChange={setDirs} />
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-sm font-semibold text-white/80">Music</h3>
+                  <FolderList
+                    value={musicDirs}
+                    onChange={setMusicDirs}
+                    pickerTitle="Choose music folders"
+                    emptyText="No music folders yet. Downloaded music goes to the first one."
+                  />
+                </div>
               </div>
             )}
           </motion.div>

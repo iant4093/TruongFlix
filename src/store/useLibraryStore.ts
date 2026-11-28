@@ -328,7 +328,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (active) db.setActiveProfile(active.id);
     set({ profiles, activeProfile: active });
     await get().reload();
-    const onboarding = !settings.tmdb_api_key || settings.media_directories.length === 0;
+    // Setup until there's something to show: video folders (with a TMDB key) or music folders.
+    const onboarding = settings.media_directories.length === 0 ? (settings.music_directories ?? []).length === 0 : !settings.tmdb_api_key;
     set({
       ready: true,
       onboardingOpen: onboarding,
