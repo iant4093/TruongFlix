@@ -278,6 +278,12 @@ function Scrubber({
   return (
     <div
       ref={ref}
+      role="slider"
+      aria-label="Seek"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(duration)}
+      aria-valuenow={Math.round(shown * duration)}
+      aria-valuetext={`${formatClock(shown * duration)} of ${formatClock(duration)}`}
       onClick={(e) => e.stopPropagation()}
       onPointerMove={(e) => {
         const r = ratioAt(e.clientX);
@@ -1212,7 +1218,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
 
         {/* Top bar */}
-        <div className={`absolute inset-x-0 top-0 flex items-center justify-between px-6 pt-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}>
+        <div data-controls="" className={`absolute inset-x-0 top-0 flex items-center justify-between px-6 pt-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}>
           <ControlButton label="Back to browse (Esc)" onClick={() => void closeBuiltin()}>
             <ArrowLeft className="h-9 w-9" />
           </ControlButton>
@@ -1255,6 +1261,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
 
         {/* Bottom controls */}
         <div
+          data-controls=""
           className={`absolute inset-x-0 bottom-0 px-6 pb-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}
           onMouseEnter={() => (overControls.current = true)}
           onMouseLeave={() => (overControls.current = false)}

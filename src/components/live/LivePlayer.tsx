@@ -190,6 +190,7 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
       {...pictureDoubleClick}
     >
       <div
+        data-controls=""
         hidden={blocked}
         className={`absolute inset-x-0 top-0 z-10 items-center gap-5 bg-gradient-to-b from-black/85 to-transparent px-[4%] pb-16 pt-6 transition-opacity ${blocked ? 'hidden' : 'flex'} ${chromeOpacity} ${show ? '' : 'pointer-events-none has-[:focus-visible]:pointer-events-auto'}`}
       >
@@ -263,6 +264,7 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
         )
       )}
       <div
+        data-controls=""
         hidden={blocked}
         className={`group/live-chrome pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-[4%] pb-7 pt-20 transition-opacity ${blocked ? 'hidden' : chromeOpacity}`}
       >
