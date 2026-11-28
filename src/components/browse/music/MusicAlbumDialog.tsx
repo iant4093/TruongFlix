@@ -46,14 +46,21 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
           <div className="pointer-events-none absolute inset-x-0 top-0 h-80 opacity-60 nf-fade-mask">
             <CoverArt url={cover} px={100} className="h-full w-full scale-125 blur-3xl" rounded="" eager />
           </div>
-          <div className="relative flex flex-col gap-7 p-6 pt-10 sm:flex-row sm:items-end sm:p-9 sm:pt-12">
+          {/* The cover keeps its place whatever the title's length: it's pinned to the top, and
+              the title and details lines are kept to two lines and one. */}
+          <div className="relative flex flex-col gap-7 p-6 pt-10 sm:flex-row sm:items-start sm:p-9 sm:pt-12">
             <CoverArt url={cover} px={600} alt="" eager className="w-52 shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.6)] sm:w-60" rounded="rounded-lg" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/60">
                 {[release?.type ?? album.type ?? 'Album', release?.year ?? album.year].filter(Boolean).join(' · ')}
                 {(release?.explicit ?? album.explicit) && <span className="ml-2 rounded-sm bg-white/25 px-1 text-[10px] text-white">E</span>}
               </p>
-              <h2 className="mt-2 text-3xl font-extrabold leading-tight tracking-tight sm:text-4xl">{release?.title ?? album.title}</h2>
+              <h2
+                title={release?.title ?? album.title}
+                className={`mt-2 line-clamp-2 font-extrabold leading-tight tracking-tight ${(release?.title ?? album.title).length > 36 ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'}`}
+              >
+                {release?.title ?? album.title}
+              </h2>
               <button
                 type="button"
                 className="mt-1 text-lg font-semibold text-[#ff4560] hover:underline disabled:no-underline"
@@ -63,7 +70,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
                 {release?.artist ?? album.artist}
               </button>
               {release && (
-                <p className="mt-2 text-sm text-white/55">
+                <p className="mt-2 truncate text-sm text-white/55" title={[release.genres[0], release.label].filter(Boolean).join(' · ')}>
                   {[`${release.tracks.length} ${release.tracks.length === 1 ? 'song' : 'songs'}`, minutes(release.tracks.reduce((n, t) => n + (t.lengthMs ?? 0), 0)), release.genres[0], release.label].filter(Boolean).join(' · ')}
                 </p>
               )}
