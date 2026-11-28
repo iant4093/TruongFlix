@@ -575,6 +575,12 @@ function parseStyle(raw: string | undefined): SubtitleStyle {
   }
 }
 
+/** Whether a setting was ever saved (not just its default). */
+export async function hasSetting(key: keyof Settings): Promise<boolean> {
+  const rows = await select<{ n: number }[]>('SELECT COUNT(*) AS n FROM settings WHERE key = $1', [key]);
+  return (rows[0]?.n ?? 0) > 0;
+}
+
 export async function saveSetting(key: keyof Settings, value: string | string[] | boolean | number | object) {
   const stored = typeof value === 'object' ? JSON.stringify(value) : String(value);
   if (isSecretSetting(key)) {

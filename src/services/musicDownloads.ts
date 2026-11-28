@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
+import { hasSetting } from './db';
 import { runMusicScan } from './music';
 import type { CatalogRelease } from './musicCatalog';
 import type { MusicQuality } from '../types/media';
@@ -145,8 +146,11 @@ export async function connectSoulseek(force = false): Promise<SoulseekStatus> {
   connecting = (async () => {
     const { updateSettings } = useLibraryStore.getState();
     // 2.0.116 made up names starting "tf" (for TruongFlix); those are swapped for purely random ones.
+    // It never saved whether a name was made up, so only such an account is swapped: one typed in
+    // Settings has that saved (as not made up) and is the user's, whatever its name.
     const old = useLibraryStore.getState().settings;
-    if (!hasSoulseekAccount() || (!old.soulseek_made_up && /^tf[a-z0-9]{10}$/.test(old.soulseek_username.trim()))) await updateSettings(newSoulseekAccount());
+    const legacy = !old.soulseek_made_up && /^tf[a-z0-9]{10}$/.test(old.soulseek_username.trim()) && !(await hasSetting('soulseek_made_up').catch(() => true));
+    if (!hasSoulseekAccount() || legacy) await updateSettings(newSoulseekAccount());
     for (let attempt = 0; ; attempt++) {
       const { settings: now } = useLibraryStore.getState();
       try {

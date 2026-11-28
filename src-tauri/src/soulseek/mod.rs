@@ -1432,7 +1432,7 @@ fn run_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &Atom
             // People who've already sent us songs come first; people who can't connect back to us,
             // people already sending us two or more, and people who just kept us queued, come last.
             found.sort_by_key(|o| (known(&CANT_REACH_US, &o.user), load_of(&o.user) >= 2, kept_us_queued(&o.user), !known(&SENT_US, &o.user)));
-            (found, req.want.length_ms)
+            (found, matching::trusted_length(&req.want))
         }
     };
     let candidates: Vec<Offer> = candidates.into_iter().take(SONG_SOURCES).collect();

@@ -3,9 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined), convertFileSrc: (s: string) => s }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
-vi.mock('../src/services/db', () => ({ saveSetting: vi.fn(async () => {}) }));
+vi.mock('../src/services/db', () => ({ saveSetting: vi.fn(async () => {}), hasSetting: vi.fn(async () => false) }));
 
-import { saveSetting } from '../src/services/db';
+import { hasSetting, saveSetting } from '../src/services/db';
 import { connectSoulseek, newSoulseekAccount, useMusicDownloads } from '../src/services/musicDownloads';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 
@@ -79,4 +79,18 @@ it('a made-up name someone already has is swapped for another; a typed-in accoun
   await expect(connectSoulseek()).rejects.toBe('Soulseek didn’t accept that username and password.');
   expect(logins()).toHaveLength(1);
   expect(useLibraryStore.getState().settings.soulseek_username).toBe('ian');
+});
+
+it('an account typed in Settings is never swapped, even with a name like the old made-up ones', async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === 'slsk_status') return { state: 'offline', username: '', message: '' };
+    if (cmd === 'slsk_jobs') return [];
+    if (cmd === 'slsk_connect') return { state: 'online', username: (args as { username: string }).username, message: '' };
+    return undefined;
+  });
+  // Typed in Settings: "made up" was saved (as false).
+  vi.mocked(hasSetting).mockResolvedValueOnce(true);
+  useLibraryStore.setState((s) => ({ settings: { ...s.settings, soulseek_username: 'tfmusicfan12', soulseek_password: 'mine', soulseek_made_up: false } }));
+  await connectSoulseek();
+  expect(logins()).toEqual([expect.objectContaining({ username: 'tfmusicfan12', password: 'mine' })]);
 });

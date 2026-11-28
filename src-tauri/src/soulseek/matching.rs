@@ -66,6 +66,21 @@ pub fn basename(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// The song's length, when files can be held to it: a song from a DJ mix ("[Mixed]", "Rap, Vol.
+/// 2 (DJ Mix)") is cut to fit the mix, and its length isn't the recording's people share. Used for
+/// matching and for checking the downloaded file alike.
+pub fn trusted_length(want: &WantSong) -> Option<u32> {
+    let mixed = |text: &str| {
+        let w = all_words(text);
+        w.iter().any(|x| x == "mixed") || w.windows(2).any(|p| p[0] == "dj" && p[1] == "mix")
+    };
+    if mixed(&want.title) || want.album.as_deref().is_some_and(mixed) {
+        None
+    } else {
+        want.length_ms
+    }
+}
+
 fn parent(path: &str) -> &str {
     path.rfind(['\\', '/']).map(|i| &path[..i]).unwrap_or("")
 }
@@ -718,18 +733,11 @@ impl SongMatcher {
             .map(|a| clean(a).chars().filter(|c| c.is_alphanumeric()).collect::<String>())
             .filter(|a| a.chars().count() >= 3)
             .collect();
-        // A song from a DJ mix ("[Mixed]", "Rap, Vol. 2 (DJ Mix)") is cut to fit the mix: its
-        // length isn't the recording's people share.
-        let mixed = |text: &str| {
-            let w = all_words(text);
-            w.iter().any(|x| x == "mixed") || w.windows(2).any(|p| p[0] == "dj" && p[1] == "mix")
-        };
-        let mixed = mixed(&want.title) || want.album.as_deref().is_some_and(mixed);
         SongMatcher {
             re_recorded: re_recorded(&all_words(&named)),
             artists: want.artists.iter().map(|a| artist_words(a)).filter(|w| !w.is_empty()).collect(),
             album: want.album.as_deref().map(|a| words(a.split(['(', '[']).next().unwrap_or(a))).unwrap_or_default(),
-            length_ms: if mixed { None } else { want.length_ms },
+            length_ms: trusted_length(want),
             title,
             versions,
             naming,
@@ -780,7 +788,11 @@ impl SongMatcher {
             (Some(ms), Some(s)) => Some((ms as f64 / 1000.0 - s as f64).abs()),
             _ => None,
         };
-        let album_ok = !self.album.is_empty() && self.album.iter().all(|w| path.contains(w)) && gap.is_some_and(|g| g <= 2.0);
+        // A folder named for the album (not the file: a title track's file names the album too, and
+        // an album that's only the title's words says nothing about whose file it is).
+        let folders = all_words(&unmask_name(parent(&offer.path)));
+        let album_says_more = self.album.iter().any(|w| !title.contains(w));
+        let album_ok = !self.album.is_empty() && album_says_more && self.album.iter().all(|w| folders.contains(w)) && gap.is_some_and(|g| g <= 2.0);
         if !artist_ok && !album_ok {
             return None;
         }
@@ -800,7 +812,7 @@ impl SongMatcher {
         // edition or a mislabelled file.
         let known = |w: &String| title.contains(w) || self.artists.iter().any(|a| a.contains(w)) || w.chars().all(|c| c.is_ascii_digit()) || matches!(w.as_str(), "feat" | "ft" | "featuring" | "the" | "and" | "x");
         score -= name.iter().filter(|w| !known(w)).count().min(8) as f64;
-        if !self.album.is_empty() && self.album.iter().all(|w| path.contains(w)) {
+        if !self.album.is_empty() && self.album.iter().all(|w| folders.contains(w)) {
             score += 6.0;
         }
         Some(score)
@@ -1120,6 +1132,27 @@ mod tests {
         learn_from(&[("zzbusy one".into(), 0), ("zzbusy two".into(), 0)]);
         learn_from(&[("zzbusy one".into(), 0), ("zzbusy two".into(), 0)]);
         assert!(!dropped("zzbusy one"));
+    }
+
+    #[test]
+    fn a_title_track_isnt_anyones_song_and_a_mix_isnt_held_to_its_length() {
+        // The album is the title: another artist's file of that name isn't the song.
+        let mut starboy = song("Starboy", "The Weeknd", Some(230));
+        starboy.album = Some("Starboy".into());
+        assert!(!song_matches(&starboy, &offer("a", &format!("Music{0}Some Band{0}Hits{0}05 Starboy.flac", std::path::MAIN_SEPARATOR), Some(231), None)));
+        let mut love = song("Love Story", "Taylor Swift", Some(235));
+        love.album = Some("Love".into());
+        assert!(!song_matches(&love, &offer("a", &format!("Music{0}Someone Else{0}Love Story.mp3", std::path::MAIN_SEPARATOR), Some(235), Some(320))));
+        // A real album folder still counts without the artist.
+        let mut fried = WantSong { title: "FRIED".into(), artists: vec!["Kanye West".into()], album: Some("VULTURES 2".into()), length_ms: Some(188_000) };
+        assert!(song_matches(&fried, &offer("a", &format!("Music{0}¥$ - VULTURES 2{0}07 - FRIED.flac", std::path::MAIN_SEPARATOR), Some(188), None)));
+        fried.album = Some("FRIED".into());
+        assert!(!song_matches(&fried, &offer("a", &format!("Music{0}Other{0}FRIED.flac", std::path::MAIN_SEPARATOR), Some(188), None)));
+        // A DJ mix's cut: no length for matching, nor for checking the downloaded file.
+        let mut mixed = song("She Want Some More (feat. Ken Carson) [Mixed]", "Lil Tecca", Some(121));
+        mixed.album = Some("Rap, Vol. 2 (DJ Mix)".into());
+        assert_eq!(trusted_length(&mixed), None);
+        assert_eq!(trusted_length(&song("Nights", "Frank Ocean", Some(307))), Some(307_000));
     }
 
     #[test]

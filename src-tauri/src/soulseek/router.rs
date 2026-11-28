@@ -89,8 +89,15 @@ pub fn keep_open(port: u16) {
                 }
                 gateway = Some(found.clone());
                 add(&found, port)?;
+                // Under the lock `close()` takes: either it sees this opening and closes it, or this
+                // sees it was told to stop and closes it itself (else, signing out while the router
+                // answered left it open; for good on a router that only opens ports for good).
+                let mut open = OPEN.lock().unwrap();
                 if current() {
-                    *OPEN.lock().unwrap() = Some(Open { port, gateway: found });
+                    *open = Some(Open { port, gateway: found });
+                } else {
+                    drop(open);
+                    let _ = soap(&found, "DeletePortMapping", &format!("<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>TCP</NewProtocol>"));
                 }
                 Ok(())
             })();
@@ -173,8 +180,13 @@ fn left_alone(dir: &Path, control: &str, now: u64) -> bool {
 /// Closes the port (on sign-out and when the app quits).
 pub fn close() {
     *KEPT.lock().unwrap() = 0;
-    TURN.fetch_add(1, Ordering::SeqCst);
-    if let Some(open) = OPEN.lock().unwrap().take() {
+    // The turn moves on under the same lock a new opening is recorded under (see `keep_open`).
+    let taken = {
+        let mut open = OPEN.lock().unwrap();
+        TURN.fetch_add(1, Ordering::SeqCst);
+        open.take()
+    };
+    if let Some(open) = taken {
         let _ = soap(&open.gateway, "DeletePortMapping", &format!("<NewRemoteHost></NewRemoteHost><NewExternalPort>{}</NewExternalPort><NewProtocol>TCP</NewProtocol>", open.port));
     }
 }
