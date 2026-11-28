@@ -8,6 +8,7 @@ import { BrowseView, MyListView, SearchView } from './components/home/Browse';
 import HoverPreview from './components/home/HoverPreview';
 import Toasts from './components/common/Toasts';
 import BackToTop from './components/common/BackToTop';
+import OverlayScrollbars from './components/common/OverlayScrollbars';
 import TvNavigation from './components/common/TvNavigation';
 import ContextMenu, { initContextMenu } from './components/common/ContextMenu';
 import ConfirmDialog from './components/common/ConfirmDialog';
@@ -344,6 +345,7 @@ export default function App() {
         <ProfileGate />
         <PinPrompt />
         <BackToTop />
+        <OverlayScrollbars />
         <Toasts />
         <ConfirmDialog />
         <TvNavigation />
