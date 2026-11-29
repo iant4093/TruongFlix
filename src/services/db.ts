@@ -1550,12 +1550,16 @@ export async function restoreSnapshot(snap: TrashSnapshot) {
     const newId =
       st.media_type === 'movie' ? movieIds.get(st.media_id) : st.media_type === 'episode' ? episodeIds.get(st.media_id) : newSeriesId;
     if (newId == null) continue;
+    // The show's own row, when the show is still here (an episode came back): what the profile did
+    // with the show since stays (taken off My List stays off, a later watch isn't rewound).
+    const update = st.media_type === 'tv'
+      ? `last_watched_at = CASE WHEN excluded.last_watched_at > COALESCE(profile_state.last_watched_at, '') THEN excluded.last_watched_at ELSE profile_state.last_watched_at END`
+      : `progress_seconds = excluded.progress_seconds, duration_seconds = excluded.duration_seconds, watched = excluded.watched,
+         my_list = MAX(profile_state.my_list, excluded.my_list), last_watched_at = excluded.last_watched_at`;
     await exec(
       `INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds, watched, my_list, last_watched_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET progress_seconds = excluded.progress_seconds,
-         duration_seconds = excluded.duration_seconds, watched = excluded.watched,
-         my_list = MAX(profile_state.my_list, excluded.my_list), last_watched_at = excluded.last_watched_at`,
+       ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET ${update}`,
       [st.profile_id, st.media_type, newId, st.progress_seconds, st.duration_seconds, st.watched, st.my_list, st.last_watched_at],
     );
   }

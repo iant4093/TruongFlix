@@ -348,6 +348,25 @@ describe('movies and TV', () => {
     }
   });
 
+  it('an episode that comes back leaves what the profile did with its show since', async () => {
+    const { scanner, conn_ } = await setup();
+    await conn_.execute("UPDATE profile_state SET last_watched_at = '2026-01-01 10:00:00' WHERE media_type = 'tv'");
+    disk.videos.delete(episodePaths[0]);
+    await scanner.runScan({ quiet: true });
+    // Meanwhile the show was taken off My List and its other episode watched.
+    await conn_.execute("UPDATE profile_state SET my_list = 0, last_watched_at = '2026-03-01 10:00:00' WHERE media_type = 'tv'");
+    disk.videos.set(episodePaths[0], video(episodePaths[0]));
+    await scanner.runScan({ quiet: true });
+    const show = await conn_.select<{ my_list: number; last_watched_at: string }[]>("SELECT my_list, last_watched_at FROM profile_state WHERE media_type = 'tv'");
+    expect(show).toEqual([{ my_list: 0, last_watched_at: '2026-03-01 10:00:00' }]);
+    // The episode's own progress is back.
+    const ep = await conn_.select<{ progress_seconds: number }[]>(
+      "SELECT progress_seconds FROM profile_state WHERE media_type = 'episode' AND media_id = (SELECT id FROM episodes WHERE file_path = $1)",
+      [episodePaths[0]],
+    );
+    expect(ep).toEqual([{ progress_seconds: 1500 }]);
+  });
+
   it('a download in progress in the folder does not lift the hold', async () => {
     const { scanner, rows, conn_ } = await setup();
     const partial = `${ROOT}\\Arrival (2016)\\Arrival.mkv`;
