@@ -146,6 +146,13 @@ fn current_handle() -> Result<*mut mpv::Handle, String> {
     }
 }
 
+/// Video started in a player (its first frame, or a new video format): on Windows, mpv's own window
+/// in the video popup now exists and must not take the mouse. Doesn't wait for the main thread.
+fn video_started(_app: &AppHandle) {
+    #[cfg(windows)]
+    let _ = _app.run_on_main_thread(win32::video_started);
+}
+
 /// Runs `f` on the main (render) thread and waits for it.
 fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = mpsc::channel();
@@ -341,10 +348,13 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 }
                 dirty = true;
             }
+            // mpv's own window exists once video is configured: keep it from taking the mouse.
+            mpv::EVENT_VIDEO_RECONFIG => video_started(&app),
             mpv::EVENT_PLAYBACK_RESTART if state.loaded && !state.rendered => {
                 state.rendered = true;
                 dirty = true;
                 last_emit = Instant::now() - Duration::from_secs(1);
+                video_started(&app);
             }
             mpv::EVENT_END_FILE if !ev.data.is_null() => {
                 let end = unsafe { &*(ev.data as *const mpv::EventEndFile) };
