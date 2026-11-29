@@ -511,6 +511,23 @@ fn trash_paths(videos: &[PathBuf], root: &Path, files_only: bool) -> Result<Tras
     move_to_trash(&root, &targets)
 }
 
+/// Moves the files of a delete that failed part way back from its trash `entry`. The entry is
+/// removed only when every one is back: otherwise it's kept (with what couldn't be moved, which
+/// would be lost with it) and `Err` names it.
+fn roll_back(entry: &Path, items: &[FileMove]) -> Result<(), String> {
+    let mut all_back = true;
+    for FileMove { from, to } in items.iter().rev() {
+        if std::fs::rename(to, from).is_err() {
+            all_back = false;
+        }
+    }
+    if !all_back {
+        return Err(s(entry));
+    }
+    let _ = std::fs::remove_dir_all(entry);
+    Ok(())
+}
+
 /// Moves `targets` into a new entry of `<root>/.truongflix-trash`, all or nothing.
 fn move_to_trash(root: &Path, targets: &[PathBuf]) -> Result<TrashResult, String> {
     let entry = root.join(TRASH_DIR).join(entry_name());
@@ -528,12 +545,11 @@ fn move_to_trash(root: &Path, targets: &[PathBuf]) -> Result<TrashResult, String
         });
         if let Err(e) = moved {
             // Roll back so a half-finished delete never leaves the library inconsistent.
-            for m in items.iter().rev() {
-                let FileMove { from, to } = m;
-                let _ = std::fs::rename(to, from);
-            }
-            let _ = std::fs::remove_dir_all(&entry);
-            return Err(format!("Couldn’t delete “{}”: {e}", s(target)));
+            let failed = format!("Couldn’t delete “{}”: {e}", s(target));
+            return Err(match roll_back(&entry, &items) {
+                Ok(()) => failed,
+                Err(kept) => format!("{failed}. Some files couldn’t be put back: they’re in “{kept}”."),
+            });
         }
         items.push(FileMove { from: s(target), to: s(&dest) });
     }
@@ -1147,6 +1163,28 @@ mod tests {
         assert!(!mixed.exists() && music.join("Mixed/Live.mkv").exists());
         purge_trash_inner(&res.entry_dir, Some(&resolve_roots(&[music.clone()]))).unwrap();
         assert!(!Path::new(&res.entry_dir).exists() && music.join("Mixed/Bonus.wma").exists() && one.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_delete_keeps_the_trash_entry_when_a_file_cannot_be_put_back() {
+        let root = temp_root("rollback");
+        let entry = root.join(TRASH_DIR).join("1700000000-0a1b2c3d");
+        let (a, b) = (root.join("A.mkv"), root.join("B.mkv"));
+        let (a_trashed, b_trashed) = (entry.join("0/A.mkv"), entry.join("1/B.mkv"));
+        touch(&a_trashed, 10);
+        touch(&b_trashed, 20);
+        // Every file goes back: the entry goes.
+        let items = vec![FileMove { from: s(&a), to: s(&a_trashed) }, FileMove { from: s(&b), to: s(&b_trashed) }];
+        roll_back(&entry, &items).unwrap();
+        assert!(a.exists() && b.exists() && !entry.exists());
+        // One can't (something took its place, its folder is gone...): the entry, with it, stays.
+        touch(&a_trashed, 10);
+        fs::remove_file(&a).unwrap();
+        touch(&b_trashed, 20);
+        let blocked = vec![FileMove { from: s(&a), to: s(&a_trashed) }, FileMove { from: s(&root.join("Gone/Sub/B.mkv")), to: s(&b_trashed) }];
+        assert_eq!(roll_back(&entry, &blocked).unwrap_err(), s(&entry));
+        assert!(a.exists() && b_trashed.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
