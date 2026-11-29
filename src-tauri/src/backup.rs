@@ -741,13 +741,75 @@ async fn required_columns(db: &mut SqliteConnection, table: &str) -> Result<Vec<
         .await
 }
 
+/// What a restore does with one portable table.
+#[derive(Debug)]
+enum TablePlan {
+    /// An optional table the backup doesn't have: what's here stays.
+    Keep,
+    /// Replaced by the backup's rows, copying these columns.
+    Copy(Vec<String>),
+    /// An optional table the backup has and this computer doesn't yet (Music or Games never opened
+    /// here, as on a fresh install): made as the backup has it (`sql`), then filled. The app adds
+    /// its indexes and later columns when the feature opens.
+    Create { sql: String, columns: Vec<String> },
+}
+
+impl TablePlan {
+    fn columns(&self) -> Option<&[String]> {
+        match self {
+            TablePlan::Keep => None,
+            TablePlan::Copy(columns) | TablePlan::Create { columns, .. } => Some(columns),
+        }
+    }
+}
+
+/// Settings that belong with an optional feature's data: (the table holding that data, the prefix
+/// of its setting keys). A backup without that data leaves them as they are here: the music folders
+/// gone with the songs still here would make the next scan remove every song.
+const FEATURE_SETTINGS: &[(&str, &str)] = &[("music_tracks", "music_"), ("games_library", "games_")];
+
+/// Setting keys a restore leaves as they are here, given what it does with each table.
+fn kept_feature_settings(plans: &[TablePlan]) -> Vec<&'static str> {
+    let tables = portable_tables();
+    let mut out = Vec::new();
+    for (table, prefix) in FEATURE_SETTINGS {
+        let kept = tables.iter().zip(plans).any(|(t, plan)| t == table && matches!(plan, TablePlan::Keep));
+        if kept {
+            out.extend(every_setting_key().filter(|key| key.starts_with(prefix)));
+        }
+    }
+    out
+}
+
+fn every_setting_key() -> impl Iterator<Item = &'static str> {
+    let s = &manifest().settings;
+    s.plain.iter().chain(&s.file).chain(&s.folders).chain(&s.folder).chain(&s.shares).chain(&s.secret).chain(&s.account).map(String::as_str)
+}
+
+/// The backup's `CREATE TABLE` statement for `table`, if it is one this restore can run.
+async fn table_sql(source: &mut SqliteConnection, table: &str) -> Result<String, String> {
+    let sql: Option<String> = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .bind(table)
+        .fetch_optional(source)
+        .await
+        .map_err(sql_error)?
+        .flatten();
+    let sql = sql.unwrap_or_default();
+    // One plain table definition (SQLite keeps it normalised, without a schema name).
+    let plain = sql.get(..12).is_some_and(|start| start.eq_ignore_ascii_case("CREATE TABLE")) && !sql.contains(';');
+    if !plain {
+        return Err(format!("The backup has an unsupported definition of {table}."));
+    }
+    Ok(sql)
+}
+
 /// For each portable table, the columns to copy: those both the backup and this computer have.
 /// Columns added by a later update just take their defaults, and columns this version doesn't
-/// know are left behind. `None`: an optional table one side doesn't have, left as it is.
+/// know are left behind.
 async fn check_schema(
     source: &mut SqliteConnection,
     destination: &mut SqliteConnection,
-) -> Result<Vec<Option<Vec<String>>>, String> {
+) -> Result<Vec<TablePlan>, String> {
     let mut tables = Vec::new();
     for table in portable_tables() {
         let source_cols = columns(source, table)
@@ -756,8 +818,13 @@ async fn check_schema(
         let dest_cols = columns(destination, table)
             .await
             .map_err(|error| error.to_string())?;
-        if is_optional(table) && (source_cols.is_empty() || dest_cols.is_empty()) {
-            tables.push(None);
+        if is_optional(table) && source_cols.is_empty() {
+            tables.push(TablePlan::Keep);
+            continue;
+        }
+        if is_optional(table) && dest_cols.is_empty() {
+            let sql = table_sql(source, table).await?;
+            tables.push(TablePlan::Create { sql, columns: source_cols });
             continue;
         }
         if dest_cols.is_empty() || source_cols.is_empty() {
@@ -769,7 +836,7 @@ async fn check_schema(
         if required.iter().any(|column| !source_cols.contains(column)) {
             return Err(format!("The backup is missing required data in {table}."));
         }
-        tables.push(Some(dest_cols.into_iter().filter(|column| source_cols.contains(column)).collect()));
+        tables.push(TablePlan::Copy(dest_cols.into_iter().filter(|column| source_cols.contains(column)).collect()));
     }
     Ok(tables)
 }
@@ -951,8 +1018,12 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     let mut dest = connect(&live, false, false)
         .await
         .map_err(|error| error.to_string())?;
-    let column_sets = check_schema(&mut source, &mut dest).await?;
+    let plans = check_schema(&mut source, &mut dest).await?;
     source.close().await.map_err(|error| error.to_string())?;
+    // Settings of a feature whose data the backup doesn't have stay with that data here (none:
+    // `''`, since `key NOT IN (NULL)` would match no key at all).
+    let feature_kept = kept_feature_settings(&plans);
+    let feature_kept = if feature_kept.is_empty() { "''".to_string() } else { sql_list(&feature_kept) };
     snapshot(&live, &dir.join(RECOVERY), &Extras { art_dir: art_dir.map(Path::to_path_buf), ..Default::default() })
         .await
         .map_err(|error| format!("Could not save your current data before restoring. {error}"))?;
@@ -983,15 +1054,15 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     let mut tx = dest.begin().await.map_err(|error| error.to_string())?;
     let tables = portable_tables();
     let carried = sql_list(&carried_with_secrets());
-    for (table, columns) in tables.iter().zip(&column_sets).rev() {
-        if columns.is_none() {
-            continue; // an optional table one side doesn't have: what's here stays
+    for (table, plan) in tables.iter().zip(&plans).rev() {
+        if !matches!(plan, TablePlan::Copy(_)) {
+            continue; // kept as it is here, or not here yet
         }
         let keep = match *table {
             // The backup's passwords and keys replace these; the ones it doesn't have stay.
-            "settings" if info.secrets => format!(" WHERE key NOT IN ({carried}) OR key IN (SELECT key FROM incoming.settings)"),
+            "settings" if info.secrets => format!(" WHERE key NOT IN ({feature_kept}) AND (key NOT IN ({carried}) OR key IN (SELECT key FROM incoming.settings))"),
             // Passwords, keys and their account settings set on this computer stay.
-            "settings" => format!(" WHERE key NOT IN ({carried})"),
+            "settings" => format!(" WHERE key NOT IN ({feature_kept}) AND key NOT IN ({carried})"),
             _ => String::new(),
         };
         sqlx::query(&format!("DELETE FROM main.{table}{keep}"))
@@ -999,8 +1070,18 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             .await
             .map_err(|error| error.to_string())?;
     }
-    for (table, columns) in tables.iter().zip(column_sets.iter()) {
-        let Some(columns) = columns else { continue };
+    for (table, plan) in tables.iter().zip(&plans) {
+        if let TablePlan::Create { sql, .. } = plan {
+            // Unqualified, it is made in the live database (`main`).
+            sqlx::query(sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| format!("Could not restore {table}: {error}"))?;
+            if !has_table(&mut tx, "main", table).await.map_err(sql_error)? {
+                return Err(format!("Could not restore {table}."));
+            }
+        }
+        let Some(columns) = plan.columns() else { continue };
         if columns.is_empty() {
             continue; // nothing in common (every column here has a default): left empty
         }
@@ -1011,12 +1092,12 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             .collect::<Vec<_>>()
             .join(", ");
         let (insert, filter) = match *table {
-            "settings" if info.secrets => ("INSERT OR REPLACE", String::new()),
+            "settings" if info.secrets => ("INSERT OR REPLACE", format!(" WHERE key NOT IN ({feature_kept})")),
             // An older backup may still fill in secrets this computer doesn't have.
             "settings" => {
                 let mut kept: Vec<&str> = local_secrets.iter().map(String::as_str).collect();
                 kept.extend(manifest().settings.account.iter().map(String::as_str));
-                ("INSERT OR IGNORE", format!(" WHERE key NOT IN ({})", sql_list(&kept)))
+                ("INSERT OR IGNORE", format!(" WHERE key NOT IN ({}) AND key NOT IN ({feature_kept})", sql_list(&kept)))
             }
             _ => ("INSERT", String::new()),
         };
@@ -1027,7 +1108,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         .await
         .map_err(|error| format!("Could not restore {table}: {error}"))?;
     }
-    let songs_restored = tables.iter().zip(&column_sets).any(|(table, columns)| *table == "music_tracks" && columns.is_some());
+    let songs_restored = tables.iter().zip(&plans).any(|(table, plan)| *table == "music_tracks" && plan.columns().is_some());
     if let Some(art_dir) = art_dir.filter(|_| songs_restored) {
         rescan_missing_art(&mut tx, art_dir).await.map_err(|error| format!("Could not restore music_tracks: {error}"))?;
     }

@@ -511,6 +511,23 @@ fn trash_paths(videos: &[PathBuf], root: &Path, files_only: bool) -> Result<Tras
     move_to_trash(&root, &targets)
 }
 
+/// Moves the files of a delete that failed part way back from its trash `entry`. The entry is
+/// removed only when every one is back: otherwise it's kept (with what couldn't be moved, which
+/// would be lost with it) and `Err` names it.
+fn roll_back(entry: &Path, items: &[FileMove]) -> Result<(), String> {
+    let mut all_back = true;
+    for FileMove { from, to } in items.iter().rev() {
+        if std::fs::rename(to, from).is_err() {
+            all_back = false;
+        }
+    }
+    if !all_back {
+        return Err(s(entry));
+    }
+    let _ = std::fs::remove_dir_all(entry);
+    Ok(())
+}
+
 /// Moves `targets` into a new entry of `<root>/.truongflix-trash`, all or nothing.
 fn move_to_trash(root: &Path, targets: &[PathBuf]) -> Result<TrashResult, String> {
     let entry = root.join(TRASH_DIR).join(entry_name());
@@ -528,12 +545,11 @@ fn move_to_trash(root: &Path, targets: &[PathBuf]) -> Result<TrashResult, String
         });
         if let Err(e) = moved {
             // Roll back so a half-finished delete never leaves the library inconsistent.
-            for m in items.iter().rev() {
-                let FileMove { from, to } = m;
-                let _ = std::fs::rename(to, from);
-            }
-            let _ = std::fs::remove_dir_all(&entry);
-            return Err(format!("Couldn’t delete “{}”: {e}", s(target)));
+            let failed = format!("Couldn’t delete “{}”: {e}", s(target));
+            return Err(match roll_back(&entry, &items) {
+                Ok(()) => failed,
+                Err(kept) => format!("{failed}. Some files couldn’t be put back: they’re in “{kept}”."),
+            });
         }
         items.push(FileMove { from: s(target), to: s(&dest) });
     }
@@ -666,6 +682,8 @@ async fn trash_roots(app: &AppHandle) -> Vec<PathBuf> {
 #[derive(Debug, Serialize)]
 pub struct RestoreResult {
     restored: usize,
+    /// The items (their original paths) this call put back.
+    restored_items: Vec<String>,
     conflicts: Vec<String>,
 }
 
@@ -708,7 +726,7 @@ fn looks_like_entry(entry: &Path) -> bool {
 
 fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[PathBuf]>) -> Result<RestoreResult, String> {
     if !reachable(entry_dir)? {
-        return Ok(RestoreResult { restored: 0, conflicts: Vec::new() }); // nothing left to bring back
+        return Ok(RestoreResult { restored: 0, restored_items: Vec::new(), conflicts: Vec::new() }); // nothing left to bring back
     }
     let (entry, origin) = trash_entry(Path::new(entry_dir)).ok_or("Not a TruongFlix trash entry")?;
     if allowed.is_some_and(|roots| !roots.iter().any(|r| origin == *r || strictly_inside(&origin, r))) {
@@ -723,27 +741,29 @@ fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[Pa
             return Err(format!("“{from}” doesn't belong to this trash entry"));
         }
     }
-    let mut restored = 0;
+    let mut restored_items = Vec::new();
     let mut conflicts = Vec::new();
     for FileMove { from, to } in items {
         let (original, trashed) = (Path::new(from), Path::new(to));
-        if original.exists() {
-            conflicts.push(from.clone());
+        // Already back (an earlier restore that stopped at a conflict), or gone from the trash: not
+        // a conflict, or retrying could never finish.
+        if !trashed.exists() {
             continue;
         }
-        if !trashed.exists() {
+        if original.exists() {
+            conflicts.push(from.clone());
             continue;
         }
         if let Some(parent) = original.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::rename(trashed, original).map_err(|e| format!("Couldn’t restore “{from}”: {e}"))?;
-        restored += 1;
+        restored_items.push(from.clone());
     }
     if conflicts.is_empty() {
         let _ = std::fs::remove_dir_all(&entry);
     }
-    Ok(RestoreResult { restored, conflicts })
+    Ok(RestoreResult { restored: restored_items.len(), restored_items, conflicts })
 }
 
 /// Moves trashed items back to where they came from (skipping anything that's been replaced).
@@ -1143,6 +1163,52 @@ mod tests {
         assert!(!mixed.exists() && music.join("Mixed/Live.mkv").exists());
         purge_trash_inner(&res.entry_dir, Some(&resolve_roots(&[music.clone()]))).unwrap();
         assert!(!Path::new(&res.entry_dir).exists() && music.join("Mixed/Bonus.wma").exists() && one.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_delete_keeps_the_trash_entry_when_a_file_cannot_be_put_back() {
+        let root = temp_root("rollback");
+        let entry = root.join(TRASH_DIR).join("1700000000-0a1b2c3d");
+        let (a, b) = (root.join("A.mkv"), root.join("B.mkv"));
+        let (a_trashed, b_trashed) = (entry.join("0/A.mkv"), entry.join("1/B.mkv"));
+        touch(&a_trashed, 10);
+        touch(&b_trashed, 20);
+        // Every file goes back: the entry goes.
+        let items = vec![FileMove { from: s(&a), to: s(&a_trashed) }, FileMove { from: s(&b), to: s(&b_trashed) }];
+        roll_back(&entry, &items).unwrap();
+        assert!(a.exists() && b.exists() && !entry.exists());
+        // One can't (something took its place, its folder is gone...): the entry, with it, stays.
+        touch(&a_trashed, 10);
+        fs::remove_file(&a).unwrap();
+        touch(&b_trashed, 20);
+        let blocked = vec![FileMove { from: s(&a), to: s(&a_trashed) }, FileMove { from: s(&root.join("Gone/Sub/B.mkv")), to: s(&b_trashed) }];
+        assert_eq!(roll_back(&entry, &blocked).unwrap_err(), s(&entry));
+        assert!(a.exists() && b_trashed.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_restore_retried_after_a_conflict_finishes() {
+        let root = temp_root("restore-retry");
+        let music = root.join("Music");
+        let (one, two) = (music.join("One.mp3"), music.join("Two.mp3"));
+        touch(&one, 1000);
+        touch(&two, 2000);
+        let res = trash_music_inner(&[one.clone(), two.clone()], &[music.clone()]).unwrap();
+        assert_eq!(res.items.len(), 2);
+        let allowed = resolve_roots(&[music.clone()]);
+        // Something new at one song's place: the other comes back, the entry stays.
+        touch(&one, 5);
+        let first = restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).unwrap();
+        assert_eq!((first.restored, first.restored_items.clone(), first.conflicts.clone()), (1, vec![s(&two)], vec![s(&one)]));
+        assert!(Path::new(&res.entry_dir).exists());
+        // Moved out of the way and tried again: the song already back isn't a conflict any more.
+        fs::remove_file(&one).unwrap();
+        let again = restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).unwrap();
+        assert_eq!((again.restored, again.restored_items.clone(), again.conflicts.clone()), (1, vec![s(&one)], vec![]));
+        assert_eq!(file_size(&one), 1000);
+        assert!(!Path::new(&res.entry_dir).exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

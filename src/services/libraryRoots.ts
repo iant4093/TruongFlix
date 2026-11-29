@@ -27,7 +27,14 @@ const key = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLow
 /**
  * Library folders to leave alone this scan although they're reachable: every item in them vanished
  * at once, and it isn't the same folder they were in (or there's no telling and it had many).
- * `force` is a full rescan the user asked for, which removes them anyway.
+ * `had` and `lost` count the same items: those this scan could judge (not in a folder it couldn't
+ * read, not a download still in progress). `force` is a full rescan the user asked for, which
+ * removes them anyway.
+ *
+ * A folder held at an earlier scan (`heldBefore`: how many items had vanished then) stays held while
+ * those items are all still missing, although the items of the folder now at its path (another disk
+ * on the letter) have joined the library meanwhile; once some come back it's the library's folder
+ * again, and what's still missing goes.
  */
 export function heldRoots(
   roots: string[],
@@ -36,14 +43,20 @@ export function heldRoots(
   now: Map<string, FolderId>,
   before: Map<string, string>,
   force = false,
+  heldBefore: Map<string, number> = new Map(),
 ): string[] {
   if (force) return [];
   return roots.filter((root) => {
     const n = had(root);
-    if (!n || lost(root) < n) return false;
+    const gone = lost(root);
+    if (!n || !gone) return false;
     const id = now.get(root)?.id ?? null;
-    const was = before.get(key(root));
-    if (id && was) return id !== was; // the same folder, emptied; or another one at its path
+    const was = before.get(key(root)) || null;
+    if (id && was && id === was) return false; // the same folder, emptied
+    const earlier = heldBefore.get(key(root));
+    if (earlier) return gone >= earlier;
+    if (gone < n) return false;
+    if (id && was) return true; // another folder at its path
     if (id && now.get(root)?.home) return false; // the system disk is always the same disk
     return n >= UNSURE_MIN;
   });
@@ -65,9 +78,12 @@ function rootsDb(): Promise<Database> {
       const db = await getDb();
       await db.execute(`CREATE TABLE IF NOT EXISTS library_folders (
         path TEXT PRIMARY KEY,                 -- lower-cased, forward slashes
-        folder_id TEXT NOT NULL,
+        folder_id TEXT NOT NULL,               -- '' when none is known yet
         seen_at INTEGER NOT NULL
       )`);
+      // Held since an earlier scan: how many of its items had vanished then (NULL: not held).
+      const columns = await db.select<{ name: string }[]>('PRAGMA table_info(library_folders)');
+      if (!columns.some((c) => c.name === 'held')) await db.execute('ALTER TABLE library_folders ADD COLUMN held INTEGER');
       return db;
     })();
     ready.catch(() => (ready = null));
@@ -80,22 +96,53 @@ export function resetRootsDb() {
   ready = null;
 }
 
-/** Which folder each library folder was when its files were last seen (none known: no telling). */
-export async function knownFolderIds(): Promise<Map<string, string>> {
+/**
+ * What's known of each library folder: which folder it was when its files were last seen (`ids`;
+ * none known: no telling), and, for one held since an earlier scan, how many items had vanished
+ * from it then (`held`). Keyed like `heldRoots` looks them up.
+ */
+export async function knownFolders(): Promise<{ ids: Map<string, string>; held: Map<string, number> }> {
   try {
     const db = await rootsDb();
-    const rows = await db.select<{ path: string; folder_id: string }[]>('SELECT path, folder_id FROM library_folders');
-    return new Map(rows.map((r) => [r.path, r.folder_id]));
+    const rows = await db.select<{ path: string; folder_id: string; held: number | null }[]>('SELECT path, folder_id, held FROM library_folders');
+    return {
+      ids: new Map(rows.filter((r) => r.folder_id).map((r) => [r.path, r.folder_id])),
+      held: new Map(rows.filter((r) => r.held && r.held > 0).map((r) => [r.path, r.held!])),
+    };
   } catch (e) {
     console.warn('[scan] folder ids', e);
-    return new Map();
+    return { ids: new Map(), held: new Map() };
   }
 }
 
-/** Notes which folder each of `roots` is, for those whose files were seen this scan. */
-export async function rememberFolderIds(roots: string[], now: Map<string, FolderId>, hasFiles: (root: string) => boolean, at = Date.now()) {
+/** Which folder each library folder was when its files were last seen (none known: no telling). */
+export async function knownFolderIds(): Promise<Map<string, string>> {
+  return (await knownFolders()).ids;
+}
+
+/**
+ * Notes which folder each of `roots` is, for those whose files were seen this scan. A folder held
+ * this scan (`held`: how many of its items are missing) keeps the folder it was, so the next scan
+ * still tells it apart, and notes the hold (the count of the scan that first held it).
+ */
+export async function rememberFolderIds(
+  roots: string[],
+  now: Map<string, FolderId>,
+  hasFiles: (root: string) => boolean,
+  at = Date.now(),
+  held: Map<string, number> = new Map(),
+) {
   const db = await rootsDb();
   for (const root of roots) {
+    const missing = held.get(root);
+    if (missing) {
+      await db.execute(
+        "INSERT INTO library_folders (path, folder_id, seen_at, held) VALUES ($1, '', $2, $3) ON CONFLICT(path) DO UPDATE SET held = COALESCE(library_folders.held, excluded.held)",
+        [key(root), at, missing],
+      );
+      continue;
+    }
+    await db.execute('UPDATE library_folders SET held = NULL WHERE path = $1 AND held IS NOT NULL', [key(root)]);
     const id = now.get(root)?.id;
     if (!id || !hasFiles(root)) continue;
     await db.execute(

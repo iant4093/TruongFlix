@@ -7,6 +7,7 @@ import { removeTorrent } from './torrents';
 import { IS_MAC, IS_WINDOWS } from '../lib/platform';
 import { errorMessage } from '../lib/errors';
 import { isMusicSnapshot, restoreMusicSnapshot } from './musicdb';
+import { underRoot } from './libraryRoots';
 import { loadMusicLibrary } from '../music/actions';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -215,7 +216,7 @@ export const listTrash = db.listTrash;
 export async function restoreTrash(row: TrashRow) {
   const store = useLibraryStore.getState();
   const items = JSON.parse(row.items) as FileMove[];
-  const res = await invoke<{ restored: number; conflicts: string[] }>('restore_trash', { entryDir: row.entry_dir, items });
+  const res = await invoke<{ restored: number; restored_items?: string[]; conflicts: string[] }>('restore_trash', { entryDir: row.entry_dir, items });
   // Nothing came back (the trash folder was emptied by hand): the title isn't put back either. It
   // used to return to the library, say "Restored", fail to play and vanish on the next scan.
   if (!res.restored && !res.conflicts.length) {
@@ -224,8 +225,12 @@ export async function restoreTrash(row: TrashRow) {
     return;
   }
   const snapshot = JSON.parse(row.snapshot) as unknown;
-  // Songs and albums go back into Music (with their plays, favourites and playlist places).
-  if (isMusicSnapshot(snapshot)) await restoreMusicSnapshot(snapshot);
+  // Songs and albums go back into Music (with their plays, favourites and playlist places): those
+  // whose files came back this time, so a restore tried again after a conflict doesn't give the
+  // songs back twice, nor list songs whose place another file took.
+  const back = res.restored_items;
+  const cameBack = back ? (path: string) => back.some((item) => underRoot(path, item)) : undefined;
+  if (isMusicSnapshot(snapshot)) await restoreMusicSnapshot(snapshot, cameBack);
   else await db.restoreSnapshot(snapshot as TrashSnapshot);
   if (res.conflicts.length) {
     store.toast(`Some files couldn’t be restored because something already exists there: ${res.conflicts.join(', ')}`, 'error');

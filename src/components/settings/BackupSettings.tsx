@@ -4,7 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { Download, FolderOpen, History, Upload } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { basename } from '../../lib/path';
-import { exportBackup, FOLDER_LABELS, type BackupInfo, type BackupPath } from '../../services/backup';
+import { exportBackup, FOLDER_LABELS, prepareRestore, type BackupInfo, type BackupPath } from '../../services/backup';
 import { BTN, BTN_DANGER, Group, Row, ToggleRow } from './ui';
 import Spinner from '../common/Spinner';
 
@@ -60,6 +60,7 @@ export default function BackupSettings({ restoreOnly = false }: { restoreOnly?: 
   const selectBackup = (recoveryPath?: string) => run(async () => {
     const path = recoveryPath ?? await open({ filters, multiple: false });
     if (typeof path !== 'string') return;
+    await prepareRestore();
     const info = await invoke<BackupInfo>('backup_inspect', { path });
     setMappings({});
     setCandidate({ ...info, path });

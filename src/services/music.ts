@@ -8,7 +8,7 @@ import type { MusicLyrics, MusicStream } from '../music/types';
 import { registerStream, releaseStream, streamUrl } from './streaming';
 import * as mdb from './musicdb';
 import { pairMoved } from '../lib/relink';
-import { folderIds, heldRoots, knownFolderIds, rememberFolderIds, underRoot, type FolderId } from './libraryRoots';
+import { folderIds, heldRoots, knownFolders, rememberFolderIds, underRoot, type FolderId } from './libraryRoots';
 
 /**
  * The desktop side of Music: scanning the music folders, lyrics (from the files, or Kugou / NetEase / LRCLIB),
@@ -240,7 +240,9 @@ const isUnder = underRoot;
  * Never songs in an offline folder or one that couldn't be read this time, and never all the songs
  * of a folder at once unless it's still the folder they were in (`heldRoots`): an empty mount point
  * or a different disk on the same letter isn't a clear-out. `ids` and `known` are which folder each
- * music folder is now and was; `force` is a full rescan the user asked for.
+ * music folder is now and was; `force` is a full rescan the user asked for. `holds.before`: folders
+ * held at an earlier scan (see `heldRoots`); `holds.now`, when given, gets the folders held this
+ * time, with how many of their songs are missing.
  */
 export function goneMusicPaths(
   indexed: string[],
@@ -251,22 +253,28 @@ export function goneMusicPaths(
   force = false,
   ids: Map<string, FolderId> = new Map(),
   known: Map<string, string> = new Map(),
+  holds: { before?: Map<string, number>; now?: Map<string, number> } = {},
 ): string[] {
+  const unread = (p: string) => unreadable.some((u) => p === u || isUnder(p, u));
   const missing = indexed.filter((p) => {
     if (!dirs.some((d) => isUnder(p, d))) return true;
     if (offline.some((d) => isUnder(p, d))) return false;
-    if (unreadable.some((u) => p === u || isUnder(p, u))) return false;
+    if (unread(p)) return false;
     return !seen.has(p);
   });
+  const lost = (d: string) => missing.filter((p) => isUnder(p, d)).length;
   const held = heldRoots(
     dirs.filter((d) => !offline.includes(d)),
-    (d) => indexed.filter((p) => isUnder(p, d)).length,
-    (d) => missing.filter((p) => isUnder(p, d)).length,
+    // The songs this scan could judge, as `missing` is drawn from.
+    (d) => indexed.filter((p) => isUnder(p, d) && !unread(p)).length,
+    lost,
     ids,
     known,
     force,
+    holds.before,
   );
   if (held.length) console.warn('[music] not removing songs from', held);
+  for (const d of held) holds.now?.set(d, lost(d));
   return missing.filter((p) => !held.some((d) => isUnder(p, d)));
 }
 
@@ -312,7 +320,8 @@ export async function runMusicScan(opts: { force?: boolean; quiet?: boolean } = 
     const roots = dirs.filter((_, i) => reachable[i]);
     const offline = dirs.filter((_, i) => !reachable[i]);
     // Which folder each music folder is, to tell deleted songs from a swapped or unmounted disk.
-    const [ids, knownIds] = await Promise.all([folderIds(roots), knownFolderIds()]);
+    const [ids, knownFolder] = await Promise.all([folderIds(roots), knownFolders()]);
+    const knownIds = knownFolder.ids;
     const known: Record<string, number> = {};
     for (const [path, rec] of index) known[path] = rec.mtime;
     // Songs imported before matching improved are matched again once, all together.
@@ -321,7 +330,7 @@ export async function runMusicScan(opts: { force?: boolean; quiet?: boolean } = 
     const res = roots.length ? await invoke<MusicScanResult>('music_scan', { paths: roots, known, force }) : { seen: [], changed: [], unreadable: [] };
     // Songs moved or renamed since the last scan keep their row (and history) at the new path.
     const seen = new Set(res.seen);
-    const vanished = goneMusicPaths([...index.keys()], seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds);
+    const vanished = goneMusicPaths([...index.keys()], seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held });
     const moved = pairMoved(
       vanished.filter((p) => index.has(p)).map((p) => ({ path: p, size: index.get(p)!.size })),
       res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size })),
@@ -339,11 +348,12 @@ export async function runMusicScan(opts: { force?: boolean; quiet?: boolean } = 
     // Songs deleted before and now back get their plays, favourites and playlist places back.
     const restored = await mdb.restoreMissingMusic(newFiles);
     if (roots.length && !offline.length) writeMatchVersion();
-    const gone = goneMusicPaths([...index.keys()], seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds);
+    const heldNow = new Map<string, number>();
+    const gone = goneMusicPaths([...index.keys()], seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held, now: heldNow });
     // Deleted outside the app: what each profile had of them is kept, in case they come back.
     await mdb.removeMusicPaths(gone, true);
     if (!gone.length && res.changed.length) await mdb.pruneMusic();
-    await rememberFolderIds(roots, ids, (r) => res.seen.some((p) => isUnder(p, r))).catch((e) => console.warn('[music] folder ids', e));
+    await rememberFolderIds(roots, ids, (r) => res.seen.some((p) => isUnder(p, r)), Date.now(), heldNow).catch((e) => console.warn('[music] folder ids', e));
     if (res.changed.length || gone.length || restored) await loadMusicLibrary(true);
     // The one-off rematch after an update isn't news: only new and removed songs are reported then.
     const updated = rematch && !opts.force ? 0 : res.changed.length - added;
