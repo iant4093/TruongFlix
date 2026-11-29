@@ -76,16 +76,25 @@ export default function PlayerScreen() {
   const library = session && session.target.type !== 'live' ? (session as PlayerSession) : null;
   useAutoAdvance(library);
   useScrubThumbnails(library);
-  // Going full screen: the controls stay hidden until the window has its final size, then show
-  // once in place (they used to flash and jump with each step of the resize).
+  return (
+    <AnimatePresence>
+      {session && (library
+        ? !mini && <SettlingChrome key="player"><PlayerChrome session={library} /></SettlingChrome>
+        : <LivePlayer key="live-player" session={session as LivePlayerSession} />)}
+    </AnimatePresence>
+  );
+}
+
+/**
+ * Going full screen: the movie player's controls stay hidden until the window has its final
+ * size, then show once in place (they used to flash and jump with each step of the resize).
+ * Only controls are hidden this way: the live players hide their own, never a web channel's frame.
+ */
+function SettlingChrome({ children }: { children: ReactNode }) {
   const settling = useResizeSettling();
   return (
     <div className="contents" style={settling ? { visibility: 'hidden' } : undefined}>
-      <AnimatePresence>
-        {session && (library
-          ? !mini && <PlayerChrome key="player" session={library} />
-          : <LivePlayer key="live-player" session={session as LivePlayerSession} />)}
-      </AnimatePresence>
+      {children}
     </div>
   );
 }
@@ -278,6 +287,12 @@ function Scrubber({
   return (
     <div
       ref={ref}
+      role="slider"
+      aria-label="Seek"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(duration)}
+      aria-valuenow={Math.round(shown * duration)}
+      aria-valuetext={`${formatClock(shown * duration)} of ${formatClock(duration)}`}
       onClick={(e) => e.stopPropagation()}
       onPointerMove={(e) => {
         const r = ratioAt(e.clientX);
@@ -1212,7 +1227,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
 
         {/* Top bar */}
-        <div className={`absolute inset-x-0 top-0 flex items-center justify-between px-6 pt-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}>
+        <div data-controls="" className={`absolute inset-x-0 top-0 flex items-center justify-between px-6 pt-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}>
           <ControlButton label="Back to browse (Esc)" onClick={() => void closeBuiltin()}>
             <ArrowLeft className="h-9 w-9" />
           </ControlButton>
@@ -1255,6 +1270,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
 
         {/* Bottom controls */}
         <div
+          data-controls=""
           className={`absolute inset-x-0 bottom-0 px-6 pb-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}
           onMouseEnter={() => (overControls.current = true)}
           onMouseLeave={() => (overControls.current = false)}

@@ -215,6 +215,11 @@ fn monitor(
                 state.loaded = true;
                 state.buffering = false;
             }
+            // This pane's mpv window exists now: keep it from taking the mouse.
+            mpv::EVENT_VIDEO_RECONFIG => {
+                super::video_started(&app);
+                continue;
+            }
             mpv::EVENT_END_FILE => {
                 state.loaded = false;
                 state.failed = true;

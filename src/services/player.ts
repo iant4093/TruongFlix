@@ -1029,10 +1029,14 @@ export function afterPaint(frames = 3, fallbackMs = 150): Promise<void> {
  */
 let nativeMove: Promise<void> | null = null;
 let nativeNext: MiniVideoRect | null = null;
-/** Set while switching into or out of the mini player, which places the video itself. */
-let miniSwitching = false;
+/** Switches into or out of the mini player in progress (they place the video themselves). */
+let miniSwitches = 0;
+/** Bumped by each switch into or out of the mini player: a switch that waited and finds it
+ *  changed has been overtaken (say, expanded right after shrinking) and leaves the video alone. */
+let miniGeneration = 0;
+const miniSwitching = () => miniSwitches > 0;
 function moveNativeMini(rect: MiniVideoRect) {
-  if (miniSwitching) return;
+  if (miniSwitching()) return;
   nativeNext = rect;
   if (nativeMove) return;
   nativeMove = (async () => {
@@ -1040,7 +1044,7 @@ function moveNativeMini(rect: MiniVideoRect) {
       const next = nativeNext;
       nativeNext = null;
       const { playerMini, playerSession } = useLibraryStore.getState();
-      if (miniSwitching || !playerMini || !usesNativePlayer(playerSession)) break;
+      if (miniSwitching() || !playerMini || !usesNativePlayer(playerSession)) break;
       await invoke('player_layout', { rect: next }).catch(() => {});
     }
     nativeNext = null;
@@ -1074,22 +1078,26 @@ export async function enterMini() {
   // On Windows the page is see-through over the full-window video. Moving the video into the
   // corner before the opaque library has reached the screen showed the desktop through the whole
   // window for a moment, so the video stays full-size (hidden behind the page) until it has.
-  miniSwitching = true;
+  const generation = ++miniGeneration;
+  miniSwitches++;
   try {
     await afterPaint();
     const now = useLibraryStore.getState();
-    if (!now.playerMini || now.playerSession !== session) return;
+    // Expanding while this waited: exitMini keeps playerMini until the video is full-size again,
+    // so only the generation tells that this move into the corner would land after it.
+    if (generation !== miniGeneration || !now.playerMini || now.playerSession !== session) return;
     await invoke('player_layout', { rect: miniRect() }).catch((e) => console.warn('[player]', e));
   } finally {
-    miniSwitching = false;
+    miniSwitches--;
   }
 }
 
 export async function exitMini() {
   const store = useLibraryStore.getState();
   if (!store.playerMini) return;
+  ++miniGeneration;
   // A drag or snap still moving the video must not land after it went back to full-window.
-  miniSwitching = true;
+  miniSwitches++;
   try {
     nativeNext = null;
     await nativeMove;
@@ -1100,7 +1108,7 @@ export async function exitMini() {
     useMiniLayout.setState({ free: null });
     store.setPlayerMini(false);
   } finally {
-    miniSwitching = false;
+    miniSwitches--;
   }
 }
 

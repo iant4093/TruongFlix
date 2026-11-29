@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
     IsIconic, IsWindowVisible, RegisterClassExW, SetCursorPos, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HTTRANSPARENT, MA_NOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PARENTNOTIFY, WNDCLASSEXW,
     WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
@@ -41,6 +41,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         // Clicks pass through to the TruongFlix window underneath (same thread).
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        // mpv made its window in this popup (only sent if it was made without
+        // WS_EX_NOPARENTNOTIFY; `video_started` covers it otherwise).
+        WM_PARENTNOTIFY if (wparam & 0xFFFF) as u32 == WM_CREATE => {
+            disable_for_mouse(lparam as HWND);
+            pass_mouse_through(lparam as HWND);
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -230,14 +237,28 @@ pub fn set_layout(mini: Option<(f64, f64, f64, f64)>) {
 /// mouse input goes to its parent, the popup, which passes it through to the page (HTTRANSPARENT).
 unsafe fn pass_mouse_through(video: HWND) {
     unsafe extern "system" fn disable(child: HWND, _: LPARAM) -> windows_sys::core::BOOL {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
-        if IsWindowEnabled(child) != 0 {
-            EnableWindow(child, 0);
-        }
+        disable_for_mouse(child);
         1
     }
     if !video.is_null() {
         windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows(video, Some(disable), 0);
+    }
+}
+
+unsafe fn disable_for_mouse(window: HWND) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+    if !window.is_null() && IsWindowEnabled(window) != 0 {
+        EnableWindow(window, 0);
+    }
+}
+
+/// mpv makes its own window once video starts, after `attach` (and its `sync`) has run, and
+/// nothing else calls `sync` until the main window next moves: until then that window took the
+/// mouse. The player's event loops call this when video starts. Main thread only.
+pub fn video_started() {
+    unsafe {
+        pass_mouse_through(VIDEO.load(Ordering::Acquire) as HWND);
+        pass_mouse_through(SECONDARY.load(Ordering::Acquire) as HWND);
     }
 }
 
@@ -344,7 +365,8 @@ pub fn destroy_window(window: isize) {
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WindowFromPoint, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WindowFromPoint, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
 
     /// With real windows: a child inside the video popup that takes clicks (as mpv's own window
     /// does) gets the mouse until it's disabled; then a point over the picture reaches the window
@@ -364,7 +386,8 @@ mod tests {
             let video = create_popup(RECT { left: origin.x + 50, top: origin.y + 50, right: origin.x + 350, bottom: origin.y + 250 }).unwrap();
             SetWindowLongPtrW(video, GWLP_HWNDPARENT, main as isize);
             ShowWindow(video, SW_SHOWNOACTIVATE);
-            let mpv = CreateWindowExW(0, button.as_ptr(), wide("mpv").as_ptr(), WS_CHILD | WS_VISIBLE, 0, 0, 300, 200, video, std::ptr::null_mut(), instance, std::ptr::null());
+            // Made without telling the popup (else the popup disables it at once).
+            let mpv = CreateWindowExW(WS_EX_NOPARENTNOTIFY, button.as_ptr(), wide("mpv").as_ptr(), WS_CHILD | WS_VISIBLE, 0, 0, 300, 200, video, std::ptr::null_mut(), instance, std::ptr::null());
             let over_picture = POINT { x: origin.x + 200, y: origin.y + 150 };
             let before = WindowFromPoint(over_picture);
             pass_mouse_through(video);
@@ -373,6 +396,38 @@ mod tests {
             DestroyWindow(main);
             assert_eq!(before, mpv, "before: mpv's window takes the mouse");
             assert_eq!(after, main, "after: the point reaches the page");
+        }
+    }
+
+    /// A hidden popup with a child window in it, as mpv makes when video starts.
+    unsafe fn popup_with_child(ex_style: u32) -> (HWND, HWND) {
+        let video = create_popup(RECT { left: 0, top: 0, right: 300, bottom: 200 }).unwrap();
+        let child = CreateWindowExW(ex_style, wide("Button").as_ptr(), wide("mpv").as_ptr(), WS_CHILD, 0, 0, 300, 200, video, std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
+        assert!(!child.is_null());
+        (video, child)
+    }
+
+    #[test]
+    fn a_window_made_in_the_popup_never_takes_the_mouse() {
+        unsafe {
+            let (video, child) = popup_with_child(0);
+            let enabled = IsWindowEnabled(child);
+            DestroyWindow(video);
+            assert_eq!(enabled, 0, "disabled as it's made, with no sync after it");
+        }
+    }
+
+    #[test]
+    fn video_starting_disables_a_window_made_without_telling_the_popup() {
+        unsafe {
+            let (video, child) = popup_with_child(WS_EX_NOPARENTNOTIFY);
+            assert_ne!(IsWindowEnabled(child), 0);
+            let previous = VIDEO.swap(video as isize, Ordering::AcqRel);
+            video_started();
+            let enabled = IsWindowEnabled(child);
+            let _ = VIDEO.compare_exchange(video as isize, previous, Ordering::AcqRel, Ordering::Acquire);
+            DestroyWindow(video);
+            assert_eq!(enabled, 0);
         }
     }
 }

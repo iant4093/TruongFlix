@@ -37,6 +37,7 @@ import { languageName } from '../../services/subtitles';
 import Dropdown from '../common/Dropdown';
 import { isPlayerShortcut, playerControlTitles } from '../player/shortcuts';
 import { usePictureDoubleClick } from '../player/pictureDoubleClick';
+import { useResizeSettling } from '../../services/resizeSettle';
 import LiveMultiview from './LiveMultiview';
 import LiveWebPlayer from './LiveWebPlayer';
 import MultiviewPicker from './LiveMultiviewPicker';
@@ -56,6 +57,9 @@ export default function LivePlayer({ session }: { session: LivePlayerSession }) 
 function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
   const state = useLibraryStore((s) => s.playerState);
   const mini = useLibraryStore((s) => s.playerMini);
+  // The video is native (behind the page), so all of this is controls: hidden while the window
+  // settles into a new size, like the movie player's.
+  const settling = useResizeSettling();
   const tracks = useLibraryStore((s) => s.playerTracks);
   const prompt = useLibraryStore((s) => s.playerPrompt);
   const sleep = useLibraryStore((s) => s.sleepTimer);
@@ -184,12 +188,14 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
   return (
     <div
       className={`fixed inset-0 z-[110] text-white ${show ? '' : 'cursor-none has-[:focus-visible]:cursor-auto'}`}
+      style={settling ? { visibility: 'hidden' } : undefined}
       onMouseMove={reveal}
       onClick={reveal}
       // Double-click the picture for full screen, like the movie player.
       {...pictureDoubleClick}
     >
       <div
+        data-controls=""
         hidden={blocked}
         className={`absolute inset-x-0 top-0 z-10 items-center gap-5 bg-gradient-to-b from-black/85 to-transparent px-[4%] pb-16 pt-6 transition-opacity ${blocked ? 'hidden' : 'flex'} ${chromeOpacity} ${show ? '' : 'pointer-events-none has-[:focus-visible]:pointer-events-auto'}`}
       >
@@ -263,6 +269,7 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
         )
       )}
       <div
+        data-controls=""
         hidden={blocked}
         className={`group/live-chrome pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-[4%] pb-7 pt-20 transition-opacity ${blocked ? 'hidden' : chromeOpacity}`}
       >

@@ -21,6 +21,7 @@ pub const EVENT_FILE_LOADED: c_int = 8;
 pub const EVENT_PROPERTY_CHANGE: c_int = 22;
 pub const EVENT_IDLE: c_int = 11;
 pub const EVENT_PLAYBACK_RESTART: c_int = 21;
+pub const EVENT_VIDEO_RECONFIG: c_int = 17;
 
 // mpv_end_file_reason
 pub const END_FILE_REASON_ERROR: c_int = 4;

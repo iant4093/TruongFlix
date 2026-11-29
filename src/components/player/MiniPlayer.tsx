@@ -51,10 +51,12 @@ function Mini({ session }: { session: PlaybackSession }) {
   const press = useRef<Press | null>(null);
   const swallowClick = useRef(false);
   const stopGlide = useRef<(() => void) | null>(null);
+  const stopWatchingRelease = useRef<(() => void) | null>(null);
 
   useEffect(
     () => () => {
       stopGlide.current?.();
+      stopWatchingRelease.current?.();
       useMiniLayout.setState({ free: null });
     },
     [],
@@ -83,17 +85,48 @@ function Mini({ session }: { session: PlaybackSession }) {
     };
   };
 
+  /** Forgets a press that ended where the frame couldn't see it (not a click, not a drop). */
+  const dropPress = () => {
+    stopWatchingRelease.current?.();
+    const p = press.current;
+    press.current = null;
+    if (p?.dragging) setDragging(false);
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || press.current) return;
+    if (e.button !== 0) return;
+    // A press still on record is stale (its release was missed): this one replaces it.
+    if (press.current) dropPress();
     // Caught mid-glide: carry on from where it is now.
     const origin = miniFramePosition();
     stopGlide.current?.();
     press.current = { id: e.pointerId, start: { x: e.clientX, y: e.clientY }, origin, dragging: false };
+    // Capture is taken only once it's a drag, so a press let go off the frame before that never
+    // reaches the frame's own handlers: hear about it from the window instead.
+    const id = e.pointerId;
+    const onWindowEnd = (ev: PointerEvent) => {
+      if (ev.pointerId !== id || press.current?.id !== id || press.current.dragging) return;
+      dropPress();
+    };
+    window.addEventListener('pointerup', onWindowEnd);
+    window.addEventListener('pointercancel', onWindowEnd);
+    stopWatchingRelease.current = () => {
+      window.removeEventListener('pointerup', onWindowEnd);
+      window.removeEventListener('pointercancel', onWindowEnd);
+      stopWatchingRelease.current = null;
+    };
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
+    // No button down: the release happened somewhere we didn't hear about, and hovering over the
+    // frame mustn't move it.
+    if ((e.buttons & 1) === 0) {
+      if (p.dragging) onPointerEnd(e);
+      else dropPress();
+      return;
+    }
     const dx = e.clientX - p.start.x;
     const dy = e.clientY - p.start.y;
     if (!p.dragging) {
@@ -111,6 +144,7 @@ function Mini({ session }: { session: PlaybackSession }) {
   const onPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
     const p = press.current;
     if (!p || p.id !== e.pointerId) return;
+    stopWatchingRelease.current?.();
     press.current = null;
     if (!p.dragging) {
       // Pressed mid-glide and let go without dragging: finish the trip.

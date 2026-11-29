@@ -7,6 +7,7 @@ import { useLibraryStore } from '../../store/useLibraryStore';
 import { useLiveStore } from '../../services/live';
 import { closeBuiltin, dismissPrompt, enterMini, retuneLive, tickWebLive, toggleFullscreen } from '../../services/player';
 import { useMiniVideoRect } from '../../services/miniLayout';
+import { useResizeSettling } from '../../services/resizeSettle';
 import { isPlayerShortcut } from '../player/shortcuts';
 import Spinner from '../common/Spinner';
 import LiveWebFrame, { type WebFrameStatus } from './LiveWebFrame';
@@ -29,6 +30,7 @@ export default function LiveWebPlayer({ session }: { session: LivePlayerSession 
   const [attempt, setAttempt] = useState(0);
   const [picking, setPicking] = useState(false);
   const rect = useMiniVideoRect();
+  const settling = useResizeSettling();
   const { active: visible, wake: reveal } = useIdle();
   const blocked = !!prompt;
   const showFrame = !blocked && !paused;
@@ -114,7 +116,9 @@ export default function LiveWebPlayer({ session }: { session: LivePlayerSession 
         />
       )}
       {!mini && (
-        <>
+        // While the window settles into a new size only the controls hide: the channel's frame
+        // keeps showing (hiding it blanked the picture on every full-screen switch and resize).
+        <div data-web-controls="" className="contents" style={settling ? { visibility: 'hidden' } : undefined}>
           {showFrame && status === 'loading' && (
             <div role="status" aria-label="Loading channel" className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <Spinner className="h-12 w-12" />
@@ -213,7 +217,7 @@ export default function LiveWebPlayer({ session }: { session: LivePlayerSession 
               </div>
             )
           )}
-        </>
+        </div>
       )}
     </div>
   );
