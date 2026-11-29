@@ -583,17 +583,54 @@ async fn restores_a_partial_backup_and_ignores_what_it_doesnt_know() {
 
     let (other, mut db) = Computer::new(Some("b")).await;
     let playlists = dump(&mut db, "music_playlists").await;
+    let mine = settings_of(&mut db).await;
     db.close().await.unwrap();
     other.restore(&file, Vec::new(), &[]).await.unwrap();
     let mut db = other.db().await;
     let after = settings_of(&mut db).await;
     assert_eq!(after.get("subtitle_language").map(String::as_str), Some("fr"));
-    // Settings the backup doesn't have take their defaults (no row).
-    assert_eq!(after.get("music_directories"), None);
+    // Settings the backup doesn't have take their defaults (no row)...
+    assert_eq!(after.get("torrent_movies_dir"), None);
+    // ...except those of Music and Games, whose data the backup doesn't have: their songs and games
+    // stay here, and so do their folders (without them the next scan would remove every song).
+    assert_eq!(after.get("music_directories"), mine.get("music_directories"));
+    assert_eq!(after.get("music_download_dir"), mine.get("music_download_dir"));
+    assert_eq!(after.get("games_install_dir"), mine.get("games_install_dir"));
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM profiles").fetch_one(&mut db).await.unwrap(), "Saved profile");
     // Tables the backup doesn't have stay as they are here.
     assert_eq!(dump(&mut db, "music_playlists").await, playlists);
     assert!(!has_table(&mut db, "main", "future_feature").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_backup_with_music_and_games_restores_onto_a_computer_that_never_opened_them() {
+    let (old, mut db) = Computer::new(Some("a")).await;
+    let mut tables = BTreeMap::new();
+    for table in manifest().tables.optional.iter().map(String::as_str) {
+        tables.insert(table, dump(&mut db, table).await);
+    }
+    db.close().await.unwrap();
+    let file = old.path().join("Setup.truongflix-backup");
+    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+
+    // A fresh install restored from the welcome step: Music and Games haven't made their tables yet.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let db = fixture(path).await;
+    db.close().await.unwrap();
+    stage(path, &file, Vec::new()).await.unwrap();
+    apply_restore(path, &path.join(PENDING), &[], None).await.unwrap();
+    let mut db = connect(&path.join(DB), false, false).await.unwrap();
+    for (table, rows) in &tables {
+        assert!(has_table(&mut db, "main", table).await.unwrap(), "{table} wasn't made");
+        assert_eq!(&dump(&mut db, table).await, rows, "table {table} didn't come back");
+    }
+    assert_eq!(settings_of(&mut db).await.get("music_directories"), Some(&value("folders", "music_directories", "a")));
+    // Made as the backup had them, constraints included (the app relies on them).
+    let duplicate = sqlx::query("INSERT INTO music_tracks (file_path, file_mtime) VALUES ('/a/music_directories/Album/01.flac', 1)")
+        .execute(&mut db)
+        .await;
+    assert!(duplicate.is_err());
 }
 
 #[tokio::test]

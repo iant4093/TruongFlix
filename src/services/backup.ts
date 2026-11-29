@@ -32,6 +32,22 @@ export function exportBackup(path: string, includeSecrets: boolean) {
   return invoke('backup_export', { path, includeSecrets, local: carriedPrefs() });
 }
 
+/**
+ * Makes Music's and Games' tables (as this version has them) before a backup is checked and
+ * restored. On a computer that never opened them, as when restoring from the welcome step, their
+ * data would otherwise have no table here; if this fails the restore makes them from the backup.
+ * Loaded on demand: this module runs before the app's modules may load (see `finishRestore`).
+ */
+export async function prepareRestore() {
+  try {
+    const [{ musicDb }, { migrateGamesDb }, { getDb }] = await Promise.all([import('./musicdb'), import('../games/library'), import('./db')]);
+    await musicDb();
+    await migrateGamesDb(await getDb());
+  } catch {
+    // The restore makes them from the backup.
+  }
+}
+
 let finished: Promise<Restored | null> | null = null;
 
 /**
