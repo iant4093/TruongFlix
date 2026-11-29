@@ -22,6 +22,7 @@ import { button } from './ui';
 import { isPlayerShortcut } from '../player/shortcuts';
 import LiveWebFrame, { type WebFrameStatus } from './LiveWebFrame';
 import useIdle, { isCursorNudge, useHideFrameCursor } from '../../hooks/useIdle';
+import { useResizeSettling } from '../../services/resizeSettle';
 
 function box(node: HTMLDivElement | null) {
   if (!node) return;
@@ -45,6 +46,7 @@ export default function LiveMultiview({ session }: { session: LivePlayerSession 
   const primaryError = useLiveStore((s) => s.playbackError);
   const secondary = useLiveStore((s) => s.multiviewState);
   const webPaused = useLiveStore((s) => s.webPaused);
+  const settling = useResizeSettling();
   const panes = livePanes(session);
   const refs = useRef<(HTMLDivElement | null)[]>([]);
   const natives = panes.flatMap((pane, index) => (pane.web ? [] : [index]));
@@ -231,7 +233,9 @@ export default function LiveMultiview({ session }: { session: LivePlayerSession 
   const wakeOnMove = (event: { clientX: number; clientY: number }) => {
     if (!isCursorNudge(event)) wake();
   };
-  const fade = `transition-opacity duration-300 ${show ? 'opacity-100' : 'pointer-events-none opacity-0'}`;
+  // While the window settles into a new size the bars hide (they'd flash and jump with each
+  // step); the panes, web frames among them, keep showing.
+  const fade = `transition-opacity duration-300 ${show ? 'opacity-100' : 'pointer-events-none opacity-0'} ${settling ? 'invisible' : ''}`;
   const grid = panes.length > 2;
 
   return (

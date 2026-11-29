@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -11,6 +11,8 @@ import { checkChannels, importPlaylist, parseWebList, useLiveStore, webPlayerUrl
 import { isPlayingVideo, playLive } from '../src/services/player';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import LivePlayer from '../src/components/live/LivePlayer';
+import PlayerScreen from '../src/components/player/PlayerScreen';
+import { resizeSettle } from '../src/services/resizeSettle';
 import type { LivePlayerSession } from '../src/types/live';
 
 const list = {
@@ -231,6 +233,45 @@ it('starts multiview from the player with the playing channel first', async () =
   await act(async () => watch.click());
   const next = useLibraryStore.getState().playerSession as LivePlayerSession;
   expect([next.title, next.multiview?.title]).toEqual(['ABC', 'From base']);
+});
+
+describe('while the window settles into a new size', () => {
+  /** Whether the element or one of its ancestors is visibility:hidden. */
+  const hidden = (el: Element | null): boolean =>
+    !!el && ((el as HTMLElement).style?.visibility === 'hidden' || el.classList.contains('invisible') || hidden(el.parentElement));
+  afterEach(() => act(() => resizeSettle.end()));
+
+  it('hides a web channel’s controls but keeps its picture', async () => {
+    const source = await webSource();
+    await playLive({ playlist: source, channel: source.channels[0], key: 'a' });
+    render(<PlayerScreen />);
+    act(() => resizeSettle.begin());
+    expect(hidden(screen.getByTitle('ABC live'))).toBe(false);
+    expect(hidden(screen.getByLabelText('Back to Live TV'))).toBe(true);
+    act(() => resizeSettle.end());
+    expect(hidden(screen.getByLabelText('Back to Live TV'))).toBe(false);
+  });
+
+  it('keeps it showing in the mini player too', async () => {
+    const source = await webSource();
+    await playLive({ playlist: source, channel: source.channels[0], key: 'a' });
+    useLibraryStore.setState({ playerMini: true });
+    render(<PlayerScreen />);
+    act(() => resizeSettle.begin());
+    expect(hidden(screen.getByTitle('ABC live'))).toBe(false);
+  });
+
+  it('keeps multiview web panes showing and hides the bars', async () => {
+    const source = await webSource();
+    await playLive({ playlist: source, channel: source.channels[0], key: 'a' }, undefined, undefined, [
+      { match: { playlist: source, channel: source.channels[1], key: 'b' } },
+    ]);
+    render(<PlayerScreen />);
+    act(() => resizeSettle.begin());
+    expect(hidden(screen.getByTitle('ABC live'))).toBe(false);
+    expect(hidden(screen.getByTitle('From base live'))).toBe(false);
+    expect(hidden(screen.getByLabelText('Back to Live TV'))).toBe(true);
+  });
 });
 
 it('paints web panes and the empty fourth cell solid so the desktop never shows through', async () => {

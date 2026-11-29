@@ -76,16 +76,25 @@ export default function PlayerScreen() {
   const library = session && session.target.type !== 'live' ? (session as PlayerSession) : null;
   useAutoAdvance(library);
   useScrubThumbnails(library);
-  // Going full screen: the controls stay hidden until the window has its final size, then show
-  // once in place (they used to flash and jump with each step of the resize).
+  return (
+    <AnimatePresence>
+      {session && (library
+        ? !mini && <SettlingChrome key="player"><PlayerChrome session={library} /></SettlingChrome>
+        : <LivePlayer key="live-player" session={session as LivePlayerSession} />)}
+    </AnimatePresence>
+  );
+}
+
+/**
+ * Going full screen: the movie player's controls stay hidden until the window has its final
+ * size, then show once in place (they used to flash and jump with each step of the resize).
+ * Only controls are hidden this way: the live players hide their own, never a web channel's frame.
+ */
+function SettlingChrome({ children }: { children: ReactNode }) {
   const settling = useResizeSettling();
   return (
     <div className="contents" style={settling ? { visibility: 'hidden' } : undefined}>
-      <AnimatePresence>
-        {session && (library
-          ? !mini && <PlayerChrome key="player" session={library} />
-          : <LivePlayer key="live-player" session={session as LivePlayerSession} />)}
-      </AnimatePresence>
+      {children}
     </div>
   );
 }
