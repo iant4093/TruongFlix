@@ -4,16 +4,26 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useModalDialog } from '../../hooks/useModalDialog';
 import { runScan } from '../../services/scanner';
-import { FolderList } from '../common/SetupControls';
+import { FolderList, TmdbKeyField } from '../common/SetupControls';
 import { Wordmark } from '../layout/Navbar';
 import BackupSettings from '../settings/BackupSettings';
+import { BUILT_IN } from '../../services/builtInKeys';
 
-const STEPS = ['welcome', 'folders'] as const;
-type Step = (typeof STEPS)[number];
+type Step = 'welcome' | 'folders' | 'tmdb';
+
+/**
+ * The setup steps. Video folders need a TMDB key (setup opens again at launch without one), and
+ * the app's own is built in, so setup asks for one only in a build without it (`BUILT_IN` empty,
+ * as when VITE_TMDB_API_KEY isn't set) and when there's no key of the user's own either.
+ */
+export function setupSteps(hasVideoFolders: boolean, appKey: string): Step[] {
+  return hasVideoFolders && !appKey.trim() ? ['welcome', 'folders', 'tmdb'] : ['welcome', 'folders'];
+}
 
 /** First-run setup: media folders → first scan. The app's own TMDB and OpenSubtitles keys are
  *  built in (see services/builtInKeys), and the built-in player needs nothing set up (an installed
- *  VLC is found by itself when asked for); keys of one's own and VLC are in Settings. */
+ *  VLC is found by itself when asked for); keys of one's own and VLC are in Settings. A build
+ *  without the built-in TMDB key asks for one after the folders. */
 export default function OnboardingModal() {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
@@ -22,26 +32,35 @@ export default function OnboardingModal() {
   const [step, setStep] = useState<Step>('welcome');
   const [dirs, setDirs] = useState<string[]>(settings.media_directories);
   const [musicDirs, setMusicDirs] = useState<string[]>(settings.music_directories ?? []);
+  // The key the app runs with as setup opens: the user's own, else the built-in one (see
+  // withBuiltInKeys). Kept as it was, so saving a key here doesn't change the steps under it.
+  const [appKey] = useState(() => settings.tmdb_api_key || BUILT_IN.tmdb_api_key);
+  const [apiKey, setApiKey] = useState('');
+  const [keyOk, setKeyOk] = useState(false);
   const [saving, setSaving] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const present = useIsPresent();
   useModalDialog(dialog, { onClose: () => setRestoreOpen(false), active: present, priority: 80 });
 
-  const idx = STEPS.indexOf(step);
-  const next = () => setStep(STEPS[Math.min(idx + 1, STEPS.length - 1)]);
-  const back = () => setStep(STEPS[Math.max(idx - 1, 0)]);
+  const steps = setupSteps(dirs.length > 0, appKey);
+  const idx = Math.max(0, steps.indexOf(step));
+  const last = idx === steps.length - 1;
+  const next = () => setStep(steps[Math.min(idx + 1, steps.length - 1)]);
+  const back = () => setStep(steps[Math.max(idx - 1, 0)]);
 
   const finish = async () => {
     setSaving(true);
-    await updateSettings({ media_directories: dirs, music_directories: musicDirs });
+    const key = steps.includes('tmdb') ? { tmdb_api_key: apiKey.trim() } : {};
+    await updateSettings({ media_directories: dirs, music_directories: musicDirs, ...key });
     setSaving(false);
     setOpen(false);
     void runScan();
   };
 
   // Video, music or both: either is enough to start.
-  const canContinue = step === 'folders' ? dirs.length > 0 || musicDirs.length > 0 : true;
+  const canContinue =
+    step === 'folders' ? dirs.length > 0 || musicDirs.length > 0 : step === 'tmdb' ? keyOk && !!apiKey.trim() : true;
 
   return (
     <motion.div
@@ -100,7 +119,7 @@ export default function OnboardingModal() {
 
             {step === 'folders' && (
               <div className="space-y-5">
-                <StepHeader n={1} title="Choose your folders" />
+                <StepHeader n={1} of={steps.length - 1} title="Choose your folders" />
                 <p className="text-nf-secondary">
                   Pick the folders that hold your movies, shows and music. Messy file names are fine: TruongFlix will
                   figure them out. You can add more later in Settings.
@@ -120,6 +139,24 @@ export default function OnboardingModal() {
                 </div>
               </div>
             )}
+
+            {step === 'tmdb' && (
+              <div className="space-y-5">
+                <StepHeader n={2} of={steps.length - 1} title="Connect to TMDB" />
+                <p className="text-nf-secondary">
+                  TruongFlix uses The Movie Database to fetch posters, backdrops, title logos, cast and episode details.
+                  Paste your free API key below.
+                </p>
+                <TmdbKeyField
+                  value={apiKey}
+                  onChange={(v) => {
+                    setApiKey(v);
+                    setKeyOk(false);
+                  }}
+                  onValidated={setKeyOk}
+                />
+              </div>
+            )}
           </motion.div>
         </AnimatePresence>
 
@@ -129,11 +166,11 @@ export default function OnboardingModal() {
               <ChevronLeft className="h-4 w-4" /> Back
             </button>
             <div className="flex items-center gap-1.5">
-              {STEPS.length > 2 && STEPS.slice(1).map((s) => (
+              {steps.length > 2 && steps.slice(1).map((s) => (
                 <span key={s} className={`h-1.5 rounded-full transition-all ${s === step ? 'w-6 bg-nf-red' : 'w-1.5 bg-white/25'}`} />
               ))}
             </div>
-            {step === 'folders' ? (
+            {last ? (
               <button onClick={finish} disabled={!canContinue || saving} className="nf-btn-red">
                 Build My Library
               </button>
@@ -149,12 +186,12 @@ export default function OnboardingModal() {
   );
 }
 
-function StepHeader({ n, title, optional }: { n: number; title: string; optional?: boolean }) {
+function StepHeader({ n, of, title, optional }: { n: number; of: number; title: string; optional?: boolean }) {
   return (
     <div>
-      {STEPS.length > 2 && (
+      {of > 1 && (
         <div className="text-xs font-semibold uppercase tracking-widest text-nf-muted">
-          Step {n} of {STEPS.length - 1}{optional ? ' · Optional' : ''}
+          Step {n} of {of}{optional ? ' · Optional' : ''}
         </div>
       )}
       <h2 className="mt-1 text-3xl font-bold">{title}</h2>
