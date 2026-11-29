@@ -285,6 +285,29 @@ describe('switching to and from the mini player', () => {
     expect(miniRect()).toMatchObject(cornerPosition('top-right', { width: 1024, height: 768 }));
   });
 
+  it('never moves the video into the corner after expanding right after shrinking', async () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    let finishFull = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'player_layout' && (args as { rect?: unknown }).rect === null) await new Promise<void>((r) => (finishFull = r));
+    });
+    const entering = enterMini();
+    await act(async () => {});
+    expect(useLibraryStore.getState().playerMini).toBe(true);
+    // Expanded before the page painted: the video is going back to full-window...
+    const expanding = exitMini();
+    await act(async () => {});
+    // ...when the shrink's wait for the paint ends (playerMini is still true until it's done).
+    for (let i = 0; i < 3; i++) frames.splice(0).forEach((cb) => cb(0));
+    await act(async () => entering);
+    finishFull();
+    await act(async () => expanding);
+    const layouts = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'player_layout');
+    expect(layouts).toEqual([['player_layout', { rect: null }]]);
+    expect(useLibraryStore.getState().playerMini).toBe(false);
+  });
+
   it('puts the video back full-size before the page turns see-through', async () => {
     useLibraryStore.setState({ playerMini: true });
     const miniWhenCalled: boolean[] = [];
