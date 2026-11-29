@@ -32,6 +32,8 @@ const song = (path: string, n: number, album: string): MusicFile => ({
 /** Files on disk, and what the Rust side was asked to do. */
 const disk = new Set<string>();
 const trash = new Map<string, string[]>();
+/** Paths where another file now is. */
+const blocked = new Set<string>();
 let failMove = false;
 
 function fakeRust() {
@@ -46,10 +48,15 @@ function fakeRust() {
         return { entry_dir: entry, items: paths.map((p, i) => ({ from: p, to: `${entry}\\${i}\\${p.split('\\').pop()}` })), size_bytes: 1000 * paths.length };
       }
       case 'restore_trash': {
-        const paths = trash.get(args.entryDir as string) ?? [];
-        for (const p of paths) disk.add(p);
-        trash.delete(args.entryDir as string);
-        return { restored: paths.length, conflicts: [] };
+        // As restore_trash does: what's still in the entry comes back, unless something else took its place.
+        const entry = args.entryDir as string;
+        const left = trash.get(entry) ?? [];
+        const conflicts = left.filter((p) => blocked.has(p));
+        const back = left.filter((p) => !blocked.has(p));
+        for (const p of back) disk.add(p);
+        if (conflicts.length) trash.set(entry, conflicts);
+        else trash.delete(entry);
+        return { restored: back.length, restored_items: back, conflicts };
       }
       case 'purge_trash':
         trash.delete(args.entryDir as string);
@@ -66,6 +73,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   disk.clear();
   trash.clear();
+  blocked.clear();
   failMove = false;
   fakeRust();
 });
@@ -139,6 +147,37 @@ describe('deleting music', () => {
     expect(await trashRows()).toEqual([]);
     // The next scan finds the files where they were and changes nothing.
     expect(await mdb.musicFileIndex()).toSatisfy((index: Map<string, unknown>) => neon.every((p) => index.has(p)));
+  });
+
+  it('a restore tried again after a conflict brings each song back once', async () => {
+    const { mdb, id, album, deleteMusic, files, toast } = await setup();
+    await mdb.recordPlay(1, id(2), 4000);
+    expect(await deleteMusic({ kind: 'album', albumId: album.id })).toBe(true);
+    // Another file sits where Song 1 was: the other two come back, Song 1 stays in Recently deleted.
+    blocked.add(neon[0]);
+    await files.restoreTrash((await files.listTrash())[0]);
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('already exists there'), 'error');
+    let now = await mdb.loadMusic(1);
+    expect(now.tracks.map((t) => t.title).sort()).toEqual(['Song 2', 'Song 3', 'Song 4']);
+    expect(await trashRows()).toHaveLength(1);
+    // Moved out of the way, and tried again: Song 1 comes back; Song 2 isn't given its play twice.
+    blocked.clear();
+    await files.restoreTrash((await files.listTrash())[0]);
+    now = await mdb.loadMusic(1);
+    const back = (n: number) => now.tracks.find((t) => t.title === `Song ${n}`)!;
+    expect(now.tracks).toHaveLength(4);
+    expect(back(1).plays).toBe(2);
+    expect(back(2).plays).toBe(1);
+    expect(back(2).favourite).toBe(true);
+    expect(await trashRows()).toEqual([]);
+  });
+
+  it('a play given back twice is counted once', async () => {
+    const { mdb, id } = await setup();
+    const snap = await mdb.musicTrashSnapshot([id(1)]);
+    await mdb.restoreMusicSnapshot(snap);
+    await mdb.restoreMusicSnapshot(snap);
+    expect((await mdb.loadMusic(1)).tracks.find((t) => t.title === 'Song 1')!.plays).toBe(2);
   });
 
   it('a song leaves the library and its playlists; deleting it for good removes only the entry', async () => {

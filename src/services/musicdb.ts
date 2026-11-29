@@ -412,8 +412,13 @@ async function songStates(db: Database, tracks: SongRef[], list: string, ids: nu
  * still exist (at the end of one that changed meanwhile), and a pinned album.
  */
 async function applySongState(db: Database, track: { id: number; album_id: number }, state: Partial<MissingSong>) {
+  // A play already there (given back once before) isn't counted twice.
   for (const p of state.plays ?? []) {
-    await db.execute('INSERT INTO music_plays (profile_id, track_id, played_at, seconds) VALUES ($1, $2, $3, $4)', [p.profile_id, track.id, p.played_at, p.seconds]);
+    await db.execute(
+      `INSERT INTO music_plays (profile_id, track_id, played_at, seconds) SELECT $1, $2, $3, $4
+       WHERE NOT EXISTS (SELECT 1 FROM music_plays WHERE profile_id = $1 AND track_id = $2 AND played_at = $3)`,
+      [p.profile_id, track.id, p.played_at, p.seconds],
+    );
   }
   for (const fav of state.favourites ?? []) {
     await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) VALUES ($1, $2, $3)', [fav.profile_id, track.id, fav.added_at]);
@@ -516,14 +521,16 @@ export async function musicTrashSnapshot(ids: number[]): Promise<MusicTrashSnaps
 /**
  * Puts restored songs back as they were: on their album (made again if it went), with their tags,
  * cover and lyrics, plays, favourites, places in playlists and a pinned album. A song a scan already
- * found again keeps its row and gets its history back. Returns how many came back.
+ * found again keeps its row and gets its history back. `only`: the songs whose files came back
+ * (all when not given). Returns how many came back.
  */
-export async function restoreMusicSnapshot(snap: MusicTrashSnapshot): Promise<number> {
+export async function restoreMusicSnapshot(snap: MusicTrashSnapshot, only?: (path: string) => boolean): Promise<number> {
   const db = await musicDb();
   const artists = new Map<string, number>();
   const albums = new Map<string, number>();
   let restored = 0;
   for (const { row, state, lyrics } of snap.songs) {
+    if (only && !only(row.file_path)) continue;
     const { id: _id, artist_name, album_title, album_artist_name, ...columns } = row;
     const artistId = await ensureArtist(db, artists, artist_name);
     const albumId = await ensureAlbum(db, albums, album_title, await ensureArtist(db, artists, album_artist_name), row.created_at);
