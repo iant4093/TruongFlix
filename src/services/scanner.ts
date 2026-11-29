@@ -8,7 +8,7 @@ import { startBackgroundAnalysis } from './enrich';
 import { reconnectOfflineShares, refreshShares } from './nas';
 import { createReloadThrottle } from './libraryReload';
 import { runMusicScan } from './music';
-import { folderIds, heldRoots, knownFolderIds, rememberFolderIds } from './libraryRoots';
+import { folderIds, heldRoots, knownFolders, rememberFolderIds } from './libraryRoots';
 import { imdbSyncDue, syncImdbRatings } from './imdb';
 import { guessSeasonEpisode, parseVideoFile, toRawFile } from './parser';
 import * as tmdb from './tmdb';
@@ -243,7 +243,7 @@ export async function runScan(opts: ScanOptions = {}) {
     const files = walk.files.filter((f) => !inMusic(f.file_path));
     if (walk.unreadable.length) console.warn('[scan] could not read', walk.unreadable.slice(0, 20));
     // Which folder each media folder is, to tell deleted files from a swapped or unmounted disk.
-    const [ids, knownIds] = await Promise.all([folderIds(roots), knownFolderIds()]);
+    const [ids, known] = await Promise.all([folderIds(roots), knownFolders()]);
 
     setScan({ phase: 'diffing', message: `Found ${files.length} videos` });
     const [index, hints, protectedTorrentPaths] = await Promise.all([
@@ -258,19 +258,24 @@ export async function runScan(opts: ScanOptions = {}) {
     // Nor for files in a folder that couldn't be read this time (a share dropping out mid-scan).
     const goneMovies: string[] = [];
     const goneEpisodes: string[] = [];
-    const missing = [...index].filter(
-      ([path]) => !onDisk.has(path) && !protectedTorrentPaths.has(path) && !offline.some((r) => isUnder(path, r)) && !walk.unreadable.some((u) => path === u || isUnder(path, u)),
+    // Entries this scan can judge: not a stream-cached or still-downloading torrent file, not in a
+    // folder that's offline or couldn't be read.
+    const judged = [...index.keys()].filter(
+      (path) => !protectedTorrentPaths.has(path) && !offline.some((r) => isUnder(path, r)) && !walk.unreadable.some((u) => path === u || isUnder(path, u)),
     );
+    const missing = judged.filter((path) => !onDisk.has(path)).map((path) => [path, index.get(path)!] as const);
     // A folder where every title vanished at once is emptied only when it's still the folder they
     // were in: an empty mount point or a different disk on the same letter isn't a clear-out. A full
     // rescan the user asked for empties it anyway.
+    const lostIn = (r: string) => missing.filter(([p]) => isUnder(p, r)).length;
     const suspicious = heldRoots(
       roots,
-      (r) => [...index.keys()].filter((p) => isUnder(p, r)).length,
-      (r) => missing.filter(([p]) => isUnder(p, r)).length,
+      (r) => judged.filter((p) => isUnder(p, r)).length,
+      lostIn,
       ids,
-      knownIds,
+      known.ids,
       !!opts.force,
+      known.held,
     );
     if (suspicious.length) console.warn('[scan] not removing titles from', suspicious);
     // Files moved or renamed since the last scan keep their entry (and watch history) at the new path.
@@ -297,7 +302,8 @@ export async function runScan(opts: ScanOptions = {}) {
       await db.rememberMissingMedia(goneMovies, goneEpisodes);
       await db.deleteMediaPaths(goneMovies, goneEpisodes);
     }
-    await rememberFolderIds(roots, ids, (r) => files.some((f) => isUnder(f.file_path, r))).catch((e) => console.warn('[scan] folder ids', e));
+    const heldNow = new Map(suspicious.map((r) => [r, lostIn(r)]));
+    await rememberFolderIds(roots, ids, (r) => files.some((f) => isUnder(f.file_path, r)), Date.now(), heldNow).catch((e) => console.warn('[scan] folder ids', e));
     // Files deleted before and now back are put back as they were (no matching again).
     const back = await db.restoreMissingMedia(files.filter((f) => !index.has(f.file_path)));
     for (const b of back) index.set(b.path, { type: b.type, id: b.id, mtime: b.mtime, size: b.size });

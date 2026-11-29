@@ -102,6 +102,19 @@ describe('which folders may be emptied', () => {
     expect(heldRoots(['D:\\Music'], had, all, ids('disk2-folder1'), was, true)).toEqual([]);
   });
 
+  it('keeps holding a folder while the items it held are all still missing', async () => {
+    const { heldRoots } = await import('../src/services/libraryRoots');
+    const ids = (id: string) => new Map([['D:\\Music', { id, home: false }]]);
+    const was = new Map([['d:/music', 'disk1-folder7']]);
+    const heldBefore = new Map([['d:/music', 30]]);
+    // The other disk's 10 songs joined the library meanwhile: the 30 are still all missing.
+    expect(heldRoots(['D:\\Music'], () => 40, () => 30, ids('disk2-folder1'), was, false, heldBefore)).toEqual(['D:\\Music']);
+    // Some came back: the library's folder again, what's still missing goes.
+    expect(heldRoots(['D:\\Music'], () => 40, () => 12, ids('disk2-folder1'), was, false, heldBefore)).toEqual([]);
+    // The old disk is back.
+    expect(heldRoots(['D:\\Music'], () => 40, () => 10, ids('disk1-folder7'), was, false, heldBefore)).toEqual([]);
+  });
+
   it('never drops songs of a folder that is offline', async () => {
     const { goneMusicPaths } = await import('../src/services/music');
     const album = Array.from({ length: 30 }, (_, i) => `E:\\Music\\${i}.mp3`);
@@ -162,6 +175,25 @@ describe('music', () => {
     // An empty mount point, or another disk on D:, at the same path.
     disk.folders.set(ROOT, { id: 'vol2-f1' });
     disk.songs.clear();
+    await music.runMusicScan({ quiet: true });
+    expect((await mdb.loadMusic(1)).tracks).toHaveLength(25);
+  });
+
+  it('keeps the songs of a swapped disk scan after scan, and its songs join them', async () => {
+    const { music, mdb } = await setup();
+    // Another disk on D:, with songs of its own in the music folder.
+    disk.folders.set(ROOT, { id: 'vol2-f1' });
+    disk.songs.clear();
+    const other = Array.from({ length: 3 }, (_, i) => `${ROOT}\\Other\\Album\\${i + 1}.mp3`);
+    other.forEach((p, i) => disk.songs.set(p, { ...song(p, 100 + i), artist: 'Other', album_artist: 'Other', album: 'Album' }));
+    for (let scan = 0; scan < 3; scan++) {
+      await music.runMusicScan({ quiet: true });
+      expect((await mdb.loadMusic(1)).tracks).toHaveLength(28);
+    }
+    // The library's disk is back: its songs are all there; the other disk's are gone with it.
+    disk.folders.set(ROOT, { id: 'vol1-f42' });
+    disk.songs.clear();
+    paths.forEach((p, i) => disk.songs.set(p, song(p, i + 1)));
     await music.runMusicScan({ quiet: true });
     expect((await mdb.loadMusic(1)).tracks).toHaveLength(25);
   });
@@ -299,6 +331,32 @@ describe('movies and TV', () => {
     disk.videos.clear();
     await scanner.runScan({ quiet: true });
     expect((await rows()).movies).toHaveLength(26);
+    expect((await rows()).episodes).toHaveLength(2);
+  });
+
+  it('keeps the titles of a swapped disk on the scans after the first', async () => {
+    const { scanner, rows } = await setup();
+    // Another disk on D:, with a video of its own in the folder.
+    disk.folders.set(ROOT, { id: 'vol5-f1' });
+    disk.videos.clear();
+    const stranger = `${ROOT}\\Stranger (2001)\\Stranger.mkv`;
+    disk.videos.set(stranger, video(stranger, 42));
+    for (let scan = 0; scan < 3; scan++) {
+      await scanner.runScan({ quiet: true });
+      expect((await rows()).movies).toContain(moviePath);
+      expect((await rows()).episodes).toHaveLength(2);
+    }
+  });
+
+  it('a download in progress in the folder does not lift the hold', async () => {
+    const { scanner, rows, conn_ } = await setup();
+    const partial = `${ROOT}\\Arrival (2016)\\Arrival.mkv`;
+    await conn_.execute("INSERT INTO movies (tmdb_id, file_path, raw_filename, file_mtime, file_size, title) VALUES (329865, $1, 'Arrival.mkv', 7, 1, 'Arrival')", [partial]);
+    await conn_.execute("INSERT INTO torrents (info_hash, name, source, mode, save_path, file_paths) VALUES ('abc', 'Arrival', 'magnet:', 'download', $1, $2)", [ROOT, JSON.stringify([partial])]);
+    disk.folders.set(ROOT, { id: 'vol5-f1' });
+    disk.videos.clear();
+    await scanner.runScan({ quiet: true });
+    expect((await rows()).movies).toHaveLength(27);
     expect((await rows()).episodes).toHaveLength(2);
   });
 
