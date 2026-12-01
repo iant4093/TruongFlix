@@ -1,6 +1,5 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { closeBuiltin } from './player';
@@ -72,7 +71,7 @@ export async function installUpdate(onProgress: (downloaded: number, total: numb
     else if (event.event === 'Progress') downloaded += event.data.chunkLength;
     onProgress(downloaded, total);
   });
-  await relaunch();
+  await invoke('restart_app_after_update');
 }
 
 /** Startup check (at most once a day) that surfaces a toast when a new version exists. */

@@ -1,6 +1,6 @@
 mod audio;
-mod backup;
 mod background;
+mod backup;
 mod cast;
 mod files;
 #[cfg(windows)]
@@ -10,18 +10,18 @@ mod live;
 mod media;
 mod music;
 mod music_catalog;
-mod playlist_reader;
-mod playlists;
 mod nas;
 mod nowplaying;
 mod player;
+mod playlist_reader;
+mod playlists;
 mod power;
 mod remote_guard;
 mod scanner;
 mod secrets;
+mod soulseek;
 mod source_blocker;
 mod source_browser;
-mod soulseek;
 mod stream;
 mod subsync;
 mod subtitles;
@@ -49,7 +49,9 @@ use tauri::Manager;
 /// file on PATH or in the working folder is never run instead.
 #[cfg(windows)]
 pub(crate) fn windows_dir() -> std::path::PathBuf {
-    std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into())
+    std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| r"C:\Windows".into())
 }
 
 #[cfg(windows)]
@@ -63,9 +65,10 @@ fn startup_autoplay() -> Option<String> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    std::env::var("TRUONGFLIX_AUTOPLAY").ok().filter(|p| std::path::Path::new(p).is_file())
+    std::env::var("TRUONGFLIX_AUTOPLAY")
+        .ok()
+        .filter(|p| std::path::Path::new(p).is_file())
 }
-
 
 /// The updater only reports "no valid release JSON" when the feed fails, so this fetches the feed
 /// itself to tell the user what actually happened (offline, HTTP 403/404/429, …).
@@ -84,7 +87,11 @@ async fn update_feed_status(app: tauri::AppHandle) -> String {
     if url.is_empty() {
         return "no update feed is configured".into();
     }
-    let client = match reqwest::Client::builder().user_agent("tauri-updater").timeout(std::time::Duration::from_secs(15)).build() {
+    let client = match reqwest::Client::builder()
+        .user_agent("tauri-updater")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+    {
         Ok(c) => c,
         Err(e) => return e.to_string(),
     };
@@ -95,6 +102,74 @@ async fn update_feed_status(app: tauri::AppHandle) -> String {
         Err(e) if e.is_connect() => "couldn’t connect to GitHub (offline, VPN or firewall?)".into(),
         Err(e) => e.to_string(),
     }
+}
+
+/// Restarts TruongFlix after installing an update without spawning a duplicate macOS Dock icon.
+///
+/// Tauri's `relaunch()` / `app.restart()` runs `/usr/bin/open -n <bundle>` *before* the old
+/// process exits, forcing macOS Dock to open a second tile while the pinned tile is still held
+/// by the exiting PID. On macOS we wait for this PID to exit first, refresh LaunchServices, and
+/// launch the `.app` bundle with plain `/usr/bin/open` (no `-n`) so the pinned Dock tile is reused.
+#[tauri::command]
+fn restart_app_after_update(app: tauri::AppHandle) {
+    relaunch_after_update(&app);
+}
+
+fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(exe) = tauri::process::current_binary(&app.env()) {
+            if let Some(bundle_root) = macos_app_bundle_root(&exe) {
+                use std::os::unix::process::CommandExt;
+                use std::process::{Command, Stdio};
+
+                let pid = std::process::id().to_string();
+                let script = "pid=\"$1\"; app=\"$2\"; i=0; \
+                              while [ \"$i\" -lt 200 ] && kill -0 \"$pid\" 2>/dev/null; do \
+                                sleep 0.05; i=$((i + 1)); \
+                              done; \
+                              /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$app\" >/dev/null 2>&1 || true; \
+                              /usr/bin/open \"$app\"";
+                let spawned = Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(script)
+                    .arg("--")
+                    .arg(&pid)
+                    .arg(&bundle_root)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0)
+                    .spawn();
+                if spawned.is_ok() {
+                    app.cleanup_before_exit();
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+
+    app.restart();
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_bundle_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::ffi::OsStr;
+    use std::path::Component;
+
+    let macos_dir = exe.parent()?;
+    if macos_dir.components().next_back() != Some(Component::Normal(OsStr::new("MacOS"))) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.components().next_back() != Some(Component::Normal(OsStr::new("Contents"))) {
+        return None;
+    }
+    let bundle_root = contents_dir.parent()?;
+    if bundle_root.extension() != Some(OsStr::new("app")) {
+        return None;
+    }
+    Some(bundle_root.to_path_buf())
 }
 
 fn app_context() -> tauri::Context<tauri::Wry> {
@@ -116,10 +191,14 @@ pub fn run() {
             // Opening TruongFlix (or a link or file with it) while it runs in the background.
             background::show_if_hidden(app);
         }))
-        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("backup-startup").setup(|app, _| {
-            backup::restore_at_startup(app);
-            Ok(())
-        }).build())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("backup-startup")
+                .setup(|app, _| {
+                    backup::restore_at_startup(app);
+                    Ok(())
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
@@ -165,6 +244,7 @@ pub fn run() {
             live::live_web_list,
             trailer::trailer_resolve,
             update_feed_status,
+            restart_app_after_update,
             power::keep_awake,
             cast::cast_discover,
             cast::cast_start,
@@ -299,7 +379,12 @@ pub fn run() {
         .build(app_context())
         .expect("error while building TruongFlix")
         .run(|app, event| {
-            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } = &event
+            {
                 match background::close_action_now(app, label) {
                     background::CloseAction::Quit => {
                         source_browser::close_with_library(app);
