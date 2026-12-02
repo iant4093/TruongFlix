@@ -114,7 +114,7 @@ export function initGames(): Promise<void> {
     }
     await refresh();
 
-    onTorrentCompleted((t) => void onDownloadComplete(t));
+    onTorrentCompleted((t) => void onDownloadComplete(t).catch((e) => toast(errorMessage(e), 'error')));
     await listen<{ jobId: string; event: HelperEvent }>('games-job', (e) => onHelperEvent(e.payload.jobId, e.payload.event));
     await listen<{ jobId: string; progress: VerifyProgress }>('games-verify', (e) => onVerifyProgress(e.payload.jobId, e.payload.progress));
     await listen<{ gameId: string; seconds: number; error: string | null }>('games-session', (e) => void onSessionEnded(e.payload));
@@ -199,29 +199,36 @@ export async function downloadGame(req: DownloadRequest): Promise<LibraryGame> {
     choices: null,
   });
   await refresh();
-  await pollTorrents();
-  toast(`Downloading “${req.detail.title}”`, 'success');
+  const current = (await pollTorrents()).find((t) => t.infoHash === status.info_hash);
+  if (current?.finished) await onDownloadComplete(current);
+  else toast(`Downloading “${req.detail.title}”`, 'success');
   return game;
 }
 
-/** The folder holding the installer, from the finished torrent's file list. */
-function installerFolder(t: TorrentItem): string | null {
-  const setup = t.files.find((f) => /^setup.*\.exe$/i.test(f.name) && f.included);
-  if (setup) return setup.full_path.replace(/[\\/][^\\/]+$/, '');
-  return t.savePath || null;
-}
+const completingDownloads = new Set<number>();
 
 async function onDownloadComplete(t: TorrentItem) {
   if (t.purpose !== 'game') return;
-  await initGames();
   const game = useGamesStore.getState().games.find((g) => g.infoHash === t.infoHash);
-  if (!game || game.status !== 'downloading') return;
-  const installerDir = installerFolder(t);
-  await patchGame(game.id, { status: 'downloaded', installerDir, error: null });
-  if (game.autoInstall) {
-    void installGame(game.id).catch((e) => toast(errorMessage(e), 'error'));
-  } else {
-    toast(`“${game.title}” finished downloading and is ready to install.`, 'success');
+  if (!game || game.status !== 'downloading' || completingDownloads.has(game.id)) return;
+  completingDownloads.add(game.id);
+  try {
+    let installerDir: string;
+    try {
+      installerDir = await invoke<string>('games_pin_installer', { infoHash: t.infoHash });
+    } catch (e) {
+      await patchGame(game.id, { status: 'install_failed', error: errorMessage(e) });
+      return;
+    }
+    if (gameById(game.id)?.status !== 'downloading') return;
+    await patchGame(game.id, { status: 'downloaded', installerDir, error: null });
+    if (game.autoInstall) {
+      void installGame(game.id).catch((e) => toast(errorMessage(e), 'error'));
+    } else {
+      toast(`“${game.title}” finished downloading and is ready to install.`, 'success');
+    }
+  } finally {
+    completingDownloads.delete(game.id);
   }
 }
 
@@ -229,8 +236,8 @@ async function onDownloadComplete(t: TorrentItem) {
 // Install
 // ---------------------------------------------------------------------------
 
-export async function inspectInstaller(installerDir: string): Promise<InstallerInfo> {
-  return invoke<InstallerInfo>('games_inspect_installer', { dir: installerDir });
+export async function inspectInstaller(gameId: number): Promise<InstallerInfo> {
+  return invoke<InstallerInfo>('games_inspect_installer', { gameId });
 }
 
 /** Install choices TruongFlix uses when installing automatically. */
@@ -334,7 +341,7 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
   jobOwners.set(jobId, gameId);
   setJob(gameId, { jobId, phase: 'starting', percent: null, status: 'Waiting for Windows permission…' });
   try {
-    const info = inspected ?? (await inspectInstaller(game.installerDir));
+    const info = inspected ?? (await inspectInstaller(gameId));
     const choices = chosen ?? (await automaticChoices(info, game));
     if (!choices.installDir) throw new Error('Choose a folder for installed games in Games › Games settings.');
     const options = buildOptions(info, choices.language, missingOptionalFor(game));

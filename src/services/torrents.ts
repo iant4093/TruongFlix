@@ -593,6 +593,10 @@ function isPlayingTorrent(paths: string[]): boolean {
 }
 
 async function stopSeedingHandle(infoHash: string, paths: string[]) {
+  const transfer = useLibraryStore.getState().torrents.find((item) => item.infoHash === infoHash);
+  if (__GAMES__ && transfer?.purpose === 'game' && transfer.finished) {
+    await invoke('games_pin_installer', { infoHash });
+  }
   // Pausing keeps storage and range requests alive, while stopping uploads immediately.
   await invoke('torrent_action', { infoHash, action: isPlayingTorrent(paths) ? 'pause' : 'delete_keep_files' });
 }
@@ -1240,9 +1244,13 @@ export function pollTorrents(): Promise<TorrentItem[]> {
         const elapsedMins = completedAt ? (Date.now() - Date.parse(completedAt)) / 60_000 : 0;
         const timeReached = settings.torrent_seed_time_mins > 0 && elapsedMins >= settings.torrent_seed_time_mins;
         if (ratioReached || timeReached || rec.delete_on_complete === 1) {
-          await stopSeedingHandle(hash, filePaths);
-          seedingStopped = true;
-          await db.updateTorrentRecord(hash, { seeding_stopped: true, uploaded_total: uploadedEver });
+          // Save the exact verified game installer before discarding its torrent metadata.
+          const canStop = !__GAMES__ || !isGame || await invoke('games_pin_installer', { infoHash: hash }).then(() => true, () => false);
+          if (canStop) {
+            await stopSeedingHandle(hash, filePaths);
+            seedingStopped = true;
+            await db.updateTorrentRecord(hash, { seeding_stopped: true, uploaded_total: uploadedEver });
+          }
         }
       }
 

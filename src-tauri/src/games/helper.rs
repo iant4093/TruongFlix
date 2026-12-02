@@ -6,7 +6,7 @@
 //! installer itself.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -33,6 +35,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[serde(rename_all = "camelCase")]
 pub struct InstallJob {
     pub setup_exe: PathBuf,
+    pub setup_digest: String,
     /// The games download folder the installer must be in.
     pub download_root: PathBuf,
     pub install_dir: PathBuf,
@@ -57,6 +60,7 @@ pub struct UninstallJob {
 #[derive(Debug)]
 pub struct CheckedInstall {
     pub setup_exe: PathBuf,
+    _setup_file: File,
     pub install_dir: PathBuf,
     pub language: Option<String>,
     pub components: Option<Vec<String>>,
@@ -67,6 +71,30 @@ pub struct CheckedInstall {
     pub post_actions: Vec<PostAction>,
 }
 
+pub fn installer_fingerprint(path: &Path) -> Result<(File, String), String> {
+    // The torrent engine can still have the completed file open while seeding.
+    let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path)
+        .map_err(|e| format!("Could not open the installer: {e}"))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| format!("Could not verify the installer: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok((file, format!("{:x}", digest.finalize())))
+}
+
+pub fn open_verified_installer(path: &Path, expected: &str) -> Result<File, String> {
+    let (file, digest) = installer_fingerprint(path)?;
+    if digest != expected {
+        return Err("The installer changed after download. Download it again before installing.".into());
+    }
+    Ok(file)
+}
+
 pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[PathBuf]) -> Result<CheckedInstall, String> {
     let root = guard::download_root(&job.download_root, protected)?;
     let missing = "The installer is missing from the games download folder.";
@@ -74,6 +102,7 @@ pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[
     if !setup_exe.is_file() || setup_exe.extension().is_none_or(|e| !e.eq_ignore_ascii_case("exe")) {
         return Err(missing.into());
     }
+    let setup_file = open_verified_installer(&setup_exe, &job.setup_digest)?;
     let info = installer::read(&setup_exe)?;
     let install_dir = guard::install_dir(&job.install_dir, protected)?;
     let language = job.language.as_deref().map(|l| guard::language(l, &info)).transpose()?;
@@ -89,6 +118,7 @@ pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[
     let post_actions = guard::post_actions(&job.post_actions, &info, language.as_deref(), &constants)?;
     Ok(CheckedInstall {
         setup_exe,
+        _setup_file: setup_file,
         install_dir,
         language,
         components,
@@ -529,6 +559,7 @@ mod tests {
 
     fn install_job(setup_exe: PathBuf, download_root: PathBuf, install_dir: PathBuf) -> InstallJob {
         InstallJob {
+            setup_digest: installer_fingerprint(&setup_exe).map(|(_, digest)| digest).unwrap_or_default(),
             setup_exe,
             download_root,
             install_dir,
@@ -574,6 +605,7 @@ mod tests {
     #[test]
     fn setup_arguments_quote_paths_and_pass_choices() {
         let job = CheckedInstall {
+            _setup_file: tempfile::tempfile().unwrap(),
             setup_exe: PathBuf::from(r"E:\Installers\Game\setup.exe"),
             install_dir: PathBuf::from(r"D:\My Games\Game"),
             language: Some("en".into()),
@@ -597,6 +629,18 @@ mod tests {
         assert_eq!(quiet(r"D:\G\_Redist\vc_redist.x64.exe", ""), "/install /quiet /norestart");
         assert_eq!(quiet(r"C:\Windows\System32\cmd.exe", r#"/c "x.cmd""#), r#"/c "x.cmd""#);
         assert_eq!(quiet(r"D:\G\_Redist\DXSETUP.exe", "/q"), "/q");
+    }
+
+    #[test]
+    fn verification_rejects_a_changed_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("setup.exe");
+        std::fs::write(&path, b"original bytes").unwrap();
+        let (_, digest) = installer_fingerprint(&path).unwrap();
+        assert!(open_verified_installer(&path, &digest).is_ok());
+
+        std::fs::write(&path, b"different bytes").unwrap();
+        assert!(open_verified_installer(&path, &digest).is_err());
     }
 
     #[test]

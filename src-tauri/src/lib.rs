@@ -350,6 +350,8 @@ pub fn run() {
             #[cfg(windows)]
             games::games_inspect_installer,
             #[cfg(windows)]
+            games::games_pin_installer,
+            #[cfg(windows)]
             games::games_install,
             #[cfg(windows)]
             games::games_uninstall,

@@ -68,8 +68,14 @@ pub async fn games_cache_image(app: AppHandle, url: String) -> Result<String, St
 }
 
 #[tauri::command]
-pub async fn games_inspect_installer(dir: String) -> Result<installer::InstallerInfo, String> {
-    blocking(move || installer::inspect(Path::new(&dir))).await?
+pub async fn games_inspect_installer(app: AppHandle, game_id: i64) -> Result<installer::InstallerInfo, String> {
+    let game = load_installer(&app, game_id).await?;
+    let roots = download_roots(&app, &game).await?;
+    blocking(move || {
+        let (setup, _, digest) = pinned_setup(game, &roots)?;
+        let _file = helper::open_verified_installer(&setup, &digest)?;
+        installer::read(&setup)
+    }).await?
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -112,6 +118,61 @@ fn root_holding(roots: &[String], path: &Path, protected: &Protected) -> Option<
     })
 }
 
+#[tauri::command]
+pub async fn games_pin_installer(app: AppHandle, info_hash: String) -> Result<String, String> {
+    let hash = info_hash.to_ascii_lowercase();
+    if let Some(dir) = store::pinned_installer_dir(&app, &hash).await? {
+        return Ok(dir);
+    }
+    let status = crate::torrent::completed_download_files(&hash).await?;
+    let (dir, name, digest) = blocking(move || {
+        let root = PathBuf::from(status.output_folder);
+        let setup = installer::select_setup(status.files.into_iter()
+            .filter(|file| file.included && file.downloaded_bytes == file.size && file.size > 0)
+            .map(|file| PathBuf::from(file.full_path)))
+            .ok_or("This torrent has no complete, selected setup executable.")?;
+        let root = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
+        let resolved = guard::existing_inside(&setup, &root)?;
+        if !guard::same(&setup, &resolved) {
+            return Err("The installer must be the exact file downloaded by the torrent.".into());
+        }
+        let (_, digest) = helper::installer_fingerprint(&resolved)?;
+        let dir = setup.parent().ok_or("The installer folder is missing.")?.to_string_lossy().into_owned();
+        let name = setup.file_name().ok_or("The installer filename is missing.")?.to_string_lossy().into_owned();
+        Ok::<_, String>((dir, name, digest))
+    }).await??;
+    store::pin_installer(&app, &hash, &dir, &name, &digest).await?;
+    Ok(dir)
+}
+
+async fn load_installer(app: &AppHandle, game_id: i64) -> Result<store::GameRecord, String> {
+    let game = store::game(app, game_id).await?;
+    if game.installer_file.is_some() && game.installer_digest.is_some() {
+        return Ok(game);
+    }
+    let hash = game.info_hash.ok_or("Download this game's installer again before installing.")?;
+    games_pin_installer(app.clone(), hash).await?;
+    store::game(app, game_id).await
+}
+
+fn pinned_setup(game: store::GameRecord, roots: &[String]) -> Result<(PathBuf, PathBuf, String), String> {
+    let missing = "Download this game's installer again before installing.";
+    let dir = game.installer_dir.ok_or(missing)?;
+    let file = game.installer_file.ok_or(missing)?;
+    let digest = game.installer_digest.ok_or(missing)?;
+    let filename = Path::new(&file);
+    if filename.file_name() != Some(filename.as_os_str()) {
+        return Err(missing.into());
+    }
+    let setup = Path::new(&dir).join(filename);
+    let root = root_holding(roots, &setup, &Protected::system()).ok_or(missing)?;
+    let resolved = guard::existing_inside(&setup, &root)?;
+    if !guard::same(&resolved, &setup) {
+        return Err(missing.into());
+    }
+    Ok((resolved, root, digest))
+}
+
 /// The install dialog's choices. Everything else comes from the library and the installer.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,15 +191,13 @@ pub struct InstallRequest {
 #[tauri::command]
 pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: InstallRequest) -> Result<bool, String> {
     safe_job_id(&job_id)?;
-    let game = store::game(&app, game_id).await?;
+    let game = load_installer(&app, game_id).await?;
     let roots = download_roots(&app, &game).await?;
-    let installer_dir = game.installer_dir.ok_or("The installer for this game was not found.")?;
     let job = blocking(move || {
-        let setup_exe = installer::find_setup(Path::new(&installer_dir))
-            .ok_or("The installer is missing from the games download folder.")?;
-        let root = root_holding(&roots, &setup_exe, &Protected::system()).ok_or("The installer is missing from the games download folder.")?;
+        let (setup_exe, root, setup_digest) = pinned_setup(game, &roots)?;
         let job = InstallJob {
             setup_exe,
+            setup_digest,
             download_root: root,
             install_dir: job.install_dir,
             language: job.language,

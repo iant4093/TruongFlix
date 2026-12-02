@@ -71,7 +71,7 @@ export default function InstallDialog({ game, onClose }: { game: LibraryGame; on
       try {
         if (!game.installerDir) throw new Error('The installer for this game was not found.');
         const [info, totalRamGb] = await Promise.all([
-          inspectInstaller(game.installerDir),
+          inspectInstaller(game.id),
           invoke<number>('games_total_memory_gb').catch(() => 16),
         ]);
         if (cancelled) return;

@@ -51,6 +51,8 @@ describe('games sessions migration', () => {
     // The only rewrite: older sessions get their game's key.
     expect(d.statements.filter((st) => /^\s*UPDATE\b/i.test(st.query) && !st.query.startsWith('UPDATE games_play_sessions SET game_key ='))).toEqual([]);
     expect(d.statements.filter((st) => /^\s*ALTER\b/i.test(st.query)).map((st) => st.query)).toEqual([
+      'ALTER TABLE games_library ADD COLUMN installer_file TEXT',
+      'ALTER TABLE games_library ADD COLUMN installer_digest TEXT',
       'ALTER TABLE games_play_sessions ADD COLUMN profile_id INTEGER',
       'ALTER TABLE games_play_sessions ADD COLUMN game_key TEXT',
     ]);

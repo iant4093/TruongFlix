@@ -119,25 +119,24 @@ fn opt(value: Option<&str>) -> Option<String> {
 
 /// Repacks sometimes ship a corrected installer next to the original; prefer it.
 pub fn find_setup(dir: &Path) -> Option<PathBuf> {
-    for name in ["setup-fixed-ost.exe", "setup-FIXED.exe", "setup-fixed.exe", "setup.exe"] {
-        let path = dir.join(name);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let mut exes: Vec<PathBuf> = std::fs::read_dir(dir)
+    select_setup(std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("setup")))
-        .collect();
-    exes.sort();
-    exes.into_iter().next()
+        .filter(|p| p.is_file()))
 }
 
-pub fn inspect(dir: &Path) -> Result<InstallerInfo, String> {
-    let setup = find_setup(dir).ok_or_else(|| "No installer (setup.exe) was found in the download.".to_string())?;
-    read(&setup)
+pub fn select_setup(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    paths.into_iter().filter_map(|path| {
+        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        let rank = match name.as_str() {
+            "setup-fixed-ost.exe" => 0,
+            "setup-fixed.exe" => 1,
+            "setup.exe" => 2,
+            name if name.starts_with("setup") && name.ends_with(".exe") => 3,
+            _ => return None,
+        };
+        Some((rank, path))
+    }).min().map(|(_, path)| path)
 }
 
 pub fn read(setup: &Path) -> Result<InstallerInfo, String> {

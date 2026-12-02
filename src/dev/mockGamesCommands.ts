@@ -65,6 +65,8 @@ export function handleGamesCommand(cmd: string, a: Record<string, unknown>): unk
     }
     case 'games_inspect_installer':
       return wait(600).then(() => installer);
+    case 'games_pin_installer':
+      return installer.setupExe.slice(0, installer.setupExe.lastIndexOf('\\'));
     case 'games_install': {
       const jobId = String(a.jobId);
       return (async () => {

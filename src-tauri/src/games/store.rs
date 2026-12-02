@@ -9,17 +9,19 @@ use tauri::{AppHandle, Manager};
 
 pub struct GameRecord {
     pub installer_dir: Option<String>,
+    pub installer_file: Option<String>,
+    pub installer_digest: Option<String>,
     pub install_dir: Option<String>,
     pub exe_path: Option<String>,
     pub info_hash: Option<String>,
 }
 
-async fn connect(app: &AppHandle) -> Result<SqliteConnection, String> {
+async fn connect(app: &AppHandle, read_only: bool) -> Result<SqliteConnection, String> {
     // The SQL plugin keeps sqlite:truongflix.db in the app config folder.
     let path = app.path().app_config_dir().map_err(|e| e.to_string())?.join("truongflix.db");
     SqliteConnectOptions::new()
         .filename(path)
-        .read_only(true)
+        .read_only(read_only)
         .busy_timeout(Duration::from_secs(5))
         .pragma("trusted_schema", "OFF")
         .connect()
@@ -32,25 +34,43 @@ fn text(value: Option<String>) -> Option<String> {
 }
 
 pub async fn game(app: &AppHandle, id: i64) -> Result<GameRecord, String> {
-    let mut db = connect(app).await?;
-    let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT installer_dir, install_dir, exe_path, info_hash FROM games_library WHERE id = ?")
+    let mut db = connect(app, true).await?;
+    let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash FROM games_library WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut db)
             .await
             .map_err(|e| e.to_string())?;
     let _ = db.close().await;
-    let (installer_dir, install_dir, exe_path, info_hash) = row.ok_or("This game is no longer in the library.")?;
+    let (installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash) = row.ok_or("This game is no longer in the library.")?;
     Ok(GameRecord {
         installer_dir: text(installer_dir),
+        installer_file: text(installer_file),
+        installer_digest: text(installer_digest),
         install_dir: text(install_dir),
         exe_path: text(exe_path),
         info_hash: text(info_hash),
     })
 }
 
+pub async fn pinned_installer_dir(app: &AppHandle, hash: &str) -> Result<Option<String>, String> {
+    let mut db = connect(app, true).await?;
+    sqlx::query_scalar("SELECT installer_dir FROM games_library WHERE info_hash = ? AND installer_dir IS NOT NULL AND installer_file IS NOT NULL AND installer_digest IS NOT NULL LIMIT 1")
+        .bind(hash).fetch_optional(&mut db).await.map_err(|e| e.to_string())
+}
+
+pub async fn pin_installer(app: &AppHandle, hash: &str, dir: &str, file: &str, digest: &str) -> Result<(), String> {
+    let mut db = connect(app, false).await?;
+    let result = sqlx::query("UPDATE games_library SET installer_dir = ?, installer_file = ?, installer_digest = ? WHERE info_hash = ? AND installer_digest IS NULL")
+        .bind(dir).bind(file).bind(digest).bind(hash).execute(&mut db).await.map_err(|e| e.to_string())?;
+    if result.rows_affected() == 0 && pinned_installer_dir(app, hash).await?.is_none() {
+        return Err("This game download is no longer in the library.".into());
+    }
+    Ok(())
+}
+
 pub async fn setting(app: &AppHandle, key: &str) -> Result<Option<String>, String> {
-    let mut db = connect(app).await?;
+    let mut db = connect(app, true).await?;
     let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(&mut db)
@@ -62,7 +82,7 @@ pub async fn setting(app: &AppHandle, key: &str) -> Result<Option<String>, Strin
 
 /// Where a torrent was saved, when it is still recorded.
 pub async fn torrent_save_path(app: &AppHandle, info_hash: &str) -> Result<Option<String>, String> {
-    let mut db = connect(app).await?;
+    let mut db = connect(app, true).await?;
     let value: Option<String> = sqlx::query_scalar("SELECT save_path FROM torrents WHERE lower(info_hash) = ?")
         .bind(info_hash.to_ascii_lowercase())
         .fetch_optional(&mut db)

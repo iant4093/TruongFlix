@@ -12,6 +12,8 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS games_library (
   status TEXT NOT NULL,
   info_hash TEXT,
   installer_dir TEXT,
+  installer_file TEXT,
+  installer_digest TEXT,
   install_dir TEXT,
   exe_path TEXT,
   auto_install INTEGER NOT NULL DEFAULT 1,
@@ -56,6 +58,9 @@ type SqlDb = {
  */
 export async function migrateGamesDb(database: SqlDb) {
   await database.execute(SCHEMA);
+  const gameColumns = await database.select<{ name: string }[]>('PRAGMA table_info(games_library)');
+  if (!gameColumns.some((c) => c.name === 'installer_file')) await database.execute('ALTER TABLE games_library ADD COLUMN installer_file TEXT');
+  if (!gameColumns.some((c) => c.name === 'installer_digest')) await database.execute('ALTER TABLE games_library ADD COLUMN installer_digest TEXT');
   const existing = await database.select<{ name: string }[]>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'games_play_sessions'");
   await database.execute(SESSIONS_SCHEMA);
   await database.execute('CREATE INDEX IF NOT EXISTS idx_games_play_sessions_started ON games_play_sessions(started_at)');
@@ -206,6 +211,7 @@ export async function insertGame(game: {
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
      ON CONFLICT(slug) DO UPDATE SET title = excluded.title, subtitle = excluded.subtitle, cover = excluded.cover,
        detail = excluded.detail, status = excluded.status, info_hash = excluded.info_hash, installer_dir = excluded.installer_dir,
+       installer_file = NULL, installer_digest = NULL,
        auto_install = excluded.auto_install, delete_installer = excluded.delete_installer, choices = excluded.choices, error = NULL`,
     [
       game.slug,
@@ -253,6 +259,7 @@ export async function updateGame(id: number, patch: GamePatch) {
     params.push(k === 'choices' ? (v == null ? null : JSON.stringify(v)) : typeof v === 'boolean' ? (v ? 1 : 0) : v);
     return `${COLUMNS[k]} = $${params.length}`;
   });
+  if (patch.installerDir === null) sets.push('installer_file = NULL', 'installer_digest = NULL');
   await (await db()).execute(`UPDATE games_library SET ${sets.join(', ')} WHERE id = $1`, params);
 }
 
