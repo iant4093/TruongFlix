@@ -529,6 +529,16 @@ export interface TorrentStatus {
 /** 'game' torrents are installers managed by Games, kept out of the movie/TV library. */
 export type TorrentPurpose = 'media' | 'game';
 
+export interface TorrentAddOptions {
+  source: string;
+  is_stream: boolean;
+  output_folder: string | null;
+  sub_folder: string | null;
+  only_files: number[] | null;
+  paused: boolean;
+  initial_peers: string[] | null;
+}
+
 export interface TorrentRecord {
   info_hash: string;
   name: string;
@@ -549,6 +559,7 @@ export interface TorrentRecord {
   seeding_stopped: number;
   created_at: string;
   uploaded_total?: number;
+  pending_add?: string | null;
 }
 
 export interface TorrentItem {

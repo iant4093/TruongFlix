@@ -1566,12 +1566,31 @@ impl TorrentManager {
             return Ok(());
         }
 
+        if matches!(action, "discard_pending_error" | "pause_pending") {
+            let _deletions = self.pending_file_deletes.lock().await;
+            let pending = {
+                let mut magnets = self.pending_magnets.lock().unwrap();
+                if magnets.get(&clean_hash).is_some_and(|m| action == "pause_pending" || m.error.is_some()) {
+                    magnets.remove(&clean_hash)
+                } else {
+                    None
+                }
+            };
+            if let Some(pending) = pending {
+                pending.task.abort();
+                let _ = pending.task.await;
+            }
+            if action == "discard_pending_error" {
+                return Ok(());
+            }
+        }
+
         let session = self.session.lock().await.clone();
         let handle = session
             .as_ref()
             .and_then(|s| s.get(TorrentIdOrHash::Hash(id20)));
         match action {
-            "pause" => {
+            "pause" | "pause_pending" => {
                 if let (Some(session), Some(h)) = (session, handle) {
                     let errored = h.with_state(|s| matches!(s, librqbit::ManagedTorrentState::Error(_)));
                     if !h.is_paused() && !errored {
@@ -1823,9 +1842,6 @@ async fn serve_stream_connection(
     };
 
     let _ = tokio::time::timeout(Duration::from_secs(15), handle.wait_until_initialized()).await;
-    if handle.is_paused() && !handle.stats().finished {
-        let _ = session.unpause(&handle).await;
-    }
 
     let mime = handle
         .with_metadata(|m| {

@@ -16,6 +16,7 @@ import type {
   TorrentItem,
   TorrentMode,
   TorrentRecord,
+  TorrentAddOptions,
   TorrentState,
   TorrentStatus,
 } from '../types/media';
@@ -438,17 +439,16 @@ const autoPlayQueue = new Set<string>();
 /** Downloads an album (or any songs) into a music folder, in a folder named after the torrent. */
 async function initiateMusicTorrent(opts: InitiateTorrentOptions): Promise<TorrentStatus> {
   const name = opts.fallbackTitle || cleanTitle(opts.name) || opts.name;
-  const status = await invoke<TorrentStatus>('torrent_add', {
-    req: {
-      source: opts.source,
-      is_stream: false,
-      output_folder: opts.destinationRoot,
-      sub_folder: sanitizeSubfolder(opts.name || name),
-      only_files: opts.onlyFiles ?? null,
-      paused: false,
-      initial_peers: null,
-    },
-  });
+  const add: TorrentAddOptions = {
+    source: opts.source,
+    is_stream: false,
+    output_folder: opts.destinationRoot,
+    sub_folder: sanitizeSubfolder(opts.name || name),
+    only_files: opts.onlyFiles ?? null,
+    paused: false,
+    initial_peers: null,
+  };
+  const status = await invoke<TorrentStatus>('torrent_add', { req: add });
   await db.upsertTorrentRecord({
     info_hash: status.info_hash,
     name: status.name || opts.name,
@@ -466,6 +466,7 @@ async function initiateMusicTorrent(opts: InitiateTorrentOptions): Promise<Torre
     total_bytes: status.total_bytes,
     completed_at: status.finished ? new Date().toISOString() : null,
     seeding_stopped: false,
+    pending_add: status.state === 'resolving' ? add : null,
   });
   await pollTorrents();
   scheduleAdaptivePoll();
@@ -488,17 +489,16 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
 
   if (opts.music) return initiateMusicTorrent(opts);
 
-  const status = await invoke<TorrentStatus>('torrent_add', {
-    req: {
-      source: opts.source,
-      is_stream: opts.mode === 'stream',
-      output_folder: opts.mode === 'download' ? opts.destinationRoot : null,
-      sub_folder: opts.mode === 'download' ? subFolder : null,
-      only_files: opts.onlyFiles ?? null,
-      paused: false,
-      initial_peers: null,
-    },
-  });
+  const add: TorrentAddOptions = {
+    source: opts.source,
+    is_stream: opts.mode === 'stream',
+    output_folder: opts.mode === 'download' ? opts.destinationRoot : null,
+    sub_folder: opts.mode === 'download' ? subFolder : null,
+    only_files: opts.onlyFiles ?? null,
+    paused: false,
+    initial_peers: null,
+  };
+  const status = await invoke<TorrentStatus>('torrent_add', { req: add });
 
   const includedVideos = status.files.filter((f) => f.included && f.is_video);
   const ingested = await ingestTorrentFilesIntoLibrary({
@@ -531,6 +531,7 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
     total_bytes: status.total_bytes,
     completed_at: status.finished ? new Date().toISOString() : null,
     seeding_stopped: false,
+    pending_add: status.state === 'resolving' ? add : null,
   });
 
   await pollTorrents();
@@ -561,13 +562,58 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
 // Actions, Keep in Library Promotion, & Stream URL Resolution
 // ---------------------------------------------------------------------------
 
+const requestedAdd = (record: TorrentRecord): TorrentAddOptions | null => {
+  if (record.pending_add) {
+    try {
+      return JSON.parse(record.pending_add) as TorrentAddOptions;
+    } catch {
+      return null;
+    }
+  }
+  if (record.completed_at || !record.source.startsWith('magnet:') || parseFilePaths(record.file_paths).length) return null;
+  // Older records saved the eventual download folder rather than the original add options.
+  return {
+    source: record.source,
+    is_stream: record.mode === 'stream',
+    output_folder: record.mode === 'stream' ? null : record.save_path.replace(/[\\/][^\\/]+[\\/]*$/, ''),
+    sub_folder: record.mode === 'stream' ? null : record.save_path.split(/[\\/]/).filter(Boolean).at(-1) ?? null,
+    only_files: null,
+    paused: false,
+    initial_peers: null,
+  };
+};
+
+async function restartMagnet(record: TorrentRecord) {
+  const add = requestedAdd(record);
+  if (!add) throw new Error('This transfer is no longer available. Add it again to resume downloading.');
+  add.paused = false;
+  await db.updateTorrentRecord(record.info_hash, { pending_add: add });
+  await invoke('torrent_action', { infoHash: record.info_hash, action: 'discard_pending_error' });
+  const status = await invoke<TorrentStatus>('torrent_add', { req: add });
+  await db.updateTorrentRecord(record.info_hash, { save_path: status.output_folder });
+}
+
 export async function pauseTorrent(infoHash: string) {
-  await invoke('torrent_action', { infoHash, action: 'pause' });
+  const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === infoHash);
+  if (item?.state === 'resolving') {
+    const record = (await db.listTorrentRecords()).find((t) => t.info_hash === infoHash);
+    const add = record && requestedAdd(record);
+    if (add) await db.updateTorrentRecord(infoHash, { pending_add: { ...add, paused: true } });
+    await invoke('torrent_action', { infoHash, action: 'pause_pending' });
+  } else {
+    await invoke('torrent_action', { infoHash, action: 'pause' });
+  }
   await pollTorrents();
 }
 
 export async function resumeTorrent(infoHash: string) {
-  await invoke('torrent_action', { infoHash, action: 'resume' });
+  const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === infoHash);
+  const record = (await db.listTorrentRecords()).find((t) => t.info_hash === infoHash);
+  if (record && requestedAdd(record) && (!item?.inSession || (item.state === 'error' && !item.files.length))) {
+    await restartMagnet(record);
+  } else {
+    await invoke('torrent_action', { infoHash, action: 'resume' });
+  }
   await pollTorrents();
   scheduleAdaptivePoll();
 }
@@ -1171,6 +1217,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       }
       const live = liveMap.get(hash);
       let filePaths: string[] = parse(rec.file_paths);
+      if (rec.pending_add && live?.files.length) await db.updateTorrentRecord(hash, { pending_add: null });
 
       const isGame = rec.purpose === 'game';
       if (live && live.files.length > 0 && !isGame) {
@@ -1466,7 +1513,18 @@ export async function initTorrentService() {
     // before anything expired is cleared (removing one needs the engine running, or it would be
     // restored later and download again unseen).
     const records = await db.listTorrentRecords().catch(() => [] as TorrentRecord[]);
-    if (records.some((r) => !(r.completed_at && r.seeding_stopped))) await invoke('torrent_start').catch((e) => console.warn('[torrents] start failed', e));
+    if (records.some((r) => !(r.completed_at && r.seeding_stopped))) {
+      await invoke('torrent_start').catch((e) => console.warn('[torrents] start failed', e));
+      const live = await invoke<TorrentStatus[]>('torrent_list');
+      const managed = new Set(live.map((item) => item.info_hash));
+      for (const record of records) {
+        const add = requestedAdd(record);
+        if (!managed.has(record.info_hash) && add && !add.paused && !record.completed_at
+          && (!record.expires_at || Date.parse(record.expires_at) > Date.now())) {
+          await restartMagnet(record).catch((e) => console.warn('[torrents] magnet recovery failed', e));
+        }
+      }
+    }
     await reapExpiredStreams();
     await pollTorrents();
   } catch (e) {

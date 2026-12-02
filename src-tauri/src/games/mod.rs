@@ -367,13 +367,24 @@ pub async fn games_delete_folder(app: AppHandle, game_id: i64) -> Result<(), Str
         return Ok(());
     };
     let dir = blocking(move || {
-        if !Path::new(&target).exists() {
-            return Ok(None);
+        let target = Path::new(&target);
+        match target.symlink_metadata() {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let reachable = roots.iter().map(Path::new).any(|root| {
+                    guard::strictly_inside(target, root) && root.is_dir()
+                });
+                if reachable {
+                    return Ok(None);
+                }
+                return Err("The games download drive or network folder isn’t available.".into());
+            }
+            Err(error) => return Err(format!("Couldn’t reach the installer folder: {error}")),
         }
         let refused = "Only installers inside the games download folder can be deleted.";
         let protected = Protected::system();
-        let root = root_holding(&roots, Path::new(&target), &protected).ok_or(refused)?;
-        let dir = guard::existing_inside(Path::new(&target), &root).map_err(|_| refused)?;
+        let root = root_holding(&roots, target, &protected).ok_or(refused)?;
+        let dir = guard::existing_inside(target, &root).map_err(|_| refused)?;
         if !dir.is_dir() || protected.covers(&dir) {
             return Err(refused.to_string());
         }

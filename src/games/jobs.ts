@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import * as db from '../services/db';
 import { onTorrentCompleted, pollTorrents, syncTorrentEngineConfig } from '../services/torrents';
 import { useLibraryStore } from '../store/useLibraryStore';
-import type { TorrentItem, TorrentStatus } from '../types/media';
+import type { TorrentAddOptions, TorrentItem, TorrentStatus } from '../types/media';
 import { buildInstallJob, buildOptions, chooseLanguage, defaultChoices, resolvePath } from './installerOptions';
 import * as lib from './library';
 import { createSessionTracker, POLL_MS, type OpenSessions, type WatchedGame } from './sessions';
@@ -155,17 +155,16 @@ export interface DownloadRequest {
 export async function downloadGame(req: DownloadRequest): Promise<LibraryGame> {
   if (!req.detail.magnet) throw new Error('This game has no torrent download.');
   await syncTorrentEngineConfig();
-  const status = await invoke<TorrentStatus>('torrent_add', {
-    req: {
-      source: req.detail.magnet,
-      is_stream: false,
-      output_folder: req.downloadDir,
-      sub_folder: folderName(req.detail.title),
-      only_files: req.onlyFiles,
-      paused: false,
-      initial_peers: null,
-    },
-  });
+  const add: TorrentAddOptions = {
+    source: req.detail.magnet,
+    is_stream: false,
+    output_folder: req.downloadDir,
+    sub_folder: folderName(req.detail.title),
+    only_files: req.onlyFiles,
+    paused: false,
+    initial_peers: null,
+  };
+  const status = await invoke<TorrentStatus>('torrent_add', { req: add });
   await db.upsertTorrentRecord({
     info_hash: status.info_hash,
     name: status.name || req.detail.title,
@@ -184,6 +183,7 @@ export async function downloadGame(req: DownloadRequest): Promise<LibraryGame> {
     total_bytes: status.total_bytes,
     completed_at: status.finished ? new Date().toISOString() : null,
     seeding_stopped: false,
+    pending_add: status.state === 'resolving' ? add : null,
   });
   const game = await lib.insertGame({
     slug: req.detail.slug,
@@ -317,16 +317,8 @@ async function findGameExe(info: InstallerInfo | null, installDir: string): Prom
 }
 
 async function removeInstaller(game: LibraryGame) {
-  if (game.infoHash) {
-    await invoke('torrent_action', { infoHash: game.infoHash, action: 'delete_keep_files' }).catch(() => {});
-  }
-  // Rust deletes the folder recorded for the game (its torrent's, else the installer's), so the
-  // torrent record is only dropped afterwards.
-  if ((game.infoHash || game.installerDir) && useGamesStore.getState().settings.downloadDir) {
-    await invoke('games_delete_folder', { gameId: game.id }).catch((e) =>
-      toast(`The installer couldn't be deleted: ${String(e)}`, 'error'),
-    );
-  }
+  if (game.infoHash) await invoke('torrent_action', { infoHash: game.infoHash, action: 'delete_keep_files' });
+  if (game.infoHash || game.installerDir) await invoke('games_delete_folder', { gameId: game.id });
   if (game.infoHash) await db.deleteTorrentRecord(game.infoHash);
   await lib.updateGame(game.id, { installerDir: null, infoHash: null });
   await pollTorrents();
@@ -380,7 +372,11 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
       return;
     }
     await patchGame(gameId, { status: 'installed', exePath, sizeBytes, installedAt: new Date().toISOString(), error: null });
-    if (game.deleteInstaller) await removeInstaller(gameById(gameId) ?? game);
+    if (game.deleteInstaller) {
+      await removeInstaller(gameById(gameId) ?? game).catch((e) => {
+        toast(`Couldn’t delete the installer. Retry from this game’s details. ${errorMessage(e)}`, 'error');
+      });
+    }
     await refresh();
     toast(`“${game.title}” is ready to play${result.available ? ' — all files verified' : ''}.`, 'success');
   } catch (e) {

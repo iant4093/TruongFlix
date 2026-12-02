@@ -291,7 +291,7 @@ fn temp_dirs_from_log(log: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn wait_for_tree_exit(timeout: Duration) {
+fn wait_for_tree_exit(timeout: Duration) -> bool {
     let started = std::time::Instant::now();
     while tree().any_alive() && started.elapsed() < timeout {
         for hwnd in automation::tree_windows() {
@@ -299,6 +299,7 @@ fn wait_for_tree_exit(timeout: Duration) {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+    !tree().any_alive()
 }
 
 /// Quiet switches for the redistributable installers repacks bundle.
@@ -465,12 +466,23 @@ fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Repor
     let mut command = Command::new(&uninstaller);
     command.raw_arg("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART").current_dir(&dir);
     match command.spawn() {
-        Ok(child) => {
+        Ok(mut child) => {
             tree().add_root(child.id());
             let stop_mute = Arc::new(AtomicBool::new(false));
             super::mute::start(stop_mute.clone());
-            wait_for_tree_exit(Duration::from_secs(30 * 60));
+            let exited = wait_for_tree_exit(Duration::from_secs(30 * 60));
             stop_mute.store(true, Ordering::Relaxed);
+            let message = match (exited, child.try_wait()) {
+                (false, _) | (_, Ok(None)) => Some("The Windows uninstaller did not finish in time.".to_string()),
+                (_, Ok(Some(status))) if !status.success() => Some(format!("The Windows uninstaller returned {status}.")),
+                (_, Err(error)) => Some(format!("Could not verify that the Windows uninstaller finished: {error}")),
+                _ if uninstaller.exists() => Some("The Windows uninstaller left the game’s installer record in place.".to_string()),
+                _ => None,
+            };
+            if let Some(message) = message {
+                reporter.send(HelperEvent::Error { message });
+                return false;
+            }
         }
         Err(e) => {
             reporter.send(HelperEvent::Error { message: format!("Could not start the uninstaller: {e}") });

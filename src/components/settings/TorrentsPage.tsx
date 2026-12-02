@@ -383,7 +383,7 @@ export default function TorrentsPage() {
                     </button>
                   )}
 
-                  {t.inSession && !t.seedingStopped && (
+                  {(t.inSession || (!t.finished && t.source.startsWith('magnet:'))) && !t.seedingStopped && (
                     // A torrent stopped by an error (disk full, a share that dropped) offers Retry.
                     t.paused || t.error ? (
                       <button type="button" disabled={busy} onClick={() => void runTransferAction(t, 'resume', () => resumeTorrent(t.infoHash))} className="nf-btn-ghost h-8 px-2.5 py-0 text-xs">
