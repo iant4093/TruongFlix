@@ -54,6 +54,8 @@ const PROBE_TTL: Duration = Duration::from_secs(120);
 const PROBE_CACHE_MAX: usize = 256;
 /// A request this many segments past the encoder still waits for it (about 20 s) instead of restarting it.
 const LOOKAHEAD_SEGS: u32 = 10;
+const BUFFER_AHEAD_SEGS: u32 = 6;
+const BUFFER_BEHIND_SEGS: u32 = 20;
 /// Longest a music conversion (audio only, much faster than real time) may take.
 const AUDIO_ENCODE_WAIT: Duration = Duration::from_secs(90);
 
@@ -184,6 +186,7 @@ struct HlsPlan {
     seg_len: f64,
     seg_count: u32,
     last_len: f64,
+    writer: Arc<Mutex<()>>,
 }
 
 impl HlsPlan {
@@ -206,7 +209,7 @@ impl HlsPlan {
         } else {
             (1, dur)
         };
-        HlsPlan { gop, seg_len, seg_count, last_len }
+        HlsPlan { gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
     }
 
     fn playlist(&self) -> String {
@@ -233,6 +236,7 @@ struct Job {
     start: f64,
     start_seg: u32,
     frontier: Arc<AtomicU32>,
+    requested: Option<Arc<AtomicU32>>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     eof: Arc<AtomicBool>,
@@ -240,6 +244,12 @@ struct Job {
 }
 
 impl Job {
+    fn request_segment(&self, segment: u32) {
+        if let Some(requested) = &self.requested {
+            requested.fetch_max(segment, Ordering::AcqRel);
+        }
+    }
+
     fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
     }
@@ -254,7 +264,7 @@ impl Job {
 #[derive(Clone)]
 enum Output {
     /// VOD HLS segments from a start segment; the frontier is the last finished segment.
-    Hls(HlsPlan, u32, Arc<AtomicU32>),
+    Hls(HlsPlan, u32, Arc<AtomicU32>, Arc<AtomicU32>),
     /// One growing MPEG-TS file (`live.ts`).
     Ts,
     /// One progressive MP4 for saving offline; the counter is progress in thousandths.
@@ -1098,7 +1108,15 @@ async fn serve_segment(conn: &mut TcpStream, token: &str, idx: u32, head_only: b
                 match &st.hls {
                     None => Err(b"Not an HLS stream"),
                     Some(plan) if idx >= plan.seg_count => Err(b"No such segment"),
-                    Some(plan) => Ok((st.dir.join(format!("seg{idx}.ts")), plan.seg_count)),
+                    Some(plan) => {
+                        if let Some(job) = &st.job {
+                            let frontier = job.frontier.load(Ordering::Acquire);
+                            if idx >= job.start_seg && idx <= frontier.saturating_add(LOOKAHEAD_SEGS) {
+                                job.request_segment(idx);
+                            }
+                        }
+                        Ok((st.dir.join(format!("seg{idx}.ts")), plan.seg_count))
+                    }
                 }
             }
         }
@@ -1528,6 +1546,22 @@ fn remove_tmp_files(dir: &Path) {
     }
 }
 
+fn prune_hls_segments(dir: &Path, demand: u32) {
+    let oldest = demand.saturating_sub(BUFFER_BEHIND_SEGS);
+    let newest = demand.saturating_add(BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS);
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for file in entries.flatten() {
+            let name = file.file_name();
+            let segment = name.to_str().and_then(|name| name.strip_prefix("seg"))
+                .and_then(|name| name.strip_suffix(".ts"))
+                .and_then(|idx| idx.parse::<u32>().ok());
+            if segment.is_some_and(|idx| idx < oldest || idx > newest) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+}
+
 fn spawn_hls_job(
     path: &Path,
     opts: &StreamOptions,
@@ -1539,6 +1573,7 @@ fn spawn_hls_job(
     let id = random_token()[..12].to_string();
     let start = start_seg as f64 * plan.seg_len;
     let frontier = Arc::new(AtomicU32::new(start_seg));
+    let requested = Arc::new(AtomicU32::new(start_seg));
     let cancel = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
     let eof = Arc::new(AtomicBool::new(false));
@@ -1549,6 +1584,7 @@ fn spawn_hls_job(
         start,
         start_seg,
         frontier: frontier.clone(),
+        requested: Some(requested.clone()),
         cancel: cancel.clone(),
         done: done.clone(),
         eof: eof.clone(),
@@ -1557,7 +1593,7 @@ fn spawn_hls_job(
     let (path, opts, plan, dir) = (path.to_path_buf(), opts.clone(), plan.clone(), dir.to_path_buf());
     std::thread::spawn(move || {
         let _done = DoneOnDrop(done.clone());
-        run_encode(path, opts, Output::Hls(plan, start_seg, frontier), start, dir, prev_done, cancel, done, eof, error);
+        run_encode(path, opts, Output::Hls(plan, start_seg, frontier, requested), start, dir, prev_done, cancel, done, eof, error);
     });
     Ok(job)
 }
@@ -1582,6 +1618,7 @@ fn spawn_ts_job(
         start,
         start_seg: 0,
         frontier,
+        requested: None,
         cancel: cancel.clone(),
         done: done.clone(),
         eof: eof.clone(),
@@ -1610,6 +1647,7 @@ fn spawn_mp4_job(path: &Path, opts: &StreamOptions, dir: &Path, prev_done: Optio
         start: 0.0,
         start_seg: 0,
         frontier: progress.clone(),
+        requested: None,
         cancel: cancel.clone(),
         done: done.clone(),
         eof: eof.clone(),
@@ -1638,6 +1676,7 @@ fn spawn_audio_job(path: &Path, root: &Path, lossless: bool) -> Job {
         start: 0.0,
         start_seg: 0,
         frontier: Arc::new(AtomicU32::new(0)),
+        requested: None,
         cancel: cancel.clone(),
         done: done.clone(),
         eof: Arc::new(AtomicBool::new(false)),
@@ -1715,9 +1754,7 @@ fn run_encode(
         done.store(true, Ordering::Release);
         return;
     }
-    // The conversion this one replaces (after a seek) shares the folder: wait for it to stop. If it
-    // hangs, carry on, but leave its temporary files alone (deleting them broke its last segments).
-    let mut prev_running = false;
+    // A seek replaces the encoder in this cache directory. Only one writer can own it.
     if let Some(prev) = prev_done {
         let wait = Instant::now();
         while !prev.load(Ordering::Acquire) && wait.elapsed() < Duration::from_secs(30) {
@@ -1727,13 +1764,35 @@ fn run_encode(
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        prev_running = !prev.load(Ordering::Acquire);
+        if !prev.load(Ordering::Acquire) {
+            *error.lock().unwrap() = Some("The previous conversion is taking too long to stop".into());
+            return;
+        }
     }
     if cancel.load(Ordering::Acquire) {
         done.store(true, Ordering::Release);
         return;
     }
 
+    let _hls_writer = if let Output::Hls(plan, ..) = &output {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            match plan.writer.try_lock() {
+                Ok(writer) => break Some(writer),
+                Err(std::sync::TryLockError::Poisoned(e)) => break Some(e.into_inner()),
+                Err(_) if Instant::now() >= deadline => {
+                    *error.lock().unwrap() = Some("The previous conversion is taking too long to stop".into());
+                    return;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    } else {
+        None
+    };
     let enc = match pick_encoder() {
         Ok(e) => e,
         Err(e) => {
@@ -1755,14 +1814,13 @@ fn run_encode(
         }
     }
     attempts.push(Convert::Plain);
-    // Each conversion keeps its own playlist: one that's being replaced can't remove or confuse
-    // the new one's.
-    let m3u8 = dir.join(format!("seg-{}.m3u8", &random_token()[..8]));
+    // The muxer derives seg0.ts, seg1.ts, etc. from this playlist's stem.
+    let m3u8 = dir.join("seg.m3u8");
     let live_ts = dir.join("live.ts");
     let mp4_part = dir.join(MP4_PART);
     let mp4_ready = dir.join(MP4_READY);
     let hls = match &output {
-        Output::Hls(plan, start_seg, frontier) => Some((plan.clone(), *start_seg, frontier.clone())),
+        Output::Hls(plan, start_seg, frontier, requested) => Some((plan.clone(), *start_seg, frontier.clone(), requested.clone())),
         _ => None,
     };
     let mp4_progress = match &output {
@@ -1792,12 +1850,10 @@ fn run_encode(
                 let _ = std::fs::remove_file(&mp4_ready);
             }
         }
-        if !prev_running {
-            remove_tmp_files(&dir);
-        }
+        remove_tmp_files(&dir);
 
         let gop = match &output {
-            Output::Hls(plan, _, _) => plan.gop,
+            Output::Hls(plan, ..) => plan.gop,
             Output::Ts => 48,
             Output::Mp4(_) => 96,
         };
@@ -1819,7 +1875,7 @@ fn run_encode(
 
         let aid = opts.aid.filter(|a| *a > 0).map(|a| a.to_string()).unwrap_or_else(|| "auto".into());
         let sid = opts.sid.filter(|s| *s > 0).map(|s| s.to_string()).unwrap_or_else(|| "no".into());
-        let ofopts = hls.as_ref().map(|(plan, start_seg, _)| {
+        let ofopts = hls.as_ref().map(|(plan, start_seg, ..)| {
             format!(
                 "hls_time={:.6},start_number={start_seg},hls_segment_type=mpegts,hls_list_size=0,hls_flags=temp_file",
                 plan.seg_len
@@ -1883,6 +1939,8 @@ fn run_encode(
         let mut reached_eof = false;
         let mut end_err = false;
         let mut last_scan = Instant::now();
+        let mut encoding_paused = false;
+        let mut retained_from = None;
 
         if let Err(e) = core.api.command(core.h, &["loadfile", &file, "replace"]) {
             *error.lock().unwrap() = Some(e);
@@ -1895,11 +1953,26 @@ fn run_encode(
                 let _ = core.api.command(core.h, &["stop"]);
                 break;
             }
-            if let Some((_, _, ref frontier)) = hls {
-                if last_scan.elapsed() >= Duration::from_millis(200) {
+            if let Some((_, _, ref frontier, ref requested)) = hls {
+                if last_scan.elapsed() >= Duration::from_millis(100) {
                     last_scan = Instant::now();
+                    let demand = requested.load(Ordering::Acquire);
+                    if retained_from != Some(demand) {
+                        prune_hls_segments(&dir, demand);
+                        retained_from = Some(demand);
+                    }
                     if let Some(last) = last_playlist_seg(&m3u8) {
                         frontier.store(last, Ordering::Release);
+                    }
+                    let pause = frontier.load(Ordering::Acquire) >= demand.saturating_add(BUFFER_AHEAD_SEGS);
+                    if pause != encoding_paused {
+                        if let Err(e) = core.api.set_property(core.h, "pause", if pause { "yes" } else { "no" }) {
+                            *error.lock().unwrap() = Some(e);
+                            let _ = core.api.command(core.h, &["stop"]);
+                            end_err = true;
+                            break;
+                        }
+                        encoding_paused = pause;
                     }
                 }
             }
@@ -1980,7 +2053,7 @@ fn run_encode(
                 *error.lock().unwrap() = Some("The video couldn’t be converted".into());
             }
         } else {
-            if let Some((_, _, ref frontier)) = hls {
+            if let Some((_, _, ref frontier, _)) = hls {
                 if let Some(last) = last_playlist_seg(&m3u8) {
                     frontier.store(last, Ordering::Release);
                 }
@@ -1990,6 +2063,9 @@ fn run_encode(
         break;
     }
 
+    if hls.is_some() {
+        let _ = std::fs::remove_file(&m3u8);
+    }
     done.store(true, Ordering::Release);
 }
 
@@ -2097,7 +2173,11 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
                         && seg >= j.start_seg
                         && seg <= j.frontier.load(Ordering::Acquire).saturating_add(LOOKAHEAD_SEGS)
                 });
-                if !cached && !covered {
+                if covered {
+                    if let Some(job) = &st.job {
+                        job.request_segment(seg);
+                    }
+                } else if !cached {
                     let prev = st.job.take().map(|old| {
                         old.stop();
                         old.done
@@ -2318,6 +2398,48 @@ pub fn remote_session_revoke(id: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hls_segment_cache_keeps_only_the_playback_window() {
+        let dir = tempfile::tempdir().unwrap();
+        for idx in [0, 60, 95, 100, 106, 129, 200] {
+            std::fs::write(dir.path().join(format!("seg{idx}.ts")), b"segment").unwrap();
+        }
+        prune_hls_segments(dir.path(), 100);
+        let segments: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(segments, ["seg100.ts", "seg106.ts", "seg95.ts"].map(String::from).into());
+    }
+
+    /// Needs a local 120-second or longer video and a working libmpv installation.
+    #[test]
+    #[ignore]
+    fn real_hls_waits_for_browser_demand() {
+        let video = std::path::PathBuf::from(std::env::var("TRUONGFLIX_STREAM_TEST").unwrap());
+        let probe = probe_file(&video).unwrap();
+        let plan = HlsPlan::from_probe(probe.duration, probe.fps);
+        assert!(plan.seg_count > 2 * BUFFER_AHEAD_SEGS + 5);
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StreamOptions { format: "hls".into(), width: 320, height: 180, ..Default::default() };
+        let job = spawn_hls_job(&video, &opts, &plan, 0, dir.path(), None).unwrap();
+        let started = Instant::now();
+        while job.frontier.load(Ordering::Acquire) < BUFFER_AHEAD_SEGS && !job.done.load(Ordering::Acquire)
+            && started.elapsed() < Duration::from_secs(30)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        let waiting = job.frontier.load(Ordering::Acquire);
+        assert!(!job.done.load(Ordering::Acquire), "{:?}", job.error.lock().unwrap());
+        assert!(waiting >= BUFFER_AHEAD_SEGS && waiting <= BUFFER_AHEAD_SEGS + 3, "encoded through {waiting}");
+        job.request_segment(waiting);
+        let until = Instant::now() + Duration::from_secs(15);
+        while job.frontier.load(Ordering::Acquire) <= waiting && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(job.frontier.load(Ordering::Acquire) > waiting);
+        job.stop();
+    }
 
     /// `TRUONGFLIX_LIBMPV=…/libmpv-2.dll cargo test --lib -- --ignored real_audio_transcode`
     #[test]
@@ -2589,6 +2711,7 @@ mod tests {
             start: 0.0,
             start_seg: 0,
             frontier: Arc::new(AtomicU32::new(0)),
+            requested: None,
             cancel: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicBool::new(false)),
             eof: Arc::new(AtomicBool::new(false)),

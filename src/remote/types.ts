@@ -237,8 +237,6 @@ export interface RemoteLiveChannel {
   /** The source's name, as the user typed it. */
   source: string;
   kind: 'm3u' | 'web';
-  /** Web channels: the web player link, which plays right in the browser. */
-  web: string | null;
 }
 
 export interface RemoteLiveTeam {
@@ -265,6 +263,7 @@ export interface RemoteLiveEvent {
 }
 
 export interface RemoteLive {
+  moreChannels: boolean;
   events: RemoteLiveEvent[];
   channels: RemoteLiveChannel[];
   /** Some leagues could not be refreshed. */

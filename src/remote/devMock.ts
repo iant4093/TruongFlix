@@ -168,10 +168,11 @@ function answer(method: string, path: string, body: Record<string, unknown>): [n
     return [200, { ok: true }];
   }
   if (path === '/live') {
-    const web = { playlistId: 'w', id: 'abc', name: 'ABC', group: 'Sports', source: 'My web TV', kind: 'web' as const, web: 'https://example.com/embed/abc' };
-    const m3u = { playlistId: 'm', id: 'espn', name: 'ESPN', group: 'Sports', source: 'My M3U', kind: 'm3u' as const, web: null };
+    const web = { playlistId: 'w', id: 'abc', name: 'ABC', group: 'Sports', source: 'My web TV', kind: 'web' as const };
+    const m3u = { playlistId: 'm', id: 'espn', name: 'ESPN', group: 'Sports', source: 'My M3U', kind: 'm3u' as const };
     const team = (name: string, abbreviation: string, score: string, color: string, rank?: number) => ({ name, abbreviation, score, color, logo: '', rank });
     const live: RemoteLive = {
+      moreChannels: false,
       partial: false,
       leagues: [['football/nfl', 'NFL'], ['football/college-football', 'College football'], ['basketball/nba', 'NBA'], ['baseball/mlb', 'MLB'], ['hockey/nhl', 'NHL'], ['soccer/eng.1', 'Premier League']],
       channels: [web, m3u],
@@ -182,6 +183,9 @@ function answer(method: string, path: string, body: Record<string, unknown>): [n
     };
     return [200, live];
   }
+  if (path === '/live/watch') return [200, { token: 'live-demo', validFor: 20_000, url: 'https://example.com/embed/abc' }];
+  if (path === '/live/renew') return [200, { validFor: 20_000 }];
+  if (path === '/live/stop') return [200, { ok: true }];
   if (path === '/remote/state') {
     advance();
     return [200, np];

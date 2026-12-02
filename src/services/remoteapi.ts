@@ -240,11 +240,18 @@ export const DOWNLOAD_IDLE_MS = 30 * 60_000;
 
 export function sweepIdleStreams(now = Date.now()) {
   for (const [token, s] of [...sessions]) if (now - s.lastSeen > (s.kind === 'download' ? DOWNLOAD_IDLE_MS : STREAM_IDLE_MS)) stopStream(token);
+  for (const [session, lease] of liveLeases) {
+    if (now >= lease.expires && !lease.checking) {
+      liveLeases.delete(session);
+      void db.logLiveViewing(lease.profile, Math.max(0, lease.expires - lease.last) / 1000).catch(() => {});
+    }
+  }
 }
 
 /** Ends playback that belonged to a browser that was signed out. */
 export function endRemoteSession(session: string) {
   unlocked.delete(session);
+  liveLeases.delete(session);
   preparingStreams.delete(session);
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
   endMusicSession(session);
@@ -717,7 +724,6 @@ function liveChannel(playlist: LivePlaylist, channel: LiveChannel): RemoteLiveCh
     group: channel.group,
     source: playlist.name,
     kind: channel.web ? 'web' : 'm3u',
-    web: channel.web ? webPlayerUrl(channel.web.url) : null,
   };
 }
 
@@ -734,7 +740,7 @@ async function todaysEvents() {
 }
 
 /** Today's games with the channels that carry them, and every available channel. */
-async function live(profile: Profile): Promise<RemoteLive> {
+async function live(profile: Profile, search = '', offset = 0): Promise<RemoteLive> {
   liveProfile(profile);
   const [playlists, preferences, schedule] = await Promise.all([
     db.readLiveData<LivePlaylist[]>('playlists', []),
@@ -742,6 +748,21 @@ async function live(profile: Profile): Promise<RemoteLive> {
     todaysEvents(),
   ]);
   const order = { live: 0, upcoming: 1, finished: 2 } as const;
+  const channels: RemoteLiveChannel[] = [];
+  const needle = search.trim().toLowerCase().slice(0, 150);
+  let count = 0;
+  for (const playlist of playlists) {
+    for (const channel of playlist.channels) {
+      if (playlist.health[channel.id]?.state === 'unavailable') continue;
+      if (needle && !`${channel.name} ${channel.group} ${playlist.name}`.toLowerCase().includes(needle)) continue;
+      if (count++ < offset) continue;
+      channels.push(liveChannel(playlist, channel));
+      if (channels.length > 100) break;
+    }
+    if (channels.length > 100) break;
+  }
+  const more = channels.length > 100;
+  if (more) channels.pop();
   return {
     events: schedule.events
       .sort((a, b) => order[a.status] - order[b.status])
@@ -757,12 +778,54 @@ async function live(profile: Profile): Promise<RemoteLive> {
         teams: event.teams.map(({ name, abbreviation, score, color, logo, rank }) => ({ name, abbreviation, score, color, logo, rank })),
         channels: eventMatches(event, playlists, false, preferences.matches ?? {}).map((m) => liveChannel(m.playlist, m.channel)),
       })),
-    channels: playlists
-      .flatMap((playlist) => playlist.channels.filter((c) => playlist.health[c.id]?.state !== 'unavailable').map((c) => liveChannel(playlist, c)))
-      .slice(0, 1000),
+    channels,
+    moreChannels: more,
     partial: schedule.partial,
     leagues: LEAGUES.map(([id, label]) => [id, label] as [string, string]),
   };
+}
+
+const LIVE_LEASE_MS = 20_000;
+const liveLeases = new Map<string, { token: string; profile: number; expires: number; last: number; checking: boolean }>();
+
+async function liveGrant(caller: Caller, profile: Profile, body: Record<string, unknown>) {
+  liveProfile(profile);
+  const playlists = await db.readLiveData<LivePlaylist[]>('playlists', []);
+  const playlist = playlists.find((p) => p.id === body.playlistId);
+  const channel = playlist?.channels.find((c) => c.id === body.id);
+  if (!channel?.web?.live || playlist?.health[channel.id]?.state === 'unavailable') throw new ApiError(404, 'This web channel isn’t available');
+  const status = await limitStatus(profile);
+  if (status.blocked) throw new ApiError(403, blockedMessage(profile, status.blocked));
+  if (liveLeases.has(caller.session)) throw new ApiError(409, 'Close the other Live TV player first.');
+  const now = Date.now();
+  const token = key();
+  const validFor = Math.min(LIVE_LEASE_MS, (status.remaining ?? Infinity) * 1000);
+  liveLeases.set(caller.session, { token, profile: profile.id, expires: now + validFor, last: now, checking: false });
+  return { token, validFor, url: webPlayerUrl(channel.web.url) };
+}
+
+async function renewLive(caller: Caller, profile: Profile, body: Record<string, unknown>, stopped: boolean) {
+  const lease = liveLeases.get(caller.session);
+  const now = Date.now();
+  if (!lease || lease.token !== body.token || lease.profile !== profile.id) throw new ApiError(404, 'This Live TV session ended');
+  if (lease.checking && !stopped) throw new ApiError(409, 'The last Live TV check is still running.');
+  const elapsed = Math.max(0, (Math.min(now, lease.expires) - lease.last) / 1000);
+  lease.last = now;
+  lease.checking = true;
+  try {
+    await db.logLiveViewing(profile.id, elapsed);
+    if (stopped) return { ok: true };
+    liveProfile(profile);
+    const status = await limitStatus(profile);
+    if (status.blocked) throw new ApiError(403, blockedMessage(profile, status.blocked));
+    if (now >= lease.expires || liveLeases.get(caller.session) !== lease) throw new ApiError(404, 'This Live TV session ended');
+    const validFor = Math.min(LIVE_LEASE_MS, (status.remaining ?? Infinity) * 1000);
+    lease.expires = now + validFor;
+    return { validFor };
+  } finally {
+    lease.checking = false;
+    if ((stopped || now >= lease.expires) && liveLeases.get(caller.session) === lease) liveLeases.delete(caller.session);
+  }
 }
 
 /** Plays a Live TV channel on the PC (M3U channels can't be played in a browser). */
@@ -842,7 +905,15 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'POST' && path === '/remote/command') return remoteCommand(caller, p(), body.action as never, body.value, body.expect);
   if (method === 'GET' && path === '/live') {
     rateLimit(caller, 'live', 20, 60_000);
-    return live(p());
+    return live(p(), query.search, Math.max(0, Math.floor(Number(query.offset) || 0)));
+  }
+  if (method === 'POST' && path === '/live/watch') {
+    rateLimit(caller, 'live-watch', 12, 60_000);
+    sweepIdleStreams();
+    return liveGrant(caller, p(), body);
+  }
+  if (method === 'POST' && (path === '/live/renew' || path === '/live/stop')) {
+    return renewLive(caller, p(), body, path === '/live/stop');
   }
   if (method === 'POST' && path === '/live/pc') {
     rateLimit(caller, 'live-pc', 10, 60_000);

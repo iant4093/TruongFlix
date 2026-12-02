@@ -377,7 +377,10 @@ describe('browser Live TV', () => {
     expect(live.events[0]).toMatchObject({ status: 'live', leagueLabel: 'College football' });
     expect(live.events[0].teams[0]).toMatchObject({ abbreviation: 'UW', rank: 8 });
     expect(live.events[0].channels.map((c) => c.name)).toEqual(['ABC']);
-    expect(live.events[0].channels[0].web).toContain('https://tv.example/embed/abc?');
+    const selection = { profile: 1, playlistId: 'web', id: 'web:abc' };
+    vi.mocked(limits.limitStatus).mockResolvedValueOnce({ blocked: 'bedtime', remaining: null });
+    await expect(remote.route(A, 'POST', '/live/watch', {}, selection)).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/live/watch', {}, selection)).resolves.toMatchObject({ url: expect.stringContaining('https://tv.example/embed/abc?') });
     expect(live.channels.map((c) => c.name)).toEqual(['ABC']);
   });
 });

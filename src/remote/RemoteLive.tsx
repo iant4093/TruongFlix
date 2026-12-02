@@ -7,7 +7,7 @@ import { errorMessage } from '../lib/errors';
 import { useBackToClose } from './backStack';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
-type Watching = { channel: RemoteLiveChannel; title: string; subtitle: string };
+type Watching = { token: string; url: string; validFor: number; title: string; subtitle: string };
 
 const timeLabel = (date: string) => new Date(date).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -21,38 +21,67 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   const [watching, setWatching] = useState<Watching | null>(null);
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [page, setPage] = useState(0);
+  const request = useRef(0);
+  const watchRequest = useRef(0);
+  const channelSearch = view === 'channels' ? query : '';
   const load = async () => {
+    const seq = ++request.current;
     setLoading(true);
     try {
-      setData(await api<RemoteLive>(`/live${qs({ profile: who.id, key: who.key })}`));
+      const results = await api<RemoteLive>(`/live${qs({ profile: who.id, key: who.key, search: channelSearch, offset: page * 100 })}`);
+      if (seq !== request.current) return;
+      setData(results);
       setError('');
     } catch (e) {
+      if (seq !== request.current) return;
       onAuthError(e);
       setError(errorMessage(e));
     } finally {
-      setLoading(false);
+      if (seq === request.current) setLoading(false);
     }
   };
   const anyLive = !!data?.events.some((e) => e.status === 'live');
   useEffect(() => {
-    void load();
-  }, [who.id]);
+    const timer = window.setTimeout(() => void load(), channelSearch ? 220 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      ++request.current;
+    };
+  }, [who.id, channelSearch, page]);
+  useEffect(() => () => { ++watchRequest.current; }, [who.id]);
   useEffect(() => {
     if (watching) return;
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, anyLive ? 30_000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [anyLive, watching, who.id]);
+  }, [anyLive, watching, who.id, channelSearch, page]);
 
   const watch = async (channel: RemoteLiveChannel, event?: RemoteLiveEvent) => {
+    if (starting) return;
+    const id = ++watchRequest.current;
+    setStarting(true);
     setNotice('');
-    if (channel.web) return setWatching({ channel, title: channel.name, subtitle: event?.name ?? channel.source });
     try {
+      if (channel.kind === 'web') {
+        const grant = await api<Pick<Watching, 'token' | 'url' | 'validFor'>>('/live/watch', {
+          body: { profile: who.id, key: who.key, playlistId: channel.playlistId, id: channel.id },
+        });
+        if (id !== watchRequest.current) {
+          void api('/live/stop', { body: { profile: who.id, key: who.key, token: grant.token } }).catch(() => {});
+          return;
+        }
+        setWatching({ ...grant, title: channel.name, subtitle: event?.name ?? channel.source });
+        return;
+      }
       await api('/live/pc', { body: { profile: who.id, key: who.key, playlistId: channel.playlistId, id: channel.id, eventId: event?.id } });
       setNotice(`${channel.name} is playing on the PC.`);
       onPlayedOnPc();
     } catch (e) {
       onAuthError(e);
       setNotice(errorMessage(e));
+    } finally {
+      if (id === watchRequest.current) setStarting(false);
     }
   };
 
@@ -70,10 +99,10 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
     (e) => (league === 'all' || e.league === league) &&
       (!needle || `${e.name} ${e.broadcasts.join(' ')} ${e.teams.map((t) => `${t.name} ${t.abbreviation}`).join(' ')}`.toLowerCase().includes(needle)),
   );
-  const channels = (data?.channels ?? []).filter((c) => !needle || `${c.name} ${c.group} ${c.source}`.toLowerCase().includes(needle)).slice(0, 200);
+  const channels = data?.channels ?? [];
 
   useBackToClose(!!watching, () => setWatching(null));
-  if (watching) return <WebChannelPlayer watching={watching} onBack={() => setWatching(null)} />;
+  if (watching) return <WebChannelPlayer who={who} watching={watching} onBack={(message) => { setWatching(null); if (message) setNotice(message); }} />;
   return (
     <div className="px-4">
       {/* Sports / Channels and Refresh share one row on every screen; the leagues scroll on their own row. */}
@@ -85,7 +114,7 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
               key={v}
               aria-pressed={view === v}
               aria-current={view === v ? 'page' : undefined}
-              onClick={() => setView(v)}
+              onClick={() => { setView(v); setPage(0); }}
               className={`nf-press relative rounded-full px-4 py-1.5 text-sm font-semibold transition-colors duration-300 ${view === v ? 'text-black' : 'text-white/75'}`}
             >
               {v === 'games' ? 'Sports' : 'Channels'}
@@ -115,7 +144,7 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
       )}
       <input
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => { setQuery(e.target.value); setPage(0); }}
         placeholder={view === 'games' ? 'Search teams, games, networks' : 'Search channels'}
         aria-label="Search live TV"
         className="mb-4 w-full rounded border border-white/20 bg-black/40 px-4 py-2.5 text-sm outline-none placeholder:text-white/50 focus:border-white/70"
@@ -153,18 +182,24 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
           {channels.map((c) => (
             <button key={`${c.playlistId}/${c.id}`} onClick={() => void watch(c)} className="flex min-w-0 items-center gap-3 rounded-md border border-white/10 bg-nf-hover p-3 text-left active:bg-white/10">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10">
-                {c.web ? <Play className="h-4 w-4 fill-current" /> : <Monitor className="h-4 w-4" />}
+                {c.kind === 'web' ? <Play className="h-4 w-4 fill-current" /> : <Monitor className="h-4 w-4" />}
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-bold">{c.name}</span>
                 <span className="flex items-center gap-1 truncate text-xs text-nf-muted">
-                  {c.web ? <Globe className="h-3 w-3 shrink-0" /> : <Radio className="h-3 w-3 shrink-0" />}
-                  {c.source} · {c.web ? 'Plays here' : 'Plays on the PC'}
+                  {c.kind === 'web' ? <Globe className="h-3 w-3 shrink-0" /> : <Radio className="h-3 w-3 shrink-0" />}
+                  {c.source} · {c.kind === 'web' ? 'Plays here' : 'Plays on the PC'}
                 </span>
               </span>
             </button>
           ))}
-          {!channels.length && <p className="col-span-full py-10 text-center text-nf-secondary">{data.channels.length ? 'No channels match your search.' : 'Add Live TV sources on the PC to watch channels.'}</p>}
+          {!channels.length && !loading && <p className="col-span-full py-10 text-center text-nf-secondary">{needle ? 'No channels match your search.' : 'Add Live TV sources on the PC to watch channels.'}</p>}
+          {(page > 0 || data.moreChannels) && (
+            <div className="col-span-full flex justify-center gap-4 p-4">
+              {page > 0 && <button disabled={loading} className="nf-btn-ghost" onClick={() => setPage(page - 1)}>Previous channels</button>}
+              {data.moreChannels && <button disabled={loading} className="nf-btn-ghost" onClick={() => setPage(page + 1)}>More channels</button>}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -207,9 +242,9 @@ function GameCard({ event, onWatch }: { event: RemoteLiveEvent; onWatch: (c: Rem
           <div className="flex flex-wrap gap-2 pt-1">
             {event.channels.map((c) => (
               <button key={`${c.playlistId}/${c.id}`} onClick={() => onWatch(c)} className="inline-flex max-w-full items-center gap-1.5 rounded bg-white/10 px-3 py-1.5 text-xs font-semibold active:bg-white/20">
-                {c.web ? <Play className="h-3 w-3 shrink-0 fill-current" /> : <Monitor className="h-3 w-3 shrink-0" />}
+                {c.kind === 'web' ? <Play className="h-3 w-3 shrink-0 fill-current" /> : <Monitor className="h-3 w-3 shrink-0" />}
                 <span className="truncate">{c.name}</span>
-                <span className="shrink-0 font-normal text-nf-muted">{c.web ? 'Watch' : 'On PC'}</span>
+                <span className="shrink-0 font-normal text-nf-muted">{c.kind === 'web' ? 'Watch' : 'On PC'}</span>
               </button>
             ))}
             {!event.channels.length && <span className="text-xs text-nf-muted">No matching channel in your sources</span>}
@@ -225,10 +260,39 @@ function GameCard({ event, onWatch }: { event: RemoteLiveEvent; onWatch: (c: Rem
  * has one; iPhones have none for a page (only for videos), so there the stream fills the whole
  * screen instead, with a small button to come back.
  */
-function WebChannelPlayer({ watching, onBack }: { watching: Watching; onBack: () => void }) {
+function WebChannelPlayer({ who, watching, onBack }: { who: Who; watching: Watching; onBack: (message?: string) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [immersive, setImmersive] = useState(false);
   const [native, setNative] = useState(false);
+  const close = useRef(onBack);
+  const stopTimer = useRef<number | undefined>(undefined);
+  close.current = onBack;
+  useEffect(() => {
+    window.clearTimeout(stopTimer.current);
+    const body = { profile: who.id, key: who.key, token: watching.token };
+    let disposed = false;
+    let expiry: number;
+    let renew: number;
+    const arm = (validFor: number) => {
+      window.clearTimeout(expiry);
+      expiry = window.setTimeout(() => close.current('The Live TV viewing session ended.'), validFor);
+      renew = window.setTimeout(async () => {
+        try {
+          const grant = await api<{ validFor: number }>('/live/renew', { body });
+          if (!disposed) arm(grant.validFor);
+        } catch (e) {
+          if (!disposed) close.current(errorMessage(e));
+        }
+      }, Math.min(6000, validFor));
+    };
+    arm(watching.validFor);
+    return () => {
+      disposed = true;
+      window.clearTimeout(expiry);
+      window.clearTimeout(renew);
+      stopTimer.current = window.setTimeout(() => void api('/live/stop', { body, keepalive: true }).catch(() => {}), 0);
+    };
+  }, [watching.token, watching.validFor, who.id, who.key]);
   useEffect(() => {
     const on = () => setNative(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', on);
@@ -251,7 +315,7 @@ function WebChannelPlayer({ watching, onBack }: { watching: Watching; onBack: ()
     <div ref={box} className="nf-fade fixed inset-0 z-50 flex flex-col bg-black">
       {!full && (
         <header className="flex items-center gap-3 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
-          <button onClick={onBack} aria-label="Back to Live TV" className="nf-press rounded-full p-2">
+          <button onClick={() => onBack()} aria-label="Back to Live TV" className="nf-press rounded-full p-2">
             <ArrowLeft className="h-6 w-6" />
           </button>
           <div className="min-w-0 flex-1">
@@ -268,7 +332,7 @@ function WebChannelPlayer({ watching, onBack }: { watching: Watching; onBack: ()
       )}
       <iframe
         title={`${watching.title} live`}
-        src={watching.channel.web!}
+        src={watching.url}
         sandbox="allow-scripts allow-same-origin allow-presentation"
         allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
         className="min-h-0 w-full flex-1 border-0 bg-black"
