@@ -208,26 +208,27 @@ export const listTrash = db.listTrash;
 export async function restoreTrash(row: TrashRow) {
   const store = useLibraryStore.getState();
   const items = JSON.parse(row.items) as FileMove[];
-  const res = await invoke<{ restored: number; restored_items?: string[]; conflicts: string[] }>('restore_trash', { entryDir: row.entry_dir, items });
-  // Nothing came back (the trash folder was emptied by hand): the title isn't put back either. It
-  // used to return to the library, say "Restored", fail to play and vanish on the next scan.
-  if (!res.restored && !res.conflicts.length) {
-    await db.deleteTrashRow(row.id);
+  const res = await invoke<{ restored_items: string[]; verified_items?: string[]; conflicts: string[] }>('restore_trash', { entryDir: row.entry_dir, items });
+  const back = res.verified_items ?? res.restored_items;
+  if (!back.length && !res.conflicts.length) {
+    await purgeTrash(row);
     store.toast(`“${row.label}” can’t be restored: its files are no longer in Recently deleted.`, 'error');
     return;
   }
   const snapshot = JSON.parse(row.snapshot) as unknown;
-  // Songs and albums go back into Music (with their plays, favourites and playlist places): those
-  // whose files came back this time, so a restore tried again after a conflict doesn't give the
-  // songs back twice, nor list songs whose place another file took.
-  const back = res.restored_items;
-  const cameBack = back ? (path: string) => back.some((item) => underRoot(path, item)) : undefined;
-  if (isMusicSnapshot(snapshot)) await restoreMusicSnapshot(snapshot, cameBack);
-  else await db.restoreSnapshot(snapshot as TrashSnapshot);
+  const cameBack = (path: string) => back.some((item) => underRoot(path, item));
+  if (isMusicSnapshot(snapshot)) {
+    await restoreMusicSnapshot(snapshot, cameBack);
+  } else {
+    const video = snapshot as TrashSnapshot;
+    const movies = video.movies.filter((m) => cameBack(m.file_path));
+    const episodes = video.episodes.filter((e) => cameBack(e.file_path));
+    if (movies.length || episodes.length) await db.restoreSnapshot({ ...video, movies, episodes, series: episodes.length ? video.series : null }, true);
+  }
   if (res.conflicts.length) {
     store.toast(`Some files couldn’t be restored because something already exists there: ${res.conflicts.join(', ')}`, 'error');
   } else {
-    await db.deleteTrashRow(row.id);
+    await purgeTrash(row);
     store.toast(`Restored “${row.label}”`, 'success');
   }
   if (isMusicSnapshot(snapshot)) await loadMusicLibrary(true);

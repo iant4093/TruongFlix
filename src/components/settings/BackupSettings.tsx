@@ -99,8 +99,8 @@ export default function BackupSettings({ restoreOnly = false }: { restoreOnly?: 
             label="Include passwords and keys"
             description={
               withSecrets
-                ? 'The file will hold your API keys, passwords and Soulseek account. Anyone with it can read them, so keep it private.'
-                : 'Off: you enter them again after restoring.'
+                ? 'The file will hold your API keys, passwords, Soulseek account and Live TV sources. Anyone with it can read them, so keep it private.'
+                : 'Off: passwords, keys and Live TV sources stay on this computer.'
             }
             checked={withSecrets}
             onChange={setWithSecrets}

@@ -424,6 +424,10 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
     }
     match &extras.secrets {
         None => {
+            // Playlist input and channel URLs can carry credentials in provider-specific formats.
+            if has_column(&mut output, "live_data", "key").await.map_err(sql_error)? {
+                sqlx::query("DELETE FROM live_data WHERE key = 'playlists'").execute(&mut output).await.map_err(sql_error)?;
+            }
             sqlx::query(&format!("DELETE FROM settings WHERE key IN ({})", secret_list()))
                 .execute(&mut output)
                 .await
@@ -655,6 +659,25 @@ async fn remap_folders(
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
+            }
+        }
+    }
+    if has_table(&mut tx, "main", "backup_local").await? {
+        let saved = sqlx::query_scalar::<_, String>("SELECT value FROM backup_local WHERE key = 'truongflix:playlist-imports'")
+            .fetch_optional(&mut *tx).await?;
+        if let Some(mut saved) = saved.and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok()) {
+            if let Some(imports) = saved.get_mut("imports").and_then(serde_json::Value::as_object_mut) {
+                for entry in imports.values_mut() {
+                    if let Some(songs) = entry.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
+                        for song in songs {
+                            if let Some(path) = song.get("path").and_then(serde_json::Value::as_str).and_then(|p| remap_path(p, mappings)) {
+                                song["path"] = serde_json::Value::String(path);
+                            }
+                        }
+                    }
+                }
+                sqlx::query("UPDATE backup_local SET value = ? WHERE key = 'truongflix:playlist-imports'")
+                    .bind(saved.to_string()).execute(&mut *tx).await?;
             }
         }
     }
@@ -1063,6 +1086,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             "settings" if info.secrets => format!(" WHERE key NOT IN ({feature_kept}) AND (key NOT IN ({carried}) OR key IN (SELECT key FROM incoming.settings))"),
             // Passwords, keys and their account settings set on this computer stay.
             "settings" => format!(" WHERE key NOT IN ({feature_kept}) AND key NOT IN ({carried})"),
+            "live_data" if !info.secrets && plan.columns().is_some_and(|cols| cols.iter().any(|column| column == "key")) => " WHERE key <> 'playlists'".to_string(),
             _ => String::new(),
         };
         sqlx::query(&format!("DELETE FROM main.{table}{keep}"))
@@ -1086,6 +1110,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             continue; // nothing in common (every column here has a default): left empty
         }
         // The identifiers come from the live schema, not from the backup file.
+        let filter_live = !info.secrets && *table == "live_data" && columns.iter().any(|column| column == "key");
         let columns = columns
             .iter()
             .map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
@@ -1099,6 +1124,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
                 kept.extend(manifest().settings.account.iter().map(String::as_str));
                 ("INSERT OR IGNORE", format!(" WHERE key NOT IN ({}) AND key NOT IN ({feature_kept})", sql_list(&kept)))
             }
+            "live_data" if filter_live => ("INSERT", " WHERE key <> 'playlists'".to_string()),
             _ => ("INSERT", String::new()),
         };
         sqlx::query(&format!(

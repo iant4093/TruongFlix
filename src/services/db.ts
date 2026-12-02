@@ -25,6 +25,7 @@ import type {
   TorrentMode,
   TorrentPurpose,
   TorrentRecord,
+  TorrentAddOptions,
   TrashRow,
   TrashSnapshot,
   WatchLogRow,
@@ -300,6 +301,7 @@ ADDED_COLUMNS.torrents = [
   // Bytes uploaded over the torrent's whole life (the engine's own count restarts with every
   // pause, app start or network change, so a seed-ratio limit could never be reached).
   ['uploaded_total', 'INTEGER NOT NULL DEFAULT 0'],
+  ['pending_add', 'TEXT'],
 ];
 
 // Today's entries removed from Viewing activity are hidden, not deleted: they still count toward
@@ -1547,7 +1549,7 @@ async function insertRow(table: string, row: object): Promise<void> {
 }
 
 /** Re-inserts deleted rows (with their watch progress, My List flag and TMDB match). */
-export async function restoreSnapshot(snap: TrashSnapshot) {
+export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = false) {
   const movieIds = new Map<number, number>();
   const episodeIds = new Map<number, number>();
   for (const m of snap.movies) {
@@ -1586,7 +1588,7 @@ export async function restoreSnapshot(snap: TrashSnapshot) {
     await exec(
       `INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds, watched, my_list, last_watched_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET ${update}`,
+       ON CONFLICT(profile_id, media_type, media_id) ${preserveCurrent && st.media_type !== 'tv' ? 'DO NOTHING' : `DO UPDATE SET ${update}`}`,
       [st.profile_id, st.media_type, newId, st.progress_seconds, st.duration_seconds, st.watched, st.my_list, st.last_watched_at],
     );
   }
@@ -1625,6 +1627,7 @@ export interface UpsertTorrentInput {
   completed_at?: string | null;
   seeding_stopped?: boolean;
   purpose?: TorrentPurpose;
+  pending_add?: TorrentAddOptions | null;
 }
 
 export async function listTorrentRecords(): Promise<TorrentRecord[]> {
@@ -1635,8 +1638,8 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
   await exec(
     `INSERT INTO torrents (
        info_hash, name, source, mode, save_path, delete_on_complete, cache_hours, expires_at,
-       media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+       media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose, pending_add
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
      ON CONFLICT(info_hash) DO UPDATE SET
        name = excluded.name,
        purpose = excluded.purpose,
@@ -1651,6 +1654,7 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
        series_id = COALESCE(excluded.series_id, torrents.series_id),
        movie_id = COALESCE(excluded.movie_id, torrents.movie_id),
        file_paths = excluded.file_paths,
+       pending_add = excluded.pending_add,
        total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE torrents.total_bytes END,
        completed_at = COALESCE(excluded.completed_at, torrents.completed_at),
        seeding_stopped = MAX(torrents.seeding_stopped, excluded.seeding_stopped)`,
@@ -1672,6 +1676,7 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
       t.completed_at ?? null,
       t.seeding_stopped ? 1 : 0,
       t.purpose ?? 'media',
+      json(t.pending_add),
     ],
   );
 }
@@ -1694,6 +1699,7 @@ export async function updateTorrentRecord(
     completed_at: string | null;
     seeding_stopped: boolean;
     uploaded_total: number;
+    pending_add: TorrentAddOptions | null;
   }>,
 ) {
   const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
@@ -1702,8 +1708,8 @@ export async function updateTorrentRecord(
   const params: unknown[] = [infoHash.toLowerCase()];
   for (const [k, v] of entries) {
     const val =
-      k === 'file_paths'
-        ? JSON.stringify(v)
+      k === 'file_paths' || k === 'pending_add'
+        ? json(v)
         : k === 'delete_on_complete' || k === 'seeding_stopped'
           ? v
             ? 1

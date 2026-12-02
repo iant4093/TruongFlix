@@ -281,20 +281,17 @@ pub struct FolderId {
 
 /// The disk and the folder's number on it, from the file system.
 #[cfg(unix)]
-pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
+pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
-    m.is_dir().then(|| (m.dev(), m.ino() as u128))
+    Some((m.dev(), m.ino() as u128))
 }
 
 #[cfg(windows)]
-pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
+pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
-    if !std::fs::metadata(path).ok()?.is_dir() {
-        return None;
-    }
     // Folders open only with backup semantics; reading attributes is all that's needed.
     let f = std::fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
@@ -311,8 +308,12 @@ pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn folder_identity(_path: &Path) -> Option<(u64, u128)> {
+pub(crate) fn filesystem_identity(_path: &Path) -> Option<(u64, u128)> {
     None
+}
+
+pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
+    path.is_dir().then(|| filesystem_identity(path)).flatten()
 }
 
 fn folder_id(path: &Path, home_volume: Option<u64>) -> FolderId {

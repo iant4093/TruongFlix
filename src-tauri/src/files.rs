@@ -685,6 +685,8 @@ pub struct RestoreResult {
     /// The items (their original paths) this call put back.
     restored_items: Vec<String>,
     conflicts: Vec<String>,
+    /// Items moved during this or an earlier attempt and still at their original paths.
+    verified_items: Vec<String>,
 }
 
 /// For `<folder>/.truongflix-trash/<entry>` (exactly that shape, no `..`), returns the resolved
@@ -703,18 +705,33 @@ fn trash_entry(p: &Path) -> Option<(PathBuf, PathBuf)> {
 /// Ok(false): the drive is there but this entry is gone (its trash folder was deleted by hand).
 fn reachable(entry_dir: &str) -> Result<bool, String> {
     let path = Path::new(entry_dir);
-    let volume = path.ancestors().last().map(Path::to_path_buf).unwrap_or_default();
-    if !volume.as_os_str().is_empty() && !volume.exists() {
-        return Err("The drive or network folder holding this item isn’t connected right now.".into());
-    }
-    if path.exists() {
-        return Ok(true);
-    }
-    // Only a well-formed entry path ("…/.truongflix-trash/<entry>", no "..") counts as already
-    // gone; anything else goes on to the usual checks, which refuse it.
     let plain = path.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::RootDir | std::path::Component::Prefix(_)));
-    let in_trash = path.parent().and_then(Path::file_name).is_some_and(|n| n == TRASH_DIR);
-    Ok(!(plain && in_trash && looks_like_entry(path)))
+    let trash = path.parent().filter(|p| p.file_name().is_some_and(|n| n == TRASH_DIR));
+    if !(plain && looks_like_entry(path)) || trash.is_none() {
+        return Ok(true); // the usual entry validation reports an invalid path
+    }
+    let unavailable = "The drive or network folder holding this item isn’t connected right now.";
+    match path.symlink_metadata() {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unavailable.into()),
+    }
+    let origin = trash.and_then(Path::parent).ok_or(unavailable)?;
+    if !origin.is_dir() {
+        return Err(unavailable.into());
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(relative) = origin.strip_prefix("/Volumes") {
+        if let Some(name) = relative.components().next() {
+            let mount = Path::new("/Volumes").join(name);
+            if crate::scanner::folder_identity(&mount).map(|id| id.0)
+                == crate::scanner::folder_identity(Path::new("/Volumes")).map(|id| id.0)
+            {
+                return Err(unavailable.into());
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Entry folders are named "<seconds>-<8 hex digits>" when created (see `entry_name`).
@@ -724,9 +741,23 @@ fn looks_like_entry(entry: &Path) -> bool {
     })
 }
 
+static RESTORE_TRASH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct RestoreReceipt {
+    volume: u64,
+    file: String,
+}
+
+fn restore_identity(path: &Path) -> Option<RestoreReceipt> {
+    let (volume, file) = crate::scanner::filesystem_identity(path)?;
+    Some(RestoreReceipt { volume, file: format!("{file:x}") })
+}
+
 fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[PathBuf]>) -> Result<RestoreResult, String> {
+    let _guard = RESTORE_TRASH.lock().unwrap();
     if !reachable(entry_dir)? {
-        return Ok(RestoreResult { restored: 0, restored_items: Vec::new(), conflicts: Vec::new() }); // nothing left to bring back
+        return Ok(RestoreResult { restored: 0, restored_items: Vec::new(), conflicts: Vec::new(), verified_items: Vec::new() }); // nothing left to bring back
     }
     let (entry, origin) = trash_entry(Path::new(entry_dir)).ok_or("Not a TruongFlix trash entry")?;
     if allowed.is_some_and(|roots| !roots.iter().any(|r| origin == *r || strictly_inside(&origin, r))) {
@@ -742,12 +773,19 @@ fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[Pa
         }
     }
     let mut restored_items = Vec::new();
+    let mut verified_items = Vec::new();
     let mut conflicts = Vec::new();
-    for FileMove { from, to } in items {
+    for (index, FileMove { from, to }) in items.iter().enumerate() {
         let (original, trashed) = (Path::new(from), Path::new(to));
-        // Already back (an earlier restore that stopped at a conflict), or gone from the trash: not
-        // a conflict, or retrying could never finish.
+        let receipt_path = entry.join(format!(".restored-{index}.json"));
         if !trashed.exists() {
+            if let Some(current) = restore_identity(original) {
+                let receipt = std::fs::File::open(&receipt_path).ok()
+                    .and_then(|file| serde_json::from_reader::<_, RestoreReceipt>(file).ok());
+                if receipt.as_ref() == Some(&current) {
+                    verified_items.push(from.clone());
+                }
+            }
             continue;
         }
         if original.exists() {
@@ -757,13 +795,21 @@ fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[Pa
         if let Some(parent) = original.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        if let Some(identity) = restore_identity(trashed) {
+            let save = || -> std::io::Result<()> {
+                let mut temp = tempfile::NamedTempFile::new_in(&entry)?;
+                serde_json::to_writer(&mut temp, &identity)?;
+                temp.as_file().sync_all()?;
+                temp.persist(&receipt_path)?;
+                Ok(())
+            };
+            save().map_err(|e| format!("Couldn’t save restore progress: {e}"))?;
+        }
         std::fs::rename(trashed, original).map_err(|e| format!("Couldn’t restore “{from}”: {e}"))?;
         restored_items.push(from.clone());
+        verified_items.push(from.clone());
     }
-    if conflicts.is_empty() {
-        let _ = std::fs::remove_dir_all(&entry);
-    }
-    Ok(RestoreResult { restored: restored_items.len(), restored_items, conflicts })
+    Ok(RestoreResult { restored: restored_items.len(), restored_items, conflicts, verified_items })
 }
 
 /// Moves trashed items back to where they came from (skipping anything that's been replaced).
@@ -776,6 +822,7 @@ pub async fn restore_trash(app: AppHandle, entry_dir: String, items: Vec<FileMov
 }
 
 fn purge_trash_inner(entry_dir: &str, allowed: Option<&[PathBuf]>) -> Result<(), String> {
+    let _guard = RESTORE_TRASH.lock().unwrap();
     if !reachable(entry_dir)? {
         return Ok(()); // already gone
     }
@@ -1090,6 +1137,7 @@ mod tests {
         let restored = restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).unwrap();
         assert_eq!(restored.restored, 1);
         assert!(e1.exists() && e2.exists());
+        purge_trash_inner(&res.entry_dir, Some(&allowed)).unwrap();
         assert!(!Path::new(&res.entry_dir).exists());
 
         // Purge refuses paths outside the trash, `..` tricks and the trash folder itself.
@@ -1106,6 +1154,9 @@ mod tests {
         assert!(!orphan.exists());
         // An entry whose trash folder was deleted by hand is simply gone (it used to stay stuck).
         let vanished = root.join("Gone").join(TRASH_DIR).join("1700000001-0a1b2c3d");
+        assert!(restore_trash_inner(&s(&vanished), &[], None).is_err());
+        assert!(purge_trash_inner(&s(&vanished), None).is_err());
+        fs::create_dir(root.join("Gone")).unwrap();
         assert!(purge_trash_inner(&s(&vanished), None).is_ok());
         assert_eq!(restore_trash_inner(&s(&vanished), &[], None).unwrap().restored, 0);
         assert!(purge_trash_inner(&s(&entry), Some(&allowed)).is_ok());
@@ -1156,6 +1207,7 @@ mod tests {
         let restored = restore_trash_inner(&res.entry_dir, &res.items, Some(&resolve_roots(&[music.clone()]))).unwrap();
         assert_eq!(restored.restored, 1);
         assert!(one.exists() && two.exists() && neon.join("cover.jpg").exists() && neon.join("Scans/back.png").exists());
+        purge_trash_inner(&res.entry_dir, Some(&resolve_roots(&[music.clone()]))).unwrap();
         assert!(!Path::new(&res.entry_dir).exists());
 
         // Deleted for good: only the entry, never the music folder.
@@ -1208,6 +1260,8 @@ mod tests {
         let again = restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).unwrap();
         assert_eq!((again.restored, again.restored_items.clone(), again.conflicts.clone()), (1, vec![s(&one)], vec![]));
         assert_eq!(file_size(&one), 1000);
+        assert_eq!(again.verified_items, vec![s(&one), s(&two)]);
+        purge_trash_inner(&res.entry_dir, Some(&allowed)).unwrap();
         assert!(!Path::new(&res.entry_dir).exists());
         fs::remove_dir_all(&root).unwrap();
     }
