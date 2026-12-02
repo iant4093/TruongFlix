@@ -59,10 +59,23 @@ pub(crate) fn system32(program: &str) -> std::path::PathBuf {
     windows_dir().join("System32").join(program)
 }
 
-/// `TRUONGFLIX_AUTOPLAY=<video path>` starts playback at launch (development builds only).
+#[cfg(windows)]
+pub(crate) fn playback_probe_dir() -> Option<std::path::PathBuf> {
+    if !std::env::args_os().any(|arg| arg == "--playback-smoke") {
+        return None;
+    }
+    let dir = std::path::PathBuf::from(std::env::var_os("TRUONGFLIX_PLAYBACK_PROBE")?);
+    (dir.is_absolute() && dir.is_dir()).then_some(dir)
+}
+
+/// Starts playback at launch in development or in a Windows packaged playback probe.
 #[tauri::command]
 fn startup_autoplay() -> Option<String> {
-    if !cfg!(debug_assertions) {
+    #[cfg(windows)]
+    let diagnostic = playback_probe_dir().is_some();
+    #[cfg(not(windows))]
+    let diagnostic = false;
+    if !cfg!(debug_assertions) && !diagnostic {
         return None;
     }
     std::env::var("TRUONGFLIX_AUTOPLAY")
@@ -218,6 +231,7 @@ pub fn run() {
             power::start(app.handle());
             stream::init(app.handle());
             music::init(app.handle());
+            soulseek::init_staging_cleanup(app.handle());
             let args: Vec<String> = std::env::args().collect();
             torrent::capture_startup_args(app.handle(), &args);
             Ok(())

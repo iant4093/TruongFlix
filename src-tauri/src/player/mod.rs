@@ -304,6 +304,10 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut dirty = false;
     let debug = debug_enabled();
+    #[cfg(windows)]
+    let playback_probe = crate::playback_probe_dir().zip(crate::startup_autoplay());
+    #[cfg(windows)]
+    let mut probe_frame = 0usize;
     #[cfg(target_os = "macos")]
     let mut last_debug = Instant::now();
 
@@ -411,6 +415,18 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 state.load_id = id;
                 let mut payload = state.clone();
                 if !api.get_property(h, "path").is_some_and(|actual| source_matches(&actual, &path)) { payload.loaded = false; payload.rendered = false; payload.eof = false; payload.seekable_ranges.clear(); }
+                #[cfg(windows)]
+                if let Some((dir, video)) = &playback_probe {
+                    let thresholds = [0.6, 2.0];
+                    if payload.rendered && path == *video && thresholds.get(probe_frame).is_some_and(|time| payload.time >= *time) {
+                        let frame = dir.join(format!("frame-{probe_frame}.png"));
+                        if let Some(output) = frame.to_str() {
+                            if api.command(h, &["screenshot-to-file", output, "video"]).is_ok() {
+                                probe_frame += 1;
+                            }
+                        }
+                    }
+                }
                 let _ = app.emit("player-state", payload);
             }
             last_emit = Instant::now();

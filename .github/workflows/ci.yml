@@ -208,34 +208,51 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: Player smoke test (Windows)
+      - name: Verify playback in the installed Windows app
         if: runner.os == 'Windows'
-        continue-on-error: true
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force smoke | Out-Null
-          $video = Join-Path $env:RUNNER_TEMP "Big Buck Bunny.mp4"
-          Invoke-WebRequest -Uri "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4" -OutFile $video
-          Copy-Item src-tauri\libmpv\libmpv-2.dll src-tauri\target\release\ -Force
-          $env:TRUONGFLIX_LIBMPV = (Resolve-Path "src-tauri\libmpv\libmpv-2.dll").Path
-          $env:TRUONGFLIX_STREAM_TEST = $video
-          cargo test --manifest-path src-tauri\Cargo.toml --lib -- --ignored real_stream --nocapture *>&1 | Tee-Object -FilePath smoke\stream-test.log
-          Remove-Item Env:TRUONGFLIX_STREAM_TEST -ErrorAction SilentlyContinue
-          $env:TRUONGFLIX_AUTOPLAY = $video
-          $env:TRUONGFLIX_PLAYER_DEBUG = "1"
-          $proc = Start-Process -FilePath src-tauri\target\release\truongflix.exe -PassThru `
-            -RedirectStandardError smoke\player-stderr.log -RedirectStandardOutput smoke\player-stdout.log
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          foreach ($t in 4, 6, 8, 10) {
-            Start-Sleep -Seconds 2
-            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-            $bmp.Save("smoke\windows-player-${t}s.png")
-            $g.Dispose(); $bmp.Dispose()
+          $smoke = (New-Item -ItemType Directory -Force smoke).FullName
+          $video = Join-Path $env:RUNNER_TEMP 'truongflix-playback.mp4'
+          curl.exe --fail --silent --show-error --location --retry 3 'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4' --output $video
+          if ($LASTEXITCODE -ne 0) { throw 'Playback fixture download failed' }
+
+          $installDir = Join-Path $env:RUNNER_TEMP 'TruongFlixSmoke'
+          $installer = Start-Process release-assets\TruongFlix-Windows-Setup.exe -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer exited with $($installer.ExitCode)" }
+          $exe = Join-Path $installDir 'truongflix.exe'
+          if (-not (Test-Path $exe) -or -not (Test-Path (Join-Path $installDir 'libmpv-2.dll'))) {
+            throw 'The installer did not install TruongFlix and its media engine'
           }
-          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          $env:TRUONGFLIX_AUTOPLAY = $video
+          $env:TRUONGFLIX_PLAYBACK_PROBE = $smoke
+          $env:TRUONGFLIX_PLAYER_DEBUG = '1'
+          $proc = Start-Process $exe -ArgumentList '--playback-smoke' -PassThru -RedirectStandardError (Join-Path $smoke 'player-stderr.log') -RedirectStandardOutput (Join-Path $smoke 'player-stdout.log')
+          try {
+            $first = Join-Path $smoke 'frame-0.png'
+            $second = Join-Path $smoke 'frame-1.png'
+            $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            while ([DateTime]::UtcNow -lt $deadline -and -not $proc.HasExited) {
+              if ((Test-Path $first) -and (Test-Path $second)) {
+                Start-Sleep -Milliseconds 500
+                break
+              }
+              Start-Sleep -Milliseconds 250
+            }
+            Add-Type -AssemblyName System.Drawing
+            foreach ($file in $first, $second) {
+              if (-not (Test-Path $file)) { throw 'The packaged player did not produce two video frames' }
+              $image = [System.Drawing.Image]::FromFile($file)
+              try {
+                if ($image.Width -lt 640 -or $image.Height -lt 360) { throw "Unexpected video frame size in $file" }
+              } finally { $image.Dispose() }
+            }
+            if ((Get-FileHash $first).Hash -eq (Get-FileHash $second).Hash) {
+              throw 'The packaged player did not advance to a different frame'
+            }
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows' && always()
