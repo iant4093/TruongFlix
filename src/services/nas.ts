@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { ShareInfo } from '../types/media';
-import { rootFor } from './files';
+import { rootFor } from './libraryRoots';
 import { errorMessage } from '../lib/errors';
 
 /**
@@ -75,13 +75,13 @@ export async function connectShare(dir: string, opts: { wake: boolean; quiet?: b
 }
 
 /** Before playback: makes sure the file's network folder is mounted, waking the NAS if asleep. */
-export async function ensureReachable(filePath: string): Promise<boolean> {
+export async function ensureReachable(filePath: string, quiet = false): Promise<boolean> {
   const { settings } = useLibraryStore.getState();
   const root = rootFor(filePath, settings.media_directories);
   if (!root || !settings.network_shares[root]) return true;
   const [online] = await invoke<boolean[]>('check_paths', { paths: [root] }).catch(() => [true]);
   if (online) return true;
-  return connectShare(root, { wake: true });
+  return connectShare(root, { wake: true, quiet });
 }
 
 export const hasNetworkFolders = () => {

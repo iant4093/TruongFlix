@@ -31,6 +31,8 @@ export default function DevicesPage() {
   const toast = useLibraryStore((s) => s.toast);
   const [info, setInfo] = useState<{ port: number; addresses: string[]; login_paused?: boolean } | null>(null);
   const [error, setError] = useState('');
+  const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
+  const [localHttp, setLocalHttp] = useState(false);
   const [port, setPort] = useState(String(settings.remote_port || 8732));
   const [encoder, setEncoder] = useState<string | null>(null);
   const [encoderErr, setEncoderErr] = useState('');
@@ -63,7 +65,9 @@ export default function DevicesPage() {
     };
   }, []);
 
-  const url = info?.addresses[0] ? `http://${info.addresses[0]}:${info.port}` : null;
+  const localUrl = info?.addresses[0] ? `http://${info.addresses[0]}:${info.port}` : null;
+  const httpsUrl = tailscale?.state === 'Running' && tailscale.serving && tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
+  const url = localHttp ? localUrl : httpsUrl;
 
   return (
     <Page title="Devices" description="Watch on a phone, tablet or another computer at home, or cast to a TV.">
@@ -86,27 +90,31 @@ export default function DevicesPage() {
               </Block>
             )}
             <Block className="flex items-center gap-5">
-              {url ? <Qr text={url} /> : <div className="flex h-36 w-36 items-center justify-center rounded-md bg-white/5"><Loader2 className="h-6 w-6 animate-spin text-nf-muted" /></div>}
+              {url && <Qr text={url} />}
               <div className="min-w-0 space-y-3">
                 <div>
-                  <div className="text-xs uppercase tracking-widest text-nf-muted">Address</div>
+                  <div className="text-xs uppercase tracking-widest text-nf-muted">{localHttp ? 'Local HTTP address' : 'Secure HTTPS address'}</div>
                   {url ? (
                     <button
                       onClick={() => void navigator.clipboard.writeText(url).then(() => toast('Address copied', 'success'))}
-                      className="selectable flex items-center gap-2 font-mono text-lg hover:underline"
+                      className="selectable flex items-center gap-2 break-all text-left font-mono text-lg hover:underline"
                       title="Copy"
                     >
                       {url} <Copy className="h-4 w-4 text-nf-muted" />
                     </button>
                   ) : (
-                    <StatusText>Finding this computer’s address…</StatusText>
+                    <StatusText>{localHttp ? 'Finding this computer’s address…' : 'Set up a secure address with Tailscale below.'}</StatusText>
                   )}
                 </div>
                 <div>
                   <div className="text-xs uppercase tracking-widest text-nf-muted">Access code</div>
                   <div className="font-mono text-3xl tracking-[0.3em]">{settings.remote_code || '······'}</div>
                 </div>
-                <p className="text-xs text-nf-muted">Scan the code with your phone’s camera, or type the address into a browser.</p>
+                {url && <p className="text-xs text-nf-muted">Scan the code with your phone’s camera, or type the address into a browser.</p>}
+                {localHttp && <p className="text-xs text-amber-200">On local HTTP, devices that can observe your network may see the access code and profile PINs.</p>}
+                <button type="button" className={BTN} onClick={() => setLocalHttp(!localHttp)}>
+                  {localHttp ? 'Show secure address' : 'Use HTTP on a trusted network'}
+                </button>
               </div>
             </Block>
             <Row label="New access code" description="Signs out every browser that used the old code.">
@@ -139,7 +147,7 @@ export default function DevicesPage() {
         </Row>
       </Group>
       {settings.remote_access && info && <SignedInBrowsers />}
-      {settings.remote_access && info && <AwayFromHome port={info.port} />}
+      {settings.remote_access && info && <AwayFromHome port={info.port} onStatus={setTailscale} />}
       <Group title="In the background">
         <ToggleRow
           label="Keep running when closed"
@@ -202,15 +210,17 @@ function SignedInBrowsers() {
   );
 }
 
-function AwayFromHome({ port }: { port: number }) {
+function AwayFromHome({ port, onStatus }: { port: number; onStatus: (status: TailscaleStatus | null) => void }) {
   const toast = useLibraryStore((s) => s.toast);
   const [status, setStatus] = useState<TailscaleStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [approval, setApproval] = useState<string | null>(null);
   const refresh = useCallback(async () => {
-    setStatus(await tailscaleStatus(port).catch(() => null));
-  }, [port]);
+    const next = await tailscaleStatus(port).catch(() => null);
+    setStatus(next);
+    onStatus(next);
+  }, [port, onStatus]);
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -221,6 +231,7 @@ function AwayFromHome({ port }: { port: number }) {
     try {
       const res = await tailscaleServe(enable, port);
       setStatus(res.status);
+      onStatus(res.status);
       setApproval(res.approvalUrl);
     } catch (e) {
       setError(errorMessage(e));

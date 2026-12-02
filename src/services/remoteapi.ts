@@ -1,3 +1,4 @@
+import { ensureReachable } from './nas';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -64,7 +65,8 @@ export const MAX_REMOTE_STREAMS = 4;
 export const STREAM_IDLE_MS = 2 * 60_000;
 
 /** Unlock keys for PIN-protected profiles: valid for 12 hours and only while the PIN is unchanged. */
-const unlocked = new Map<number, Map<string, { pin: string; expires: number }>>();
+type ProfileUnlock = { profile: number; pin: string; expires: number };
+const unlocked = new Map<string, Map<string, ProfileUnlock>>();
 /**
  * Wrong-PIN lockouts per profile, kept across restarts. Each lockout lasts four times longer than
  * the last (15 min, 1 h, 4 h, 16 h, then a day), so guessing a 4-digit PIN from a paired device
@@ -114,7 +116,29 @@ const sessions = new Map<
   { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; convert?: boolean; lastTime?: number }
 >();
 
-const activeStreams = () => [...sessions.values()].filter((s) => s.kind !== 'offline').length;
+const preparingStreams = new Map<string, Map<'play' | 'download', symbol>>();
+
+async function withStreamSlot<T>(caller: Caller, kind: 'play' | 'download', prepare: (check: () => void) => Promise<T>): Promise<T> {
+  sweepIdleStreams();
+  const pending = preparingStreams.get(caller.session) ?? new Map();
+  if (pending.has(kind)) throw new ApiError(409, 'This browser is already preparing a video.');
+  replaceOwn(caller, kind);
+  const active = [...sessions.values()].filter((s) => s.kind !== 'offline').length;
+  const preparing = [...preparingStreams.values()].reduce((count, jobs) => count + jobs.size, 0);
+  if (active + preparing >= MAX_REMOTE_STREAMS) throw new ApiError(429, TOO_MANY);
+  const reservation = Symbol();
+  pending.set(kind, reservation);
+  preparingStreams.set(caller.session, pending);
+  const check = () => {
+    if (preparingStreams.get(caller.session)?.get(kind) !== reservation) throw new ApiError(401, 'Sign in again');
+  };
+  try {
+    return await prepare(check);
+  } finally {
+    pending.delete(kind);
+    if (!pending.size && preparingStreams.get(caller.session) === pending) preparingStreams.delete(caller.session);
+  }
+}
 
 /** Ends this browser's earlier session of the same kind (one playback, one download, one offline viewing each). */
 function replaceOwn(caller: Caller, kind: SessionKind) {
@@ -162,18 +186,18 @@ function mimeFor(path: string) {
 
 const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-function profileFor(id: unknown, unlock: unknown): Profile {
+function profileFor(caller: Caller, id: unknown, unlock: unknown): Profile {
   const profile = useLibraryStore.getState().profiles.find((p) => p.id === Number(id));
   if (!profile) throw new ApiError(404, 'Unknown profile');
   if (profile.pin) {
-    const entry = unlocked.get(profile.id)?.get(String(unlock ?? ''));
-    if (!entry || entry.expires < Date.now() || entry.pin !== profile.pin) throw new ApiError(403, PROFILE_LOCKED);
+    const entry = unlocked.get(caller.session)?.get(String(unlock ?? ''));
+    if (!entry || entry.profile !== profile.id || entry.expires < Date.now() || entry.pin !== profile.pin) throw new ApiError(403, PROFILE_LOCKED);
   }
   return profile;
 }
 
-async function libraryFor(profile: Profile) {
-  const { movies, series, episodes } = await db.loadLibrary(profile.id);
+async function libraryFor(profile: Profile, scope?: db.LibraryScope) {
+  const { movies, series, episodes } = await db.loadLibrary(profile.id, scope);
   const bySeries = groupEpisodes(episodes);
   const items = buildItems(movies, series, bySeries).filter((i) => allowedForMaturity(i, profile.maturity));
   return { movies, episodes, bySeries, items };
@@ -220,6 +244,8 @@ export function sweepIdleStreams(now = Date.now()) {
 
 /** Ends playback that belonged to a browser that was signed out. */
 export function endRemoteSession(session: string) {
+  unlocked.delete(session);
+  preparingStreams.delete(session);
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
   endMusicSession(session);
 }
@@ -320,8 +346,12 @@ function playable(target: { type: 'movie' | 'episode'; id: number; startTime: nu
 }
 
 async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
-  const { items, bySeries } = await libraryFor(profile);
-  const item = items.find((i) => i.key === itemKey);
+  const match = /^(movie|tv)-(\d+)$/.exec(itemKey);
+  if (!match) throw new ApiError(404, 'Not found');
+  const type = match[1] === 'tv' ? 'tv' : 'movie';
+  const id = Number(match[2]);
+  const { items, bySeries } = await libraryFor(profile, { type, id });
+  const item = items.find((i) => i.key === itemKey || (type === 'movie' && i.versions.some((v) => v.id === id)));
   if (!item) throw new ApiError(404, 'Not found');
   const episodes: RemoteEpisode[] = (item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : []).map((e) => {
     const dur = e.duration_seconds || (e.runtime ?? 0) * 60;
@@ -399,19 +429,17 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
   return { title: titleText, subtitle, next, stinger, itemKey };
 }
 
-async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, opts: PlayOptions = {}): Promise<RemoteStream> {
+async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, opts: PlayOptions, check: () => void): Promise<RemoteStream> {
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
-  // One playback per browser: starting another replaces it.
-  replaceOwn(caller, 'play');
-  sweepIdleStreams();
-  if (activeStreams() >= MAX_REMOTE_STREAMS) throw new ApiError(429, TOO_MANY);
-  const { movies, episodes, bySeries, items } = await libraryFor(profile);
+  const { movies, episodes, bySeries, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
 
   const { settings, torrents } = useLibraryStore.getState();
   if (downloadBlockingPlayback(row.file_path, torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
+  if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
+  check();
   const probe = await probeStream(row.file_path).catch(() => null);
   const defaultAudio = probe?.audio.find((a) => a.selected) ?? probe?.audio.find((a) => a.default) ?? probe?.audio[0] ?? null;
   const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : (defaultAudio?.id ?? null);
@@ -443,9 +471,18 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     subStyle: mpvSubStyle,
     quality,
   });
-  const token = await registerStream(row.file_path, plan);
+  check();
+  const token = await registerStream(row.file_path, plan, caller.session);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
-  const url = await streamUrl(token, plan.format === 'direct' ? 0 : resume);
+  let url: Awaited<ReturnType<typeof streamUrl>>;
+  try {
+    check();
+    url = await streamUrl(token, plan.format === 'direct' ? 0 : resume);
+    check();
+  } catch (e) {
+    releaseStream(token);
+    throw e;
+  }
   sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play' });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
@@ -493,7 +530,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
 /** The quality choices for one title (for the download picker). */
 async function qualities(profile: Profile, type: 'movie' | 'episode', id: number): Promise<RemoteQualities> {
-  const { movies, episodes, items } = await libraryFor(profile);
+  const { movies, episodes, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
   const choices = qualityChoices(row);
@@ -504,26 +541,26 @@ async function qualities(profile: Profile, type: 'movie' | 'episode', id: number
  * Prepares a title for saving in the browser: the file itself when browsers play it as it is,
  * otherwise an MP4 the PC converts first. Same rating, limit and device checks as playback.
  */
-async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested?: Partial<Quality>): Promise<RemoteDownload> {
+async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, check: () => void): Promise<RemoteDownload> {
   rateLimit(caller, 'download', 10, 60_000);
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   // A saved copy plays without the PC, so its time can't count toward a daily limit or bedtime.
   if (profile.daily_limit || profile.bedtime) throw new ApiError(403, 'Downloads aren’t available on profiles with a daily limit or bedtime.');
-  const { movies, episodes, bySeries, items } = await libraryFor(profile);
+  const { movies, episodes, bySeries, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
   if (downloadBlockingPlayback(row.file_path, useLibraryStore.getState().torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
-  // One download per browser at a time; the browser queues the rest.
-  replaceOwn(caller, 'download');
-  sweepIdleStreams();
-  if (activeStreams() >= MAX_REMOTE_STREAMS) throw new ApiError(429, TOO_MANY);
+  if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
+  check();
 
   const { options, quality } = planDownload(row, requested);
-  const token = await registerStream(row.file_path, options);
+  const token = await registerStream(row.file_path, options, caller.session);
   let path: string;
   try {
+    check();
     path = (await streamUrl(token, 0)).path;
+    check();
   } catch (e) {
     releaseStream(token);
     throw e;
@@ -620,7 +657,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   return { ok: true, blocked: st.blocked ? blockedMessage(profile, st.blocked) : null };
 }
 
-async function unlock(body: Record<string, unknown>) {
+async function unlock(caller: Caller, body: Record<string, unknown>) {
   const profile = useLibraryStore.getState().profiles.find((x) => x.id === Number(body.profile));
   if (!profile) throw new ApiError(404, 'Unknown profile');
   const now = Date.now();
@@ -645,11 +682,11 @@ async function unlock(body: Record<string, unknown>) {
     }
   }
   savePinLock(profile.id, null);
-  const keys = unlocked.get(profile.id) ?? new Map<string, { pin: string; expires: number }>();
-  for (const [k, v] of keys) if (v.expires < now) keys.delete(k);
+  const keys = unlocked.get(caller.session) ?? new Map<string, ProfileUnlock>();
+  for (const [id, grant] of keys) if (grant.expires < now) keys.delete(id);
   const k = key();
-  keys.set(k, { pin: profile.pin, expires: now + UNLOCK_TTL });
-  unlocked.set(profile.id, keys);
+  keys.set(k, { profile: profile.id, pin: profile.pin, expires: now + UNLOCK_TTL });
+  unlocked.set(caller.session, keys);
   return { key: k };
 }
 
@@ -658,7 +695,7 @@ async function playOnPc(caller: Caller, profile: Profile, type: 'movie' | 'episo
   rateLimit(caller, 'play', 6, 60_000);
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
-  const { movies, episodes, items } = await libraryFor(profile);
+  const { movies, episodes, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
   if (downloadBlockingPlayback(row.file_path, useLibraryStore.getState().torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
@@ -744,24 +781,28 @@ async function liveOnPc(caller: Caller, profile: Profile, playlistId: string, ch
 }
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
-  const p = () => profileFor(query.profile ?? body.profile, query.key ?? body.key);
+  const p = () => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key);
   if (method === 'GET' && path === '/profiles') {
     return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin }));
   }
-  if (method === 'POST' && path === '/unlock') return unlock(body);
+  if (method === 'POST' && path === '/unlock') return unlock(caller, body);
   if (method === 'GET' && path === '/library') return library(p());
   if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
-    return play(caller, p(), body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
+    const profile = p();
+    return withStreamSlot(caller, 'play', (check) => play(caller, profile, body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
       start: body.start != null ? Number(body.start) : undefined,
       aid: body.aid != null ? Number(body.aid) : undefined,
       sid: body.sid != null ? Number(body.sid) : undefined,
       subStyle: (body.subStyle as Partial<RemoteSubStyle> | undefined) ?? undefined,
       quality: parseQuality(body.quality),
-    });
+    }, check));
   }
   if (method === 'GET' && path === '/qualities') return qualities(p(), parseType(query.type), Number(query.id));
-  if (method === 'POST' && path === '/download') return download(caller, p(), parseType(body.type), Number(body.id), parseQuality(body.quality));
+  if (method === 'POST' && path === '/download') {
+    const profile = p();
+    return withStreamSlot(caller, 'download', (check) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), check));
+  }
   if (method === 'GET' && path === '/download/status') {
     rateLimit(caller, 'download-status', 120, 60_000);
     return downloadProgress(caller, query.token);
@@ -784,9 +825,10 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'POST' && path === '/mylist') {
     const profile = p();
     const kind = body.kind === 'tv' ? 'tv' : 'movie';
-    const { items } = await libraryFor(profile);
-    if (!items.some((i) => i.kind === kind && i.id === Number(body.id))) throw new ApiError(404, 'Not found');
-    await db.setMyList(kind, Number(body.id), !!body.value, profile.id);
+    const id = Number(body.id);
+    const { items } = await libraryFor(profile, { type: kind, id });
+    if (!items.some((i) => i.id === id || i.versions.some((v) => v.id === id))) throw new ApiError(404, 'Not found');
+    await db.setMyList(kind, id, !!body.value, profile.id);
     return { ok: true };
   }
   if (method === 'POST' && path === '/stop') {

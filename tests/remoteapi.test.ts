@@ -185,6 +185,15 @@ describe('browser API rules', () => {
     await expect(remote.route(A, 'GET', '/library', { profile: '3', key }, {})).rejects.toMatchObject({ status: 403 });
   });
 
+  it('keeps each profile unlock with its browser session and drops it on sign out', async () => {
+    const { key } = (await remote.route(A, 'POST', '/unlock', {}, { profile: 3, pin: '4321' })) as { key: string };
+    const query = { profile: '3', key };
+    await expect(remote.route(A, 'GET', '/library', query, {})).resolves.toBeTruthy();
+    await expect(remote.route(B, 'GET', '/library', query, {})).rejects.toMatchObject({ status: 403 });
+    remote.endRemoteSession(A.session);
+    await expect(remote.route(A, 'GET', '/library', query, {})).rejects.toMatchObject({ status: 403 });
+  });
+
   it('allows one playback per browser and a few browsers at once', async () => {
     const first = (await play(A)) as { token: string };
     await play(A);
@@ -412,7 +421,7 @@ describe('browser quality and downloads', () => {
 
     const d = (await download(A, 1, 2, { res: '720', level: 'medium' })) as import('../src/remote/types').RemoteDownload;
     expect(d).toMatchObject({ mode: 'convert', mime: 'video/mp4', quality: { res: '720', level: 'medium' }, title: 'Family film' });
-    expect(vi.mocked(streaming.registerStream).mock.calls[0]).toEqual(['/Movies/Family.mkv', expect.objectContaining({ format: 'mp4', width: 1280, height: 720, bitrate: 3000 })]);
+    expect(vi.mocked(streaming.registerStream).mock.calls[0]).toEqual(['/Movies/Family.mkv', expect.objectContaining({ format: 'mp4', width: 1280, height: 720, bitrate: 3000 }), A.session]);
     await expect(status(A, d.token)).resolves.toEqual({ state: 'converting', progress: 0.25, error: null });
     await expect(status(B, d.token)).rejects.toMatchObject({ status: 404 });
     vi.mocked(streaming.downloadStatus).mockResolvedValueOnce({ state: 'failed', progress: 0, size: 0, error: 'C:\\Users\\me\\Family.mkv: decoder error' });

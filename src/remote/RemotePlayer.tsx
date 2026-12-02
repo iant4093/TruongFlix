@@ -198,6 +198,7 @@ export default function RemotePlayer({
       if (offline) return loadOffline(seq, opts.start);
       try {
         const s = await api<RemoteStream>('/play', {
+          timeout: 190_000,
           body: {
             ...base,
             type: target.type,

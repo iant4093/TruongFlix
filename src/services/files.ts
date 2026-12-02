@@ -7,7 +7,7 @@ import { removeTorrent } from './torrents';
 import { IS_MAC, IS_WINDOWS } from '../lib/platform';
 import { errorMessage } from '../lib/errors';
 import { isMusicSnapshot, restoreMusicSnapshot } from './musicdb';
-import { underRoot } from './libraryRoots';
+import { rootFor, underRoot } from './libraryRoots';
 import { loadMusicLibrary } from '../music/actions';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -16,15 +16,7 @@ export const FILE_MANAGER_NAME = IS_MAC ? 'Finder' : IS_WINDOWS ? 'File Explorer
 
 const VIDEO_RE = /\.(mkv|mp4|m4v|avi|mov|webm|ts)$/i;
 
-/** The configured media folder a path lives in (longest match), or '' if none. */
-export function rootFor(path: string, roots: string[]): string {
-  let best = '';
-  for (const r of roots) {
-    const root = r.replace(/[\\/]+$/, '');
-    if ((path.startsWith(root + '/') || path.startsWith(root + '\\')) && root.length > best.length) best = root;
-  }
-  return best;
-}
+export { rootFor } from './libraryRoots';
 
 export function revealInFileManager(path: string) {
   return invoke('reveal_in_file_manager', { path });

@@ -158,3 +158,13 @@ export const underRoot = (path: string, root: string) => {
   const r = key(root);
   return !!r && (p === r || p.startsWith(`${r}/`));
 };
+
+/** The configured media folder a path lives in (longest match), or '' if none. */
+export function rootFor(path: string, roots: string[]): string {
+  let best = '';
+  for (const r of roots) {
+    const root = r.replace(/[\\/]+$/, '');
+    if ((path.startsWith(root + '/') || path.startsWith(root + '\\')) && root.length > best.length) best = root;
+  }
+  return best;
+}

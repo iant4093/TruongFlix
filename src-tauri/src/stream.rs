@@ -272,6 +272,8 @@ struct Stream {
     hls: Option<HlsPlan>,
     job: Option<Job>,
     touched: Instant,
+    owner: Option<String>,
+    open: tokio::sync::watch::Sender<()>,
 }
 
 /// A browser signed in with the access code.
@@ -338,6 +340,21 @@ impl Inner {
 
 /// Tells the desktop app to stop browser playback that belonged to ended sign-ins.
 fn announce_ended(app: &AppHandle, ended: Vec<String>) {
+    if ended.is_empty() {
+        return;
+    }
+    if let Ok(server) = shared() {
+        let removed = {
+            let mut inner = server.inner.lock().unwrap();
+            let tokens: Vec<_> = inner.streams.iter()
+                .filter(|(_, stream)| stream.owner.as_ref().is_some_and(|id| ended.contains(id)))
+                .map(|(token, _)| token.clone()).collect();
+            tokens.into_iter().filter_map(|token| inner.streams.remove(&token)).collect::<Vec<_>>()
+        };
+        for stream in removed {
+            cleanup_stream_dir(stream.job, stream.dir);
+        }
+    }
     for id in ended {
         let _ = app.emit("remote-session-ended", id);
     }
@@ -858,7 +875,11 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
         s.inner.lock().unwrap().pending.remove(&id);
         return (503, r#"{"error":"TruongFlix isn't ready"}"#.into());
     }
-    match tokio::time::timeout(API_TIMEOUT, rx).await {
+    let timeout = match req.path.as_str() {
+        "/api/play" | "/api/download" => Duration::from_secs(180),
+        _ => API_TIMEOUT,
+    };
+    match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(reply)) => reply,
         _ => {
             s.inner.lock().unwrap().pending.remove(&id);
@@ -1009,53 +1030,60 @@ async fn serve_stream(conn: &mut TcpStream, req: &Request, rest: &str) -> std::i
         st.touched = Instant::now();
         let live_job = st.job.as_ref().map(|j| (j.id.clone(), j.dir.clone(), j.done.clone()));
         let download = (st.opts.format == "mp4").then(|| (st.dir.join(MP4_READY), st.job.as_ref().is_some_and(Job::finished_ok)));
-        Some((st.path.clone(), st.hls.clone(), live_job, download))
+        Some((st.path.clone(), st.hls.clone(), live_job, download, st.open.subscribe()))
     });
-    let Some((path, hls, live_job, download)) = info else {
+    let Some((path, hls, live_job, download, mut open)) = info else {
         return respond(conn, 404, "text/plain", "", b"Unknown stream", false).await;
     };
 
-    if second == "file" {
-        return serve_file_range(conn, &path, req.headers.get("range").map(String::as_str), head_only).await;
-    }
-    if second == MP4_READY {
-        return match download {
-            Some((file, true)) => serve_file_range(conn, &file, req.headers.get("range").map(String::as_str), head_only).await,
-            Some(_) => respond(conn, 409, "text/plain", "", b"Still converting", false).await,
-            None => respond(conn, 404, "text/plain", "", b"Not a download", false).await,
-        };
-    }
-    if second == "index.m3u8" {
-        let Some(plan) = hls else {
-            return respond(conn, 404, "text/plain", "", b"Not an HLS stream", false).await;
-        };
-        let body = plan.playlist();
-        return respond(conn, 200, "application/vnd.apple.mpegurl", "Cache-Control: no-cache\r\n", body.as_bytes(), head_only).await;
-    }
-    if let Some(idx) = second.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok()) {
-        return serve_segment(conn, &token, idx, head_only).await;
-    }
-    if third == "live.ts" {
-        let Some((_, dir, done)) = live_job.filter(|j| j.0 == second) else {
-            return respond(conn, 404, "text/plain", "", b"This conversion has ended", false).await;
-        };
-        return serve_growing(conn, &dir.join("live.ts"), &done, head_only).await;
-    }
-    if third == "audio.m4a" {
-        let Some((_, dir, done)) = live_job.filter(|j| j.0 == second) else {
-            return respond(conn, 404, "text/plain", "", b"This conversion has ended", false).await;
-        };
-        // Audio converts far faster than real time; the finished file supports seeking.
-        let started = Instant::now();
-        while !done.load(Ordering::Acquire) {
-            if started.elapsed() > AUDIO_ENCODE_WAIT {
-                return respond(conn, 503, "text/plain", "", b"Still converting", false).await;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    let response = async {
+        if second == "file" {
+            return serve_file_range(conn, &path, req.headers.get("range").map(String::as_str), head_only).await;
         }
-        return serve_file_range(conn, &dir.join("audio.m4a"), req.headers.get("range").map(String::as_str), head_only).await;
+        if second == MP4_READY {
+            return match download {
+                Some((file, true)) => serve_file_range(conn, &file, req.headers.get("range").map(String::as_str), head_only).await,
+                Some(_) => respond(conn, 409, "text/plain", "", b"Still converting", false).await,
+                None => respond(conn, 404, "text/plain", "", b"Not a download", false).await,
+            };
+        }
+        if second == "index.m3u8" {
+            let Some(plan) = hls else {
+                return respond(conn, 404, "text/plain", "", b"Not an HLS stream", false).await;
+            };
+            let body = plan.playlist();
+            return respond(conn, 200, "application/vnd.apple.mpegurl", "Cache-Control: no-cache\r\n", body.as_bytes(), head_only).await;
+        }
+        if let Some(idx) = second.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok()) {
+            return serve_segment(conn, &token, idx, head_only).await;
+        }
+        if third == "live.ts" {
+            let Some((_, dir, done)) = live_job.filter(|j| j.0 == second) else {
+                return respond(conn, 404, "text/plain", "", b"This conversion has ended", false).await;
+            };
+            return serve_growing(conn, &dir.join("live.ts"), &done, head_only).await;
+        }
+        if third == "audio.m4a" {
+            let Some((_, dir, done)) = live_job.filter(|j| j.0 == second) else {
+                return respond(conn, 404, "text/plain", "", b"This conversion has ended", false).await;
+            };
+            // Audio converts far faster than real time; the finished file supports seeking.
+            let started = Instant::now();
+            while !done.load(Ordering::Acquire) {
+                if started.elapsed() > AUDIO_ENCODE_WAIT {
+                    return respond(conn, 503, "text/plain", "", b"Still converting", false).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            return serve_file_range(conn, &dir.join("audio.m4a"), req.headers.get("range").map(String::as_str), head_only).await;
+        }
+        respond(conn, 404, "text/plain", "", b"Not found", false).await
+    };
+    tokio::select! {
+        biased;
+        _ = open.changed() => Ok(()),
+        result = response => result,
     }
-    respond(conn, 404, "text/plain", "", b"Not found", false).await
 }
 
 /// Serves one HLS segment, waiting for the active encoder or restarting it at `idx` on a seek.
@@ -1991,7 +2019,7 @@ pub async fn stream_encoder() -> Result<String, String> {
 
 /// Makes a file streamable; returns its token.
 #[tauri::command]
-pub async fn stream_register(path: String, options: StreamOptions) -> Result<String, String> {
+pub async fn stream_register(path: String, options: StreamOptions, owner: Option<String>) -> Result<String, String> {
     let options = sanitize_options(options)?;
     ensure_server(0).await?;
     let s = shared()?;
@@ -2010,10 +2038,20 @@ pub async fn stream_register(path: String, options: StreamOptions) -> Result<Str
     };
     let token = random_token();
     let dir = stream_cache_dir(&token);
-    s.inner.lock().unwrap().streams.insert(
-        token.clone(),
-        Stream { path: p, opts: options, dir, hls, job: None, touched: Instant::now() },
-    );
+    let mut inner = s.inner.lock().unwrap();
+    if owner.as_ref().is_some_and(|id| !inner.web_sessions.values().any(|session| &session.id == id && !session.expired(SystemTime::now()))) {
+        return Err("Sign in again".into());
+    }
+    inner.streams.insert(token.clone(), Stream {
+        path: p,
+        opts: options,
+        dir,
+        hls,
+        job: None,
+        touched: Instant::now(),
+        owner,
+        open: tokio::sync::watch::channel(()).0,
+    });
     Ok(token)
 }
 

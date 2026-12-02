@@ -27,18 +27,22 @@ export const setToken = (t: string) => (t ? localStorage.setItem(TOKEN, t) : loc
 export async function api<T>(path: string, init: { method?: string; body?: unknown; keepalive?: boolean; timeout?: number } = {}): Promise<T> {
   // A PC that went away mid-request (asleep, off the Wi-Fi) can leave a request hanging for minutes;
   // giving up counts as being offline (downloads pause and resume later, progress is queued).
+  const token = getToken();
   const res = await fetch(`/api${path}`, {
     method: init.method ?? (init.body ? 'POST' : 'GET'),
-    headers: { 'Content-Type': 'application/json', 'X-TF-Token': getToken() },
+    headers: { 'Content-Type': 'application/json', 'X-TF-Token': token },
     body: init.body ? JSON.stringify(init.body) : undefined,
     keepalive: init.keepalive,
     signal: init.keepalive ? undefined : timeoutSignal(init.timeout ?? 45_000),
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
-    setToken('');
-    window.dispatchEvent(new Event(SIGNED_OUT));
-    throw new AuthError(data.error ?? 'Sign in again');
+    if (token === getToken()) {
+      setToken('');
+      window.dispatchEvent(new Event(SIGNED_OUT));
+      throw new AuthError(data.error ?? 'Sign in again');
+    }
+    throw new ApiStatusError(401, data.error ?? 'The browser session changed');
   }
   if (!res.ok) throw new ApiStatusError(res.status, data.error ?? `Request failed (${res.status})`);
   return data as T;

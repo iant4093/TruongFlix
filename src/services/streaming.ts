@@ -225,8 +225,8 @@ export function encoderLabel(name: string | null | undefined): string {
   }
 }
 
-export async function registerStream(path: string, options: StreamOptions): Promise<string> {
-  return invoke<string>('stream_register', { path, options });
+export async function registerStream(path: string, options: StreamOptions, owner?: string): Promise<string> {
+  return invoke<string>('stream_register', { path, options, owner: owner ?? null });
 }
 
 export async function streamUrl(token: string, start: number, host?: string | null): Promise<StreamUrl> {

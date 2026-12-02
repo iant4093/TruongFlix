@@ -93,7 +93,7 @@ export default function RemoteApp() {
   const [signedIn, setSignedIn] = useState(!!getToken());
   const [who, setWho] = useState<Who | null>(() => {
     try {
-      return JSON.parse(sessionStorage.getItem('tf-remote-who') ?? 'null');
+      return getToken() ? JSON.parse(sessionStorage.getItem('tf-remote-who') ?? 'null') : null;
     } catch {
       return null;
     }
@@ -143,20 +143,39 @@ export default function RemoteApp() {
     else sessionStorage.removeItem('tf-remote-who');
     setScreen({ name: 'home' });
   };
-  const onAuthError = useCallback((e: unknown) => {
-    if (e instanceof AuthError) setSignedIn(false);
+  const clearProfile = useCallback(() => {
+    setWho(null);
+    sessionStorage.removeItem('tf-remote-who');
+    setScreen({ name: 'home' });
+    pauseMusic();
   }, []);
+  const onAuthError = useCallback((e: unknown) => {
+    if (e instanceof AuthError) {
+      clearProfile();
+      setSignedIn(false);
+    }
+  }, [clearProfile]);
   useEffect(() => {
     void initOffline();
   }, []);
   // Any request refused for the sign-in (a revoked device, a new code) goes back to signing in.
   useEffect(() => {
-    const out = () => setSignedIn(false);
+    const out = () => {
+      clearProfile();
+      setSignedIn(!!getToken());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'tf-remote-token' || e.key === null) out();
+    };
     window.addEventListener(SIGNED_OUT, out);
-    return () => window.removeEventListener(SIGNED_OUT, out);
-  }, []);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(SIGNED_OUT, out);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [clearProfile]);
 
-  if (!signedIn) return <Login onDone={() => setSignedIn(true)} />;
+  if (!signedIn) return <Login onDone={() => { clearProfile(); setSignedIn(true); }} />;
   if (!who) return <Profiles onPick={choose} onAuthError={onAuthError} />;
   if (screen.name === 'play')
     return (
@@ -219,6 +238,7 @@ function Login({ onDone }: { onDone: () => void }) {
     <div className="nf-fade flex min-h-[100dvh] flex-col items-center justify-center px-6 text-center">
       <Wordmark className="text-5xl" />
       <p className="mt-6 max-w-sm text-nf-secondary">Enter the access code shown in TruongFlix on your computer, under Settings › Devices.</p>
+      {!window.isSecureContext && <p className="mt-3 max-w-sm text-sm text-amber-200">This connection uses HTTP. Sign in only on a network you trust.</p>}
       <input
         value={code}
         onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
