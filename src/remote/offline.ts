@@ -33,7 +33,7 @@ const KEEPALIVE_MS = 15_000;
 
 export interface EngineDeps {
   store: OfflineStore;
-  api: <T>(path: string, init?: { method?: string; body?: unknown }) => Promise<T>;
+  api: <T>(path: string, init?: { method?: string; body?: unknown; timeout?: number }) => Promise<T>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   estimate: () => Promise<SpaceEstimate | null>;
   sleep: (ms: number) => Promise<void>;
@@ -53,8 +53,9 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
   const { store, signal } = deps;
   let item: OfflineItem = { ...start, state: 'preparing', prepare: 0, error: null };
   const save = async (patch: Partial<OfflineItem>) => {
-    item = { ...item, ...patch };
-    await store.put(item);
+    const next = { ...item, ...patch };
+    await store.put(next);
+    item = next;
     deps.onChange(item);
     return item;
   };
@@ -88,6 +89,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           stinger: item.stinger,
         }
       : await deps.api<RemoteDownload>('/download', {
+          timeout: 190_000,
           body: { profile: item.profile, key: item.profileKey, type: item.type, id: item.mediaId, quality: item.requested },
         });
   } catch (e) {
@@ -104,11 +106,15 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
   try {
     // Stored bytes are only kept for the same original file or the same conversion; a new
     // conversion may differ.
-    const keep = item.bytes > 0 && ((item.mode === 'file' && dl.mode === 'file') || reused);
-    if (!keep) {
-      await store.clearChunks(item.id);
-      item = { ...item, bytes: 0, chunks: 0, total: null };
-    }
+    const reset = async () => {
+      const next = { ...item, bytes: 0, chunks: 0, total: null };
+      await store.resetChunks(next);
+      item = next;
+      deps.onChange(item);
+    };
+    const keep = item.bytes > 0 && ((item.mode === 'file' && dl.mode === 'file') || reused)
+      && await store.contiguousSize(item.id, item.chunks) === item.bytes;
+    if (!keep) await reset();
     await save({
       job: dl.mode === 'convert' ? { token: dl.token, url: dl.url } : null,
       mode: dl.mode,
@@ -168,11 +174,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         const res = await deps.fetch(dl.url, { headers: { Range: `bytes=${range.start}-${range.end}` }, signal });
         if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
         const got = parseContentRange(res.headers.get('Content-Range'));
-        if (!got || got.start !== range.start || got.total == null) throw new Error('Bad range');
+        if (!got || got.start !== range.start || got.total == null || got.end > range.end) throw new Error('Bad range');
         if (item.total != null && got.total !== item.total) {
           // The file on the PC changed: start over.
-          await store.clearChunks(item.id);
-          await save({ bytes: 0, chunks: 0, total: null });
+          await reset();
           continue;
         }
         if (item.total == null) {
@@ -181,13 +186,13 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
             stop();
             return save({ state: 'failed', error: late });
           }
-          item = { ...item, total: got.total };
         }
         const data = await res.blob();
         if (data.size !== got.end - got.start + 1) throw new Error('Short read');
         check();
-        item = { ...item, bytes: item.bytes + data.size, chunks: item.chunks + 1 };
-        await store.putChunk(item, item.chunks - 1, data);
+        const next = { ...item, total: got.total, bytes: item.bytes + data.size, chunks: item.chunks + 1 };
+        await store.putChunk(next, item.chunks, data);
+        item = next;
         deps.onChange(item);
         attempts = 0;
         if (Date.now() - lastPing > KEEPALIVE_MS) {
@@ -197,9 +202,6 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
       } catch (e) {
         if (isAbort(e) || signal.aborted) throw abortError();
         if (isQuotaError(e)) {
-          // putChunk failed as a whole, so the stored item still has the previous count.
-          const stored = (await store.get(item.id)) ?? item;
-          item = { ...stored };
           hold();
           return save({ state: 'paused', error: STORAGE_FULL });
         }
@@ -209,6 +211,11 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         }
         await deps.sleep(retryDelay(attempts));
       }
+    }
+    if (item.total == null || item.bytes !== item.total || await store.contiguousSize(item.id, item.chunks) !== item.total) {
+      await reset();
+      hold();
+      return save({ state: 'paused', error: 'Saved data was incomplete. Resume to download the video again.' });
     }
     stop();
     return save({ state: 'done', error: null, job: null });

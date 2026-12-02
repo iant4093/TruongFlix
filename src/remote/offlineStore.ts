@@ -12,7 +12,9 @@ export interface OfflineStore {
   putChunk(item: OfflineItem, index: number, data: Blob): Promise<void>;
   /** All chunks of an item, in order. */
   chunks(id: string): Promise<Blob[]>;
-  clearChunks(id: string): Promise<void>;
+  /** Returns the size of a contiguous run of chunks starting with index zero. */
+  contiguousSize(id: string, count: number): Promise<number | null>;
+  resetChunks(item: OfflineItem): Promise<void>;
   remove(id: string): Promise<void>;
   pending(): Promise<PendingProgress[]>;
   putPending(p: PendingProgress): Promise<void>;
@@ -80,7 +82,25 @@ export function idbStore(factory: IDBFactory = indexedDB): OfflineStore {
       const rows = await done((await db()).transaction(CHUNKS).objectStore(CHUNKS).getAll(chunkRange(id)) as IDBRequest<{ index: number; data: Blob }[]>);
       return rows.sort((a, b) => a.index - b.index).map((r) => r.data);
     },
-    clearChunks: (id) => write([CHUNKS], (tx) => tx.objectStore(CHUNKS).delete(chunkRange(id))),
+    async contiguousSize(id, count) {
+      const req = (await db()).transaction(CHUNKS).objectStore(CHUNKS).openCursor(chunkRange(id));
+      return new Promise((resolve, reject) => {
+        let index = 0;
+        let size = 0;
+        req.onsuccess = () => {
+          const row = req.result;
+          if (!row) return resolve(index === count ? size : null);
+          if (row.value.index !== index++ || index > count) return resolve(null);
+          size += row.value.data.size;
+          row.continue();
+        };
+        req.onerror = () => reject(req.error);
+      });
+    },
+    resetChunks: (item) => write([ITEMS, CHUNKS], (tx) => {
+      tx.objectStore(CHUNKS).delete(chunkRange(item.id));
+      tx.objectStore(ITEMS).put(item);
+    }),
     remove: (id) =>
       write([ITEMS, CHUNKS], (tx) => {
         tx.objectStore(CHUNKS).delete(chunkRange(id));
@@ -123,8 +143,20 @@ export function memoryStore(opts: { quotaBytes?: number } = {}): OfflineStore & 
     async chunks(id) {
       return [...(chunks.get(id) ?? new Map<number, Blob>()).entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
     },
-    async clearChunks(id) {
-      chunks.delete(id);
+    async contiguousSize(id, count) {
+      const parts = chunks.get(id);
+      if ((parts?.size ?? 0) !== count) return null;
+      let size = 0;
+      for (let index = 0; index < count; index++) {
+        const part = parts?.get(index);
+        if (!part) return null;
+        size += part.size;
+      }
+      return size;
+    },
+    async resetChunks(item) {
+      chunks.delete(item.id);
+      items.set(item.id, copy(item));
     },
     async remove(id) {
       chunks.delete(id);

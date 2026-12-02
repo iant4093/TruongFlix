@@ -93,7 +93,7 @@ describe('saving a title in the browser', () => {
     expect(await storedBytes(store, done.id)).toEqual([...BYTES]);
     const progress = d.changes.filter((c) => c.state === 'downloading').map((c) => c.bytes);
     expect(progress).toEqual([0, 4, 8, 10]);
-    expect(pc.api).toHaveBeenCalledWith('/download', { body: expect.objectContaining({ profile: 1, type: 'movie', id: 2, quality: { res: '720', level: 'high' } }) });
+    expect(pc.api).toHaveBeenCalledWith('/download', expect.objectContaining({ body: expect.objectContaining({ profile: 1, type: 'movie', id: 2, quality: { res: '720', level: 'high' } }) }));
     // The PC's copy is released once the browser has it.
     expect(pc.api).toHaveBeenCalledWith('/stop', { body: { token: 't1' } });
     expect(await store.get(done.id)).toMatchObject({ state: 'done' });
@@ -110,6 +110,32 @@ describe('saving a title in the browser', () => {
     const done = await runDownload((await store.get(paused.id))!, deps(healthy, store));
     expect(done.state).toBe('done');
     expect(healthy.ranges[0]).toBe('bytes=4-7');
+    expect(await storedBytes(store, done.id)).toEqual([...BYTES]);
+  });
+
+  it('retries the same range after a chunk transaction fails', async () => {
+    const store = memoryStore();
+    const append = store.putChunk;
+    store.putChunk = vi.fn(append).mockRejectedValueOnce(new Error('Temporary write failure'));
+    const pc = fakePc();
+
+    const done = await runDownload(item(), deps(pc, store));
+
+    expect(pc.ranges.slice(0, 2)).toEqual(['bytes=0-3', 'bytes=0-3']);
+    expect(done).toMatchObject({ state: 'done', bytes: 10, chunks: 3 });
+    expect(await storedBytes(store, done.id)).toEqual([...BYTES]);
+  });
+
+  it('starts over if a legacy download has missing chunks', async () => {
+    const store = memoryStore();
+    const partial = item({ mode: 'file', bytes: 8, chunks: 2, total: 10 });
+    await store.putChunk(partial, 1, new Blob([BYTES.slice(4, 8)]));
+    const pc = fakePc();
+
+    const done = await runDownload(partial, deps(pc, store));
+
+    expect(pc.ranges[0]).toBe('bytes=0-3');
+    expect(done.state).toBe('done');
     expect(await storedBytes(store, done.id)).toEqual([...BYTES]);
   });
 

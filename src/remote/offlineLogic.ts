@@ -94,8 +94,10 @@ export function parseContentRange(header: string | null | undefined): { start: n
   if (!m) return null;
   const start = Number(m[1]);
   const end = Number(m[2]);
-  if (end < start) return null;
-  return { start, end, total: m[3] === '*' ? null : Number(m[3]) };
+  const total = m[3] === '*' ? null : Number(m[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
+  if (total != null && (!Number.isSafeInteger(total) || end >= total)) return null;
+  return { start, end, total };
 }
 
 /** The next byte range to fetch, or null once everything is stored. */
