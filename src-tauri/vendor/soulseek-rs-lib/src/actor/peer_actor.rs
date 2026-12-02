@@ -84,6 +84,7 @@ pub struct PeerActor {
     self_handle: Option<ActorHandle<PeerMessage>>,
     dispatcher: Option<MessageDispatcher<PeerMessage>>,
     dispatcher_receiver: Option<Receiver<PeerMessage>>,
+    browse_reply_until: Option<Instant>,
     queued_messages: Vec<PeerMessage>,
     own_username: String,
     /// True when we initiated this connection (no stream supplied at
@@ -130,6 +131,9 @@ const MAX_PENDING_WRITE: usize = 32 * 1024 * 1024;
 const IDLE_DISCONNECT: Duration = Duration::from_mins(5);
 /// How long a replaced connection keeps listening for replies in flight.
 const RETIRE_GRACE: Duration = Duration::from_secs(30);
+const GET_SHARE_FILE_LIST: u32 = 4;
+const SHARE_FILE_LIST_RESPONSE: u32 = 5;
+const BROWSE_REPLY_TIMEOUT: Duration = Duration::from_mins(2);
 /// Socket buffers read per tick: 64 KiB, against a 100 ms tick.
 const READS_PER_TICK: usize = 64;
 
@@ -159,6 +163,7 @@ impl PeerActor {
             self_handle: None,
             dispatcher: None,
             dispatcher_receiver: None,
+            browse_reply_until: None,
             queued_messages: Vec::new(),
             own_username,
             outbound,
@@ -609,15 +614,18 @@ impl PeerActor {
             match self.reader.extract_message() {
                 Ok(Some(mut message)) => {
                     extracted_count += 1;
+                    let code = message.get_message_code();
+                    if code == SHARE_FILE_LIST_RESPONSE
+                        && !self.browse_reply_until.take().is_some_and(|until| Instant::now() < until)
+                    {
+                        continue;
+                    }
                     trace!(
                         "[peer:{}] ← Message #{}: {:?}",
                         username,
                         extracted_count,
                         message
-                            .get_message_name(
-                                MessageType::Peer,
-                                message.get_message_code()
-                            )
+                            .get_message_name(MessageType::Peer, code)
                             .map_err(|e| e.to_string())
                     );
                     if let Some(ref dispatcher) = self.dispatcher {
@@ -650,22 +658,20 @@ impl PeerActor {
             return;
         }
 
+        let frame = message.get_buffer();
+        let code = frame.get(4..8).map(|data| u32::from_le_bytes(data.try_into().unwrap()));
         trace!(
             "[peer:{}] ➡ {:?}",
             username,
-            message
-                .get_message_name(
-                    MessageType::Peer,
-                    u32::from_le_bytes(
-                        message.get_slice(0, 4).try_into().unwrap_or_default()
-                    )
-                )
-                .map_err(|e| e.to_string())
+            code.and_then(|code| message.get_message_name(MessageType::Peer, code).ok())
         );
 
         // Queue then drain, so messages always leave in order even when an
         // earlier one is still partly buffered.
-        self.pending_write.extend_from_slice(&message.get_buffer());
+        if code == Some(GET_SHARE_FILE_LIST) && frame.len() == 8 {
+            self.browse_reply_until = Some(Instant::now() + BROWSE_REPLY_TIMEOUT);
+        }
+        self.pending_write.extend_from_slice(&frame);
         self.flush_pending_write();
     }
 

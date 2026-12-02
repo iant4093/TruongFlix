@@ -5,7 +5,7 @@
 use crate::message::{Message, MessageHandler};
 use crate::peer::PeerMessage;
 use crate::utils::zlib::{MAX_INFLATED_LISTING, deflate, inflate_limited};
-use std::sync::mpsc::Sender;
+use std::sync::{mpsc::Sender, Mutex};
 
 /// One file in a shared directory: its basename, size and the `(code, value)`
 /// audio attributes the owner advertises for it.
@@ -42,6 +42,8 @@ impl MessageHandler<PeerMessage> for SharedFileListResponseHandler {
         5
     }
     fn handle(&self, message: &mut Message, sender: Sender<PeerMessage>) {
+        static DECODE: Mutex<()> = Mutex::new(());
+        let Ok(_permit) = DECODE.try_lock() else { return };
         let directories = parse_shared_file_list(message);
         let _ = sender.send(PeerMessage::ShareListReceived(directories));
     }

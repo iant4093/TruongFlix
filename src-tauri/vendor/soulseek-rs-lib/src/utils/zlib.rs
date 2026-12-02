@@ -65,9 +65,8 @@ use crate::error::{Result, SoulseekRs};
 /// reply, and a larger one only for a browse listing.
 pub const MAX_INFLATED: usize = 128 * 1024 * 1024;
 
-/// The ceiling for a whole browse listing, which a large sharer legitimately
-/// fills. The same number Nicotine+ allows.
-pub const MAX_INFLATED_LISTING: usize = 2 * 1024 * 1024 * 1024;
+/// A requested whole-library listing is still untrusted peer data.
+pub const MAX_INFLATED_LISTING: usize = 16 * 1024 * 1024;
 
 /// What a payload that outgrows its ceiling is refused with.
 const TOO_BIG: &str = "compressed payload expands past its limit";
