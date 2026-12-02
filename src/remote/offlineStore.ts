@@ -5,6 +5,9 @@
 import type { OfflineItem, PendingProgress } from './offlineLogic';
 
 export interface OfflineStore {
+  /** A renewable queue lease shared by every tab on this origin. */
+  claimQueue(owner: string, expires: number): Promise<boolean>;
+  releaseQueue(owner: string): Promise<void>;
   items(): Promise<OfflineItem[]>;
   get(id: string): Promise<OfflineItem | undefined>;
   put(item: OfflineItem): Promise<void>;
@@ -25,6 +28,9 @@ const DB_NAME = 'truongflix-offline';
 const ITEMS = 'items';
 const CHUNKS = 'chunks';
 const PROGRESS = 'progress';
+const QUEUE = 'queue';
+const LEASE = 'lease';
+type QueueLease = { owner: string; expires: number };
 
 const done = <T>(req: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -41,16 +47,17 @@ const finished = (tx: IDBTransaction) =>
 
 const chunkRange = (id: string) => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
 
-export function idbStore(factory: IDBFactory = indexedDB): OfflineStore {
+export function idbStore(factory: IDBFactory = indexedDB, owner?: string): OfflineStore {
   let opening: Promise<IDBDatabase> | null = null;
   const db = () =>
     (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const req = factory.open(DB_NAME, 1);
+      const req = factory.open(DB_NAME, 2);
       req.onupgradeneeded = () => {
         const d = req.result;
         if (!d.objectStoreNames.contains(ITEMS)) d.createObjectStore(ITEMS, { keyPath: 'id' });
         if (!d.objectStoreNames.contains(CHUNKS)) d.createObjectStore(CHUNKS, { keyPath: ['item', 'index'] });
         if (!d.objectStoreNames.contains(PROGRESS)) d.createObjectStore(PROGRESS, { keyPath: 'key' });
+        if (!d.objectStoreNames.contains(QUEUE)) d.createObjectStore(QUEUE);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => {
@@ -60,12 +67,47 @@ export function idbStore(factory: IDBFactory = indexedDB): OfflineStore {
     }));
 
   async function write(stores: string[], fn: (tx: IDBTransaction) => void) {
-    const tx = (await db()).transaction(stores, 'readwrite');
-    fn(tx);
-    await finished(tx);
+    const tx = (await db()).transaction(owner ? [...stores, QUEUE] : stores, 'readwrite');
+    const result = finished(tx);
+    if (!owner) {
+      fn(tx);
+    } else {
+      const lookup = tx.objectStore(QUEUE).get(LEASE);
+      lookup.onsuccess = () => {
+        const lease = lookup.result as QueueLease | undefined;
+        if (lease?.owner === owner && lease.expires > Date.now()) fn(tx);
+        else tx.abort();
+      };
+    }
+    await result;
   }
 
   return {
+    async claimQueue(nextOwner, expires) {
+      const tx = (await db()).transaction(QUEUE, 'readwrite');
+      const result = finished(tx);
+      const queue = tx.objectStore(QUEUE);
+      let claimed = false;
+      const lookup = queue.get(LEASE);
+      lookup.onsuccess = () => {
+        const current = lookup.result as QueueLease | undefined;
+        if (current && current.owner !== nextOwner && current.expires > Date.now()) return;
+        queue.put({ owner: nextOwner, expires }, LEASE);
+        claimed = true;
+      };
+      await result;
+      return claimed;
+    },
+    async releaseQueue(oldOwner) {
+      const tx = (await db()).transaction(QUEUE, 'readwrite');
+      const result = finished(tx);
+      const queue = tx.objectStore(QUEUE);
+      const lookup = queue.get(LEASE);
+      lookup.onsuccess = () => {
+        if ((lookup.result as QueueLease | undefined)?.owner === oldOwner) queue.delete(LEASE);
+      };
+      await result;
+    },
     async items() {
       return done((await db()).transaction(ITEMS).objectStore(ITEMS).getAll() as IDBRequest<OfflineItem[]>);
     },
@@ -121,8 +163,17 @@ export function memoryStore(opts: { quotaBytes?: number } = {}): OfflineStore & 
   const pending = new Map<string, PendingProgress>();
   const stored = () => [...chunks.values()].reduce((n, m) => n + [...m.values()].reduce((s, b) => s + b.size, 0), 0);
   const copy = <T>(v: T): T => structuredClone(v);
+  let lease: QueueLease | null = null;
   return {
     stored,
+    async claimQueue(owner, expires) {
+      if (lease && lease.owner !== owner && lease.expires > Date.now()) return false;
+      lease = { owner, expires };
+      return true;
+    },
+    async releaseQueue(owner) {
+      if (lease?.owner === owner) lease = null;
+    },
     async items() {
       return [...items.values()].map(copy);
     },

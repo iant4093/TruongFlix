@@ -270,40 +270,86 @@ async function estimate(): Promise<SpaceEstimate | null> {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+const LEASE_MS = 30_000;
+const owner = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+let claiming = false;
+let notified: BroadcastChannel | undefined;
+
+const running = (i: OfflineItem) => i.state === 'preparing' || i.state === 'downloading';
+const available = (i: OfflineItem) => i.state === 'queued' || running(i);
+
 function pump() {
-  if (current) return;
-  const next = items.find((i) => i.state === 'queued');
-  if (!next) return;
-  const ctrl = new AbortController();
+  if (current || claiming || !items.some(available)) return;
+  claiming = true;
+  const tab = owner();
   const run = async () => {
+    const store = getStore();
+    if (!await store.claimQueue(tab, Date.now() + LEASE_MS)) return;
+    const owned = idbStore(indexedDB, tab);
+    let heartbeat: number | undefined;
+    let keepPumping = true;
     try {
-      await runDownload(next, {
-        store: getStore(),
+      const saved = await store.items();
+      const next = saved.find(running) ?? saved.find(available);
+      if (!next) {
+        items = saved;
+        emit();
+        return;
+      }
+      const ctrl = new AbortController();
+      const renew = () => void store.claimQueue(tab, Date.now() + LEASE_MS).then(
+        (claimed) => { if (!claimed) ctrl.abort(); },
+        () => ctrl.abort(),
+      );
+      heartbeat = window.setInterval(renew, LEASE_MS / 3);
+      current = { id: next.id, ctrl, finished: Promise.resolve() };
+      current.finished = runDownload(next, {
+        store: owned,
         api,
         fetch: (url, init) => fetch(url, init),
         estimate,
         sleep,
-        onChange: (i) => {
-          if (!ctrl.signal.aborted) setItem(i);
+        onChange: (item) => {
+          if (!ctrl.signal.aborted) setItem(item);
         },
         signal: ctrl.signal,
         chunkBytes: CHUNK_BYTES,
+      }).then(() => {}, async (error) => {
+        if (!isAbort(error)) console.warn('[offline]', error);
+        const latest = await owned.get(next.id).catch(() => undefined);
+        if (latest && items.some((i) => i.id === next.id)) {
+          const paused = { ...latest, state: 'paused' as const, error: null };
+          await owned.put(paused);
+          setItem(paused);
+        }
       });
-    } catch (e) {
-      if (!isAbort(e)) console.warn('[offline]', e);
-      const latest = await getStore().get(next.id).catch(() => undefined);
-      if (latest && items.some((i) => i.id === next.id)) {
-        const paused = { ...latest, state: 'paused' as const, error: null };
-        await getStore().put(paused).catch(() => {});
-        setItem(paused);
-      }
+      await current.finished;
+    } catch (error) {
+      keepPumping = false;
+      if (!isAbort(error)) console.warn('[offline]', error);
+    } finally {
+      window.clearInterval(heartbeat);
+      await store.releaseQueue(tab).catch(() => {});
+      current = null;
+      claiming = false;
+      notified?.postMessage('changed');
+      if (keepPumping) pump();
     }
   };
-  current = { id: next.id, ctrl, finished: Promise.resolve() };
-  current.finished = run().finally(() => {
-    current = null;
-    pump();
+  void run().catch((e) => console.warn('[offline]', e)).finally(() => {
+    if (!current) claiming = false;
   });
+}
+
+async function refreshQueue() {
+  if (current || claiming) return;
+  try {
+    items = await getStore().items();
+    emit();
+    pump();
+  } catch (error) {
+    console.warn('[offline]', error);
+  }
 }
 
 /** Loads the list, continues downloads a closed tab interrupted, and sends offline progress. */
@@ -311,10 +357,12 @@ export async function initOffline() {
   if (started) return;
   started = true;
   try {
-    const stored = await getStore().items();
-    items = stored.map((i) => (i.state === 'preparing' || i.state === 'downloading' ? { ...i, state: 'queued' as const } : i));
-    await Promise.all(items.filter((i, n) => i.state !== stored[n].state).map((i) => getStore().put(i)));
-    emit();
+    await refreshQueue();
+    if (typeof BroadcastChannel !== 'undefined') {
+      notified = new BroadcastChannel('truongflix-offline-queue');
+      notified.onmessage = () => void refreshQueue();
+    }
+    window.setInterval(() => void refreshQueue(), 5000);
   } catch (e) {
     console.warn('[offline]', e);
   }
@@ -345,6 +393,7 @@ export async function saveForOffline(
   if (existing) await deleteDownload(existing.id);
   await getStore().put(item);
   setItem(item);
+  notified?.postMessage('changed');
   pump();
   return item;
 }
@@ -364,8 +413,8 @@ export async function pauseDownload(id: string) {
 }
 
 export async function resumeDownload(id: string) {
-  const item = items.find((i) => i.id === id);
-  if (!item || item.state === 'done' || current?.id === id) return;
+  const item = await getStore().get(id);
+  if (!item || running(item) || item.state === 'done' || current?.id === id) return;
   const queued = { ...item, state: 'queued' as const, error: null };
   await getStore().put(queued);
   setItem(queued);
@@ -374,7 +423,9 @@ export async function resumeDownload(id: string) {
 
 export async function deleteDownload(id: string) {
   // A conversion kept for resuming isn't needed any more.
-  const job = items.find((i) => i.id === id)?.job;
+  const saved = await getStore().get(id);
+  if (saved && running(saved) && current?.id !== id) throw new Error('This video is downloading in another tab. Pause it there first.');
+  const job = saved?.job;
   if (job) void api('/stop', { body: { token: job.token } }).catch(() => {});
   if (current?.id === id) {
     const run = current;
