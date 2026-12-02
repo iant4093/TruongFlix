@@ -118,6 +118,7 @@ fn opt(value: Option<&str>) -> Option<String> {
 }
 
 /// Repacks sometimes ship a corrected installer next to the original; prefer it.
+#[cfg(test)]
 pub fn find_setup(dir: &Path) -> Option<PathBuf> {
     select_setup(std::fs::read_dir(dir)
         .ok()?
@@ -247,7 +248,8 @@ mod tests {
         let Ok(dir) = std::env::var("TRUONGFLIX_TEST_INSTALLER_DIR") else {
             return;
         };
-        let info = inspect(Path::new(&dir)).expect("installer parses");
+        let setup = find_setup(Path::new(&dir)).expect("setup executable");
+        let info = read(&setup).expect("installer parses");
         assert!(!info.app_name.is_empty());
         assert!(!info.components.is_empty());
         println!("{}", serde_json::to_string_pretty(&info).unwrap());
