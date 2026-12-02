@@ -7,8 +7,9 @@
 //
 // Usage: node scripts/bundle-libmpv.mjs [path/to/libmpv.2.dylib] [--force]
 
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,29 +31,36 @@ if (process.platform !== 'darwin') {
  * linked) and extract libmpv-2.dll. tauri.windows.conf.json ships it next to the executable.
  */
 async function bundleWindows() {
+  const release = '20261111';
+  const asset = 'mpv-dev-x86_64-20261111-git-bcde6b93cc.7z';
+  const expectedArchive = '273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452';
+  const expectedDll = '88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b';
+  const sha256 = (data) => createHash('sha256').update(data).digest('hex');
   const dll = join(outDir, 'libmpv-2.dll');
-  if (existsSync(dll) && !process.argv.includes('--force')) {
-    console.log('[bundle-libmpv] libmpv-2.dll already present (use --force to refresh)');
+  if (!process.argv.includes('--force') && existsSync(dll) && sha256(readFileSync(dll)) === expectedDll) {
+    console.log('[bundle-libmpv] Verified libmpv-2.dll already present');
     return;
   }
+
   mkdirSync(outDir, { recursive: true });
-  const headers = { 'User-Agent': 'TruongFlix-build', Accept: 'application/vnd.github+json' };
-  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch('https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest', { headers });
-  if (!res.ok) throw new Error(`GitHub API ${res.status}`);
-  const release = await res.json();
-  // Baseline x86-64 build (not the AVX2-only "v3" variant) for compatibility with older CPUs.
-  const asset = release.assets.find((a) => /^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$/.test(a.name));
-  if (!asset) throw new Error('No mpv-dev-x86_64 asset in the latest mpv-winbuild release');
-  console.log(`[bundle-libmpv] downloading ${asset.name} (${(asset.size / 1e6).toFixed(0)} MB)`);
-  const archive = join(outDir, asset.name);
-  const download = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'TruongFlix-build' } });
-  if (!download.ok) throw new Error(`Download failed: ${download.status}`);
-  writeFileSync(archive, Buffer.from(await download.arrayBuffer()));
-  const sevenZip = ['C:\\Program Files\\7-Zip\\7z.exe', '7z'].find((p) => p === '7z' || existsSync(p));
-  execFileSync(sevenZip, ['e', archive, `-o${outDir}`, 'libmpv-2.dll', '-y'], { stdio: 'ignore' });
-  rmSync(archive, { force: true });
-  if (!existsSync(dll)) throw new Error('libmpv-2.dll not found in the archive');
+  const stage = mkdtempSync(join(outDir, 'download-'));
+  try {
+    const url = `https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/${release}/${asset}`;
+    console.log(`[bundle-libmpv] downloading ${asset}`);
+    const download = await fetch(url, { headers: { 'User-Agent': 'TruongFlix-build' } });
+    if (!download.ok) throw new Error(`Download failed: ${download.status}`);
+    const bytes = Buffer.from(await download.arrayBuffer());
+    if (sha256(bytes) !== expectedArchive) throw new Error('The libmpv archive does not match the pinned SHA-256 digest');
+    const archive = join(stage, asset);
+    writeFileSync(archive, bytes);
+    const sevenZip = ['C:\\Program Files\\7-Zip\\7z.exe', '7z'].find((p) => p === '7z' || existsSync(p));
+    execFileSync(sevenZip, ['e', archive, `-o${stage}`, 'libmpv-2.dll', '-y'], { stdio: 'ignore' });
+    const extracted = join(stage, 'libmpv-2.dll');
+    if (sha256(readFileSync(extracted)) !== expectedDll) throw new Error('libmpv-2.dll does not match the pinned SHA-256 digest');
+    copyFileSync(extracted, dll);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
   console.log(`[bundle-libmpv] libmpv-2.dll (${(statSync(dll).size / 1e6).toFixed(1)} MB) → src-tauri/libmpv/`);
 }
 
