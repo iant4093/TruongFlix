@@ -16,6 +16,14 @@ import { watchMeta } from './watchMeta';
 export type { CastDevice, CastState } from '../types/media';
 
 let token: string | null = null;
+let intent = 0;
+let activeCastId: number | null = null;
+let commands = Promise.resolve();
+
+function releaseCastStream() {
+  if (token) releaseStream(token);
+  token = null;
+}
 // A TV paused for a while asks the PC for nothing; this keeps its stream from expiring meanwhile.
 const KEEPALIVE_MS = 5 * 60_000;
 window.setInterval(() => {
@@ -57,18 +65,23 @@ function describe(target: PlayTarget) {
 let castFor: number | undefined;
 
 export async function castTo(device: CastDevice, target: PlayTarget, start = target.startTime, client?: StreamClient) {
+  const castId = ++intent;
   const store = useLibraryStore.getState();
   const limit = await limitStatus(store.activeProfile);
+  if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
   if (limit.blocked) return store.toast(blockedMessage(store.activeProfile!, limit.blocked), 'error');
   if (downloadBlockingPlayback(target.filePath, store.torrents)) return store.toast(stillDownloadingMessage(target.label), 'info');
-  if (!(await ensureReachable(target.filePath))) return;
+  if (!(await ensureReachable(target.filePath)) || castId !== intent) return;
   const row = rowFor(target);
   if (!row) return store.toast('That file isn’t in the library anymore', 'error');
   if (store.playerSession) await closeBuiltin();
+  if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
+  activeCastId = castId;
   castFor = store.activeProfile?.id;
   // The daily limit and bedtime are checked while it plays on the TV too, not only when it starts.
   startLimitWatch();
-  if (token) releaseStream(token);
+  releaseCastStream();
+  lastTick = null;
   if (!client) triedCompat = false;
 
   const kind: StreamClient = client ?? (device.kind === 'chromecast' ? 'chromecast' : 'dlna');
@@ -77,16 +90,30 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   const duration = durationOf(row);
   store.setCast({ device, target, ...info, state: 'connecting', time: start, duration, offset: 0, message: null, converting: plan.format !== 'direct' });
   try {
-    token = await registerStream(row.file_path, plan);
-    const url = await streamUrl(token, plan.format === 'direct' ? 0 : start, device.host);
+    const prepared = await registerStream(row.file_path, plan);
+    if (castId !== intent) {
+      releaseStream(prepared);
+      return;
+    }
+    token = prepared;
+    const url = await streamUrl(prepared, plan.format === 'direct' ? 0 : start, device.host);
+    if (castId !== intent) return;
     const contentType = plan.format === 'hls' ? 'application/x-mpegurl' : plan.format === 'ts' ? 'video/mp2t' : mimeFor(row.file_path);
     const seekable = plan.format !== 'ts';
     useLibraryStore.getState().patchCast({ offset: url.offset });
-    await invoke('cast_start', {
-      device,
-      media: { url: url.url, content_type: contentType, title: info.title, subtitle: info.subtitle, image: info.image, start: seekable ? start : 0, duration: duration - url.offset },
+    commands = commands.catch(() => {}).then(async () => {
+      if (castId !== intent) return;
+      await invoke('cast_start', {
+        castId,
+        device,
+        media: { url: url.url, content_type: contentType, title: info.title, subtitle: info.subtitle, image: info.image, start: seekable ? start : 0, duration: duration - url.offset },
+      });
     });
+    await commands;
   } catch (e) {
+    if (castId !== intent) return;
+    activeCastId = null;
+    releaseCastStream();
     useLibraryStore.getState().patchCast({ state: 'error', message: errorMessage(e) });
   }
 }
@@ -113,13 +140,15 @@ export async function castSeek(time: number) {
 }
 
 export async function stopCasting() {
-  const cast = useLibraryStore.getState().cast;
-  if (!cast) return;
-  castControl('stop');
-  await saveProgress(true);
-  if (token) releaseStream(token);
-  token = null;
-  useLibraryStore.getState().setCast(null);
+  ++intent;
+  activeCastId = null;
+  const store = useLibraryStore.getState();
+  const saved = store.cast ? saveProgress(true) : Promise.resolve();
+  releaseCastStream();
+  lastTick = null;
+  store.setCast(null);
+  commands = commands.catch(() => {}).then(() => invoke<void>('cast_control', { action: 'stop', value: null }).catch(() => {}));
+  await Promise.all([saved, commands]);
   void useLibraryStore.getState().reload();
 }
 
@@ -129,8 +158,10 @@ async function saveProgress(force = false) {
   if (!force && Date.now() - lastSaved < 10_000) return;
   lastSaved = Date.now();
   const absolute = cast.offset + cast.time;
-  await recordProgress(cast.target.type, cast.target.id, absolute, cast.duration, castFor).catch(() => {});
-  useLibraryStore.getState().patchProgress(cast.target.type, cast.target.id, absolute, cast.duration);
+  const profile = castFor;
+  await recordProgress(cast.target.type, cast.target.id, absolute, cast.duration, profile).catch(() => {});
+  const store = useLibraryStore.getState();
+  if (store.activeProfile?.id === profile) store.patchProgress(cast.target.type, cast.target.id, absolute, cast.duration);
 }
 
 let started = false;
@@ -138,10 +169,14 @@ let started = false;
 export async function initCastEvents() {
   if (started) return;
   started = true;
-  await listen<{ state: CastState['state']; time: number; duration: number; message: string | null }>('cast-status', ({ payload }) => {
+  await listen<{ cast_id: number; state: CastState['state']; time: number; duration: number; message: string | null }>('cast-status', ({ payload }) => {
     const store = useLibraryStore.getState();
     const cast = store.cast;
-    if (!cast) return;
+    if (!cast || payload.cast_id !== activeCastId) return;
+    if (payload.state === 'ended' || payload.state === 'idle' || payload.state === 'error') {
+      activeCastId = null;
+      releaseCastStream();
+    }
     // A TV that refuses the original file gets a converted stream instead (once).
     if (payload.state === 'error' && cast.device.kind === 'dlna' && !cast.converting && !triedCompat) {
       triedCompat = true;

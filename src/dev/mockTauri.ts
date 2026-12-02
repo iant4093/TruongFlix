@@ -1313,13 +1313,13 @@ export function installMocks() {
         case 'cast_start': {
           const media = a.media as { start: number; duration: number };
           let t = media.start;
-          void emit('cast-status', { state: 'buffering', time: t, duration: media.duration, message: null });
+          void emit('cast-status', { cast_id: a.castId, state: 'buffering', time: t, duration: media.duration, message: null });
           const w = window as unknown as { __castTimer?: number; __castPaused?: boolean };
           window.clearInterval(w.__castTimer);
           w.__castPaused = false;
           w.__castTimer = window.setInterval(() => {
             if (!w.__castPaused) t += 1;
-            void emit('cast-status', { state: w.__castPaused ? 'paused' : 'playing', time: t, duration: media.duration, message: null });
+            void emit('cast-status', { cast_id: a.castId, state: w.__castPaused ? 'paused' : 'playing', time: t, duration: media.duration, message: null });
           }, 1000);
           return null;
         }

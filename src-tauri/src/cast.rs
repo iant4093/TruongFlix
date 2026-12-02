@@ -39,6 +39,7 @@ pub struct CastMedia {
 
 #[derive(Clone, Serialize)]
 struct Status {
+    cast_id: u32,
     /// "connecting" | "buffering" | "playing" | "paused" | "idle" | "ended" | "error"
     state: String,
     time: f64,
@@ -49,12 +50,12 @@ struct Status {
 /// Where status updates go (the app's `cast-status` event; a recorder in tests).
 type Reporter = std::sync::Arc<dyn Fn(&str, f64, f64, Option<String>) + Send + Sync>;
 
-fn reporter(app: AppHandle) -> Reporter {
+fn reporter(app: AppHandle, cast_id: u32) -> Reporter {
     use std::sync::atomic::Ordering;
     let mine = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     std::sync::Arc::new(move |state, time, duration, message| {
         if GENERATION.load(Ordering::SeqCst) == mine {
-            let _ = app.emit("cast-status", Status { state: state.into(), time, duration, message });
+            let _ = app.emit("cast-status", Status { cast_id, state: state.into(), time, duration, message });
         }
     })
 }
@@ -501,12 +502,19 @@ impl CastConn {
     }
 }
 
+fn cancelled_before_play(rx: &mpsc::Receiver<Command>) -> bool {
+    rx.try_iter().any(|cmd| matches!(cmd, Command::Stop | Command::Replaced))
+}
+
 fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: mpsc::Receiver<Command>) {
     let fail = |app: &Reporter, m: String| emit(app, "error", 0.0, 0.0, Some(m));
     let mut conn = match CastConn::open(&device.host, device.port) {
         Ok(c) => c,
         Err(e) => return fail(&app, e),
     };
+    if cancelled_before_play(&rx) {
+        return;
+    }
     let mut request = 1u64;
     let mut next_id = || {
         request += 1;
@@ -518,6 +526,9 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
     // Wait for the receiver app to start and give us its transport id.
     let started = Instant::now();
     let (transport, session_id) = loop {
+        if cancelled_before_play(&rx) {
+            return;
+        }
         if started.elapsed() > Duration::from_secs(20) {
             return fail(&app, "The Chromecast didn’t start the player".into());
         }
@@ -561,6 +572,9 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
     }
     if media.duration > 0.0 {
         media_info["duration"] = json!(media.duration);
+    }
+    if cancelled_before_play(&rx) {
+        return;
     }
     let _ = conn.send(&transport, NS_MEDIA, json!({ "type": "LOAD", "requestId": next_id(), "media": media_info, "autoplay": true, "currentTime": media.start }));
     emit(&app, "buffering", media.start, media.duration, None);
@@ -690,9 +704,18 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
         xml_escape(&media.url)
     );
     let set = format!("<InstanceID>0</InstanceID><CurrentURI>{}</CurrentURI><CurrentURIMetaData>{}</CurrentURIMetaData>", xml_escape(&media.url), xml_escape(&didl));
+    if cancelled_before_play(&rx) {
+        return;
+    }
     let _ = soap(&av, "AVTransport", "Stop", "<InstanceID>0</InstanceID>").await;
+    if cancelled_before_play(&rx) {
+        return;
+    }
     if let Err(e) = soap(&av, "AVTransport", "SetAVTransportURI", &set).await {
         return emit(&app, "error", 0.0, 0.0, Some(e));
+    }
+    if cancelled_before_play(&rx) {
+        return;
     }
     if let Err(e) = soap(&av, "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>").await {
         return emit(&app, "error", 0.0, 0.0, Some(e));
@@ -777,12 +800,12 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
 
 /// Starts casting `media` to `device` (replacing any current cast).
 #[tauri::command]
-pub fn cast_start(app: AppHandle, device: CastDevice, media: CastMedia) -> Result<(), String> {
+pub fn cast_start(app: AppHandle, cast_id: u32, device: CastDevice, media: CastMedia) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     if let Some(old) = SESSION.lock().unwrap().replace(tx) {
         let _ = old.send(Command::Replaced);
     }
-    let app = reporter(app);
+    let app = reporter(app, cast_id);
     emit(&app, "connecting", media.start, media.duration, None);
     if device.kind == "chromecast" {
         std::thread::spawn(move || chromecast_session(app, device, media, rx));
@@ -802,14 +825,12 @@ pub fn cast_control(action: String, value: Option<f64>) -> Result<(), String> {
         "stop" => Command::Stop,
         other => return Err(format!("Unknown action {other}")),
     };
-    let guard = SESSION.lock().unwrap();
-    let tx = guard.as_ref().ok_or("Not casting")?;
-    tx.send(cmd).map_err(|_| "Casting has ended".to_string())?;
+    let mut session = SESSION.lock().unwrap();
+    let result = session.as_ref().ok_or("Not casting")?.send(cmd).map_err(|_| "Casting has ended".to_string());
     if action == "stop" {
-        drop(guard);
-        *SESSION.lock().unwrap() = None;
+        session.take();
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]

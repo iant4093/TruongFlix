@@ -61,6 +61,9 @@ export class TogetherClient {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inflight = false;
   private stopped = false;
+  private joined = 0;
+  private request = 0;
+  private accepted = 0;
   private echoes: Echoes;
   private requested: string | null = null;
   private settleUntil = 0;
@@ -82,16 +85,22 @@ export class TogetherClient {
 
   /** Begins following a room returned by create / join. */
   start(state: TogetherState) {
+    this.stop();
     this.stopped = false;
+    this.state = null;
+    this.requested = null;
+    this.inflight = false;
+    this.echoes = new Echoes(this.now);
     this.since = state.seq;
+    this.accepted = ++this.request;
     this.accept(state, 0);
-    this.loop();
+    this.loop(this.joined);
   }
 
-  private loop() {
-    if (this.stopped) return;
+  private loop(joined: number) {
+    if (this.stopped || joined !== this.joined) return;
     this.timer = this.schedule(() => {
-      void this.tick().finally(() => this.loop());
+      void this.tick().finally(() => this.loop(joined));
     }, POLL_MS);
   }
 
@@ -100,14 +109,16 @@ export class TogetherClient {
     const code = this.code;
     if (!code || this.inflight || this.stopped) return;
     this.inflight = true;
+    const joined = this.joined;
+    const request = ++this.request;
     const sent = this.now();
     try {
       const s = await this.transport.poll(code, { buffering: this.player.buffering(), since: this.since });
-      if (!this.stopped) this.accept(s, this.now() - sent);
+      this.receive(joined, request, s, this.now() - sent);
     } catch (e) {
-      this.fail(e);
+      if (joined === this.joined && request >= this.accepted) this.fail(e);
     } finally {
-      this.inflight = false;
+      if (joined === this.joined) this.inflight = false;
     }
   }
 
@@ -126,6 +137,7 @@ export class TogetherClient {
   }
 
   stop() {
+    this.joined++;
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -144,6 +156,13 @@ export class TogetherClient {
     const s = this.state;
     if (!s) return 0;
     return projectPosition(s, this.now() - this.receivedAt + this.latency / 2);
+  }
+
+  private receive(joined: number, request: number, state: TogetherState, rtt: number) {
+    if (this.stopped || joined !== this.joined || state.code !== this.code || state.seq < this.since) return;
+    if (state.seq === this.since && request < this.accepted) return;
+    this.accepted = Math.max(this.accepted, request);
+    this.accept(state, rtt);
   }
 
   private accept(s: TogetherState, rtt: number) {
@@ -207,12 +226,14 @@ export class TogetherClient {
 
   private async send(action: TogetherAction, value: { position?: number; rate?: number; on?: boolean; title?: TogetherTitle }) {
     const code = this.code;
-    if (!code) return;
+    if (!code || this.stopped) return;
+    const joined = this.joined;
+    const request = ++this.request;
     try {
       const s = await this.transport.act(code, action, value, this.since);
-      if (!this.stopped) this.accept(s, 0);
+      this.receive(joined, request, s, 0);
     } catch (e) {
-      this.fail(e);
+      if (joined === this.joined && request >= this.accepted) this.fail(e);
     }
   }
 
