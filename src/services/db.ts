@@ -730,9 +730,8 @@ function withState<T extends object>(row: T & StateCols, media_duration?: number
 
 // Durations parsed from media_info JSON, carried between library loads so reloads skip re-parsing.
 let durationCache = new Map<string, number | null>();
-let nextDurationCache = new Map<string, number | null>();
 
-const mediaDuration = (json: string | null) => {
+const mediaDuration = (json: string | null, cache?: Map<string, number | null>) => {
   if (!json) return null;
   let value = durationCache.get(json);
   if (value === undefined) {
@@ -742,36 +741,45 @@ const mediaDuration = (json: string | null) => {
       value = null;
     }
   }
-  nextDurationCache.set(json, value);
+  cache?.set(json, value);
   return value;
 };
 
-export async function loadLibrary(p = activeProfile) {
+export type LibraryScope = { type: 'movie' | 'tv' | 'episode'; id: number };
+
+export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
+  const movieFilter = scope ? 'WHERE m.id = $2 OR m.tmdb_id = (SELECT tmdb_id FROM movies WHERE id = $2)' : '';
+  const seriesId = scope?.type === 'episode' ? '(SELECT series_id FROM episodes WHERE id = $2)' : '$2';
+  const seriesFilter = scope ? `WHERE s.id = ${seriesId}` : '';
+  const episodeFilter = scope ? `WHERE e.series_id = ${seriesId}` : '';
+  const params = scope ? [p, scope.id] : [p];
   const [movies, series, episodes] = await Promise.all([
-    select<(MovieRow & StateCols)[]>(
+    !scope || scope.type === 'movie' ? select<(MovieRow & StateCols)[]>(
       `SELECT m.*, ${STATE_SELECT} FROM movies m
-       LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'movie' AND ps.media_id = m.id`,
-      [p],
-    ),
-    select<(SeriesRow & StateCols)[]>(
+       LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'movie' AND ps.media_id = m.id
+       ${movieFilter}`,
+      params,
+    ) : [],
+    scope?.type !== 'movie' ? select<(SeriesRow & StateCols)[]>(
       `SELECT s.*, ${STATE_SELECT} FROM tv_series s
-       LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'tv' AND ps.media_id = s.id`,
-      [p],
-    ),
-    select<(EpisodeRow & StateCols)[]>(
+       LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'tv' AND ps.media_id = s.id
+       ${seriesFilter}`,
+      params,
+    ) : [],
+    scope?.type !== 'movie' ? select<(EpisodeRow & StateCols)[]>(
       `SELECT e.*, ${STATE_SELECT} FROM episodes e
        LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'episode' AND ps.media_id = e.id
-       ORDER BY e.series_id, e.season_number, e.episode_number`,
-      [p],
-    ),
+       ${episodeFilter} ORDER BY e.series_id, e.season_number, e.episode_number`,
+      params,
+    ) : [],
   ]);
-  nextDurationCache = new Map();
+  const nextDurationCache = scope ? undefined : new Map<string, number | null>();
   const result = {
-    movies: movies.map((m) => withState<MovieRow>(m, mediaDuration(m.media_info))),
+    movies: movies.map((m) => withState<MovieRow>(m, mediaDuration(m.media_info, nextDurationCache))),
     series: series.map((s) => withState<SeriesRow>(s)),
-    episodes: episodes.map((e) => withState<EpisodeRow>(e, mediaDuration(e.media_info))),
+    episodes: episodes.map((e) => withState<EpisodeRow>(e, mediaDuration(e.media_info, nextDurationCache))),
   };
-  durationCache = nextDurationCache;
+  if (nextDurationCache) durationCache = nextDurationCache;
   return result;
 }
 
@@ -1071,11 +1079,14 @@ export async function updateSeriesById(id: number, meta: SeriesMetadata) {
   await exec(
     `UPDATE tv_series SET tmdb_id=$1, title=$2, year=$3, overview=$4, vote_average=$5, genres=$6, cast_crew=$7,
        poster_path=$8, backdrop_path=$9, logo_path=$10, number_of_seasons=$11,
-       imdb_id=$13, imdb_rating=NULL, imdb_votes=NULL, imdb_season_ratings=NULL WHERE id=$12`,
+       imdb_id=$13, imdb_rating=NULL, imdb_votes=NULL, imdb_season_ratings=NULL,
+       certification=$14, trailer_key=$15, tmdb_status=$16, next_episode=$17,
+       enriched_at=CASE WHEN $14 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END WHERE id=$12`,
     [
       meta.tmdb_id, meta.title, meta.year, meta.overview, meta.vote_average, json(meta.genres),
       json(meta.cast_crew), meta.poster_path, meta.backdrop_path, meta.logo_path, meta.number_of_seasons, id,
-      meta.imdb_id,
+      meta.imdb_id, meta.extras?.certification ?? null, meta.extras?.trailer_key ?? null,
+      meta.extras?.tmdb_status ?? null, json(meta.extras?.next_episode ?? null),
     ],
   );
 }
@@ -1166,7 +1177,17 @@ async function seriesOf(episodeId: number): Promise<number | null> {
 }
 
 export async function setMyList(kind: 'movie' | 'tv', id: number, value: boolean, profileId = activeProfile) {
-  await upsertState(kind, id, { my_list: value ? 1 : 0 }, profileId);
+  if (kind === 'tv') {
+    await upsertState(kind, id, { my_list: value ? 1 : 0 }, profileId);
+    return;
+  }
+  await exec(
+    `INSERT INTO profile_state (profile_id, media_type, media_id, my_list)
+     SELECT $1, 'movie', id, $3 FROM movies
+     WHERE id = $2 OR tmdb_id = (SELECT tmdb_id FROM movies WHERE id = $2)
+     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET my_list = excluded.my_list`,
+    [profileId, id, value ? 1 : 0],
+  );
 }
 
 export const CONTINUE_MIN_SECONDS = 30;
@@ -1324,11 +1345,11 @@ export async function saveMovieExtras(tmdbId: number, x: MovieExtras) {
   );
 }
 
-export async function saveSeriesExtras(id: number, x: SeriesExtras) {
+export async function saveSeriesExtras(id: number, tmdbId: number, x: SeriesExtras) {
   await exec(
     `UPDATE tv_series SET certification = $2, trailer_key = $3, tmdb_status = $4, next_episode = $5,
-       enriched_at = CURRENT_TIMESTAMP WHERE id = $1`,
-    [id, x.certification, x.trailer_key, x.tmdb_status, json(x.next_episode)],
+       enriched_at = CURRENT_TIMESTAMP WHERE id = $1 AND tmdb_id = $6`,
+    [id, x.certification, x.trailer_key, x.tmdb_status, json(x.next_episode), tmdbId],
   );
 }
 

@@ -1,5 +1,5 @@
 //! IMDb ratings from IMDb's official non-commercial datasets (https://developer.imdb.com/non-commercial-datasets/).
-//! The files are cached in the app cache dir and stream-filtered down to titles in the library.
+//! The files are cached in the app cache dir and indexed in memory while the app is running.
 
 use flate2::read::GzDecoder;
 use serde::Serialize;
@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -100,7 +101,7 @@ fn open_tsv(path: &Path) -> Result<BufReader<GzDecoder<File>>, String> {
     Ok(BufReader::with_capacity(1 << 20, GzDecoder::new(file)))
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct Rating {
     rating: f32,
     votes: u32,
@@ -141,20 +142,54 @@ fn read_episodes(reader: impl BufRead, shows: &HashSet<String>) -> Vec<Episode> 
     out
 }
 
-/// tconst, averageRating, numVotes — keeps rows for wanted ids.
-fn read_ratings(reader: impl BufRead, wanted: &HashSet<&str>) -> HashMap<String, Rating> {
-    let mut out = HashMap::new();
-    for line in reader.lines().skip(1).map_while(Result::ok) {
+struct RatingsIndex {
+    path: PathBuf,
+    modified: SystemTime,
+    size: u64,
+    rows: Vec<(u32, Rating)>,
+}
+
+static RATINGS_INDEX: Mutex<Option<Arc<RatingsIndex>>> = Mutex::new(None);
+
+fn title_number(tconst: &str) -> Option<u32> {
+    tconst.strip_prefix("tt")?.parse().ok()
+}
+
+fn read_ratings(reader: impl BufRead) -> Result<Vec<(u32, Rating)>, std::io::Error> {
+    let mut out = Vec::new();
+    for line in reader.lines().skip(1) {
+        let line = line?;
         let mut cols = line.split('\t');
         let (Some(tconst), Some(rating), Some(votes)) = (cols.next(), cols.next(), cols.next()) else { continue };
-        if !wanted.contains(tconst) {
-            continue;
-        }
-        if let (Ok(rating), Ok(votes)) = (rating.parse(), votes.parse()) {
-            out.insert(tconst.to_owned(), Rating { rating, votes });
+        if let (Some(id), Ok(rating), Ok(votes)) = (title_number(tconst), rating.parse(), votes.parse()) {
+            out.push((id, Rating { rating, votes }));
         }
     }
-    out
+    out.sort_unstable_by_key(|(id, _)| *id);
+    Ok(out)
+}
+
+fn select_ratings(rows: &[(u32, Rating)], wanted: &HashSet<&str>) -> HashMap<String, Rating> {
+    wanted.iter().filter_map(|id| {
+        let number = title_number(id)?;
+        let slot = rows.binary_search_by_key(&number, |(id, _)| *id).ok()?;
+        Some(((*id).to_owned(), rows[slot].1))
+    }).collect()
+}
+
+fn ratings_index(path: &Path) -> std::io::Result<Arc<RatingsIndex>> {
+    let mut cached = RATINGS_INDEX.lock().unwrap_or_else(|error| error.into_inner());
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    let modified = meta.modified()?;
+    let size = meta.len();
+    if let Some(index) = cached.as_ref().filter(|i| i.path == path && i.modified == modified && i.size == size) {
+        return Ok(index.clone());
+    }
+    let reader = BufReader::with_capacity(1 << 20, GzDecoder::new(file));
+    let index = Arc::new(RatingsIndex { path: path.to_path_buf(), modified, size, rows: read_ratings(reader)? });
+    *cached = Some(index.clone());
+    Ok(index)
 }
 
 /// Looks up IMDb ratings for movies/shows (`title_ids`) and every episode of `show_ids`.
@@ -174,11 +209,10 @@ pub async fn imdb_lookup(app: AppHandle, title_ids: Vec<String>, show_ids: Vec<S
             None => Vec::new(),
         };
         let wanted: HashSet<&str> = title_ids.iter().map(String::as_str).chain(episodes.iter().map(|e| e.tconst.as_str())).collect();
-        let ratings = read_ratings(open_tsv(&ratings_path)?, &wanted);
-        let updated = std::fs::metadata(&ratings_path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        let index = ratings_index(&ratings_path).map_err(|e| e.to_string())?;
+        let ratings = select_ratings(&index.rows, &wanted);
+        let updated = index.modified
+            .duration_since(SystemTime::UNIX_EPOCH).ok()
             .map(|d| d.as_secs())
             .unwrap_or(0);
         Ok(Lookup { ratings, episodes, updated })
@@ -204,7 +238,7 @@ mod tests {
 
         let ratings_tsv = "tconst\taverageRating\tnumVotes\ntt1\t8.6\t20000\ntt3\t9.0\t50000\ntt0133093\t8.7\t2100000\n";
         let wanted: HashSet<&str> = ["tt1", "tt0133093"].into();
-        let r = read_ratings(ratings_tsv.as_bytes(), &wanted);
+        let r = select_ratings(&read_ratings(ratings_tsv.as_bytes()).unwrap(), &wanted);
         assert_eq!(r.len(), 2);
         assert_eq!(r["tt0133093"], Rating { rating: 8.7, votes: 2_100_000 });
     }
@@ -228,7 +262,7 @@ mod tests {
         let shows: HashSet<String> = ["tt11280740".to_owned()].into();
         let eps = read_episodes(open_tsv(&get(EPISODES_FILE)).unwrap(), &shows);
         let wanted: HashSet<&str> = eps.iter().map(|e| e.tconst.as_str()).chain(["tt0133093", "tt11280740"]).collect();
-        let ratings = read_ratings(open_tsv(&get(RATINGS_FILE)).unwrap(), &wanted);
+        let ratings = select_ratings(&ratings_index(&get(RATINGS_FILE)).unwrap().rows, &wanted);
         println!("{} Severance episodes, {} ratings in {:?}", eps.len(), ratings.len(), t.elapsed());
         println!("Matrix: {:?}  Severance: {:?}", ratings.get("tt0133093"), ratings.get("tt11280740"));
         let s1e1 = eps.iter().find(|e| e.season == 1 && e.episode == 1).unwrap();

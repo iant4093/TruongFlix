@@ -167,7 +167,7 @@ async function fetchExtras() {
   for (const s of shows) {
     status(`Fetching ratings & trailers · ${++done} of ${total}`);
     try {
-      touched(await db.saveSeriesExtras(s.id, await tmdb.getSeriesExtras(s.tmdb_id)));
+      touched(await db.saveSeriesExtras(s.id, s.tmdb_id, await tmdb.getSeriesExtras(s.tmdb_id)));
     } catch (e) {
       if (e instanceof tmdb.TmdbError && (e.network || e.status === 401)) return;
     }

@@ -2,7 +2,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { httpMusicApi, playableCodecs, type MusicApi } from '../music/api';
-import { loadMusicLibrary } from '../music/actions';
+import { loadMusicLibrary, resetMusicLibrary } from '../music/actions';
 import { initMusicPlayer, pause, stopMusic, useMusicPlayer } from '../music/player';
 import type { MusicLyrics, MusicStream } from '../music/types';
 import { registerStream, releaseStream, streamUrl } from './streaming';
@@ -215,7 +215,7 @@ export async function initDesktopMusic() {
     if (s.activeProfile?.id !== prev.activeProfile?.id) {
       stopMusic();
       desktopStreams.clear();
-      if (useMusicPlayer.getState().library) void loadMusicLibrary(true);
+      if (resetMusicLibrary() && s.activeProfile) void loadMusicLibrary(true);
     }
     // Starting a video pauses the music.
     if (s.playerSession && !prev.playerSession && useMusicPlayer.getState().playing) pause();

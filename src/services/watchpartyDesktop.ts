@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
-import { episodeTarget } from '../store/selectors';
+import { allowedForMaturity, episodeTarget } from '../store/selectors';
 import type { BuiltinPlayerState, PlayTarget } from '../types/media';
 import type { TogetherRoomSummary, TogetherState, TogetherTitle } from '../remote/together';
 import { TogetherClient, type TogetherPlayer } from '../remote/togetherClient';
@@ -45,7 +45,13 @@ function position() {
 
 /** A movie or episode from the library as something the built-in player can open. */
 export function targetFor(title: TogetherTitle, start: number): PlayTarget | null {
-  const { movies, episodes, series } = useLibraryStore.getState();
+  const { activeProfile, movies, episodes, series } = useLibraryStore.getState();
+  if (!activeProfile) return null;
+  const certification = title.type === 'movie'
+    ? movies.find((m) => m.id === title.id)?.certification
+    : series.find((s) => s.id === episodes.find((e) => e.id === title.id)?.series_id)?.certification;
+  if (activeProfile.maturity !== 'all'
+    && !allowedForMaturity({ certification: certification ?? null } as import('../types/media').MediaItem, activeProfile.maturity)) return null;
   if (title.type === 'movie') {
     const m = movies.find((x) => x.id === title.id);
     return m ? { type: 'movie', id: m.id, filePath: m.file_path, startTime: start, label: m.title } : null;
@@ -104,7 +110,7 @@ function watch() {
   const s = useLibraryStore.getState().playerState;
   lastState = s ? { state: s, at: Date.now() } : null;
   unsubscribe = useLibraryStore.subscribe((state, prev) => {
-    if (!state.playerSession) {
+    if (!state.playerSession || state.activeProfile?.id !== prev.activeProfile?.id || state.activeProfile?.maturity !== prev.activeProfile?.maturity) {
       void leaveParty();
       return;
     }
@@ -133,9 +139,16 @@ function unwatch() {
 }
 
 async function begin(fn: () => Promise<TogetherState>) {
+  if (useDesktopParty.getState().busy) return;
+  const profile = useLibraryStore.getState().activeProfile;
   useDesktopParty.setState({ busy: true, error: '' });
   try {
     const state = await fn();
+    const current = useLibraryStore.getState().activeProfile;
+    if (profile?.id !== current?.id || profile?.maturity !== current?.maturity) {
+      await parties.leave(DESKTOP_MEMBER);
+      return;
+    }
     watch();
     client.start(state);
   } catch (e) {

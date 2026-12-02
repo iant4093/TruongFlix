@@ -90,26 +90,30 @@ function refuseUnfinishedDownload(target: PlayTarget): boolean {
 /** Plays a movie/episode in the built-in player when available, otherwise in VLC. */
 export async function play(target: PlayTarget) {
   if (refuseUnfinishedDownload(target)) return;
+  const intent = ++playbackIntent;
+  const profile = useLibraryStore.getState().activeProfile;
   noteUserActivity(); // a title picked by hand starts a fresh "still watching" count
-  const limit = await limitStatus(useLibraryStore.getState().activeProfile, pendingSeconds);
+  const limit = await limitStatus(profile, pendingSeconds);
+  if (intent !== playbackIntent) return;
   if (limit.blocked) {
     const store = useLibraryStore.getState();
     store.toast(blockedMessage(store.activeProfile!, limit.blocked), 'error');
     return;
   }
-  if (!(await ensureReachable(target.filePath))) return;
+  if (!(await ensureReachable(target.filePath)) || intent !== playbackIntent) return;
   const { settings, toast } = useLibraryStore.getState();
   if (settings.player_engine !== 'vlc') {
     const status = await engineStatus();
+    if (intent !== playbackIntent) return;
     if (status.available) {
       // mpv's embedded renderer on macOS doesn't reshape Dolby Vision profile 5 (no HDR10 base layer).
       if (IS_MAC && mediaInfoFor(target)?.dv_profile === 5) {
         toast('This file is Dolby Vision profile 5 — colours may look off in the built-in player on macOS.', 'info');
       }
-      return playBuiltin(target);
+      return playBuiltin(target, intent);
     }
   }
-  return playInVlc(target);
+  return playInVlc(target, intent);
 }
 
 // ---------------------------------------------------------------------------
@@ -342,12 +346,13 @@ async function resolvePlaybackSource(filePath: string): Promise<string> {
 }
 
 /** Launches external VLC, resuming from `startTime` seconds. */
-export async function playInVlc(target: PlayTarget) {
+export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
   const store = useLibraryStore.getState();
   if (refuseUnfinishedDownload(target)) return;
   try {
-    playingFor = store.activeProfile?.id;
     const [subtitlePath, sourcePath] = await Promise.all([subtitleFor(target), resolvePlaybackSource(target.filePath)]);
+    if (intent !== playbackIntent) return;
+    playingFor = store.activeProfile?.id;
     await invoke('launch_vlc', {
       filePath: sourcePath,
       startTime: Math.max(0, Math.floor(target.startTime)),
@@ -356,6 +361,7 @@ export async function playInVlc(target: PlayTarget) {
       vlcPath: store.settings.vlc_executable_path || null,
       subtitlePath,
     });
+    if (intent !== playbackIntent) return;
     store.setPlayback({ active: true, type: target.type, id: target.id, time: target.startTime, length: 0 });
     store.setHover(null);
     store.toast(
@@ -379,6 +385,7 @@ export function playEpisode(ep: EpisodeRow, series: { title: string }) {
 }
 
 export async function stopPlayback() {
+  ++playbackIntent;
   await invoke('stop_vlc');
 }
 
@@ -434,7 +441,7 @@ async function saveBuiltinProgress(finished = false) {
 }
 
 /** Opens (or switches the running player to) a movie/episode inside the TruongFlix window. */
-export async function playBuiltin(target: PlayTarget) {
+export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent) {
   const store = useLibraryStore.getState();
   // "That's all for today" / bedtime stays up: the Next key (keyboard media key, phone remote)
   // used to clear it by starting the next episode.
@@ -453,6 +460,8 @@ export async function playBuiltin(target: PlayTarget) {
     await flushWatchTime();
     await flushLiveTime(); liveTick = null;
   }
+  if (intent !== playbackIntent) return;
+  if (store.activeProfile && store.activeProfile.maturity !== 'all' && !describe(target).itemKey) return;
   playingFor = store.activeProfile?.id;
   const generation = ++openGeneration;
   const loadId = crypto.randomUUID();
@@ -465,6 +474,7 @@ export async function playBuiltin(target: PlayTarget) {
     const { settings } = useLibraryStore.getState();
     appliedAf = audioFilterChain(settings, mediaInfoFor(target)?.audio.find((a) => a.default)?.channels ?? 2);
     const [subtitlePath, sourcePath] = await Promise.all([subtitleFor(target), resolvePlaybackSource(target.filePath)]);
+    if (intent !== playbackIntent) return;
     const langs = rememberedTracks(describe(target));
     await queueOpen(generation, {
       loadId,
@@ -488,13 +498,13 @@ export async function playBuiltin(target: PlayTarget) {
     const mini = useLibraryStore.getState().playerMini;
     await invoke('player_layout', { rect: mini ? miniRect() : null }).catch(() => {});
   } catch (e) {
-    if (generation !== openGeneration) return;
+    if (generation !== openGeneration || intent !== playbackIntent) return;
     // The title before it (Next was pressed) may still be playing: stop it and clear the mini
     // player, sleep timer and full screen, instead of leaving it playing with no controls.
     finishSession(false);
     await invoke('player_close').catch(() => {});
     store.toast(`Built-in player couldn’t start: ${errorMessage(e)} Opening in VLC instead.`, 'error');
-    await playInVlc(target);
+    if (intent === playbackIntent) await playInVlc(target, intent);
   }
 }
 
@@ -519,6 +529,7 @@ export function videoShowing(state: Pick<BuiltinPlayerState, 'loaded' | 'rendere
 }
 
 let openGeneration = 0;
+let playbackIntent = 0;
 let openQueue: Promise<unknown> = Promise.resolve();
 function queueOpen(generation: number, args: Record<string, unknown>) {
   const next = openQueue
@@ -604,7 +615,9 @@ function playingLive(state: BuiltinPlayerState | LiveMultiviewState | null) {
 export async function playLive(match: ChannelMatch, event?: SportsEvent, channels?: ChannelMatch[], others: LiveFeed[] = []) {
   const store = useLibraryStore.getState();
   if (store.playerPrompt) return;
+  const intent = ++playbackIntent;
   const limit = await limitStatus(store.activeProfile, liveSeconds + pendingSeconds);
+  if (intent !== playbackIntent) return;
   if (limit.blocked) return store.toast(blockedMessage(store.activeProfile!, limit.blocked), 'error');
   if (store.activeProfile?.maturity !== 'all')
     return store.toast('Live channels have no verified age ratings. Switch to an unrestricted profile to watch.', 'info');
@@ -621,7 +634,7 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   await flushWatchTime();
   await flushLiveTime();
   const current = useLibraryStore.getState();
-  if (store.activeProfile?.id !== current.activeProfile?.id || current.playerPrompt) return;
+  if (intent !== playbackIntent || current.playerPrompt) return;
   tick = null;
   liveTick = null;
   noteUserActivity();
@@ -753,13 +766,20 @@ export async function retuneLive(direction = 0) {
   if (session?.target.type !== 'live' || playerPrompt) return;
   if ('multiview' in session && session.multiview) return;
   const target = session.target;
-  const sources = useLiveStore.getState().playlists;
-  const playlist = sources.find((p) => p.id === target.playlistId);
+  const sources = new Map(useLiveStore.getState().playlists.map((p) => [p.id, p]));
+  const playlist = sources.get(target.playlistId);
   if (!playlist) return;
   const order = 'channels' in session ? session.channels : undefined;
+  const indexBySource = new Map<string, Map<string, ChannelMatch['channel']>>();
   const channels = (order ?? playlist.channels.map((c) => ({ playlistId: playlist.id, id: c.id }))).flatMap((entry) => {
-    const source = sources.find((p) => p.id === entry.playlistId);
-    const channel = source?.channels.find((c) => c.id === entry.id);
+    const source = sources.get(entry.playlistId);
+    if (!source) return [];
+    let index = indexBySource.get(source.id);
+    if (!index) {
+      index = new Map(source.channels.map((c) => [c.id, c]));
+      indexBySource.set(source.id, index);
+    }
+    const channel = index.get(entry.id);
     return source && channel && (channel.id === target.id || source.health[channel.id]?.state !== 'unavailable')
       ? [{ playlist: source, channel, key: `${source.id}/${channel.id}` }]
       : [];
@@ -804,6 +824,7 @@ export async function toggleFullscreen() {
 
 /** Stops the built-in player and returns to the library. */
 export async function closeBuiltin() {
+  ++playbackIntent;
   const store = useLibraryStore.getState();
   if (!store.playerSession) return;
   const generation = ++openGeneration;
@@ -1211,7 +1232,11 @@ export async function initPlayerEvents() {
   startLimitWatch();
   unlisteners = await Promise.all([
     Promise.resolve(useLibraryStore.subscribe((state, previous) => {
-      if (previous.playerSession?.target.type === 'live' && state.activeProfile?.id !== previous.activeProfile?.id) void closeBuiltin();
+      const profile = state.activeProfile;
+      if (profile?.id === previous.activeProfile?.id && profile?.maturity === previous.activeProfile?.maturity) return;
+      void closeBuiltin();
+      if (previous.playback?.active) void stopPlayback().catch(() => {});
+      if (previous.cast) void import('./cast').then(({ stopCasting }) => stopCasting()).catch(() => {});
     })),
     // Keep the screen from dimming and locking on its own while something plays.
     Promise.resolve(useLibraryStore.subscribe(syncKeepAwake)),

@@ -150,10 +150,11 @@ export async function importPlaylist(name: string, input: string, existing?: str
       : await invoke<LiveChannel[]>('live_import', { input });
   const state = useLiveStore.getState();
   const old = state.playlists.find((p) => p.id === existing);
+  const previousChannels = new Map(old?.channels.map((channel) => [channel.id, channel]));
   const health: Record<string, ChannelHealth> = {};
   const now = Date.now();
   for (const channel of channels) {
-    const previous = old?.channels.find((c) => c.id === channel.id);
+    const previous = previousChannels.get(channel.id);
     if (channel.web) {
       // Web lists say which channels are on air; there is no stream to check.
       if (!channel.web.live)

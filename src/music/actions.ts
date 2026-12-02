@@ -17,19 +17,29 @@ export const useMusicLoad = create<{ error: string | null; loaded: boolean }>(()
 export function loadMusicLibrary(force = false): Promise<void> {
   if (loading && !force) return loading;
   if (!useMusicPlayer.getState().api || (!force && useMusicPlayer.getState().library)) return Promise.resolve();
-  loading = api()
-    .library()
+  const host = api();
+  const request = host.library()
     .then((lib) => {
+      if (loading !== request || useMusicPlayer.getState().api !== host) return;
       setMusicLibrary(lib);
       useMusicLoad.setState({ error: null, loaded: true });
     })
     .catch((e) => {
-      useMusicLoad.setState({ error: e instanceof Error ? e.message : String(e) });
+      if (loading === request) useMusicLoad.setState({ error: e instanceof Error ? e.message : String(e) });
     })
     .finally(() => {
-      loading = null;
+      if (loading === request) loading = null;
     });
-  return loading;
+  loading = request;
+  return request;
+}
+
+export function resetMusicLibrary(): boolean {
+  const wasOpen = !!loading || !!useMusicPlayer.getState().library;
+  loading = null;
+  useMusicPlayer.setState({ library: null, byId: new Map() });
+  useMusicLoad.setState({ error: null, loaded: false });
+  return wasOpen;
 }
 
 function setPlaylists(update: (list: MusicPlaylist[]) => MusicPlaylist[]) {

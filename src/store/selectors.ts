@@ -74,7 +74,7 @@ function movieToItem(m: MovieRow, all: MovieRow[] = [m]): MediaItem {
     seasonCount: 0,
     episodeCount: 0,
     tech: { resolution: m.resolution, video_codec: m.video_codec, hdr_format: m.hdr_format, audio_codec: m.audio_codec },
-    myList: !!m.my_list,
+    myList: all.some((version) => !!version.my_list),
     createdAt: m.created_at,
     lastWatchedAt: m.last_watched_at,
     matched: m.tmdb_id != null,
@@ -220,19 +220,27 @@ export function episodeTarget(e: EpisodeRow, series: { title: string }): PlayTar
 export function nextUpEpisode(eps: EpisodeRow[]): EpisodeRow | null {
   const touched = eps.filter((e) => e.last_watched_at);
   if (!touched.length) return null;
-  const last = touched.reduce((a, b) => ((b.last_watched_at ?? '') > (a.last_watched_at ?? '') ? b : a));
+  const follows = (a: EpisodeRow, b: EpisodeRow) =>
+    a.season_number > b.season_number || (a.season_number === b.season_number && a.episode_number > b.episode_number);
+  const moreRecent = (a: EpisodeRow, b: EpisodeRow) => {
+    const at = a.last_watched_at ?? '';
+    const bt = b.last_watched_at ?? '';
+    return bt > at || (bt === at && !!a.watched && !!b.watched && follows(b, a)) ? b : a;
+  };
+  const last = touched.reduce(moreRecent);
   if (!last.watched && last.progress_seconds > 0) return last;
   if (!last.watched) return null;
   // A special watched last (S00, listed first) says nothing about where the series is: Next Up
   // follows the latest regular episode watched (it used to jump back to S1E1).
   const base =
     last.season_number === 0
-      ? touched.filter((e) => e.season_number > 0).reduce<EpisodeRow | null>((a, b) => (!a || (b.last_watched_at ?? '') > (a.last_watched_at ?? '') ? b : a), null)
+      ? touched.filter((e) => e.season_number > 0).reduce<EpisodeRow | null>((a, b) => a ? moreRecent(a, b) : b, null)
       : last;
   if (!base) return null;
   if (!base.watched && base.progress_seconds > 0) return base;
-  const idx = eps.indexOf(base);
-  return eps.slice(idx + 1).find((e) => e.season_number > 0 && !sameEpisode(e, base)) ?? null;
+  const episodeKey = (e: EpisodeRow) => `${e.season_number}/${e.episode_number}`;
+  const watched = new Set(eps.filter((e) => e.watched).map(episodeKey));
+  return eps.find((e) => follows(e, base) && !watched.has(episodeKey(e))) ?? null;
 }
 
 /** Two files of the same episode (different copies or qualities). */

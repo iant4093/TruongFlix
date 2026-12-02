@@ -133,7 +133,8 @@ export function setShuffle(q: QueueState, on: boolean, rng: Rng = Math.random): 
   }
   const original = q.unshuffled ?? q.items;
   const known = new Set(original.map((i) => i.key));
-  const items = [...original.filter((i) => q.items.some((x) => x.key === i.key)), ...q.items.filter((i) => !known.has(i.key))];
+  const remaining = new Set(q.items.map((i) => i.key));
+  const items = [...original.filter((i) => remaining.has(i.key)), ...q.items.filter((i) => !known.has(i.key))];
   return { ...q, shuffle: false, unshuffled: null, items, index: playing ? items.indexOf(playing) : q.index };
 }
 

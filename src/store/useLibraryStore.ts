@@ -185,6 +185,8 @@ const EMPTY_SCAN: ScanState = { running: false, phase: 'idle', current: 0, total
 
 let toastId = 0;
 let initRun: Promise<void> | null = null;
+let libraryRequest = 0;
+let profileSave = Promise.resolve<unknown>(undefined);
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   ready: false,
@@ -341,7 +343,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   })()),
 
   reload: async () => {
-    const [{ movies, series, episodes }, collections] = await Promise.all([db.loadLibrary(), db.listCollections()]);
+    const request = ++libraryRequest;
+    const profileId = get().activeProfile?.id;
+    const [{ movies, series, episodes }, collections] = await Promise.all([db.loadLibrary(profileId), db.listCollections()]);
+    if (request !== libraryRequest || profileId !== get().activeProfile?.id) return;
     const episodesBySeries = groupEpisodes(episodes);
     const all = buildItems(movies, series, episodesBySeries);
     const maturity = get().activeProfile?.maturity ?? 'all';
@@ -374,14 +379,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const profile = get().profiles.find((p) => p.id === id);
     if (!profile) return;
     db.setActiveProfile(id);
-    await db.saveSetting('active_profile', id);
+    const save = profileSave.catch(() => {}).then(() => db.saveSetting('active_profile', id));
+    profileSave = save;
     set((s) => ({
       activeProfile: profile, settings: { ...s.settings, active_profile: id }, profileGate: null,
+      ...(s.activeProfile?.id !== id ? { movies: [], series: [], episodes: [], episodesBySeries: new Map(), items: [], allItems: [] } : {}),
       view: 'home', search: '', detailKey: null, detailEpisodeId: null, browseEntry: null,
       settingsOpen: false, addTorrentModal: null, pinRequest: null,
     }));
     forgetSection();
-    await get().reload();
+    await Promise.all([get().reload(), save]);
+    if (get().activeProfile?.id !== id) return;
     window.scrollTo({ top: 0 });
     const pending = get().pendingTorrentLink;
     if (pending) {
