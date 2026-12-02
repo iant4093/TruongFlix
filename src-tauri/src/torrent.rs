@@ -347,6 +347,20 @@ pub(crate) fn running_manager() -> Option<Arc<TorrentManager>> {
     MANAGER.get().cloned()
 }
 
+#[cfg(windows)]
+pub(crate) async fn completed_download_files(hash: &str) -> Result<TorrentStatus, String> {
+    let missing = "The game download is not ready. Download the installer again if its transfer was removed.";
+    let id = Id20::from_str(hash).map_err(|_| missing.to_string())?;
+    let manager = running_manager().ok_or(missing)?;
+    let session = manager.session.lock().await;
+    let handle = session.as_ref().and_then(|s| s.get(TorrentIdOrHash::Hash(id))).ok_or(missing)?;
+    let status = TorrentManager::status_from_handle(&handle, None);
+    if !status.finished {
+        return Err(missing.into());
+    }
+    Ok(status)
+}
+
 /// The folder streamed torrents download into, if the torrent engine has been configured.
 pub(crate) async fn current_stream_cache_root() -> Option<PathBuf> {
     Some(MANAGER.get()?.stream_cache_root().await)
@@ -405,6 +419,67 @@ pub fn sanitize_folder_name(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct DownloadFolder {
+    path: PathBuf,
+    identity: String,
+}
+
+fn download_folder_identity(path: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_dir() {
+        return None;
+    }
+    let (volume, file) = crate::scanner::folder_identity(path)?;
+    Some(format!("{volume:x}-{file:x}"))
+}
+
+/// Keep ownership outside the payload so torrent files cannot overwrite it.
+fn claim_download_folder(records: &Path, base: &Path, name: &str, hash: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(base)?;
+    std::fs::create_dir_all(records)?;
+    let record = records.join(format!("{hash}.json"));
+    if let Ok(Some(previous)) = std::fs::File::open(&record)
+        .map(|file| serde_json::from_reader::<_, DownloadFolder>(file).ok())
+    {
+        if previous.path.parent() == Some(base)
+            && download_folder_identity(&previous.path).as_ref() == Some(&previous.identity)
+        {
+            return Ok(previous.path);
+        }
+    }
+
+    let short_hash = hash.get(..12).unwrap_or(hash);
+    let qualified = format!("{name} [{short_hash}]");
+    for attempt in 0..100 {
+        let path = match attempt {
+            0 => base.join(name),
+            1 => base.join(&qualified),
+            n => base.join(format!("{qualified} ({n})")),
+        };
+        match std::fs::create_dir(&path) {
+            Ok(()) => {
+                if let Some(identity) = download_folder_identity(&path) {
+                    let save = || -> std::io::Result<()> {
+                        let mut temp = tempfile::NamedTempFile::new_in(records)?;
+                        serde_json::to_writer(&mut temp, &DownloadFolder { path: path.clone(), identity })?;
+                        temp.as_file().sync_all()?;
+                        temp.persist(&record)?;
+                        Ok(())
+                    };
+                    if let Err(error) = save() {
+                        let _ = std::fs::remove_dir(&path);
+                        return Err(error);
+                    }
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(ErrorKind::AlreadyExists, "No unused download folder is available"))
 }
 
 fn decode_percent(s: &str) -> String {
@@ -1146,25 +1221,6 @@ impl TorrentManager {
             return Err("Retry deleting this torrent's remaining files, or remove the transfer while keeping its files, before adding it again.".into());
         }
 
-        let target_dir = if req.is_stream {
-            self.stream_cache_root().await.join(&info_hash)
-        } else {
-            let base = req
-                .output_folder
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.app_data_dir.join("downloads"));
-            match req.sub_folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(sub) => base.join(sanitize_folder_name(sub)),
-                None => base,
-            }
-        };
-        std::fs::create_dir_all(&target_dir)
-            .map_err(|e| format!("Cannot create download folder '{}': {e}", target_dir.display()))?;
-        let target_dir_str = target_dir.to_string_lossy().into_owned();
-
         let session = self.ensure_session().await?;
         let listen_port = session.listen_addr().map(|a| a.port());
 
@@ -1179,6 +1235,24 @@ impl TorrentManager {
             }
             return Ok(Self::status_from_handle(&existing, listen_port));
         }
+
+        let target_dir = if req.is_stream {
+            let dir = self.stream_cache_root().await.join(&info_hash);
+            tokio::fs::create_dir_all(&dir).await
+                .map_err(|e| format!("Cannot create stream cache '{}': {e}", dir.display()))?;
+            dir
+        } else {
+            let base = req.output_folder.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                .map(PathBuf::from).unwrap_or_else(|| self.app_data_dir.join("downloads"));
+            let name = sanitize_folder_name(req.sub_folder.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&inspected.name));
+            let records = self.app_data_dir.join("torrent-download-folders");
+            let error_path = base.clone();
+            let hash = info_hash.clone();
+            tokio::task::spawn_blocking(move || claim_download_folder(&records, &base, &name, &hash))
+                .await.map_err(|e| e.to_string())?
+                .map_err(|e| format!("Cannot reserve a download folder in '{}': {e}", error_path.display()))?
+        };
+        let target_dir_str = target_dir.to_string_lossy().into_owned();
 
         let initial_peers: Option<Vec<SocketAddr>> = req.initial_peers.as_ref().map(|list| {
             list.iter()
@@ -2248,6 +2322,30 @@ pub fn torrent_register_os_handler(app: AppHandle) -> Result<OsHandlerStatus, St
 mod tests {
     use super::*;
     use librqbit::CreateTorrentOptions;
+
+    #[test]
+    fn distinct_downloads_never_claim_each_others_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("downloads");
+        let records = root.path().join("records");
+        let original = base.join("Title");
+        std::fs::create_dir_all(&original).unwrap();
+        std::fs::write(original.join("episode.mkv"), b"existing video").unwrap();
+
+        let first = claim_download_folder(&records, &base, "Title", "aaaaaaaaaaaa").unwrap();
+        std::fs::write(first.join("episode.mkv"), b"first transfer").unwrap();
+        let second = claim_download_folder(&records, &base, "Title", "bbbbbbbbbbbb").unwrap();
+        assert_ne!(first, original);
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(original.join("episode.mkv")).unwrap(), b"existing video");
+
+        if download_folder_identity(&first).is_some() {
+            assert_eq!(claim_download_folder(&records, &base, "Title", "aaaaaaaaaaaa").unwrap(), first);
+            std::fs::rename(&first, base.join("Moved")).unwrap();
+            std::fs::create_dir(&first).unwrap();
+            assert_ne!(claim_download_folder(&records, &base, "Title", "aaaaaaaaaaaa").unwrap(), first);
+        }
+    }
 
     #[test]
     fn torrent_metadata_cache_stays_bounded() {
