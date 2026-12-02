@@ -492,6 +492,41 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// Only the first use of a music folder in this process reaps staging from an earlier run.
+fn reap_abandoned_staging(destination: &Path) {
+    static SWEPT: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+    let Ok(root) = destination.canonicalize() else { return };
+    let mut swept = SWEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !swept.get_or_insert_with(Default::default).insert(root.clone()) {
+        return;
+    }
+    let stage = root.join(STAGING);
+    if !stage.symlink_metadata().is_ok_and(|meta| meta.file_type().is_dir()) {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&stage) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(valid_id) && entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(stage);
+}
+
+pub(crate) fn init_staging_cleanup(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let roots = crate::backup::music_folders(&app).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            for root in roots {
+                reap_abandoned_staging(&root);
+            }
+        }).await;
+    });
+}
+
 /// Registers a job and runs `work` on its own thread; its outcome becomes the job's final state.
 fn spawn_job(
     app: AppHandle,
@@ -545,6 +580,7 @@ fn spawn_jobs(
     std::thread::Builder::new()
         .name("slsk-album".into())
         .spawn(move || {
+            reap_abandoned_staging(Path::new(&destination));
             let staging = Path::new(&destination).join(STAGING).join(&staging);
             let reports: Vec<Reporter> = ids.iter().map(|id| Reporter { app: Some(&app), id }).collect();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&reports, &client, &cancel, &staging)));

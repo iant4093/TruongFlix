@@ -783,7 +783,7 @@ export class PlaylistNotFound extends Error {
 
 export const PLAYLIST_NAME_MAX = 120;
 export { PLAYLIST_DESCRIPTION_MAX };
-export const PLAYLIST_TRACKS_MAX = 5000;
+export const PLAYLIST_TRACKS_MAX = 10_000;
 
 export function cleanPlaylistName(name: unknown): string {
   const s = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, PLAYLIST_NAME_MAX);
@@ -814,7 +814,11 @@ export async function listPlaylists(profileId: number): Promise<MusicPlaylist[]>
     [profileId],
   );
   const byList = new Map<number, number[]>();
-  for (const e of entries) byList.set(e.playlist_id, [...(byList.get(e.playlist_id) ?? []), e.track_id]);
+  for (const e of entries) {
+    const ids = byList.get(e.playlist_id);
+    if (ids) ids.push(e.track_id);
+    else byList.set(e.playlist_id, [e.track_id]);
+  }
   return lists.map((l) => ({ id: l.id, name: l.name, updatedAt: l.updated_at, trackIds: byList.get(l.id) ?? [], ...playlistLook(l) }));
 }
 
@@ -838,6 +842,12 @@ async function ownPlaylist(db: Database, profileId: number, id: number) {
   if (!Number.isInteger(id)) throw new PlaylistNotFound();
   const rows = await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE id = $1 AND profile_id = $2', [id, profileId]);
   if (!rows.length) throw new PlaylistNotFound();
+}
+
+export async function playlistOwner(id: number): Promise<number | null> {
+  const db = await musicDb();
+  const [row] = await db.select<{ profile_id: number }[]>('SELECT profile_id FROM music_playlists WHERE id = $1', [id]);
+  return row?.profile_id ?? null;
 }
 
 export async function hasPlaylist(profileId: number, id: number): Promise<boolean> {

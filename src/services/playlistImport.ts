@@ -2,13 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
-import { createPlaylist, importPlaylistCover, setPlaylistTracks } from '../music/actions';
+import { loadMusicLibrary } from '../music/actions';
 import { useMusicPlayer } from '../music/player';
 import type { MusicTrack } from '../music/types';
 import type { MusicQuality } from '../types/media';
 import { catalog, chartCountry, sizedCover } from './musicCatalog';
 import { connectSoulseek, disconnectedByUser, downloadFolder, initMusicDownloads, loginRefused, useMusicDownloads, type AlbumJob, type SharedFile } from './musicDownloads';
-import { runMusicScan, songFileGone, useMusicScan } from './music';
+import { importCoverForProfile, runMusicScan, songFileGone, useMusicScan } from './music';
 import * as mdb from './musicdb';
 
 /**
@@ -92,6 +92,7 @@ export interface ImportSong extends PlaylistSong {
 
 export interface PlaylistImport {
   id: string;
+  profileId?: number;
   source: ImportSource;
   /** The streaming service's id for the playlist (made up for pasted lists). */
   sourceId?: string;
@@ -634,6 +635,8 @@ const getImport = (id: string) => usePlaylistImports.getState().imports[id];
 
 /** Adds a read playlist as an import (not started yet); returns its id. */
 export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
+  const profileId = useLibraryStore.getState().activeProfile?.id;
+  if (profileId == null) throw new Error('Pick a profile before importing a playlist.');
   const id = crypto.randomUUID();
   const songs: ImportSong[] = read.songs.map((s, i) => {
     const video = read.source === 'youtube' ? songFromVideo(s.title, s.artists[0] ?? null) : null;
@@ -652,7 +655,7 @@ export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
     };
   });
   usePlaylistImports.setState((st) => ({
-    imports: { ...st.imports, [id]: { id, source: read.source, sourceId: read.id, name: read.name, owner: read.owner, cover: read.cover, total: read.total, partial: read.partial, songs, quality, running: false, playlistId: null, finishing: false } },
+    imports: { ...st.imports, [id]: { id, profileId, source: read.source, sourceId: read.id, name: read.name, owner: read.owner, cover: read.cover, total: read.total, partial: read.partial, songs, quality, running: false, playlistId: null, finishing: false } },
     order: [id, ...st.order],
   }));
   return id;
@@ -774,8 +777,20 @@ async function ready() {
   follow();
 }
 
+async function importProfile(id: string, adopt: boolean): Promise<number | null> {
+  const entry = getImport(id);
+  if (!entry) return null;
+  if (entry.profileId != null) return entry.profileId;
+  const openProfile = useLibraryStore.getState().activeProfile?.id;
+  const owner = entry.playlistId != null ? await mdb.playlistOwner(entry.playlistId) : null;
+  const profile = owner ?? (adopt ? openProfile : null);
+  if (profile != null) patchImport(id, () => ({ profileId: profile }));
+  return profile ?? null;
+}
+
 /** Starts (or resumes) downloading an import's songs. */
 export async function startImport(id: string) {
+  if (await importProfile(id, true) == null) throw new Error('Pick a profile before resuming the import.');
   await ready();
   const p = getImport(id);
   if (!p) return;
@@ -1100,13 +1115,18 @@ export function retrySong(id: string, key: string) {
   const p = getImport(id);
   if (p?.running) void pump(id);
   else
-    void ready()
+    void importProfile(id, true)
+      .then((profile) => {
+        if (profile == null) throw new Error('Pick a profile before retrying the song.');
+        return ready();
+      })
       .then(() => startSong(id, key))
       .catch((e) => patchSong(id, key, { state: 'failed', message: e instanceof Error ? e.message : String(e) }));
 }
 
 /** Downloads a file the user picked for a song. */
 export async function pickSongFile(id: string, key: string, file: { user: string } & SharedFile) {
+  if (await importProfile(id, true) == null) throw new Error('Pick a profile before retrying the song.');
   await ready();
   await startSong(id, key, file);
 }
@@ -1130,7 +1150,9 @@ async function finish(id: string) {
   if (finishedWith.get(id) === settled && p.playlistId != null) return;
   patchImport(id, () => ({ finishing: true }));
   try {
-    const wanted = () => getImport(id)!.songs.filter((s) => s.state === 'done' && s.path).map((s) => pathKey(s.path!));
+    const profile = await importProfile(id, false);
+    if (profile == null) return;
+    const wanted = () => (getImport(id)?.songs ?? []).filter((s) => s.state === 'done' && s.path && s.trackId == null).map((s) => pathKey(s.path!));
     let index = new Map<string, number>();
     for (let attempt = 0; attempt < 2; attempt++) {
       await runMusicScan({ quiet: true });
@@ -1138,16 +1160,28 @@ async function finish(id: string) {
       index = new Map([...(await mdb.musicFileIndex())].map(([path, rec]) => [pathKey(path), rec.id]));
       if (wanted().every((w) => index.has(w))) break;
     }
-    const now = getImport(id)!;
-    const ids = now.songs.flatMap((s) => (s.state === 'owned' && s.trackId != null && !deletedSongs.has(s.trackId) ? [s.trackId] : s.state === 'done' && s.path && index.has(pathKey(s.path)) ? [index.get(pathKey(s.path))!] : []));
-    if (!ids.length || !useMusicPlayer.getState().api) return;
-    const playlists = useMusicPlayer.getState().library?.playlists ?? [];
+    const now = getImport(id);
+    if (!now) return;
+    const present = new Set(index.values());
+    const songs = now.songs.map((song) => {
+      if (song.state !== 'done' && song.state !== 'owned') return song;
+      const byPath = song.path ? index.get(pathKey(song.path)) : undefined;
+      const byId = song.trackId != null && present.has(song.trackId) && !deletedSongs.has(song.trackId) ? song.trackId : null;
+      return { ...song, trackId: byPath ?? byId };
+    });
+    const playable = songs.filter((song) => song.state === 'owned' || song.state === 'done');
+    const ids = playable.flatMap((song) => song.trackId != null ? [song.trackId] : []);
+    if (!ids.length) return;
+    const playlists = await mdb.listPlaylists(profile);
+    if (now.playlistId != null && playlists.some((p) => p.id === now.playlistId) && playable.some((s) => s.state === 'done' && s.trackId == null)) {
+      throw new Error('Some tracks from the earlier import could not be found. The existing playlist was kept.');
+    }
     // Importing the same playlist again (its link again, or its full CSV after the first part
     // from a page that showed only that) updates the playlist an earlier import of it made,
     // rather than adding a second. Another playlist that only shares its name is left alone.
     const samePlaylist = (o: PlaylistImport) =>
       (o.source === now.source && !!o.sourceId && o.sourceId === now.sourceId && now.source !== 'list') || (!!o.partial && now.source === 'list' && o.name === now.name);
-    const earlier = Object.values(usePlaylistImports.getState().imports).find((o) => o.id !== id && o.playlistId != null && playlists.some((x) => x.id === o.playlistId) && samePlaylist(o))?.playlistId;
+    const earlier = Object.values(usePlaylistImports.getState().imports).find((o) => o.id !== id && (o.profileId == null || o.profileId === profile) && o.playlistId != null && playlists.some((x) => x.id === o.playlistId) && samePlaylist(o))?.playlistId;
     // An empty playlist of the same name is taken over too (an earlier import of it whose songs
     // were deleted, or whose import was removed): there's nothing in it to lose, and a second
     // playlist of the same name would only confuse.
@@ -1155,14 +1189,20 @@ async function finish(id: string) {
     const target = now.playlistId != null && playlists.some((x) => x.id === now.playlistId) ? now.playlistId : (earlier ?? empty ?? null);
     let playlistId: number | null = target;
     if (target != null) {
-      await setPlaylistTracks(target, ids);
+      await mdb.setPlaylistTracks(profile, target, ids);
     } else {
-      playlistId = (await createPlaylist(now.name, ids))?.id ?? null;
+      playlistId = (await mdb.createPlaylist(profile, now.name, ids)).id;
     }
-    patchImport(id, () => ({ playlistId }));
+    const resolved = new Map(songs.filter((s) => s.trackId != null).map((s) => [s.key, s.trackId]));
+    patchImport(id, (current) => ({
+      playlistId,
+      songs: current.songs.map((song) => !resolved.has(song.key) || (song.state !== 'done' && song.state !== 'owned')
+        ? song : { ...song, trackId: resolved.get(song.key)! }),
+    }));
     // The source playlist's artwork becomes its cover (kept on this computer, so it shows offline
     // and after the address stops working). A cover the user picked stays; no artwork isn't fatal.
-    if (playlistId != null && now.cover) await importPlaylistCover(playlistId, now.cover).catch((e) => console.warn('[playlist import] artwork not saved', e));
+    if (playlistId != null && now.cover) await importCoverForProfile(profile, playlistId, now.cover).catch((e) => console.warn('[playlist import] artwork not saved', e));
+    if (useLibraryStore.getState().activeProfile?.id === profile) await loadMusicLibrary(true);
     finishedWith.set(id, settled);
     const missing = now.songs.filter((s) => s.state === 'failed' || s.state === 'cancelled').length;
     useLibraryStore.getState().toast(`${now.name} is in your music library${missing ? ` (${missing} song${missing === 1 ? '' : 's'} not found)` : ''}`, 'success');

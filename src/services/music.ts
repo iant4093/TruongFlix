@@ -170,12 +170,7 @@ export function localApi(artDir: string): MusicApi {
     },
     setPlaylistDescription: (id, text) => mdb.setPlaylistDescription(profileId(), id, text),
     setPlaylistCover: async (id, image) => mdb.setPlaylistCover(profileId(), id, image ? await storeCover(image) : null),
-    importPlaylistCover: async (id, url) => {
-      const who = profileId();
-      if ((await mdb.playlistImportCoverUrl(who, id)) === url) return null;
-      const art = await invoke<string>('music_cover_download', { url });
-      return mdb.setPlaylistImportCover(who, id, art, url);
-    },
+    importPlaylistCover: (id, url) => importCoverForProfile(profileId(), id, url),
     setPinned: async (kind, id, value) => {
       if (!(await mdb.setPinned(profileId(), kind, id, value))) throw new Error(kind === 'album' ? 'This album is no longer in your library' : 'This playlist was deleted');
     },
@@ -184,6 +179,12 @@ export function localApi(artDir: string): MusicApi {
     deleteMusic: async (target) => (await import('./musicTrash')).deleteMusic(target),
     revealMusic: async (ids) => (await import('./musicTrash')).revealMusic(ids),
   };
+}
+
+export async function importCoverForProfile(profile: number, id: number, url: string) {
+  if ((await mdb.playlistImportCoverUrl(profile, id)) === url) return null;
+  const art = await invoke<string>('music_cover_download', { url });
+  return mdb.setPlaylistImportCover(profile, id, art, url);
 }
 
 /** Keeps a picture in the music-art folder (so it shows offline too); returns its cached name. */
