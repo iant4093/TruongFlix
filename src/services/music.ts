@@ -139,14 +139,12 @@ export function musicCoverForSystem(art: string | null): string | null {
   return art && serverPort ? `http://127.0.0.1:${serverPort}/music-art/${art}` : null;
 }
 
-const profileId = () => {
-  const p = useLibraryStore.getState().activeProfile;
-  if (!p) throw new Error('Pick a profile first');
-  return p.id;
-};
-
 /** The desktop app's `MusicApi` (exported for tests). */
-export function localApi(artDir: string): MusicApi {
+export function localApi(artDir: string, owner = useLibraryStore.getState().activeProfile?.id): MusicApi {
+  const profileId = () => {
+    if (owner == null) throw new Error('Pick a profile first');
+    return owner;
+  };
   const sep = artDir.includes('\\') ? '\\' : '/';
   return {
     library: () => mdb.loadMusic(profileId()),
@@ -199,6 +197,7 @@ export async function initDesktopMusic() {
   if (started) return;
   started = true;
   const preview = import.meta.env.DEV && (window as { __TF_DESKTOP_MOCK__?: boolean }).__TF_DESKTOP_MOCK__;
+  const artDir = preview ? null : await invoke<string>('music_art_dir');
   if (preview) {
     const { mockMusicRoute, mockArtUrl } = await import('../music/mock');
     const api = httpMusicApi(async <T,>(path: string, init?: { method?: string; body?: unknown }) => {
@@ -209,16 +208,20 @@ export async function initDesktopMusic() {
     }, { id: 1 });
     api.artUrl = mockArtUrl;
     initMusicPlayer(api, { visualizer: true });
-  } else {
-    const dir = await invoke<string>('music_art_dir');
-    initMusicPlayer(localApi(dir), { visualizer: true });
+  } else if (artDir !== null && useLibraryStore.getState().activeProfile) {
+    initMusicPlayer(localApi(artDir), { visualizer: true });
   }
   // A different profile has its own favourites, plays and playlists.
   useLibraryStore.subscribe((s, prev) => {
     if (s.activeProfile?.id !== prev.activeProfile?.id) {
       stopMusic();
       desktopStreams.clear();
-      if (resetMusicLibrary() && s.activeProfile) void loadMusicLibrary(true);
+      const wasOpen = resetMusicLibrary();
+      if (artDir !== null) {
+        useMusicPlayer.setState({ api: null });
+        if (s.activeProfile) initMusicPlayer(localApi(artDir, s.activeProfile.id), { visualizer: true });
+      }
+      if (wasOpen && s.activeProfile) void loadMusicLibrary(true);
     }
     // Starting a video pauses the music.
     if (s.playerSession && !prev.playerSession && useMusicPlayer.getState().playing) pause();

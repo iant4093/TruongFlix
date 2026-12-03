@@ -203,6 +203,17 @@ describe('desktop playlist covers', () => {
     return (await import('../src/services/music')).localApi('C:/cache/music-art');
   };
 
+  it('keeps a desktop Music client bound to its original profile during a switch', async () => {
+    const first = await desktop();
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState({ activeProfile: other as never });
+    const { localApi } = await import('../src/services/music');
+    const next = localApi('C:/cache/music-art');
+    await first.createPlaylist('Original profile');
+    expect((await first.library()).playlists.map((p) => p.name)).toContain('Original profile');
+    expect((await next.library()).playlists.map((p) => p.name)).not.toContain('Original profile');
+  });
+
   it('keeps an imported playlist’s artwork on this computer, fetched once per address', async () => {
     const api = await desktop();
     const p = await api.createPlaylist('Road Trip', [ids['Plain MP3']]);
