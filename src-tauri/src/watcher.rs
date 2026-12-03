@@ -3,6 +3,9 @@
 
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -44,8 +47,8 @@ fn relevant(path: &Path, kind: &EventKind) -> bool {
 /// Kinds of change that add, remove or rename things. Windows reports a file moved to the Recycle
 /// Bin as removed; macOS reports one moved to the Trash as renamed (its new place is outside the
 /// watched folders), and deleted folders as removed folders.
-fn adds_or_removes(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)))
+fn affects_library(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Data(_)))
 }
 
 /// (Re)starts watching `paths`. An empty list stops watching. Runs off the async runtime: setting
@@ -61,18 +64,26 @@ fn watch_blocking(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
     if paths.is_empty() {
         return Ok(0);
     }
-    let (tx, rx) = mpsc::channel::<PathBuf>();
+    let (tx, rx) = mpsc::sync_channel::<PathBuf>(512);
+    let missed = Arc::new(AtomicBool::new(false));
+    let dropped = missed.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else { return };
-        // Changes were dropped (macOS asks for the folders to be looked at again): rescan.
-        if event.need_rescan() {
-            let _ = tx.send(event.paths.first().cloned().unwrap_or_default());
-            return;
-        }
-        if adds_or_removes(&event.kind) {
+        let send = |path| {
+            if tx.try_send(path).is_err() {
+                dropped.store(true, Ordering::Release);
+            }
+        };
+        let event = match res {
+            Ok(event) if !event.need_rescan() => event,
+            _ => {
+                send(PathBuf::new()); // notifications were lost: check all configured folders
+                return;
+            }
+        };
+        if affects_library(&event.kind) {
             for p in event.paths {
                 if relevant(&p, &event.kind) {
-                    let _ = tx.send(p);
+                    send(p);
                 }
             }
         }
@@ -91,13 +102,18 @@ fn watch_blocking(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
     // dropped (its sender closes the channel).
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
-            let mut changed = vec![first];
+            let mut force = first.as_os_str().is_empty();
+            let mut changed = HashSet::from([first]);
             while let Ok(p) = rx.recv_timeout(DEBOUNCE) {
-                changed.push(p);
+                force |= p.as_os_str().is_empty() || changed.len() >= 512;
+                if !force {
+                    changed.insert(p);
+                }
             }
-            changed.sort();
-            changed.dedup();
-            let paths: Vec<String> = changed.iter().take(50).map(|p| p.to_string_lossy().into_owned()).collect();
+            force |= missed.swap(false, Ordering::AcqRel);
+            let paths: Vec<String> = if force { Vec::new() } else {
+                changed.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            };
             let _ = app.emit("library-changed", paths);
         }
     });
@@ -130,10 +146,10 @@ mod tests {
     }
 
     #[test]
-    fn only_adds_removes_and_renames() {
-        assert!(adds_or_removes(&EventKind::Remove(RemoveKind::Folder)));
-        assert!(adds_or_removes(&EventKind::Modify(ModifyKind::Name(RenameMode::From))));
-        assert!(!adds_or_removes(&EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content))));
-        assert!(!adds_or_removes(&EventKind::Access(notify::event::AccessKind::Any)));
+    fn accepts_content_changes_and_ignores_reads() {
+        assert!(affects_library(&EventKind::Remove(RemoveKind::Folder)));
+        assert!(affects_library(&EventKind::Modify(ModifyKind::Name(RenameMode::From))));
+        assert!(affects_library(&EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content))));
+        assert!(!affects_library(&EventKind::Access(notify::event::AccessKind::Any)));
     }
 }

@@ -1,3 +1,4 @@
+import { rootsAffected } from './libraryRoots';
 import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaItem, MovieRow, RawVideoFile, TechInfo } from '../types/media';
@@ -191,23 +192,30 @@ export interface ScanOptions {
   force?: boolean;
   /** Triggered by the folder watcher: no progress card unless something actually changed. */
   quiet?: boolean;
+  changedPaths?: string[];
 }
 
-let rescanQueued = false;
+let rescanQueued: ScanOptions | null = null;
 
 /** Rust directory walk -> incremental SQLite diff -> parser -> TMDB -> SQLite. */
 export async function runScan(opts: ScanOptions = {}) {
   const store = useLibraryStore.getState();
   if (store.scan.running) {
-    if (opts.quiet) rescanQueued = true; // a watcher event arrived mid-scan; run again afterwards
+    if (opts.quiet) {
+      const changedPaths = rescanQueued
+        ? rescanQueued.changedPaths && opts.changedPaths ? [...new Set([...rescanQueued.changedPaths, ...opts.changedPaths])] : undefined
+        : opts.changedPaths;
+      rescanQueued = { quiet: true, changedPaths };
+    }
     return;
   }
   const { settings, setScan, toast, reload } = store;
   const quiet = !!opts.quiet;
-  const dirs = settings.media_directories;
+  const dirs = rootsAffected(settings.media_directories, opts.changedPaths);
 
   // Music has its own folders and needs no TMDB key; it scans alongside.
-  void runMusicScan({ force: opts.force, quiet });
+  void runMusicScan({ force: opts.force, quiet, changedPaths: opts.changedPaths });
+  if (opts.changedPaths && !dirs.length) return;
   if (!dirs.length && settings.music_directories?.length) return;
 
   if (!settings.tmdb_api_key || !dirs.length) {
@@ -217,7 +225,7 @@ export async function runScan(opts: ScanOptions = {}) {
 
   setScan({ running: true, quiet, phase: 'walking', current: 0, total: 0, added: 0, removed: 0, message: 'Scanning folders…' });
   try {
-    await reconnectOfflineShares(); // NAS folders that dropped off (without waking a sleeping NAS)
+    if (!opts.changedPaths) await reconnectOfflineShares(); // NAS folders that dropped off (without waking a sleeping NAS)
     const reachable = await invoke<boolean[]>('check_paths', { paths: dirs });
     const roots = dirs.filter((_, i) => reachable[i]);
     const offline = dirs.filter((_, i) => !reachable[i]);
@@ -261,7 +269,7 @@ export async function runScan(opts: ScanOptions = {}) {
     // Entries this scan can judge: not a stream-cached or still-downloading torrent file, not in a
     // folder that's offline or couldn't be read.
     const judged = [...index.keys()].filter(
-      (path) => !protectedTorrentPaths.has(path) && !offline.some((r) => isUnder(path, r)) && !walk.unreadable.some((u) => path === u || isUnder(path, u)),
+      (path) => (!opts.changedPaths || roots.some((root) => isUnder(path, root))) && !protectedTorrentPaths.has(path) && !offline.some((r) => isUnder(path, r)) && !walk.unreadable.some((u) => path === u || isUnder(path, u)),
     );
     const missing = judged.filter((path) => !onDisk.has(path)).map((path) => [path, index.get(path)!] as const);
     // A folder where every title vanished at once is emptied only when it's still the folder they
@@ -394,14 +402,15 @@ export async function runScan(opts: ScanOptions = {}) {
     setScan({ running: false, phase: networkFailures >= 6 ? 'error' : 'done', added, removed, message: summary });
     if (offline.length && !quiet) toast(`Offline folder skipped: ${offline.join(', ')}`, 'error');
     void startBackgroundAnalysis();
-    void refreshShares();
+    if (!opts.changedPaths) void refreshShares();
   } catch (e) {
     console.error(e);
     setScan({ running: false, phase: 'error', message: String(e) });
   }
   if (rescanQueued) {
-    rescanQueued = false;
-    void runScan({ quiet: true });
+    const next = rescanQueued;
+    rescanQueued = null;
+    void runScan(next);
   }
 }
 

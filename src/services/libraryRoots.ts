@@ -168,3 +168,8 @@ export function rootFor(path: string, roots: string[]): string {
   }
   return best;
 }
+
+/** Configured roots that contain a changed path or are below a changed directory. */
+export function rootsAffected(roots: string[], paths?: string[]) {
+  return paths ? roots.filter((root) => paths.some((path) => underRoot(path, root) || underRoot(root, path))) : roots;
+}

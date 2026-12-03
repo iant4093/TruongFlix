@@ -17,7 +17,9 @@ export async function startFolderWatch() {
   const musicDirs = settings.watch_folders ? settings.music_directories ?? [] : [];
   const paths = [...new Set([...videoDirs, ...musicDirs])];
   const enabled = paths.length > 0;
-  unlisten ??= await listen<string[]>('library-changed', () => void runScan({ quiet: true }));
+  unlisten ??= await listen<string[]>('library-changed', ({ payload }) => {
+    void runScan({ quiet: true, changedPaths: payload.length ? payload : undefined });
+  });
   await invoke('watch_folders', { paths }).catch((e) => console.warn('[watch]', e));
   if (poll != null) window.clearInterval(poll);
   // Also re-arms watching: a share that was offline at start, or dropped while the NAS slept, was

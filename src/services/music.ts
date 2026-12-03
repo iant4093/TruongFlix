@@ -1,3 +1,4 @@
+import { rootsAffected } from './libraryRoots';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -281,7 +282,8 @@ export function goneMusicPaths(
 
 let scanning = false;
 /** A scan asked for while one ran (a folder was just added, say): run once that one finishes. */
-let queued: { force?: boolean; quiet?: boolean } | null = null;
+type MusicScanOptions = { force?: boolean; quiet?: boolean; changedPaths?: string[] };
+let queued: MusicScanOptions | null = null;
 
 /** Bumped when matching changes, so existing libraries are regrouped on the next scan. */
 const MATCH_VERSION = 2;
@@ -305,33 +307,39 @@ const writeMatchVersion = () => {
 export const useMusicScan = create<{ running: boolean }>(() => ({ running: false }));
 
 /** Reads new and changed songs in the music folders; runs alongside the video scan. */
-export async function runMusicScan(opts: { force?: boolean; quiet?: boolean } = {}) {
+export async function runMusicScan(opts: MusicScanOptions = {}) {
   if (scanning) {
-    queued = { force: !!(queued?.force || opts.force), quiet: (queued?.quiet ?? true) && !!opts.quiet };
+    const changedPaths = queued
+      ? queued.changedPaths && opts.changedPaths ? [...new Set([...queued.changedPaths, ...opts.changedPaths])] : undefined
+      : opts.changedPaths;
+    queued = { force: !!(queued?.force || opts.force), quiet: (queued?.quiet ?? true) && !!opts.quiet, changedPaths };
     return;
   }
   const { settings, toast } = useLibraryStore.getState();
   const dirs = settings.music_directories ?? [];
+  let affected = rootsAffected(dirs, opts.changedPaths);
+  if (opts.changedPaths && !affected.length) return;
   scanning = true;
   useMusicScan.setState({ running: true });
   try {
     const index = await mdb.musicFileIndex();
     if (!dirs.length && !index.size) return;
-    const reachable = dirs.length ? await invoke<boolean[]>('check_paths', { paths: dirs }) : [];
-    const roots = dirs.filter((_, i) => reachable[i]);
-    const offline = dirs.filter((_, i) => !reachable[i]);
+    const rematch = !!index.size && readMatchVersion() < MATCH_VERSION;
+    if (rematch) affected = dirs;
+    const reachable = affected.length ? await invoke<boolean[]>('check_paths', { paths: affected }) : [];
+    const roots = affected.filter((_, i) => reachable[i]);
+    const offline = dirs.filter((dir) => !roots.includes(dir));
     // Which folder each music folder is, to tell deleted songs from a swapped or unmounted disk.
     const [ids, knownFolder] = await Promise.all([folderIds(roots), knownFolders()]);
     const knownIds = knownFolder.ids;
     const known: Record<string, number> = {};
     for (const [path, rec] of index) known[path] = rec.mtime;
-    // Songs imported before matching improved are matched again once, all together.
-    const rematch = !!index.size && readMatchVersion() < MATCH_VERSION;
     const force = !!opts.force || rematch;
     const res = roots.length ? await invoke<MusicScanResult>('music_scan', { paths: roots, known, force }) : { seen: [], changed: [], unreadable: [] };
     // Songs moved or renamed since the last scan keep their row (and history) at the new path.
     const seen = new Set(res.seen);
-    const vanished = goneMusicPaths([...index.keys()], seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held });
+    const scopedPaths = () => [...index.keys()].filter((path) => !opts.changedPaths || affected.some((dir) => isUnder(path, dir)));
+    const vanished = goneMusicPaths(scopedPaths(), seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held });
     const moved = pairMoved(
       vanished.filter((p) => index.has(p)).map((p) => ({ path: p, size: index.get(p)!.size })),
       res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size })),
@@ -350,7 +358,7 @@ export async function runMusicScan(opts: { force?: boolean; quiet?: boolean } = 
     const restored = await mdb.restoreMissingMusic(newFiles);
     if (roots.length && !offline.length) writeMatchVersion();
     const heldNow = new Map<string, number>();
-    const gone = goneMusicPaths([...index.keys()], seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held, now: heldNow });
+    const gone = goneMusicPaths(scopedPaths(), seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held, now: heldNow });
     // Deleted outside the app: what each profile had of them is kept, in case they come back.
     await mdb.removeMusicPaths(gone, true);
     if (!gone.length && res.changed.length) await mdb.pruneMusic();
