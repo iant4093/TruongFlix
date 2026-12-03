@@ -20,10 +20,11 @@ vi.mock('../src/services/musicdb', () => ({
   listPlaylists: async (profile: number) => profile === 1 ? (useMusicPlayer.getState().library?.playlists ?? []) : [],
   createPlaylist: vi.fn(async (_profile: number, name: string, trackIds: number[]) => ({ id: 77, name, trackIds, updatedAt: 0 })),
   setPlaylistTracks: vi.fn(async () => {}),
+  appendImportedTracks: vi.fn(async () => []),
 }));
 vi.mock('../src/music/actions', () => ({ loadMusicLibrary: vi.fn(async () => {}) }));
 
-import { createPlaylist, setPlaylistTracks } from '../src/services/musicdb';
+import { appendImportedTracks, createPlaylist, setPlaylistTracks } from '../src/services/musicdb';
 import { importCoverForProfile as importPlaylistCover } from '../src/services/music';
 import { useMusicPlayer } from '../src/music/player';
 import type { MusicTrack } from '../src/music/types';
@@ -52,6 +53,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(createPlaylist).mockClear();
   vi.mocked(setPlaylistTracks).mockClear();
+  vi.mocked(appendImportedTracks).mockClear();
   vi.mocked(importPlaylistCover).mockReset();
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
   useLibraryStore.setState({ activeProfile: { id: 1, name: 'Parent', maturity: 'all' } as never });
@@ -717,4 +719,28 @@ it('importing a playlist again takes over an empty playlist of its name instead 
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Kali Uchis/Singles/Moonlight.flac' }));
   await vi.waitFor(() => expect(setPlaylistTracks).toHaveBeenCalledWith(1, 77, [12]));
   expect(createPlaylist).not.toHaveBeenCalled();
+});
+
+it('appends only the recovered song when a partial playlist import is retried', async () => {
+  const requests = songBackend((request) => songJob(request, {}));
+  useMusicPlayer.setState({ api: {} as never, library: { tracks: [], albums: [], artists: [], playlists: [{ id: 77, name: 'Road trip', trackIds: [99, 12], updatedAt: 0 }] } });
+  const id = addImport({ source: 'list', id: 'retry', name: 'Road trip', owner: null, cover: null, total: null,
+    songs: [plainSong('Moonlight', 'Kali Uchis'), plainSong('Damage', 'H.E.R.')] }, 'any');
+  usePlaylistImports.setState((state) => {
+    const entry = state.imports[id];
+    return { imports: { ...state.imports, [id]: {
+      ...entry,
+      playlistId: 77,
+      songs: [{ ...entry.songs[0], state: 'owned', trackId: 12, inPlaylist: true }, { ...entry.songs[1], state: 'failed' }],
+    } } };
+  });
+  await startImport(id);
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  scan.files = new Map([
+    ['C:/Music/Moonlight.flac', { id: 12, mtime: 0, size: 1 }],
+    ['C:/Music/Damage.flac', { id: 13, mtime: 0, size: 1 }],
+  ]);
+  emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Damage.flac' }));
+  await vi.waitFor(() => expect(appendImportedTracks).toHaveBeenCalledWith(1, 77, [13]));
+  expect(setPlaylistTracks).not.toHaveBeenCalled();
 });

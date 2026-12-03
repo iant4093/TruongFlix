@@ -209,6 +209,7 @@ struct Extras {
     local: BTreeMap<String, String>,
     /// Where playlist covers are; `None` carries none.
     art_dir: Option<PathBuf>,
+    recovery_generation: Option<String>,
     /// Windows Credential Manager data encrypted for the current user, in a local recovery only.
     #[cfg(windows)]
     recovery_credentials: Option<Vec<u8>>,
@@ -468,6 +469,10 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         ("made_at", made.to_string()),
     ] {
         sqlx::query("INSERT INTO backup_meta (key, value) VALUES (?, ?)").bind(key).bind(value).execute(&mut output).await.map_err(sql_error)?;
+    }
+    if let Some(generation) = &extras.recovery_generation {
+        sqlx::query("INSERT INTO backup_meta (key, value) VALUES ('recovery_generation', ?)")
+            .bind(generation).execute(&mut output).await.map_err(sql_error)?;
     }
     #[cfg(windows)]
     if let Some(credentials) = &extras.recovery_credentials {
@@ -1079,6 +1084,13 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     } else {
         RestoreContext::default()
     };
+    // Only the explicit local undo can reactivate earlier local trash and missing-file state.
+    let incoming_generation: Option<String> = if context.recovery && has_table(&mut source, "main", "backup_meta").await.map_err(sql_error)? {
+        sqlx::query_scalar("SELECT value FROM backup_meta WHERE key = 'recovery_generation'")
+            .fetch_optional(&mut source).await.map_err(sql_error)?
+    } else {
+        None
+    };
     #[cfg(windows)]
     let (restore_credentials, previous_credentials) = {
         let restore = if context.recovery {
@@ -1103,6 +1115,12 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         .map_err(|error| error.to_string())?;
     let plans = check_schema(&mut source, &mut dest).await?;
     source.close().await.map_err(|error| error.to_string())?;
+    let previous_generation: String = if has_table(&mut dest, "main", "local_recovery_generation").await.map_err(sql_error)? {
+        sqlx::query_scalar("SELECT COALESCE((SELECT generation FROM local_recovery_generation WHERE slot = 1), lower(hex(randomblob(16))) )")
+            .fetch_one(&mut dest).await.map_err(sql_error)?
+    } else {
+        sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut dest).await.map_err(sql_error)?
+    };
     // Settings of a feature whose data the backup doesn't have stay with that data here (none:
     // `''`, since `key NOT IN (NULL)` would match no key at all).
     let feature_kept = kept_feature_settings(&plans);
@@ -1112,6 +1130,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         secrets: Some(BTreeMap::new()),
         local: context.preferences,
         art_dir: art_dir.map(Path::to_path_buf),
+        recovery_generation: Some(previous_generation.clone()),
         #[cfg(windows)]
         recovery_credentials: previous_credentials,
     })
@@ -1142,6 +1161,22 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     }
 
     let mut tx = dest.begin().await.map_err(|error| error.to_string())?;
+    // Existing local snapshots belong to the pre-restore profile and playlist ID namespace.
+    for (table, state) in [("trash", "snapshot"), ("missing_media", "snapshot"), ("music_missing", "state")] {
+        if has_column(&mut tx, table, state).await.map_err(sql_error)? {
+            let update = format!("UPDATE main.{table} SET {state} = json_set({state}, '$.recoveryGeneration', ?)
+                WHERE CASE WHEN json_valid({state}) THEN json_type({state}) = 'object'
+                    AND json_type({state}, '$.recoveryGeneration') IS NULL ELSE 0 END");
+            sqlx::query(&update).bind(&previous_generation).execute(&mut *tx).await.map_err(sql_error)?;
+        }
+    }
+    sqlx::query("CREATE TABLE IF NOT EXISTS local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL)")
+        .execute(&mut *tx).await.map_err(sql_error)?;
+    sqlx::query("INSERT OR REPLACE INTO main.local_recovery_generation (slot, generation) VALUES (1, COALESCE(?, lower(hex(randomblob(16)))))")
+        .bind(incoming_generation).execute(&mut *tx).await.map_err(sql_error)?;
+    if has_table(&mut tx, "main", "local_file_identity").await.map_err(sql_error)? {
+        sqlx::query("DELETE FROM main.local_file_identity").execute(&mut *tx).await.map_err(sql_error)?;
+    }
     let tables = portable_tables();
     let carried = sql_list(&carried_with_secrets());
     for (table, plan) in tables.iter().zip(&plans).rev() {

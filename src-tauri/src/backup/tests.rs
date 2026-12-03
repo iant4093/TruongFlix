@@ -19,6 +19,8 @@ async fn fixture(dir: &Path) -> SqliteConnection {
         CREATE TABLE torrents(save_path TEXT, source TEXT, file_paths TEXT);
         CREATE TABLE trash(entry_dir TEXT, items TEXT, snapshot TEXT);
         CREATE TABLE rename_batches(moves TEXT, roots TEXT);
+        CREATE TABLE local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL);
+        CREATE TABLE local_file_identity (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, identity TEXT);
         CREATE TABLE library_folders(path TEXT PRIMARY KEY, folder_id TEXT NOT NULL, seen_at INTEGER NOT NULL);
         INSERT INTO library_folders VALUES ('/old/movies', 'folder-1', 1);
         CREATE TABLE missing_media(file_path TEXT PRIMARY KEY, file_size INTEGER, removed_at INTEGER NOT NULL, snapshot TEXT NOT NULL);
@@ -329,6 +331,8 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
         CREATE TABLE torrents(save_path TEXT, source TEXT, file_paths TEXT);
         CREATE TABLE trash(entry_dir TEXT, items TEXT, snapshot TEXT);
         CREATE TABLE rename_batches(moves TEXT, roots TEXT);
+        CREATE TABLE local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL);
+        CREATE TABLE local_file_identity (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, identity TEXT);
     ").execute(&mut db).await.unwrap();
     // The rest of the manifest's tables, whatever they hold (the ones that stay on this computer
     // too, so the test sees they do).
@@ -469,6 +473,10 @@ async fn a_whole_setup_moves_to_a_new_computer_with_passwords_and_keys() {
         assert_eq!(dump(&mut db, table).await, tables[table], "table {table} didn't come back");
     }
     for table in &manifest().tables.local {
+        if table == "local_recovery_generation" {
+            assert!(!dump(&mut db, table).await.is_empty(), "restore creates a new local generation");
+            continue;
+        }
         assert_eq!(dump(&mut db, table).await, "", "{table} stays on the old computer");
     }
     // Playlist covers came along; songs whose cover didn't are read again at the next scan.
@@ -492,6 +500,36 @@ async fn a_whole_setup_moves_to_a_new_computer_with_passwords_and_keys() {
         .collect();
     expected.sort();
     assert_eq!(missing, expected);
+}
+
+#[tokio::test]
+async fn local_recovery_history_is_bound_to_the_profile_namespace_and_its_undo() {
+    let (other, db) = Computer::new(Some("a")).await;
+    db.close().await.unwrap();
+    let file = other.path().join("Other.truongflix-backup");
+    snapshot(&other.path().join(DB), &file, &no_extras()).await.unwrap();
+
+    let (local, mut db) = Computer::new(Some("b")).await;
+    sqlx::query("INSERT INTO local_recovery_generation VALUES (1, 'local-before-import')")
+        .execute(&mut db).await.unwrap();
+    db.close().await.unwrap();
+    local.restore(&file, Vec::new(), &[]).await.unwrap();
+    let mut db = local.db().await;
+    let mut generation = sqlx::query_scalar::<_, String>("SELECT generation FROM local_recovery_generation")
+        .fetch_one(&mut db).await.unwrap();
+    let tag: String = sqlx::query_scalar("SELECT json_extract(snapshot, '$.recoveryGeneration') FROM trash")
+        .fetch_one(&mut db).await.unwrap();
+    assert_eq!(tag, "local-before-import");
+    assert_ne!(generation, tag);
+    db.close().await.unwrap();
+
+    stage_with_context(local.path(), &local.path().join(RECOVERY), vec![], RestoreContext {
+        recovery: true, preferences: BTreeMap::new(),
+    }).await.unwrap();
+    apply_restore(local.path(), &local.path().join(PENDING), &[], None).await.unwrap();
+    let mut db = local.db().await;
+    generation = sqlx::query_scalar("SELECT generation FROM local_recovery_generation").fetch_one(&mut db).await.unwrap();
+    assert_eq!(generation, tag);
 }
 
 #[tokio::test]

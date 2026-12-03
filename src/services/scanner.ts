@@ -287,16 +287,18 @@ export async function runScan(opts: ScanOptions = {}) {
     );
     if (suspicious.length) console.warn('[scan] not removing titles from', suspicious);
     // Files moved or renamed since the last scan keep their entry (and watch history) at the new path.
+    const identities = await db.observeFileIdentities(files);
+    const byPath = new Map(files.map((file) => [file.file_path, file]));
     const moved = pairMoved(
-      missing.map(([path, rec]) => ({ path, size: rec.size })),
-      files.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size })),
+      missing.map(([path, rec]) => ({ path, size: rec.size, identity: identities.before.get(path)?.identity })),
+      files.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size, identity: identities.current.get(f.file_path) })),
     );
     if (moved.length) {
       await db.updateFilePaths(moved);
       for (const { from, to } of moved) {
         const rec = index.get(from)!;
         index.delete(from);
-        index.set(to, { ...rec, mtime: files.find((f) => f.file_path === to)?.mtime ?? rec.mtime });
+        index.set(to, { ...rec, mtime: byPath.get(to)?.mtime ?? rec.mtime });
       }
     }
     const relinked = new Set(moved.map((m) => m.from));
@@ -310,10 +312,11 @@ export async function runScan(opts: ScanOptions = {}) {
       await db.rememberMissingMedia(goneMovies, goneEpisodes);
       await db.deleteMediaPaths(goneMovies, goneEpisodes);
     }
+    await db.forgetFileIdentities([...goneMovies, ...goneEpisodes, ...relinked]);
     const heldNow = new Map(suspicious.map((r) => [r, lostIn(r)]));
     await rememberFolderIds(roots, ids, (r) => files.some((f) => isUnder(f.file_path, r)), Date.now(), heldNow).catch((e) => console.warn('[scan] folder ids', e));
     // Files deleted before and now back are put back as they were (no matching again).
-    const back = await db.restoreMissingMedia(files.filter((f) => !index.has(f.file_path)));
+    const back = await db.restoreMissingMedia(files, Date.now(), index);
     for (const b of back) index.set(b.path, { type: b.type, id: b.id, mtime: b.mtime, size: b.size });
 
     // A moved file keeps its match (perhaps chosen with Fix Match) wherever it goes: another drive,

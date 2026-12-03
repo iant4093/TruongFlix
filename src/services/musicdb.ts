@@ -1,5 +1,6 @@
 import type Database from '@tauri-apps/plugin-sql';
-import { getDb } from './db';
+import { getDb, sameRecoveryGeneration } from './db';
+import { missingFileMatcher } from '../lib/relink';
 import { assembleLibrary, PLAYLIST_DESCRIPTION_MAX } from '../music/library';
 import { albumFolder, albumKey, guessFromPath, nameKey, primaryArtist, resolveTags, settleAlbumArtist } from '../music/match';
 import type { MusicLibrary, MusicPin, MusicPinKind, MusicPlaylist, MusicTrack } from '../music/types';
@@ -342,6 +343,7 @@ export async function upsertMusicFiles(files: MusicFile[], now = Date.now(), roo
 
 /** What a song whose file went missing had, kept in `music_missing`. */
 interface MissingSong {
+  recoveryGeneration?: string;
   plays: { profile_id: number; played_at: number; seconds: number | null }[];
   favourites: { profile_id: number; added_at: number }[];
   playlists: { playlist_id: number; position: number }[];
@@ -437,9 +439,6 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
   }
 }
 
-const fileName = (path: string) => (path.split(/[\\/]/).pop() ?? '').toLowerCase();
-const samePath = (a: string, b: string) => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
-
 /**
  * Songs that came back (at the same path, or with the same file name and size elsewhere) get back
  * what they had when their files went missing: plays, favourites, their places in playlists that
@@ -451,23 +450,23 @@ export async function restoreMissingMusic(added: { file_path: string; file_size:
   if (!added.length) return 0;
   const missing = await db.select<{ file_path: string; file_size: number | null; state: string }[]>('SELECT file_path, file_size, state FROM music_missing');
   if (!missing.length) return 0;
-  const used = new Set<string>();
+  const findMissing = missingFileMatcher(missing);
+  const generations = new Map<string | undefined, boolean>([[undefined, true]]);
   let restored = 0;
   for (const f of added) {
-    const byPath = missing.find((m) => !used.has(m.file_path) && samePath(m.file_path, f.file_path));
-    const byName = byPath ? [] : missing.filter((m) => !used.has(m.file_path) && m.file_size === f.file_size && fileName(m.file_path) === fileName(f.file_path));
-    const hit = byPath ?? (byName.length === 1 ? byName[0] : null);
+    const hit = findMissing(f);
     if (!hit) continue;
     const [track] = await db.select<{ id: number; album_id: number }[]>('SELECT id, album_id FROM music_tracks WHERE file_path = $1', [f.file_path]);
     if (!track) continue;
-    used.add(hit.file_path);
     let state: Partial<MissingSong> = {};
     try {
       state = JSON.parse(hit.state) as MissingSong;
     } catch {
       /* unreadable: the song comes back without its history */
     }
-    await applySongState(db, track, state);
+    const generation = state.recoveryGeneration;
+    if (!generations.has(generation)) generations.set(generation, await sameRecoveryGeneration(generation));
+    if (generations.get(generation)) await applySongState(db, track, state);
     await db.execute('DELETE FROM music_missing WHERE file_path = $1', [hit.file_path]);
     restored++;
   }
@@ -491,6 +490,7 @@ type DeletedSongRow = Record<string, unknown> & SongRef & { created_at: number; 
 
 /** What a Recently deleted entry of songs keeps, to put them back as they were. */
 export interface MusicTrashSnapshot {
+  recoveryGeneration?: string;
   songs: { row: DeletedSongRow; state: MissingSong; lyrics: Record<string, unknown> | null }[];
 }
 
@@ -528,6 +528,7 @@ export async function restoreMusicSnapshot(snap: MusicTrashSnapshot, only?: (pat
   const db = await musicDb();
   const artists = new Map<string, number>();
   const albums = new Map<string, number>();
+  const personal = await sameRecoveryGeneration(snap.recoveryGeneration);
   let restored = 0;
   for (const { row, state, lyrics } of snap.songs) {
     if (only && !only(row.file_path)) continue;
@@ -539,7 +540,7 @@ export async function restoreMusicSnapshot(snap: MusicTrashSnapshot, only?: (pat
     await db.execute(`INSERT OR IGNORE INTO music_tracks (${cols.join(', ')}) VALUES (${placeholders(cols.length)})`, Object.values(values));
     const [track] = await db.select<{ id: number; album_id: number }[]>('SELECT id, album_id FROM music_tracks WHERE file_path = $1', [row.file_path]);
     if (!track) continue;
-    await applySongState(db, track, state ?? {});
+    if (personal) await applySongState(db, track, state ?? {});
     if (lyrics) {
       const cached: Record<string, unknown> = { ...lyrics, track_id: track.id };
       const keys = Object.keys(cached);
@@ -984,11 +985,23 @@ export function addToPlaylist(profileId: number, id: number, trackIds: unknown, 
   return onePlaylistAtATime(id, () => appendToPlaylist(profileId, id, trackIds, now));
 }
 
-async function appendToPlaylist(profileId: number, id: number, trackIds: unknown, now: number) {
+/** Adds tracks from a retry, preserving the playlist and avoiding duplicate work after a restart. */
+export function appendImportedTracks(profileId: number, id: number, trackIds: number[], now = Date.now()) {
+  return onePlaylistAtATime(id, () => appendToPlaylist(profileId, id, trackIds, now, true));
+}
+
+async function appendToPlaylist(profileId: number, id: number, trackIds: unknown, now: number, skipExisting = false) {
   const db = await musicDb();
   await ownPlaylist(db, profileId, id);
   const [{ n, last }] = await db.select<{ n: number; last: number | null }[]>('SELECT COUNT(*) AS n, MAX(position) AS last FROM music_playlist_tracks WHERE playlist_id = $1', [id]);
-  const ids = (await existingIds(db, cleanTrackIds(trackIds))).slice(0, Math.max(0, PLAYLIST_TRACKS_MAX - n));
+  let ids = await existingIds(db, cleanTrackIds(trackIds));
+  if (skipExisting) {
+    const existing = new Set((await db.select<{ track_id: number }[]>('SELECT track_id FROM music_playlist_tracks WHERE playlist_id = $1', [id])).map((row) => row.track_id));
+    ids = [...new Set(ids)].filter((track) => !existing.has(track));
+    if (ids.length > PLAYLIST_TRACKS_MAX - n) throw new Error('This playlist is full. Remove a track before retrying.');
+  }
+  ids = ids.slice(0, Math.max(0, PLAYLIST_TRACKS_MAX - n));
+  if (!ids.length) return ids;
   await writeEntries(db, id, ids, (last ?? -1) + 1);
   await db.execute('UPDATE music_playlists SET updated_at = $2 WHERE id = $1', [id, now]);
   return ids;

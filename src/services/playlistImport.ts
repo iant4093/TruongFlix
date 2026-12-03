@@ -76,6 +76,8 @@ export interface ImportSong extends PlaylistSong {
   path: string | null;
   /** The library song it is (when it was already there). */
   trackId: number | null;
+  /** This song was already offered to the playlist, even if the listener removed it later. */
+  inPlaylist?: boolean;
   /** Who's sending it (while waiting or downloading). */
   from?: string | null;
   /** Searches so far: a song Soulseek didn't answer for is tried again later, once. */
@@ -140,7 +142,15 @@ function loadSaved(): ImportsState {
     if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !Array.isArray(p.songs) || imports[id]) continue;
     const songs = p.songs.filter((s) => s && typeof s === 'object' && typeof s.key === 'string' && typeof s.title === 'string' && Array.isArray(s.artists));
     // Nothing is in flight after a restart: those songs wait to be started again.
-    imports[id] = { ...p, running: false, finishing: false, songs: songs.map((s) => (isBusy(s.state) ? { ...s, state: 'waiting', jobId: null, progress: 0, batch: null } : s)) };
+    imports[id] = {
+      ...p,
+      running: false,
+      finishing: false,
+      songs: songs.map((song) => {
+        const s = { ...song, inPlaylist: song.inPlaylist ?? (p.playlistId != null && song.trackId != null) };
+        return isBusy(s.state) ? { ...s, state: 'waiting', jobId: null, progress: 0, batch: null } : s;
+      }),
+    };
     order.push(id);
   }
   return { imports, order };
@@ -1188,7 +1198,10 @@ async function finish(id: string) {
     const empty = playlists.find((x) => x.name === now.name && x.trackIds.length === 0)?.id;
     const target = now.playlistId != null && playlists.some((x) => x.id === now.playlistId) ? now.playlistId : (earlier ?? empty ?? null);
     let playlistId: number | null = target;
-    if (target != null) {
+    if (target != null && target === now.playlistId) {
+      const newIds = playable.flatMap((song) => !song.inPlaylist && song.trackId != null ? [song.trackId] : []);
+      if (newIds.length) await mdb.appendImportedTracks(profile, target, newIds);
+    } else if (target != null) {
       await mdb.setPlaylistTracks(profile, target, ids);
     } else {
       playlistId = (await mdb.createPlaylist(profile, now.name, ids)).id;
@@ -1197,7 +1210,7 @@ async function finish(id: string) {
     patchImport(id, (current) => ({
       playlistId,
       songs: current.songs.map((song) => !resolved.has(song.key) || (song.state !== 'done' && song.state !== 'owned')
-        ? song : { ...song, trackId: resolved.get(song.key)! }),
+        ? song : { ...song, trackId: resolved.get(song.key)!, inPlaylist: true }),
     }));
     // The source playlist's artwork becomes its cover (kept on this computer, so it shows offline
     // and after the address stops working). A cover the user picked stays; no artwork isn't fatal.

@@ -410,4 +410,36 @@ describe('movies and TV', () => {
     ]);
     expect(await conn_.select('SELECT file_path FROM missing_media')).toEqual([]);
   });
+
+  it('resumes a failed history restore even after the file is already indexed', async () => {
+    const { scanner, rows, conn_ } = await setup();
+    disk.videos.delete(moviePath);
+    await scanner.runScan({ quiet: true });
+    disk.videos.set(moviePath, video(moviePath));
+    await conn_.execute("CREATE TRIGGER fail_history BEFORE INSERT ON profile_state BEGIN SELECT RAISE(ABORT, 'retry test'); END");
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await scanner.runScan({ quiet: true });
+      expect((await rows()).movies).toContain(moviePath);
+      expect(await conn_.select('SELECT restore_path FROM missing_media')).toEqual([{ restore_path: moviePath }]);
+      await conn_.execute('DROP TRIGGER fail_history');
+      await scanner.runScan({ quiet: true });
+      expect(await conn_.select('SELECT restore_path FROM missing_media')).toEqual([]);
+      expect(await conn_.select("SELECT progress_seconds FROM profile_state WHERE media_type = 'movie'")).toEqual([{ progress_seconds: 8800 }]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('restores video metadata without applying state from an earlier backup generation', async () => {
+    const { scanner, rows, conn_ } = await setup();
+    disk.videos.delete(moviePath);
+    await scanner.runScan({ quiet: true });
+    await conn_.execute("UPDATE missing_media SET snapshot = json_set(snapshot, '$.recoveryGeneration', 'older')");
+    await conn_.execute("INSERT INTO local_recovery_generation VALUES (1, 'active')");
+    disk.videos.set(moviePath, video(moviePath));
+    await scanner.runScan({ quiet: true });
+    expect((await rows()).movies).toContain(moviePath);
+    expect(await conn_.select("SELECT progress_seconds FROM profile_state WHERE media_type = 'movie'")).toEqual([]);
+  });
 });

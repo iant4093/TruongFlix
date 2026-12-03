@@ -316,6 +316,23 @@ pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
     path.is_dir().then(|| filesystem_identity(path)).flatten()
 }
 
+/// Stable local identity for paths seen by a scan, including across renames while the app is closed.
+#[tauri::command]
+pub async fn scan_file_identities(paths: Vec<String>) -> Result<Vec<Option<String>>, String> {
+    if paths.len() > 400 {
+        return Err("Too many files in one identity lookup".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        paths.iter().map(|path| {
+            let path = Path::new(path);
+            let metadata = std::fs::metadata(path).ok()?;
+            let birth = metadata.created().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+            let (volume, file) = filesystem_identity(path)?;
+            (metadata.is_file() && file != 0).then(|| format!("{volume:x}-{file:x}-{birth:x}"))
+        }).collect()
+    }).await.map_err(|error| error.to_string())
+}
+
 fn folder_id(path: &Path, home_volume: Option<u64>) -> FolderId {
     match folder_identity(path) {
         Some((volume, file)) => FolderId { id: Some(format!("{volume:x}-{file:x}")), home: Some(volume) == home_volume },

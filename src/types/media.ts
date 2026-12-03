@@ -606,6 +606,8 @@ export interface TorrentItem {
   ratio: number;
   /** True while managed in the live Rust BitTorrent session. */
   inSession: boolean;
+  /** A paused metadata request that can be resumed without an existing engine handle. */
+  pendingPaused?: boolean;
 }
 
 export interface OsHandlerStatus {
@@ -721,6 +723,7 @@ export interface TrashRow {
 }
 
 export interface TrashSnapshot {
+  recoveryGeneration?: string;
   movies: MovieRow[];
   series: SeriesRow | null;
   episodes: EpisodeRow[];

@@ -286,6 +286,7 @@ pub fn run() {
             scanner::scan_media_folders,
             scanner::check_paths,
             scanner::folder_ids,
+            scanner::scan_file_identities,
             music::music_scan,
             music::music_art_dir,
             music::music_lyrics_fetch,

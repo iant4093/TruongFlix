@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import Database from '@tauri-apps/plugin-sql';
 import { hashPin, isPlainPin, storedPin } from './pin';
 import { parseTvMode } from '../lib/tvMode';
+import { missingFileMatcher } from '../lib/relink';
 import type { SavedBrowseTitle } from '../types/browse';
 import type {
   CollectionPart,
@@ -239,6 +240,8 @@ const SCHEMA = [
     removed_at INTEGER NOT NULL,
     snapshot TEXT NOT NULL
   )`,
+  'CREATE TABLE IF NOT EXISTS local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS local_file_identity (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, identity TEXT)',
   `CREATE INDEX IF NOT EXISTS idx_movies_tmdb ON movies(tmdb_id)`,
   `CREATE INDEX IF NOT EXISTS idx_episodes_series ON episodes(series_id, season_number, episode_number)`,
 ];
@@ -315,6 +318,7 @@ ADDED_COLUMNS.profiles = [
   ['wake_time', "TEXT NOT NULL DEFAULT '07:00'"],
   ['pin', "TEXT NOT NULL DEFAULT ''"],
 ];
+ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER']];
 
 const PROFILE_COLORS = ['#E50914', '#2E86DE', '#F5B70A', '#1ABC9C', '#8E44AD', '#E67E22'];
 
@@ -790,6 +794,38 @@ export interface IndexedFile {
   id: number;
   mtime: number;
   size: number;
+}
+
+/** Reads saved filesystem identities and probes only new or changed files. */
+export async function observeFileIdentities(files: { file_path: string; mtime: number; file_size: number }[]) {
+  const before = new Map((await select<{ path: string; mtime: number; size: number; identity: string | null }[]>(
+    'SELECT path, mtime, size, identity FROM local_file_identity',
+  )).map((row) => [row.path, row]));
+  const current = new Map<string, string | null>();
+  const changed = [];
+  for (const file of files) {
+    const saved = before.get(file.file_path);
+    if (saved?.mtime === file.mtime && saved.size === file.file_size) current.set(file.file_path, saved.identity);
+    else changed.push(file);
+  }
+  for (const batch of chunks(changed, 90)) {
+    const values = await invoke<(string | null)[]>('scan_file_identities', { paths: batch.map((file) => file.file_path) }).catch(() => null);
+    if (!values || values.length !== batch.length) continue;
+    const params: unknown[] = [];
+    const tuples = batch.map((file, i) => {
+      current.set(file.file_path, values[i]);
+      const tuple = `(${placeholders(4, params.length + 1)})`;
+      params.push(file.file_path, file.mtime, file.file_size, values[i]);
+      return tuple;
+    });
+    await exec(`INSERT INTO local_file_identity (path, mtime, size, identity) VALUES ${tuples.join(', ')}
+      ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, identity = excluded.identity`, params);
+  }
+  return { before, current };
+}
+
+export async function forgetFileIdentities(paths: string[]) {
+  for (const batch of chunks(paths)) await exec(`DELETE FROM local_file_identity WHERE path IN (${placeholders(batch.length)})`, batch);
 }
 
 /** file_path -> existing row, used for incremental diffing. */
@@ -1559,6 +1595,12 @@ async function insertRow(table: string, row: object): Promise<void> {
   await exec(`INSERT OR IGNORE INTO ${table} (${cols}) VALUES (${placeholders})`, entries.map(([, v]) => v));
 }
 
+export async function sameRecoveryGeneration(generation?: string): Promise<boolean> {
+  if (generation == null) return true;
+  const [local] = await select<{ generation: string }[]>('SELECT generation FROM local_recovery_generation WHERE slot = 1');
+  return generation === local?.generation;
+}
+
 /** Re-inserts deleted rows (with their watch progress, My List flag and TMDB match). */
 export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = false) {
   const movieIds = new Map<number, number>();
@@ -1586,7 +1628,8 @@ export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = fal
   }
   // Every profile's progress / My List for the restored rows (row ids change on restore).
   const newSeriesId = snap.series ? await findSeriesIdByTmdb(snap.series.tmdb_id) : null;
-  for (const st of (snap.state ?? []) as ProfileStateRow[]) {
+  const state = await sameRecoveryGeneration(snap.recoveryGeneration) ? snap.state : [];
+  for (const st of (state ?? []) as ProfileStateRow[]) {
     const newId =
       st.media_type === 'movie' ? movieIds.get(st.media_id) : st.media_type === 'episode' ? episodeIds.get(st.media_id) : newSeriesId;
     if (newId == null) continue;
@@ -1800,7 +1843,8 @@ const MISSING_KEEP_MS = 365 * 86400_000;
 async function saveMissing(path: string, size: number | null, snap: TrashSnapshot, now: number) {
   await exec(
     `INSERT INTO missing_media (file_path, file_size, removed_at, snapshot) VALUES ($1, $2, $3, $4)
-     ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, snapshot = excluded.snapshot`,
+     ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, snapshot = excluded.snapshot
+     WHERE missing_media.restore_path IS NULL`,
     [path, size, now, JSON.stringify(snap)],
   );
 }
@@ -1851,9 +1895,6 @@ export async function rememberMissingMedia(moviePaths: string[], episodePaths: s
   }
 }
 
-const missingName = (path: string) => (path.split(/[\\/]/).pop() ?? '').toLowerCase();
-const missingKey = (path: string) => path.replace(/\\/g, '/').toLowerCase();
-
 /**
  * Files that came back (at the same path, or with the same file name and size elsewhere) are put
  * back as they were when they went missing: matched as before, with every profile's progress and My
@@ -1862,35 +1903,45 @@ const missingKey = (path: string) => path.replace(/\\/g, '/').toLowerCase();
 export async function restoreMissingMedia(
   files: { file_path: string; file_size: number; mtime: number }[],
   now = Date.now(),
+  indexed: ReadonlyMap<string, unknown> = new Map(),
 ): Promise<{ path: string; type: 'movie' | 'episode'; id: number; mtime: number; size: number }[]> {
   await exec('DELETE FROM missing_media WHERE removed_at < $1', [now - MISSING_KEEP_MS]);
   if (!files.length) return [];
-  const missing = await select<{ file_path: string; file_size: number | null }[]>('SELECT file_path, file_size FROM missing_media');
+  const missing = await select<{ file_path: string; file_size: number | null; restore_path: string | null; restore_size: number | null; restore_mtime: number | null }[]>(
+    'SELECT file_path, file_size, restore_path, restore_size, restore_mtime FROM missing_media',
+  );
   if (!missing.length) return [];
-  const used = new Set<string>();
+  const pending = new Map(missing.filter((row) => row.restore_path != null).map((row) => [row.restore_path, row]));
+  const findMissing = missingFileMatcher(missing.filter((row) => row.restore_path == null));
   const out: { path: string; type: 'movie' | 'episode'; id: number; mtime: number; size: number }[] = [];
   for (const f of files) {
-    const byPath = missing.find((m) => !used.has(m.file_path) && missingKey(m.file_path) === missingKey(f.file_path));
-    const byName = byPath ? [] : missing.filter((m) => !used.has(m.file_path) && m.file_size === f.file_size && missingName(m.file_path) === missingName(f.file_path));
-    const hit = byPath ?? (byName.length === 1 ? byName[0] : null);
+    const retry = pending.get(f.file_path);
+    if (retry && (retry.restore_size !== f.file_size || retry.restore_mtime !== f.mtime)) continue;
+    const hit = retry ?? (indexed.has(f.file_path) ? undefined : findMissing(f));
     if (!hit) continue;
-    used.add(hit.file_path);
     const [row] = await select<{ snapshot: string }[]>('SELECT snapshot FROM missing_media WHERE file_path = $1', [hit.file_path]);
-    await exec('DELETE FROM missing_media WHERE file_path = $1', [hit.file_path]);
     let snap: TrashSnapshot;
     try {
       snap = JSON.parse(row?.snapshot ?? '') as TrashSnapshot;
     } catch {
+      await exec('DELETE FROM missing_media WHERE file_path = $1', [hit.file_path]);
       continue; // unreadable: the file is matched as a new one
     }
     // At its path now, as it is now (a changed date would have it matched again).
     const now_ = { file_path: f.file_path, file_size: f.file_size, file_mtime: f.mtime };
     snap = { ...snap, movies: snap.movies.map((m) => ({ ...m, ...now_ })), episodes: snap.episodes.map((e) => ({ ...e, ...now_ })) };
     if (snap.episodes.length && !snap.series) continue;
-    await restoreSnapshot(snap);
+    if (!retry) {
+      await exec('UPDATE missing_media SET restore_path = $2, restore_size = $3, restore_mtime = $4 WHERE file_path = $1',
+        [hit.file_path, f.file_path, f.file_size, f.mtime]);
+    }
+    await restoreSnapshot(snap, true);
     const type = snap.movies.length ? 'movie' : 'episode';
     const id = await mediaIdByPath(type === 'movie' ? 'movies' : 'episodes', f.file_path);
-    if (id != null) out.push({ path: f.file_path, type, id, mtime: f.mtime, size: f.file_size });
+    if (id != null) {
+      await exec('DELETE FROM missing_media WHERE file_path = $1', [hit.file_path]);
+      out.push({ path: f.file_path, type, id, mtime: f.mtime, size: f.file_size });
+    }
   }
   return out;
 }

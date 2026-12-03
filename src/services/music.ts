@@ -8,6 +8,7 @@ import { initMusicPlayer, pause, stopMusic, useMusicPlayer } from '../music/play
 import type { MusicLyrics, MusicStream } from '../music/types';
 import { registerStream, releaseStream, streamUrl } from './streaming';
 import * as mdb from './musicdb';
+import { forgetFileIdentities, observeFileIdentities } from './db';
 import { pairMoved } from '../lib/relink';
 import { folderIds, heldRoots, knownFolders, rememberFolderIds, underRoot, type FolderId } from './libraryRoots';
 
@@ -340,9 +341,16 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     const seen = new Set(res.seen);
     const scopedPaths = () => [...index.keys()].filter((path) => !opts.changedPaths || affected.some((dir) => isUnder(path, dir)));
     const vanished = goneMusicPaths(scopedPaths(), seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held });
+    const unchanged = res.seen.flatMap((path) => {
+      const saved = index.get(path);
+      return saved ? [{ file_path: path, mtime: saved.mtime, file_size: saved.size }] : [];
+    });
+    const candidates = new Map(unchanged.map((file) => [file.file_path, file]));
+    for (const file of res.changed) candidates.set(file.file_path, file);
+    const identities = await observeFileIdentities([...candidates.values()]);
     const moved = pairMoved(
-      vanished.filter((p) => index.has(p)).map((p) => ({ path: p, size: index.get(p)!.size })),
-      res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size })),
+      vanished.filter((p) => index.has(p)).map((p) => ({ path: p, size: index.get(p)!.size, identity: identities.before.get(p)?.identity })),
+      res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size, identity: identities.current.get(f.file_path) })),
     );
     if (moved.length) {
       await mdb.relinkMusicPaths(moved);
@@ -361,6 +369,7 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     const gone = goneMusicPaths(scopedPaths(), seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held, now: heldNow });
     // Deleted outside the app: what each profile had of them is kept, in case they come back.
     await mdb.removeMusicPaths(gone, true);
+    await forgetFileIdentities([...gone, ...moved.map((move) => move.from)]);
     if (!gone.length && res.changed.length) await mdb.pruneMusic();
     await rememberFolderIds(roots, ids, (r) => res.seen.some((p) => isUnder(p, r)), Date.now(), heldNow).catch((e) => console.warn('[music] folder ids', e));
     if (res.changed.length || gone.length || restored) await loadMusicLibrary(true);

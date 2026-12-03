@@ -5,14 +5,18 @@ import type { ShareInfo } from '../types/media';
 import { rootFor } from './libraryRoots';
 import { errorMessage } from '../lib/errors';
 
+const configuredFolders = () => {
+  const { settings } = useLibraryStore.getState();
+  return [...new Set([...settings.media_directories, ...(settings.music_directories ?? [])])];
+};
+
 /**
  * Records which media folders live on network shares (and the NAS's Wake-on-LAN address) while
  * they're connected, so they can be reconnected — and the NAS woken — when they're not.
  */
 export async function refreshShares() {
   const { settings, updateSettings } = useLibraryStore.getState();
-  const dirs = settings.media_directories;
-  if (!dirs.length) return;
+  const dirs = configuredFolders();
   const online = await invoke<boolean[]>('check_paths', { paths: dirs }).catch(() => dirs.map(() => false));
   const found = await invoke<(ShareInfo | null)[]>('share_info', { paths: dirs.filter((_, i) => online[i]) }).catch(() => []);
   const next: Record<string, ShareInfo> = {};
@@ -30,7 +34,7 @@ export async function refreshShares() {
 /** Tries to bring offline network folders back (no Wake-on-LAN). Returns the folders reconnected. */
 export async function reconnectOfflineShares(): Promise<string[]> {
   const { settings } = useLibraryStore.getState();
-  const dirs = settings.media_directories.filter((d) => settings.network_shares[d]);
+  const dirs = configuredFolders().filter((d) => settings.network_shares[d]);
   if (!dirs.length) return [];
   const online = await invoke<boolean[]>('check_paths', { paths: dirs }).catch(() => dirs.map(() => true));
   const back: string[] = [];
@@ -77,14 +81,14 @@ export async function connectShare(dir: string, opts: { wake: boolean; quiet?: b
 /** Before playback: makes sure the file's network folder is mounted, waking the NAS if asleep. */
 export async function ensureReachable(filePath: string, quiet = false): Promise<boolean> {
   const { settings } = useLibraryStore.getState();
-  const root = rootFor(filePath, settings.media_directories);
+  const root = rootFor(filePath, configuredFolders().filter((path) => settings.network_shares[path]));
   if (!root || !settings.network_shares[root]) return true;
   const [online] = await invoke<boolean[]>('check_paths', { paths: [root] }).catch(() => [true]);
   if (online) return true;
   return connectShare(root, { wake: true, quiet });
 }
 
-export const hasNetworkFolders = () => {
+export const networkFolders = (paths = configuredFolders()) => {
   const { settings } = useLibraryStore.getState();
-  return settings.media_directories.some((d) => settings.network_shares[d]);
+  return paths.filter((d) => settings.network_shares[d] || /^[\\/]{2}[^\\/]/.test(d));
 };
