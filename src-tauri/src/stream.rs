@@ -294,6 +294,57 @@ enum Output {
 /// Download MP4 while it is being written, and once it is complete.
 const MP4_PART: &str = "download.part.mp4";
 const MP4_READY: &str = "download.mp4";
+const MP4_DISK_FLOOR: u64 = 1024 * 1024 * 1024;
+const MP4_DISK_ERROR: &str = "The PC doesn’t have enough free disk space to convert this download. Try a lower quality or free up space.";
+static MP4_RESERVATIONS: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+
+struct Mp4Reservation {
+    partial: PathBuf,
+    limit: u64,
+}
+
+impl Mp4Reservation {
+    fn claim(dir: &Path, limit: u64) -> Result<Self, &'static str> {
+        let partial = dir.join(MP4_PART);
+        let mut guard = MP4_RESERVATIONS.lock().unwrap();
+        let jobs = guard.get_or_insert_with(HashMap::new);
+        let reserved = jobs.iter().fold(0u64, |total, (path, limit)| {
+            let written = std::fs::metadata(path).map(|file| file.len()).unwrap_or(0);
+            total.saturating_add(limit.saturating_sub(written))
+        });
+        let free = crate::disk::available(dir).unwrap_or(0);
+        if jobs.contains_key(&partial) || free < MP4_DISK_FLOOR.saturating_add(reserved).saturating_add(limit) {
+            return Err(MP4_DISK_ERROR);
+        }
+        jobs.insert(partial.clone(), limit);
+        Ok(Self { partial, limit })
+    }
+
+    fn has_space(&self) -> bool {
+        std::fs::metadata(&self.partial).map_or(true, |file| file.len() < self.limit)
+            && crate::disk::available(&self.partial).is_ok_and(|free| free > MP4_DISK_FLOOR)
+    }
+}
+
+impl Drop for Mp4Reservation {
+    fn drop(&mut self) {
+        if let Some(jobs) = MP4_RESERVATIONS.lock().unwrap().as_mut() {
+            jobs.remove(&self.partial);
+        }
+    }
+}
+
+fn mp4_size_budget(opts: &StreamOptions, duration: f64) -> u64 {
+    let peak = if opts.bitrate == 0 {
+        10_000
+    } else if opts.maxrate == 0 {
+        opts.bitrate.saturating_mul(3) / 2
+    } else {
+        opts.maxrate.max(opts.bitrate)
+    };
+    let bytes = (duration.ceil() * (peak as f64 + 192.0) * 125.0) as u64;
+    bytes.saturating_add(64 * 1024 * 1024)
+}
 
 struct Stream {
     path: PathBuf,
@@ -1805,6 +1856,24 @@ fn run_encode(
     } else {
         None
     };
+    let reservation = if matches!(output, Output::Mp4(_)) {
+        let duration = if opts.length > 0.0 { opts.length } else {
+            match probe_file(&path) {
+                Ok(probe) if probe.duration.is_finite() && probe.duration > 0.0 => probe.duration,
+                _ => {
+                    *error.lock().unwrap() = Some("Couldn’t determine the duration needed to convert this download.".into());
+                    return;
+                }
+            }
+        };
+        match Mp4Reservation::claim(&dir, mp4_size_budget(&opts, duration)) {
+            Ok(reservation) => Some(reservation),
+            Err(message) => {
+                *error.lock().unwrap() = Some(message.into());
+                return;
+            }
+        }
+    } else { None };
     let enc = match pick_encoder() {
         Ok(e) => e,
         Err(e) => {
@@ -1993,6 +2062,13 @@ fn run_encode(
             if let Some(ref progress) = mp4_progress {
                 if last_scan.elapsed() >= Duration::from_millis(500) {
                     last_scan = Instant::now();
+                    if reservation.as_ref().is_some_and(|space| !space.has_space()) {
+                        let _ = core.api.command(core.h, &["stop"]);
+                        drop(core);
+                        let _ = std::fs::remove_file(&mp4_part);
+                        *error.lock().unwrap() = Some(MP4_DISK_ERROR.into());
+                        return;
+                    }
                     let pos = core.get("time-pos").and_then(|v| v.parse::<f64>().ok());
                     let total = if opts.length > 0.0 { Some(opts.length) } else { core.get("duration").and_then(|v| v.parse::<f64>().ok()) };
                     if let (Some(pos), Some(total)) = (pos, total.filter(|t| *t > 0.0)) {
@@ -2065,13 +2141,14 @@ fn run_encode(
             *error.lock().unwrap() = Some("The video couldn’t be converted".into());
         } else if let Some(ref progress) = mp4_progress {
             // Only a file converted to the end is offered for download.
-            let renamed = reached_eof && std::fs::rename(&mp4_part, &mp4_ready).is_ok();
+            let space_ok = reservation.as_ref().is_some_and(Mp4Reservation::has_space);
+            let renamed = reached_eof && space_ok && std::fs::rename(&mp4_part, &mp4_ready).is_ok();
             if renamed {
                 progress.store(1000, Ordering::Release);
                 eof.store(true, Ordering::Release);
             } else {
                 let _ = std::fs::remove_file(&mp4_part);
-                *error.lock().unwrap() = Some("The video couldn’t be converted".into());
+                *error.lock().unwrap() = Some(if space_ok { "The video couldn’t be converted" } else { MP4_DISK_ERROR }.into());
             }
         } else {
             if let Some((_, _, ref frontier, _)) = hls {
@@ -2410,6 +2487,14 @@ pub fn remote_session_revoke(id: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_conversion_reserves_space_before_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StreamOptions { bitrate: 35_000, maxrate: 52_500, ..Default::default() };
+        assert!(mp4_size_budget(&opts, 7_200.0) > 47_000_000_000);
+        assert!(Mp4Reservation::claim(dir.path(), u64::MAX).is_err());
+    }
 
     #[test]
     fn hls_segment_cache_keeps_only_the_playback_window() {

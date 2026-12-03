@@ -234,7 +234,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
 // ---------------------------------------------------------------------------
 
 let store: OfflineStore | null = null;
-const getStore = () => (store ??= idbStore());
+const getStore = () => (store ??= idbStore(indexedDB, undefined, (blocked) => {
+  storageBlocked = blocked;
+  emit();
+}));
 let items: OfflineItem[] = [];
 const LOCKED_WAIT = 'Waiting for this profile’s PIN: open it again to continue';
 const listeners = new Set<() => void>();
@@ -243,6 +246,7 @@ let current: { id: string; ctrl: AbortController; finished: Promise<void> } | nu
 /** Whether a download is running right now (a reload would cut it off). */
 export const downloading = () => current != null;
 let started = false;
+let storageBlocked = false;
 
 function emit() {
   for (const l of listeners) l();
@@ -262,6 +266,10 @@ const snapshot = () => items;
 /** Every saved or saving title in this browser. */
 export function useOfflineItems(): OfflineItem[] {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+export function useOfflineStorageBlocked(): boolean {
+  return useSyncExternalStore(subscribe, () => storageBlocked, () => false);
 }
 
 async function estimate(): Promise<SpaceEstimate | null> {
@@ -329,6 +337,7 @@ function pump() {
       if (!isAbort(error)) console.warn('[offline]', error);
     } finally {
       window.clearInterval(heartbeat);
+      owned.close();
       await store.releaseQueue(tab).catch(() => {});
       current = null;
       claiming = false;
@@ -454,8 +463,8 @@ export async function savePosition(id: string, position: number) {
 let pendingQueue: PendingProgress[] = [];
 
 /** Remembers progress to send when the PC can be reached again. */
-export async function queueProgress(p: Omit<PendingProgress, 'key' | 'at'>) {
-  const entry: PendingProgress = { ...p, key: progressKey(p), at: Date.now() };
+export async function queueProgress(p: Omit<PendingProgress, 'key' | 'at'>, at = Date.now()) {
+  const entry: PendingProgress = { ...p, key: progressKey(p), at };
   pendingQueue = mergeProgress(pendingQueue, entry);
   await getStore().putPending(entry).catch(() => {});
 }

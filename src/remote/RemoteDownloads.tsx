@@ -6,7 +6,7 @@ import { formatBytes } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { QUALITY_LEVELS, levelLabel, qualityLabel, type Quality } from '../lib/quality';
 import { api, qs } from './api';
-import { deleteDownload, pauseDownload, resumeDownload, saveForOffline, storageInfo, useOfflineItems } from './offline';
+import { deleteDownload, pauseDownload, resumeDownload, saveForOffline, storageInfo, useOfflineItems, useOfflineStorageBlocked } from './offline';
 import { downloadFraction, downloadId, statusText, type OfflineItem, type SpaceEstimate } from './offlineLogic';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { RemoteQualities } from './types';
@@ -167,6 +167,7 @@ export function DownloadButton({
 /** Everything this profile saved in this browser. */
 export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { who: Who; back: () => void; play: (item: OfflineItem) => void; offlineEntry?: boolean; allowReopen?: boolean }) {
   const all = useOfflineItems();
+  const storageBlocked = useOfflineStorageBlocked();
   const items = useMemo(() => all.filter((i) => i.profile === who.id).sort((a, b) => b.createdAt - a.createdAt), [all, who.id]);
   // Other profiles' downloads (including profiles since deleted on the PC) use this phone's space
   // too: they can be cleared here without showing what they are.
@@ -204,7 +205,8 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
             {formatBytes(space.usage ?? 0)} used · {formatBytes(Math.max(0, space.quota - (space.usage ?? 0)))} free in this browser
           </p>
         )}
-        {items.length === 0 && <p className="py-10 text-center text-nf-secondary">Titles you download show up here and play without a connection to your PC.</p>}
+        {storageBlocked && <p role="status" className="mb-4 rounded bg-white/10 px-3 py-2 text-sm">Close other TruongFlix tabs and windows to finish updating your downloads. They’ll appear here when the update finishes.</p>}
+        {!storageBlocked && items.length === 0 && <p className="py-10 text-center text-nf-secondary">Titles you download show up here and play without a connection to your PC.</p>}
         <ul className="divide-y divide-white/10">
           {items.map((item) => (
             <DownloadRow key={item.id} item={item} play={play} />

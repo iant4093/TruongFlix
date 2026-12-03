@@ -47,7 +47,7 @@ const finished = (tx: IDBTransaction) =>
 
 const chunkRange = (id: string) => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
 
-export function idbStore(factory: IDBFactory = indexedDB, owner?: string): OfflineStore {
+export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBlocked?: (blocked: boolean) => void): OfflineStore & { close(): void } {
   let opening: Promise<IDBDatabase> | null = null;
   const db = () =>
     (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -59,9 +59,19 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string): Offli
         if (!d.objectStoreNames.contains(PROGRESS)) d.createObjectStore(PROGRESS, { keyPath: 'key' });
         if (!d.objectStoreNames.contains(QUEUE)) d.createObjectStore(QUEUE);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onblocked = () => onBlocked?.(true);
+      req.onsuccess = () => {
+        const connection = req.result;
+        connection.onversionchange = () => {
+          connection.close();
+          opening = null;
+        };
+        onBlocked?.(false);
+        resolve(connection);
+      };
       req.onerror = () => {
         opening = null;
+        onBlocked?.(false);
         reject(req.error ?? new Error('This browser can’t save downloads'));
       };
     }));
@@ -83,6 +93,11 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string): Offli
   }
 
   return {
+    close() {
+      const connection = opening;
+      opening = null;
+      void connection?.then((db) => db.close(), () => {});
+    },
     async claimQueue(nextOwner, expires) {
       const tx = (await db()).transaction(QUEUE, 'readwrite');
       const result = finished(tx);
@@ -151,7 +166,14 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string): Offli
     async pending() {
       return done((await db()).transaction(PROGRESS).objectStore(PROGRESS).getAll() as IDBRequest<PendingProgress[]>);
     },
-    putPending: (p) => write([PROGRESS], (tx) => tx.objectStore(PROGRESS).put(p)),
+    putPending: (p) => write([PROGRESS], (tx) => {
+      const store = tx.objectStore(PROGRESS);
+      const previous = store.get(p.key);
+      previous.onsuccess = () => {
+        const saved = previous.result as PendingProgress | undefined;
+        if (!saved || saved.at <= p.at) store.put(p);
+      };
+    }),
     removePending: (key) => write([PROGRESS], (tx) => tx.objectStore(PROGRESS).delete(key)),
   };
 }

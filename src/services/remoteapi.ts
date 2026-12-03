@@ -614,7 +614,8 @@ async function downloadProgress(caller: Caller, token: unknown): Promise<RemoteD
   const st = await downloadStatus(String(token)).catch(() => null);
   if (!st) throw new ApiError(404, 'This download ended. Start it again.');
   // Encoder errors can mention files on the PC; browsers get a plain message.
-  return { state: st.state, progress: st.progress, error: st.state === 'failed' ? 'The PC couldn’t convert this video. Try another quality.' : null };
+  const diskError = 'The PC doesn’t have enough free disk space to convert this download. Try a lower quality or free up space.';
+  return { state: st.state, progress: st.progress, error: st.state === 'failed' ? (st.error === diskError ? diskError : 'The PC couldn’t convert this video. Try another quality.') : null };
 }
 
 /**

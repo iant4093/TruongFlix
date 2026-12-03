@@ -1,0 +1,30 @@
+use std::io;
+use std::path::Path;
+
+pub fn available(path: &Path) -> io::Result<u64> {
+    let folder = path.ancestors().find(|p| p.is_dir())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No available parent folder"))?;
+    available_on(folder)
+}
+
+#[cfg(unix)]
+fn available_on(folder: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(folder.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stats = unsafe { stats.assume_init() };
+    Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn available_on(folder: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut bytes = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut bytes, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(bytes) }
+}

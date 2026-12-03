@@ -362,23 +362,7 @@ pub async fn games_find_executables(install_dir: String) -> Vec<launch::ExeCandi
 /// Free space on the drive that would hold `path` (it may not exist yet).
 #[tauri::command]
 pub async fn games_disk_free(path: String) -> Result<u64, String> {
-    blocking(move || disk_free(PathBuf::from(path))).await?
-}
-
-fn disk_free(mut existing: PathBuf) -> Result<u64, String> {
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    while !existing.exists() {
-        if !existing.pop() {
-            return Err("Invalid folder".into());
-        }
-    }
-    let wide: Vec<u16> = existing.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-    let mut free = 0u64;
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    if ok == 0 {
-        return Err("Couldn't read free space".into());
-    }
-    Ok(free)
+    blocking(move || crate::disk::available(Path::new(&path)).map_err(|error| error.to_string())).await?
 }
 
 #[tauri::command]

@@ -23,6 +23,7 @@ mod soulseek;
 mod source_blocker;
 mod source_browser;
 mod stream;
+mod disk;
 mod subsync;
 mod subtitles;
 mod tailscale;

@@ -32,7 +32,9 @@ const TABS: { tab: Tab; label: string }[] = [
 ];
 
 /** Rows for the TV Shows or Movies section, built from the library the PC sent. */
-function sectionRows(lib: RemoteLibrary, kind: 'movie' | 'tv'): RemoteRow[] {
+const SECTION_PAGE_SIZE = 60;
+
+function videoSection(lib: RemoteLibrary, kind: 'movie' | 'tv') {
   const pick = (row?: RemoteRow) => row?.items.filter((i) => i.kind === kind) ?? [];
   const all = lib.all.filter((i) => i.kind === kind);
   const rows: RemoteRow[] = [
@@ -40,10 +42,20 @@ function sectionRows(lib: RemoteLibrary, kind: 'movie' | 'tv'): RemoteRow[] {
     { title: 'Recently Added', items: pick(lib.rows.find((r) => r.title === 'Recently Added')) },
   ];
   const genres = new Map<string, RemoteItem[]>();
-  for (const i of all) for (const g of i.genres.slice(0, 2)) genres.set(g, [...(genres.get(g) ?? []), i]);
-  for (const [g, items] of [...genres.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 8)) rows.push({ title: g, items });
-  rows.push({ title: kind === 'tv' ? 'All TV Shows' : 'All Movies', items: [...all].sort((a, b) => a.title.localeCompare(b.title)) });
-  return rows.filter((r) => r.items.length);
+  for (const item of all) {
+    for (const genre of item.genres.slice(0, 2)) {
+      const row = genres.get(genre);
+      if (row) row.push(item);
+      else genres.set(genre, [item]);
+    }
+  }
+  for (const [title, items] of [...genres.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 8)) {
+    rows.push({ title, items: items.slice(0, 40) });
+  }
+  return {
+    rows: rows.filter((row) => row.items.length),
+    all: all.sort((a, b) => a.title.localeCompare(b.title)),
+  };
 }
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
@@ -414,6 +426,11 @@ function Browse({
   // Picks each section's billboard once per visit.
   const [featuredSeed] = useState(() => Math.floor(Math.random() * 1e6));
   const [tab, setTabState] = useState<Tab>(() => (sessionStorage.getItem('tf-remote-tab') as Tab | null) ?? 'home');
+  const [sectionPage, setSectionPage] = useState(0);
+  const section = useMemo(() => lib && (tab === 'movies' || tab === 'tv') ? videoSection(lib, tab === 'tv' ? 'tv' : 'movie') : null, [lib, tab]);
+  const catalogRef = useRef<HTMLElement>(null);
+  const pageCount = Math.ceil((section?.all.length ?? 0) / SECTION_PAGE_SIZE);
+  const catalogPage = Math.min(sectionPage, Math.max(0, pageCount - 1));
   // Each section remembers where you were: in it, and when you come back from a title, the
   // player or Downloads.
   const page = `tab:${tab}`;
@@ -421,6 +438,7 @@ function Browse({
     if (next === 'music') setBarHidden(false);
     saveScroll(page);
     setTabState(next);
+    setSectionPage(0);
     sessionStorage.setItem('tf-remote-tab', next);
     setQuery(null);
   };
@@ -616,15 +634,36 @@ function Browse({
           )}
         </div>
       )}
-      {query == null && lib && (tab === 'tv' || tab === 'movies') && (() => {
+      {query == null && section && (() => {
         const kind = tab === 'tv' ? 'tv' : 'movie';
-        const pool = lib.all.filter((i) => i.kind === kind && i.backdrop && i.overview);
+        const pool = section.all.filter((i) => i.backdrop && i.overview);
         const featured = pool.length ? pool[featuredSeed % pool.length] : null;
+        const showPage = (page: number) => {
+          setSectionPage(page);
+          catalogRef.current?.scrollIntoView({ block: 'start' });
+        };
         return (
           <>
             {featured && <Featured who={who} item={featured} open={open} play={(k) => void playKey(k)} />}
             {!featured && <h1 className="mb-4 px-4 text-2xl font-bold">{tab === 'tv' ? 'TV Shows' : 'Movies'}</h1>}
-            {sectionRows(lib, kind).map((row, i) => <Row key={row.title} row={row} open={open} scope={tab} index={i} />)}
+            {section.rows.map((row, i) => <Row key={row.title} row={row} open={open} scope={tab} index={i} />)}
+            {!!pageCount && (
+              <section ref={catalogRef} className="scroll-mt-32 px-4">
+                <h2 className="mb-3 text-lg font-bold">{kind === 'tv' ? 'All TV Shows' : 'All Movies'}</h2>
+                <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-7">
+                  {section.all.slice(catalogPage * SECTION_PAGE_SIZE, (catalogPage + 1) * SECTION_PAGE_SIZE).map((item) => (
+                    <Poster key={item.key} item={item} onClick={() => open(item.key)} className="w-full" />
+                  ))}
+                </div>
+                {pageCount > 1 && (
+                  <nav aria-label="Catalog pages" className="mt-4 flex items-center justify-center gap-4 text-sm">
+                    <button disabled={catalogPage === 0} onClick={() => showPage(catalogPage - 1)} className="nf-btn-info disabled:opacity-40">Previous</button>
+                    <span aria-live="polite">Page {catalogPage + 1} of {pageCount}</span>
+                    <button disabled={catalogPage + 1 === pageCount} onClick={() => showPage(catalogPage + 1)} className="nf-btn-info disabled:opacity-40">Next</button>
+                  </nav>
+                )}
+              </section>
+            )}
           </>
         );
       })()}

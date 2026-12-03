@@ -40,6 +40,7 @@ type Panel = 'tracks' | 'speed' | 'chapters' | 'quality' | null;
 const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
 
 const REPORT_MS = 10_000;
+let playPreparation: Promise<unknown> = Promise.resolve();
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const SUB_SIZES: { id: RemoteSubStyle['size']; label: string }[] = [
   { id: 'small', label: 'S' },
@@ -120,6 +121,9 @@ export default function RemotePlayer({
   const lastTap = useRef<{ at: number; side: 'left' | 'right' } | null>(null);
   const mounted = useRef(true);
   const loadSeq = useRef(0);
+  const loadBusy = useRef(0);
+  const handoff = useRef<Promise<void>>();
+  const leaving = useRef(false);
   const choiceRef = useRef<{ aid: number | null; sid: number; subStyle: RemoteSubStyle } | null>(null);
   /** The quality this browser picked (undefined: the PC's default for each file). */
   const qualityRef = useRef<Quality | undefined>(savedQuality());
@@ -192,43 +196,52 @@ export default function RemotePlayer({
   const loadStream = useCallback(
     async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string } = {}) => {
       const seq = ++loadSeq.current;
+      loadBusy.current = seq;
       setLoading(true);
       setError('');
       setEnded(false);
-      if (offline) return loadOffline(seq, opts.start);
-      try {
-        const s = await api<RemoteStream>('/play', {
-          timeout: 190_000,
-          body: {
-            ...base,
-            type: target.type,
-            id: target.id,
-            start: opts.start,
-            aid: opts.aid,
-            sid: opts.sid,
-            subStyle: opts.subStyle,
-            prevToken: opts.prevToken,
-            quality: qualityRef.current,
-          },
-        });
-        if (!mounted.current || seq !== loadSeq.current) {
-          void api('/stop', { body: { token: s.token } }).catch(() => {});
+      const run = playPreparation.then(async () => {
+        await handoff.current;
+        if (!mounted.current || seq !== loadSeq.current) return null;
+        if (offline) return loadOffline(seq, opts.start);
+        try {
+          const s = await api<RemoteStream>('/play', {
+            timeout: 190_000,
+            body: {
+              ...base,
+              type: target.type,
+              id: target.id,
+              start: opts.start,
+              aid: opts.aid,
+              sid: opts.sid,
+              subStyle: opts.subStyle,
+              prevToken: opts.prevToken,
+              quality: qualityRef.current,
+            },
+          });
+          if (!mounted.current || seq !== loadSeq.current) {
+            void api('/stop', { body: { token: s.token } }).catch(() => {});
+            return null;
+          }
+          streamToken.current = s.token;
+          choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
+          setStream(s);
+          setOffset(s.offset);
+          setTime(s.start - s.offset);
+          attach(s.url, Math.max(0, s.start - s.offset));
+          return s;
+        } catch (e) {
+          if (mounted.current && seq === loadSeq.current) {
+            setLoading(false);
+            setError(errorMessage(e));
+          }
           return null;
         }
-        streamToken.current = s.token;
-        choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
-        setStream(s);
-        setOffset(s.offset);
-        setTime(s.start - s.offset);
-        attach(s.url, Math.max(0, s.start - s.offset));
-        return s;
-      } catch (e) {
-        if (mounted.current && seq === loadSeq.current) {
-          setLoading(false);
-          setError(errorMessage(e));
-        }
-        return null;
-      }
+      }).finally(() => {
+        if (loadBusy.current === seq) loadBusy.current = 0;
+      });
+      playPreparation = run.catch(() => {});
+      return run;
     },
     [attach, base.key, base.profile, target.id, target.type, offline?.id],
   );
@@ -294,6 +307,7 @@ export default function RemotePlayer({
 
   // Start playback when target changes.
   useEffect(() => {
+    leaving.current = false;
     setDismissedSeg(null);
     setCreditsDismissed(false);
     setCountdown(null);
@@ -351,14 +365,11 @@ export default function RemotePlayer({
     mounted.current = true;
     return () => {
       // Save the place, then release the stream (in that order: the PC checks the stream with the save).
-      const token = streamToken.current;
-      const saved = token ? reportRef.current(true) : Promise.resolve();
-      streamToken.current = null;
+      void retireRef.current();
       mounted.current = false;
       loadSeq.current++;
       hls.current?.destroy();
       hls.current = null;
-      if (token) void saved.finally(() => api('/stop', { body: { token }, keepalive: true }).catch(() => {}));
       if (blobUrl.current) {
         URL.revokeObjectURL(blobUrl.current);
         blobUrl.current = null;
@@ -369,45 +380,57 @@ export default function RemotePlayer({
   const report = useCallback(
     async (final = false) => {
       if (!stream || !duration) return;
+      const at = Date.now();
       const seconds = watched.current.total;
       watched.current.total = 0;
       // On the way out the video element may already be gone: the last known place is used then.
       const cur = video.current ? offset + video.current.currentTime : lastPos.current;
       if (cur == null) return;
       if (offline) void savePosition(offline.id, cur).catch(() => {});
+      let denied = false;
       const res = await api<{ blocked: string | null }>('/progress', {
         body: { ...base, type: target.type, id: target.id, time: cur, duration, watched: seconds, token: streamToken.current },
         keepalive: final,
-      }).catch(() => null);
+      }).catch((error: unknown) => {
+        denied = error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500);
+        return null;
+      });
       // Saved copies keep their place for the PC until it can be reached again.
-      if (offline && !res) void queueProgress({ profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration });
+      if ((offline || final) && !res && !denied) void queueProgress({ profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, at);
       if (res?.blocked && !final) {
         video.current?.pause();
         setError(res.blocked);
       }
     },
-    [stream, offset, duration, target.type, target.id],
+    [stream, offset, duration, target.type, target.id, offline?.id, base.profile, base.key],
   );
 
   // One steady timer for the whole playback. (It used to be restarted with every time update, so it
   // never fired: progress went unsaved and the PC closed the stream as idle after two minutes.)
   const reportRef = useRef(report);
   reportRef.current = report;
+  const retire = useCallback(() => {
+    if (leaving.current) return Promise.resolve();
+    leaving.current = true;
+    const token = streamToken.current;
+    const saved = reportRef.current(true);
+    streamToken.current = null;
+    return saved.finally(() => {
+      if (token) void api('/stop', { body: { token }, keepalive: true }).catch(() => {});
+    });
+  }, []);
+  const retireRef = useRef(retire);
   useEffect(() => {
-    const t = window.setInterval(() => void reportRef.current(), REPORT_MS);
+    const t = window.setInterval(() => { if (!leaving.current) void reportRef.current(); }, REPORT_MS);
     return () => window.clearInterval(t);
   }, []);
 
-  const exit = useCallback(async () => {
-    await report(true);
-    if (streamToken.current) {
-      void api('/stop', { body: { token: streamToken.current } }).catch(() => {});
-      streamToken.current = null;
-    }
+  const exit = useCallback(() => {
+    void retire();
     hls.current?.destroy();
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     onExit();
-  }, [report, onExit]);
+  }, [retire, onExit]);
 
   const seekTo = useCallback(
     (t: number) => {
@@ -460,7 +483,7 @@ export default function RemotePlayer({
     if (!stream || offline) return;
     qualityRef.current = q;
     saveQuality(q);
-    if (stream.quality.res === q.res && (q.res === 'original' || stream.quality.level === q.level)) return;
+    if (!loadBusy.current && stream.quality.res === q.res && (q.res === 'original' || stream.quality.level === q.level)) return;
     const choice = choiceRef.current ?? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle };
     const cur = offset + (video.current?.currentTime ?? time);
     const prev = streamToken.current ?? undefined;
@@ -526,11 +549,11 @@ export default function RemotePlayer({
     else if (el.webkitSetPresentationMode) el.webkitSetPresentationMode(el.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
   };
 
-  const playNext = useCallback(async () => {
-    if (!stream?.next) return;
-    await reportRef.current(true);
+  const playNext = useCallback(() => {
+    if (!stream?.next || leaving.current) return;
+    handoff.current = retire();
     onPlay(stream.next);
-  }, [onPlay, stream?.next]);
+  }, [onPlay, retire, stream?.next]);
 
   const playNextRef = useRef(playNext);
   playNextRef.current = playNext;

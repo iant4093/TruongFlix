@@ -33,7 +33,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     headers: { 'Content-Type': 'application/json', 'X-TF-Token': token },
     body: init.body ? JSON.stringify(init.body) : undefined,
     keepalive: init.keepalive,
-    signal: init.keepalive ? undefined : timeoutSignal(init.timeout ?? 45_000),
+    signal: timeoutSignal(init.timeout ?? (init.keepalive ? 4000 : 45_000)),
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
