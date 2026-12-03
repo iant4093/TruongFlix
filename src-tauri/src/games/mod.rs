@@ -45,8 +45,25 @@ struct JobEvent {
     event: HelperEvent,
 }
 
+static INSTALLER_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<bool, String> {
     let (progress_file, cancel_file) = job_files(&app, &job_id)?;
+    let notify = |event| {
+        let _ = app.emit("games-job", JobEvent { job_id: job_id.clone(), event });
+    };
+    let _turn = match INSTALLER_QUEUE.try_lock() {
+        Ok(turn) => turn,
+        Err(_) => {
+            notify(HelperEvent::Progress { percent: 0.0, status: "Waiting for another Windows installer…".into() });
+            INSTALLER_QUEUE.lock().await
+        }
+    };
+    if cancel_file.is_file() {
+        notify(HelperEvent::Done { ok: false, cancelled: true });
+        return Ok(false);
+    }
+    notify(HelperEvent::Progress { percent: 0.0, status: "Waiting for Windows permission…".into() });
     let helper_job = HelperJob { job, progress_file, cancel_file, parent: helper::ProcessIdentity::current() };
     tauri::async_runtime::spawn_blocking(move || {
         helper::run_elevated(&helper_job, |event| {
@@ -241,10 +258,18 @@ pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Re
         return Ok(true);
     };
     let install_dir = blocking(move || {
-        if !Path::new(&dir).exists() {
-            return Ok(None);
+        let target = Path::new(&dir);
+        match target.symlink_metadata() {
+            Ok(_) => guard::uninstall_target(target, &Protected::system()).map(|(dir, _)| Some(dir)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if target.ancestors().last().is_some_and(Path::is_dir) {
+                    Ok(None)
+                } else {
+                    Err("The game's drive or network share isn’t available.".into())
+                }
+            }
+            Err(error) => Err(format!("Couldn’t reach the game folder: {error}")),
         }
-        guard::uninstall_target(Path::new(&dir), &Protected::system()).map(|(dir, _)| Some(dir))
     })
     .await??;
     match install_dir {

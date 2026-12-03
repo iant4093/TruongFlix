@@ -608,7 +608,10 @@ pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> R
     let dir = job.progress_file.parent().ok_or("Missing installer job folder")?;
     let _launcher = exclusive_lock(&dir.join("installer.launcher")).map_err(|_| "Another Windows game installer is already running.")?;
     wait_until_idle(dir)?;
-    let _ = std::fs::remove_file(&job.cancel_file);
+    if job.cancel_file.is_file() {
+        on_event(HelperEvent::Done { ok: false, cancelled: true });
+        return Ok(false);
+    }
     File::create(&job.progress_file).map_err(|e| format!("Could not create the progress file: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let payload = serde_json::to_vec(job).map_err(|e| e.to_string())?;
