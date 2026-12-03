@@ -47,7 +47,7 @@ struct JobEvent {
 
 async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<bool, String> {
     let (progress_file, cancel_file) = job_files(&app, &job_id)?;
-    let helper_job = HelperJob { job, progress_file, cancel_file };
+    let helper_job = HelperJob { job, progress_file, cancel_file, parent: helper::ProcessIdentity::current() };
     tauri::async_runtime::spawn_blocking(move || {
         helper::run_elevated(&helper_job, |event| {
             let _ = app.emit("games-job", JobEvent { job_id: job_id.clone(), event });
@@ -55,6 +55,24 @@ async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<bool
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn games_previous_job(app: AppHandle, job_id: String) -> Result<Option<bool>, String> {
+    let (progress, _) = job_files(&app, &job_id)?;
+    blocking(move || {
+        helper::wait_until_idle(progress.parent().ok_or("Missing installer job folder")?)?;
+        Ok(helper::previous_result(&progress))
+    }).await?
+}
+
+#[tauri::command]
+pub async fn games_forget_job(app: AppHandle, job_id: String) -> Result<(), String> {
+    let (progress, cancel) = job_files(&app, &job_id)?;
+    for path in [progress.with_extension("log"), progress, cancel] {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]

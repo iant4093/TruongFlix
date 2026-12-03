@@ -333,6 +333,32 @@ fn plain(text: &str) -> String {
     text.replace('&', "").trim().to_string()
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum WizardButton {
+    Advance,
+    Finish,
+}
+
+fn wizard_button(caption: &str) -> Option<WizardButton> {
+    let caption = plain(caption);
+    let text = caption.trim_end_matches(['>', '›', '»']).trim_end();
+    let text = text.rsplit_once('(').filter(|(_, suffix)| {
+        suffix.ends_with(')') && suffix.strip_suffix(')').is_some_and(|key| key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphabetic()))
+    }).map(|(label, _)| label.trim_end()).unwrap_or(text);
+    match text {
+        "Next" | "Install" | "Suivant" | "Installer" | "Weiter" | "Installieren" |
+        "Siguiente" | "Instalar" | "Avanti" | "Installa" | "Avançar" | "Seguinte" |
+        "Далее" | "Установить" | "Dalej" | "Instaluj" | "次へ" | "インストール" |
+        "下一步" | "安装" | "다음" | "설치" | "Sonraki" | "Kur" | "Volgende" |
+        "Installeren" | "Další" | "Instalovat" | "Далі" | "Встановити" |
+        "التالي" | "تثبيت" | "Tovább" | "Telepítés" => Some(WizardButton::Advance),
+        "Finish" | "Terminer" | "Fertigstellen" | "Finalizar" | "Fine" | "Concluir" |
+        "Завершить" | "Zakończ" | "完了" | "完成" | "마침" | "Bitti" | "Voltooien" |
+        "Dokončit" | "Готово" | "إنهاء" | "Befejezés" => Some(WizardButton::Finish),
+        _ => None,
+    }
+}
+
 fn press(button: HWND) {
     unsafe {
         let id = (GetDlgCtrlID(button) as usize) & 0xFFFF;
@@ -469,18 +495,15 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
             presses_without_change = 0;
         }
 
-        let button = |caption: &str| {
-            controls
-                .iter()
-                .find(|c| c.class == "TNewButton" && c.enabled && plain(&c.text) == caption)
-                .map(|c| c.hwnd)
+        let button = |kind| {
+            controls.iter().find(|c| c.class == "TNewButton" && c.enabled && wizard_button(&c.text) == Some(kind)).map(|c| c.hwnd)
         };
 
-        if button("Finish").is_some() {
+        if button(WizardButton::Finish).is_some() {
             return WizardOutcome::Finished;
         }
 
-        let next = button("Next >").or_else(|| button("Install"));
+        let next = button(WizardButton::Advance);
         if let Some(next) = next {
             installing = false;
             if let Some(limit) = options.limit_ram {
@@ -528,6 +551,11 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
         if window_text(wizard).to_ascii_lowercase().contains("finaliz") {
             report(WizardEvent::Finalizing);
         }
+        if best.is_none() && last_change.elapsed() > Duration::from_secs(12)
+            && controls.iter().any(|c| c.class == "TNewButton" && c.enabled)
+        {
+            return WizardOutcome::Failed("This installer uses a wizard layout TruongFlix doesn’t recognize. Try a supported installer language such as English.".into());
+        }
         if let Some((pos, max)) = best {
             let percent = (pos as f64 / max as f64 * 100.0).clamp(0.0, 100.0);
             let line = format!("{percent:.1}|{status}");
@@ -540,5 +568,20 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
         if last_change.elapsed() > Duration::from_secs(15 * 60) {
             return WizardOutcome::Failed("The installer made no progress for 15 minutes.".into());
         }
+    }
+}
+
+#[cfg(test)]
+mod wizard_tests {
+    use super::*;
+
+    #[test]
+    fn standard_wizard_captions_work_across_installer_languages() {
+        for caption in ["&Next >", "&Installer", "下一步(&N) >", "설치(&I)", "&Далее >", "&Finalizar"] {
+            assert!(wizard_button(caption).is_some(), "{caption}");
+        }
+        assert!(wizard_button("完了(&F)") == Some(WizardButton::Finish));
+        assert!(wizard_button("&Weiter >") == Some(WizardButton::Advance));
+        assert!(wizard_button("&Cancel").is_none());
     }
 }

@@ -96,6 +96,53 @@ export function folderName(title: string) {
 // Setup
 // ---------------------------------------------------------------------------
 
+const INSTALLER_JOBS = 'tf-active-game-installers';
+
+function activeInstallerJobs(): Record<number, string> {
+  try {
+    return JSON.parse(localStorage.getItem(INSTALLER_JOBS) ?? '{}') as Record<number, string>;
+  } catch {
+    return {};
+  }
+}
+
+function rememberInstallerJob(id: number, job: string | null) {
+  const active = activeInstallerJobs();
+  if (job) active[id] = job;
+  else delete active[id];
+  try {
+    localStorage.setItem(INSTALLER_JOBS, JSON.stringify(active));
+  } catch {
+    // The native installer still stops when its parent exits.
+  }
+}
+
+async function forgetInstallerJob(id: number, job: string) {
+  rememberInstallerJob(id, null);
+  await invoke('games_forget_job', { jobId: job }).catch(() => {});
+}
+
+async function reconnectInstaller(game: LibraryGame, id: string) {
+  setJob(game.id, { jobId: id, phase: 'starting', percent: null, status: 'Checking the previous Windows installer…' });
+  try {
+    const finished = await invoke<boolean | null>('games_previous_job', { jobId: id });
+    if (game.status === 'uninstalling') {
+      if (finished) await finishUninstall(game);
+      else await patchGame(game.id, { status: 'installed', error: 'Uninstall did not finish. Try again.' });
+    } else if ((finished || game.status === 'verifying') && game.installDir) {
+      const info = await inspectInstaller(game.id).catch(() => null);
+      await finishInstall(game, id, game.installDir, info);
+    } else {
+      await patchGame(game.id, { status: 'install_failed', error: 'The previous installation stopped. Install again to finish.' });
+    }
+    await forgetInstallerJob(game.id, id);
+  } catch (error) {
+    toast(errorMessage(error), 'error');
+  } finally {
+    setJob(game.id, null);
+  }
+}
+
 let initialized: Promise<void> | null = null;
 
 export function initGames(): Promise<void> {
@@ -104,9 +151,14 @@ export function initGames(): Promise<void> {
     const games = await lib.listGames(history);
     useGamesStore.setState({ settings, games, history, ready: true });
 
-    // Jobs can't survive an app restart; the installer was closed with the app.
+    const interrupted = activeInstallerJobs();
     for (const g of games) {
-      if (g.status === 'installing' || g.status === 'verifying') {
+      const job = interrupted[g.id];
+      if (job && (g.status === 'installing' || g.status === 'verifying' || g.status === 'uninstalling')) {
+        void reconnectInstaller(g, job);
+      } else if (job) {
+        void forgetInstallerJob(g.id, job);
+      } else if (g.status === 'installing' || g.status === 'verifying') {
         await lib.updateGame(g.id, { status: 'install_failed', error: 'TruongFlix was closed during installation. Install again to finish.' });
       } else if (g.status === 'uninstalling') {
         await lib.updateGame(g.id, { status: 'installed', error: 'TruongFlix was closed while uninstalling. Try again.' });
@@ -338,6 +390,7 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
     if (!choices.installDir) throw new Error('Choose a folder for installed games in Games › Games settings.');
     const options = buildOptions(info, choices.language, missingOptionalFor(game));
     const job = buildInstallJob(info, options, choices, { folders: await folders() });
+    rememberInstallerJob(gameId, jobId);
     await patchGame(gameId, { status: 'installing', choices, installDir: choices.installDir, error: null });
 
     const ok = await invoke<boolean>('games_install', { jobId, gameId, job });
@@ -351,43 +404,49 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
       return;
     }
 
-    setJob(gameId, { jobId, phase: 'verifying', percent: 0, status: 'Checking installed files…' });
-    await patchGame(gameId, { status: 'verifying' });
-    const result = await invoke<VerifyResult>('games_verify', { jobId, installDir: choices.installDir });
-    const bad = [...result.mismatched.map((f) => `${f} (damaged)`), ...result.missing.map((f) => `${f} (missing)`)];
-
-    setJob(gameId, { jobId, phase: 'finishing', percent: null, status: 'Finishing up…' });
-    const exePath = await findGameExe(info, choices.installDir);
-    const sizeBytes = await invoke<number>('games_folder_size', { dir: choices.installDir }).catch(() => null);
-    if (bad.length) {
-      useGamesStore.setState((s) => ({ verifyFailures: { ...s.verifyFailures, [gameId]: bad } }));
-      await patchGame(gameId, {
-        status: 'verify_failed',
-        exePath,
-        sizeBytes,
-        installedAt: new Date().toISOString(),
-        error: `${bad.length} file${bad.length === 1 ? '' : 's'} didn't match. The installer was kept so you can reinstall.`,
-      });
-      toast(`“${game.title}” installed, but some files didn't verify.`, 'error');
-      return;
-    }
-    await patchGame(gameId, { status: 'installed', exePath, sizeBytes, installedAt: new Date().toISOString(), error: null });
-    if (game.deleteInstaller) {
-      await removeInstaller(gameById(gameId) ?? game).catch((e) => {
-        toast(`Couldn’t delete the installer. Retry from this game’s details. ${errorMessage(e)}`, 'error');
-      });
-    }
-    await refresh();
-    toast(`“${game.title}” is ready to play${result.available ? ' — all files verified' : ''}.`, 'success');
+    await finishInstall(game, jobId, choices.installDir, info);
   } catch (e) {
     await patchGame(gameId, { status: game.installDir && game.status === 'installed' ? 'installed' : 'install_failed', error: String(e) });
     throw e;
   } finally {
+    await forgetInstallerJob(gameId, jobId);
     setJob(gameId, null);
     jobOwners.delete(jobId);
     jobErrors.delete(jobId);
     jobCancelled.delete(jobId);
   }
+}
+
+async function finishInstall(game: LibraryGame, jobId: string, installDir: string, info: InstallerInfo | null) {
+  const gameId = game.id;
+  setJob(gameId, { jobId, phase: 'verifying', percent: 0, status: 'Checking installed files…' });
+  await patchGame(gameId, { status: 'verifying' });
+  const result = await invoke<VerifyResult>('games_verify', { jobId, installDir: installDir });
+  const bad = [...result.mismatched.map((f) => `${f} (damaged)`), ...result.missing.map((f) => `${f} (missing)`)];
+
+  setJob(gameId, { jobId, phase: 'finishing', percent: null, status: 'Finishing up…' });
+  const exePath = await findGameExe(info, installDir);
+  const sizeBytes = await invoke<number>('games_folder_size', { dir: installDir }).catch(() => null);
+  if (bad.length) {
+    useGamesStore.setState((s) => ({ verifyFailures: { ...s.verifyFailures, [gameId]: bad } }));
+    await patchGame(gameId, {
+      status: 'verify_failed',
+      exePath,
+      sizeBytes,
+      installedAt: new Date().toISOString(),
+      error: `${bad.length} file${bad.length === 1 ? '' : 's'} didn't match. The installer was kept so you can reinstall.`,
+    });
+    toast(`“${game.title}” installed, but some files didn't verify.`, 'error');
+    return;
+  }
+  await patchGame(gameId, { status: 'installed', exePath, sizeBytes, installedAt: new Date().toISOString(), error: null });
+  if (game.deleteInstaller) {
+    await removeInstaller(gameById(gameId) ?? game).catch((e) => {
+      toast(`Couldn’t delete the installer. Retry from this game’s details. ${errorMessage(e)}`, 'error');
+    });
+  }
+  await refresh();
+  toast(`“${game.title}” is ready to play${result.available ? ' — all files verified' : ''}.`, 'success');
 }
 
 export async function cancelJob(gameId: number) {
@@ -509,7 +568,7 @@ const samePlace = (a: string, b: string) => {
 
 export async function uninstallGame(gameId: number) {
   const game = gameById(gameId);
-  if (!game?.installDir) return;
+  if (!game?.installDir || useGamesStore.getState().jobs[gameId]) return;
   // An update or DLC installed as its own entry often shares the game's folder: uninstalling one
   // would delete the other's files.
   const sharing = useGamesStore.getState().games.find((g) => g.id !== gameId && g.installDir && samePlace(g.installDir, game.installDir!));
@@ -521,27 +580,34 @@ export async function uninstallGame(gameId: number) {
   jobOwners.set(jobId, gameId);
   setJob(gameId, { jobId, phase: 'uninstalling', percent: null, status: 'Waiting for Windows permission…' });
   try {
+    rememberInstallerJob(gameId, jobId);
     await patchGame(gameId, { status: 'uninstalling' });
     const ok = await invoke<boolean>('games_uninstall', { jobId, gameId });
     if (!ok) {
       await patchGame(gameId, { status: 'installed', error: jobErrors.get(jobId) ?? 'Uninstall did not finish.' });
       return;
     }
-    if (game.installerDir) {
-      await patchGame(gameId, { status: 'downloaded', installDir: null, exePath: null, sizeBytes: null, installedAt: null, error: null });
-    } else {
-      await lib.deleteGame(gameId);
-      await refresh();
-    }
-    toast(`Uninstalled “${game.title}”`, 'success');
+    await finishUninstall(game);
   } catch (e) {
     await patchGame(gameId, { status: 'installed', error: String(e) });
     throw e;
   } finally {
+    await forgetInstallerJob(gameId, jobId);
     setJob(gameId, null);
     jobOwners.delete(jobId);
     jobErrors.delete(jobId);
   }
+}
+
+async function finishUninstall(game: LibraryGame) {
+  const gameId = game.id;
+  if (game.installerDir) {
+    await patchGame(gameId, { status: 'downloaded', installDir: null, exePath: null, sizeBytes: null, installedAt: null, error: null });
+  } else {
+    await lib.deleteGame(gameId);
+    await refresh();
+  }
+  toast(`Uninstalled “${game.title}”`, 'success');
 }
 
 /** Removes a game from the library (and cancels/deletes its download if it never installed). */

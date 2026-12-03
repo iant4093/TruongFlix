@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
@@ -143,6 +143,86 @@ pub struct HelperJob {
     pub job: JobKind,
     pub progress_file: PathBuf,
     pub cancel_file: PathBuf,
+    pub parent: Option<ProcessIdentity>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessIdentity {
+    pid: u32,
+    created: u64,
+}
+
+struct ParentProcess(HANDLE);
+
+impl Drop for ParentProcess {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0); }
+    }
+}
+
+impl ParentProcess {
+    fn open(pid: u32) -> Option<Self> {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!handle.is_null()).then(|| Self(handle))
+    }
+
+    fn created(&self) -> Option<u64> {
+        let empty = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut start, mut exit, mut kernel, mut user) = (empty, empty, empty, empty);
+        let ok = unsafe { GetProcessTimes(self.0, &mut start, &mut exit, &mut kernel, &mut user) } != 0;
+        ok.then_some((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
+    }
+
+    fn alive(&self) -> bool {
+        (unsafe { WaitForSingleObject(self.0, 0) }) == WAIT_TIMEOUT
+    }
+}
+
+impl ProcessIdentity {
+    pub fn current() -> Option<Self> {
+        let pid = std::process::id();
+        let created = ParentProcess::open(pid)?.created()?;
+        Some(Self { pid, created })
+    }
+
+    fn connect(&self) -> Option<ParentProcess> {
+        let parent = ParentProcess::open(self.pid)?;
+        (parent.created() == Some(self.created) && parent.alive()).then_some(parent)
+    }
+}
+
+fn exclusive_lock(path: &Path) -> std::io::Result<File> {
+    let open = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let info = open.metadata()?;
+    if !info.is_file() || info.file_type().is_symlink() {
+        return Err(std::io::Error::other("Invalid game installer lock"));
+    }
+    Ok(open)
+}
+
+pub fn wait_until_idle(dir: &Path) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    loop {
+        match exclusive_lock(&dir.join("installer.worker")) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.raw_os_error() == Some(32) && started.elapsed() < Duration::from_secs(90) => {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(error) => return Err(format!("The previous Windows installer hasn’t stopped: {error}")),
+        }
+    }
+}
+
+pub fn previous_result(path: &Path) -> Option<bool> {
+    let reader = BufReader::new(File::open(path).ok()?);
+    reader.lines().map_while(Result::ok).filter_map(|line| {
+        match serde_json::from_str::<HelperEvent>(&line).ok()? {
+            HelperEvent::Done { ok, .. } => Some(ok),
+            _ => None,
+        }
+    }).last()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,17 +291,23 @@ pub fn run_from_args() -> Option<i32> {
     else {
         return Some(1);
     };
+    let Some(parent) = job.parent.as_ref().and_then(ProcessIdentity::connect) else {
+        return Some(1);
+    };
+    let Some(worker_lock) = job.progress_file.parent().and_then(|dir| exclusive_lock(&dir.join("installer.worker")).ok()) else {
+        return Some(1);
+    };
     let Some(file) = open_progress(&job.progress_file) else {
         return Some(1);
     };
     let mut reporter = Reporter { file };
     let cancel_file = job.cancel_file.clone();
-    let cancelled = move || cancel_file.exists();
+    let cancelled = move || cancel_file.exists() || !parent.alive();
     let log_file = job.progress_file.with_extension("log");
 
     automation::start_window_hider();
     let protected = Protected::system();
-    let ok = match &job.job {
+    let ok = !cancelled() && match &job.job {
         JobKind::Install(install) => {
             // Shortcuts outside this account's Desktop/Start Menu (e.g. when another administrator
             // approved the prompt) are left alone rather than failing the install.
@@ -236,10 +322,11 @@ pub fn run_from_args() -> Option<i32> {
                 }
             }
         }
-        JobKind::Uninstall(uninstall) => run_uninstall(uninstall, &protected, &mut reporter),
+        JobKind::Uninstall(uninstall) => run_uninstall(uninstall, &protected, &mut reporter, &cancelled),
     };
     let was_cancelled = cancelled();
     reporter.send(HelperEvent::Done { ok, cancelled: was_cancelled });
+    drop(worker_lock);
     Some(if ok { 0 } else { 1 })
 }
 
@@ -291,9 +378,9 @@ fn temp_dirs_from_log(log: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn wait_for_tree_exit(timeout: Duration) -> bool {
+fn wait_for_tree_exit(timeout: Duration, cancelled: &dyn Fn() -> bool) -> bool {
     let started = std::time::Instant::now();
-    while tree().any_alive() && started.elapsed() < timeout {
+    while tree().any_alive() && started.elapsed() < timeout && !cancelled() {
         for hwnd in automation::tree_windows() {
             automation::hide(hwnd);
         }
@@ -370,6 +457,9 @@ fn remove_shortcut(path: &Path, roots: &[PathBuf]) {
 }
 
 fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, cancelled: &dyn Fn() -> bool) -> bool {
+    if cancelled() {
+        return false;
+    }
     let created_dir = !job.install_dir.exists();
     let installer_dir = job.setup_exe.parent().map(Path::to_path_buf).unwrap_or_default();
     reporter.send(HelperEvent::Phase { phase: "starting".into() });
@@ -431,7 +521,7 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
     };
 
     tree().kill_all();
-    wait_for_tree_exit(Duration::from_secs(15));
+    wait_for_tree_exit(Duration::from_secs(15), &|| false);
     stop_mute.store(true, Ordering::Relaxed);
 
     reporter.send(HelperEvent::Phase { phase: "cleanup".into() });
@@ -454,7 +544,7 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
     ok
 }
 
-fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Reporter) -> bool {
+fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Reporter, cancelled: &dyn Fn() -> bool) -> bool {
     reporter.send(HelperEvent::Phase { phase: "uninstalling".into() });
     let (dir, uninstaller) = match guard::uninstall_target(&job.install_dir, protected) {
         Ok(target) => target,
@@ -470,7 +560,11 @@ fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Repor
             tree().add_root(child.id());
             let stop_mute = Arc::new(AtomicBool::new(false));
             super::mute::start(stop_mute.clone());
-            let exited = wait_for_tree_exit(Duration::from_secs(30 * 60));
+            let exited = wait_for_tree_exit(Duration::from_secs(30 * 60), cancelled);
+            if !exited {
+                tree().kill_all();
+                wait_for_tree_exit(Duration::from_secs(15), &|| false);
+            }
             stop_mute.store(true, Ordering::Relaxed);
             let message = match (exited, child.try_wait()) {
                 (false, _) | (_, Ok(None)) => Some("The Windows uninstaller did not finish in time.".to_string()),
@@ -511,6 +605,9 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Starts the helper with administrator rights and relays its events until it exits.
 pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> Result<bool, String> {
+    let dir = job.progress_file.parent().ok_or("Missing installer job folder")?;
+    let _launcher = exclusive_lock(&dir.join("installer.launcher")).map_err(|_| "Another Windows game installer is already running.")?;
+    wait_until_idle(dir)?;
     let _ = std::fs::remove_file(&job.cancel_file);
     File::create(&job.progress_file).map_err(|e| format!("Could not create the progress file: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -560,7 +657,6 @@ pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> R
         CloseHandle(info.hProcess);
     }
     read_events(&mut reader, &mut position);
-    let _ = std::fs::remove_file(&job.progress_file);
     let _ = std::fs::remove_file(&job.cancel_file);
     Ok(code == 0)
 }
@@ -591,6 +687,7 @@ mod tests {
             job: JobKind::Uninstall(UninstallJob { install_dir: PathBuf::from(r"D:\Games\Ünïcode Game") }),
             progress_file: PathBuf::from(r"C:\cache\game-jobs\p.jsonl"),
             cancel_file: PathBuf::from(r"C:\cache\game-jobs\p.cancel"),
+            parent: None,
         };
         let hex = encode_hex(&serde_json::to_vec(&job).unwrap());
         let back: HelperJob = serde_json::from_slice(&decode_hex(&hex).unwrap()).unwrap();

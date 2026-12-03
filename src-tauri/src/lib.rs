@@ -366,6 +366,10 @@ pub fn run() {
             #[cfg(windows)]
             games::games_pin_installer,
             #[cfg(windows)]
+            games::games_previous_job,
+            #[cfg(windows)]
+            games::games_forget_job,
+            #[cfg(windows)]
             games::games_install,
             #[cfg(windows)]
             games::games_uninstall,

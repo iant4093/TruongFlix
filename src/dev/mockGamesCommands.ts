@@ -89,7 +89,8 @@ export function handleGamesCommand(cmd: string, a: Record<string, unknown>): unk
     case 'games_launch':
       setTimeout(() => void emit('games-session', { gameId: String(a.gameId), seconds: 1860, error: null }), 5000);
       return null;
-    case 'games_cancel': case 'games_delete_folder':
+    case 'games_previous_job': return null;
+    case 'games_forget_job': case 'games_cancel': case 'games_delete_folder':
       return null;
     case 'games_is_running':
       return false;
