@@ -7,6 +7,7 @@ export interface RemoteProfile {
   color: string;
   maturity: 'kids' | 'teen' | 'all';
   locked: boolean;
+  offlineAllowed?: boolean;
 }
 
 export interface RemoteItem {

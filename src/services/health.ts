@@ -1,3 +1,4 @@
+import { registeredSubtitles } from './db';
 import { invoke } from '@tauri-apps/api/core';
 import type { EpisodeRow, MediaInfo, MediaItem, MovieRow, SeriesRow } from '../types/media';
 import { epLabel } from '../store/selectors';
@@ -171,9 +172,23 @@ export function buildHealthReport(
 export async function findMissingSubtitles(files: HealthFile[], infos: Map<string, MediaInfo | null>, language: string): Promise<HealthFile[]> {
   const want = normalizeLang(language);
   const sidecars = await invoke<string[][]>('sidecar_subtitle_languages', { videoPaths: files.map((f) => f.path) }).catch(() => files.map(() => []));
+  const stored = new Map<string, string[]>();
+  for (const type of ['movie', 'episode'] as const) {
+    const rows = await registeredSubtitles(type, files.filter((file) => file.kind === type).map((file) => file.id)).catch(() => []);
+    const candidates = rows.filter((row) => !want || !row.language || normalizeLang(row.language) === want);
+    if (!candidates.length) continue;
+    const available = await invoke<boolean[]>('check_paths', { paths: candidates.map((row) => row.file_path) }).catch(() => []);
+    candidates.forEach((row, index) => {
+      if (!available[index]) return;
+      const key = `${type}/${row.media_id}`;
+      const languages = stored.get(key);
+      if (languages) languages.push(row.language);
+      else stored.set(key, [row.language]);
+    });
+  }
   return files.filter((f, i) => {
     const embedded = (infos.get(f.path)?.subs ?? []).filter((s) => !s.forced).map((s) => normalizeLang(s.lang));
-    const local = sidecars[i] ?? [];
+    const local = [...(sidecars[i] ?? []), ...(stored.get(`${f.kind}/${f.id}`) ?? [])];
     if (!want) return embedded.length === 0 && local.length === 0;
     // Sidecars without a language tag are assumed to be in the preferred language.
     return !embedded.includes(want) && !local.some((l) => !l || normalizeLang(l) === want);

@@ -7,7 +7,7 @@ import ProfileAvatar from '../components/common/ProfileAvatar';
 import type { RemoteItem, RemoteLibrary, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
 import { Featured, Poster, Row } from './RemoteBits';
 import TitlePage from './RemoteTitle';
-import { api, AuthError, getToken, login, qs, SIGNED_OUT } from './api';
+import { api, ApiStatusError, AuthError, getToken, login, qs, SIGNED_OUT } from './api';
 import RemotePlayer from './RemotePlayer';
 import { NowPlayingBar, RemoteSheet, useNowPlaying } from './RemoteControl';
 import { errorMessage } from '../lib/errors';
@@ -88,17 +88,32 @@ function Wordmark({ className = '' }: { className?: string }) {
   return <span className={`nf-wordmark ${className}`}>TRUONGFLIX</span>;
 }
 
+const OFFLINE_PROFILE = 'tf-offline-profile';
+const offlineEntry = location.pathname === '/offline';
+function offlineProfile(): Who | null {
+  try {
+    if (!window.isSecureContext || !getToken()) return null;
+    const who = JSON.parse(localStorage.getItem(OFFLINE_PROFILE) ?? 'null') as Who | null;
+    return who?.profile.offlineAllowed && !who.profile.locked && !who.key ? who : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The library in a phone/tablet/computer browser on the home network. */
 export default function RemoteApp() {
   const [signedIn, setSignedIn] = useState(!!getToken());
   const [who, setWho] = useState<Who | null>(() => {
     try {
+      if (offlineEntry) return offlineProfile();
       return getToken() ? JSON.parse(sessionStorage.getItem('tf-remote-who') ?? 'null') : null;
     } catch {
       return null;
     }
   });
-  const [screen, setScreen] = useState<Screen>({ name: 'home' });
+  const [screen, setScreen] = useState<Screen>(offlineEntry ? { name: 'downloads' } : { name: 'home' });
+  const [offlineReady, setOfflineReady] = useState(!offlineEntry);
+  const [offlineProblem, setOfflineProblem] = useState('');
   const cameBack = screen.name === 'home' && (lastScreen === 'title' || lastScreen === 'downloads');
 
   // The phone's own Back button (and the swipe-back gesture) goes back one screen, as in an app,
@@ -117,6 +132,7 @@ export default function RemoteApp() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
   useEffect(() => {
+    if (offlineEntry) return;
     if (screen.name !== 'home' && !pushed.current) {
       history.pushState({ tf: true }, '');
       pushed.current = true;
@@ -141,11 +157,17 @@ export default function RemoteApp() {
     if (w) void rekeyProgress(w.id, w.key).then(() => flushProgress()).catch(() => {});
     if (w) sessionStorage.setItem('tf-remote-who', JSON.stringify(w));
     else sessionStorage.removeItem('tf-remote-who');
+    if (w?.profile.offlineAllowed && !w.profile.locked && !w.key && window.isSecureContext) {
+      localStorage.setItem(OFFLINE_PROFILE, JSON.stringify(w));
+    } else {
+      localStorage.removeItem(OFFLINE_PROFILE);
+    }
     setScreen({ name: 'home' });
   };
   const clearProfile = useCallback(() => {
     setWho(null);
     sessionStorage.removeItem('tf-remote-who');
+    localStorage.removeItem(OFFLINE_PROFILE);
     setScreen({ name: 'home' });
     pauseMusic();
   }, []);
@@ -175,6 +197,41 @@ export default function RemoteApp() {
     };
   }, [clearProfile]);
 
+  useEffect(() => {
+    if (!offlineEntry) return;
+    const saved = offlineProfile();
+    if (!saved) {
+      setOfflineProblem('Open an unlocked profile in the secure browser app before using Downloads away from the PC.');
+      setOfflineReady(true);
+      return;
+    }
+    let cancelled = false;
+    api<RemoteProfile[]>('/profiles', { timeout: 3500 }).then((profiles) => {
+      if (cancelled) return;
+      const profile = profiles.find((p) => p.id === saved.id);
+      if (!profile?.offlineAllowed || profile.locked || profile.maturity !== saved.profile.maturity) {
+        clearProfile();
+        setOfflineProblem('This profile has changed. Open it on your PC connection to view its downloads.');
+      }
+    }).catch((error) => {
+      if (cancelled) return;
+      if (error instanceof AuthError || error instanceof ApiStatusError) {
+        clearProfile();
+        setOfflineProblem('Sign in to your PC again to view these downloads.');
+      }
+    }).finally(() => {
+      if (!cancelled) setOfflineReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [clearProfile]);
+
+  if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
+    <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 px-6 text-center">
+      <Wordmark className="text-5xl" />
+      <p role="status">{offlineReady ? offlineProblem || 'Connect to your PC to open this profile.' : 'Opening Downloads…'}</p>
+      <a className="nf-btn-red" href="/">Open the library</a>
+    </main>
+  );
   if (!signedIn) return <Login onDone={() => { clearProfile(); setSignedIn(true); }} />;
   if (!who) return <Profiles onPick={choose} onAuthError={onAuthError} />;
   if (screen.name === 'play')
@@ -192,7 +249,9 @@ export default function RemoteApp() {
     return (
       <DownloadsPage
         who={who}
-        back={() => setScreen({ name: 'home' })}
+        back={() => { if (offlineEntry) location.assign('/'); else setScreen({ name: 'home' }); }}
+        offlineEntry={offlineEntry}
+        allowReopen={!!who.profile.offlineAllowed}
         play={(item) =>
           setScreen({
             name: 'play',

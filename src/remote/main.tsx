@@ -16,3 +16,7 @@ void ready.then(() =>
 );
 
 startUpdateCheck();
+
+if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('/offline-worker.js').catch((error) => console.warn('[offline shell]', error));
+}

@@ -16,6 +16,7 @@ export interface StreamOptions {
   tone_map: boolean;
   aid: number | null;
   sid: number | null;
+  subtitle_file?: string;
   sub_style: [string, string][];
   /** Video bitrate in kbit/s (omitted or 0: the encoder's default quality). */
   bitrate?: number;

@@ -165,7 +165,7 @@ export function DownloadButton({
 }
 
 /** Everything this profile saved in this browser. */
-export function DownloadsPage({ who, back, play }: { who: Who; back: () => void; play: (item: OfflineItem) => void }) {
+export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { who: Who; back: () => void; play: (item: OfflineItem) => void; offlineEntry?: boolean; allowReopen?: boolean }) {
   const all = useOfflineItems();
   const items = useMemo(() => all.filter((i) => i.profile === who.id).sort((a, b) => b.createdAt - a.createdAt), [all, who.id]);
   // Other profiles' downloads (including profiles since deleted on the PC) use this phone's space
@@ -196,6 +196,8 @@ export function DownloadsPage({ who, back, play }: { who: Who; back: () => void;
         <h1 className="text-2xl font-bold">Downloads</h1>
       </header>
       <div className="mx-auto max-w-3xl px-4">
+        {!offlineEntry && !window.isSecureContext && <p className="mb-4 text-sm text-nf-secondary">Keep this tab open to watch downloads offline over HTTP. Use the secure address from Devices to reopen Downloads without the PC.</p>}
+        {!offlineEntry && window.isSecureContext && allowReopen && <a href="/offline" className="mb-4 inline-block text-sm underline">Open the page you can bookmark for offline downloads</a>}
         {!online && <p className="mb-4 rounded bg-white/10 px-3 py-2 text-sm text-nf-secondary">You’re offline. Downloaded titles still play.</p>}
         {space?.quota != null && (
           <p className="mb-4 text-xs text-nf-muted">

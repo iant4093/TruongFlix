@@ -1416,6 +1416,17 @@ export async function listSubtitles(type: PlayableType, id: number) {
   );
 }
 
+export async function registeredSubtitles(type: PlayableType, ids: number[]) {
+  const found: Pick<SubtitleRow, 'media_id' | 'file_path' | 'language'>[] = [];
+  for (const batch of chunks(ids)) {
+    found.push(...await select<typeof found>(
+      `SELECT media_id, file_path, language FROM subtitles WHERE media_type = $1 AND media_id IN (${placeholders(batch.length, 2)})`,
+      [type, ...batch],
+    ));
+  }
+  return found;
+}
+
 export interface NewSubtitle {
   language: string;
   file_path: string;

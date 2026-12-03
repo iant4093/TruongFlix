@@ -451,13 +451,20 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const defaultAudio = probe?.audio.find((a) => a.selected) ?? probe?.audio.find((a) => a.default) ?? probe?.audio[0] ?? null;
   const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : (defaultAudio?.id ?? null);
 
+  const registeredId = 2147483647;
+  const savedPath = await db.getSelectedSubtitlePath(type, id).catch(() => null);
+  const matching = savedPath ? probe?.subs.find((sub) => sub.external_filename === savedPath) : undefined;
+  const registered = savedPath && !matching
+    && (await invoke<boolean[]>('check_paths', { paths: [savedPath] }).catch(() => []))?.[0] ? savedPath : null;
   let chosenSid = 0;
   if (opts.sid != null) {
-    chosenSid = Math.max(0, opts.sid);
-  } else if (probe?.subs.length) {
-    const savedPath = await db.getSelectedSubtitlePath(type, id).catch(() => null);
-    const saved = savedPath ? probe.subs.find((s) => s.external_filename === savedPath) : undefined;
-    const def = saved ?? probe.subs.find((s) => s.selected) ?? probe.subs.find((s) => s.forced && s.default);
+    chosenSid = opts.sid === registeredId && !registered ? 0 : Math.max(0, opts.sid);
+  } else if (matching) {
+    chosenSid = matching.id;
+  } else if (registered) {
+    chosenSid = registeredId;
+  } else {
+    const def = probe?.subs.find((s) => s.selected) ?? probe?.subs.find((s) => s.forced && s.default);
     chosenSid = def?.id ?? 0;
   }
 
@@ -478,6 +485,10 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     subStyle: mpvSubStyle,
     quality,
   });
+  if (chosenSid === registeredId && registered) {
+    plan.sid = null;
+    plan.subtitle_file = registered;
+  }
   check();
   const token = await registerStream(row.file_path, plan, caller.session);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
@@ -507,6 +518,8 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     detail: [s.lang ? s.title : null, s.forced ? 'Forced' : null, s.external ? 'Downloaded' : null].filter(Boolean).join(' · ') || null,
     selected: s.id === chosenSid,
   }));
+
+  if (registered) subTracks.push({ id: registeredId, label: 'Downloaded subtitle', detail: 'Downloaded', selected: chosenSid === registeredId });
 
   const chapters = probe?.chapters?.length ? probe.chapters : (parseMediaInfo(row.media_info)?.chapters ?? []);
   const segments = parseSegments(row.segments).map(({ kind, start: s, end }) => ({ kind, start: s, end }));
@@ -612,6 +625,7 @@ async function offlineStart(caller: Caller, profile: Profile, type: 'movie' | 'e
   rateLimit(caller, 'offline', 20, 60_000);
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
+  if (profile.daily_limit || profile.bedtime) throw new ApiError(403, 'Downloads aren’t available on profiles with a daily limit or bedtime.');
   if (!(await allowedRow(profile, type, id))) throw new ApiError(404, 'Not found');
   replaceOwn(caller, 'offline');
   const token = key();
@@ -846,7 +860,7 @@ async function liveOnPc(caller: Caller, profile: Profile, playlistId: string, ch
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
   const p = () => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key);
   if (method === 'GET' && path === '/profiles') {
-    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin }));
+    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);
   if (method === 'GET' && path === '/library') return library(p());

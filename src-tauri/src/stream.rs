@@ -78,6 +78,9 @@ pub struct StreamOptions {
     /// mpv subtitle track id to burn into the video (None = off).
     #[serde(default)]
     pub sid: Option<i64>,
+    /// Selected subtitle saved outside the video's directory.
+    #[serde(default)]
+    pub subtitle_file: Option<PathBuf>,
     /// mpv subtitle appearance options `[name, value]` applied when `sid` is set.
     #[serde(default)]
     pub sub_style: Vec<(String, String)>,
@@ -101,6 +104,13 @@ const MAX_HEIGHT: u32 = 4320;
 fn sanitize_options(mut o: StreamOptions) -> Result<StreamOptions, String> {
     if !FORMATS.contains(&o.format.as_str()) {
         return Err(format!("Unknown stream format: {}", o.format));
+    }
+    if let Some(subtitle) = &o.subtitle_file {
+        let allowed = subtitle.extension().and_then(|extension| extension.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "srt" | "ass" | "ssa" | "vtt" | "sub" | "idx"));
+        if !subtitle.is_absolute() || !allowed || !subtitle.is_file() {
+            return Err("The registered subtitle file is unavailable".into());
+        }
     }
     o.sub_style = sanitize_sub_style(std::mem::take(&mut o.sub_style));
     o.width = o.width.min(MAX_WIDTH);
@@ -942,7 +952,7 @@ fn app_asset_path(request_path: &str) -> Option<String> {
     }
     let root_icon = !path.contains('/')
         && [".png", ".svg", ".ico", ".webmanifest"].iter().any(|ext| path.to_ascii_lowercase().ends_with(ext));
-    (path == "remote.html" || path.starts_with("assets/") || root_icon).then(|| path.to_string())
+    (path == "remote.html" || path == "offline-worker.js" || path.starts_with("assets/") || root_icon).then(|| path.to_string())
 }
 
 async fn serve_app_asset(conn: &mut TcpStream, req: &Request) -> std::io::Result<()> {
@@ -1899,8 +1909,10 @@ fn run_encode(
             ("sws-fast", "yes"),
             ("keep-open", "no"),
         ];
-        if sid != "no" {
-            options.push(("sub-auto", "fuzzy"));
+        if sid != "no" || opts.subtitle_file.is_some() {
+            if opts.subtitle_file.is_none() {
+                options.push(("sub-auto", "fuzzy"));
+            }
             for (k, v) in opts.sub_style.iter().filter(|(k, v)| sub_style_allowed(k, v)) {
                 options.push((k.as_str(), v.as_str()));
             }
@@ -1987,7 +1999,14 @@ fn run_encode(
                 }
             }
             let ev = unsafe { &*(core.api.wait_event)(core.h, 0.10) };
-            if ev.event_id == mpv::EVENT_PLAYBACK_RESTART {
+            if ev.event_id == mpv::EVENT_FILE_LOADED {
+                if let Some(subtitle) = &opts.subtitle_file {
+                    if let Err(e) = core.api.command(core.h, &["sub-add", &subtitle.to_string_lossy(), "select"]) {
+                        *error.lock().unwrap() = Some(e);
+                        break;
+                    }
+                }
+            } else if ev.event_id == mpv::EVENT_PLAYBACK_RESTART {
                 if core.get("vo-configured").as_deref() == Some("yes") {
                     video_ok = true;
                 } else {
