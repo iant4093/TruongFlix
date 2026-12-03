@@ -504,6 +504,11 @@ export interface TorrentFileStatus {
   is_video: boolean;
 }
 
+export interface TorrentFileRevision {
+  metadata: string;
+  progress: string;
+}
+
 export interface TorrentStatus {
   info_hash: string;
   name: string;
@@ -524,6 +529,8 @@ export interface TorrentStatus {
   output_folder: string;
   listen_port: number | null;
   files: TorrentFileStatus[];
+  file_revision?: TorrentFileRevision;
+  file_progress?: [index: number, bytes: number][];
 }
 
 /** 'game' torrents are installers managed by Games, kept out of the movie/TV library. */

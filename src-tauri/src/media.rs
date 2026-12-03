@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Options that keep a background core silent and script-free.
@@ -519,6 +519,83 @@ fn check_colour(dir: &Path, path: &str, plain_vf: &str) -> (Option<FrameColour>,
     (Some(colour), (colour == FrameColour::Sdr).then_some(core))
 }
 
+const FRAME_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+const FRAME_CACHE_TTL: Duration = Duration::from_secs(14 * 24 * 3600);
+static FRAME_CACHE: Mutex<Option<FrameCache>> = Mutex::new(None);
+
+#[derive(Default)]
+struct FrameCache {
+    active: HashMap<PathBuf, usize>,
+    swept: Option<Instant>,
+}
+
+struct FrameAccess(PathBuf);
+
+impl FrameAccess {
+    fn begin(root: &Path, dir: PathBuf) -> std::io::Result<Self> {
+        let sweep = {
+            let mut state = FRAME_CACHE.lock().unwrap();
+            let state = state.get_or_insert_with(FrameCache::default);
+            *state.active.entry(dir.clone()).or_default() += 1;
+            let due = state.swept.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+            if due {
+                state.swept = Some(Instant::now());
+            }
+            due
+        };
+        let access = FrameAccess(dir);
+        std::fs::create_dir_all(&access.0)?;
+        let _ = std::fs::write(access.0.join(".access"), b"");
+        if sweep {
+            prune_frames(root);
+        }
+        Ok(access)
+    }
+}
+
+impl Drop for FrameAccess {
+    fn drop(&mut self) {
+        if let Some(cache) = FRAME_CACHE.lock().unwrap().as_mut() {
+            if let Some(count) = cache.active.get_mut(&self.0) {
+                *count -= 1;
+                if *count == 0 {
+                    cache.active.remove(&self.0);
+                }
+            }
+        }
+    }
+}
+
+fn prune_frames(root: &Path) {
+    let now = SystemTime::now();
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut total: u64 = 0;
+    let mut folders = Vec::new();
+    for entry in entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+        let folder = entry.path();
+        let last = std::fs::metadata(folder.join(".access")).or_else(|_| entry.metadata())
+            .and_then(|meta| meta.modified()).unwrap_or(now);
+        let size = std::fs::read_dir(&folder).into_iter().flatten().flatten()
+            .filter_map(|file| file.metadata().ok()).filter(|meta| meta.is_file()).map(|meta| meta.len()).sum::<u64>();
+        total = total.saturating_add(size);
+        folders.push((last, size, folder));
+    }
+    folders.sort_by_key(|(last, _, _)| *last);
+    for (last, size, folder) in folders {
+        if total <= FRAME_CACHE_BYTES && now.duration_since(last).unwrap_or_default() <= FRAME_CACHE_TTL {
+            break;
+        }
+        let mut cache = FRAME_CACHE.lock().unwrap();
+        let cache = cache.get_or_insert_with(FrameCache::default);
+        if !cache.active.contains_key(&folder)
+            && !std::fs::metadata(folder.join(".access")).and_then(|meta| meta.modified()).is_ok_and(|accessed| accessed > last)
+            && std::fs::remove_dir_all(&folder).is_ok()
+        {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
 /// Extracts JPEG frames at `times` into the app cache (`frames/<key>/<width>_<ms>.jpg`), emitting
 /// `frame-ready` for each one as it lands. Cached frames are returned immediately.
 #[tauri::command]
@@ -535,9 +612,10 @@ pub async fn extract_frames(
         return Err("Invalid frame lane".into());
     }
     let generation = bump_lane(&lane);
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("frames").join(sanitize(&key));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let root = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("frames");
+    let dir = root.join(sanitize(&key));
     tauri::async_runtime::spawn_blocking(move || {
+        let _access = FrameAccess::begin(&root, dir.clone()).map_err(|e| e.to_string())?;
         let emit = |index: usize, p: &str| {
             let _ = app.emit("frame-ready", FrameReady { lane: lane.clone(), key: key.clone(), index, time: times[index], path: p.to_owned() });
         };

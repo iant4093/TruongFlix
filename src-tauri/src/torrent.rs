@@ -12,6 +12,7 @@ use librqbit::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, SeekFrom};
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -160,6 +161,12 @@ pub struct TorrentFileStatus {
     pub is_video: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TorrentFileRevision {
+    metadata: String,
+    progress: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TorrentStatus {
     pub info_hash: String,
@@ -182,6 +189,10 @@ pub struct TorrentStatus {
     pub output_folder: String,
     pub listen_port: Option<u16>,
     pub files: Vec<TorrentFileStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_revision: Option<TorrentFileRevision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_progress: Option<Vec<(usize, u64)>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1059,12 +1070,19 @@ impl TorrentManager {
     }
 
     fn status_from_handle(handle: &ManagedTorrent, listen_port: Option<u16>) -> TorrentStatus {
+        Self::status_with_file_revision(handle, listen_port, None)
+    }
+
+    fn status_with_file_revision(handle: &ManagedTorrent, listen_port: Option<u16>, known: Option<&TorrentFileRevision>) -> TorrentStatus {
         let stats = handle.stats();
         let info_hash = handle.info_hash().as_string();
         let output_folder_path = handle.output_folder().to_path_buf();
         let output_folder = output_folder_path.to_string_lossy().into_owned();
-        let only_set: Option<HashSet<usize>> =
-            handle.only_files().map(|v| v.into_iter().collect());
+        let selection = handle.only_files().map(|mut selected| {
+            selected.sort_unstable();
+            selected
+        });
+        let only_set: Option<HashSet<usize>> = selection.as_ref().map(|selected| selected.iter().copied().collect());
 
         let cached = FILE_LISTS
             .lock()
@@ -1119,14 +1137,27 @@ impl TorrentManager {
                 list
             }
         };
-        let files: Vec<TorrentFileStatus> = list
-            .iter()
-            .map(|f| TorrentFileStatus {
+        let mut metadata = DefaultHasher::new();
+        output_folder_path.hash(&mut metadata);
+        list.len().hash(&mut metadata);
+        selection.hash(&mut metadata);
+        let mut progress = DefaultHasher::new();
+        stats.file_progress.hash(&mut progress);
+        let revision = TorrentFileRevision { metadata: format!("{:x}", metadata.finish()), progress: format!("{:x}", progress.finish()) };
+        let reuse_metadata = known.is_some_and(|previous| previous.metadata == revision.metadata);
+
+        let files = if reuse_metadata {
+            Vec::new()
+        } else {
+            list.iter().map(|f| TorrentFileStatus {
                 downloaded_bytes: stats.file_progress.get(f.index).copied().unwrap_or(0),
                 included: only_set.as_ref().is_none_or(|s| s.contains(&f.index)),
                 ..f.clone()
-            })
-            .collect();
+            }).collect()
+        };
+        let file_progress = known.filter(|previous| reuse_metadata && previous.progress != revision.progress).map(|_| {
+            stats.file_progress.iter().copied().enumerate().filter(|(_, bytes)| *bytes > 0).collect()
+        });
 
         let name = handle
             .name()
@@ -1204,6 +1235,8 @@ impl TorrentManager {
             output_folder,
             listen_port,
             files,
+            file_revision: Some(revision),
+            file_progress,
         }
     }
 
@@ -1316,6 +1349,8 @@ impl TorrentManager {
                     output_folder: pm.output_folder.clone(),
                     listen_port,
                     files: Vec::new(),
+                    file_revision: None,
+                    file_progress: None,
                 });
             }
         }
@@ -1410,11 +1445,17 @@ impl TorrentManager {
                 output_folder: target_dir_str,
                 listen_port,
                 files: Vec::new(),
+                file_revision: None,
+                file_progress: None,
             }),
         }
     }
 
     pub async fn list_torrents(&self) -> Vec<TorrentStatus> {
+        self.list_torrents_with_revisions(None).await
+    }
+
+    async fn list_torrents_with_revisions(&self, known: Option<&HashMap<String, TorrentFileRevision>>) -> Vec<TorrentStatus> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
 
@@ -1425,8 +1466,10 @@ impl TorrentManager {
 
         if let Some(session) = existing_session {
             let live_list = session.with_torrents(|iter| {
-                iter.map(|(_, handle)| Self::status_from_handle(handle, listen_port))
-                    .collect::<Vec<_>>()
+                iter.map(|(_, handle)| {
+                    let revision = known.and_then(|known| known.get(&handle.info_hash().as_string()));
+                    Self::status_with_file_revision(handle, listen_port, revision)
+                }).collect::<Vec<_>>()
             });
             for st in live_list {
                 seen.insert(st.info_hash.clone());
@@ -1466,6 +1509,8 @@ impl TorrentManager {
                 output_folder: pm.output_folder.clone(),
                 listen_port,
                 files: Vec::new(),
+                file_revision: None,
+                file_progress: None,
             });
         }
 
@@ -2238,9 +2283,9 @@ pub async fn torrent_add(app: AppHandle, req: AddTorrentReq) -> Result<TorrentSt
 }
 
 #[tauri::command]
-pub async fn torrent_list(app: AppHandle) -> Result<Vec<TorrentStatus>, String> {
+pub async fn torrent_list(app: AppHandle, known: Option<HashMap<String, TorrentFileRevision>>) -> Result<Vec<TorrentStatus>, String> {
     let mgr = global_manager(&app)?;
-    Ok(mgr.list_torrents().await)
+    Ok(mgr.list_torrents_with_revisions(known.as_ref()).await)
 }
 
 #[tauri::command]
@@ -2592,6 +2637,13 @@ mod tests {
             finished,
             "torrent should finish downloading from local seeder"
         );
+
+        let reported = mgr.list_torrents().await.pop().unwrap();
+        let revisions = HashMap::from([(reported.info_hash.clone(), reported.file_revision.unwrap())]);
+        let unchanged = mgr.list_torrents_with_revisions(Some(&revisions)).await.pop().unwrap();
+        assert!(unchanged.finished);
+        assert!(unchanged.files.is_empty());
+        assert!(unchanged.file_progress.is_none());
 
         let downloaded_file = movies_library
             .join("Sintel (2010)")

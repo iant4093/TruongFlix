@@ -1078,6 +1078,7 @@ const unlisteners: UnlistenFn[] = [];
 
 // Parsed `file_paths` JSON, keyed by the raw string so unchanged records skip re-parsing every poll.
 let parsedPathsCache = new Map<string, string[]>();
+let previousFiles = new Map<string, TorrentStatus>();
 
 function parseFilePaths(raw: string): string[] {
   const hit = parsedPathsCache.get(raw);
@@ -1188,11 +1189,29 @@ export function pollTorrents(): Promise<TorrentItem[]> {
   pollInFlight = (async () => {
     const [records, liveList] = await Promise.all([
       db.listTorrentRecords(),
-      invoke<TorrentStatus[]>('torrent_list').catch(() => [] as TorrentStatus[]),
+      invoke<TorrentStatus[]>('torrent_list', {
+        known: Object.fromEntries([...previousFiles].flatMap(([hash, status]) => status.file_revision ? [[hash, status.file_revision]] : [])),
+      }).catch(() => [] as TorrentStatus[]),
     ]);
 
     const liveMap = new Map<string, TorrentStatus>();
-    for (const l of liveList) liveMap.set(l.info_hash.toLowerCase(), l);
+    for (const live of liveList) {
+      const hash = live.info_hash.toLowerCase();
+      const previous = previousFiles.get(hash);
+      if (!live.files.length && live.file_revision && previous?.file_revision?.metadata === live.file_revision.metadata) {
+        if (live.file_progress) {
+          const progress = new Map(live.file_progress);
+          live.files = previous.files.map((file) => {
+            const downloaded_bytes = progress.get(file.index) ?? 0;
+            return downloaded_bytes === file.downloaded_bytes ? file : { ...file, downloaded_bytes };
+          });
+        } else {
+          live.files = previous.files;
+        }
+      }
+      liveMap.set(hash, live);
+    }
+    previousFiles = liveMap;
 
     const { settings } = useLibraryStore.getState();
     let merged: TorrentItem[] = [];
