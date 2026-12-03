@@ -173,6 +173,7 @@ pub struct BackupInfo {
 struct Preview {
     token: String,
     file: NamedTempFile,
+    recovery: bool,
 }
 
 #[derive(Serialize)]
@@ -195,6 +196,7 @@ pub struct FolderMapping {
 pub struct Restored {
     local: BTreeMap<String, String>,
     missing: Vec<String>,
+    clear_local: bool,
 }
 
 /// What goes into a backup besides the database.
@@ -887,6 +889,7 @@ pub async fn backup_inspect(
     main_window(&window)?;
     let _lock = state.operation.lock().await;
     let dir = app_dir(&app)?;
+    let recovery = path.canonicalize().ok().zip(dir.join(RECOVERY).canonicalize().ok()).is_some_and(|(a, b)| a == b);
     let copy_dir = dir.clone();
     let file = tauri::async_runtime::spawn_blocking(move || copy_file(&copy_dir, &path))
         .await
@@ -915,11 +918,23 @@ pub async fn backup_inspect(
     *state.preview.lock().await = Some(Preview {
         token: token.clone(),
         file,
+        recovery,
     });
     Ok(BackupPreview { token, info })
 }
 
-async fn stage(dir: &Path, path: &Path, mut mappings: Vec<FolderMapping>) -> Result<(), String> {
+#[derive(Default, Serialize, Deserialize)]
+struct RestoreContext {
+    recovery: bool,
+    preferences: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+async fn stage(dir: &Path, path: &Path, mappings: Vec<FolderMapping>) -> Result<(), String> {
+    stage_with_context(dir, path, mappings, RestoreContext::default()).await
+}
+
+async fn stage_with_context(dir: &Path, path: &Path, mut mappings: Vec<FolderMapping>, context: RestoreContext) -> Result<(), String> {
     let copy_dir = dir.to_path_buf();
     let copy_path = path.to_path_buf();
     let temp = tauri::async_runtime::spawn_blocking(move || copy_file(&copy_dir, &copy_path))
@@ -948,6 +963,11 @@ async fn stage(dir: &Path, path: &Path, mut mappings: Vec<FolderMapping>) -> Res
             "Could not relink the backup to those folders. Check for overlapping paths."
         })?;
     }
+    sqlx::query("CREATE TABLE IF NOT EXISTS backup_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .execute(&mut db).await.map_err(sql_error)?;
+    sqlx::query("INSERT OR REPLACE INTO backup_meta (key, value) VALUES ('restore_context', ?)")
+        .bind(serde_json::to_string(&context).map_err(|error| error.to_string())?)
+        .execute(&mut db).await.map_err(sql_error)?;
     db.close().await.map_err(|error| error.to_string())?;
     temp.as_file()
         .sync_all()
@@ -964,6 +984,7 @@ pub async fn backup_stage_restore(
     state: State<'_, BackupState>,
     token: String,
     mappings: Vec<FolderMapping>,
+    local: Option<BTreeMap<String, String>>,
 ) -> Result<(), String> {
     main_window(&window)?;
     let _lock = state.operation.lock().await;
@@ -972,7 +993,10 @@ pub async fn backup_stage_restore(
         .as_ref()
         .filter(|candidate| candidate.token == token)
         .ok_or("Select the backup again before restoring.")?;
-    stage(&app_dir(&app)?, candidate.file.path(), mappings).await?;
+    let local = local.unwrap_or_default();
+    let preferences = carried_local(&local).map(|(key, value)| (key.clone(), value.clone())).collect();
+    let context = RestoreContext { recovery: candidate.recovery, preferences };
+    stage_with_context(&app_dir(&app)?, candidate.file.path(), mappings, context).await?;
     preview.take();
     app.request_restart();
     Ok(())
@@ -1037,6 +1061,13 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         .await
         .map_err(|error| error.to_string())?;
     let info = inspect(&mut source).await?;
+    let context = if has_table(&mut source, "main", "backup_meta").await.map_err(sql_error)? {
+        let saved: Option<String> = sqlx::query_scalar("SELECT value FROM backup_meta WHERE key = 'restore_context'")
+            .fetch_optional(&mut source).await.map_err(sql_error)?;
+        saved.and_then(|data| serde_json::from_str::<RestoreContext>(&data).ok()).unwrap_or_default()
+    } else {
+        RestoreContext::default()
+    };
     let live = dir.join(DB);
     let mut dest = connect(&live, false, false)
         .await
@@ -1047,7 +1078,12 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     // `''`, since `key NOT IN (NULL)` would match no key at all).
     let feature_kept = kept_feature_settings(&plans);
     let feature_kept = if feature_kept.is_empty() { "''".to_string() } else { sql_list(&feature_kept) };
-    snapshot(&live, &dir.join(RECOVERY), &Extras { art_dir: art_dir.map(Path::to_path_buf), ..Default::default() })
+    // The local recovery file keeps the database's previous values. The OS keychain is untouched.
+    snapshot(&live, &dir.join(RECOVERY), &Extras {
+        secrets: Some(BTreeMap::new()),
+        local: context.preferences,
+        art_dir: art_dir.map(Path::to_path_buf),
+    })
         .await
         .map_err(|error| format!("Could not save your current data before restoring. {error}"))?;
     let mut uri = tauri::Url::from_file_path(pending).map_err(|_| "Invalid backup file path.")?;
@@ -1083,6 +1119,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         }
         let keep = match *table {
             // The backup's passwords and keys replace these; the ones it doesn't have stay.
+            "settings" if context.recovery => format!(" WHERE key NOT IN ({feature_kept})"),
             "settings" if info.secrets => format!(" WHERE key NOT IN ({feature_kept}) AND (key NOT IN ({carried}) OR key IN (SELECT key FROM incoming.settings))"),
             // Passwords, keys and their account settings set on this computer stay.
             "settings" => format!(" WHERE key NOT IN ({feature_kept}) AND key NOT IN ({carried})"),
@@ -1117,7 +1154,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             .collect::<Vec<_>>()
             .join(", ");
         let (insert, filter) = match *table {
-            "settings" if info.secrets => ("INSERT OR REPLACE", format!(" WHERE key NOT IN ({feature_kept})")),
+            "settings" if info.secrets || context.recovery => ("INSERT OR REPLACE", format!(" WHERE key NOT IN ({feature_kept})")),
             // An older backup may still fill in secrets this computer doesn't have.
             "settings" => {
                 let mut kept: Vec<&str> = local_secrets.iter().map(String::as_str).collect();
@@ -1149,7 +1186,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         .map(|p| p.path)
         .collect();
     let _ = dest.close().await;
-    Ok(Restored { local, missing })
+    Ok(Restored { local, missing, clear_local: context.recovery })
 }
 
 pub fn restore_at_startup(app: &AppHandle) {

@@ -5,7 +5,7 @@ import manifest from './backupManifest.json';
 export type BackupPath = { path: string; key: string; exists: boolean; share: boolean };
 export type BackupInfo = { token: string; version: number; secrets: boolean; paths: BackupPath[]; profiles: number; titles: number };
 /** After a restart that restored a backup. */
-export type Restored = { local: Record<string, string>; missing: string[] };
+export type Restored = { local: Record<string, string>; missing: string[]; clearLocal?: boolean };
 
 /** What each folder setting is called on screen. */
 export const FOLDER_LABELS: Record<string, string> = {
@@ -55,14 +55,14 @@ let finished: Promise<Restored | null> | null = null;
  * storage. Runs before the app's modules load (they read that storage when loaded); later calls
  * give the same result.
  */
-export function finishRestore(storage: Pick<Storage, 'setItem'> = localStorage): Promise<Restored | null> {
+export function finishRestore(storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'removeItem'>> = localStorage): Promise<Restored | null> {
   finished ??= invoke<Restored | null>('backup_restore_result').then((restored) => {
     if (!restored || typeof restored !== 'object') return null;
     for (const key of manifest.localStorage.carry) {
       const value = restored.local?.[key];
-      if (typeof value !== 'string') continue;
       try {
-        storage.setItem(key, value);
+        if (typeof value === 'string') storage.setItem(key, value);
+        else if (restored.clearLocal) storage.removeItem?.(key);
       } catch {
         // Storage full: that preference starts fresh.
       }

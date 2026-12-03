@@ -543,6 +543,44 @@ async fn without_passwords_and_keys_a_restore_keeps_this_computers_account() {
 }
 
 #[tokio::test]
+async fn recovery_restores_the_previous_credentials_and_webview_preferences() {
+    let original = tempfile::tempdir().unwrap();
+    let mut db = fixture(original.path()).await;
+    sqlx::query("INSERT INTO settings VALUES ('soulseek_username', 'local-account')")
+        .execute(&mut db).await.unwrap();
+    db.close().await.unwrap();
+
+    let other = tempfile::tempdir().unwrap();
+    let mut db = fixture(other.path()).await;
+    sqlx::query("INSERT INTO settings VALUES ('soulseek_username', 'imported-account'), ('soulseek_password', 'imported-key')")
+        .execute(&mut db).await.unwrap();
+    db.close().await.unwrap();
+    let import = other.path().join("Imported.truongflix-backup");
+    snapshot(&other.path().join(DB), &import, &Extras {
+        secrets: Some(BTreeMap::new()),
+        local: BTreeMap::from([("tf-music-volume".into(), "20".into())]),
+        ..Default::default()
+    }).await.unwrap();
+
+    let prefs = BTreeMap::from([("tf-mini-corner".into(), "left".into())]);
+    stage_with_context(original.path(), &import, vec![], RestoreContext {
+        recovery: false,
+        preferences: prefs.clone(),
+    }).await.unwrap();
+    let pending = original.path().join(PENDING);
+    apply_restore(original.path(), &pending, &[], None).await.unwrap();
+    let recovery = original.path().join(RECOVERY);
+    stage_with_context(original.path(), &recovery, vec![], RestoreContext { recovery: true, preferences: BTreeMap::new() }).await.unwrap();
+    let restored = apply_restore(original.path(), &pending, &[], None).await.unwrap();
+    assert!(restored.clear_local);
+    assert_eq!(restored.local, prefs);
+    let mut db = connect(&original.path().join(DB), true, false).await.unwrap();
+    let credentials = settings_of(&mut db).await;
+    assert_eq!(credentials.get("soulseek_username").map(String::as_str), Some("local-account"));
+    assert!(!credentials.contains_key("soulseek_password"));
+}
+
+#[tokio::test]
 async fn restores_a_version_1_backup() {
     let (old, db) = Computer::new(Some("a")).await;
     db.close().await.unwrap();
