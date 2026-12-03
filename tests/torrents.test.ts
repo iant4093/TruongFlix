@@ -24,9 +24,10 @@ beforeEach(() => {
   vi.mocked(db.listTorrentRecords).mockImplementation(async () => [record]);
   vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [movie], series: [], episodes: [] });
   vi.mocked(db.listCollections).mockResolvedValue([]);
-  vi.mocked(db.updateTorrentRecord).mockImplementation(async (_hash, patch) => {
+  vi.mocked(db.updateTorrentRecord).mockImplementation(async (_hash, patch, expectedMode) => {
+    if (expectedMode && record.mode !== expectedMode) return;
     for (const [key, value] of Object.entries(patch)) {
-      Object.assign(record, { [key]: key === 'file_paths' ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value });
+      Object.assign(record, { [key]: key === 'file_paths' || key === 'pending_add' ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value });
     }
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'torrent_list' ? live : undefined as never);
@@ -51,6 +52,21 @@ describe('torrent playback and completion', () => {
     expect(useLibraryStore.getState().torrents[0]).toMatchObject({ inSession: false, pendingPaused: true });
     await resumeAllTorrents();
     expect(invoke).toHaveBeenCalledWith('torrent_add', { req: expect.objectContaining({ paused: false }) });
+  });
+  it('keeps the permanent destination when resuming a promoted magnet', async () => {
+    record.mode = 'download';
+    record.save_path = '/Permanent/Sintel';
+    record.file_paths = '[]';
+    record.pending_add = JSON.stringify({ source: record.source, is_stream: true, paused: true });
+    live = [];
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'torrent_list') return live as never;
+      if (cmd === 'torrent_add') return torrentStatus({ state: 'resolving', finished: false, files: [], output_folder: '/cache/abc123' }) as never;
+      return undefined as never;
+    });
+    await resumeAllTorrents();
+    expect(invoke).toHaveBeenCalledWith('torrent_add', { req: expect.objectContaining({ is_stream: true, paused: false }) });
+    expect(record.save_path).toBe('/Permanent/Sintel');
   });
   it.each(['stop on complete', 'ratio limit', 'time limit'])('keeps range streaming alive at the %s boundary', async (policy) => {
     useLibraryStore.setState({ playerSession: session });

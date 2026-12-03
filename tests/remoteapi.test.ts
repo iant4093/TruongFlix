@@ -5,7 +5,6 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
-  lastWatchedAt: vi.fn(async () => null),
   recordProgress: vi.fn(async () => {}),
   logWatchTime: vi.fn(async () => {}),
   setMyList: vi.fn(async () => {}),
@@ -140,13 +139,15 @@ describe('browser API rules', () => {
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 2, type: 'movie', id: 1, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'episode', id: 99, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
     expect(db.recordProgress).not.toHaveBeenCalled();
-    vi.mocked(db.lastWatchedAt).mockResolvedValueOnce(2000);
+    vi.mocked(db.recordProgress).mockResolvedValueOnce('ignored');
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000 });
-    expect(db.recordProgress).not.toHaveBeenCalled();
+    expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 20, 100, 1, 1000);
     expect(patchProgress).not.toHaveBeenCalled();
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 40, duration: 100 });
-    expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 40, 100, 1);
-    expect(patchProgress).toHaveBeenCalledWith('movie', 1, 40, 100);
+    const savedAt = vi.mocked(db.recordProgress).mock.lastCall?.[5];
+    expect(savedAt).toEqual(expect.any(Number));
+    expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 40, 100, 1, savedAt);
+    expect(patchProgress).toHaveBeenCalledWith('movie', 1, 40, 100, undefined, savedAt);
     expect(db.loadLibrary).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
   });

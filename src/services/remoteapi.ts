@@ -644,16 +644,19 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   const duration = Math.max(0, Number(body.duration) || 0);
   // Progress saved offline arrives later, stamped with when it happened: it never replaces anything
   // watched since (finishing a film on the PC, then reconnecting the phone, used to un-finish it).
-  const at = Number(body.at);
-  const newer = Number.isFinite(at) && at > 0 ? await db.lastWatchedAt(profile.id, type, id) : null;
+  const reportedAt = Number(body.at);
+  const receivedAt = Date.now();
+  const at = Number.isFinite(reportedAt) && reportedAt > 0 ? Math.min(reportedAt, receivedAt) : receivedAt;
   const stream = ownedStream(body.token, caller);
   // A paused browser keeps reporting the same place every few seconds: that isn't new progress, and
   // saving it undid whatever happened since (finishing the film on the PC un-finished it).
   const sameTitle = !!stream && stream.profile === profile.id && stream.type === type && stream.id === id;
   const still = sameTitle && stream!.lastTime != null && Math.abs(time - stream!.lastTime) < 1;
-  if (!still && (newer == null || newer <= at)) {
-    await db.recordProgress(type, id, time, duration, profile.id);
-    if (useLibraryStore.getState().activeProfile?.id === profile.id) useLibraryStore.getState().patchProgress(type, id, time, duration);
+  if (!still) {
+    const outcome = await db.recordProgress(type, id, time, duration, profile.id, at);
+    if (outcome !== 'ignored' && useLibraryStore.getState().activeProfile?.id === profile.id) {
+      useLibraryStore.getState().patchProgress(type, id, time, duration, undefined, at);
+    }
   }
   // Watch time counts toward daily limits; credit no more than the real time since the last report.
   let watched = 0;

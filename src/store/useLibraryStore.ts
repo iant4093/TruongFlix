@@ -161,7 +161,7 @@ interface LibraryState {
   openAddTorrentFromSettings: () => void;
   closeAddTorrent: () => void;
   /** Patches one movie/episode (and its card) in memory; `watched` overrides the completion ratio. */
-  patchProgress: (type: PlayableType, id: number, time: number, duration: number, watched?: boolean) => void;
+  patchProgress: (type: PlayableType, id: number, time: number, duration: number, watched?: boolean, at?: number) => void;
   toggleMyList: (item: MediaItem) => Promise<void>;
   loadProfiles: () => Promise<void>;
   switchProfile: (id: number) => Promise<void>;
@@ -465,9 +465,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   closeAddTorrent: () => set({ addTorrentModal: null }),
 
   /** Live in-memory progress update while VLC is playing (DB is written by the player service). */
-  patchProgress: (type, id, time, length, watched) => {
+  patchProgress: (type, id, time, length, watched, at) => {
     const { movies, episodes, series, episodesBySeries, items, allItems } = get();
-    const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const now = new Date(at ?? Date.now()).toISOString().replace('T', ' ').slice(0, -1);
     const completed = watched ?? (length > 0 && time / length >= db.COMPLETED_RATIO);
     const counts = time > db.CONTINUE_MIN_SECONDS || completed;
     if (!counts) return;
@@ -489,6 +489,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (type === 'movie') {
       const at = movies.findIndex((m) => m.id === id);
       if (at < 0) return;
+      if ((movies[at].last_watched_at ?? '') > now) return;
       const row = patch(movies[at]);
       const next = movies.slice();
       next[at] = row;
@@ -500,12 +501,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       const at = episodes.findIndex((e) => e.id === id);
       if (at < 0) return;
+      if ((episodes[at].last_watched_at ?? '') > now) return;
       const row = patch(episodes[at]);
       const nextEps = episodes.slice();
       nextEps[at] = row;
       const sAt = series.findIndex((s) => s.id === row.series_id);
       const nextSeries = series.slice();
-      if (sAt >= 0) nextSeries[sAt] = { ...series[sAt], last_watched_at: now };
+      if (sAt >= 0 && (series[sAt].last_watched_at ?? '') <= now) nextSeries[sAt] = { ...series[sAt], last_watched_at: now };
       const grouped = new Map(episodesBySeries);
       const list = (grouped.get(row.series_id) ?? []).map((e) => (e.id === id ? row : e));
       grouped.set(row.series_id, list);

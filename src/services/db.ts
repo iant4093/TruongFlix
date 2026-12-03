@@ -1067,7 +1067,7 @@ export async function pruneEmptySeries() {
 export async function lastWatchedAt(profileId: number, type: 'movie' | 'episode', id: number): Promise<number | null> {
   const rows = await select<{ at: string | null }[]>('SELECT last_watched_at AS at FROM profile_state WHERE profile_id = $1 AND media_type = $2 AND media_id = $3', [profileId, type, id]);
   const at = rows[0]?.at;
-  // Stored by SQLite as UTC "YYYY-MM-DD HH:MM:SS".
+  // UTC, with fractional seconds on recent progress writes.
   return at ? Date.parse(`${at.replace(' ', 'T')}Z`) || null : null;
 }
 
@@ -1194,19 +1194,22 @@ export async function clearLibrary() {
 async function upsertState(
   mediaType: 'movie' | 'episode' | 'tv',
   id: number,
-  fields: Partial<{ progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: 'now' | null }>,
+  fields: Partial<{ progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null }>,
   profileId = activeProfile,
+  preserveNewer = false,
 ) {
   const cols = Object.keys(fields);
   const values = cols.map((c) => (fields as Record<string, unknown>)[c]);
-  const valueSql = cols.map((c, i) => (c === 'last_watched_at' && values[i] === 'now' ? 'CURRENT_TIMESTAMP' : `$${i + 4}`));
-  const params = [profileId, mediaType, id, ...values.map((v) => (v === 'now' ? null : v))];
-  await exec(
+  const valueSql = cols.map((_, i) => `$${i + 4}`);
+  const params = [profileId, mediaType, id, ...values];
+  const result = await exec(
     `INSERT INTO profile_state (profile_id, media_type, media_id, ${cols.join(', ')})
      VALUES ($1, $2, $3, ${valueSql.join(', ')})
-     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET ${cols.map((c, i) => `${c} = ${valueSql[i]}`).join(', ')}`,
+     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}
+     ${preserveNewer ? 'WHERE profile_state.last_watched_at IS NULL OR profile_state.last_watched_at <= excluded.last_watched_at' : ''}`,
     params,
   );
+  return result.rowsAffected > 0;
 }
 
 async function seriesOf(episodeId: number): Promise<number | null> {
@@ -1233,6 +1236,10 @@ export const COMPLETED_RATIO = 0.9;
 
 export type ProgressOutcome = 'ignored' | 'progress' | 'completed';
 
+function watchTimestamp(at: number): string {
+  return new Date(at).toISOString().replace('T', ' ').slice(0, -1);
+}
+
 /** Applies the watch-state rules (30s minimum / 90% completion) for a movie or episode. */
 export async function recordProgress(
   type: 'movie' | 'episode',
@@ -1240,22 +1247,24 @@ export async function recordProgress(
   time: number,
   length: number,
   profileId = activeProfile,
+  at = Date.now(),
 ): Promise<ProgressOutcome> {
   if (!length || length <= 0) return 'ignored';
-  const ratio = time / length;
-  let outcome: ProgressOutcome = 'ignored';
-  if (ratio >= COMPLETED_RATIO) {
-    await upsertState(type, id, { watched: 1, progress_seconds: 0, duration_seconds: Math.round(length), last_watched_at: 'now' }, profileId);
-    outcome = 'completed';
-  } else if (time > CONTINUE_MIN_SECONDS) {
-    await upsertState(type, id, { watched: 0, progress_seconds: Math.floor(time), duration_seconds: Math.round(length), last_watched_at: 'now' }, profileId);
-    outcome = 'progress';
-  }
-  if (outcome !== 'ignored' && type === 'episode') {
+  const completed = time / length >= COMPLETED_RATIO;
+  if (!completed && time <= CONTINUE_MIN_SECONDS) return 'ignored';
+  const stamp = watchTimestamp(at);
+  const applied = await upsertState(type, id, {
+    watched: completed ? 1 : 0,
+    progress_seconds: completed ? 0 : Math.floor(time),
+    duration_seconds: Math.round(length),
+    last_watched_at: stamp,
+  }, profileId, true);
+  if (!applied) return 'ignored';
+  if (type === 'episode') {
     const series = await seriesOf(id);
-    if (series != null) await upsertState('tv', series, { last_watched_at: 'now' }, profileId);
+    if (series != null) await upsertState('tv', series, { last_watched_at: stamp }, profileId, true);
   }
-  return outcome;
+  return completed ? 'completed' : 'progress';
 }
 
 /**
@@ -1263,10 +1272,11 @@ export async function recordProgress(
  * advances past it; unwatching clears its timestamp so "Next Up" falls back to the prior episode.
  */
 export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean) {
-  await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? 'now' : null });
+  const stamp = watched ? watchTimestamp(Date.now()) : null;
+  await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: stamp });
   if (watched && type === 'episode') {
     const series = await seriesOf(id);
-    if (series != null) await upsertState('tv', series, { last_watched_at: 'now' });
+    if (series != null) await upsertState('tv', series, { last_watched_at: stamp });
   }
 }
 
@@ -1343,10 +1353,11 @@ export async function setSegments(table: 'movies' | 'episodes', id: number, segm
 
 /** Marks many episodes watched/unwatched at once (a season or a whole show). */
 export async function setEpisodesWatched(ids: number[], watched: boolean) {
-  for (const id of ids) await upsertState('episode', id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? 'now' : null });
+  const stamp = watched ? watchTimestamp(Date.now()) : null;
+  for (const id of ids) await upsertState('episode', id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: stamp });
   if (watched && ids.length) {
     const series = await seriesOf(ids[ids.length - 1]);
-    if (series != null) await upsertState('tv', series, { last_watched_at: 'now' });
+    if (series != null) await upsertState('tv', series, { last_watched_at: stamp });
   }
 }
 
@@ -1766,6 +1777,7 @@ export async function updateTorrentRecord(
     uploaded_total: number;
     pending_add: TorrentAddOptions | null;
   }>,
+  expectedMode?: TorrentMode,
 ) {
   const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
   if (!entries.length) return;
@@ -1783,7 +1795,8 @@ export async function updateTorrentRecord(
     params.push(val);
     sets.push(`${k} = $${params.length}`);
   }
-  await exec(`UPDATE torrents SET ${sets.join(', ')} WHERE info_hash = $1`, params);
+  const modeGuard = expectedMode ? ` AND mode = $${params.push(expectedMode)}` : '';
+  await exec(`UPDATE torrents SET ${sets.join(', ')} WHERE info_hash = $1${modeGuard}`, params);
 }
 
 export async function deleteTorrentRecord(infoHash: string) {

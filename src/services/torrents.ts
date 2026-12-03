@@ -598,7 +598,8 @@ async function restartMagnet(record: TorrentRecord) {
   await db.updateTorrentRecord(record.info_hash, { pending_add: add });
   await invoke('torrent_action', { infoHash: record.info_hash, action: 'discard_pending_error' });
   const status = await invoke<TorrentStatus>('torrent_add', { req: add });
-  await db.updateTorrentRecord(record.info_hash, { save_path: status.output_folder });
+  // A pending Keep in Library still adds to cache, then moves to its saved destination at completion.
+  await db.updateTorrentRecord(record.info_hash, { save_path: status.output_folder }, add.is_stream ? 'stream' : 'download');
 }
 
 async function pauseTransfer(infoHash: string, item?: TorrentItem, record?: TorrentRecord) {
