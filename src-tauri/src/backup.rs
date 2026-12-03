@@ -30,6 +30,7 @@ use tempfile::NamedTempFile;
 const DB: &str = "truongflix.db";
 const PENDING: &str = "restore-pending.db";
 const RECOVERY: &str = "Before restore.truongflix-backup";
+const RESTORE_RECEIPT: &str = "_restore_pending_preferences";
 const APPLICATION_ID: i64 = 0x5452_4658; // TRFX
 /// The format this version writes.
 const VERSION: i64 = 2;
@@ -142,7 +143,7 @@ fn secret_list() -> String {
 #[derive(Default)]
 pub struct BackupState {
     operation: tokio::sync::Mutex<()>,
-    result: Mutex<Option<Result<Restored, String>>>,
+    restore_error: Mutex<Option<String>>,
     preview: tokio::sync::Mutex<Option<Preview>>,
 }
 
@@ -191,12 +192,13 @@ pub struct FolderMapping {
 
 /// What the UI finishes after a restore: preferences for the window's storage, and the folders
 /// that aren't on this computer.
-#[derive(Serialize, Default, Debug)]
+#[derive(Deserialize, Serialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Restored {
     local: BTreeMap<String, String>,
     missing: Vec<String>,
     clear_local: bool,
+    receipt: String,
 }
 
 /// What goes into a backup besides the database.
@@ -431,6 +433,8 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
             sqlx::query(&format!("DELETE FROM \"{table}\"")).execute(&mut output).await.map_err(sql_error)?;
         }
     }
+    sqlx::query("DELETE FROM settings WHERE key = ?").bind(RESTORE_RECEIPT)
+        .execute(&mut output).await.map_err(sql_error)?;
     match &extras.secrets {
         None => {
             // Playlist input and channel URLs can carry credentials in provider-specific formats.
@@ -1257,18 +1261,24 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     if let Some(art_dir) = art_dir.filter(|_| songs_restored) {
         rescan_missing_art(&mut tx, art_dir).await.map_err(|error| format!("Could not restore music_tracks: {error}"))?;
     }
-    tx.commit().await.map_err(|error| error.to_string())?;
-
-    // Kept as they are: shown so they can be relinked in Settings.
-    let missing = settings_paths(&mut dest)
+    let missing = settings_paths(&mut tx)
         .await
         .unwrap_or_default()
         .into_iter()
         .filter(|p| !p.share && !Path::new(&p.path).is_dir())
         .map(|p| p.path)
         .collect();
+    let receipt = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+        .fetch_one(&mut *tx).await.map_err(sql_error)?;
+    let restored = Restored { local, missing, clear_local: context.recovery, receipt };
+    // Apply the WebView's preferences on the next boot even if this startup is interrupted.
+    sqlx::query("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)")
+        .bind(RESTORE_RECEIPT)
+        .bind(serde_json::to_string(&restored).map_err(|e| e.to_string())?)
+        .execute(&mut *tx).await.map_err(sql_error)?;
+    tx.commit().await.map_err(sql_error)?;
     let _ = dest.close().await;
-    Ok(Restored { local, missing, clear_local: context.recovery })
+    Ok(restored)
 }
 
 pub fn restore_at_startup(app: &AppHandle) {
@@ -1291,22 +1301,47 @@ pub fn restore_at_startup(app: &AppHandle) {
         }
         Err(error) => Err(error.to_string()),
     };
-    *app.state::<BackupState>().result.lock().unwrap() = Some(result);
+    *app.state::<BackupState>().restore_error.lock().unwrap() = result.err();
+}
+
+async fn read_restore_receipt(path: &Path) -> Result<Option<Restored>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let mut db = connect(path, true, false).await.map_err(sql_error)?;
+    if !has_table(&mut db, "main", "settings").await.map_err(sql_error)? {
+        return Ok(None);
+    }
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(RESTORE_RECEIPT).fetch_optional(&mut db).await.map_err(sql_error)?;
+    value.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
+}
+
+async fn acknowledge_restore(path: &Path, receipt: &str) -> Result<(), String> {
+    let mut db = connect(path, false, false).await.map_err(sql_error)?;
+    sqlx::query("DELETE FROM settings WHERE key = ? AND json_extract(value, '$.receipt') = ?")
+        .bind(RESTORE_RECEIPT).bind(receipt).execute(&mut db).await.map_err(sql_error)?;
+    Ok(())
 }
 
 /// After a restart that restored a backup: what the UI finishes (`None` when nothing was restored).
 #[tauri::command]
-pub fn backup_restore_result(
+pub async fn backup_restore_result(
     window: WebviewWindow,
+    app: AppHandle,
     state: State<'_, BackupState>,
 ) -> Result<Option<Restored>, String> {
     main_window(&window)?;
-    state
-        .result
-        .lock()
-        .unwrap()
-        .take()
-        .transpose()
+    if let Some(error) = state.restore_error.lock().unwrap().take() {
+        return Err(error);
+    }
+    read_restore_receipt(&app_dir(&app)?.join(DB)).await
+}
+
+#[tauri::command]
+pub async fn backup_ack_restore(window: WebviewWindow, app: AppHandle, receipt: String) -> Result<(), String> {
+    main_window(&window)?;
+    acknowledge_restore(&app_dir(&app)?.join(DB), &receipt).await
 }
 
 #[tauri::command]

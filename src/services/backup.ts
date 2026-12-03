@@ -5,7 +5,7 @@ import manifest from './backupManifest.json';
 export type BackupPath = { path: string; key: string; exists: boolean; share: boolean };
 export type BackupInfo = { token: string; version: number; secrets: boolean; paths: BackupPath[]; profiles: number; titles: number };
 /** After a restart that restored a backup. */
-export type Restored = { local: Record<string, string>; missing: string[]; clearLocal?: boolean };
+export type Restored = { local: Record<string, string>; missing: string[]; clearLocal?: boolean; receipt?: string };
 
 /** What each folder setting is called on screen. */
 export const FOLDER_LABELS: Record<string, string> = {
@@ -49,24 +49,43 @@ export async function prepareRestore() {
 }
 
 let finished: Promise<Restored | null> | null = null;
+const APPLIED_RESTORE = 'tf-backup-applied';
 
 /**
  * Finishes a restore applied at startup: puts the backup's preferences back into the window's
  * storage. Runs before the app's modules load (they read that storage when loaded); later calls
  * give the same result.
  */
-export function finishRestore(storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'removeItem'>> = localStorage): Promise<Restored | null> {
-  finished ??= invoke<Restored | null>('backup_restore_result').then((restored) => {
+export function finishRestore(storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem' | 'removeItem'>> = localStorage): Promise<Restored | null> {
+  finished ??= invoke<Restored | null>('backup_restore_result').then(async (restored) => {
     if (!restored || typeof restored !== 'object') return null;
-    for (const key of manifest.localStorage.carry) {
-      const value = restored.local?.[key];
-      try {
-        if (typeof value === 'string') storage.setItem(key, value);
-        else if (restored.clearLocal || key === 'truongflix:playlist-imports') storage.removeItem?.(key);
-      } catch {
-        // Storage full: that preference starts fresh.
+    const { receipt } = restored;
+    let alreadyApplied = false;
+    try {
+      alreadyApplied = !!receipt && storage.getItem?.(APPLIED_RESTORE) === receipt;
+    } catch {
+      // Storage may be unavailable during startup.
+    }
+    if (!alreadyApplied) {
+      for (const key of manifest.localStorage.carry) {
+        const value = restored.local?.[key];
+        try {
+          if (typeof value === 'string') storage.setItem(key, value);
+          else if (restored.clearLocal || key === 'truongflix:playlist-imports') storage.removeItem?.(key);
+        } catch {
+          // Drop stale IDs even when there isn't room for the restored import state.
+          if (key === 'truongflix:playlist-imports') storage.removeItem?.(key);
+        }
+      }
+      if (receipt) {
+        try {
+          storage.setItem(APPLIED_RESTORE, receipt);
+        } catch {
+          // The database acknowledgement below can still complete.
+        }
       }
     }
+    if (receipt) await invoke('backup_ack_restore', { receipt }).catch(() => {});
     return { local: restored.local ?? {}, missing: Array.isArray(restored.missing) ? restored.missing : [] };
   });
   return finished;

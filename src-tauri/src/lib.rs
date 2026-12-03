@@ -245,6 +245,7 @@ pub fn run() {
             backup::backup_inspect,
             backup::backup_stage_restore,
             backup::backup_restore_result,
+            backup::backup_ack_restore,
             backup::backup_recovery_path,
             secrets::secret_get,
             secrets::secret_set,

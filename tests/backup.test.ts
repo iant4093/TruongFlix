@@ -18,6 +18,7 @@ import type { Settings } from '../src/types/media';
 const data = vi.hoisted(() => ({
   settings: new Map<string, string>(),
   keychain: new Map<string, string>(),
+  receipt: null as string | null,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -26,6 +27,7 @@ vi.mock('@tauri-apps/api/core', () => ({
     if (cmd === 'secret_set') return void data.keychain.set(args.key, args.value!);
     if (cmd === 'secret_delete') return void data.keychain.delete(args.key);
     if (cmd === 'backup_restore_result') return restoreResult.value;
+    if (cmd === 'backup_ack_restore') return void (data.receipt = (args as unknown as { receipt: string }).receipt);
     throw new Error(`unexpected ${cmd}`);
   }),
 }));
@@ -182,13 +184,14 @@ describe('window-storage preferences', () => {
   });
 
   it('puts them back after a restore, and reports folders to relink', async () => {
-    restoreResult.value = { local: { 'tf-music-volume': '0.4', 'tf-pin-lockouts': '{"x":1}' }, missing: ['/Volumes/Old'] };
+    restoreResult.value = { local: { 'tf-music-volume': '0.4', 'tf-pin-lockouts': '{"x":1}' }, missing: ['/Volumes/Old'], receipt: 'successful-restore' };
     const written = new Map([['truongflix:playlist-imports', '{"playlistId":1}'], ['tf-track-langs', '{}']]);
     const restored = await finishRestore({
       setItem: (key, value) => void written.set(key, value),
       removeItem: (key) => void written.delete(key),
     });
-    expect(Object.fromEntries(written)).toEqual({ 'tf-music-volume': '0.4', 'tf-track-langs': '{}' });
+    expect(Object.fromEntries(written)).toEqual({ 'tf-music-volume': '0.4', 'tf-track-langs': '{}', 'tf-backup-applied': 'successful-restore' });
+    expect(data.receipt).toBe('successful-restore');
     expect(restored?.missing).toEqual(['/Volumes/Old']);
     expect(restoredMessage(restored!)).toMatch(/1 folder isn’t on this computer/);
     expect(restoredMessage({ local: {}, missing: [] })).toBe('TruongFlix backup restored');

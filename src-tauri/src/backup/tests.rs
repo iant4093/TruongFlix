@@ -61,6 +61,28 @@ async fn snapshot_discards_pages_freed_by_local_history() {
 }
 
 #[tokio::test]
+async fn restored_preferences_survive_startup_until_the_webview_acknowledges_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DB);
+    fixture(dir.path()).await.close().await.unwrap();
+    let file = dir.path().join("portable.truongflix-backup");
+    let mut extras = no_extras();
+    extras.local.insert("tf-music-volume".into(), "0.4".into());
+    snapshot(&path, &file, &extras).await.unwrap();
+    stage(dir.path(), &file, Vec::new()).await.unwrap();
+    let applied = apply_restore(dir.path(), &dir.path().join(PENDING), &[], None).await.unwrap();
+    let pending = read_restore_receipt(&path).await.unwrap().unwrap();
+    assert_eq!(pending.local.get("tf-music-volume").map(String::as_str), Some("0.4"));
+    assert_eq!(pending.receipt, applied.receipt);
+    acknowledge_restore(&path, "an-old-receipt").await.unwrap();
+    assert!(read_restore_receipt(&path).await.unwrap().is_some());
+    snapshot(&path, &file, &no_extras()).await.unwrap();
+    assert!(read_restore_receipt(&file).await.unwrap().is_none());
+    acknowledge_restore(&path, &pending.receipt).await.unwrap();
+    assert!(read_restore_receipt(&path).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn restores_a_live_snapshot_with_relinked_paths_and_preserves_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
@@ -390,7 +412,8 @@ fn keychain(tag: &str) -> BTreeMap<String, String> {
 }
 
 async fn settings_of(db: &mut SqliteConnection) -> BTreeMap<String, String> {
-    sqlx::query_as::<_, (String, String)>("SELECT key, value FROM settings").fetch_all(db).await.unwrap().into_iter().collect()
+    sqlx::query_as::<_, (String, String)>("SELECT key, value FROM settings WHERE key != ?")
+        .bind(RESTORE_RECEIPT).fetch_all(db).await.unwrap().into_iter().collect()
 }
 
 /// A table's rows, in a form that compares.
