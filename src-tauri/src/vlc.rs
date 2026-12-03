@@ -284,14 +284,6 @@ pub async fn launch_vlc(
     if launch_id <= *latest {
         return Err("The VLC request was superseded".into());
     }
-    *latest = launch_id;
-    // Only one playback session at a time.
-    if let Some(prev) = state.current.lock().map_err(|e| e.to_string())?.take() {
-        if let Ok(mut child) = prev.lock() {
-            let _ = child.kill();
-        }
-    }
-
     let port = pick_port();
     let password = random_password();
     let mut cmd = Command::new(&vlc);
@@ -301,6 +293,7 @@ pub async fn launch_vlc(
         cmd.arg(format!("--sub-file={sub}"));
     }
     let child = cmd
+        .arg("--no-one-instance")
         .arg("--fullscreen")
         .arg("--play-and-exit")
         .arg(format!("--start-time={start_time}"))
@@ -315,10 +308,16 @@ pub async fn launch_vlc(
         .map_err(|e| format!("Failed to launch VLC: {e}"))?;
 
     let child = Arc::new(Mutex::new(child));
-    *state.current.lock().map_err(|e| e.to_string())? = Some(child.clone());
+    let prev = state.current.lock().map_err(|e| e.to_string())?.replace(child.clone());
 
     let auth = base64(format!(":{password}").as_bytes());
     *state.http.lock().map_err(|e| e.to_string())? = Some((port, auth.clone()));
+    *latest = launch_id;
+    if let Some(prev) = prev {
+        if let Ok(mut child) = prev.lock() {
+            let _ = child.kill();
+        }
+    }
     drop(latest);
     tauri::async_runtime::spawn(async move {
         let mut last_time = start_time as f64;

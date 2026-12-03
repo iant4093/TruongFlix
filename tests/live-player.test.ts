@@ -8,6 +8,7 @@ import {
   goLive,
   initPlayerEvents,
   playLive,
+  playInVlc,
   seekLive,
   setSleepTimer,
 } from '../src/services/player';
@@ -103,6 +104,16 @@ it('opens live sources with their headers and a distinct session, without librar
   );
   expect(db.getSelectedSubtitlePath).not.toHaveBeenCalled();
   expect(db.recordProgress).not.toHaveBeenCalled();
+});
+
+it('stops VLC before a live channel opens', async () => {
+  await playInVlc({ type: 'movie', id: 1, filePath: '/video.mkv', startTime: 0, label: 'Film' });
+  expect(useLibraryStore.getState().playback.active).toBe(true);
+  await playLive(match);
+  const commands = vi.mocked(invoke).mock.calls.map(([name]) => name);
+  expect(commands).toContain('stop_vlc');
+  expect(commands.indexOf('stop_vlc')).toBeLessThan(commands.indexOf('player_open'));
+  expect(useLibraryStore.getState().playback.active).toBe(false);
 });
 
 it('counts live viewing separately and ignores stale player events', async () => {

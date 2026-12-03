@@ -105,6 +105,20 @@ describe('the page over the video at playback start', () => {
     await opening;
     expect(useLibraryStore.getState().playback.active).toBe(false);
   });
+
+  it('keeps the previous VLC session active and tracks its exit when a replacement fails', async () => {
+    useLibraryStore.setState({ reload: vi.fn(async () => {}) });
+    await playInVlc(target);
+    const launch = vi.mocked(invoke).mock.calls.find(([command]) => command === 'launch_vlc')?.[1] as { launchId: number };
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'launch_vlc') throw new Error('The new file was removed');
+    });
+    await playInVlc({ ...target, id: target.id + 1 });
+    handlers.get('vlc-progress')!({ payload: { launch_id: launch.launchId, media_type: 'movie', media_id: movie.id, time: 35, length: 300 } });
+    expect(useLibraryStore.getState().playback).toMatchObject({ active: true, id: movie.id, time: 35 });
+    handlers.get('vlc-exited')!({ payload: { launch_id: launch.launchId, media_type: 'movie', media_id: movie.id, final_time: 35, length: 300 } });
+    expect(useLibraryStore.getState().playback.active).toBe(false);
+  });
 });
 
 describe('controls while going full screen', () => {

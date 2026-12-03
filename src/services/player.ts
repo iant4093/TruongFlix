@@ -301,6 +301,7 @@ function countWatchTime(type: PlayableType, id: number, time: number, speed = 1)
  */
 let playingFor: number | undefined;
 let vlcSession: { intent: number; profileId?: number } | null = null;
+let pendingVlc: number | null = null;
 
 async function flushWatchTime() {
   const seconds = pendingSeconds;
@@ -363,8 +364,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       store.toast(blockedMessage(profile, limit.blocked), 'error');
       return;
     }
-    playingFor = profileId;
-    vlcSession = { intent, profileId };
+    pendingVlc = intent;
     await invoke('launch_vlc', {
       launchId: intent,
       filePath: sourcePath,
@@ -374,10 +374,14 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       vlcPath: store.settings.vlc_executable_path || null,
       subtitlePath,
     });
-    if (intent !== playbackIntent || vlcSession?.intent !== intent) {
-      await invoke('stop_vlc', { through: intent });
+    if (intent !== playbackIntent || pendingVlc !== intent) {
+      await closeVlcThrough(intent);
       return;
     }
+    void flushWatchTime();
+    tick = null;
+    playingFor = profileId;
+    vlcSession = { intent, profileId };
     store.setPlayback({ active: true, type: target.type, id: target.id, time: target.startTime, length: 0 });
     store.setHover(null);
     store.toast(
@@ -385,8 +389,9 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       'info',
     );
   } catch (e) {
-    if (vlcSession?.intent === intent) vlcSession = null;
     if (intent === playbackIntent) store.toast(errorMessage(e), 'error');
+  } finally {
+    if (pendingVlc === intent) pendingVlc = null;
   }
 }
 
@@ -402,7 +407,22 @@ export function playEpisode(ep: EpisodeRow, series: { title: string }) {
 }
 
 export async function stopPlayback() {
-  await invoke('stop_vlc', { through: ++playbackIntent });
+  await closeVlcThrough(++playbackIntent);
+}
+
+async function closeVlcThrough(through: number) {
+  if (pendingVlc !== null && pendingVlc <= through) pendingVlc = null;
+  try {
+    await invoke('stop_vlc', { through });
+  } finally {
+    if (vlcSession && vlcSession.intent <= through) {
+      vlcSession = null;
+      useLibraryStore.getState().setPlayback({ active: false, type: null, id: null, time: 0, length: 0 });
+      void flushWatchTime();
+      tick = null;
+      playingFor = undefined;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,10 +498,9 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
   }
   if (intent !== playbackIntent) return;
   if (store.activeProfile && store.activeProfile.maturity !== 'all' && !describe(target).itemKey) return;
-  if (vlcSession) {
-    vlcSession = null;
-    void invoke('stop_vlc', { through: intent - 1 }).catch(() => {});
-    store.setPlayback({ active: false, type: null, id: null, time: 0, length: 0 });
+  if (vlcSession || pendingVlc !== null) {
+    await closeVlcThrough(intent - 1).catch(() => {});
+    if (intent !== playbackIntent) return;
   }
   playingFor = store.activeProfile?.id;
   const generation = ++openGeneration;
@@ -656,6 +675,10 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   await flushLiveTime();
   const current = useLibraryStore.getState();
   if (intent !== playbackIntent || current.playerPrompt) return;
+  if (vlcSession || pendingVlc !== null) {
+    await closeVlcThrough(intent - 1).catch(() => {});
+    if (intent !== playbackIntent) return;
+  }
   tick = null;
   liveTick = null;
   noteUserActivity();
@@ -1260,7 +1283,7 @@ export async function initPlayerEvents() {
       const profile = state.activeProfile;
       if (profile?.id === previous.activeProfile?.id && profile?.maturity === previous.activeProfile?.maturity) return;
       void closeBuiltin();
-      if (vlcSession || previous.playback?.active) void stopPlayback().catch(() => {});
+      if (vlcSession || pendingVlc !== null || previous.playback?.active) void stopPlayback().catch(() => {});
       if (previous.cast) void import('./cast').then(({ stopCasting }) => stopCasting()).catch(() => {});
     })),
     // Keep the screen from dimming and locking on its own while something plays.
@@ -1291,6 +1314,7 @@ export async function initPlayerEvents() {
       store.setPlayback({ active: false, type: null, id: null, time: 0, length: 0 });
       const saved = flushWatchTime();
       tick = null;
+      playingFor = undefined;
       try {
         await recordProgress(payload.media_type, payload.media_id, payload.final_time, payload.length, session.profileId);
       } catch (e) {
