@@ -721,7 +721,7 @@ it('importing a playlist again takes over an empty playlist of its name instead 
   expect(createPlaylist).not.toHaveBeenCalled();
 });
 
-it('appends only the recovered song when a partial playlist import is retried', async () => {
+it('appends the recovered song even if a previously imported track was removed', async () => {
   const requests = songBackend((request) => songJob(request, {}));
   useMusicPlayer.setState({ api: {} as never, library: { tracks: [], albums: [], artists: [], playlists: [{ id: 77, name: 'Road trip', trackIds: [99, 12], updatedAt: 0 }] } });
   const id = addImport({ source: 'list', id: 'retry', name: 'Road trip', owner: null, cover: null, total: null,
@@ -731,13 +731,12 @@ it('appends only the recovered song when a partial playlist import is retried', 
     return { imports: { ...state.imports, [id]: {
       ...entry,
       playlistId: 77,
-      songs: [{ ...entry.songs[0], state: 'owned', trackId: 12, inPlaylist: true }, { ...entry.songs[1], state: 'failed' }],
+      songs: [{ ...entry.songs[0], state: 'done', trackId: 12, inPlaylist: true }, { ...entry.songs[1], state: 'failed' }],
     } } };
   });
   await startImport(id);
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   scan.files = new Map([
-    ['C:/Music/Moonlight.flac', { id: 12, mtime: 0, size: 1 }],
     ['C:/Music/Damage.flac', { id: 13, mtime: 0, size: 1 }],
   ]);
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Damage.flac' }));

@@ -100,6 +100,7 @@ export const MUSIC_SCHEMA = [
 
 /** Columns added to music tables after they first shipped. */
 const MUSIC_ADDED_COLUMNS: Record<string, [string, string][]> = {
+  music_missing: [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER']],
   // Which service answered ('kugou' | 'netease' | 'lrclib' | 'none'), and which version of the
   // lookup asked (rows from an older one are looked up again once).
   music_lyrics_cache: [
@@ -383,7 +384,8 @@ async function rememberMissing(db: Database, tracks: SongRef[], list: string, id
   for (const t of tracks) {
     await db.execute(
       `INSERT INTO music_missing (file_path, file_size, removed_at, state) VALUES ($1, $2, $3, $4)
-       ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, state = excluded.state`,
+       ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, state = excluded.state
+       WHERE music_missing.restore_path IS NULL`,
       [t.file_path, t.file_size, now, JSON.stringify(states.get(t.id))],
     );
   }
@@ -439,25 +441,42 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
   }
 }
 
-/**
- * Songs that came back (at the same path, or with the same file name and size elsewhere) get back
- * what they had when their files went missing: plays, favourites, their places in playlists that
- * still exist, and a pinned album. Call after `upsertMusicFiles` with the files just added.
- */
-export async function restoreMissingMusic(added: { file_path: string; file_size: number }[], now = Date.now()): Promise<number> {
+type MusicRecoveryFile = Pick<MusicFile, 'file_path' | 'file_size' | 'mtime'>;
+
+/** Binds a checkpoint before indexing a returning song, so retries can find it afterward. */
+export async function stageMissingMusic(added: MusicRecoveryFile[], now = Date.now()) {
+  if (!added.length) return;
+  const db = await musicDb();
+  const checkpoints = await db.select<{ file_path: string; file_size: number | null; restore_path: string | null }[]>(
+    'SELECT file_path, file_size, restore_path FROM music_missing WHERE removed_at >= $1', [now - MISSING_KEEP_MS],
+  );
+  if (!checkpoints.length) return;
+  const reserved = new Set(checkpoints.map((row) => row.restore_path));
+  const findMissing = missingFileMatcher(checkpoints.filter((row) => !row.restore_path));
+  for (const file of added) {
+    if (reserved.has(file.file_path)) continue;
+    const hit = findMissing(file);
+    if (!hit) continue;
+    await db.execute('UPDATE music_missing SET restore_path = $2, restore_size = $3, restore_mtime = $4 WHERE file_path = $1 AND restore_path IS NULL',
+      [hit.file_path, file.file_path, file.file_size, file.mtime]);
+    reserved.add(file.file_path);
+  }
+}
+
+/** Replays pending recovery for files this scan actually saw, including already-indexed tracks. */
+export async function restoreMissingMusic(seen: ReadonlySet<string>, now = Date.now()): Promise<number> {
   const db = await musicDb();
   await db.execute('DELETE FROM music_missing WHERE removed_at < $1', [now - MISSING_KEEP_MS]);
-  if (!added.length) return 0;
-  const missing = await db.select<{ file_path: string; file_size: number | null; state: string }[]>('SELECT file_path, file_size, state FROM music_missing');
-  if (!missing.length) return 0;
-  const findMissing = missingFileMatcher(missing);
+  if (!seen.size) return 0;
+  const pending = await db.select<{ file_path: string; restore_path: string; state: string; id: number; album_id: number }[]>(
+    `SELECT m.file_path, m.restore_path, m.state, t.id, t.album_id FROM music_missing m
+     JOIN music_tracks t ON t.file_path = m.restore_path AND t.file_size = m.restore_size
+       AND t.file_mtime = m.restore_mtime`,
+  );
   const generations = new Map<string | undefined, boolean>([[undefined, true]]);
   let restored = 0;
-  for (const f of added) {
-    const hit = findMissing(f);
-    if (!hit) continue;
-    const [track] = await db.select<{ id: number; album_id: number }[]>('SELECT id, album_id FROM music_tracks WHERE file_path = $1', [f.file_path]);
-    if (!track) continue;
+  for (const hit of pending) {
+    if (!seen.has(hit.restore_path)) continue;
     let state: Partial<MissingSong> = {};
     try {
       state = JSON.parse(hit.state) as MissingSong;
@@ -466,7 +485,7 @@ export async function restoreMissingMusic(added: { file_path: string; file_size:
     }
     const generation = state.recoveryGeneration;
     if (!generations.has(generation)) generations.set(generation, await sameRecoveryGeneration(generation));
-    if (generations.get(generation)) await applySongState(db, track, state);
+    if (generations.get(generation)) await applySongState(db, hit, state);
     await db.execute('DELETE FROM music_missing WHERE file_path = $1', [hit.file_path]);
     restored++;
   }

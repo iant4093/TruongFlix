@@ -494,6 +494,11 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
                 .map_err(sql_error)?;
         }
     }
+    // Omitted local history and old free pages do not count toward the portable file's limit.
+    let free_pages: i64 = sqlx::query_scalar("PRAGMA freelist_count").fetch_one(&mut output).await.map_err(sql_error)?;
+    if free_pages > 0 {
+        sqlx::query("VACUUM").execute(&mut output).await.map_err(sql_error)?;
+    }
     output.close().await.map_err(|error| error.to_string())?;
     check_file(temp.path())?;
     temp.as_file()

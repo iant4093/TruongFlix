@@ -183,11 +183,15 @@ describe('window-storage preferences', () => {
 
   it('puts them back after a restore, and reports folders to relink', async () => {
     restoreResult.value = { local: { 'tf-music-volume': '0.4', 'tf-pin-lockouts': '{"x":1}' }, missing: ['/Volumes/Old'] };
-    const written = new Map<string, string>();
-    const restored = await finishRestore({ setItem: (k, v) => void written.set(k, v) });
-    expect(Object.fromEntries(written)).toEqual({ 'tf-music-volume': '0.4' });
+    const written = new Map([['truongflix:playlist-imports', '{"playlistId":1}'], ['tf-track-langs', '{}']]);
+    const restored = await finishRestore({
+      setItem: (key, value) => void written.set(key, value),
+      removeItem: (key) => void written.delete(key),
+    });
+    expect(Object.fromEntries(written)).toEqual({ 'tf-music-volume': '0.4', 'tf-track-langs': '{}' });
     expect(restored?.missing).toEqual(['/Volumes/Old']);
     expect(restoredMessage(restored!)).toMatch(/1 folder isn’t on this computer/);
     expect(restoredMessage({ local: {}, missing: [] })).toBe('TruongFlix backup restored');
   });
+
 });

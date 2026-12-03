@@ -45,6 +45,22 @@ fn no_extras() -> Extras {
 }
 
 #[tokio::test]
+async fn snapshot_discards_pages_freed_by_local_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = fixture(dir.path()).await;
+    sqlx::query("INSERT INTO trash VALUES ('/trash', '[]', hex(zeroblob(4000000)))")
+        .execute(&mut db).await.unwrap();
+    let file = dir.path().join("portable.truongflix-backup");
+    snapshot(&dir.path().join(DB), &file, &no_extras()).await.unwrap();
+    assert!(fs::metadata(&file).unwrap().len() < 1_000_000);
+
+    let mut saved = connect(&file, true, false).await.unwrap();
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM profiles")
+        .fetch_all(&mut saved).await.unwrap();
+    assert_eq!(names, ["Saved profile"]);
+}
+
+#[tokio::test]
 async fn restores_a_live_snapshot_with_relinked_paths_and_preserves_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();

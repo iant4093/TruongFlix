@@ -219,6 +219,27 @@ describe('music', () => {
     expect(await conn.select<{ n: number }[]>('SELECT COUNT(*) AS n FROM music_missing')).toEqual([{ n: 0 }]);
   });
 
+  it('recovers a favourite on the next scan if the returning song was already indexed', async () => {
+    const { music, mdb, pl } = await setup();
+    disk.songs.delete(paths[1]);
+    await music.runMusicScan({ quiet: true });
+    await conn.execute("CREATE TRIGGER interrupt_music_recovery BEFORE INSERT ON music_favourites BEGIN SELECT RAISE(ABORT, 'Interrupted scan'); END");
+    disk.songs.set(paths[1], song(paths[1], 2));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await music.runMusicScan({ quiet: true });
+    log.mockRestore();
+    const findSong = (tracks: Awaited<ReturnType<typeof mdb.loadMusic>>['tracks']) => tracks.find((t) => t.title === 'Song 2');
+    expect(findSong((await mdb.loadMusic(1)).tracks)?.favourite).toBe(false);
+
+    await conn.execute('DROP TRIGGER interrupt_music_recovery');
+    await music.runMusicScan({ quiet: true });
+    const restored = await mdb.loadMusic(1);
+    const track = findSong(restored.tracks);
+    expect(track?.favourite).toBe(true);
+    expect(restored.playlists.find((p) => p.id === pl.id)?.trackIds[1]).toBe(track?.id);
+    expect(await conn.select('SELECT file_path FROM music_missing')).toEqual([]);
+  });
+
   it('puts a song back at the end of a playlist that changed meanwhile, and not into a deleted one', async () => {
     const { music, mdb, pl } = await setup();
     const other = await mdb.createPlaylist(1, 'Other', [(await mdb.loadMusic(1)).tracks.find((t) => t.title === 'Song 1')!.id]);

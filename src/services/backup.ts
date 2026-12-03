@@ -62,7 +62,7 @@ export function finishRestore(storage: Pick<Storage, 'setItem'> & Partial<Pick<S
       const value = restored.local?.[key];
       try {
         if (typeof value === 'string') storage.setItem(key, value);
-        else if (restored.clearLocal) storage.removeItem?.(key);
+        else if (restored.clearLocal || key === 'truongflix:playlist-imports') storage.removeItem?.(key);
       } catch {
         // Storage full: that preference starts fresh.
       }

@@ -1183,9 +1183,6 @@ async function finish(id: string) {
     const ids = playable.flatMap((song) => song.trackId != null ? [song.trackId] : []);
     if (!ids.length) return;
     const playlists = await mdb.listPlaylists(profile);
-    if (now.playlistId != null && playlists.some((p) => p.id === now.playlistId) && playable.some((s) => s.state === 'done' && s.trackId == null)) {
-      throw new Error('Some tracks from the earlier import could not be found. The existing playlist was kept.');
-    }
     // Importing the same playlist again (its link again, or its full CSV after the first part
     // from a page that showed only that) updates the playlist an earlier import of it made,
     // rather than adding a second. Another playlist that only shares its name is left alone.
@@ -1199,7 +1196,9 @@ async function finish(id: string) {
     const target = now.playlistId != null && playlists.some((x) => x.id === now.playlistId) ? now.playlistId : (earlier ?? empty ?? null);
     let playlistId: number | null = target;
     if (target != null && target === now.playlistId) {
-      const newIds = playable.flatMap((song) => !song.inPlaylist && song.trackId != null ? [song.trackId] : []);
+      const ready = playable.filter((song) => !song.inPlaylist);
+      if (ready.some((song) => song.trackId == null)) throw new Error('Some newly downloaded tracks could not be found. Try the import again after scanning Music.');
+      const newIds = ready.flatMap((song) => song.trackId != null ? [song.trackId] : []);
       if (newIds.length) await mdb.appendImportedTracks(profile, target, newIds);
     } else if (target != null) {
       await mdb.setPlaylistTracks(profile, target, ids);

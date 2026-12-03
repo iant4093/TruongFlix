@@ -361,9 +361,11 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     }
     const newFiles = res.changed.filter((f) => !index.has(f.file_path));
     const added = newFiles.length;
+    const recoveredAt = Date.now();
+    await mdb.stageMissingMusic(newFiles, recoveredAt);
     await mdb.upsertMusicFiles(res.changed, Date.now(), dirs);
     // Songs deleted before and now back get their plays, favourites and playlist places back.
-    const restored = await mdb.restoreMissingMusic(newFiles);
+    const restored = await mdb.restoreMissingMusic(seen, recoveredAt);
     if (roots.length && !offline.length) writeMatchVersion();
     const heldNow = new Map<string, number>();
     const gone = goneMusicPaths(scopedPaths(), seen, dirs, offline, res.unreadable ?? [], !!opts.force, ids, knownIds, { before: knownFolder.held, now: heldNow });

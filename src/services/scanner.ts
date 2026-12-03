@@ -372,7 +372,7 @@ export async function runScan(opts: ScanOptions = {}) {
 
     if (kindChanged) await db.pruneAfterDeletes();
     // Titles appear while matching (throttled), then one final reload — skipped when nothing changed.
-    if (todo.length || removed || organized || back.length) await reloads.flush();
+    if (todo.length || removed || organized || back.length || moved.length) await reloads.flush();
     else reloads.cancel();
 
     // IMDb ratings: refreshed daily, or right away when new titles arrived. Failures never fail the scan.
