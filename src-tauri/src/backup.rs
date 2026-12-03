@@ -209,7 +209,13 @@ struct Extras {
     local: BTreeMap<String, String>,
     /// Where playlist covers are; `None` carries none.
     art_dir: Option<PathBuf>,
+    /// Windows Credential Manager data encrypted for the current user, in a local recovery only.
+    #[cfg(windows)]
+    recovery_credentials: Option<Vec<u8>>,
 }
+
+#[cfg(windows)]
+mod recovery_credentials;
 
 fn main_window(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
@@ -462,6 +468,11 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         ("made_at", made.to_string()),
     ] {
         sqlx::query("INSERT INTO backup_meta (key, value) VALUES (?, ?)").bind(key).bind(value).execute(&mut output).await.map_err(sql_error)?;
+    }
+    #[cfg(windows)]
+    if let Some(credentials) = &extras.recovery_credentials {
+        sqlx::query("INSERT INTO backup_meta (key, value) VALUES ('recovery_credentials', ?)")
+            .bind(credentials).execute(&mut output).await.map_err(sql_error)?;
     }
     let local: Vec<(&String, &String)> = carried_local(&extras.local).collect();
     for (key, value) in local {
@@ -747,7 +758,7 @@ pub async fn backup_export(
     } else {
         None
     };
-    let extras = Extras { secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)) };
+    let extras = Extras { secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)), ..Default::default() };
     snapshot(&dir.join(DB), &path, &extras).await
 }
 
@@ -1068,6 +1079,24 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     } else {
         RestoreContext::default()
     };
+    #[cfg(windows)]
+    let (restore_credentials, previous_credentials) = {
+        let restore = if context.recovery {
+            let protected: Option<Vec<u8>> = sqlx::query_scalar("SELECT value FROM backup_meta WHERE key = 'recovery_credentials'")
+                .fetch_optional(&mut source).await.map_err(sql_error)?;
+            protected.map(recovery_credentials::open).transpose()?
+        } else {
+            None
+        };
+        let previous = match crate::secrets::stored_values() {
+            Ok(values) => Some(recovery_credentials::seal(&values)?),
+            Err(error) if info.secrets || restore.is_some() => {
+                return Err(format!("Could not save your current Windows credentials before restoring. {error}"));
+            }
+            Err(_) => None,
+        };
+        (restore, previous)
+    };
     let live = dir.join(DB);
     let mut dest = connect(&live, false, false)
         .await
@@ -1078,11 +1107,13 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     // `''`, since `key NOT IN (NULL)` would match no key at all).
     let feature_kept = kept_feature_settings(&plans);
     let feature_kept = if feature_kept.is_empty() { "''".to_string() } else { sql_list(&feature_kept) };
-    // The local recovery file keeps the database's previous values. The OS keychain is untouched.
+    // Keep database values and, on Windows, the protected per-user credential snapshot.
     snapshot(&live, &dir.join(RECOVERY), &Extras {
         secrets: Some(BTreeMap::new()),
         local: context.preferences,
         art_dir: art_dir.map(Path::to_path_buf),
+        #[cfg(windows)]
+        recovery_credentials: previous_credentials,
     })
         .await
         .map_err(|error| format!("Could not save your current data before restoring. {error}"))?;
@@ -1170,6 +1201,17 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("Could not restore {table}: {error}"))?;
+    }
+    #[cfg(windows)]
+    if let Some(credentials) = restore_credentials {
+        // The normal startup migration consumes these rows and verifies the vault write. Empty
+        // rows clear credentials that were absent and that the now-reversed import introduced.
+        for &key in crate::secrets::KEYS {
+            sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)")
+                .bind(key)
+                .bind(credentials.get(key).map(String::as_str).unwrap_or_default())
+                .execute(&mut *tx).await.map_err(sql_error)?;
+        }
     }
     let songs_restored = tables.iter().zip(&plans).any(|(table, plan)| *table == "music_tracks" && plan.columns().is_some());
     if let Some(art_dir) = art_dir.filter(|_| songs_restored) {

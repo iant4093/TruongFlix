@@ -447,7 +447,7 @@ async fn a_whole_setup_moves_to_a_new_computer_with_passwords_and_keys() {
     }
     db.close().await.unwrap();
     let file = old.path().join("Setup.truongflix-backup");
-    let extras = Extras { secrets: Some(keychain("a")), local: local_storage("a"), art_dir: Some(old.art.clone()) };
+    let extras = Extras { secrets: Some(keychain("a")), local: local_storage("a"), art_dir: Some(old.art.clone()), ..Default::default() };
     snapshot(&old.path().join(DB), &file, &extras).await.unwrap();
 
     // A computer TruongFlix was just installed on: nothing set up, an empty keychain.
@@ -570,6 +570,18 @@ async fn recovery_restores_the_previous_credentials_and_webview_preferences() {
     let pending = original.path().join(PENDING);
     apply_restore(original.path(), &pending, &[], None).await.unwrap();
     let recovery = original.path().join(RECOVERY);
+    #[cfg(windows)]
+    {
+        let mut db = connect(&recovery, false, false).await.unwrap();
+        let credentials = BTreeMap::from([
+            ("omdb_api_key".into(), "previous-vault-value".into()),
+            ("soulseek_username".into(), "shadowed-by-local-db".into()),
+        ]);
+        let protected = recovery_credentials::seal(&credentials).unwrap();
+        sqlx::query("UPDATE backup_meta SET value = ? WHERE key = 'recovery_credentials'")
+            .bind(protected).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
+    }
     stage_with_context(original.path(), &recovery, vec![], RestoreContext { recovery: true, preferences: BTreeMap::new() }).await.unwrap();
     let restored = apply_restore(original.path(), &pending, &[], None).await.unwrap();
     assert!(restored.clear_local);
@@ -577,7 +589,13 @@ async fn recovery_restores_the_previous_credentials_and_webview_preferences() {
     let mut db = connect(&original.path().join(DB), true, false).await.unwrap();
     let credentials = settings_of(&mut db).await;
     assert_eq!(credentials.get("soulseek_username").map(String::as_str), Some("local-account"));
+    #[cfg(not(windows))]
     assert!(!credentials.contains_key("soulseek_password"));
+    #[cfg(windows)]
+    {
+        assert_eq!(credentials.get("soulseek_password").map(String::as_str), Some(""));
+        assert_eq!(credentials.get("omdb_api_key").map(String::as_str), Some("previous-vault-value"));
+    }
 }
 
 #[tokio::test]
