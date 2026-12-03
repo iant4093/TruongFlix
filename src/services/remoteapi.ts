@@ -212,7 +212,7 @@ function allowedTitle(items: MediaItem[], episodes: EpisodeRow[], type: 'movie' 
 
 /** Whether the profile may see a movie or an episode (via its show's rating), reading just that row. */
 async function allowedRow(profile: Profile, type: 'movie' | 'episode', id: number) {
-  if (!Number.isFinite(id)) return false;
+  if (!Number.isFinite(id)) return null;
   const conn = await db.getDb();
   const rows = await conn.select<{ certification: string | null }[]>(
     type === 'movie'
@@ -220,7 +220,7 @@ async function allowedRow(profile: Profile, type: 'movie' | 'episode', id: numbe
       : 'SELECT s.certification FROM episodes e JOIN tv_series s ON s.id = e.series_id WHERE e.id = $1',
     [id],
   );
-  if (!rows.length) return false;
+  if (!rows.length) return null;
   return allowedForMaturity({ certification: rows[0].certification || null } as MediaItem, profile.maturity);
 }
 
@@ -626,7 +626,9 @@ async function offlineStart(caller: Caller, profile: Profile, type: 'movie' | 'e
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   if (profile.daily_limit || profile.bedtime) throw new ApiError(403, 'Downloads aren’t available on profiles with a daily limit or bedtime.');
-  if (!(await allowedRow(profile, type, id))) throw new ApiError(404, 'Not found');
+  const allowed = await allowedRow(profile, type, id);
+  if (allowed === false) throw new ApiError(403, 'This title is restricted on this profile.');
+  if (allowed == null) throw new ApiError(404, 'Not found');
   replaceOwn(caller, 'offline');
   const token = key();
   sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'offline' });
@@ -648,7 +650,10 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   // saving it undid whatever happened since (finishing the film on the PC un-finished it).
   const sameTitle = !!stream && stream.profile === profile.id && stream.type === type && stream.id === id;
   const still = sameTitle && stream!.lastTime != null && Math.abs(time - stream!.lastTime) < 1;
-  if (!still && (newer == null || newer <= at)) await db.recordProgress(type, id, time, duration, profile.id);
+  if (!still && (newer == null || newer <= at)) {
+    await db.recordProgress(type, id, time, duration, profile.id);
+    if (useLibraryStore.getState().activeProfile?.id === profile.id) useLibraryStore.getState().patchProgress(type, id, time, duration);
+  }
   // Watch time counts toward daily limits; credit no more than the real time since the last report.
   let watched = 0;
   if (stream && sameTitle) {
@@ -670,8 +675,6 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
     const meta = watchMeta(body.type, body.id) ?? { title: '', series_id: null, series_title: null, genres: [], season: null, episode: null, poster: null };
     await db.logWatchTime(body.type, body.id, Math.min(body.watched, 120), meta, profile.id);
   }
-  // Keep the desktop app's rows current when the same profile is open there.
-  if (!still && useLibraryStore.getState().activeProfile?.id === profile.id) useLibraryStore.getState().patchProgress(type, id, time, duration);
   const st = await limitStatus(profile);
   // A limit reached during playback stops the stream here too, not just in the browser.
   if (st.blocked) for (const [token, s] of [...sessions]) if (s.profile === profile.id) stopStream(token);

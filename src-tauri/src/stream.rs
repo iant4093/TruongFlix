@@ -254,6 +254,16 @@ struct Job {
 }
 
 impl Job {
+    fn can_encode_segment(&self, segment: u32) -> bool {
+        let Some(requested) = &self.requested else { return false };
+        let oldest = requested.load(Ordering::Acquire).saturating_sub(BUFFER_BEHIND_SEGS);
+        !self.cancel.load(Ordering::Acquire)
+            && !self.done.load(Ordering::Acquire)
+            && self.error.lock().unwrap().is_none()
+            && segment >= self.start_seg.max(oldest)
+            && segment <= self.frontier.load(Ordering::Acquire).saturating_add(LOOKAHEAD_SEGS)
+    }
+
     fn request_segment(&self, segment: u32) {
         if let Some(requested) = &self.requested {
             requested.fetch_max(segment, Ordering::AcqRel);
@@ -1156,17 +1166,9 @@ async fn serve_segment(conn: &mut TcpStream, token: &str, idx: u32, head_only: b
                 st.touched = Instant::now();
                 {
                     let plan = st.hls.clone().unwrap();
-                    let active_covers = st.job.as_ref().is_some_and(|j| {
-                        !j.cancel.load(Ordering::Acquire)
-                            && !j.done.load(Ordering::Acquire)
-                            && j.error.lock().unwrap().is_none()
-                            && idx >= j.start_seg
-                            && idx <= j.frontier.load(Ordering::Acquire).saturating_add(LOOKAHEAD_SEGS)
-                    });
-                    if active_covers {
-                        if our_job.is_none() {
-                            our_job = st.job.as_ref().map(|j| j.id.clone());
-                        }
+                    if let Some(job) = st.job.as_ref().filter(|job| job.can_encode_segment(idx)) {
+                        job.request_segment(idx);
+                        our_job.get_or_insert_with(|| job.id.clone());
                         Step::Wait
                     } else if let Some(ref wanted_id) = our_job {
                         // We already bound to or spawned a job for this segment; inspect what happened to it.
@@ -2185,17 +2187,8 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
             "hls" => {
                 let plan = st.hls.clone().ok_or("Missing HLS plan")?;
                 let seg = hls_seg(&plan);
-                let covered = st.job.as_ref().is_some_and(|j| {
-                    !j.cancel.load(Ordering::Acquire)
-                        && !j.done.load(Ordering::Acquire)
-                        && j.error.lock().unwrap().is_none()
-                        && seg >= j.start_seg
-                        && seg <= j.frontier.load(Ordering::Acquire).saturating_add(LOOKAHEAD_SEGS)
-                });
-                if covered {
-                    if let Some(job) = &st.job {
-                        job.request_segment(seg);
-                    }
+                if let Some(job) = st.job.as_ref().filter(|job| job.can_encode_segment(seg)) {
+                    job.request_segment(seg);
                 } else if !cached {
                     let prev = st.job.take().map(|old| {
                         old.stop();
@@ -2457,7 +2450,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(job.frontier.load(Ordering::Acquire) > waiting);
+        let demand = waiting + BUFFER_BEHIND_SEGS + 1;
+        let cache_updated = Instant::now() + Duration::from_secs(15);
+        // Visit the intervening segments as a browser would, then seek behind the retained window.
+        while job.requested.as_ref().unwrap().load(Ordering::Acquire) < demand
+            && Instant::now() < cache_updated
+        {
+            let next = demand.min(job.frontier.load(Ordering::Acquire));
+            job.request_segment(next);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        while dir.path().join(format!("seg{waiting}.ts")).exists() && Instant::now() < cache_updated {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(job.can_encode_segment(demand));
+        assert!(!dir.path().join(format!("seg{waiting}.ts")).exists());
+        assert!(!job.can_encode_segment(waiting), "the old encode cannot replay an evicted segment");
         job.stop();
+        let replay = spawn_hls_job(&video, &opts, &plan, waiting, dir.path(), Some(job.done.clone())).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while !dir.path().join(format!("seg{waiting}.ts")).exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let regenerated = dir.path().join(format!("seg{waiting}.ts")).is_file();
+        replay.stop();
+        assert!(regenerated, "{:?}", replay.error.lock().unwrap());
     }
 
     /// `TRUONGFLIX_LIBMPV=…/libmpv-2.dll cargo test --lib -- --ignored real_audio_transcode`

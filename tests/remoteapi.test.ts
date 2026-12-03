@@ -5,6 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
+  lastWatchedAt: vi.fn(async () => null),
   recordProgress: vi.fn(async () => {}),
   logWatchTime: vi.fn(async () => {}),
   setMyList: vi.fn(async () => {}),
@@ -139,6 +140,10 @@ describe('browser API rules', () => {
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 2, type: 'movie', id: 1, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'episode', id: 99, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
     expect(db.recordProgress).not.toHaveBeenCalled();
+    vi.mocked(db.lastWatchedAt).mockResolvedValueOnce(2000);
+    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000 });
+    expect(db.recordProgress).not.toHaveBeenCalled();
+    expect(patchProgress).not.toHaveBeenCalled();
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 40, duration: 100 });
     expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 40, 100, 1);
     expect(patchProgress).toHaveBeenCalledWith('movie', 1, 40, 100);
@@ -463,7 +468,8 @@ describe('browser quality and downloads', () => {
   it('checks limits before offline viewing and credits its watch time', async () => {
     vi.mocked(limits.limitStatus).mockResolvedValueOnce({ blocked: 'bedtime', remaining: null });
     await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2 })).rejects.toMatchObject({ status: 403 });
-    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'movie', id: 1 })).rejects.toMatchObject({ status: 404 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'movie', id: 1 })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'episode', id: 99 })).rejects.toMatchObject({ status: 404 });
     const { token } = (await remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2 })) as { token: string };
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 5, token });
     expect(db.logWatchTime).toHaveBeenCalled();

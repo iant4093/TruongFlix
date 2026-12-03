@@ -36,7 +36,10 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate' && routes.includes(url.pathname)) {
     const network = fetch(request, { signal: timeout(4000) });
     event.waitUntil(network.then((page) => saveShell(page.clone())).catch(() => {}));
-    event.respondWith(network.catch(async () => (await (await caches.open(CACHE)).match(PAGE)) ?? Response.error()));
+    event.respondWith(network.catch(() => null).then(async (page) => {
+      if (page && page.status < 500) return page;
+      return (await (await caches.open(CACHE)).match(PAGE)) ?? page ?? Response.error();
+    }));
   } else if (url.pathname.startsWith('/assets/')) {
     event.respondWith(caches.open(CACHE).then(async (cache) => (await cache.match(request)) ?? fetch(request)));
   }

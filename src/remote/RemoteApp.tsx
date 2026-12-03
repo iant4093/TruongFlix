@@ -215,7 +215,7 @@ export default function RemoteApp() {
       }
     }).catch((error) => {
       if (cancelled) return;
-      if (error instanceof AuthError || error instanceof ApiStatusError) {
+      if (error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500)) {
         clearProfile();
         setOfflineProblem('Sign in to your PC again to view these downloads.');
       }

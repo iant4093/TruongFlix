@@ -24,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RemotePlayable, RemoteProfile, RemoteStream, RemoteSubStyle } from './types';
-import { api, ApiStatusError } from './api';
+import { api, ApiStatusError, AuthError } from './api';
 import { formatClock } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { isPlayerShortcut, playerControlTitles } from '../components/player/shortcuts';
@@ -248,7 +248,7 @@ export default function RemotePlayer({
       }
       streamToken.current = token;
     } catch (e) {
-      if (e instanceof ApiStatusError && e.status === 403) {
+      if (e instanceof AuthError || (e instanceof ApiStatusError && (e.status === 401 || e.status === 403))) {
         setLoading(false);
         setError(e.message);
         return null;
