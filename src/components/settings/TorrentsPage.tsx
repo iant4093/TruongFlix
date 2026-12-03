@@ -118,6 +118,7 @@ export default function TorrentsPage() {
     return { dl, ul, boundPort };
   }, [torrents]);
   const hasActiveTransfers = torrents.some((t) => t.inSession);
+  const canResume = torrents.some((t) => t.pendingPaused || (t.inSession && t.paused));
 
   const filtered = useMemo(() => {
     return torrents.filter((t) => {
@@ -238,12 +239,12 @@ export default function TorrentsPage() {
                 </span>
               </div>
             )}
-            {hasActiveTransfers && (
+            {(hasActiveTransfers || canResume) && (
               <>
-                <button type="button" onClick={() => void pauseAllTorrents()} className={BTN} title="Pause all active torrents">
+                <button type="button" disabled={!hasActiveTransfers} onClick={() => void pauseAllTorrents()} className={BTN} title="Pause all active torrents">
                   <Pause className="h-3.5 w-3.5" /> Pause All
                 </button>
-                <button type="button" onClick={() => void resumeAllTorrents()} className={BTN} title="Resume paused torrents">
+                <button type="button" disabled={!canResume} onClick={() => void resumeAllTorrents()} className={BTN} title="Resume paused torrents">
                   <Play className="h-3.5 w-3.5" /> Resume All
                 </button>
               </>

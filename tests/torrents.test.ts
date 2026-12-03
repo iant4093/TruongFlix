@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import * as db from '../src/services/db';
 import { play } from '../src/services/player';
-import { canStreamTorrent, isMusicFolder, isMusicTorrent, playTorrentByHash, pollTorrents, reapExpiredStreams, removeTorrent, resolvePlayablePathOrStream } from '../src/services/torrents';
+import { canStreamTorrent, isMusicFolder, isMusicTorrent, pauseAllTorrents, playTorrentByHash, pollTorrents, reapExpiredStreams, removeTorrent, resolvePlayablePathOrStream, resumeAllTorrents } from '../src/services/torrents';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { PlayerSession, TorrentRecord, TorrentStatus } from '../src/types/media';
 import { movie, torrentRecord, torrentStatus } from './fixtures';
@@ -33,6 +33,25 @@ beforeEach(() => {
 });
 
 describe('torrent playback and completion', () => {
+  it('pauses resolving magnets durably and resumes them without a native handle', async () => {
+    record.file_paths = '[]';
+    live = [torrentStatus({ state: 'resolving', finished: false, files: [] })];
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'torrent_list') return live as never;
+      if (cmd === 'torrent_action' && (args as { action: string }).action === 'pause_pending') live = [];
+      if (cmd === 'torrent_add') return torrentStatus({ state: 'resolving', finished: false, files: [] }) as never;
+      return undefined as never;
+    });
+    vi.mocked(db.updateTorrentRecord).mockImplementation(async (_hash, patch) => {
+      if (patch.pending_add) record.pending_add = JSON.stringify(patch.pending_add);
+    });
+    await pauseAllTorrents();
+    expect(invoke).toHaveBeenCalledWith('torrent_action', { infoHash: record.info_hash, action: 'pause_pending' });
+    expect(JSON.parse(record.pending_add!)).toMatchObject({ paused: true });
+    expect(useLibraryStore.getState().torrents[0]).toMatchObject({ inSession: false, pendingPaused: true });
+    await resumeAllTorrents();
+    expect(invoke).toHaveBeenCalledWith('torrent_add', { req: expect.objectContaining({ paused: false }) });
+  });
   it.each(['stop on complete', 'ratio limit', 'time limit'])('keeps range streaming alive at the %s boundary', async (policy) => {
     useLibraryStore.setState({ playerSession: session });
     if (policy === 'stop on complete') record.delete_on_complete = 1;

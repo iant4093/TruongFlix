@@ -240,6 +240,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             startup_autoplay,
             background::background_mode_set,
+            background::background_paused_magnets,
             backup::backup_export,
             backup::backup_inspect,
             backup::backup_stage_restore,

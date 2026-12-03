@@ -599,27 +599,35 @@ async function restartMagnet(record: TorrentRecord) {
   await db.updateTorrentRecord(record.info_hash, { save_path: status.output_folder });
 }
 
-export async function pauseTorrent(infoHash: string) {
-  const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === infoHash);
+async function pauseTransfer(infoHash: string, item?: TorrentItem, record?: TorrentRecord) {
   if (item?.state === 'resolving') {
-    const record = (await db.listTorrentRecords()).find((t) => t.info_hash === infoHash);
     const add = record && requestedAdd(record);
     if (add) await db.updateTorrentRecord(infoHash, { pending_add: { ...add, paused: true } });
     await invoke('torrent_action', { infoHash, action: 'pause_pending' });
   } else {
     await invoke('torrent_action', { infoHash, action: 'pause' });
   }
+}
+
+async function resumeTransfer(infoHash: string, item?: TorrentItem, record?: TorrentRecord) {
+  if (record && requestedAdd(record) && (!item?.inSession || (item.state === 'error' && !item.files.length))) {
+    await restartMagnet(record);
+  } else {
+    await invoke('torrent_action', { infoHash, action: 'resume' });
+  }
+}
+
+export async function pauseTorrent(infoHash: string) {
+  const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === infoHash);
+  const record = item?.state === 'resolving' ? (await db.listTorrentRecords()).find((t) => t.info_hash === infoHash) : undefined;
+  await pauseTransfer(infoHash, item, record);
   await pollTorrents();
 }
 
 export async function resumeTorrent(infoHash: string) {
   const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === infoHash);
   const record = (await db.listTorrentRecords()).find((t) => t.info_hash === infoHash);
-  if (record && requestedAdd(record) && (!item?.inSession || (item.state === 'error' && !item.files.length))) {
-    await restartMagnet(record);
-  } else {
-    await invoke('torrent_action', { infoHash, action: 'resume' });
-  }
+  await resumeTransfer(infoHash, item, record);
   await pollTorrents();
   scheduleAdaptivePoll();
 }
@@ -727,18 +735,34 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
   await Promise.allSettled([pollTorrents(), useLibraryStore.getState().reload()]);
 }
 
-export async function pauseAllTorrents() {
-  const active = useLibraryStore.getState().torrents.filter((t) => t.inSession && !t.paused);
-  await Promise.all(active.map((t) => invoke('torrent_action', { infoHash: t.infoHash, action: 'pause' }).catch(() => {})));
-  await pollTorrents();
+let bulkTransfers: Promise<void> = Promise.resolve();
+let trayPausedMagnets = -1;
+
+function changeAllTorrents(resume: boolean) {
+  const work = bulkTransfers.catch(() => {}).then(async () => {
+    const items = await pollTorrents();
+    const records = new Map((await db.listTorrentRecords()).map((record) => [record.info_hash, record]));
+    const eligible = items.filter((item) => {
+      if (item.error || item.seedingStopped || removalsInProgress.has(item.infoHash)
+        || (item.expiresAt && Date.parse(item.expiresAt) <= Date.now())) return false;
+      if (!resume) return item.inSession && !item.paused;
+      const record = records.get(item.infoHash);
+      return item.paused && (item.inSession || (!!record && requestedAdd(record)?.paused));
+    });
+    const apply = resume ? resumeTransfer : pauseTransfer;
+    const results = await Promise.allSettled(eligible.map((item) => apply(item.infoHash, item, records.get(item.infoHash))));
+    if (results.some((result) => result.status === 'rejected')) {
+      useLibraryStore.getState().toast(resume ? 'Some torrents couldn’t be resumed.' : 'Some torrents couldn’t be paused.', 'error');
+    }
+    await pollTorrents();
+    scheduleAdaptivePoll();
+  });
+  bulkTransfers = work;
+  return work;
 }
 
-export async function resumeAllTorrents() {
-  const paused = useLibraryStore.getState().torrents.filter((t) => t.inSession && t.paused);
-  await Promise.all(paused.map((t) => invoke('torrent_action', { infoHash: t.infoHash, action: 'resume' }).catch(() => {})));
-  await pollTorrents();
-  scheduleAdaptivePoll();
-}
+export const pauseAllTorrents = () => changeAllTorrents(false);
+export const resumeAllTorrents = () => changeAllTorrents(true);
 
 
 /**
@@ -1392,6 +1416,8 @@ export function pollTorrents(): Promise<TorrentItem[]> {
         files: live?.files ?? [],
         ratio: totalBytes > 0 ? uploadedBytes / totalBytes : 0,
         inSession: !!live && !seedingStopped,
+        pendingPaused: !live && !finished && !seedingStopped && (!expiresAt || Date.parse(expiresAt) > Date.now())
+          && !!rec.pending_add && !!requestedAdd(rec)?.paused,
       });
 
       if (autoPlayQueue.has(hash) && live && live.files.length > 0) {
@@ -1400,6 +1426,11 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       }
     }
 
+    const pausedMagnets = merged.filter((item) => item.pendingPaused).length;
+    if (pausedMagnets !== trayPausedMagnets) {
+      trayPausedMagnets = pausedMagnets;
+      void invoke('background_paused_magnets', { count: pausedMagnets }).catch(() => {});
+    }
     const current = useLibraryStore.getState().torrents;
     const next = reconcileTorrentList(current, merged);
     if (next !== current) useLibraryStore.getState().setTorrents(next);
@@ -1576,8 +1607,8 @@ export async function initTorrentService() {
   if (u1) unlisteners.push(u1);
 
   // Paused or resumed from the tray / menu bar icon.
-  const changed = await listen('torrents-changed', () => {
-    void pollTorrents().finally(scheduleAdaptivePoll);
+  const changed = await listen<'pause' | 'resume'>('torrents-tray-toggle', ({ payload }) => {
+    void changeAllTorrents(payload === 'resume').catch((error) => console.warn('[torrents] tray', error));
   }).catch(() => null);
   if (changed) unlisteners.push(changed);
 

@@ -24,6 +24,12 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Bumped whenever the status refresh should stop (or a new one replaces it).
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CONTROLS: Mutex<Option<Controls>> = Mutex::new(None);
+static PAUSED_MAGNETS: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+pub fn background_paused_magnets(count: u64) {
+    PAUSED_MAGNETS.store(count, Ordering::Relaxed);
+}
 
 /// The menu items that change.
 struct Controls {
@@ -311,6 +317,7 @@ async fn activity() -> Activity {
         soulseek: crate::soulseek::slsk_status().state,
         music_downloads: crate::soulseek::running_downloads(),
         media_server: crate::stream::browser_access_on(),
+        paused: PAUSED_MAGNETS.load(Ordering::Relaxed) as usize,
         ..Activity::default()
     };
     if let Some(manager) = crate::torrent::running_manager() {
@@ -356,23 +363,12 @@ async fn refresh() {
 /// Pauses every running torrent, or resumes them all when they're all paused.
 fn toggle_torrents(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let Some(manager) = crate::torrent::running_manager() else { return };
-        let list = manager.list_torrents().await;
-        let mut a = Activity::default();
-        for t in &list {
-            a.count_torrent(&t.state, t.paused, t.error.is_some());
-        }
-        let (action, paused) = match torrent_toggle(&a) {
-            TorrentToggle::Pause => ("pause", false),
-            TorrentToggle::Resume => ("resume", true),
+        let action = match torrent_toggle(&activity().await) {
+            TorrentToggle::Pause => "pause",
+            TorrentToggle::Resume => "resume",
             TorrentToggle::Nothing => return,
         };
-        for t in list.iter().filter(|t| t.paused == paused && t.error.is_none()) {
-            let _ = manager.action(&t.info_hash, action, None).await;
-        }
-        // The Torrents page shows it right away instead of at its next check.
-        let _ = app.emit_to(MAIN, "torrents-changed", ());
-        refresh().await;
+        let _ = app.emit_to(MAIN, "torrents-tray-toggle", action);
     });
 }
 
