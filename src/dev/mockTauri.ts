@@ -1491,7 +1491,7 @@ export function installMocks() {
             st.paused = false;
             st.state = st.finished ? 'seeding' : 'downloading';
             st.download_speed_bps = st.finished ? 0 : 18_500_000;
-          } else if (act === 'delete_keep_files' || act === 'delete_with_files' || act === 'remove_transfer') {
+          } else if (act === 'delete_keep_files' || act === 'delete_with_files' || act === 'delete_stream_cache' || act === 'remove_transfer') {
             if (act === 'delete_with_files' && !st && !a.streamCachePath) {
               throw new Error('This torrent is no longer active. Delete its downloaded files from the Library.');
             }

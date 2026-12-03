@@ -1645,8 +1645,13 @@ export async function listTorrentRecords(): Promise<TorrentRecord[]> {
   return select<TorrentRecord[]>('SELECT * FROM torrents ORDER BY created_at DESC');
 }
 
+export async function torrentMode(infoHash: string) {
+  const [record] = await select<Pick<TorrentRecord, 'mode'>[]>('SELECT mode FROM torrents WHERE info_hash = $1', [infoHash.toLowerCase()]);
+  return record?.mode;
+}
+
 export async function upsertTorrentRecord(t: UpsertTorrentInput) {
-  await exec(
+  const result = await exec(
     `INSERT INTO torrents (
        info_hash, name, source, mode, save_path, delete_on_complete, cache_hours, expires_at,
        media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose, pending_add
@@ -1668,7 +1673,8 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
        pending_add = excluded.pending_add,
        total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE torrents.total_bytes END,
        completed_at = COALESCE(excluded.completed_at, torrents.completed_at),
-       seeding_stopped = MAX(torrents.seeding_stopped, excluded.seeding_stopped)`,
+       seeding_stopped = MAX(torrents.seeding_stopped, excluded.seeding_stopped)
+     WHERE NOT (torrents.mode = 'download' AND excluded.mode = 'stream')`,
     [
       t.info_hash.toLowerCase(),
       t.name,
@@ -1690,6 +1696,9 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
       json(t.pending_add),
     ],
   );
+  if (t.mode === 'stream' && result.rowsAffected === 0) {
+    throw new Error('This torrent is already in your downloads. Play it from Downloads or your library.');
+  }
 }
 
 export async function updateTorrentRecord(

@@ -1256,9 +1256,13 @@ impl TorrentManager {
 
         let session = self.ensure_session().await?;
         let listen_port = session.listen_addr().map(|a| a.port());
+        let cache_dir = self.stream_cache_root().await.join(&info_hash);
 
         // If already managed in session, return (and optionally unpause / update file selection).
         if let Some(existing) = session.get(TorrentIdOrHash::Hash(id20)) {
+            if req.is_stream && existing.output_folder() != cache_dir {
+                return Err("This torrent is already in your downloads. Play it from Downloads or your library.".into());
+            }
             if let Some(only) = &req.only_files {
                 let set: HashSet<usize> = only.iter().copied().collect();
                 let _ = session.update_only_files(&existing, &set).await;
@@ -1270,10 +1274,9 @@ impl TorrentManager {
         }
 
         let target_dir = if req.is_stream {
-            let dir = self.stream_cache_root().await.join(&info_hash);
-            tokio::fs::create_dir_all(&dir).await
-                .map_err(|e| format!("Cannot create stream cache '{}': {e}", dir.display()))?;
-            dir
+            tokio::fs::create_dir_all(&cache_dir).await
+                .map_err(|e| format!("Cannot create stream cache '{}': {e}", cache_dir.display()))?;
+            cache_dir.clone()
         } else {
             let base = req.output_folder.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 .map(PathBuf::from).unwrap_or_else(|| self.app_data_dir.join("downloads"));
@@ -1325,6 +1328,9 @@ impl TorrentManager {
         {
             let pending = self.pending_magnets.lock().unwrap();
             if let Some(pm) = pending.get(&info_hash) {
+                if req.is_stream && Path::new(&pm.output_folder) != cache_dir {
+                    return Err("This torrent is already in your downloads. Play it from Downloads or your library.".into());
+                }
                 return Ok(TorrentStatus {
                     info_hash: pm.info_hash.clone(),
                     name: pm.name.clone(),
@@ -1528,9 +1534,20 @@ impl TorrentManager {
 
         if matches!(
             action,
-            "delete_keep_files" | "delete_with_files" | "remove_transfer"
+            "delete_keep_files" | "delete_with_files" | "delete_stream_cache" | "remove_transfer"
         ) {
             let mut deletions = self.pending_file_deletes.lock().await;
+            let cache_dir = self.stream_cache_root().await.join(&clean_hash);
+            let cache_only = action == "delete_stream_cache" || stream_cache_path.is_some();
+            let session = self.session.lock().await.clone();
+            if cache_only
+                && (stream_cache_path != Some(cache_dir.as_path())
+                    || session.as_ref().and_then(|s| s.get(TorrentIdOrHash::Hash(id20))).is_some_and(|h| h.output_folder() != cache_dir)
+                    || matches!(deletions.get(&clean_hash), Some(TorrentFileDelete::Download { .. }))
+                    || self.pending_magnets.lock().unwrap().get(&clean_hash).is_some_and(|p| Path::new(&p.output_folder) != cache_dir))
+            {
+                return Err("This torrent is outside the configured stream cache. Its files were kept.".into());
+            }
             self.cached_torrent_bytes.lock().unwrap().remove(&clean_hash);
             forget_file_list(&clean_hash);
             let pending = self.pending_magnets.lock().unwrap().remove(&clean_hash);
@@ -1539,14 +1556,15 @@ impl TorrentManager {
                 pending.task.abort();
                 let _ = pending.task.await;
             }
-            let session = self.session.lock().await.clone();
-            let handle = session
-                .as_ref()
-                .and_then(|s| s.get(TorrentIdOrHash::Hash(id20)));
-
-            if action == "delete_with_files" && !deletions.contains_key(&clean_hash) {
-                let cache_dir = self.stream_cache_root().await.join(&clean_hash);
-                let plan = if let Some(handle) = handle.as_ref() {
+            let handle = session.as_ref().and_then(|s| s.get(TorrentIdOrHash::Hash(id20)));
+            if cache_only && handle.as_ref().is_some_and(|h| h.output_folder() != cache_dir) {
+                return Err("This torrent is outside the configured stream cache. Its files were kept.".into());
+            }
+            let delete_files = matches!(action, "delete_with_files" | "delete_stream_cache");
+            if delete_files && !deletions.contains_key(&clean_hash) {
+                let plan = if cache_only {
+                    TorrentFileDelete::StreamCache(cache_dir)
+                } else if let Some(handle) = handle.as_ref() {
                     let folder = handle.output_folder().to_path_buf();
                     if folder == cache_dir {
                         TorrentFileDelete::StreamCache(cache_dir)
@@ -1579,10 +1597,6 @@ impl TorrentManager {
                         }
                         TorrentFileDelete::Download { folder, files }
                     }
-                } else if stream_cache_path == Some(cache_dir.as_path()) {
-                    TorrentFileDelete::StreamCache(cache_dir)
-                } else if stream_cache_path.is_some() {
-                    return Err("This stream cache is outside the configured cache folder.".into());
                 } else if cancelled_pending {
                     // A magnet without a torrent handle has no known download files.
                     return Ok(());
@@ -1599,7 +1613,7 @@ impl TorrentManager {
                     .map_err(|e| format!("Could not stop torrent: {e:#}"))?;
             }
 
-            if action == "delete_with_files" {
+            if delete_files {
                 if let Some(plan) = deletions.get(&clean_hash) {
                     plan.remove().await?;
                 }
@@ -2651,6 +2665,19 @@ mod tests {
         assert!(downloaded_file.is_file());
         assert_eq!(std::fs::read(&downloaded_file).unwrap(), payload);
 
+        assert!(mgr.add_torrent(AddTorrentReq {
+            source: torrent_file.to_str().unwrap().to_string(),
+            is_stream: true,
+            output_folder: None,
+            sub_folder: None,
+            only_files: None,
+            paused: false,
+            initial_peers: None,
+        }, None).await.is_err());
+        let cache = mgr.stream_cache_root().await.join(&added.info_hash);
+        assert!(mgr.action(&added.info_hash, "delete_stream_cache", Some(&cache)).await.is_err());
+        assert_eq!(std::fs::read(&downloaded_file).unwrap(), payload);
+
         // Stop uploads without invalidating an in-progress viewer's URL. mpv seeks and
         // opens new byte ranges after completion, so the paused handle must keep serving.
         mgr.action(&added.info_hash, "pause", None).await.unwrap();
@@ -2677,7 +2704,7 @@ mod tests {
         assert!(mgr.list_torrents().await.is_empty());
         assert!(downloaded_file.is_file());
 
-        // 6. Add in Stream mode and verify `delete_with_files` purges stream-cache file!
+        // 6. A real cached stream can still be deleted without touching the saved download.
         let stream_added = mgr
             .add_torrent(
                 AddTorrentReq {
@@ -2707,10 +2734,12 @@ mod tests {
         let cached_stream_file =
             PathBuf::from(&stream_added.output_folder).join("Sintel.2010.1080p.mp4");
         assert!(cached_stream_file.is_file());
-        mgr.action(&stream_added.info_hash, "delete_with_files", None)
+        let stream_folder = Path::new(&stream_added.output_folder);
+        mgr.action(&stream_added.info_hash, "delete_stream_cache", Some(stream_folder))
             .await
             .unwrap();
         assert!(!cached_stream_file.exists());
+        assert!(downloaded_file.is_file());
 
         seeder_session.stop().await;
         let _ = std::fs::remove_dir_all(&root);

@@ -498,6 +498,12 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
     paused: false,
     initial_peers: null,
   };
+  if (add.is_stream) {
+    const { info_hash } = await inspectTorrent(opts.source);
+    if (await db.torrentMode(info_hash) === 'download') {
+      throw new Error('This torrent is already in your downloads. Play it from Downloads or your library.');
+    }
+  }
   const status = await invoke<TorrentStatus>('torrent_add', { req: add });
 
   const includedVideos = status.files.filter((f) => f.included && f.is_video);
@@ -700,7 +706,7 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
 
     await invoke('torrent_action', {
       infoHash: hash,
-      action: deleteFilesAndLibraryRows ? 'delete_with_files' : 'remove_transfer',
+      action: rec?.mode === 'stream' ? 'delete_stream_cache' : deleteFilesAndLibraryRows ? 'delete_with_files' : 'remove_transfer',
       ...(deleteFilesAndLibraryRows && rec?.mode === 'stream' ? { streamCachePath: rec.save_path } : {}),
     });
 
