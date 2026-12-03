@@ -161,9 +161,10 @@ async function saveProgress(force = false) {
   lastSaved = Date.now();
   const absolute = cast.offset + cast.time;
   const profile = castFor;
-  await recordProgress(cast.target.type, cast.target.id, absolute, cast.duration, profile).catch(() => {});
+  const at = Date.now();
+  const outcome = await recordProgress(cast.target.type, cast.target.id, absolute, cast.duration, profile, at).catch(() => 'ignored');
   const store = useLibraryStore.getState();
-  if (store.activeProfile?.id === profile) store.patchProgress(cast.target.type, cast.target.id, absolute, cast.duration);
+  if (outcome !== 'ignored' && store.activeProfile?.id === profile) store.patchProgress(cast.target.type, cast.target.id, absolute, cast.duration, undefined, at);
 }
 
 let started = false;

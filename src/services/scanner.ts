@@ -290,11 +290,11 @@ export async function runScan(opts: ScanOptions = {}) {
     const identities = await db.observeFileIdentities(files);
     const byPath = new Map(files.map((file) => [file.file_path, file]));
     const moved = pairMoved(
-      missing.map(([path, rec]) => ({ path, size: rec.size, identity: identities.before.get(path)?.identity })),
-      files.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size, identity: identities.current.get(f.file_path) })),
+      missing.map(([path, rec]) => ({ ...identities.before.get(path), path, size: rec.size })),
+      files.filter((f) => !index.has(f.file_path)).map((f) => ({ ...identities.current.get(f.file_path), path: f.file_path, size: f.file_size })),
     );
     if (moved.length) {
-      await db.updateFilePaths(moved);
+      await db.updateFilePaths(moved.map(({ from, to }) => ({ from, to, mtime: byPath.get(to)?.mtime, size: byPath.get(to)?.file_size })));
       for (const { from, to } of moved) {
         const rec = index.get(from)!;
         index.delete(from);
@@ -316,7 +316,9 @@ export async function runScan(opts: ScanOptions = {}) {
     const heldNow = new Map(suspicious.map((r) => [r, lostIn(r)]));
     await rememberFolderIds(roots, ids, (r) => files.some((f) => isUnder(f.file_path, r)), Date.now(), heldNow).catch((e) => console.warn('[scan] folder ids', e));
     // Files deleted before and now back are put back as they were (no matching again).
-    const back = await db.restoreMissingMedia(files, Date.now(), index);
+    const { restored: back, deferred } = await db.restoreMissingMedia(files.map((file) => ({
+      ...file, fingerprint: identities.current.get(file.file_path)?.fingerprint,
+    })), Date.now(), index);
     for (const b of back) index.set(b.path, { type: b.type, id: b.id, mtime: b.mtime, size: b.size });
 
     // A moved file keeps its match (perhaps chosen with Fix Match) wherever it goes: another drive,
@@ -336,6 +338,7 @@ export async function runScan(opts: ScanOptions = {}) {
       if (was) rematch.set(to, { type: was.type, id: was.id });
     }
     const todo = files.filter((f) => {
+      if (deferred.has(f.file_path)) return false;
       const rec = index.get(f.file_path);
       return opts.force || !rec || rec.mtime !== f.mtime || rematch.has(f.file_path);
     });

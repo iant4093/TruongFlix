@@ -471,12 +471,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const completed = watched ?? (length > 0 && time / length >= db.COMPLETED_RATIO);
     const counts = time > db.CONTINUE_MIN_SECONDS || completed;
     if (!counts) return;
-    const patch = <T extends { progress_seconds: number; duration_seconds: number; watched: number; last_watched_at: string | null }>(r: T): T => ({
+    const savedAt = (row: { watch_changed_at?: string | null; last_watched_at: string | null }) => row.watch_changed_at ?? row.last_watched_at ?? '';
+    const stale = (row: Parameters<typeof savedAt>[0]) => savedAt(row) > now || (at !== undefined && savedAt(row) === now);
+    const patch = <T extends { progress_seconds: number; duration_seconds: number; watched: number; last_watched_at: string | null; watch_changed_at?: string | null }>(r: T): T => ({
       ...r,
       progress_seconds: completed ? 0 : Math.floor(time),
       duration_seconds: Math.round(length),
       watched: completed ? 1 : 0,
       last_watched_at: now,
+      watch_changed_at: now,
     });
     // Swap only the affected card, keeping every other item's identity (and list position).
     const replace = (list: MediaItem[], matches: (i: MediaItem) => boolean, next: MediaItem) => {
@@ -489,7 +492,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (type === 'movie') {
       const at = movies.findIndex((m) => m.id === id);
       if (at < 0) return;
-      if ((movies[at].last_watched_at ?? '') > now) return;
+      if (stale(movies[at])) return;
       const row = patch(movies[at]);
       const next = movies.slice();
       next[at] = row;
@@ -501,13 +504,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     } else {
       const at = episodes.findIndex((e) => e.id === id);
       if (at < 0) return;
-      if ((episodes[at].last_watched_at ?? '') > now) return;
+      if (stale(episodes[at])) return;
       const row = patch(episodes[at]);
       const nextEps = episodes.slice();
       nextEps[at] = row;
       const sAt = series.findIndex((s) => s.id === row.series_id);
       const nextSeries = series.slice();
-      if (sAt >= 0 && (series[sAt].last_watched_at ?? '') <= now) nextSeries[sAt] = { ...series[sAt], last_watched_at: now };
+      if (sAt >= 0 && savedAt(series[sAt]) < now) nextSeries[sAt] = { ...series[sAt], last_watched_at: now, watch_changed_at: now };
       const grouped = new Map(episodesBySeries);
       const list = (grouped.get(row.series_id) ?? []).map((e) => (e.id === id ? row : e));
       grouped.set(row.series_id, list);
@@ -536,8 +539,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 }));
 
 /** Updates one item's progress in memory without reloading the library (the caller persists it). */
-export function patchProgress(type: PlayableType, id: number, time: number, duration: number, watched?: boolean) {
-  useLibraryStore.getState().patchProgress(type, id, time, duration, watched);
+export function patchProgress(type: PlayableType, id: number, time: number, duration: number, watched?: boolean, at?: number) {
+  useLibraryStore.getState().patchProgress(type, id, time, duration, watched, at);
 }
 
 export const selectItem = (key: string | null) => (s: LibraryState) => (key ? (s.items.find((i) => i.key === key) ?? null) : null);

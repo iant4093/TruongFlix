@@ -352,8 +352,8 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     for (const file of res.changed) candidates.set(file.file_path, file);
     const identities = await observeFileIdentities([...candidates.values()]);
     const moved = pairMoved(
-      vanished.filter((p) => index.has(p)).map((p) => ({ path: p, size: index.get(p)!.size, identity: identities.before.get(p)?.identity })),
-      res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ path: f.file_path, size: f.file_size, identity: identities.current.get(f.file_path) })),
+      vanished.filter((p) => index.has(p)).map((p) => ({ ...identities.before.get(p), path: p, size: index.get(p)!.size })),
+      res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ ...identities.current.get(f.file_path), path: f.file_path, size: f.file_size })),
     );
     if (moved.length) {
       await mdb.relinkMusicPaths(moved);
@@ -363,10 +363,13 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
       }
     }
     const newFiles = res.changed.filter((f) => !index.has(f.file_path));
-    const added = newFiles.length;
     const recoveredAt = Date.now();
-    await mdb.stageMissingMusic(newFiles, recoveredAt);
-    await mdb.upsertMusicFiles(res.changed, Date.now(), dirs);
+    const deferred = await mdb.stageMissingMusic(newFiles.map((file) => ({
+      ...file, fingerprint: identities.current.get(file.file_path)?.fingerprint,
+    })), recoveredAt);
+    const added = newFiles.length - deferred.size;
+    const ready = res.changed.filter((file) => !deferred.has(file.file_path));
+    await mdb.upsertMusicFiles(ready, Date.now(), dirs);
     // Songs deleted before and now back get their plays, favourites and playlist places back.
     const restored = await mdb.restoreMissingMusic(seen, recoveredAt);
     if (roots.length && !offline.length) writeMatchVersion();
@@ -375,11 +378,11 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     // Deleted outside the app: what each profile had of them is kept, in case they come back.
     await mdb.removeMusicPaths(gone, true);
     await forgetFileIdentities([...gone, ...moved.map((move) => move.from)]);
-    if (!gone.length && res.changed.length) await mdb.pruneMusic();
+    if (!gone.length && ready.length) await mdb.pruneMusic();
     await rememberFolderIds(roots, ids, (r) => res.seen.some((p) => isUnder(p, r)), Date.now(), heldNow).catch((e) => console.warn('[music] folder ids', e));
-    if (res.changed.length || gone.length || restored) await loadMusicLibrary(true);
+    if (ready.length || gone.length || restored) await loadMusicLibrary(true);
     // The one-off rematch after an update isn't news: only new and removed songs are reported then.
-    const updated = rematch && !opts.force ? 0 : res.changed.length - added;
+    const updated = rematch && !opts.force ? 0 : ready.length - added;
     if (!opts.quiet && (added || gone.length || updated)) {
       toast(`Music: ${[`${added} song${added === 1 ? '' : 's'} added`, updated ? `${updated} updated` : '', gone.length ? `${gone.length} removed` : ''].filter(Boolean).join(' · ')}`, 'success');
     }

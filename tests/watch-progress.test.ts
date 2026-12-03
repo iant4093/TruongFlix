@@ -25,7 +25,24 @@ it('keeps queued progress in viewing order across devices and episodes', async (
       { media_type: 'episode', media_id: 2, progress_seconds: 50, last_watched_at: '2026-12-01 13:00:00.100' },
       { media_type: 'tv', media_id: 1, progress_seconds: 0, last_watched_at: '2026-12-01 13:00:00.600' },
     ]);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(later + 100);
+    db.setActiveProfile(1);
+    await db.setWatched('episode', 1, false);
+    await db.setEpisodesWatched([2], false);
+    expect(await db.lastWatchedAt(1, 'episode', 1)).toBeNull();
+    expect(await db.recordProgress('episode', 1, 75, 100, 1, later + 50)).toBe('ignored');
+    expect(await db.recordProgress('episode', 2, 95, 100, 1, later + 100)).toBe('ignored');
+
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const library = await db.loadLibrary(1);
+    useLibraryStore.setState(library);
+    useLibraryStore.getState().patchProgress('episode', 1, 75, 100, undefined, later + 50);
+    expect(useLibraryStore.getState().episodes[0]).toMatchObject({ progress_seconds: 0, last_watched_at: null });
+
+    expect(await db.recordProgress('episode', 1, 80, 100, 1, later + 150)).toBe('progress');
   } finally {
+    vi.useRealTimers();
     sqlite.raw.close();
   }
 });

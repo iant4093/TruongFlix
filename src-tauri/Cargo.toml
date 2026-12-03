@@ -32,6 +32,7 @@ httpdate = "1"
 walkdir = "2"
 tokio = { version = "1", features = ["time", "net", "io-util", "sync", "fs", "process", "rt-multi-thread", "macros"] }
 getrandom = "0.2"
+sha2 = "0.10"
 native-tls = "0.2"
 # OpenSubtitles API (needs a custom User-Agent, which webviews can't set). OS-native TLS keeps it small.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
@@ -91,7 +92,6 @@ windows-sys = { version = "0.60", features = [
 # Games (Windows only): reads repack installers' options, and checks installed files.
 inno = "0.7"
 md-5 = "0.11"
-sha2 = "0.10"
 windows-webview = { version = "0.62", package = "windows", features = ["Win32_System_Com"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -170,6 +170,7 @@ const SCHEMA = [
     watched INTEGER DEFAULT 0,
     my_list INTEGER DEFAULT 0,
     last_watched_at DATETIME,
+    watch_changed_at DATETIME,
     PRIMARY KEY (profile_id, media_type, media_id)
   )`,
   // Seconds watched per title per day (Wrapped + Viewing Activity). Titles are copied in so
@@ -318,7 +319,9 @@ ADDED_COLUMNS.profiles = [
   ['wake_time', "TEXT NOT NULL DEFAULT '07:00'"],
   ['pin', "TEXT NOT NULL DEFAULT ''"],
 ];
-ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER']];
+ADDED_COLUMNS.profile_state = [['watch_changed_at', 'DATETIME']];
+ADDED_COLUMNS.local_file_identity = [['fingerprint', 'TEXT']];
+ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER'], ['fingerprint', 'TEXT']];
 
 const PROFILE_COLORS = ['#E50914', '#2E86DE', '#F5B70A', '#1ABC9C', '#8E44AD', '#E67E22'];
 
@@ -716,14 +719,15 @@ interface StateCols {
   ps_watched: number | null;
   ps_my_list: number | null;
   ps_last: string | null;
+  ps_changed_at: string | null;
 }
 
 const STATE_SELECT = `ps.progress_seconds AS ps_progress, ps.duration_seconds AS ps_duration, ps.watched AS ps_watched,
-  ps.my_list AS ps_my_list, ps.last_watched_at AS ps_last`;
+  ps.my_list AS ps_my_list, ps.last_watched_at AS ps_last, ps.watch_changed_at AS ps_changed_at`;
 
 /** Overlays the active profile's watch state onto the row (legacy columns are ignored). */
 function withState<T extends object>(row: T & StateCols, media_duration?: number | null) {
-  const { ps_progress, ps_duration, ps_watched, ps_my_list, ps_last, ...rest } = row;
+  const { ps_progress, ps_duration, ps_watched, ps_my_list, ps_last, ps_changed_at, ...rest } = row;
   return {
     ...rest,
     progress_seconds: ps_progress ?? 0,
@@ -731,6 +735,7 @@ function withState<T extends object>(row: T & StateCols, media_duration?: number
     watched: ps_watched ?? 0,
     my_list: ps_my_list ?? 0,
     last_watched_at: ps_last ?? null,
+    watch_changed_at: ps_changed_at ?? null,
   } as unknown as T;
 }
 
@@ -796,31 +801,84 @@ export interface IndexedFile {
   size: number;
 }
 
+type ScannedFile = { file_path: string; mtime: number; file_size: number };
+type FileIdentity = { identity: string | null; fingerprint: string | null; size: number; mtime: number };
+
+export async function probeFileIdentities(files: ScannedFile[]) {
+  const result = new Map<string, FileIdentity>();
+  for (const batch of chunks(files, 90)) {
+    const observations = await invoke<(FileIdentity | null)[]>('scan_file_identities', { paths: batch.map((file) => file.file_path) }).catch(() => null);
+    if (!observations || observations.length !== batch.length) continue;
+    for (const [index, file] of batch.entries()) {
+      const observed = observations[index];
+      if (observed?.mtime === file.mtime && observed.size === file.file_size) result.set(file.file_path, observed);
+    }
+  }
+  return result;
+}
+
+const fingerprintBackfill = new Map<string, ScannedFile>();
+let fingerprintBackfillRunning = false;
+
+function backfillFingerprints(files: ScannedFile[]) {
+  if (!files.length) return;
+  for (const file of files) fingerprintBackfill.set(file.file_path, file);
+  if (fingerprintBackfillRunning) return;
+  fingerprintBackfillRunning = true;
+  void (async () => {
+    try {
+      while (fingerprintBackfill.size) {
+        const batch: ScannedFile[] = [];
+        for (const [path, file] of fingerprintBackfill) {
+          batch.push(file);
+          fingerprintBackfill.delete(path);
+          if (batch.length === 32) break;
+        }
+        const observations = await probeFileIdentities(batch);
+        for (const [path, { fingerprint, mtime, size }] of observations) {
+          await exec('UPDATE local_file_identity SET fingerprint = $2 WHERE path = $1 AND mtime = $3 AND size = $4 AND fingerprint IS NULL',
+            [path, fingerprint ?? '', mtime, size]);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } catch (error) {
+      console.warn('[scan] could not backfill file fingerprints', error);
+    } finally {
+      fingerprintBackfillRunning = false;
+    }
+  })();
+}
+
 /** Reads saved filesystem identities and probes only new or changed files. */
-export async function observeFileIdentities(files: { file_path: string; mtime: number; file_size: number }[]) {
-  const before = new Map((await select<{ path: string; mtime: number; size: number; identity: string | null }[]>(
-    'SELECT path, mtime, size, identity FROM local_file_identity',
+export async function observeFileIdentities(files: ScannedFile[]) {
+  const before = new Map((await select<({ path: string } & FileIdentity)[]>(
+    'SELECT path, mtime, size, identity, fingerprint FROM local_file_identity',
   )).map((row) => [row.path, row]));
-  const current = new Map<string, string | null>();
-  const changed = [];
+  const current = new Map<string, FileIdentity>();
+  const changed: ScannedFile[] = [];
+  const backfill: ScannedFile[] = [];
   for (const file of files) {
     const saved = before.get(file.file_path);
-    if (saved?.mtime === file.mtime && saved.size === file.file_size) current.set(file.file_path, saved.identity);
-    else changed.push(file);
+    if (saved?.mtime === file.mtime && saved.size === file.file_size) {
+      current.set(file.file_path, saved);
+      if (saved.fingerprint == null) backfill.push(file);
+    } else {
+      changed.push(file);
+    }
   }
-  for (const batch of chunks(changed, 90)) {
-    const values = await invoke<(string | null)[]>('scan_file_identities', { paths: batch.map((file) => file.file_path) }).catch(() => null);
-    if (!values || values.length !== batch.length) continue;
+  const observations = await probeFileIdentities(changed);
+  for (const batch of chunks([...observations], 90)) {
     const params: unknown[] = [];
-    const tuples = batch.map((file, i) => {
-      current.set(file.file_path, values[i]);
-      const tuple = `(${placeholders(4, params.length + 1)})`;
-      params.push(file.file_path, file.mtime, file.file_size, values[i]);
+    const tuples = batch.map(([path, file]) => {
+      current.set(path, file);
+      const tuple = `(${placeholders(5, params.length + 1)})`;
+      params.push(path, file.mtime, file.size, file.identity, file.fingerprint ?? '');
       return tuple;
     });
-    await exec(`INSERT INTO local_file_identity (path, mtime, size, identity) VALUES ${tuples.join(', ')}
-      ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, identity = excluded.identity`, params);
+    await exec(`INSERT INTO local_file_identity (path, mtime, size, identity, fingerprint) VALUES ${tuples.join(', ')}
+      ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, identity = excluded.identity, fingerprint = excluded.fingerprint`, params);
   }
+  backfillFingerprints(backfill);
   return { before, current };
 }
 
@@ -1150,12 +1208,14 @@ export async function getEpisodesForSeries(seriesId: number) {
 }
 
 /** Re-points rows at files that were moved on disk, so progress and matches survive. */
-export async function updateFilePaths(moves: { from: string; to: string }[]) {
+export async function updateFilePaths(moves: { from: string; to: string; mtime?: number; size?: number }[]) {
   if (!moves.length) return;
   const moveMap = new Map(moves.map((m) => [m.from, m.to]));
-  for (const { from, to } of moves) {
-    await exec('UPDATE movies SET file_path = $2 WHERE file_path = $1', [from, to]);
-    await exec('UPDATE episodes SET file_path = $2 WHERE file_path = $1', [from, to]);
+  for (const { from, to, mtime, size } of moves) {
+    for (const table of ['movies', 'episodes']) {
+      await exec(`UPDATE ${table} SET file_path = $2, file_mtime = COALESCE($3, file_mtime), file_size = COALESCE($4, file_size) WHERE file_path = $1`,
+        [from, to, mtime ?? null, size ?? null]);
+    }
     await exec('UPDATE subtitles SET file_path = $2 WHERE file_path = $1', [from, to]);
   }
   const trows = await select<{ info_hash: string; file_paths: string }[]>('SELECT info_hash, file_paths FROM torrents');
@@ -1194,9 +1254,9 @@ export async function clearLibrary() {
 async function upsertState(
   mediaType: 'movie' | 'episode' | 'tv',
   id: number,
-  fields: Partial<{ progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null }>,
+  fields: Partial<{ progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null; watch_changed_at: string }>,
   profileId = activeProfile,
-  preserveNewer = false,
+  ordering?: 'viewing' | 'manual',
 ) {
   const cols = Object.keys(fields);
   const values = cols.map((c) => (fields as Record<string, unknown>)[c]);
@@ -1206,7 +1266,7 @@ async function upsertState(
     `INSERT INTO profile_state (profile_id, media_type, media_id, ${cols.join(', ')})
      VALUES ($1, $2, $3, ${valueSql.join(', ')})
      ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}
-     ${preserveNewer ? 'WHERE profile_state.last_watched_at IS NULL OR profile_state.last_watched_at <= excluded.last_watched_at' : ''}`,
+     ${ordering ? `WHERE COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '') ${ordering === 'manual' ? '<=' : '<'} excluded.watch_changed_at` : ''}`,
     params,
   );
   return result.rowsAffected > 0;
@@ -1258,11 +1318,12 @@ export async function recordProgress(
     progress_seconds: completed ? 0 : Math.floor(time),
     duration_seconds: Math.round(length),
     last_watched_at: stamp,
-  }, profileId, true);
+    watch_changed_at: stamp,
+  }, profileId, 'viewing');
   if (!applied) return 'ignored';
   if (type === 'episode') {
     const series = await seriesOf(id);
-    if (series != null) await upsertState('tv', series, { last_watched_at: stamp }, profileId, true);
+    if (series != null) await upsertState('tv', series, { last_watched_at: stamp, watch_changed_at: stamp }, profileId, 'viewing');
   }
   return completed ? 'completed' : 'progress';
 }
@@ -1272,11 +1333,12 @@ export async function recordProgress(
  * advances past it; unwatching clears its timestamp so "Next Up" falls back to the prior episode.
  */
 export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean) {
-  const stamp = watched ? watchTimestamp(Date.now()) : null;
-  await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: stamp });
-  if (watched && type === 'episode') {
+  const profile = activeProfile;
+  const changedAt = watchTimestamp(Date.now());
+  const applied = await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? changedAt : null, watch_changed_at: changedAt }, profile, 'manual');
+  if (applied && watched && type === 'episode') {
     const series = await seriesOf(id);
-    if (series != null) await upsertState('tv', series, { last_watched_at: stamp });
+    if (series != null) await upsertState('tv', series, { last_watched_at: changedAt, watch_changed_at: changedAt }, profile, 'manual');
   }
 }
 
@@ -1353,11 +1415,18 @@ export async function setSegments(table: 'movies' | 'episodes', id: number, segm
 
 /** Marks many episodes watched/unwatched at once (a season or a whole show). */
 export async function setEpisodesWatched(ids: number[], watched: boolean) {
-  const stamp = watched ? watchTimestamp(Date.now()) : null;
-  for (const id of ids) await upsertState('episode', id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: stamp });
-  if (watched && ids.length) {
-    const series = await seriesOf(ids[ids.length - 1]);
-    if (series != null) await upsertState('tv', series, { last_watched_at: stamp });
+  const profile = activeProfile;
+  const changedAt = watchTimestamp(Date.now());
+  let appliedId: number | undefined;
+  for (const id of ids) {
+    const applied = await upsertState('episode', id, {
+      watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? changedAt : null, watch_changed_at: changedAt,
+    }, profile, 'manual');
+    if (applied) appliedId = id;
+  }
+  if (watched && appliedId !== undefined) {
+    const series = await seriesOf(appliedId);
+    if (series != null) await upsertState('tv', series, { last_watched_at: changedAt, watch_changed_at: changedAt }, profile, 'manual');
   }
 }
 
@@ -1589,6 +1658,7 @@ interface ProfileStateRow {
   watched: number;
   my_list: number;
   last_watched_at: string | null;
+  watch_changed_at?: string | null;
 }
 
 export async function removeLibraryRows(movieIds: number[], episodeIds: number[]) {
@@ -1647,14 +1717,15 @@ export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = fal
     // The show's own row, when the show is still here (an episode came back): what the profile did
     // with the show since stays (taken off My List stays off, a later watch isn't rewound).
     const update = st.media_type === 'tv'
-      ? `last_watched_at = CASE WHEN excluded.last_watched_at > COALESCE(profile_state.last_watched_at, '') THEN excluded.last_watched_at ELSE profile_state.last_watched_at END`
+      ? `last_watched_at = excluded.last_watched_at, watch_changed_at = excluded.watch_changed_at
+         WHERE excluded.last_watched_at > COALESCE(profile_state.last_watched_at, '')`
       : `progress_seconds = excluded.progress_seconds, duration_seconds = excluded.duration_seconds, watched = excluded.watched,
-         my_list = MAX(profile_state.my_list, excluded.my_list), last_watched_at = excluded.last_watched_at`;
+         my_list = MAX(profile_state.my_list, excluded.my_list), last_watched_at = excluded.last_watched_at, watch_changed_at = excluded.watch_changed_at`;
     await exec(
-      `INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds, watched, my_list, last_watched_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+      `INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds, watched, my_list, last_watched_at, watch_changed_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
        ON CONFLICT(profile_id, media_type, media_id) ${preserveCurrent && st.media_type !== 'tv' ? 'DO NOTHING' : `DO UPDATE SET ${update}`}`,
-      [st.profile_id, st.media_type, newId, st.progress_seconds, st.duration_seconds, st.watched, st.my_list, st.last_watched_at],
+      [st.profile_id, st.media_type, newId, st.progress_seconds, st.duration_seconds, st.watched, st.my_list, st.last_watched_at, st.watch_changed_at ?? null],
     );
   }
 }
@@ -1855,12 +1926,13 @@ export async function getIncompleteTorrentPaths(): Promise<Set<string>> {
 /** Movies and episodes that went missing are remembered this long. */
 const MISSING_KEEP_MS = 365 * 86400_000;
 
-async function saveMissing(path: string, size: number | null, snap: TrashSnapshot, now: number) {
+async function saveMissing(path: string, size: number | null, mtime: number, snap: TrashSnapshot, now: number) {
   await exec(
-    `INSERT INTO missing_media (file_path, file_size, removed_at, snapshot) VALUES ($1, $2, $3, $4)
-     ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, snapshot = excluded.snapshot
-     WHERE missing_media.restore_path IS NULL`,
-    [path, size, now, JSON.stringify(snap)],
+    `INSERT INTO missing_media (file_path, file_size, removed_at, snapshot, fingerprint)
+     VALUES ($1, $2, $3, $4, (SELECT fingerprint FROM local_file_identity WHERE path = $1 AND size = $2 AND mtime = $5))
+     ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, snapshot = excluded.snapshot, fingerprint = excluded.fingerprint
+     WHERE missing_media.restore_path IS NULL OR missing_media.fingerprint IS NULL`,
+    [path, size, now, JSON.stringify(snap), mtime],
   );
 }
 
@@ -1881,7 +1953,7 @@ export async function rememberMissingMedia(moviePaths: string[], episodePaths: s
     ]);
     for (const m of movies) {
       const snap: TrashSnapshot = { movies: [m], series: null, episodes: [], subtitles: subs.filter((s) => s.media_id === m.id), state: state.filter((s) => s.media_id === m.id) };
-      await saveMissing(m.file_path, m.file_size ?? null, snap, now);
+      await saveMissing(m.file_path, m.file_size ?? null, m.file_mtime, snap, now);
     }
   }
   for (const batch of chunks(episodePaths)) {
@@ -1905,34 +1977,39 @@ export async function rememberMissingMedia(moviePaths: string[], episodePaths: s
         subtitles: subs.filter((s) => s.media_id === e.id),
         state: [...state.filter((s) => s.media_id === e.id), ...showState.filter((s) => s.media_id === e.series_id)],
       };
-      await saveMissing(e.file_path, e.file_size ?? null, snap, now);
+      await saveMissing(e.file_path, e.file_size ?? null, e.file_mtime, snap, now);
     }
   }
 }
 
 /**
- * Files that came back (at the same path, or with the same file name and size elsewhere) are put
- * back as they were when they went missing: matched as before, with every profile's progress and My
- * List, so they aren't matched again. Returns the rows put back.
+ * Verified files that came back are put back as they were when they went missing, with every
+ * profile's progress and My List. Leaves unreadable return candidates for a later scan.
  */
 export async function restoreMissingMedia(
-  files: { file_path: string; file_size: number; mtime: number }[],
+  files: (ScannedFile & { fingerprint?: string | null })[],
   now = Date.now(),
   indexed: ReadonlyMap<string, unknown> = new Map(),
-): Promise<{ path: string; type: 'movie' | 'episode'; id: number; mtime: number; size: number }[]> {
+) {
   await exec('DELETE FROM missing_media WHERE removed_at < $1', [now - MISSING_KEEP_MS]);
-  if (!files.length) return [];
-  const missing = await select<{ file_path: string; file_size: number | null; restore_path: string | null; restore_size: number | null; restore_mtime: number | null }[]>(
-    'SELECT file_path, file_size, restore_path, restore_size, restore_mtime FROM missing_media',
+  const restored: { path: string; type: 'movie' | 'episode'; id: number; mtime: number; size: number }[] = [];
+  const deferred = new Set<string>();
+  if (!files.length) return { restored, deferred };
+  const missing = await select<{ file_path: string; file_size: number | null; fingerprint: string; restore_path: string | null }[]>(
+    "SELECT file_path, file_size, fingerprint, restore_path FROM missing_media WHERE fingerprint <> ''",
   );
-  if (!missing.length) return [];
+  if (!missing.length) return { restored, deferred };
   const pending = new Map(missing.filter((row) => row.restore_path != null).map((row) => [row.restore_path, row]));
-  const findMissing = missingFileMatcher(missing.filter((row) => row.restore_path == null));
-  const out: { path: string; type: 'movie' | 'episode'; id: number; mtime: number; size: number }[] = [];
+  const matcher = missingFileMatcher(missing.filter((row) => row.restore_path == null));
+  const retries = await probeFileIdentities(files.filter((file) => pending.has(file.file_path)
+    || (!file.fingerprint && !indexed.has(file.file_path) && matcher.mightMatch(file))));
   for (const f of files) {
     const retry = pending.get(f.file_path);
-    if (retry && (retry.restore_size !== f.file_size || retry.restore_mtime !== f.mtime)) continue;
-    const hit = retry ?? (indexed.has(f.file_path) ? undefined : findMissing(f));
+    const fresh = retries.get(f.file_path)?.fingerprint;
+    const fingerprint = retry ? fresh : f.fingerprint || fresh;
+    if (!fingerprint && !indexed.has(f.file_path) && (retry || matcher.mightMatch(f))) deferred.add(f.file_path);
+    if (retry && fingerprint !== retry.fingerprint) continue;
+    const hit = retry ?? (indexed.has(f.file_path) ? undefined : matcher.find({ ...f, fingerprint }));
     if (!hit) continue;
     const [row] = await select<{ snapshot: string }[]>('SELECT snapshot FROM missing_media WHERE file_path = $1', [hit.file_path]);
     let snap: TrashSnapshot;
@@ -1955,8 +2032,8 @@ export async function restoreMissingMedia(
     const id = await mediaIdByPath(type === 'movie' ? 'movies' : 'episodes', f.file_path);
     if (id != null) {
       await exec('DELETE FROM missing_media WHERE file_path = $1', [hit.file_path]);
-      out.push({ path: f.file_path, type, id, mtime: f.mtime, size: f.file_size });
+      restored.push({ path: f.file_path, type, id, mtime: f.mtime, size: f.file_size });
     }
   }
-  return out;
+  return { restored, deferred };
 }

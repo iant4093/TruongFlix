@@ -204,6 +204,22 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn a_content_fingerprint_matches_copies_and_distinguishes_equal_length_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let copy = dir.path().join("copy");
+        fs::write(&original, vec![1; 128 * 1024]).unwrap();
+        fs::copy(&original, &copy).unwrap();
+        let observed = observe_file(&original).unwrap();
+        assert!(observed.fingerprint.is_some());
+        assert_eq!(observed.fingerprint, observe_file(&copy).unwrap().fingerprint);
+        fs::write(&copy, vec![2; 128 * 1024]).unwrap();
+        let replacement = observe_file(&copy).unwrap();
+        assert_eq!(observed.size, replacement.size);
+        assert_ne!(observed.fingerprint, replacement.fingerprint);
+    }
+
     fn touch(path: &Path, size: u64) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::File::create(path).unwrap().set_len(size).unwrap();
@@ -282,24 +298,34 @@ pub struct FolderId {
 /// The disk and the folder's number on it, from the file system.
 #[cfg(unix)]
 pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
+    Some(unix_file_identity(&std::fs::metadata(path).ok()?))
+}
+
+#[cfg(unix)]
+fn unix_file_identity(metadata: &std::fs::Metadata) -> (u64, u128) {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.dev(), m.ino() as u128))
+    (metadata.dev(), metadata.ino() as u128)
 }
 
 #[cfg(windows)]
 pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
     // Folders open only with backup semantics; reading attributes is all that's needed.
-    let f = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .ok()?;
+    windows_file_identity(&file)
+}
+
+#[cfg(windows)]
+fn windows_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
         return None;
     }
     let file = ((info.nFileIndexHigh as u128) << 32) | info.nFileIndexLow as u128;
@@ -316,20 +342,80 @@ pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
     path.is_dir().then(|| filesystem_identity(path)).flatten()
 }
 
-/// Stable local identity for paths seen by a scan, including across renames while the app is closed.
+#[derive(Serialize)]
+pub struct FileIdentity {
+    identity: Option<String>,
+    fingerprint: Option<String>,
+    size: u64,
+    mtime: u64,
+}
+
+fn fingerprint(file: &mut std::fs::File, size: u64) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    const WINDOW: u64 = 16 * 1024;
+    let mut hash = Sha256::new();
+    hash.update(size.to_le_bytes());
+    if size <= 3 * WINDOW {
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes)?;
+        hash.update(bytes);
+    } else {
+        // Keep scans affordable on NAS shares and large libraries.
+        let mut bytes = [0; WINDOW as usize];
+        for offset in [0, (size - WINDOW) / 2, size - WINDOW] {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut bytes)?;
+            hash.update(bytes);
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn observe_file(path: &Path) -> Option<FileIdentity> {
+    if !path.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let mtime = modified.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let size = meta.len();
+    #[cfg(unix)]
+    let number = Some(unix_file_identity(&meta));
+    #[cfg(windows)]
+    let number = windows_file_identity(&file);
+    #[cfg(not(any(unix, windows)))]
+    let number = filesystem_identity(path);
+    let identity = meta.created().ok()
+        .and_then(|birth| birth.duration_since(UNIX_EPOCH).ok())
+        .zip(number)
+        .filter(|(_, (_, file))| *file != 0)
+        .map(|(birth, (volume, file))| format!("{volume:x}-{file:x}-{:x}", birth.as_nanos()));
+    let fingerprint = fingerprint(&mut file, size).ok();
+    let checked = file.metadata().ok()?;
+    (size == checked.len() && checked.modified().ok() == Some(modified))
+        .then_some(FileIdentity { identity, fingerprint, size, mtime })
+}
+
+/// Observes a file's local identity and a bounded content fingerprint for recovery after deletion.
 #[tauri::command]
-pub async fn scan_file_identities(paths: Vec<String>) -> Result<Vec<Option<String>>, String> {
+pub async fn scan_file_identities(paths: Vec<String>) -> Result<Vec<Option<FileIdentity>>, String> {
     if paths.len() > 400 {
         return Err("Too many files in one identity lookup".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        paths.iter().map(|path| {
-            let path = Path::new(path);
-            let metadata = std::fs::metadata(path).ok()?;
-            let birth = metadata.created().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-            let (volume, file) = filesystem_identity(path)?;
-            (metadata.is_file() && file != 0).then(|| format!("{volume:x}-{file:x}-{birth:x}"))
-        }).collect()
+        std::thread::scope(|scope| {
+            let stripes = paths.chunks(paths.len().div_ceil(4).max(1));
+            let workers: Vec<_> = stripes.map(|stripe| {
+                scope.spawn(move || stripe.iter().map(|path| observe_file(Path::new(path))).collect::<Vec<_>>())
+            }).collect();
+            workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+        })
     }).await.map_err(|error| error.to_string())
 }
 

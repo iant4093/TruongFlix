@@ -472,8 +472,10 @@ async function saveBuiltinProgress(finished = false) {
   if (!playerSession || playerSession.target.type === 'live' || !playerState?.loaded || !playerState.duration) return;
   const { type, id } = playerSession.target;
   const time = playerState.eof || finished ? playerState.duration : playerState.time;
-  await recordProgress(type, id, time, playerState.duration, playingFor).catch(() => {});
-  if (playingFor === useLibraryStore.getState().activeProfile?.id) patchProgress(type, id, time, playerState.duration);
+  const profile = playingFor;
+  const at = Date.now();
+  const outcome = await recordProgress(type, id, time, playerState.duration, profile, at).catch(() => 'ignored');
+  if (outcome !== 'ignored' && profile === useLibraryStore.getState().activeProfile?.id) patchProgress(type, id, time, playerState.duration, undefined, at);
 }
 
 /** Opens (or switches the running player to) a movie/episode inside the TruongFlix window. */
@@ -1300,8 +1302,11 @@ export async function initPlayerEvents() {
         void flushWatchTime();
       }
       try {
-        await recordProgress(payload.media_type, payload.media_id, payload.time, payload.length, session.profileId);
-        if (vlcSession === session && session.profileId === useLibraryStore.getState().activeProfile?.id) store.patchProgress(payload.media_type, payload.media_id, payload.time, payload.length);
+        const at = Date.now();
+        const outcome = await recordProgress(payload.media_type, payload.media_id, payload.time, payload.length, session.profileId, at);
+        if (outcome !== 'ignored' && vlcSession === session && session.profileId === useLibraryStore.getState().activeProfile?.id) {
+          store.patchProgress(payload.media_type, payload.media_id, payload.time, payload.length, undefined, at);
+        }
       } catch (e) {
         console.warn('[player] progress save failed', e);
       }

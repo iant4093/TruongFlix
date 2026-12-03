@@ -46,6 +46,8 @@ const disk = {
   folders: new Map<string, { id: string; home?: boolean }>(),
   songs: new Map<string, MusicFile>(),
   videos: new Map<string, { file_path: string; filename: string; parent_folder_name: string; grandparent_folder_name: string; file_size: number; mtime: number }>(),
+  fingerprints: new Map<string, string>(),
+  unreadable: new Set<string>(),
 };
 
 function fakeRust() {
@@ -64,6 +66,18 @@ function fakeRust() {
       }
       case 'scan_media_folders':
         return { files: [...disk.videos.values()].filter((f) => paths.some((r) => under(f.file_path, r))), unreadable: [] };
+      case 'scan_file_identities':
+        return paths.map((path) => {
+          const track = disk.songs.get(path);
+          const video = disk.videos.get(path);
+          const file = track ?? video;
+          return file ? {
+            identity: path,
+            fingerprint: disk.unreadable.has(path) ? null : disk.fingerprints.get(path) ?? `${track?.title ?? video?.filename}|${file.file_size}`,
+            size: file.file_size,
+            mtime: file.mtime,
+          } : null;
+        });
       default:
         return null;
     }
@@ -76,6 +90,8 @@ beforeEach(async () => {
   disk.folders.clear();
   disk.songs.clear();
   disk.videos.clear();
+  disk.fingerprints.clear();
+  disk.unreadable.clear();
   fakeRust();
 });
 
@@ -238,6 +254,32 @@ describe('music', () => {
     expect(track?.favourite).toBe(true);
     expect(restored.playlists.find((p) => p.id === pl.id)?.trackIds[1]).toBe(track?.id);
     expect(await conn.select('SELECT file_path FROM music_missing')).toEqual([]);
+  });
+
+  it('indexes a different song at the old path without replaying the missing song’s history', async () => {
+    const { music, mdb, pl } = await setup();
+    disk.songs.delete(paths[1]);
+    await music.runMusicScan({ quiet: true });
+    disk.songs.set(paths[1], { ...song(paths[1], 2), title: 'Different Song' });
+    await music.runMusicScan({ quiet: true });
+    const library = await mdb.loadMusic(1);
+    const replacement = library.tracks.find((track) => track.title === 'Different Song');
+    expect(replacement?.favourite).toBe(false);
+    expect(library.playlists.find((playlist) => playlist.id === pl.id)?.trackIds).not.toContain(replacement?.id);
+    expect(await conn.select('SELECT restore_path FROM music_missing')).toEqual([{ restore_path: null }]);
+  });
+
+  it('recovers a returning song after a temporary read failure', async () => {
+    const { music, mdb } = await setup();
+    disk.songs.delete(paths[1]);
+    await music.runMusicScan({ quiet: true });
+    disk.songs.set(paths[1], song(paths[1], 2));
+    disk.unreadable.add(paths[1]);
+    await music.runMusicScan({ quiet: true });
+    expect((await mdb.loadMusic(1)).tracks.some((track) => track.title === 'Song 2')).toBe(false);
+    disk.unreadable.clear();
+    await music.runMusicScan({ quiet: true });
+    expect((await mdb.loadMusic(1)).tracks.find((track) => track.title === 'Song 2')?.favourite).toBe(true);
   });
 
   it('puts a song back at the end of a playlist that changed meanwhile, and not into a deleted one', async () => {
@@ -450,6 +492,45 @@ describe('movies and TV', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it('matches a replacement video afresh even at the same path, size and timestamp', async () => {
+    const { scanner, conn_ } = await setup();
+    const tmdb = await import('../src/services/tmdb');
+    const match = vi.spyOn(tmdb, 'findMovie').mockResolvedValue(null);
+    try {
+      await conn_.execute("UPDATE movies SET certification = 'PG' WHERE file_path = $1", [moviePath]);
+      disk.videos.delete(moviePath);
+      await scanner.runScan({ quiet: true });
+      disk.videos.set(moviePath, video(moviePath));
+      disk.fingerprints.set(moviePath, 'different-video');
+      await scanner.runScan({ quiet: true });
+      expect(match).toHaveBeenCalled();
+      expect(await conn_.select('SELECT tmdb_id, certification FROM movies WHERE file_path = $1', [moviePath])).toEqual([{ tmdb_id: null, certification: null }]);
+      expect(await conn_.select("SELECT * FROM profile_state WHERE media_type = 'movie'")).toEqual([]);
+      expect(await conn_.select('SELECT restore_path FROM missing_media')).toEqual([{ restore_path: null }]);
+    } finally {
+      match.mockRestore();
+    }
+  });
+
+  it('recovers a verified copy deleted immediately after a move and a temporarily unreadable return', async () => {
+    const { scanner, conn_ } = await setup();
+    const moved = moviePath.replace('Videos\\', 'Videos\\Archive\\');
+    disk.videos.delete(moviePath);
+    disk.videos.set(moved, { ...video(moved), mtime: 9 });
+    await scanner.runScan({ quiet: true });
+    expect(await conn_.select('SELECT id, file_mtime FROM movies WHERE file_path = $1', [moved])).toEqual([{ id: 1, file_mtime: 9 }]);
+
+    disk.videos.delete(moved);
+    await scanner.runScan({ quiet: true });
+    disk.videos.set(moved, { ...video(moved), mtime: 9 });
+    disk.unreadable.add(moved);
+    await scanner.runScan({ quiet: true });
+    expect(await conn_.select('SELECT id FROM movies WHERE file_path = $1', [moved])).toEqual([]);
+    disk.unreadable.clear();
+    await scanner.runScan({ quiet: true });
+    expect(await conn_.select("SELECT progress_seconds FROM profile_state WHERE media_type = 'movie'")).toEqual([{ progress_seconds: 8800 }]);
   });
 
   it('restores video metadata without applying state from an earlier backup generation', async () => {

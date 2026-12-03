@@ -1,5 +1,5 @@
 import type Database from '@tauri-apps/plugin-sql';
-import { getDb, sameRecoveryGeneration } from './db';
+import { getDb, probeFileIdentities, sameRecoveryGeneration } from './db';
 import { missingFileMatcher } from '../lib/relink';
 import { assembleLibrary, PLAYLIST_DESCRIPTION_MAX } from '../music/library';
 import { albumFolder, albumKey, guessFromPath, nameKey, primaryArtist, resolveTags, settleAlbumArtist } from '../music/match';
@@ -100,7 +100,7 @@ export const MUSIC_SCHEMA = [
 
 /** Columns added to music tables after they first shipped. */
 const MUSIC_ADDED_COLUMNS: Record<string, [string, string][]> = {
-  music_missing: [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER']],
+  music_missing: [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER'], ['fingerprint', 'TEXT']],
   // Which service answered ('kugou' | 'netease' | 'lrclib' | 'none'), and which version of the
   // lookup asked (rows from an older one are looked up again once).
   music_lyrics_cache: [
@@ -363,8 +363,8 @@ export async function removeMusicPaths(paths: string[], remember = false, now = 
   if (!paths.length) return;
   const db = await musicDb();
   for (const batch of chunks(paths)) {
-    const tracks = await db.select<SongRef[]>(
-      `SELECT id, file_path, file_size, album_id FROM music_tracks WHERE file_path IN (${placeholders(batch.length)})`,
+    const tracks = await db.select<(SongRef & { file_mtime: number })[]>(
+      `SELECT id, file_path, file_size, album_id, file_mtime FROM music_tracks WHERE file_path IN (${placeholders(batch.length)})`,
       batch,
     );
     const ids = tracks.map((r) => r.id);
@@ -379,14 +379,15 @@ export async function removeMusicPaths(paths: string[], remember = false, now = 
 
 type SongRef = { id: number; file_path: string; file_size: number | null; album_id: number };
 
-async function rememberMissing(db: Database, tracks: SongRef[], list: string, ids: number[], now: number) {
+async function rememberMissing(db: Database, tracks: (SongRef & { file_mtime: number })[], list: string, ids: number[], now: number) {
   const states = await songStates(db, tracks, list, ids);
   for (const t of tracks) {
     await db.execute(
-      `INSERT INTO music_missing (file_path, file_size, removed_at, state) VALUES ($1, $2, $3, $4)
-       ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, state = excluded.state
-       WHERE music_missing.restore_path IS NULL`,
-      [t.file_path, t.file_size, now, JSON.stringify(states.get(t.id))],
+      `INSERT INTO music_missing (file_path, file_size, removed_at, state, fingerprint)
+       VALUES ($1, $2, $3, $4, (SELECT fingerprint FROM local_file_identity WHERE path = $1 AND size = $2 AND mtime = $5))
+       ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, state = excluded.state, fingerprint = excluded.fingerprint
+       WHERE music_missing.restore_path IS NULL OR music_missing.fingerprint IS NULL`,
+      [t.file_path, t.file_size, now, JSON.stringify(states.get(t.id)), t.file_mtime],
     );
   }
 }
@@ -441,26 +442,32 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
   }
 }
 
-type MusicRecoveryFile = Pick<MusicFile, 'file_path' | 'file_size' | 'mtime'>;
+type MusicRecoveryFile = Pick<MusicFile, 'file_path' | 'file_size' | 'mtime'> & { fingerprint?: string | null };
 
 /** Binds a checkpoint before indexing a returning song, so retries can find it afterward. */
 export async function stageMissingMusic(added: MusicRecoveryFile[], now = Date.now()) {
-  if (!added.length) return;
+  const deferred = new Set<string>();
+  if (!added.length) return deferred;
   const db = await musicDb();
-  const checkpoints = await db.select<{ file_path: string; file_size: number | null; restore_path: string | null }[]>(
-    'SELECT file_path, file_size, restore_path FROM music_missing WHERE removed_at >= $1', [now - MISSING_KEEP_MS],
+  const checkpoints = await db.select<{ file_path: string; file_size: number | null; restore_path: string | null; fingerprint: string }[]>(
+    "SELECT file_path, file_size, restore_path, fingerprint FROM music_missing WHERE removed_at >= $1 AND fingerprint <> ''",
+    [now - MISSING_KEEP_MS],
   );
-  if (!checkpoints.length) return;
+  if (!checkpoints.length) return deferred;
   const reserved = new Set(checkpoints.map((row) => row.restore_path));
-  const findMissing = missingFileMatcher(checkpoints.filter((row) => !row.restore_path));
+  const matcher = missingFileMatcher(checkpoints.filter((row) => !row.restore_path));
+  const retries = await probeFileIdentities(added.filter((file) => !file.fingerprint && matcher.mightMatch(file)));
   for (const file of added) {
     if (reserved.has(file.file_path)) continue;
-    const hit = findMissing(file);
+    const fingerprint = file.fingerprint || retries.get(file.file_path)?.fingerprint;
+    if (!fingerprint && matcher.mightMatch(file)) deferred.add(file.file_path);
+    const hit = matcher.find({ ...file, fingerprint });
     if (!hit) continue;
     await db.execute('UPDATE music_missing SET restore_path = $2, restore_size = $3, restore_mtime = $4 WHERE file_path = $1 AND restore_path IS NULL',
       [hit.file_path, file.file_path, file.file_size, file.mtime]);
     reserved.add(file.file_path);
   }
+  return deferred;
 }
 
 /** Replays pending recovery for files this scan actually saw, including already-indexed tracks. */
@@ -468,15 +475,20 @@ export async function restoreMissingMusic(seen: ReadonlySet<string>, now = Date.
   const db = await musicDb();
   await db.execute('DELETE FROM music_missing WHERE removed_at < $1', [now - MISSING_KEEP_MS]);
   if (!seen.size) return 0;
-  const pending = await db.select<{ file_path: string; restore_path: string; state: string; id: number; album_id: number }[]>(
-    `SELECT m.file_path, m.restore_path, m.state, t.id, t.album_id FROM music_missing m
-     JOIN music_tracks t ON t.file_path = m.restore_path AND t.file_size = m.restore_size
-       AND t.file_mtime = m.restore_mtime`,
-  );
+  const pending = (await db.select<{
+    file_path: string; restore_path: string; state: string; id: number; album_id: number; fingerprint: string; mtime: number; file_size: number;
+  }[]>(
+    `SELECT m.file_path, m.restore_path, m.state, m.fingerprint, t.id, t.album_id, t.file_mtime AS mtime, t.file_size
+     FROM music_missing m JOIN music_tracks t ON t.file_path = m.restore_path AND t.file_size = m.file_size
+     WHERE m.fingerprint <> ''`,
+  )).filter((row) => seen.has(row.restore_path));
+  const observations = await probeFileIdentities(pending.map((row) => ({
+    file_path: row.restore_path, mtime: row.mtime, file_size: row.file_size,
+  })));
   const generations = new Map<string | undefined, boolean>([[undefined, true]]);
   let restored = 0;
   for (const hit of pending) {
-    if (!seen.has(hit.restore_path)) continue;
+    if (observations.get(hit.restore_path)?.fingerprint !== hit.fingerprint) continue;
     let state: Partial<MissingSong> = {};
     try {
       state = JSON.parse(hit.state) as MissingSong;

@@ -48,6 +48,7 @@ export interface MovieRow extends TechInfo, ImdbInfo {
   watched: number;
   my_list: number;
   last_watched_at: string | null;
+  watch_changed_at?: string | null;
   created_at: string;
   certification: string | null;
   collection_id: number | null;
@@ -85,6 +86,7 @@ export interface SeriesRow extends ImdbInfo {
   number_of_seasons: number;
   my_list: number;
   last_watched_at: string | null;
+  watch_changed_at?: string | null;
   created_at: string;
   certification: string | null;
   trailer_key: string | null;
@@ -114,6 +116,7 @@ export interface EpisodeRow extends TechInfo, ImdbInfo {
   duration_seconds: number;
   watched: number;
   last_watched_at: string | null;
+  watch_changed_at?: string | null;
   file_size: number | null;
   media_info: string | null;
   segments: string | null;
