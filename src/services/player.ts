@@ -32,6 +32,7 @@ import { errorMessage } from '../lib/errors';
 import { clampToViewport, MINI, miniFramePosition, miniVideoRect, refreshMiniViewport, useMiniLayout, type MiniVideoRect, type Point } from './miniLayout';
 
 interface ProgressPayload {
+  launch_id: number;
   media_type: PlayableType;
   media_id: number;
   time: number;
@@ -39,6 +40,7 @@ interface ProgressPayload {
 }
 
 interface ExitedPayload {
+  launch_id: number;
   media_type: PlayableType;
   media_id: number;
   final_time: number;
@@ -298,6 +300,7 @@ function countWatchTime(type: PlayableType, id: number, time: number, speed = 1)
  * (they used to go to whichever profile was switched to: an adult film in the kids' history).
  */
 let playingFor: number | undefined;
+let vlcSession: { intent: number; profileId?: number } | null = null;
 
 async function flushWatchTime() {
   const seconds = pendingSeconds;
@@ -349,11 +352,21 @@ async function resolvePlaybackSource(filePath: string): Promise<string> {
 export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
   const store = useLibraryStore.getState();
   if (refuseUnfinishedDownload(target)) return;
+  const profileId = store.activeProfile?.id;
   try {
     const [subtitlePath, sourcePath] = await Promise.all([subtitleFor(target), resolvePlaybackSource(target.filePath)]);
-    if (intent !== playbackIntent) return;
-    playingFor = store.activeProfile?.id;
+    const profile = useLibraryStore.getState().activeProfile;
+    if (intent !== playbackIntent || profile?.id !== profileId || (profile && profile.maturity !== 'all' && !describe(target).itemKey)) return;
+    const limit = await limitStatus(profile, pendingSeconds);
+    if (intent !== playbackIntent || useLibraryStore.getState().activeProfile?.id !== profileId) return;
+    if (limit.blocked && profile) {
+      store.toast(blockedMessage(profile, limit.blocked), 'error');
+      return;
+    }
+    playingFor = profileId;
+    vlcSession = { intent, profileId };
     await invoke('launch_vlc', {
+      launchId: intent,
       filePath: sourcePath,
       startTime: Math.max(0, Math.floor(target.startTime)),
       mediaType: target.type,
@@ -361,7 +374,10 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       vlcPath: store.settings.vlc_executable_path || null,
       subtitlePath,
     });
-    if (intent !== playbackIntent) return;
+    if (intent !== playbackIntent || vlcSession?.intent !== intent) {
+      await invoke('stop_vlc', { through: intent });
+      return;
+    }
     store.setPlayback({ active: true, type: target.type, id: target.id, time: target.startTime, length: 0 });
     store.setHover(null);
     store.toast(
@@ -369,7 +385,8 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       'info',
     );
   } catch (e) {
-    store.toast(errorMessage(e), 'error');
+    if (vlcSession?.intent === intent) vlcSession = null;
+    if (intent === playbackIntent) store.toast(errorMessage(e), 'error');
   }
 }
 
@@ -385,8 +402,7 @@ export function playEpisode(ep: EpisodeRow, series: { title: string }) {
 }
 
 export async function stopPlayback() {
-  ++playbackIntent;
-  await invoke('stop_vlc');
+  await invoke('stop_vlc', { through: ++playbackIntent });
 }
 
 // ---------------------------------------------------------------------------
@@ -462,6 +478,11 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
   }
   if (intent !== playbackIntent) return;
   if (store.activeProfile && store.activeProfile.maturity !== 'all' && !describe(target).itemKey) return;
+  if (vlcSession) {
+    vlcSession = null;
+    void invoke('stop_vlc', { through: intent - 1 }).catch(() => {});
+    store.setPlayback({ active: false, type: null, id: null, time: 0, length: 0 });
+  }
   playingFor = store.activeProfile?.id;
   const generation = ++openGeneration;
   const loadId = crypto.randomUUID();
@@ -529,7 +550,7 @@ export function videoShowing(state: Pick<BuiltinPlayerState, 'loaded' | 'rendere
 }
 
 let openGeneration = 0;
-let playbackIntent = 0;
+let playbackIntent = Date.now();
 let openQueue: Promise<unknown> = Promise.resolve();
 function queueOpen(generation: number, args: Record<string, unknown>) {
   const next = openQueue
@@ -825,8 +846,12 @@ export async function toggleFullscreen() {
 /** Stops the built-in player and returns to the library. */
 export async function closeBuiltin() {
   ++playbackIntent;
+  await closeBuiltinSession();
+}
+
+async function closeBuiltinSession() {
   const store = useLibraryStore.getState();
-  if (!store.playerSession) return;
+  if (!store.playerSession) return true;
   const generation = ++openGeneration;
   // Capture progress before clearing the session, but never hold the UI behind disk or engine I/O.
   const saved = Promise.all([saveBuiltinProgress(), flushWatchTime(), flushLiveTime()]);
@@ -836,14 +861,13 @@ export async function closeBuiltin() {
     if (generation === openGeneration) await invoke('player_close');
   });
   openQueue = close;
-  try {
-    await Promise.all([
-      close,
-      saved.then(() => { if (generation === openGeneration) return store.reload(); }),
-    ]);
-  } catch (e) {
-    console.warn('[player] close failed', e);
-  }
+  const [closed, persisted] = await Promise.allSettled([
+    close,
+    saved.then(() => { if (generation === openGeneration) return store.reload(); }),
+  ]);
+  if (closed.status === 'rejected') console.warn('[player] close failed', closed.reason);
+  if (persisted.status === 'rejected') console.warn('[player] close progress save failed', persisted.reason);
+  return closed.status === 'fulfilled';
 }
 
 function finishSession(reload = true) {
@@ -1142,11 +1166,12 @@ export function syncMiniLayout() {
 
 /** Hands the current item to external VLC at the same position. */
 export async function openCurrentInVlc() {
-  const { playerSession, playerState } = useLibraryStore.getState();
+  const { playerSession, playerState, activeProfile } = useLibraryStore.getState();
   if (!playerSession || playerSession.target.type === 'live') return;
+  const intent = ++playbackIntent;
   const target = { ...playerSession.target, startTime: playerState?.time ?? playerSession.target.startTime };
-  await closeBuiltin();
-  await playInVlc(target);
+  if (!(await closeBuiltinSession())) return;
+  if (intent === playbackIntent && useLibraryStore.getState().activeProfile?.id === activeProfile?.id) await playInVlc(target, intent);
 }
 
 export async function playerCommand(...args: (string | number)[]) {
@@ -1235,7 +1260,7 @@ export async function initPlayerEvents() {
       const profile = state.activeProfile;
       if (profile?.id === previous.activeProfile?.id && profile?.maturity === previous.activeProfile?.maturity) return;
       void closeBuiltin();
-      if (previous.playback?.active) void stopPlayback().catch(() => {});
+      if (vlcSession || previous.playback?.active) void stopPlayback().catch(() => {});
       if (previous.cast) void import('./cast').then(({ stopCasting }) => stopCasting()).catch(() => {});
     })),
     // Keep the screen from dimming and locking on its own while something plays.
@@ -1243,6 +1268,8 @@ export async function initPlayerEvents() {
     Promise.resolve(useLiveStore.subscribe(syncKeepAwake)),
     listen<ProgressPayload>('vlc-progress', async ({ payload }) => {
       const store = useLibraryStore.getState();
+      const session = vlcSession;
+      if (session?.intent !== payload.launch_id || session.profileId !== store.activeProfile?.id) return;
       store.setPlayback({ active: true, type: payload.media_type, id: payload.media_id, time: payload.time, length: payload.length });
       countWatchTime(payload.media_type, payload.media_id, payload.time);
       if (Date.now() - lastSave > 15000) {
@@ -1250,22 +1277,26 @@ export async function initPlayerEvents() {
         void flushWatchTime();
       }
       try {
-        await recordProgress(payload.media_type, payload.media_id, payload.time, payload.length, playingFor);
-        if (playingFor === store.activeProfile?.id) store.patchProgress(payload.media_type, payload.media_id, payload.time, payload.length);
+        await recordProgress(payload.media_type, payload.media_id, payload.time, payload.length, session.profileId);
+        if (vlcSession === session && session.profileId === useLibraryStore.getState().activeProfile?.id) store.patchProgress(payload.media_type, payload.media_id, payload.time, payload.length);
       } catch (e) {
         console.warn('[player] progress save failed', e);
       }
     }),
     listen<ExitedPayload>('vlc-exited', async ({ payload }) => {
       const store = useLibraryStore.getState();
+      const session = vlcSession;
+      if (session?.intent !== payload.launch_id) return;
+      vlcSession = null;
+      store.setPlayback({ active: false, type: null, id: null, time: 0, length: 0 });
+      const saved = flushWatchTime();
+      tick = null;
       try {
-        await recordProgress(payload.media_type, payload.media_id, payload.final_time, payload.length, playingFor);
+        await recordProgress(payload.media_type, payload.media_id, payload.final_time, payload.length, session.profileId);
       } catch (e) {
         console.warn('[player] final save failed', e);
       }
-      store.setPlayback({ active: false, type: null, id: null, time: 0, length: 0 });
-      await flushWatchTime();
-      tick = null;
+      await saved;
       await store.reload();
     }),
 

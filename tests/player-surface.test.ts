@@ -23,7 +23,7 @@ vi.mock('../src/services/limits', () => ({
   startLimitWatch: vi.fn(),
 }));
 
-const { disposePlayerEvents, initPlayerEvents, playBuiltin, toggleFullscreen, videoShowing } = await import('../src/services/player');
+const { disposePlayerEvents, initPlayerEvents, openCurrentInVlc, playBuiltin, playInVlc, toggleFullscreen, videoShowing } = await import('../src/services/player');
 const { createResizeSettle, resizeSettle, SETTLE_FIRST_RESIZE_MS, SETTLE_MAX_MS, SETTLE_QUIET_MS } = await import('../src/services/resizeSettle');
 
 const target: PlayTarget = { type: 'movie', id: movie.id, filePath: movie.file_path, startTime: 0, label: 'Sintel' };
@@ -75,6 +75,35 @@ describe('the page over the video at playback start', () => {
     expect(videoShowing({ loaded: true, rendered: false, time: 0 })).toBe(false);
     expect(videoShowing({ loaded: true, rendered: true, time: 0 })).toBe(true);
     expect(videoShowing({ loaded: true, time: 3 })).toBe(true);
+  });
+
+  it('cancels a VLC handoff when the profile changes while the built-in player closes', async () => {
+    useLibraryStore.setState({ reload: vi.fn(async () => {}) });
+    await playBuiltin(target);
+    let finishClosing!: () => void;
+    const closing = new Promise<void>((resolve) => { finishClosing = resolve; });
+    vi.mocked(invoke).mockImplementation(async (command) => command === 'player_close' ? closing : undefined);
+    const opening = openCurrentInVlc();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('player_close'));
+    useLibraryStore.setState({ activeProfile: { id: 9, maturity: 'kids' } as never });
+    finishClosing();
+    await opening;
+    expect(invoke).not.toHaveBeenCalledWith('launch_vlc', expect.anything());
+  });
+
+  it('cancels an in-flight VLC launch and ignores its late progress after a profile switch', async () => {
+    let finishLaunch!: () => void;
+    const launch = new Promise<void>((resolve) => { finishLaunch = resolve; });
+    vi.mocked(invoke).mockImplementation(async (command) => command === 'launch_vlc' ? launch : undefined);
+    const opening = playInVlc(target);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('launch_vlc', expect.anything()));
+    const launchId = (vi.mocked(invoke).mock.calls.find(([name]) => name === 'launch_vlc')?.[1] as { launchId: number }).launchId;
+    useLibraryStore.setState({ activeProfile: { id: 9, maturity: 'kids' } as never });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('stop_vlc', { through: expect.any(Number) }));
+    handlers.get('vlc-progress')?.({ payload: { launch_id: launchId, media_type: 'movie', media_id: movie.id, time: 30, length: 300 } });
+    finishLaunch();
+    await opening;
+    expect(useLibraryStore.getState().playback.active).toBe(false);
   });
 });
 

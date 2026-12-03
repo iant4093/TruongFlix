@@ -15,6 +15,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct VlcState {
+    /// Serializes process replacement and records cancellation even before the launch arrives.
+    intent: Mutex<u64>,
     current: Mutex<Option<Arc<Mutex<Child>>>>,
     /// Port and Basic-auth token of the running VLC's HTTP interface.
     http: Mutex<Option<(u16, String)>>,
@@ -22,6 +24,7 @@ pub struct VlcState {
 
 #[derive(Clone, Serialize)]
 struct ProgressPayload {
+    launch_id: u64,
     media_type: String,
     media_id: i64,
     time: f64,
@@ -30,6 +33,7 @@ struct ProgressPayload {
 
 #[derive(Clone, Serialize)]
 struct ExitedPayload {
+    launch_id: u64,
     media_type: String,
     media_id: i64,
     final_time: f64,
@@ -208,6 +212,8 @@ async fn status_request(port: u16, auth: &str, query: &str) -> Option<(f64, f64)
 /// where it got to).
 pub fn close_on_exit(app: &AppHandle) {
     if let Some(state) = app.try_state::<VlcState>() {
+        let Ok(mut intent) = state.intent.lock() else { return };
+        *intent = u64::MAX;
         if let Some(child) = state.current.lock().ok().and_then(|mut c| c.take()) {
             if let Ok(mut child) = child.lock() {
                 let _ = child.kill();
@@ -254,6 +260,7 @@ fn allowed_vlc(path: &Path) -> bool {
 pub async fn launch_vlc(
     app: AppHandle,
     state: State<'_, VlcState>,
+    launch_id: u64,
     file_path: String,
     start_time: u64,
     media_type: String,
@@ -273,6 +280,11 @@ pub async fn launch_vlc(
         return Err(format!("File not found: {file_path}"));
     }
 
+    let mut latest = state.intent.lock().map_err(|e| e.to_string())?;
+    if launch_id <= *latest {
+        return Err("The VLC request was superseded".into());
+    }
+    *latest = launch_id;
     // Only one playback session at a time.
     if let Some(prev) = state.current.lock().map_err(|e| e.to_string())?.take() {
         if let Ok(mut child) = prev.lock() {
@@ -307,6 +319,7 @@ pub async fn launch_vlc(
 
     let auth = base64(format!(":{password}").as_bytes());
     *state.http.lock().map_err(|e| e.to_string())? = Some((port, auth.clone()));
+    drop(latest);
     tauri::async_runtime::spawn(async move {
         let mut last_time = start_time as f64;
         let mut last_length = 0.0_f64;
@@ -326,6 +339,7 @@ pub async fn launch_vlc(
                     let _ = app.emit(
                         "vlc-progress",
                         ProgressPayload {
+                            launch_id,
                             media_type: media_type.clone(),
                             media_id,
                             time,
@@ -351,13 +365,17 @@ pub async fn launch_vlc(
         let _ = app.emit(
             "vlc-exited",
             ExitedPayload {
+                launch_id,
                 media_type,
                 media_id,
                 final_time: last_time,
                 length: last_length,
             },
         );
-        restore_main_window(&app);
+        let state = app.state::<VlcState>();
+        if state.intent.lock().is_ok_and(|current| *current == launch_id) {
+            restore_main_window(&app);
+        }
     });
 
     Ok(())
@@ -438,7 +456,13 @@ pub async fn pause_vlc(state: State<'_, VlcState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn stop_vlc(state: State<'_, VlcState>) -> Result<(), String> {
+pub fn stop_vlc(state: State<'_, VlcState>, through: u64) -> Result<(), String> {
+    let mut latest = state.intent.lock().map_err(|e| e.to_string())?;
+    if through < *latest {
+        return Ok(());
+    }
+    *latest = through;
+    state.http.lock().map_err(|e| e.to_string())?.take();
     if let Some(child) = state.current.lock().map_err(|e| e.to_string())?.take() {
         if let Ok(mut c) = child.lock() {
             let _ = c.kill();
