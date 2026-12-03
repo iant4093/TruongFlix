@@ -48,7 +48,7 @@ fn relevant(path: &Path, kind: &EventKind) -> bool {
 /// Bin as removed; macOS reports one moved to the Trash as renamed (its new place is outside the
 /// watched folders), and deleted folders as removed folders.
 fn affects_library(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Data(_)))
+    matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Data(_) | ModifyKind::Any))
 }
 
 /// (Re)starts watching `paths`. An empty list stops watching. Runs off the async runtime: setting
@@ -150,6 +150,7 @@ mod tests {
         assert!(affects_library(&EventKind::Remove(RemoveKind::Folder)));
         assert!(affects_library(&EventKind::Modify(ModifyKind::Name(RenameMode::From))));
         assert!(affects_library(&EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content))));
+        assert!(affects_library(&EventKind::Modify(ModifyKind::Any))); // Windows reports file writes this way.
         assert!(!affects_library(&EventKind::Access(notify::event::AccessKind::Any)));
     }
 }
