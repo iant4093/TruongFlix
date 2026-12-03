@@ -255,6 +255,26 @@ fn allowed_vlc(path: &Path) -> bool {
     candidate_paths().iter().any(|d| d == path) || looks_like_vlc(path)
 }
 
+fn playback_command(vlc: &str, file: &str, start: u64, port: u16, password: &str) -> Command {
+    let mut command = Command::new(vlc);
+    command.arg(file);
+    // Windows can otherwise forward playback to the previous process before we retire it.
+    #[cfg(windows)]
+    command.arg("--no-one-instance");
+    command
+        .arg("--fullscreen")
+        .arg("--play-and-exit")
+        .arg(format!("--start-time={start}"))
+        .arg("--extraintf=http")
+        .arg("--http-host=127.0.0.1")
+        .arg(format!("--http-port={port}"))
+        .arg(format!("--http-password={password}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn launch_vlc(
@@ -286,25 +306,12 @@ pub async fn launch_vlc(
     }
     let port = pick_port();
     let password = random_password();
-    let mut cmd = Command::new(&vlc);
-    cmd.arg(&file_path);
+    let mut cmd = playback_command(&vlc, &file_path, start_time, port, &password);
     // Selected external subtitle (downloaded or sidecar); silently skipped if it was deleted.
     if let Some(sub) = subtitle_path.filter(|p| Path::new(p).is_file()) {
         cmd.arg(format!("--sub-file={sub}"));
     }
-    let child = cmd
-        .arg("--no-one-instance")
-        .arg("--fullscreen")
-        .arg("--play-and-exit")
-        .arg(format!("--start-time={start_time}"))
-        .arg("--extraintf=http")
-        .arg("--http-host=127.0.0.1")
-        .arg(format!("--http-port={port}"))
-        .arg(format!("--http-password={password}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    let child = cmd.spawn()
         .map_err(|e| format!("Failed to launch VLC: {e}"))?;
 
     let child = Arc::new(Mutex::new(child));
@@ -385,6 +392,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vlc_only_gets_the_single_instance_override_on_windows() {
+        let command = playback_command("vlc", "fixture.mp4", 0, 1234, "test");
+        assert_eq!(command.get_args().any(|arg| arg == "--no-one-instance"), cfg!(windows));
+    }
+
+    #[test]
     fn only_vlc_can_be_launched() {
         #[cfg(windows)]
         {
@@ -415,14 +428,8 @@ mod tests {
         let vlc = detect_vlc().expect("VLC not installed");
         let port = pick_port();
         let password = random_password();
-        let mut child = Command::new(vlc)
-            .args([&video, "-I", "dummy", "--play-and-exit", "--no-audio", "--start-time=1"])
-            .arg("--extraintf=http")
-            .arg("--http-host=127.0.0.1")
-            .arg(format!("--http-port={port}"))
-            .arg(format!("--http-password={password}"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+        let mut child = playback_command(&vlc, &video, 1, port, &password)
+            .args(["-I", "dummy", "--vout=dummy", "--no-audio"])
             .spawn()
             .unwrap();
         let auth = base64(format!(":{password}").as_bytes());
