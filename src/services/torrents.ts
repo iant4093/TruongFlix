@@ -498,11 +498,13 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
     paused: false,
     initial_peers: null,
   };
-  if (add.is_stream) {
-    const { info_hash } = await inspectTorrent(opts.source);
-    if (await db.torrentMode(info_hash) === 'download') {
-      throw new Error('This torrent is already in your downloads. Play it from Downloads or your library.');
-    }
+  const { info_hash } = await inspectTorrent(opts.source);
+  const existingMode = await db.torrentMode(info_hash);
+  if (existingMode === 'download' && add.is_stream) {
+    throw new Error('This torrent is already in your downloads. Play it from Downloads or your library.');
+  }
+  if (existingMode === 'stream' && !add.is_stream) {
+    throw new Error('This torrent is already a stream. Use Keep in Library in Torrents to save it permanently.');
   }
   const status = await invoke<TorrentStatus>('torrent_add', { req: add });
 

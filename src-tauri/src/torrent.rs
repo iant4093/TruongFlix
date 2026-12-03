@@ -7,7 +7,7 @@ use librqbit::dht::{DhtPersistenceConfig, Id20};
 use librqbit::limits::LimitsConfig;
 use librqbit::{
     torrent_from_bytes, AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions,
-    DhtSessionConfig, ListenerMode, ListenerOptions, Magnet, ManagedTorrent,
+    DhtSessionConfig, ListenerMode, ListenerOptions, Magnet, ManagedTorrent, ManagedTorrentState,
     PeerConnectionOptions, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
 };
 use serde::{Deserialize, Serialize};
@@ -1259,10 +1259,17 @@ impl TorrentManager {
         let cache_dir = self.stream_cache_root().await.join(&info_hash);
 
         // If already managed in session, return (and optionally unpause / update file selection).
-        if let Some(existing) = session.get(TorrentIdOrHash::Hash(id20)) {
-            if req.is_stream && existing.output_folder() != cache_dir {
+        let check_mode = |folder: &Path| {
+            if req.is_stream && folder != cache_dir {
                 return Err("This torrent is already in your downloads. Play it from Downloads or your library.".into());
             }
+            if !req.is_stream && folder == cache_dir {
+                return Err("This torrent is already a stream. Use Keep in Library in Torrents to save it permanently.".into());
+            }
+            Ok::<(), String>(())
+        };
+        if let Some(existing) = session.get(TorrentIdOrHash::Hash(id20)) {
+            check_mode(existing.output_folder())?;
             if let Some(only) = &req.only_files {
                 let set: HashSet<usize> = only.iter().copied().collect();
                 let _ = session.update_only_files(&existing, &set).await;
@@ -1328,9 +1335,7 @@ impl TorrentManager {
         {
             let pending = self.pending_magnets.lock().unwrap();
             if let Some(pm) = pending.get(&info_hash) {
-                if req.is_stream && Path::new(&pm.output_folder) != cache_dir {
-                    return Err("This torrent is already in your downloads. Play it from Downloads or your library.".into());
-                }
+                check_mode(Path::new(&pm.output_folder))?;
                 return Ok(TorrentStatus {
                     info_hash: pm.info_hash.clone(),
                     name: pm.name.clone(),
@@ -1457,8 +1462,37 @@ impl TorrentManager {
         }
     }
 
+    #[cfg(test)]
     pub async fn list_torrents(&self) -> Vec<TorrentStatus> {
         self.list_torrents_with_revisions(None).await
+    }
+
+    pub async fn activity_states(&self) -> Vec<(&'static str, bool)> {
+        let session = self.session.lock().await.clone();
+        let (seen, mut states) = session.map(|session| {
+            session.with_torrents(|iter| {
+                let mut seen = HashSet::new();
+                let mut states = Vec::new();
+                for (_, handle) in iter {
+                    seen.insert(handle.info_hash().as_string());
+                    let state = handle.with_state(|state| match state {
+                        ManagedTorrentState::Initializing(_) => "initializing",
+                        ManagedTorrentState::Paused(_) => "paused",
+                        ManagedTorrentState::Live(live) if live.get_hns().is_some_and(|h| h.finished()) => "seeding",
+                        ManagedTorrentState::Live(_) => "downloading",
+                        _ => "error",
+                    });
+                    states.push((state, handle.is_paused()));
+                }
+                (seen, states)
+            })
+        }).unwrap_or_default();
+        for (hash, pending) in self.pending_magnets.lock().unwrap().iter() {
+            if !seen.contains(hash) && pending.error.is_none() {
+                states.push(("resolving", pending.paused));
+            }
+        }
+        states
     }
 
     async fn list_torrents_with_revisions(&self, known: Option<&HashMap<String, TorrentFileRevision>>) -> Vec<TorrentStatus> {

@@ -1717,7 +1717,7 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
        total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE torrents.total_bytes END,
        completed_at = COALESCE(excluded.completed_at, torrents.completed_at),
        seeding_stopped = MAX(torrents.seeding_stopped, excluded.seeding_stopped)
-     WHERE NOT (torrents.mode = 'download' AND excluded.mode = 'stream')`,
+     WHERE torrents.mode = excluded.mode`,
     [
       t.info_hash.toLowerCase(),
       t.name,
@@ -1739,8 +1739,10 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
       json(t.pending_add),
     ],
   );
-  if (t.mode === 'stream' && result.rowsAffected === 0) {
-    throw new Error('This torrent is already in your downloads. Play it from Downloads or your library.');
+  if (result.rowsAffected === 0) {
+    throw new Error(t.mode === 'stream'
+      ? 'This torrent is already in your downloads. Play it from Downloads or your library.'
+      : 'This torrent is already a stream. Use Keep in Library in Torrents to save it permanently.');
   }
 }
 

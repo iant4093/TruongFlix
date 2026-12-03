@@ -321,8 +321,8 @@ async fn activity() -> Activity {
         ..Activity::default()
     };
     if let Some(manager) = crate::torrent::running_manager() {
-        for t in manager.list_torrents().await {
-            a.count_torrent(&t.state, t.paused, t.error.is_some());
+        for (state, paused) in manager.activity_states().await {
+            a.count_torrent(state, paused, false);
         }
     }
     a
