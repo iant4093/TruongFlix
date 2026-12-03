@@ -16,6 +16,7 @@ import {
   parseContentRange,
   progressKey,
   retryDelay,
+  sameProgress,
   spaceProblem,
   STORAGE_FULL,
   type OfflineItem,
@@ -107,7 +108,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     // Stored bytes are only kept for the same original file or the same conversion; a new
     // conversion may differ.
     const reset = async () => {
-      const next = { ...item, bytes: 0, chunks: 0, total: null };
+      const next = { ...item, bytes: 0, chunks: 0, total: null, validator: undefined };
       await store.resetChunks(next);
       item = next;
       deps.onChange(item);
@@ -172,11 +173,21 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
       check();
       try {
         const res = await deps.fetch(dl.url, { headers: { Range: `bytes=${range.start}-${range.end}` }, signal });
+        const contentRange = res.headers.get('Content-Range');
+        const validator = res.headers.get('ETag') ?? undefined;
+        const changedSize = /^bytes\s+\*\/(\d+)$/i.exec(contentRange ?? '');
+        if (res.status === 416 && item.bytes > 0 && changedSize && Number(changedSize[1]) !== item.total) {
+          await res.body?.cancel().catch(() => {});
+          await reset();
+          continue;
+        }
         if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
-        const got = parseContentRange(res.headers.get('Content-Range'));
+        const got = parseContentRange(contentRange);
         if (!got || got.start !== range.start || got.total == null || got.end > range.end) throw new Error('Bad range');
-        if (item.total != null && got.total !== item.total) {
+        if (item.bytes > 0 && ((item.total != null && got.total !== item.total)
+          || (dl.mode === 'file' && item.validator !== validator))) {
           // The file on the PC changed: start over.
+          await res.body?.cancel().catch(() => {});
           await reset();
           continue;
         }
@@ -190,7 +201,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         const data = await res.blob();
         if (data.size !== got.end - got.start + 1) throw new Error('Short read');
         check();
-        const next = { ...item, total: got.total, bytes: item.bytes + data.size, chunks: item.chunks + 1 };
+        const next = { ...item, total: got.total, validator, bytes: item.bytes + data.size, chunks: item.chunks + 1 };
         await store.putChunk(next, item.chunks, data);
         item = next;
         deps.onChange(item);
@@ -464,7 +475,7 @@ let pendingQueue: PendingProgress[] = [];
 
 /** Remembers progress to send when the PC can be reached again. */
 export async function queueProgress(p: Omit<PendingProgress, 'key' | 'at'>, at = Date.now()) {
-  const entry: PendingProgress = { ...p, key: progressKey(p), at };
+  const entry: PendingProgress = { ...p, key: progressKey(p), at, revision: owner() };
   pendingQueue = mergeProgress(pendingQueue, entry);
   await getStore().putPending(entry).catch(() => {});
 }
@@ -477,8 +488,9 @@ export async function rekeyProgress(profile: number, profileKey: string | undefi
   for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
   for (const p of pendingQueue) {
     if (p.profile !== profile || p.profileKey === profileKey) continue;
-    p.profileKey = profileKey;
-    await getStore().putPending(p).catch(() => {});
+    const updated = { ...p, profileKey, revision: owner() };
+    pendingQueue = mergeProgress(pendingQueue, updated);
+    await getStore().putPending(updated).catch(() => {});
   }
   // Downloads for this profile use the new unlock too; the ones waiting for it carry on.
   let woke = false;
@@ -500,6 +512,7 @@ export async function rekeyProgress(profile: number, profileKey: string | undefi
 export async function flushProgress() {
   if (flushing) return;
   flushing = true;
+  let newer = false;
   try {
     const stored = await getStore().pending().catch(() => [] as PendingProgress[]);
     for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
@@ -510,11 +523,13 @@ export async function flushProgress() {
         if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) break; // still offline, or busy
         if (e.status === 403 && e.message === PROFILE_LOCKED) continue; // kept: sent once unlocked again
       }
-      pendingQueue = pendingQueue.filter((x) => x.key !== p.key);
-      await getStore().removePending(p.key).catch(() => {});
+      pendingQueue = pendingQueue.filter((x) => !sameProgress(x, p));
+      await getStore().removePending(p).catch(() => {});
+      newer ||= pendingQueue.some((x) => x.key === p.key);
     }
   } finally {
     flushing = false;
+    if (newer) void flushProgress();
   }
 }
 

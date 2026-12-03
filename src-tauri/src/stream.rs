@@ -240,6 +240,7 @@ impl HlsPlan {
     }
 }
 
+#[derive(Clone)]
 struct Job {
     id: String,
     dir: PathBuf,
@@ -285,8 +286,6 @@ impl Job {
 enum Output {
     /// VOD HLS segments from a start segment; the frontier is the last finished segment.
     Hls(HlsPlan, u32, Arc<AtomicU32>, Arc<AtomicU32>),
-    /// One growing MPEG-TS file (`live.ts`).
-    Ts,
     /// One progressive MP4 for saving offline; the counter is progress in thousandths.
     Mp4(Arc<AtomicU32>),
 }
@@ -296,6 +295,8 @@ const MP4_PART: &str = "download.part.mp4";
 const MP4_READY: &str = "download.mp4";
 const MP4_DISK_FLOOR: u64 = 1024 * 1024 * 1024;
 const MP4_DISK_ERROR: &str = "The PC doesn’t have enough free disk space to convert this download. Try a lower quality or free up space.";
+const CAST_DISK_FLOOR: u64 = 256 * 1024 * 1024;
+const CAST_DISK_ERROR: &str = "Casting stopped because the PC is low on disk space. Free up space and try again.";
 static MP4_RESERVATIONS: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
 
 struct Mp4Reservation {
@@ -506,18 +507,27 @@ fn cleanup_stream_dir(job: Option<Job>, dir: PathBuf) {
     });
 }
 
+fn clear_old_stream_dirs(cache: &Path) {
+    if let Ok(dirs) = std::fs::read_dir(cache) {
+        for entry in dirs.flatten() {
+            let name = entry.file_name();
+            let retired = name.to_str().and_then(|name| name.strip_prefix("streams-old-"))
+                .is_some_and(|id| id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            if retired && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
 pub fn init(app: &AppHandle) {
     let _ = SHARED.set(Shared { app: app.clone(), inner: Mutex::new(Inner::default()) });
-    // Conversions (including download MP4s) left behind when the app last quit.
-    // Only the app's own cache folder, never the shared temp dir.
-    // Moved aside first (instant), so new streams never land in a folder being deleted.
     if let Ok(cache) = app.path().app_cache_dir() {
+        // Move stale output out of the way before serving new streams. Retry removals from prior
+        // runs too, since another process can temporarily hold the converted files open.
         let old = cache.join(format!("streams-old-{}", &random_token()[..8]));
-        if std::fs::rename(cache.join("streams"), &old).is_ok() {
-            std::thread::spawn(move || {
-                let _ = std::fs::remove_dir_all(old);
-            });
-        }
+        let _ = std::fs::rename(cache.join("streams"), old);
+        std::thread::spawn(move || clear_old_stream_dirs(&cache));
     }
     // Housekeeping: stop conversions nobody has asked for in a while.
     tauri::async_runtime::spawn(async {
@@ -728,7 +738,7 @@ async fn read_request(conn: &mut TcpStream) -> Option<Request> {
 }
 
 /// Media only: TVs and Chromecast receivers fetch streams from another origin.
-const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range\r\n";
+const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, ETag\r\n";
 const SECURITY_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
 const APP_CSP: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://image.tmdb.org https://a.espncdn.com; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; frame-src https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n";
 
@@ -1109,7 +1119,7 @@ async fn serve_stream(conn: &mut TcpStream, req: &Request, rest: &str) -> std::i
         let mut inner = s.inner.lock().unwrap();
         let st = inner.streams.get_mut(&token)?;
         st.touched = Instant::now();
-        let live_job = st.job.as_ref().map(|j| (j.id.clone(), j.dir.clone(), j.done.clone()));
+        let live_job = st.job.as_ref().filter(|j| j.id == second && matches!(third.as_str(), "live.ts" | "audio.m4a")).cloned();
         let download = (st.opts.format == "mp4").then(|| (st.dir.join(MP4_READY), st.job.as_ref().is_some_and(Job::finished_ok)));
         Some((st.path.clone(), st.hls.clone(), live_job, download, st.open.subscribe()))
     });
@@ -1139,24 +1149,24 @@ async fn serve_stream(conn: &mut TcpStream, req: &Request, rest: &str) -> std::i
             return serve_segment(conn, &token, idx, head_only).await;
         }
         if third == "live.ts" {
-            let Some((_, dir, done)) = live_job.filter(|j| j.0 == second) else {
+            let Some(job) = live_job.filter(|j| j.requested.is_some()) else {
                 return respond(conn, 404, "text/plain", "", b"This conversion has ended", false).await;
             };
-            return serve_growing(conn, &dir.join("live.ts"), &done, head_only).await;
+            return serve_cast_segments(conn, &job, head_only).await;
         }
         if third == "audio.m4a" {
-            let Some((_, dir, done)) = live_job.filter(|j| j.0 == second) else {
+            let Some(job) = live_job else {
                 return respond(conn, 404, "text/plain", "", b"This conversion has ended", false).await;
             };
             // Audio converts far faster than real time; the finished file supports seeking.
             let started = Instant::now();
-            while !done.load(Ordering::Acquire) {
+            while !job.done.load(Ordering::Acquire) {
                 if started.elapsed() > AUDIO_ENCODE_WAIT {
                     return respond(conn, 503, "text/plain", "", b"Still converting", false).await;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            return serve_file_range(conn, &dir.join("audio.m4a"), req.headers.get("range").map(String::as_str), head_only).await;
+            return serve_file_range(conn, &job.dir.join("audio.m4a"), req.headers.get("range").map(String::as_str), head_only).await;
         }
         respond(conn, 404, "text/plain", "", b"Not found", false).await
     };
@@ -1323,7 +1333,9 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
         Ok(f) => f,
         Err(_) => return respond(conn, 404, "text/plain", "", b"File not found", false).await,
     };
-    let size = file.metadata().await?.len();
+    let metadata = file.metadata().await?;
+    let size = metadata.len();
+    let etag = file_version(&metadata);
     let mime = mime_for(path);
     let (start, end) = match range.and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split(',').next()).and_then(|r| r.split_once('-')) {
         Some((a, b)) => {
@@ -1335,7 +1347,7 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
                 (a.parse().unwrap_or(0), b.parse().unwrap_or(size.saturating_sub(1)).min(size.saturating_sub(1)))
             };
             if s >= size || s > e {
-                let extra = format!("Content-Range: bytes */{size}\r\n");
+                let extra = format!("Content-Range: bytes */{size}\r\nETag: {etag}\r\n");
                 return respond(conn, 416, "text/plain", &extra, b"", false).await;
             }
             (s, e)
@@ -1347,7 +1359,7 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
     let status = if partial { "206 Partial Content" } else { "200 OK" };
     let content_range = if partial { format!("Content-Range: bytes {start}-{end}/{size}\r\n") } else { String::new() };
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\n{content_range}{CORS}{DLNA_HEADERS}Connection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nETag: {etag}\r\n{content_range}{CORS}{DLNA_HEADERS}Connection: close\r\n\r\n"
     );
     conn.write_all(header.as_bytes()).await?;
     if head_only || len == 0 {
@@ -1368,38 +1380,66 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
     conn.flush().await
 }
 
+fn file_version(metadata: &std::fs::Metadata) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    metadata.len().hash(&mut hash);
+    metadata.modified().ok().hash(&mut hash);
+    metadata.created().ok().hash(&mut hash);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.dev().hash(&mut hash);
+        metadata.ino().hash(&mut hash);
+    }
+    format!("\"{:x}\"", hash.finish())
+}
+
 /// A file that is still being written (MPEG-TS conversion): chunked until the encoder finishes.
-async fn serve_growing(conn: &mut TcpStream, path: &Path, done: &AtomicBool, head_only: bool) -> std::io::Result<()> {
+async fn serve_cast_segments(conn: &mut TcpStream, job: &Job, head_only: bool) -> std::io::Result<()> {
+    let requested = job.requested.as_ref().expect("cast jobs track demand");
+    let mut segment = requested.load(Ordering::Acquire).saturating_sub(BUFFER_BEHIND_SEGS);
     let header = format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\n{CORS}{DLNA_HEADERS}Connection: close\r\n\r\n");
     conn.write_all(header.as_bytes()).await?;
     if head_only {
         return conn.flush().await;
     }
-    let started = Instant::now();
-    let mut file = loop {
+    let mut received = Instant::now();
+    loop {
+        let failure = job.error.lock().unwrap().clone();
+        if let Some(message) = failure {
+            return Err(std::io::Error::other(message));
+        }
+        if job.cancel.load(Ordering::Acquire) || segment < requested.load(Ordering::Acquire).saturating_sub(BUFFER_BEHIND_SEGS) {
+            return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "cast output is no longer available"));
+        }
+        let path = job.dir.join(format!("seg{segment}.ts"));
         match tokio::fs::File::open(path).await {
-            Ok(f) => break f,
-            Err(_) if started.elapsed() < Duration::from_secs(30) => tokio::time::sleep(Duration::from_millis(200)).await,
+            Ok(mut file) => {
+                let size = file.metadata().await?.len();
+                if size > 0 {
+                    tokio::time::timeout(PAUSED_CLIENT, async {
+                        conn.write_all(format!("{size:X}\r\n").as_bytes()).await?;
+                        tokio::io::copy(&mut file, conn).await?;
+                        conn.write_all(b"\r\n").await
+                    }).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "TV stopped reading"))??;
+                }
+                segment += 1;
+                job.request_segment(segment);
+                received = Instant::now();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if job.done.load(Ordering::Acquire) && job.eof.load(Ordering::Acquire)
+                    && segment > job.frontier.load(Ordering::Acquire) {
+                    break;
+                }
+                if job.done.load(Ordering::Acquire) || received.elapsed() > STALLED_STREAM {
+                    return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "cast conversion stopped producing video"));
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
             Err(e) => return Err(e),
         }
-    };
-    let mut buf = vec![0u8; 188 * 1024];
-    let mut grew = Instant::now();
-    let timed_out = || std::io::Error::new(std::io::ErrorKind::TimedOut, "client stopped reading");
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n > 0 {
-            grew = Instant::now();
-            let mut chunk = format!("{n:X}\r\n").into_bytes();
-            chunk.extend_from_slice(&buf[..n]);
-            chunk.extend_from_slice(b"\r\n");
-            tokio::time::timeout(PAUSED_CLIENT, conn.write_all(&chunk)).await.map_err(|_| timed_out())??;
-            continue;
-        }
-        if done.load(Ordering::Acquire) || grew.elapsed() > STALLED_STREAM {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
     }
     conn.write_all(b"0\r\n\r\n").await?;
     conn.flush().await
@@ -1666,11 +1706,13 @@ fn spawn_ts_job(
     opts: &StreamOptions,
     start: f64,
     root: &Path,
+    token: &str,
     prev_done: Option<Arc<AtomicBool>>,
 ) -> Result<Job, String> {
     let id = random_token()[..12].to_string();
     let dir = root.join(&id);
     let frontier = Arc::new(AtomicU32::new(0));
+    let requested = Arc::new(AtomicU32::new(0));
     let cancel = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
     let eof = Arc::new(AtomicBool::new(false));
@@ -1680,17 +1722,26 @@ fn spawn_ts_job(
         dir: dir.clone(),
         start,
         start_seg: 0,
-        frontier,
-        requested: None,
+        frontier: frontier.clone(),
+        requested: Some(requested.clone()),
         cancel: cancel.clone(),
         done: done.clone(),
         eof: eof.clone(),
         error: error.clone(),
     };
     let (path, opts) = (path.to_path_buf(), opts.clone());
+    let token = token.to_owned();
     std::thread::spawn(move || {
         let _done = DoneOnDrop(done.clone());
-        run_encode(path, opts, Output::Ts, start, dir, prev_done, cancel, done, eof, error);
+        let fps = probe_file(&path).map(|p| p.fps).unwrap_or(24.0);
+        let plan = HlsPlan::from_probe(0.0, fps);
+        let output = Output::Hls(plan, 0, frontier, requested);
+        run_encode(path, opts, output, start, dir, prev_done, cancel.clone(), done, eof, error.clone());
+        if !cancel.load(Ordering::Acquire) {
+            if let (Some(message), Ok(s)) = (error.lock().unwrap().clone(), shared()) {
+                let _ = s.app.emit("cast-stream-error", serde_json::json!({ "token": token, "message": message }));
+            }
+        }
     });
     Ok(job)
 }
@@ -1874,6 +1925,12 @@ fn run_encode(
             }
         }
     } else { None };
+    let casting = opts.format == "ts";
+    let enough_cast_space = || crate::disk::available(&dir).is_ok_and(|free| free >= CAST_DISK_FLOOR);
+    if casting && !enough_cast_space() {
+        *error.lock().unwrap() = Some(CAST_DISK_ERROR.into());
+        return;
+    }
     let enc = match pick_encoder() {
         Ok(e) => e,
         Err(e) => {
@@ -1897,7 +1954,6 @@ fn run_encode(
     attempts.push(Convert::Plain);
     // The muxer derives seg0.ts, seg1.ts, etc. from this playlist's stem.
     let m3u8 = dir.join("seg.m3u8");
-    let live_ts = dir.join("live.ts");
     let mp4_part = dir.join(MP4_PART);
     let mp4_ready = dir.join(MP4_READY);
     let hls = match &output {
@@ -1923,9 +1979,6 @@ fn run_encode(
         let _ = std::fs::remove_file(&m3u8);
         match output {
             Output::Hls(..) => {}
-            Output::Ts => {
-                let _ = std::fs::remove_file(&live_ts);
-            }
             Output::Mp4(_) => {
                 let _ = std::fs::remove_file(&mp4_part);
                 let _ = std::fs::remove_file(&mp4_ready);
@@ -1935,16 +1988,15 @@ fn run_encode(
 
         let gop = match &output {
             Output::Hls(plan, ..) => plan.gop,
-            Output::Ts => 48,
             Output::Mp4(_) => 96,
         };
-        let mut ovcopts = ovcopts_for(enc, gop, opts.bitrate, opts.maxrate);
+        let (bitrate, peak) = if casting && opts.bitrate == 0 { (6000, 10_000) } else { (opts.bitrate, opts.maxrate) };
+        let mut ovcopts = ovcopts_for(enc, gop, bitrate, peak);
         if ENCODER_FAST.load(Ordering::Relaxed) {
             ovcopts.push_str(speed_opts(enc));
         }
         let out = match output {
             Output::Hls(..) => &m3u8,
-            Output::Ts => &live_ts,
             Output::Mp4(_) => &mp4_part,
         }
         .to_string_lossy()
@@ -1957,8 +2009,9 @@ fn run_encode(
         let aid = opts.aid.filter(|a| *a > 0).map(|a| a.to_string()).unwrap_or_else(|| "auto".into());
         let sid = opts.sid.filter(|s| *s > 0).map(|s| s.to_string()).unwrap_or_else(|| "no".into());
         let ofopts = hls.as_ref().map(|(plan, start_seg, ..)| {
+            let list_size = if casting { BUFFER_BEHIND_SEGS + BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS } else { 0 };
             format!(
-                "hls_time={:.6},start_number={start_seg},hls_segment_type=mpegts,hls_list_size=0,hls_flags=temp_file",
+                "hls_time={:.6},start_number={start_seg},hls_segment_type=mpegts,hls_list_size={list_size},hls_flags=temp_file",
                 plan.seg_len
             )
         });
@@ -1989,15 +2042,15 @@ fn run_encode(
             }
         }
         if let Some(ref of_str) = ofopts {
-            options.push(("orawts", "yes"));
+            if !casting {
+                options.push(("orawts", "yes"));
+            }
             options.push(("of", "hls"));
             options.push(("ofopts", of_str));
         } else if mp4_progress.is_some() {
             // The index goes to the front once the file is complete, so it plays while it loads.
             options.push(("of", "mp4"));
             options.push(("ofopts", "movflags=+faststart"));
-        } else {
-            options.push(("of", "mpegts"));
         }
         if opts.length > 0.0 {
             options.push(("length", &length));
@@ -2022,6 +2075,7 @@ fn run_encode(
         let mut reached_eof = false;
         let mut end_err = false;
         let mut last_scan = Instant::now();
+        let mut last_space_check = Instant::now();
         let mut encoding_paused = false;
         let mut retained_from = None;
 
@@ -2035,6 +2089,16 @@ fn run_encode(
             if cancel.load(Ordering::Acquire) {
                 let _ = core.api.command(core.h, &["stop"]);
                 break;
+            }
+            if casting && last_space_check.elapsed() >= Duration::from_millis(500) {
+                last_space_check = Instant::now();
+                if !enough_cast_space() {
+                    let _ = core.api.command(core.h, &["stop"]);
+                    drop(core);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    *error.lock().unwrap() = Some(CAST_DISK_ERROR.into());
+                    return;
+                }
             }
             if let Some((_, _, ref frontier, ref requested)) = hls {
                 if last_scan.elapsed() >= Duration::from_millis(100) {
@@ -2108,7 +2172,9 @@ fn run_encode(
         drop(core); // finalises muxer output and closes file handles
 
         if cancel.load(Ordering::Acquire) {
-            if hls.is_some() {
+            if casting {
+                let _ = std::fs::remove_dir_all(&dir);
+            } else if hls.is_some() {
                 // Stopping mid-encode flushes a partial trailing segment; remove only that trailing segment.
                 if let Some(partial) = last_playlist_seg(&m3u8) {
                     let _ = std::fs::remove_file(dir.join(format!("seg{partial}.ts")));
@@ -2117,8 +2183,6 @@ fn run_encode(
                 // Temporary files are left for the next conversion (which may already be writing its own).
             } else if mp4_progress.is_some() {
                 let _ = std::fs::remove_file(&mp4_part);
-            } else {
-                let _ = std::fs::remove_dir_all(&dir);
             }
             break;
         }
@@ -2305,10 +2369,11 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
                 });
                 if !reuse {
                     let prev = st.job.take().map(|old| {
-                        old.stop();
-                        old.done
+                        let (done, dir) = (old.done.clone(), old.dir.clone());
+                        cleanup_stream_dir(Some(old), dir);
+                        done
                     });
-                    st.job = Some(spawn_ts_job(&st.path, &st.opts, start, &st.dir, prev)?);
+                    st.job = Some(spawn_ts_job(&st.path, &st.opts, start, &st.dir, &token, prev)?);
                 }
                 let job = st.job.as_ref().unwrap();
                 (format!("/stream/{token}/{}/live.ts", job.id), start.max(0.0))
@@ -2489,6 +2554,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retries_only_retired_stream_directories() {
+        let cache = tempfile::tempdir().unwrap();
+        for name in ["streams", "streams-old-1234abcd", "streams-old-6789def0", "streams-old-unrelated"] {
+            std::fs::create_dir(cache.path().join(name)).unwrap();
+        }
+        std::fs::write(cache.path().join("streams-old-11223344"), b"file").unwrap();
+        clear_old_stream_dirs(cache.path());
+        assert!(cache.path().join("streams").is_dir());
+        assert!(!cache.path().join("streams-old-1234abcd").exists());
+        assert!(!cache.path().join("streams-old-6789def0").exists());
+        assert!(cache.path().join("streams-old-unrelated").is_dir());
+        assert!(cache.path().join("streams-old-11223344").is_file());
+    }
+
+    #[test]
     fn offline_conversion_reserves_space_before_starting() {
         let dir = tempfile::tempdir().unwrap();
         let opts = StreamOptions { bitrate: 35_000, maxrate: 52_500, ..Default::default() };
@@ -2653,17 +2733,38 @@ mod tests {
 
         // Live TS job (DLNA fallback).
         let ts_opts = StreamOptions { format: "ts".into(), width: 1280, height: 720, tone_map: false, aid: None, sid: None, sub_style: Vec::new(), ..Default::default() };
-        let ts_job = spawn_ts_job(&video, &ts_opts, 0.0, &root, None).unwrap();
+        let ts_job = spawn_ts_job(&video, &ts_opts, 0.0, &root, "test", None).unwrap();
         let t = Instant::now();
-        while std::fs::metadata(ts_job.dir.join("live.ts")).map(|m| m.len()).unwrap_or(0) < 10_000
+        while std::fs::metadata(ts_job.dir.join("seg0.ts")).map(|m| m.len()).unwrap_or(0) < 10_000
             && !ts_job.done.load(Ordering::Acquire)
             && t.elapsed() < Duration::from_secs(60)
         {
             std::thread::sleep(Duration::from_millis(80));
         }
         assert!(ts_job.error.lock().unwrap().is_none(), "ts: {:?}", ts_job.error.lock().unwrap());
-        assert!(std::fs::metadata(ts_job.dir.join("live.ts")).unwrap().len() >= 10_000);
-        ts_job.stop();
+        assert!(std::fs::metadata(ts_job.dir.join("seg0.ts")).unwrap().len() >= 10_000);
+        tauri::async_runtime::block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let job = ts_job.clone();
+            let serve = tauri::async_runtime::spawn(async move {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                serve_cast_segments(&mut conn, &job, false).await.unwrap();
+            });
+            let mut conn = TcpStream::connect(addr).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(90), conn.read_to_end(&mut response)).await.unwrap().unwrap();
+            serve.await.unwrap();
+            let first_chunk = response.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap() + 4;
+            assert!(String::from_utf8_lossy(&response[..first_chunk]).contains("Content-Type: video/mp2t"));
+            let start_ts = response[first_chunk..].windows(2).position(|bytes| bytes == b"\r\n").unwrap() + first_chunk + 2;
+            assert_eq!(response[start_ts], 0x47);
+            assert!(response.ends_with(b"0\r\n\r\n"));
+        });
+        assert!(ts_job.finished_ok());
+        if ts_job.frontier.load(Ordering::Acquire) > BUFFER_BEHIND_SEGS + BUFFER_AHEAD_SEGS + 3 {
+            assert!(!ts_job.dir.join("seg0.ts").exists(), "sent segments should be retired");
+        }
 
         // Byte ranges over a real socket.
         tauri::async_runtime::block_on(async {

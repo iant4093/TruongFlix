@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { runDownload, type EngineDeps } from '../src/remote/offline';
+import { _resetOffline, flushProgress, queueProgress, runDownload, type EngineDeps } from '../src/remote/offline';
 import {
   INTERRUPTED,
   STORAGE_FULL,
@@ -18,7 +18,7 @@ import { memoryStore, type OfflineStore } from '../src/remote/offlineStore';
 const BYTES = new Uint8Array([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
 const MB = 1024 * 1024;
 
-function fakePc(opts: { mode?: 'file' | 'convert'; bytes?: Uint8Array; estimate?: number | null; readyAfter?: number; fail?: (n: number) => boolean } = {}) {
+function fakePc(opts: { mode?: 'file' | 'convert'; bytes?: Uint8Array; estimate?: number | null; readyAfter?: number; etag?: string; fail?: (n: number) => boolean } = {}) {
   const bytes = opts.bytes ?? BYTES;
   const ranges: string[] = [];
   let polls = 0;
@@ -52,8 +52,13 @@ function fakePc(opts: { mode?: 'file' | 'convert'; bytes?: Uint8Array; estimate?
     ranges.push(range);
     if (opts.fail?.(++fetches)) throw new TypeError('Failed to fetch');
     const [s, e] = range.slice('bytes='.length).split('-').map(Number);
+    if (s >= bytes.length) {
+      return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${bytes.length}` } });
+    }
     const end = Math.min(e, bytes.length - 1);
-    return new Response(bytes.slice(s, end + 1), { status: 206, headers: { 'Content-Range': `bytes ${s}-${end}/${bytes.length}` } });
+    const headers = new Headers({ 'Content-Range': `bytes ${s}-${end}/${bytes.length}` });
+    if (opts.etag) headers.set('ETag', opts.etag);
+    return new Response(bytes.slice(s, end + 1), { status: 206, headers });
   });
   return { api, fetch, ranges, polls: () => polls };
 }
@@ -112,6 +117,21 @@ describe('saving a title in the browser', () => {
     expect(healthy.ranges[0]).toBe('bytes=4-7');
     expect(await storedBytes(store, done.id)).toEqual([...BYTES]);
   });
+
+  it.each([new Uint8Array([5, 6, 7]), BYTES.map((value) => value + 10)])(
+    'restarts a partial download after the source file is replaced (%s)',
+    async (bytes) => {
+      const store = memoryStore();
+      const old = fakePc({ etag: '"old"', fail: (n) => n > 1 });
+      const paused = await runDownload(item(), deps(old, store));
+      expect(paused.bytes).toBe(4);
+      const replacement = fakePc({ bytes, etag: '"new"' });
+      const done = await runDownload(paused, deps(replacement, store));
+      expect(replacement.ranges.slice(0, 2)).toEqual(['bytes=4-7', 'bytes=0-3']);
+      expect(done).toMatchObject({ state: 'done', bytes: bytes.length, validator: '"new"' });
+      expect(await storedBytes(store, done.id)).toEqual([...bytes]);
+    },
+  );
 
   it('retries the same range after a chunk transaction fails', async () => {
     const store = memoryStore();
@@ -215,6 +235,32 @@ describe('saving a title in the browser', () => {
     });
     await expect(runDownload(item(), deps(pc, memoryStore()))).resolves.toMatchObject({ state: 'failed', error: 'It’s bedtime' });
   });
+});
+
+it('sends a newer offline position saved while an earlier upload is in flight', async () => {
+  const store = memoryStore();
+  _resetOffline(store);
+  let acknowledge!: (value: Response) => void;
+  const response = new Promise<Response>((resolve) => { acknowledge = resolve; });
+  const send = vi.fn()
+    .mockReturnValueOnce(response)
+    .mockImplementation(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', send);
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  try {
+    const progress = { profile: 1, type: 'movie' as const, id: 2, duration: 100 };
+    await queueProgress({ ...progress, time: 12 }, 100);
+    const first = flushProgress();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await queueProgress({ ...progress, time: 45 }, 101);
+    acknowledge(new Response('{}', { status: 200 }));
+    await first;
+    await vi.waitFor(async () => expect(await store.pending()).toEqual([]));
+    expect(send.mock.calls.map(([, args]) => JSON.parse(args.body).time)).toEqual([12, 45]);
+  } finally {
+    _resetOffline(null);
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('offline helpers', () => {

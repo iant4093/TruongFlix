@@ -2,7 +2,7 @@
  * Where saved titles live in the browser: IndexedDB, which (unlike service workers or OPFS) also
  * works on a plain-http home-network address. Bytes are stored as numbered Blob chunks.
  */
-import type { OfflineItem, PendingProgress } from './offlineLogic';
+import { sameProgress, type OfflineItem, type PendingProgress } from './offlineLogic';
 
 export interface OfflineStore {
   /** A renewable queue lease shared by every tab on this origin. */
@@ -21,7 +21,7 @@ export interface OfflineStore {
   remove(id: string): Promise<void>;
   pending(): Promise<PendingProgress[]>;
   putPending(p: PendingProgress): Promise<void>;
-  removePending(key: string): Promise<void>;
+  removePending(report: PendingProgress): Promise<void>;
 }
 
 const DB_NAME = 'truongflix-offline';
@@ -174,7 +174,13 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
         if (!saved || saved.at <= p.at) store.put(p);
       };
     }),
-    removePending: (key) => write([PROGRESS], (tx) => tx.objectStore(PROGRESS).delete(key)),
+    removePending: (report) => write([PROGRESS], (tx) => {
+      const store = tx.objectStore(PROGRESS);
+      const current = store.get(report.key);
+      current.onsuccess = () => {
+        if (sameProgress(current.result as PendingProgress | undefined, report)) store.delete(report.key);
+      };
+    }),
   };
 }
 
@@ -239,10 +245,10 @@ export function memoryStore(opts: { quotaBytes?: number } = {}): OfflineStore & 
       return [...pending.values()].map(copy);
     },
     async putPending(p) {
-      pending.set(p.key, copy(p));
+      if ((pending.get(p.key)?.at ?? -Infinity) <= p.at) pending.set(p.key, copy(p));
     },
-    async removePending(key) {
-      pending.delete(key);
+    async removePending(report) {
+      if (sameProgress(pending.get(report.key), report)) pending.delete(report.key);
     },
   };
 }

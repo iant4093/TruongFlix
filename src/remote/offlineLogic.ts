@@ -36,6 +36,8 @@ export interface OfflineItem {
   stinger: 'during' | 'after' | 'both' | null;
   /** Full size in bytes once the PC has said. */
   total: number | null;
+  /** Validator supplied with the first stored byte range. */
+  validator?: string;
   bytes: number;
   chunks: number;
   state: OfflineState;
@@ -60,6 +62,7 @@ export interface PendingProgress {
   time: number;
   duration: number;
   at: number;
+  revision?: string;
 }
 
 export const downloadId = (profile: number, type: 'movie' | 'episode', id: number) => `${profile}:${type}:${id}`;
@@ -130,7 +133,14 @@ export const retryDelay = (attempt: number) => Math.min(30_000, 1000 * 2 ** Math
 
 /** Latest position wins for each title. */
 export function mergeProgress(queue: PendingProgress[], entry: PendingProgress): PendingProgress[] {
+  if (queue.some((p) => p.key === entry.key && p.at > entry.at)) return queue;
   return [...queue.filter((p) => p.key !== entry.key), entry];
+}
+
+/** The exact revision sent to the host, including any later PIN reauthorization. */
+export function sameProgress(a: PendingProgress | undefined, b: PendingProgress): boolean {
+  return !!a && a.key === b.key && a.at === b.at && a.revision === b.revision
+    && a.profileKey === b.profileKey && a.time === b.time && a.duration === b.duration;
 }
 
 /** 0–1 for progress bars: conversion on the PC first, then the transfer. */

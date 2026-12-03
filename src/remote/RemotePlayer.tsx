@@ -200,10 +200,18 @@ export default function RemotePlayer({
       setLoading(true);
       setError('');
       setEnded(false);
+      if (offline) {
+        try {
+          await Promise.resolve();
+          if (!mounted.current || seq !== loadSeq.current) return null;
+          return await loadOffline(seq, opts.start);
+        } finally {
+          if (loadBusy.current === seq) loadBusy.current = 0;
+        }
+      }
       const run = playPreparation.then(async () => {
         await handoff.current;
         if (!mounted.current || seq !== loadSeq.current) return null;
-        if (offline) return loadOffline(seq, opts.start);
         try {
           const s = await api<RemoteStream>('/play', {
             timeout: 190_000,

@@ -4,7 +4,7 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import type { CastDevice, CastState, EpisodeRow, MovieRow, PlayTarget } from '../types/media';
 import { epLabel, episodeTarget, sameEpisode } from '../store/selectors';
 import { logWatchTime, recordProgress } from './db';
-import { closeBuiltin, startLimitWatch } from './player';
+import { closeBuiltin, startLimitWatch, stopPlayback } from './player';
 import { durationOf, planStream, registerStream, releaseStream, streamUrl, type StreamClient } from './streaming';
 import { resize } from './tmdb';
 import { ensureReachable } from './nas';
@@ -75,6 +75,8 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   const row = rowFor(target);
   if (!row) return store.toast('That file isn’t in the library anymore', 'error');
   if (store.playerSession) await closeBuiltin();
+  if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
+  if (!client) await stopPlayback().catch(() => {});
   if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
   activeCastId = castId;
   castFor = store.activeProfile?.id;
@@ -169,6 +171,15 @@ let started = false;
 export async function initCastEvents() {
   if (started) return;
   started = true;
+  await listen<{ token: string; message: string }>('cast-stream-error', ({ payload }) => {
+    if (payload.token !== token) return;
+    ++intent;
+    activeCastId = null;
+    releaseCastStream();
+    lastTick = null;
+    useLibraryStore.getState().patchCast({ state: 'error', message: payload.message });
+    commands = commands.catch(() => {}).then(() => invoke<void>('cast_control', { action: 'stop', value: null }).catch(() => {}));
+  });
   await listen<{ cast_id: number; state: CastState['state']; time: number; duration: number; message: string | null }>('cast-status', ({ payload }) => {
     const store = useLibraryStore.getState();
     const cast = store.cast;
