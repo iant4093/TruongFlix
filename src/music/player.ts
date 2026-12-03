@@ -465,12 +465,16 @@ function installMediaSession() {
 // Public actions
 // ---------------------------------------------------------------------------
 
+let mediaSessionInstalled = false;
+
 /** `visualizer` routes the audio through Web Audio for live now-playing bars (desktop only). */
 export function initMusicPlayer(api: MusicApi, opts: { mediaSession?: boolean; visualizer?: boolean } = {}) {
-  const first = !get().api;
   options = { mediaSession: !!opts.mediaSession, visualizer: !!opts.visualizer && !slots };
   set({ api });
-  if (first && options.mediaSession) installMediaSession();
+  if (!mediaSessionInstalled && options.mediaSession) {
+    mediaSessionInstalled = true;
+    installMediaSession();
+  }
 }
 
 export function setMusicLibrary(library: MusicLibrary) {
@@ -632,14 +636,25 @@ export function clearQueue() {
 /** Stops and forgets the queue (e.g. switching profiles). */
 export function stopMusic() {
   reportListened();
+  loadSeq++;
   if (slots) for (const s of slots) {
     s.el.pause();
-    s.key = null;
-    s.url = null;
+    if (s.trackId !== null) releaseSlot(s);
   }
-  loadSeq++;
   set({ queue: Q.EMPTY_QUEUE, track: null, playing: false, loading: false, time: 0, duration: 0, full: false, barHidden: false });
   updateMediaSession();
+}
+
+function releaseSlot(slot: Slot) {
+  slot.key = null;
+  slot.trackId = null;
+  slot.url = null;
+  try {
+    slot.el.removeAttribute('src');
+    slot.el.load();
+  } catch {
+    /* Some test audio elements cannot reload. */
+  }
 }
 
 /**
@@ -651,15 +666,7 @@ export function releaseTracks(ids: ReadonlySet<number>) {
   if (track && ids.has(track.id)) stopMusic();
   if (slots) for (const s of slots) {
     if (s.trackId == null || !ids.has(s.trackId)) continue;
-    s.key = null;
-    s.trackId = null;
-    s.url = null;
-    try {
-      s.el.removeAttribute('src');
-      s.el.load();
-    } catch {
-      /* not supported (tests) */
-    }
+    releaseSlot(s);
   }
 }
 
@@ -700,7 +707,7 @@ export async function toggleFavourite(track: MusicTrack) {
   try {
     await api.setFavourite(track.id, !track.favourite);
   } catch (e) {
-    patchTrack(track.id, { favourite: track.favourite });
+    if (get().api === api) patchTrack(track.id, { favourite: track.favourite });
     throw e;
   }
 }

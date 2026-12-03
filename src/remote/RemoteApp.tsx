@@ -12,7 +12,7 @@ import RemotePlayer from './RemotePlayer';
 import { NowPlayingBar, RemoteSheet, useNowPlaying } from './RemoteControl';
 import { errorMessage } from '../lib/errors';
 import RemoteLiveSection from './RemoteLive';
-import { RemoteMusicPlayer, RemoteMusicSection, useRemoteMusic } from './RemoteMusic';
+import { RemoteMusicPlayer, RemoteMusicSection, selectRemoteMusic } from './RemoteMusic';
 import { pause as pauseMusic, setBarHidden, useMusicPlayer } from '../music/player';
 import { EqBars } from '../music/components/ui';
 import type { RemoteRow } from './types';
@@ -162,8 +162,12 @@ export default function RemoteApp() {
   useEffect(() => {
     if (screen.name === 'play') pauseMusic();
   }, [screen.name]);
+  useEffect(() => {
+    selectRemoteMusic(signedIn ? who : null);
+  }, [signedIn, who]);
 
   const choose = (w: Who | null) => {
+    selectRemoteMusic(w);
     setWho(w);
     // Progress saved offline while this profile's unlock had expired goes out with the new one.
     if (w) void rekeyProgress(w.id, w.key).then(() => flushProgress()).catch(() => {});
@@ -177,11 +181,11 @@ export default function RemoteApp() {
     setScreen({ name: 'home' });
   };
   const clearProfile = useCallback(() => {
+    selectRemoteMusic(null);
     setWho(null);
     sessionStorage.removeItem('tf-remote-who');
     localStorage.removeItem(OFFLINE_PROFILE);
     setScreen({ name: 'home' });
-    pauseMusic();
   }, []);
   const onAuthError = useCallback((e: unknown) => {
     if (e instanceof AuthError) {
@@ -481,7 +485,7 @@ function Browse({
   const closeRemote = useCallback(() => setRemoteOpen(false), []);
   const remoteSheet = useLeaving(remoteOpen);
   useBackToClose(remoteOpen, closeRemote);
-  const musicPlaying = useRemoteMusic(who);
+  const musicPlaying = useMusicPlayer((state) => !!state.track);
   const remote = (
     <>
       {!remoteOpen && <NowPlayingBar now={now} onOpen={() => setRemoteOpen(true)} />}

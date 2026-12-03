@@ -51,7 +51,9 @@ function setPlaylists(update: (list: MusicPlaylist[]) => MusicPlaylist[]) {
 const touch = (p: MusicPlaylist, patch: Partial<MusicPlaylist>): MusicPlaylist => ({ ...p, ...patch, updatedAt: Date.now() });
 
 export async function createPlaylist(name: string, trackIds: number[] = []) {
-  const created = await api().createPlaylist(name.trim() || 'New Playlist', trackIds);
+  const host = api();
+  const created = await host.createPlaylist(name.trim() || 'New Playlist', trackIds);
+  if (useMusicPlayer.getState().api !== host) return null;
   setPlaylists((list) => [created, ...list.filter((p) => p.id !== created.id)]);
   return created;
 }
@@ -63,13 +65,14 @@ export async function renamePlaylist(id: number, name: string) {
 
 /** Sets the description shown under the name ('' takes it off); put back if saving fails. */
 export async function setPlaylistDescription(id: number, description: string) {
+  const host = api();
   const before = useMusicPlayer.getState().library?.playlists.find((p) => p.id === id);
   setPlaylists((list) => list.map((p) => (p.id === id ? touch(p, { description: description.replace(/\s+/g, ' ').trim() }) : p)));
   try {
-    const kept = await api().setPlaylistDescription(id, description);
-    setPlaylists((list) => list.map((p) => (p.id === id ? { ...p, description: kept } : p)));
+    const kept = await host.setPlaylistDescription(id, description);
+    if (useMusicPlayer.getState().api === host) setPlaylists((list) => list.map((p) => (p.id === id ? { ...p, description: kept } : p)));
   } catch (e) {
-    if (before) setPlaylists((list) => list.map((p) => (p.id === id ? { ...p, description: before.description ?? '' } : p)));
+    if (before && useMusicPlayer.getState().api === host) setPlaylists((list) => list.map((p) => (p.id === id ? { ...p, description: before.description ?? '' } : p)));
     throw e;
   }
 }
@@ -79,8 +82,9 @@ export async function setPlaylistDescription(id: number, description: string) {
  * playlist then shows the artwork it was imported with, or the mosaic of its songs' covers.
  */
 export async function setPlaylistCover(id: number, image: Uint8Array | null) {
-  const look = await api().setPlaylistCover(id, image);
-  setPlaylists((list) => list.map((p) => (p.id === id ? touch(p, look) : p)));
+  const host = api();
+  const look = await host.setPlaylistCover(id, image);
+  if (useMusicPlayer.getState().api === host) setPlaylists((list) => list.map((p) => (p.id === id ? touch(p, look) : p)));
 }
 
 /**
@@ -91,7 +95,7 @@ export async function importPlaylistCover(id: number, url: string | null | undef
   const a = useMusicPlayer.getState().api;
   if (!url || !a?.importPlaylistCover) return;
   const look = await a.importPlaylistCover(id, url);
-  if (look) setPlaylists((list) => list.map((p) => (p.id === id ? { ...p, ...look } : p)));
+  if (look && useMusicPlayer.getState().api === a) setPlaylists((list) => list.map((p) => (p.id === id ? { ...p, ...look } : p)));
 }
 
 export async function deletePlaylist(id: number) {
@@ -118,14 +122,15 @@ function setPins(update: (pins: MusicPin[]) => MusicPin[]) {
 
 /** Pins (added at the end of the Pinned row) or unpins an album or playlist; undone if saving fails. */
 export async function setPinned(kind: MusicPinKind, id: number, value: boolean) {
+  const host = api();
   const before = useMusicPlayer.getState().library?.pins ?? [];
   const others = (pins: MusicPin[]) => pins.filter((p) => !(p.kind === kind && p.id === id));
   setPins((pins) => (value ? (pins.some((p) => p.kind === kind && p.id === id) ? pins : [...pins, { kind, id }]) : others(pins)));
   try {
-    await api().setPinned(kind, id, value);
+    await host.setPinned(kind, id, value);
   } catch (e) {
     const had = before.some((p) => p.kind === kind && p.id === id);
-    setPins((pins) => (had ? (pins.some((p) => p.kind === kind && p.id === id) ? pins : before) : others(pins)));
+    if (useMusicPlayer.getState().api === host) setPins((pins) => (had ? (pins.some((p) => p.kind === kind && p.id === id) ? pins : before) : others(pins)));
     throw e;
   }
 }

@@ -475,7 +475,7 @@ function Playlists({ library }: { library: Library }) {
     if (!name) return;
     try {
       const p = await createPlaylist(name);
-      openRoute({ page: 'playlist', id: p.id });
+      if (p) openRoute({ page: 'playlist', id: p.id });
     } catch (e) {
       musicToast(errorMessage(e));
     }

@@ -24,6 +24,10 @@ export interface MenuContext {
 /** The same menu opened by right-clicking a song (at the pointer). */
 const usePointMenu = create<{ at: { x: number; y: number; tracks: MusicTrack[]; context?: MenuContext } | null }>(() => ({ at: null }));
 
+export function closeTrackPointMenu() {
+  usePointMenu.setState({ at: null });
+}
+
 export function openTrackMenuAt(event: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation: () => void }, tracks: MusicTrack[], context?: MenuContext) {
   event.preventDefault();
   event.stopPropagation();
@@ -33,10 +37,9 @@ export function openTrackMenuAt(event: { clientX: number; clientY: number; preve
 /** Rendered once by each app (see `MusicOverlays`). */
 export function TrackPointMenu() {
   const live = usePointMenu((s) => s.at);
-  const close = useCallback(() => usePointMenu.setState({ at: null }), []);
   const { shown: at, closing } = useLeaving(live, 240);
   if (!at) return null;
-  return <Menu key={`${at.x}:${at.y}`} anchor={null} point={at} tracks={at.tracks} context={at.context} close={close} closing={closing} />;
+  return <Menu key={`${at.x}:${at.y}`} anchor={null} point={at} tracks={at.tracks} context={at.context} close={closeTrackPointMenu} closing={closing} />;
 }
 
 /** Finder on a Mac, File Explorer elsewhere (the desktop app only runs on the two). */
@@ -102,8 +105,8 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
   const run = (fn: () => void | Promise<unknown>) => () => {
     close();
     void Promise.resolve()
-      .then(fn)
-      .catch((e) => musicToast(errorMessage(e)));
+      .then(() => { if (useMusicPlayer.getState().api === api) return fn(); })
+      .catch((e) => { if (useMusicPlayer.getState().api === api) musicToast(errorMessage(e)); });
   };
   const go = (route: Parameters<typeof openRoute>[0]) => run(() => {
     setFull(false);
@@ -214,8 +217,8 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
           onClick={run(async () => {
             const name = await askName('New Playlist', '', 'Create');
             if (!name) return;
-            await createPlaylist(name, ids);
-            musicToast(`Added to “${name}”`);
+            const created = await createPlaylist(name, ids);
+            if (created) musicToast(`Added to “${name}”`);
           })}
         >
           <Plus className="h-4 w-4" /> New Playlist…
@@ -228,7 +231,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
               className={ITEM}
               onClick={run(async () => {
                 await addToPlaylist(p.id, ids);
-                musicToast(`Added to “${p.name}”`);
+                if (useMusicPlayer.getState().api === api) musicToast(`Added to “${p.name}”`);
               })}
             >
               <ListMusic className="h-4 w-4" /> <span className="truncate">{p.name}</span>

@@ -19,6 +19,12 @@ interface Prompt {
 
 const usePrompt = create<{ prompt: Prompt | null }>(() => ({ prompt: null }));
 
+export function cancelMusicPrompt() {
+  const { prompt } = usePrompt.getState();
+  usePrompt.setState({ prompt: null });
+  prompt?.resolve(null);
+}
+
 /** Each prompt gets its own dialog: one opened while the last is still fading out starts with its own text. */
 const promptKeys = new WeakMap<Prompt, number>();
 let nextPromptKey = 0;

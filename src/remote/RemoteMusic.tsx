@@ -1,30 +1,34 @@
-import { useEffect, useRef } from 'react';
 import { httpMusicApi } from '../music/api';
+import { resetMusicLibrary } from '../music/actions';
+import { openTab, useMusicNav } from '../music/nav';
 import FullPlayer from '../music/components/FullPlayer';
 import MiniBar from '../music/components/MiniBar';
 import MusicLibrary from '../music/components/MusicLibrary';
-import MusicOverlays from '../music/components/Overlays';
+import MusicOverlays, { cancelMusicPrompt } from '../music/components/Overlays';
+import { closeTrackPointMenu } from '../music/components/TrackMenu';
 import { initMusicPlayer, stopMusic, useMusicPlayer } from '../music/player';
 import { api } from './api';
 
 type ArtOverride = (art: string | null | undefined) => string | null;
 
-/** Connects the music player to the PC for this profile; returns whether a song is loaded. */
-export function useRemoteMusic(who: { id: number; key?: string }) {
-  const profile = useRef<number | null>(null);
-  useEffect(() => {
-    const client = httpMusicApi(api, who);
-    const preview = (window as { __TF_MUSIC_ART__?: ArtOverride }).__TF_MUSIC_ART__;
-    if (preview) client.artUrl = preview;
-    if (profile.current != null && profile.current !== who.id) {
-      // Another profile: its own favourites, plays and playlists.
-      stopMusic();
-      useMusicPlayer.setState({ library: null, byId: new Map() });
-    }
-    profile.current = who.id;
-    initMusicPlayer(client, { mediaSession: true });
-  }, [who.id, who.key]);
-  return useMusicPlayer((s) => !!s.track);
+let profile: { id: number; key?: string } | null = null;
+
+/** Changes the Music owner before mounting the next profile's screens. */
+export function selectRemoteMusic(who: { id: number; key?: string } | null) {
+  if (profile?.id === who?.id && profile?.key === who?.key) return;
+  stopMusic();
+  useMusicPlayer.setState({ api: null, panel: null, error: null });
+  resetMusicLibrary();
+  cancelMusicPrompt();
+  closeTrackPointMenu();
+  openTab('listen');
+  useMusicNav.setState({ toast: null });
+  profile = who;
+  if (!who) return;
+  const client = httpMusicApi(api, who);
+  const preview = (window as { __TF_MUSIC_ART__?: ArtOverride }).__TF_MUSIC_ART__;
+  if (preview) client.artUrl = preview;
+  initMusicPlayer(client, { mediaSession: true });
 }
 
 /** Mini bar, full-screen player and music dialogs (kept on every tab so music keeps playing). */
