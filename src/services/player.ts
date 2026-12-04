@@ -37,6 +37,7 @@ interface ProgressPayload {
   media_id: number;
   time: number;
   length: number;
+  paused: boolean;
 }
 
 interface ExitedPayload {
@@ -382,7 +383,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
     tick = null;
     playingFor = profileId;
     vlcSession = { intent, profileId };
-    store.setPlayback({ active: true, type: target.type, id: target.id, time: target.startTime, length: 0 });
+    store.setPlayback({ active: true, type: target.type, id: target.id, time: target.startTime, length: 0, paused: false });
     store.setHover(null);
     store.toast(
       `${target.startTime > 0 ? 'Resuming' : 'Playing'} ${target.label} in VLC${subtitlePath ? ' with subtitles' : ''}`,
@@ -408,6 +409,19 @@ export function playEpisode(ep: EpisodeRow, series: { title: string }) {
 
 export async function stopPlayback() {
   await closeVlcThrough(++playbackIntent);
+}
+
+export async function controlVlcPlayback(action: 'play' | 'pause' | 'seek', seconds?: number) {
+  const session = vlcSession;
+  if (!session) throw new Error('VLC is not running.');
+  if (action === 'play') {
+    const { activeProfile } = useLibraryStore.getState();
+    const limit = await limitStatus(activeProfile, pendingSeconds);
+    if (activeProfile && limit.blocked) throw new Error(blockedMessage(activeProfile, limit.blocked));
+    if (session !== vlcSession || session.profileId !== useLibraryStore.getState().activeProfile?.id) throw new Error('VLC has switched to another title.');
+  }
+  const [time, paused] = await invoke<[number, boolean]>('control_vlc', { launchId: session.intent, action, seconds });
+  if (session === vlcSession) useLibraryStore.getState().setPlayback({ time, paused });
 }
 
 async function closeVlcThrough(through: number) {
@@ -1295,7 +1309,7 @@ export async function initPlayerEvents() {
       const store = useLibraryStore.getState();
       const session = vlcSession;
       if (session?.intent !== payload.launch_id || session.profileId !== store.activeProfile?.id) return;
-      store.setPlayback({ active: true, type: payload.media_type, id: payload.media_id, time: payload.time, length: payload.length });
+      store.setPlayback({ active: true, type: payload.media_type, id: payload.media_id, time: payload.time, length: payload.length, paused: payload.paused });
       countWatchTime(payload.media_type, payload.media_id, payload.time);
       if (Date.now() - lastSave > 15000) {
         lastSave = Date.now();

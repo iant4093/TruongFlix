@@ -13,7 +13,7 @@ const timeLabel = (date: string) => new Date(date).toLocaleTimeString(undefined,
 
 /** Live TV in the browser: today's games with the channels that carry them, and all channels. */
 export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { who: Who; onAuthError: (e: unknown) => void; onPlayedOnPc: () => void }) {
-  const [data, setData] = useState<RemoteLive | null>(null);
+  const [results, setResults] = useState<{ view: 'games' | 'channels'; data: RemoteLive } | null>(null);
   const [error, setError] = useState('');
   const [view, setView] = useState<'games' | 'channels'>('games');
   const [league, setLeague] = useState('all');
@@ -25,14 +25,15 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   const [page, setPage] = useState(0);
   const request = useRef(0);
   const watchRequest = useRef(0);
+  const data = results?.view === view ? results.data : null;
   const channelSearch = view === 'channels' ? query : '';
   const load = async () => {
     const seq = ++request.current;
     setLoading(true);
     try {
-      const results = await api<RemoteLive>(`/live${qs({ profile: who.id, key: who.key, search: channelSearch, offset: page * 100 })}`);
+      const data = await api<RemoteLive>(`/live${qs({ profile: who.id, key: who.key, view, search: channelSearch, offset: page * 100 })}`);
       if (seq !== request.current) return;
-      setData(results);
+      setResults({ view, data });
       setError('');
     } catch (e) {
       if (seq !== request.current) return;
@@ -49,13 +50,13 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
       window.clearTimeout(timer);
       ++request.current;
     };
-  }, [who.id, channelSearch, page]);
+  }, [who.id, who.key, view, channelSearch, page]);
   useEffect(() => () => { ++watchRequest.current; }, [who.id]);
   useEffect(() => {
     if (watching) return;
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, anyLive ? 30_000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [anyLive, watching, who.id, channelSearch, page]);
+  }, [anyLive, watching, who.id, who.key, view, channelSearch, page]);
 
   const watch = async (channel: RemoteLiveChannel, event?: RemoteLiveEvent) => {
     if (starting) return;

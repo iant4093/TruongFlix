@@ -24,28 +24,40 @@ export const setToken = (t: string) => (t ? localStorage.setItem(TOKEN, t) : loc
 
 /** `keepalive`: the request still completes if the page is closing (saving progress on the way out). */
 /** `timeout`: give up after this many ms (default 45 s). */
-export async function api<T>(path: string, init: { method?: string; body?: unknown; keepalive?: boolean; timeout?: number } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; keepalive?: boolean; timeout?: number; signal?: AbortSignal } = {}): Promise<T> {
   // A PC that went away mid-request (asleep, off the Wi-Fi) can leave a request hanging for minutes;
   // giving up counts as being offline (downloads pause and resume later, progress is queued).
   const token = getToken();
-  const res = await fetch(`/api${path}`, {
-    method: init.method ?? (init.body ? 'POST' : 'GET'),
-    headers: { 'Content-Type': 'application/json', 'X-TF-Token': token },
-    body: init.body ? JSON.stringify(init.body) : undefined,
-    keepalive: init.keepalive,
-    signal: timeoutSignal(init.timeout ?? (init.keepalive ? 4000 : 45_000)),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    if (token === getToken()) {
-      setToken('');
-      window.dispatchEvent(new Event(SIGNED_OUT));
-      throw new AuthError(data.error ?? 'Sign in again');
+  const controller = init.signal ? new AbortController() : null;
+  const abort = () => controller?.abort(init.signal?.reason);
+  const timeout = init.timeout ?? (init.keepalive ? 4000 : 45_000);
+  const timer = controller ? setTimeout(() => controller.abort(new DOMException('The request took too long', 'TimeoutError')), timeout) : undefined;
+  if (init.signal?.aborted) abort();
+  else init.signal?.addEventListener('abort', abort, { once: true });
+  try {
+    const res = await fetch(`/api${path}`, {
+      method: init.method ?? (init.body ? 'POST' : 'GET'),
+      headers: { 'Content-Type': 'application/json', 'X-TF-Token': token },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+      keepalive: init.keepalive,
+      signal: controller?.signal ?? timeoutSignal(timeout),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (controller?.signal.aborted) throw controller.signal.reason;
+    if (res.status === 401) {
+      if (token === getToken()) {
+        setToken('');
+        window.dispatchEvent(new Event(SIGNED_OUT));
+        throw new AuthError(data.error ?? 'Sign in again');
+      }
+      throw new ApiStatusError(401, data.error ?? 'The browser session changed');
     }
-    throw new ApiStatusError(401, data.error ?? 'The browser session changed');
+    if (!res.ok) throw new ApiStatusError(res.status, data.error ?? `Request failed (${res.status})`);
+    return data as T;
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', abort);
   }
-  if (!res.ok) throw new ApiStatusError(res.status, data.error ?? `Request failed (${res.status})`);
-  return data as T;
 }
 
 export async function login(code: string) {

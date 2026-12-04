@@ -18,9 +18,9 @@ import {
  */
 
 export interface TogetherTransport {
-  poll(code: string, report: { buffering: boolean; since: number }): Promise<TogetherState>;
-  act(code: string, action: TogetherAction, value: { position?: number; rate?: number; on?: boolean; title?: TogetherTitle }, since: number): Promise<TogetherState>;
-  leave(code: string): Promise<unknown>;
+  poll(code: string, report: { buffering: boolean; since: number; membership?: number }): Promise<TogetherState>;
+  act(code: string, action: TogetherAction, value: { position?: number; rate?: number; on?: boolean; title?: TogetherTitle }, since: number, membership?: number): Promise<TogetherState>;
+  leave(code: string, membership?: number): Promise<unknown>;
 }
 
 /** The local player, seen through the few things the sync loop needs. */
@@ -113,7 +113,8 @@ export class TogetherClient {
     const request = ++this.request;
     const sent = this.now();
     try {
-      const s = await this.transport.poll(code, { buffering: this.player.buffering(), since: this.since });
+      const membership = this.state?.membership;
+      const s = await this.transport.poll(code, { buffering: this.player.buffering(), since: this.since, ...(membership != null && { membership }) });
       this.receive(joined, request, s, this.now() - sent);
     } catch (e) {
       if (joined === this.joined && request >= this.accepted) this.fail(e);
@@ -144,11 +145,11 @@ export class TogetherClient {
   }
 
   async leave() {
-    const code = this.code;
+    const state = this.state;
     this.stop();
     this.state = null;
     this.cb.onState(null);
-    if (code) await this.transport.leave(code).catch(() => {});
+    if (state) await this.transport.leave(state.code, state.membership).catch(() => {});
   }
 
   /** Where the room is right now, from the last snapshot. */
@@ -230,7 +231,7 @@ export class TogetherClient {
     const joined = this.joined;
     const request = ++this.request;
     try {
-      const s = await this.transport.act(code, action, value, this.since);
+      const s = await this.transport.act(code, action, value, this.since, this.state?.membership);
       this.receive(joined, request, s, 0);
     } catch (e) {
       if (joined === this.joined && request >= this.accepted) this.fail(e);

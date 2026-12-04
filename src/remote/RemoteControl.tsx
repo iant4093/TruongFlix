@@ -47,6 +47,8 @@ export function useNowPlaying(who: Who, enabled: boolean, onAuthError: (e: unkno
   const [blocked, setBlocked] = useState<string | null>(null);
   const [error, setError] = useState('');
   const timer = useRef<number | null>(null);
+  const commandTimer = useRef<number | null>(null);
+  const lifecycle = useRef<object | null>(null);
   const active = useRef(false);
   // Bumped on unmount and on each new poll, so an answer arriving late never starts a second loop
   // (or keeps one going after the screen closed).
@@ -56,6 +58,7 @@ export function useNowPlaying(who: Who, enabled: boolean, onAuthError: (e: unkno
   npRef.current = np;
 
   const poll = useCallback(async () => {
+    if (!lifecycle.current) return;
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = null;
     const mine = ++run.current;
@@ -86,6 +89,12 @@ export function useNowPlaying(who: Who, enabled: boolean, onAuthError: (e: unkno
 
   useEffect(() => {
     if (!enabled) return;
+    lifecycle.current = {};
+    active.current = false;
+    misses.current = 0;
+    setNp(null);
+    setBlocked(null);
+    setError('');
     void poll();
     const onVisible = () => {
       if (!document.hidden) void poll();
@@ -94,13 +103,18 @@ export function useNowPlaying(who: Who, enabled: boolean, onAuthError: (e: unkno
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       run.current++;
+      lifecycle.current = null;
       if (timer.current) window.clearTimeout(timer.current);
+      if (commandTimer.current) window.clearTimeout(commandTimer.current);
       timer.current = null;
+      commandTimer.current = null;
     };
   }, [enabled, poll]);
 
   const send = useCallback(
     async (action: RemoteCommandAction, value?: unknown) => {
+      const owner = lifecycle.current;
+      if (!owner) return;
       setError('');
       // Show the change right away; the next poll confirms it.
       setNp((cur) => {
@@ -117,11 +131,17 @@ export function useNowPlaying(who: Who, enabled: boolean, onAuthError: (e: unkno
         const cur = npRef.current;
         await api(`/remote/command`, { body: { profile: who.id, key: who.key, action, value, expect: cur ? { type: cur.type, id: cur.id } : undefined } });
       } catch (e) {
+        if (lifecycle.current !== owner) return;
         onAuthError(e);
         // The PC moved on (a second tap on Next, say): nothing was done, the next poll shows what's on.
         if (!(e instanceof ApiStatusError && e.status === 409)) setError(errorMessage(e));
       }
-      window.setTimeout(() => void poll(), action === 'next' || action === 'stop' ? 900 : 300);
+      if (lifecycle.current !== owner) return;
+      if (commandTimer.current) window.clearTimeout(commandTimer.current);
+      commandTimer.current = window.setTimeout(() => {
+        commandTimer.current = null;
+        if (lifecycle.current === owner) void poll();
+      }, action === 'next' || action === 'stop' ? 900 : 300);
     },
     [who, poll, onAuthError],
   );
@@ -413,6 +433,7 @@ function Sheet({
         <div className="mt-6 space-y-4">
           {can.seek && np.duration ? <Scrubber time={time} duration={np.duration} onSeek={(t) => void send('seek', t)} /> : np.type === 'live' ? <div className="text-center text-xs font-bold uppercase tracking-widest text-nf-red">Live</div> : null}
 
+          {np.source === 'vlc' && <p className="text-center text-sm text-nf-secondary">Playing in VLC</p>}
           <div className="flex items-center justify-center gap-6">
             <button onClick={() => void send('skip', -10)} disabled={!can.skip} aria-label="Back 10 seconds" className={`${round} h-14 w-14`}>
               <RotateCcw className="h-8 w-8" />

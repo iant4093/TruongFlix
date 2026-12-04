@@ -31,6 +31,8 @@ export interface TogetherEvent {
 /** A room as one participant sees it. `position` is where playback is at `serverTime`. */
 export interface TogetherState {
   code: string;
+  /** Identifies this join, even when the same browser joins the room again. */
+  membership?: number;
   title: TogetherTitle;
   label: string;
   playing: boolean;

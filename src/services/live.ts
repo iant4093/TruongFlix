@@ -58,18 +58,31 @@ export const useLiveStore = create<LiveState>((set) => ({
 
 let loadGeneration = 0;
 let saveQueue: Promise<unknown> = Promise.resolve();
+let savedPlaylists: Promise<LivePlaylist[]> | undefined;
+
+export function loadLivePlaylists() {
+  savedPlaylists ??= saveQueue.catch(() => {}).then(() => readLiveData<LivePlaylist[]>('playlists', []));
+  const pending = savedPlaylists;
+  void pending.catch(() => { if (savedPlaylists === pending) savedPlaylists = undefined; });
+  return pending;
+}
+
 function persistPlaylists() {
   const value = useLiveStore.getState().playlists;
   const save = saveQueue.catch(() => {}).then(() => writeLiveData('playlists', value));
   saveQueue = save;
+  savedPlaylists = save.then(() => value);
+  const pending = savedPlaylists;
+  void pending.catch(() => { if (savedPlaylists === pending) savedPlaylists = undefined; });
   return save;
 }
 export async function initLive(profileId: number) {
   const generation = ++loadGeneration;
   useLiveStore.setState({ ready: false });
   await saveQueue.catch(() => {});
+  savedPlaylists = undefined;
   const [playlists, preferences] = await Promise.all([
-    readLiveData<LivePlaylist[]>('playlists', []),
+    loadLivePlaylists(),
     readLiveData<LivePreferences>(`profile:${profileId}`, defaults()),
   ]);
   if (generation !== loadGeneration) return;
@@ -330,13 +343,14 @@ interface PlaylistIndex {
   id: string;
   byNetwork: Map<string, number[]>;
   byKey: Map<string, number[]>;
+  byId: Map<string, LiveChannel>;
 }
 // Keyed by the channel list, which health updates keep (they only replace the playlist object).
 const playlistIndexes = new WeakMap<LiveChannel[], PlaylistIndex>();
 function playlistIndex(playlist: LivePlaylist): PlaylistIndex {
   const cached = playlistIndexes.get(playlist.channels);
   if (cached?.id === playlist.id) return cached;
-  const index: PlaylistIndex = { id: playlist.id, byNetwork: new Map(), byKey: new Map() };
+  const index: PlaylistIndex = { id: playlist.id, byNetwork: new Map(), byKey: new Map(), byId: new Map() };
   const add = (map: Map<string, number[]>, key: string, i: number) => {
     const list = map.get(key);
     if (list) list.push(i);
@@ -345,6 +359,7 @@ function playlistIndex(playlist: LivePlaylist): PlaylistIndex {
   playlist.channels.forEach((channel, i) => {
     add(index.byNetwork, channelBroadcaster(channel), i);
     add(index.byKey, channelKey(playlist.id, channel.id), i);
+    index.byId.set(channel.id, channel);
   });
   playlistIndexes.set(playlist.channels, index);
   return index;
@@ -501,18 +516,42 @@ export async function checkChannels(matches: ChannelMatch[], force = false) {
   );
   if (!queue.length) return;
   useLiveStore.setState({ checking: true, checked: 0, total: queue.length });
+  let next = 0;
+  const updates = new Map<string, Map<string, { channel: LiveChannel; health: ChannelHealth }>>();
+  let completed = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!completed) return;
+    useLiveStore.setState((s) => ({
+      checked: ticket === scan ? s.checked + completed : s.checked,
+      playlists: updates.size ? s.playlists.map((p) => {
+        const changes = updates.get(p.id);
+        if (!changes) return p;
+        const health = { ...p.health };
+        const channels = playlistIndex(p).byId;
+        for (const [id, change] of changes) {
+          if (channels.get(id) === change.channel && (health[id]?.checkedAt ?? 0) <= change.health.checkedAt) {
+            health[id] = change.health;
+          }
+        }
+        return { ...p, health };
+      }) : s.playlists,
+    }));
+    updates.clear();
+    completed = 0;
+  };
   try {
     await Promise.all(
       Array.from({ length: Math.min(4, queue.length) }, async () => {
-        while (queue.length && ticket === scan) {
-          const match = queue.shift()!;
+        while (next < queue.length && ticket === scan) {
+          const match = queue[next++];
           if (navigator.onLine === false) break;
           const target = useLibraryStore.getState().playerSession?.target;
           if (target?.type === 'live') {
-            const active = useLiveStore
-              .getState()
-              .playlists.find((p) => p.id === target.playlistId)
-              ?.channels.find((c) => c.id === target.id);
+            const playlist = useLiveStore.getState().playlists.find((p) => p.id === target.playlistId);
+            const active = playlist && playlistIndex(playlist).byId.get(target.id);
             if (active && new URL(active.transport.url).host === new URL(match.channel.transport.url).host) continue;
           }
           const response = await invoke<CheckResult>('live_check', {
@@ -521,18 +560,21 @@ export async function checkChannels(matches: ChannelMatch[], force = false) {
           }).catch(() => ({ state: 'unknown' as const, reason: 'Check unavailable', retryAfter: 300 }));
           if (ticket !== scan) return;
           const current = useLiveStore.getState().playlists.find((p) => p.id === match.playlist.id);
-          if (
-            JSON.stringify(current?.channels.find((c) => c.id === match.channel.id)?.transport) !==
-            JSON.stringify(match.channel.transport)
-          )
-            continue;
-          const next = applyHealth(current?.health[match.channel.id], response);
-          if (next) setHealth(match.playlist.id, match.channel.id, next);
-          useLiveStore.setState((s) => ({ checked: s.checked + 1 }));
+          const channel = current && playlistIndex(current).byId.get(match.channel.id);
+          if (!current || !channel || (channel !== match.channel && JSON.stringify(channel.transport) !== JSON.stringify(match.channel.transport))) continue;
+          const health = applyHealth(current.health[match.channel.id], response);
+          if (health) {
+            let changes = updates.get(current.id);
+            if (!changes) updates.set(current.id, (changes = new Map()));
+            changes.set(channel.id, { channel, health });
+          }
+          completed++;
+          timer ??= setTimeout(flush, 150);
         }
       }),
     );
   } finally {
+    flush();
     if (ticket === scan) useLiveStore.setState({ checking: false });
     await persistPlaylists();
   }

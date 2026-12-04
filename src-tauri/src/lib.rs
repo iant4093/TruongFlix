@@ -300,6 +300,7 @@ pub fn run() {
             vlc::launch_vlc,
             vlc::stop_vlc,
             vlc::pause_vlc,
+            vlc::control_vlc,
             subtitles::subtitle_hash,
             subtitles::opensubtitles_verify,
             subtitles::opensubtitles_search,

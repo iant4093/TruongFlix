@@ -29,6 +29,7 @@ struct ProgressPayload {
     media_id: i64,
     time: f64,
     length: f64,
+    paused: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -178,12 +179,12 @@ fn base64(input: &[u8]) -> String {
 }
 
 /// Minimal HTTP/1.0 client for VLC's Lua status endpoint (avoids pulling in an HTTP crate).
-async fn fetch_status(port: u16, auth: &str) -> Option<(f64, f64)> {
+async fn fetch_status(port: u16, auth: &str) -> Option<(f64, f64, bool)> {
     status_request(port, auth, "").await
 }
 
 /// `query` is e.g. "?command=pl_forcepause".
-async fn status_request(port: u16, auth: &str, query: &str) -> Option<(f64, f64)> {
+async fn status_request(port: u16, auth: &str, query: &str) -> Option<(f64, f64, bool)> {
     let request = async {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
         let req = format!(
@@ -205,7 +206,8 @@ async fn status_request(port: u16, auth: &str, query: &str) -> Option<(f64, f64)
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let time = value.get("time").and_then(|v| v.as_f64())?;
     let length = value.get("length").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    Some((time, length))
+    let paused = value.get("state").and_then(|v| v.as_str()) == Some("paused");
+    Some((time, length, paused))
 }
 
 /// Quitting TruongFlix closes the VLC it started (it used to keep playing with nothing saving
@@ -338,7 +340,7 @@ pub async fn launch_vlc(
             if !alive {
                 break;
             }
-            if let Some((time, length)) = fetch_status(port, &auth).await {
+            if let Some((time, length, paused)) = fetch_status(port, &auth).await {
                 if length > 0.0 {
                     last_time = time;
                     last_length = length;
@@ -350,6 +352,7 @@ pub async fn launch_vlc(
                             media_id,
                             time,
                             length,
+                            paused,
                         },
                     );
                 }
@@ -437,7 +440,7 @@ mod tests {
         let mut seen = None;
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(700));
-            if let Some((t, l)) = rt.block_on(fetch_status(port, &auth)) {
+            if let Some((t, l, _)) = rt.block_on(fetch_status(port, &auth)) {
                 if l > 0.0 {
                     seen = Some((t, l));
                     break;
@@ -459,6 +462,26 @@ pub async fn pause_vlc(state: State<'_, VlcState>) -> Result<(), String> {
         let _ = status_request(port, &auth, "?command=pl_forcepause").await;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn control_vlc(state: State<'_, VlcState>, launch_id: u64, action: String, seconds: Option<u64>) -> Result<(f64, bool), String> {
+    let target = {
+        let latest = state.intent.lock().map_err(|e| e.to_string())?;
+        if *latest != launch_id {
+            return Err("VLC has switched to another title.".into());
+        }
+        state.http.lock().map_err(|e| e.to_string())?.clone()
+    };
+    let (port, auth) = target.ok_or("VLC is not running.")?;
+    let query = match action.as_str() {
+        "play" => "?command=pl_forceresume".to_string(),
+        "pause" => "?command=pl_forcepause".to_string(),
+        "seek" => format!("?command=seek&val={}", seconds.ok_or("Missing seek position.")?),
+        _ => return Err("This control is unavailable in VLC.".into()),
+    };
+    let (time, _, paused) = status_request(port, &auth, &query).await.ok_or("Could not control VLC.")?;
+    Ok((time, paused))
 }
 
 #[tauri::command]

@@ -24,6 +24,18 @@ beforeEach(() => {
 });
 
 describe('watch party rooms', () => {
+  it('keeps a current membership when an older join sends its cleanup', async () => {
+    const p = parties();
+    const room = await p.create(ian, { type: 'movie', id: 2 });
+    const old = await p.join(room.code, mai);
+    const current = await p.join(room.code, mai);
+    expect(current.membership).not.toBe(old.membership);
+    p.leave(mai.id, room.code, old.membership);
+    expect(p.poll(mai.id, room.code, { membership: current.membership })).toMatchObject({ code: room.code });
+    p.leave(mai.id, room.code, current.membership);
+    expect(p.current(mai.id)).toBeNull();
+  });
+
   it('creates a room with a short code, lets others join by code and ends when everyone leaves', async () => {
     const p = parties();
     const created = await p.create(ian, { type: 'movie', id: 2 }, { position: 30, playing: true });
@@ -249,11 +261,11 @@ describe('participant sync loop', () => {
     now += 3000;
     t.local.playing = true;
     t.client.localPlaying(true);
-    expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'play', { position: 52.5 }, expect.any(Number));
+    expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'play', { position: 52.5 }, expect.any(Number), expect.any(Number));
     await Promise.resolve();
     t.local.position = 300;
     t.client.localSeek();
-    expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'seek', { position: 300 }, expect.any(Number));
+    expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'seek', { position: 300 }, expect.any(Number), expect.any(Number));
   });
 
   it('nudges speed for small drift and switches title to join a room on another title', async () => {

@@ -16,6 +16,7 @@ beforeEach(() => {
 
 const room: TogetherState = {
   code: 'K7QX2M',
+  membership: 17,
   title: { type: 'movie', id: 2 },
   label: 'Family film',
   playing: true,
@@ -76,4 +77,19 @@ it('starts a party from the browser player and shows its code and who’s watchi
   });
   expect(calls.some((c) => c.path === '/together/leave')).toBe(true);
   expect(screen.getByRole('button', { name: 'Watch together' })).toBeTruthy();
+});
+
+it('cleans up the exact membership returned after the player closes', async () => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { finish = resolve; });
+  const fetcher = vi.fn(async (url: string) => url.endsWith('/together/create') ? pending : new Response('[]'));
+  vi.stubGlobal('fetch', fetcher);
+  const player = render(<Harness />);
+  fireEvent.click(screen.getByRole('button', { name: 'Watch together' }));
+  fireEvent.click(screen.getByRole('button', { name: /Start a watch party/ }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/together/create', expect.anything()));
+  player.unmount();
+  await act(async () => finish(new Response(JSON.stringify(room))));
+  expect(fetcher).toHaveBeenCalledWith('/api/together/leave', expect.objectContaining({ body: JSON.stringify({ code: room.code, membership: room.membership }) }));
+  expect(fetcher).not.toHaveBeenCalledWith('/api/together/poll', expect.anything());
 });

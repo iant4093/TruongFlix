@@ -34,6 +34,7 @@ export interface MemberInfo {
 }
 
 interface Member extends MemberInfo {
+  membership: number;
   lastSeen: number;
   buffering: boolean;
   bufferingSince: number;
@@ -53,6 +54,7 @@ interface Room {
   members: Map<string, Member>;
   events: TogetherEvent[];
   seq: number;
+  titleChange: number;
 }
 
 export interface TitleInfo {
@@ -71,6 +73,7 @@ const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v 
 
 export class WatchParties {
   private rooms = new Map<string, Room>();
+  private nextMembership = 0;
   private now: () => number;
   private random: () => number;
   private lookup: PartyOptions['lookup'];
@@ -85,8 +88,12 @@ export class WatchParties {
   async allowed(profile: MemberInfo['profile'], title: TogetherTitle): Promise<TitleInfo | null> {
     if (!Number.isFinite(title.id)) return null;
     const info = await this.lookup(title);
-    if (!info || !allowedForMaturity({ certification: info.certification || null } as MediaItem, profile.maturity)) return null;
+    if (!info || !this.allows(profile, info)) return null;
     return info;
+  }
+
+  private allows(profile: MemberInfo['profile'], info: TitleInfo) {
+    return allowedForMaturity({ certification: info.certification || null } as MediaItem, profile.maturity);
   }
 
   private position(room: Room, t = this.now()) {
@@ -152,22 +159,24 @@ export class WatchParties {
   }
 
   private member(info: MemberInfo): Member {
-    return { ...info, profile: { id: info.profile.id, maturity: info.profile.maturity }, lastSeen: this.now(), buffering: true, bufferingSince: this.now() };
+    return { ...info, membership: ++this.nextMembership, profile: { id: info.profile.id, maturity: info.profile.maturity }, lastSeen: this.now(), buffering: true, bufferingSince: this.now() };
   }
 
-  private mine(memberId: string, code: unknown) {
+  private mine(memberId: string, code: unknown, membership?: number) {
     this.sweep();
     const room = this.roomOf(memberId);
     if (!room || (code != null && code !== '' && String(code).toUpperCase() !== room.code)) throw new ApiError(404, 'You’re not in this watch party any more');
     const m = room.members.get(memberId)!;
+    if (membership != null && m.membership !== membership) throw new ApiError(404, 'You’re not in this watch party any more');
     m.lastSeen = this.now();
     return { room, m };
   }
 
   /** Starts a room for a title at the creator's current position. */
-  async create(info: MemberInfo, title: TogetherTitle, start: { position?: number; playing?: boolean; rate?: number } = {}): Promise<TogetherState> {
+  async create(info: MemberInfo, title: TogetherTitle, start: { position?: number; playing?: boolean; rate?: number } = {}, check = () => {}): Promise<TogetherState> {
     this.sweep();
     const meta = await this.allowed(info.profile, title);
+    check();
     if (!meta) throw new ApiError(403, 'Your profile can’t watch this title');
     const existing = this.roomOf(info.id);
     if (existing) this.remove(existing, info.id, 'left');
@@ -188,6 +197,7 @@ export class WatchParties {
       members: new Map([[info.id, m]]),
       events: [],
       seq: 0,
+      titleChange: 0,
     };
     this.rooms.set(room.code, room);
     this.event(room, 'join', m, `${memberLabel(m)} started a watch party`);
@@ -195,36 +205,45 @@ export class WatchParties {
   }
 
   /** Joins by code. Refused when the joiner's profile can't watch the room's title. */
-  async join(code: string, info: MemberInfo): Promise<TogetherState> {
+  async join(code: string, info: MemberInfo, check = () => {}): Promise<TogetherState> {
     this.sweep();
     const room = this.rooms.get(String(code ?? '').trim().toUpperCase());
     if (!room) throw new ApiError(404, 'No watch party with that code');
-    if (!(await this.allowed(info.profile, room.title))) throw new ApiError(403, 'Your profile can’t watch what this party is watching');
-    if (!this.rooms.has(room.code)) throw new ApiError(404, 'That watch party just ended');
+    const title = room.title;
+    const allowed = await this.allowed(info.profile, title);
+    check();
+    if (this.rooms.get(room.code) !== room) throw new ApiError(404, 'That watch party just ended');
+    if (room.title !== title) throw new ApiError(409, 'The watch party changed titles. Try joining again.');
+    if (!allowed) throw new ApiError(403, 'Your profile can’t watch what this party is watching');
     const already = room.members.get(info.id);
     if (!already) {
       const existing = this.roomOf(info.id);
       if (existing) this.remove(existing, info.id, 'left');
       if (room.members.size >= MAX_MEMBERS) throw new ApiError(429, 'This watch party is full');
     }
-    const m = already ?? this.member(info);
-    m.lastSeen = this.now();
+    const m = this.member(info);
+    room.members.set(info.id, m);
     if (!already) {
-      room.members.set(info.id, m);
       this.event(room, 'join', m, `${memberLabel(m)} joined`);
-      this.updateHold(room, m);
     }
+    this.updateHold(room, m);
     return this.view(room, info.id, room.seq);
   }
 
-  leave(memberId: string) {
+  leave(memberId: string, code?: unknown, membership?: number) {
     const room = this.roomOf(memberId);
-    if (room) this.remove(room, memberId, 'left');
+    if (room && (code == null || code === room.code) && (membership == null || room.members.get(memberId)?.membership === membership)) this.remove(room, memberId, 'left');
+  }
+
+  revokeProfile(profileId: number) {
+    for (const room of this.rooms.values()) {
+      for (const member of room.members.values()) if (member.kind === 'browser' && member.profile.id === profileId) this.remove(room, member.id, 'left');
+    }
   }
 
   /** Heartbeat + room state. `since` is the last event seq the participant has seen. */
-  poll(memberId: string, code: unknown, report: { buffering?: boolean; since?: number } = {}): TogetherState {
-    const { room, m } = this.mine(memberId, code);
+  poll(memberId: string, code: unknown, report: { buffering?: boolean; since?: number; membership?: number } = {}): TogetherState {
+    const { room, m } = this.mine(memberId, code, report.membership);
     const buffering = !!report.buffering;
     if (buffering !== m.buffering) {
       m.buffering = buffering;
@@ -235,8 +254,8 @@ export class WatchParties {
   }
 
   /** A participant's play / pause / seek / speed / title change, applied for everyone. */
-  async act(memberId: string, code: unknown, action: TogetherAction, value: { position?: number; rate?: number; title?: TogetherTitle; on?: boolean } = {}, since?: number): Promise<TogetherState> {
-    const { room, m } = this.mine(memberId, code);
+  async act(memberId: string, code: unknown, action: TogetherAction, value: { position?: number; rate?: number; title?: TogetherTitle; on?: boolean } = {}, since?: number, membership?: number): Promise<TogetherState> {
+    const { room, m } = this.mine(memberId, code, membership);
     const position = finite(value.position);
     const seen = finite(since) ?? room.seq;
     switch (action) {
@@ -280,25 +299,25 @@ export class WatchParties {
       case 'title': {
         const title = value.title;
         if (!title || (title.type !== 'movie' && title.type !== 'episode')) throw new ApiError(400, 'Missing title');
-        const meta = await this.allowed(m.profile, title);
+        const candidate = { ...title };
+        const change = ++room.titleChange;
+        const meta = await this.allowed(m.profile, candidate);
         if (!meta) throw new ApiError(403, 'Your profile can’t watch this title');
-        if (!this.rooms.has(room.code)) throw new ApiError(404, 'That watch party just ended');
-        room.title = { type: title.type, id: Number(title.id) };
+        if (this.rooms.get(room.code) !== room || room.members.get(memberId) !== m) throw new ApiError(404, 'That watch party just ended');
+        if (room.titleChange !== change) throw new ApiError(409, 'The watch party changed titles.');
+        for (const other of room.members.values()) {
+          if (other !== m && !this.allows(other.profile, meta)) this.remove(room, other.id, 'can’t watch this title');
+        }
+        room.title = candidate;
         room.label = meta.label;
         room.position = Math.max(0, position ?? 0);
         room.at = this.now();
         room.held = false;
         this.event(room, 'title', m, `${m.name} started ${meta.label}`);
-        // Participants whose profile can't watch the new title leave the room.
-        for (const other of [...room.members.values()]) {
-          if (other.id === m.id) continue;
-          if (!(await this.allowed(other.profile, room.title))) {
-            this.remove(room, other.id, 'can’t watch this title');
-          } else {
-            // They're about to load the new title.
-            other.buffering = true;
-            other.bufferingSince = this.now();
-          }
+        for (const other of room.members.values()) {
+          if (other === m) continue;
+          other.buffering = true;
+          other.bufferingSince = room.at;
         }
         this.updateHold(room, m);
         break;
@@ -314,8 +333,9 @@ export class WatchParties {
     this.sweep();
     const out: TogetherRoomSummary[] = [];
     for (const room of this.rooms.values()) {
-      if (!(await this.allowed(profile, room.title))) continue;
-      out.push({ code: room.code, label: room.label, title: { ...room.title }, members: [...room.members.values()].map((m) => memberLabel(m)) });
+      const title = room.title;
+      if (!(await this.allowed(profile, title)) || room.title !== title || this.rooms.get(room.code) !== room) continue;
+      out.push({ code: room.code, label: room.label, title: { ...title }, members: [...room.members.values()].map((m) => memberLabel(m)) });
     }
     return out;
   }
@@ -339,6 +359,7 @@ export class WatchParties {
     }));
     return {
       code: room.code,
+      membership: room.members.get(memberId)?.membership,
       title: { ...room.title },
       label: room.label,
       playing: room.playing,
@@ -382,6 +403,18 @@ const memberFor = (caller: Caller, profile: Profile): MemberInfo => ({
 });
 
 const titleOf = (body: Record<string, unknown>): TogetherTitle => ({ type: body.type === 'episode' ? 'episode' : 'movie', id: Number(body.id) });
+const pendingJoins = new Map<string, { profile: number }>();
+
+export function endPartySession(session: string) {
+  const id = `b:${session}`;
+  pendingJoins.delete(id);
+  parties.leave(id);
+}
+
+export function revokePartyProfile(profileId: number) {
+  for (const [id, pending] of pendingJoins) if (pending.profile === profileId) pendingJoins.delete(id);
+  parties.revokeProfile(profileId);
+}
 
 /** `/api/together/…` for browsers. Returns undefined for paths it doesn't handle. */
 export async function togetherRoute(
@@ -394,9 +427,10 @@ export async function togetherRoute(
 ): Promise<unknown> {
   const id = `b:${caller.session}`;
   const since = body.since != null ? Number(body.since) : undefined;
+  const membership = body.membership != null ? Number(body.membership) : undefined;
   if (method === 'POST' && path === '/together/poll') {
     rateLimit(caller, 'together-poll', 40, 10_000);
-    return parties.poll(id, body.code, { buffering: !!body.buffering, since });
+    return parties.poll(id, body.code, { buffering: !!body.buffering, since, membership });
   }
   if (method === 'POST' && path === '/together/report') {
     rateLimit(caller, 'together-report', 30, 10_000);
@@ -408,10 +442,10 @@ export async function togetherRoute(
       title: action === 'title' ? titleOf(body) : undefined,
     };
     if (action === 'title') profile(); // the reporter's profile must still be unlocked
-    return parties.act(id, body.code, action, value, since);
+    return parties.act(id, body.code, action, value, since, membership);
   }
   if (method === 'POST' && path === '/together/leave') {
-    parties.leave(id);
+    if (typeof body.code === 'string') parties.leave(id, body.code, membership);
     return { ok: true };
   }
   if (method === 'GET' && path === '/together/rooms') {
@@ -419,17 +453,26 @@ export async function togetherRoute(
     const p = profile();
     return parties.list({ id: p.id, maturity: p.maturity });
   }
-  if (method === 'POST' && path === '/together/create') {
+  if (method === 'POST' && (path === '/together/create' || path === '/together/join')) {
     rateLimit(caller, 'together-join', 10, 60_000);
-    return parties.create(memberFor(caller, profile()), titleOf(body), {
-      position: body.position != null ? Number(body.position) : undefined,
-      playing: body.playing != null ? !!body.playing : undefined,
-      rate: body.rate != null ? Number(body.rate) : undefined,
-    });
-  }
-  if (method === 'POST' && path === '/together/join') {
-    rateLimit(caller, 'together-join', 10, 60_000);
-    return parties.join(String(body.code ?? query.code ?? ''), memberFor(caller, profile()));
+    const member = memberFor(caller, profile());
+    const pending = { profile: member.profile.id };
+    pendingJoins.set(id, pending);
+    const check = () => {
+      if (pendingJoins.get(id) !== pending) throw new ApiError(409, 'This watch party request was replaced.');
+      profile();
+    };
+    try {
+      return path === '/together/join'
+        ? await parties.join(String(body.code ?? query.code ?? ''), member, check)
+        : await parties.create(member, titleOf(body), {
+            position: body.position != null ? Number(body.position) : undefined,
+            playing: body.playing != null ? !!body.playing : undefined,
+            rate: body.rate != null ? Number(body.rate) : undefined,
+          }, check);
+    } finally {
+      if (pendingJoins.get(id) === pending) pendingJoins.delete(id);
+    }
   }
   return undefined;
 }

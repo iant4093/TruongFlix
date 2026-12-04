@@ -14,8 +14,9 @@ export type OfflineState = 'queued' | 'preparing' | 'downloading' | 'paused' | '
 
 /** A saved (or saving) title. Its bytes are stored separately in numbered chunks. */
 export interface OfflineItem {
-  /** `${profile}:${type}:${mediaId}` */
+  /** Namespaced to the library that assigned the profile and title IDs. */
   id: string;
+  generation?: string;
   profile: number;
   /** Unlock key for a PIN-protected profile, at the time of saving. */
   profileKey?: string;
@@ -55,6 +56,7 @@ export interface OfflineItem {
 /** Progress from offline playback, sent to the PC when it can be reached. */
 export interface PendingProgress {
   key: string;
+  generation?: string;
   profile: number;
   profileKey?: string;
   type: 'movie' | 'episode';
@@ -65,12 +67,12 @@ export interface PendingProgress {
   revision?: string;
 }
 
-export const downloadId = (profile: number, type: 'movie' | 'episode', id: number) => `${profile}:${type}:${id}`;
-export const progressKey = (p: { profile: number; type: string; id: number }) => `${p.profile}:${p.type}:${p.id}`;
+export const downloadId = (profile: number, type: 'movie' | 'episode', id: number, generation?: string) => `${generation ? `${generation}:` : ''}${profile}:${type}:${id}`;
+export const progressKey = (p: { generation?: string; profile: number; type: 'movie' | 'episode'; id: number }) => downloadId(p.profile, p.type, p.id, p.generation);
 
-export function newItem(fields: Pick<OfflineItem, 'profile' | 'profileKey' | 'type' | 'mediaId' | 'title' | 'subtitle' | 'requested'> & { itemKey?: string | null }): OfflineItem {
+export function newItem(fields: Pick<OfflineItem, 'generation' | 'profile' | 'profileKey' | 'type' | 'mediaId' | 'title' | 'subtitle' | 'requested'> & { itemKey?: string | null }): OfflineItem {
   return {
-    id: downloadId(fields.profile, fields.type, fields.mediaId),
+    id: downloadId(fields.profile, fields.type, fields.mediaId, fields.generation),
     itemKey: null,
     quality: null,
     mode: null,

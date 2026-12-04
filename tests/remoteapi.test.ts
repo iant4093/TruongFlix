@@ -10,6 +10,7 @@ vi.mock('../src/services/db', () => ({
   setMyList: vi.fn(async () => {}),
   getSelectedSubtitlePath: vi.fn(async () => null),
   getDb: vi.fn(),
+  recoveryGeneration: vi.fn(async () => 'library-current'),
   readLiveData: vi.fn(async (_key: string, fallback: unknown) => fallback),
   writeLiveData: vi.fn(async () => {}),
 }));
@@ -62,6 +63,7 @@ const family = { ...movie, id: 2, title: 'Family film', file_path: '/Movies/Fami
 
 const A = { session: 'sessA', device: 'iPhone · Safari' };
 const B = { session: 'sessB', device: 'Windows PC · Edge' };
+const generation = 'library-current';
 const play = (caller = A, profile = 1, id = 2) => remote.route(caller, 'POST', '/play', {}, { profile, type: 'movie', id });
 
 beforeEach(async () => {
@@ -113,7 +115,7 @@ describe('browser API rules', () => {
     expect(credited).toBeLessThanOrEqual(6);
 
     vi.mocked(db.logWatchTime).mockClear();
-    await remote.route(B, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 30, token });
+    await expect(remote.route(B, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 30, token })).rejects.toMatchObject({ status: 403 });
     expect(db.logWatchTime).not.toHaveBeenCalled();
   });
 
@@ -140,7 +142,7 @@ describe('browser API rules', () => {
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'episode', id: 99, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
     expect(db.recordProgress).not.toHaveBeenCalled();
     vi.mocked(db.recordProgress).mockResolvedValueOnce('ignored');
-    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000 });
+    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000, generation });
     expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 20, 100, 1, 1000);
     expect(patchProgress).not.toHaveBeenCalled();
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 40, duration: 100 });
@@ -212,6 +214,15 @@ describe('browser API rules', () => {
     const { token } = (await play(A)) as { token: string };
     remote.endRemoteSession('sessA');
     expect(streaming.releaseStream).toHaveBeenCalledWith(token);
+  });
+
+  it('releases browser playback when the profile permissions change', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    await remote.initRemoteApi();
+    const { token } = (await play(A)) as { token: string };
+    useLibraryStore.setState({ profiles: [{ ...adult, maturity: 'kids' }, kid, locked] as never });
+    expect(streaming.releaseStream).toHaveBeenCalledWith(token);
+    await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 40, duration: 100, token })).rejects.toMatchObject({ status: 403 });
   });
 
   it('never sends internal error details to the browser', async () => {
@@ -393,7 +404,7 @@ describe('browser Live TV', () => {
 
 describe('browser quality and downloads', () => {
   const info1080 = JSON.stringify({ duration: 100, width: 1920, height: 1080, video_codec: 'hevc', gamma: null, audio: [], subs: [], chapters: [] });
-  const download = (caller = A, profile = 1, id = 2, quality?: unknown) => remote.route(caller, 'POST', '/download', {}, { profile, type: 'movie', id, quality });
+  const download = (caller = A, profile = 1, id = 2, quality?: unknown) => remote.route(caller, 'POST', '/download', {}, { profile, type: 'movie', id, quality, generation });
   const status = (caller: typeof A, token: string) => remote.route(caller, 'GET', '/download/status', { token }, {});
 
   beforeEach(() => {
@@ -405,7 +416,7 @@ describe('browser quality and downloads', () => {
       await expect(remote.route(A, 'POST', '/play', {}, { profile: 1, type: 'movie', id: 2, quality })).rejects.toMatchObject({ status: 400 });
       await expect(download(A, 1, 2, quality)).rejects.toMatchObject({ status: 400 });
     }
-    await expect(remote.route(A, 'POST', '/download', {}, { profile: 1, type: 'show', id: 2 })).rejects.toMatchObject({ status: 400 });
+    await expect(remote.route(A, 'POST', '/download', {}, { profile: 1, type: 'show', id: 2, generation })).rejects.toMatchObject({ status: 400 });
     await expect(remote.route(A, 'GET', '/qualities', { profile: '1', type: 'x', id: '2' }, {})).rejects.toMatchObject({ status: 400 });
     expect(streaming.registerStream).not.toHaveBeenCalled();
   });
@@ -468,14 +479,38 @@ describe('browser quality and downloads', () => {
 
   it('checks limits before offline viewing and credits its watch time', async () => {
     vi.mocked(limits.limitStatus).mockResolvedValueOnce({ blocked: 'bedtime', remaining: null });
-    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2 })).rejects.toMatchObject({ status: 403 });
-    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'movie', id: 1 })).rejects.toMatchObject({ status: 403 });
-    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'episode', id: 99 })).rejects.toMatchObject({ status: 404 });
-    const { token } = (await remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2 })) as { token: string };
+    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'movie', id: 1, generation })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'episode', id: 99, generation })).rejects.toMatchObject({ status: 404 });
+    const { token } = (await remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation })) as { token: string };
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 5, token });
     expect(db.logWatchTime).toHaveBeenCalled();
     // Saved copies don't use the PC, so they don't take a device slot.
     for (let i = 0; i < remote.MAX_REMOTE_STREAMS; i++) await play({ session: `p${i}`, device: 'x' });
-    await expect(remote.route(B, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2 })).resolves.toMatchObject({ token: expect.any(String) });
+    await expect(remote.route(B, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation })).resolves.toMatchObject({ token: expect.any(String) });
+  });
+
+  it('requires the current library generation for downloads and delayed viewing reports', async () => {
+    const stale = { profile: 1, type: 'movie', id: 2, generation: 'library-previous' };
+    await expect(remote.route(A, 'GET', '/profiles', {}, {})).resolves.toContainEqual(expect.objectContaining({ id: 1, generation }));
+    await expect(remote.route(A, 'POST', '/download', {}, stale)).rejects.toMatchObject({ status: 409 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, stale)).rejects.toMatchObject({ status: 409 });
+    await expect(remote.route(A, 'POST', '/progress', {}, { ...stale, time: 70, duration: 100, at: 1000 })).rejects.toMatchObject({ status: 409 });
+    expect(db.recordProgress).not.toHaveBeenCalled();
+  });
+
+  it('frees a cancelled preparation without releasing a later download', async () => {
+    let finish!: (token: string) => void;
+    vi.mocked(streaming.registerStream).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const operation = 'a'.repeat(32);
+    const starting = remote.route(A, 'POST', '/download', {}, { profile: 1, type: 'movie', id: 2, generation, operation });
+    const cancelled = expect(starting).rejects.toMatchObject({ status: 409 });
+    await vi.waitFor(() => expect(streaming.registerStream).toHaveBeenCalledTimes(1));
+    await remote.route(A, 'POST', '/download/cancel', {}, { operation });
+    const current = (await download(A)) as { token: string };
+    finish('cancelled');
+    await cancelled;
+    expect(streaming.releaseStream).toHaveBeenCalledWith('cancelled');
+    await expect(status(A, current.token)).resolves.toBeTruthy();
   });
 });

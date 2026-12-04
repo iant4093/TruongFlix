@@ -2,6 +2,8 @@
 import type { Quality, QualityLevel, QualityRes } from '../lib/quality';
 
 export interface RemoteProfile {
+  /** Identifies the host database generation that owns this profile and its title IDs. */
+  generation?: string;
   id: number;
   name: string;
   color: string;
@@ -132,7 +134,7 @@ export interface RemoteNowPlaying {
   active: boolean;
   /** The computer's name. */
   pc: string;
-  source?: 'player' | 'live' | 'cast';
+  source?: 'player' | 'live' | 'cast' | 'vlc';
   /** The TV's name while casting. */
   castDevice?: string | null;
   type?: 'movie' | 'episode' | 'live';

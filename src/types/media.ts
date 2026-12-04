@@ -343,6 +343,7 @@ export interface PlaybackState {
   id: number | null;
   time: number;
   length: number;
+  paused?: boolean;
 }
 
 export interface Settings {

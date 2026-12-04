@@ -83,10 +83,10 @@ describe('/api/music', () => {
   it('streams the original file, or converts what the browser can’t play', async () => {
     const direct = (await post('/music/stream', { profile: 1, id: ids['Plain MP3'], codecs: ['mp3', 'aac'] })) as { url: string; transcoded: boolean };
     expect(direct).toEqual({ url: '/stream/tok1/file', transcoded: false });
-    expect(vi.mocked(streaming.registerStream)).toHaveBeenLastCalledWith('/m/a.mp3', expect.objectContaining({ format: 'direct' }));
+    expect(vi.mocked(streaming.registerStream)).toHaveBeenLastCalledWith('/m/a.mp3', expect.objectContaining({ format: 'direct' }), 'sessA');
     const alac = (await post('/music/stream', { profile: 1, id: ids.Lossless, codecs: ['mp3', 'aac', 'bogus'] })) as { transcoded: boolean };
     expect(alac.transcoded).toBe(true);
-    expect(vi.mocked(streaming.registerStream)).toHaveBeenLastCalledWith('/m/b.m4a', expect.objectContaining({ format: 'aac' }));
+    expect(vi.mocked(streaming.registerStream)).toHaveBeenLastCalledWith('/m/b.m4a', expect.objectContaining({ format: 'aac' }), 'sessA');
     const safari = (await post('/music/stream', { profile: 1, id: ids.Lossless, codecs: ['alac'] })) as { transcoded: boolean };
     expect(safari.transcoded).toBe(false);
     await expect(post('/music/stream', { profile: 1, id: 999, codecs: [] })).rejects.toMatchObject({ status: 404 });

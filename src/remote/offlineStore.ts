@@ -11,6 +11,7 @@ export interface OfflineStore {
   items(): Promise<OfflineItem[]>;
   get(id: string): Promise<OfflineItem | undefined>;
   put(item: OfflineItem): Promise<void>;
+  savePosition(item: OfflineItem, position: number): Promise<OfflineItem | undefined>;
   /** Stores chunk `index` and the updated item in one transaction, so they never disagree. */
   putChunk(item: OfflineItem, index: number, data: Blob): Promise<void>;
   /** All chunks of an item, in order. */
@@ -31,6 +32,12 @@ const PROGRESS = 'progress';
 const QUEUE = 'queue';
 const LEASE = 'lease';
 type QueueLease = { owner: string; expires: number };
+
+function withPosition(current: OfflineItem | undefined, expected: OfflineItem, position: number) {
+  return current?.state === 'done' && current.createdAt === expected.createdAt && current.generation === expected.generation
+    ? { ...current, position }
+    : undefined;
+}
 
 const done = <T>(req: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -92,6 +99,18 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
     await result;
   }
 
+  // A worker that read a queued item just before another tab removed it must not put it back.
+  function writeItem(item: OfflineItem, stores: string[], fn: (tx: IDBTransaction) => void) {
+    return write(stores, (tx) => {
+      if (!owner) return fn(tx);
+      const current = tx.objectStore(ITEMS).get(item.id);
+      current.onsuccess = () => {
+        if ((current.result as OfflineItem | undefined)?.createdAt === item.createdAt) fn(tx);
+        else tx.abort();
+      };
+    });
+  }
+
   return {
     close() {
       const connection = opening;
@@ -129,9 +148,21 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
     async get(id) {
       return done((await db()).transaction(ITEMS).objectStore(ITEMS).get(id) as IDBRequest<OfflineItem | undefined>);
     },
-    put: (item) => write([ITEMS], (tx) => tx.objectStore(ITEMS).put(item)),
+    put: (item) => writeItem(item, [ITEMS], (tx) => tx.objectStore(ITEMS).put(item)),
+    async savePosition(expected, position) {
+      let updated: OfflineItem | undefined;
+      await write([ITEMS], (tx) => {
+        const store = tx.objectStore(ITEMS);
+        const row = store.get(expected.id);
+        row.onsuccess = () => {
+          updated = withPosition(row.result as OfflineItem | undefined, expected, position);
+          if (updated) store.put(updated);
+        };
+      });
+      return updated;
+    },
     putChunk: (item, index, data) =>
-      write([ITEMS, CHUNKS], (tx) => {
+      writeItem(item, [ITEMS, CHUNKS], (tx) => {
         tx.objectStore(CHUNKS).put({ item: item.id, index, data });
         tx.objectStore(ITEMS).put(item);
       }),
@@ -154,7 +185,7 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
         req.onerror = () => reject(req.error);
       });
     },
-    resetChunks: (item) => write([ITEMS, CHUNKS], (tx) => {
+    resetChunks: (item) => writeItem(item, [ITEMS, CHUNKS], (tx) => {
       tx.objectStore(CHUNKS).delete(chunkRange(item.id));
       tx.objectStore(ITEMS).put(item);
     }),
@@ -211,6 +242,11 @@ export function memoryStore(opts: { quotaBytes?: number } = {}): OfflineStore & 
     },
     async put(item) {
       items.set(item.id, copy(item));
+    },
+    async savePosition(expected, position) {
+      const update = withPosition(items.get(expected.id), expected, position);
+      if (update) items.set(expected.id, copy(update));
+      return update && copy(update);
     },
     async putChunk(item, index, data) {
       if (opts.quotaBytes != null && stored() + data.size > opts.quotaBytes) throw new DOMException('Quota exceeded', 'QuotaExceededError');

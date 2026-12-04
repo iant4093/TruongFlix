@@ -5,6 +5,7 @@ import type { RemoteAudioTrack, RemoteCommandAction, RemoteNowPlaying, RemoteSub
 import { castControl, castSeek, stopCasting } from './cast';
 import {
   closeBuiltin,
+  controlVlcPlayback,
   dismissPrompt,
   exitMini,
   noteUserActivity,
@@ -13,6 +14,7 @@ import {
   playerCommand,
   playerSet,
   seekLive,
+  stopPlayback,
   toggleFullscreen,
 } from './player';
 import { useLiveStore } from './live';
@@ -63,12 +65,13 @@ export function rateLimit(caller: Caller, kind: string, max: number, windowMs: n
  * then only for what the browser's profile may watch itself (a kids profile used to see, and
  * control, whatever an unrestricted PC profile was playing).
  */
-function authorize(profile: Profile) {
+function authorize(profile: Profile, itemKey?: string | null) {
   const { activeProfile: pc, playerSession: session, items } = useLibraryStore.getState();
   if (!pc || (pc.id !== profile.id && pc.pin)) throw new ApiError(403, OTHER_PROFILE);
   if (pc.id === profile.id || profile.maturity === 'all') return;
   // Live TV and casts carry no rating this can check: only unrestricted profiles see those.
-  const item = session && session.target.type !== 'live' && session.itemKey ? items.find((i) => i.key === session.itemKey) : undefined;
+  const key = itemKey ?? (session?.target.type !== 'live' ? session?.itemKey : null);
+  const item = key ? items.find((i) => i.key === key) : undefined;
   if (!item || !allowedForMaturity(item, profile.maturity)) throw new ApiError(403, OTHER_PROFILE);
 }
 
@@ -125,11 +128,36 @@ function artFor(itemKey: string | null) {
 /** GET /remote/state */
 const webOnly = (s: PlaybackSession) => 'web' in s && !!s.web
   && (!s.multiview || !!s.multiview.web) && (s.more ?? []).every((pane) => !!pane.web);
+const hasWeb = (s: PlaybackSession) => ('web' in s && !!s.web)
+  || ('multiview' in s && !!s.multiview?.web)
+  || ('more' in s && !!s.more?.some((pane) => pane.web));
+
+function vlcTarget() {
+  const { playback, items, episodes } = useLibraryStore.getState();
+  if (!playback.active || playback.id == null || !playback.type) return null;
+  const episode = playback.type === 'episode' ? episodes.find((ep) => ep.id === playback.id) : undefined;
+  const item = items.find((i) => playback.type === 'movie'
+    ? i.kind === 'movie' && (i.id === playback.id || i.versions.some((v) => v.id === playback.id))
+    : i.kind === 'tv' && episode?.series_id === i.id);
+  return { playback, item, episode };
+}
 
 export async function nowPlaying(caller: Caller, profile: Profile): Promise<RemoteNowPlaying> {
   const { playerSession: session, playerState: state, playerTracks, playerPrompt, cast } = useLibraryStore.getState();
   const pc = pcName(caller);
-  if (!session && !cast) return { active: false, pc };
+  if (!session && !cast) {
+    const vlc = vlcTarget();
+    if (!vlc) return { active: false, pc };
+    authorize(profile, vlc.item?.key);
+    return {
+      active: true, pc, source: 'vlc', type: vlc.playback.type!, id: vlc.playback.id!,
+      title: vlc.item?.title ?? 'VLC playback', subtitle: vlc.episode?.title,
+      itemKey: vlc.item?.key,
+      ...artFor(vlc.item?.key ?? null),
+      time: vlc.playback.time, duration: vlc.playback.length, paused: vlc.playback.paused,
+      can: { seek: vlc.playback.length > 0, skip: vlc.playback.length > 0, volume: false, tracks: false, next: false, fullscreen: false },
+    };
+  }
   authorize(profile);
   if (session) {
     const live = session.target.type === 'live';
@@ -207,16 +235,28 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
   rateLimit(caller, 'command', 40, 10_000);
   const store = useLibraryStore.getState();
   const { playerSession: session, playerState: state, playerTracks, playerPrompt, cast } = store;
-  if (!session && !cast) throw new ApiError(404, `Nothing is playing on ${pcName(caller)}`);
-  authorize(profile);
+  const vlc = !session && !cast ? vlcTarget() : null;
+  if (!session && !cast && !vlc) throw new ApiError(404, `Nothing is playing on ${pcName(caller)}`);
+  authorize(profile, vlc?.item?.key);
   // The phone says which title it meant: a tap that crosses the PC moving on to the next episode
   // (or someone starting something else) isn't applied to the wrong title.
   const meant = expect && typeof expect === 'object' ? (expect as { type?: unknown; id?: unknown }) : null;
-  const target = session?.target ?? cast?.target;
+  const target = session?.target ?? cast?.target ?? vlc?.playback;
   if (meant && target && (String(meant.type) !== target.type || String(meant.id) !== String(target.id)))
     throw new ApiError(409, `Something else is playing on ${pcName(caller)} now`);
   noteController(caller);
   noteUserActivity();
+
+  if (vlc) {
+    if (action === 'stop') await stopPlayback();
+    else if (action === 'toggle' || action === 'play' || action === 'pause') {
+      await controlVlcPlayback(action === 'toggle' ? (vlc.playback.paused ? 'play' : 'pause') : action);
+    } else if ((action === 'seek' || action === 'skip') && vlc.playback.length > 0) {
+      const time = action === 'seek' ? num(value) : vlc.playback.time + Math.max(-600, Math.min(600, num(value)));
+      await controlVlcPlayback('seek', Math.round(Math.max(0, Math.min(vlc.playback.length - 1, time))));
+    } else throw new ApiError(400, 'Use VLC on the computer for this control.');
+    return { ok: true };
+  }
 
   if (!session && cast) {
     const at = cast.offset + cast.time;
@@ -235,9 +275,13 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
     if (playerPrompt === 'limit' || playerPrompt === 'bedtime') throw new ApiError(403, 'Playback is paused by this profile’s viewing limits.');
     dismissPrompt();
   };
-  if (webOnly(s) && (action === 'toggle' || action === 'play' || action === 'pause')) {
-    const pause = action === 'pause' || (action === 'toggle' && !useLiveStore.getState().webPaused && !playerPrompt);
-    if (!pause && playerPrompt) resume();
+  if (hasWeb(s) && (action === 'toggle' || action === 'play' || action === 'pause')) {
+    const onlyWeb = webOnly(s);
+    const paused = onlyWeb ? useLiveStore.getState().webPaused : state?.paused ?? false;
+    const pause = action === 'pause' || (action === 'toggle' && !paused && !playerPrompt);
+    const resumedPrompt = !pause && !!playerPrompt;
+    if (resumedPrompt) resume();
+    if (!onlyWeb && !resumedPrompt) await playerSet('pause', pause ? 'yes' : 'no');
     useLiveStore.setState({ webPaused: pause });
     return { ok: true };
   }

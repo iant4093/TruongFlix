@@ -9,9 +9,9 @@ import { api, qs } from './api';
 import { deleteDownload, pauseDownload, resumeDownload, saveForOffline, storageInfo, useOfflineItems, useOfflineStorageBlocked } from './offline';
 import { downloadFraction, downloadId, statusText, type OfflineItem, type SpaceEstimate } from './offlineLogic';
 import { savedQuality, saveQuality } from './qualityPref';
-import type { RemoteQualities } from './types';
+import type { RemoteProfile, RemoteQualities } from './types';
 
-type Who = { id: number; key?: string };
+type Who = { id: number; key?: string; profile: Pick<RemoteProfile, 'generation'> };
 export interface DownloadTarget {
   type: 'movie' | 'episode';
   id: number;
@@ -23,7 +23,7 @@ export interface DownloadTarget {
 /** The saved copy of a title for this profile, if any. */
 export function useOfflineItem(who: Who, type: 'movie' | 'episode', id: number): OfflineItem | undefined {
   const items = useOfflineItems();
-  return items.find((i) => i.id === downloadId(who.id, type, id));
+  return who.profile.generation ? items.find((i) => i.id === downloadId(who.id, type, id, who.profile.generation)) : undefined;
 }
 
 /** Picks a quality and adds the title to this browser's downloads. */
@@ -168,10 +168,10 @@ export function DownloadButton({
 export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { who: Who; back: () => void; play: (item: OfflineItem) => void; offlineEntry?: boolean; allowReopen?: boolean }) {
   const all = useOfflineItems();
   const storageBlocked = useOfflineStorageBlocked();
-  const items = useMemo(() => all.filter((i) => i.profile === who.id).sort((a, b) => b.createdAt - a.createdAt), [all, who.id]);
-  // Other profiles' downloads (including profiles since deleted on the PC) use this phone's space
-  // too: they can be cleared here without showing what they are.
-  const others = useMemo(() => all.filter((i) => i.profile !== who.id), [all, who.id]);
+  const generation = who.profile.generation;
+  const items = useMemo(() => all.filter((i) => !!generation && i.generation === generation && i.profile === who.id).sort((a, b) => b.createdAt - a.createdAt), [all, generation, who.id]);
+  // Unverified old downloads and other profiles retain space but don't expose their titles.
+  const others = useMemo(() => all.filter((i) => !generation || i.generation !== generation || i.profile !== who.id), [all, generation, who.id]);
   const othersBytes = others.reduce((n, i) => n + (i.bytes || 0), 0);
   const [space, setSpace] = useState<SpaceEstimate | null>(null);
   useEffect(() => {
@@ -215,11 +215,11 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
         {others.length > 0 && (
           <div className="mt-6 flex items-center justify-between gap-3 rounded bg-white/5 px-3 py-3 text-sm">
             <span className="text-nf-secondary">
-              Other profiles: {others.length} download{others.length === 1 ? '' : 's'} · {formatBytes(othersBytes)}
+              Other profiles or libraries: {others.length} download{others.length === 1 ? '' : 's'} · {formatBytes(othersBytes)}
             </span>
             <button
               onClick={() => {
-                if (window.confirm(`Delete ${others.length} download${others.length === 1 ? '' : 's'} saved by other profiles on this phone?`)) {
+                if (window.confirm(`Delete ${others.length} download${others.length === 1 ? '' : 's'} from other profiles or libraries on this phone?`)) {
                   void (async () => {
                     for (const i of others) await deleteDownload(i.id).catch(() => {});
                   })();

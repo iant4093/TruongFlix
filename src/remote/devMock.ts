@@ -10,8 +10,8 @@ const MOCK_BYTES = 40 * 1024 * 1024;
 let polls = 0;
 
 const profiles: RemoteProfile[] = [
-  { id: 1, name: 'Ian', color: '#E50914', maturity: 'all', locked: false },
-  { id: 2, name: 'Kids', color: '#F5B70A', maturity: 'kids', locked: false },
+  { id: 1, name: 'Ian', color: '#E50914', maturity: 'all', locked: false, offlineAllowed: true, generation: 'preview' },
+  { id: 2, name: 'Kids', color: '#F5B70A', maturity: 'kids', locked: false, offlineAllowed: true, generation: 'preview' },
 ];
 
 const IMG = 'https://image.tmdb.org/t/p';

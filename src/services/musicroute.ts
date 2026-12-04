@@ -3,7 +3,7 @@ import { ApiError, rateLimit, type Caller } from './remotecontrol';
 import * as mdb from './musicdb';
 import { lyricsFor, registerMusicStream, storeCover, StreamRing } from './music';
 import { fromBase64 } from '../music/api';
-import { streamUrl } from './streaming';
+import { releaseStream, streamUrl } from './streaming';
 
 /**
  * `/api/music/…` for the browser app. The profile has already been checked (and unlocked when it
@@ -11,11 +11,19 @@ import { streamUrl } from './streaming';
  */
 
 /** Each signed-in browser keeps its current and preloaded song streams; older ones are released. */
-const rings = new Map<string, StreamRing>();
+const rings = new Map<string, Map<number, StreamRing>>();
 
 export function endMusicSession(session: string) {
-  rings.get(session)?.clear();
+  for (const ring of rings.get(session)?.values() ?? []) ring.clear();
   rings.delete(session);
+}
+
+export function revokeMusicProfile(profile: number) {
+  for (const [session, profiles] of rings) {
+    profiles.get(profile)?.clear();
+    profiles.delete(profile);
+    if (!profiles.size) rings.delete(session);
+  }
 }
 
 const id = (v: unknown) => {
@@ -45,13 +53,23 @@ export async function musicRoute(caller: Caller, profile: Profile, method: strin
     case '/music/stream': {
       rateLimit(caller, 'music-stream', 60, 60_000);
       const codecs = Array.isArray(body.codecs) ? body.codecs.map(String).filter((c) => CODECS.has(c)) : [];
-      const reg = await registerMusicStream(id(body.id), codecs);
+      const profiles = rings.get(caller.session) ?? new Map<number, StreamRing>();
+      rings.set(caller.session, profiles);
+      const ring = profiles.get(profile.id) ?? new StreamRing();
+      profiles.set(profile.id, ring);
+      const reg = await registerMusicStream(id(body.id), codecs, caller.session);
       if (!reg) throw new ApiError(404, 'Not found');
-      let ring = rings.get(caller.session);
-      if (!ring) rings.set(caller.session, (ring = new StreamRing()));
-      ring.add(reg.token, Array.isArray(body.keep) ? body.keep.slice(0, 4).map(String) : []);
-      const url = await streamUrl(reg.token, 0);
-      return { url: url.path, transcoded: reg.transcoded };
+      const current = () => rings.get(caller.session)?.get(profile.id) === ring;
+      try {
+        if (!current()) throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
+        ring.add(reg.token, Array.isArray(body.keep) ? body.keep.slice(0, 4).map(String) : []);
+        const url = await streamUrl(reg.token, 0);
+        if (!current()) throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
+        return { url: url.path, transcoded: reg.transcoded };
+      } catch (e) {
+        releaseStream(reg.token);
+        throw e;
+      }
     }
     case '/music/played':
       rateLimit(caller, 'music-played', 30, 60_000);

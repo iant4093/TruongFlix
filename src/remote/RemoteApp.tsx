@@ -17,7 +17,7 @@ import { pause as pauseMusic, setBarHidden, useMusicPlayer } from '../music/play
 import { EqBars } from '../music/components/ui';
 import type { RemoteRow } from './types';
 import { DownloadsPage } from './RemoteDownloads';
-import { flushProgress, initOffline, rekeyProgress } from './offline';
+import { flushProgress, initOffline, rekeyProgress, selectOfflineLibrary } from './offline';
 import type { OfflineItem } from './offlineLogic';
 import { consumeBack, useBackToClose } from './backStack';
 
@@ -106,7 +106,7 @@ function offlineProfile(): Who | null {
   try {
     if (!window.isSecureContext || !getToken()) return null;
     const who = JSON.parse(localStorage.getItem(OFFLINE_PROFILE) ?? 'null') as Who | null;
-    return who?.profile.offlineAllowed && !who.profile.locked && !who.key ? who : null;
+    return who?.profile.generation && who.profile.offlineAllowed && !who.profile.locked && !who.key ? who : null;
   } catch {
     return null;
   }
@@ -170,10 +170,10 @@ export default function RemoteApp() {
     selectRemoteMusic(w);
     setWho(w);
     // Progress saved offline while this profile's unlock had expired goes out with the new one.
-    if (w) void rekeyProgress(w.id, w.key).then(() => flushProgress()).catch(() => {});
+    if (w?.profile.generation) void rekeyProgress(w.id, w.key, w.profile.generation).then(() => flushProgress()).catch(() => {});
     if (w) sessionStorage.setItem('tf-remote-who', JSON.stringify(w));
     else sessionStorage.removeItem('tf-remote-who');
-    if (w?.profile.offlineAllowed && !w.profile.locked && !w.key && window.isSecureContext) {
+    if (w?.profile.generation && w.profile.offlineAllowed && !w.profile.locked && !w.key && window.isSecureContext) {
       localStorage.setItem(OFFLINE_PROFILE, JSON.stringify(w));
     } else {
       localStorage.removeItem(OFFLINE_PROFILE);
@@ -182,6 +182,7 @@ export default function RemoteApp() {
   };
   const clearProfile = useCallback(() => {
     selectRemoteMusic(null);
+    selectOfflineLibrary();
     setWho(null);
     sessionStorage.removeItem('tf-remote-who');
     localStorage.removeItem(OFFLINE_PROFILE);
@@ -196,6 +197,9 @@ export default function RemoteApp() {
   useEffect(() => {
     void initOffline();
   }, []);
+  useEffect(() => {
+    if (who?.profile.generation) selectOfflineLibrary(who.profile.generation);
+  }, [who?.profile.generation]);
   // Any request refused for the sign-in (a revoked device, a new code) goes back to signing in.
   useEffect(() => {
     const out = () => {
@@ -225,7 +229,7 @@ export default function RemoteApp() {
     api<RemoteProfile[]>('/profiles', { timeout: 3500 }).then((profiles) => {
       if (cancelled) return;
       const profile = profiles.find((p) => p.id === saved.id);
-      if (!profile?.offlineAllowed || profile.locked || profile.maturity !== saved.profile.maturity) {
+      if (!profile?.offlineAllowed || profile.locked || profile.maturity !== saved.profile.maturity || profile.generation !== saved.profile.generation) {
         clearProfile();
         setOfflineProblem('This profile has changed. Open it on your PC connection to view its downloads.');
       }

@@ -34,7 +34,7 @@ const KEEPALIVE_MS = 15_000;
 
 export interface EngineDeps {
   store: OfflineStore;
-  api: <T>(path: string, init?: { method?: string; body?: unknown; timeout?: number }) => Promise<T>;
+  api: <T>(path: string, init?: { method?: string; body?: unknown; timeout?: number; signal?: AbortSignal }) => Promise<T>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   estimate: () => Promise<SpaceEstimate | null>;
   sleep: (ms: number) => Promise<void>;
@@ -63,15 +63,24 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
   const check = () => {
     if (signal.aborted) throw abortError();
   };
+  const wait = (ms: number) => new Promise<void>((resolve, reject) => {
+    const abort = () => reject(abortError());
+    if (signal.aborted) return abort();
+    signal.addEventListener('abort', abort, { once: true });
+    void deps.sleep(ms).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+  check();
   await save({});
 
   let dl: RemoteDownload;
   // A conversion kept from before the pause, if the PC still has it (it lets one go after 30 idle minutes).
   const kept = item.mode === 'convert' && item.bytes > 0 && item.job ? item.job : null;
   const still = kept
-    ? await deps.api<RemoteDownloadStatus>(`/download/status?token=${encodeURIComponent(kept.token)}`).catch(() => null)
+    ? await deps.api<RemoteDownloadStatus>(`/download/status?token=${encodeURIComponent(kept.token)}`, { signal }).catch(() => null)
     : null;
+  check();
   const reused = !!kept && !!still && still.state !== 'failed' && !!item.quality;
+  const operation = owner();
   try {
     dl = reused
       ? {
@@ -91,9 +100,13 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         }
       : await deps.api<RemoteDownload>('/download', {
           timeout: 190_000,
-          body: { profile: item.profile, key: item.profileKey, type: item.type, id: item.mediaId, quality: item.requested },
+          signal,
+          body: { profile: item.profile, key: item.profileKey, type: item.type, id: item.mediaId, quality: item.requested, generation: item.generation, operation },
         });
   } catch (e) {
+    if (!reused && (signal.aborted || !(e instanceof ApiStatusError) || e.status >= 500)) {
+      await deps.api('/download/cancel', { body: { operation }, timeout: 1500 }).catch(() => {});
+    }
     check();
     // A PIN profile whose unlock expired (the PC restarted, or 12 hours passed) waits for the PIN:
     // it used to fail for good, and every queued episode after it too.
@@ -105,6 +118,8 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
   const stop = () => void deps.api('/stop', { body: { token: dl.token } }).catch(() => {});
   const hold = () => (dl.mode === 'convert' ? undefined : stop());
   try {
+    if (signal.aborted && !reused) stop();
+    check();
     // Stored bytes are only kept for the same original file or the same conversion; a new
     // conversion may differ.
     const reset = async () => {
@@ -142,7 +157,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         check();
         let st: RemoteDownloadStatus;
         try {
-          st = await deps.api<RemoteDownloadStatus>(`/download/status?token=${encodeURIComponent(dl.token)}`);
+          st = await deps.api<RemoteDownloadStatus>(`/download/status?token=${encodeURIComponent(dl.token)}`, { signal });
           misses = 0;
         } catch (e) {
           check();
@@ -153,7 +168,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
             else hold();
             return save({ state: 'paused', error: e instanceof ApiStatusError && !gone ? e.message : INTERRUPTED, ...(gone ? { job: null } : {}) });
           }
-          await deps.sleep(retryDelay(misses));
+          await wait(retryDelay(misses));
           continue;
         }
         if (st.state === 'failed') {
@@ -162,7 +177,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         }
         if (st.state === 'ready') break;
         await save({ prepare: st.progress });
-        await deps.sleep(STATUS_POLL_MS);
+        await wait(STATUS_POLL_MS);
       }
     }
 
@@ -220,7 +235,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           hold();
           return save({ state: 'paused', error: INTERRUPTED });
         }
-        await deps.sleep(retryDelay(attempts));
+        await wait(retryDelay(attempts));
       }
     }
     if (item.total == null || item.bytes !== item.total || await store.contiguousSize(item.id, item.chunks) !== item.total) {
@@ -293,9 +308,17 @@ const LEASE_MS = 30_000;
 const owner = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
 let claiming = false;
 let notified: BroadcastChannel | undefined;
+let libraryGeneration: string | undefined;
 
 const running = (i: OfflineItem) => i.state === 'preparing' || i.state === 'downloading';
-const available = (i: OfflineItem) => i.state === 'queued' || running(i);
+const available = (i: OfflineItem) => !!libraryGeneration && i.generation === libraryGeneration && (i.state === 'queued' || running(i));
+
+export function selectOfflineLibrary(generation?: string) {
+  if (libraryGeneration === generation) return;
+  libraryGeneration = generation;
+  if (current && items.find((i) => i.id === current?.id)?.generation !== generation) current.ctrl.abort();
+  pump();
+}
 
 function pump() {
   if (current || claiming || !items.some(available)) return;
@@ -309,7 +332,7 @@ function pump() {
     let keepPumping = true;
     try {
       const saved = await store.items();
-      const next = saved.find(running) ?? saved.find(available);
+      const next = saved.find((item) => available(item) && running(item)) ?? saved.find(available);
       if (!next) {
         items = saved;
         emit();
@@ -402,12 +425,13 @@ export async function initOffline() {
 
 /** Adds a title to the download line. */
 export async function saveForOffline(
-  who: { id: number; key?: string },
+  who: { id: number; key?: string; profile: { generation?: string } },
   target: { type: 'movie' | 'episode'; id: number; title: string; subtitle: string | null; itemKey: string | null },
   requested: Partial<Quality>,
 ) {
+  if (!who.profile.generation) throw new Error('Open this profile again on the PC connection before downloading.');
   void navigator.storage?.persist?.().catch(() => false);
-  const item = newItem({ profile: who.id, profileKey: who.key, type: target.type, mediaId: target.id, title: target.title, subtitle: target.subtitle, itemKey: target.itemKey, requested });
+  const item = newItem({ profile: who.id, profileKey: who.key, generation: who.profile.generation, type: target.type, mediaId: target.id, title: target.title, subtitle: target.subtitle, itemKey: target.itemKey, requested });
   const existing = items.find((i) => i.id === item.id);
   if (existing && existing.state !== 'failed') return existing;
   if (existing) await deleteDownload(existing.id);
@@ -444,7 +468,7 @@ export async function resumeDownload(id: string) {
 export async function deleteDownload(id: string) {
   // A conversion kept for resuming isn't needed any more.
   const saved = await getStore().get(id);
-  if (saved && running(saved) && current?.id !== id) throw new Error('This video is downloading in another tab. Pause it there first.');
+  if (saved && available(saved) && running(saved) && current?.id !== id) throw new Error('This video is downloading in another tab. Pause it there first.');
   const job = saved?.job;
   if (job) void api('/stop', { body: { token: job.token } }).catch(() => {});
   if (current?.id === id) {
@@ -455,20 +479,20 @@ export async function deleteDownload(id: string) {
   }
   await getStore().remove(id);
   setItem(null, id);
+  notified?.postMessage('changed');
 }
 
 /** A playable URL for a saved title (revoke it when done). */
 export async function offlineUrl(item: OfflineItem): Promise<string> {
   const parts = await getStore().chunks(item.id);
-  return URL.createObjectURL(new Blob(parts, { type: item.mime }));
+  const blob = new Blob(parts, { type: item.mime });
+  if (!blob.size || blob.size !== item.bytes) throw new Error('This saved video is incomplete. Download it again.');
+  return URL.createObjectURL(blob);
 }
 
-export async function savePosition(id: string, position: number) {
-  const item = items.find((i) => i.id === id) ?? (await getStore().get(id));
-  if (!item) return;
-  const next = { ...item, position };
-  await getStore().put(next);
-  setItem(next);
+export async function savePosition(item: OfflineItem, position: number) {
+  const next = await getStore().savePosition(item, position);
+  if (next) setItem(next);
 }
 
 let pendingQueue: PendingProgress[] = [];
@@ -483,11 +507,11 @@ export async function queueProgress(p: Omit<PendingProgress, 'key' | 'at'>, at =
 let flushing = false;
 
 /** Points saved progress for a PIN profile at its new unlock, after the PIN is entered again. */
-export async function rekeyProgress(profile: number, profileKey: string | undefined) {
+export async function rekeyProgress(profile: number, profileKey: string | undefined, generation?: string) {
   const stored = await getStore().pending().catch(() => [] as PendingProgress[]);
   for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
   for (const p of pendingQueue) {
-    if (p.profile !== profile || p.profileKey === profileKey) continue;
+    if (p.generation !== generation || p.profile !== profile || p.profileKey === profileKey) continue;
     const updated = { ...p, profileKey, revision: owner() };
     pendingQueue = mergeProgress(pendingQueue, updated);
     await getStore().putPending(updated).catch(() => {});
@@ -495,7 +519,7 @@ export async function rekeyProgress(profile: number, profileKey: string | undefi
   // Downloads for this profile use the new unlock too; the ones waiting for it carry on.
   let woke = false;
   for (const item of items) {
-    if (item.profile !== profile || item.state === 'done' || item.profileKey === profileKey) continue;
+    if (item.generation !== generation || item.profile !== profile || item.state === 'done' || item.profileKey === profileKey) continue;
     const waiting = item.state === 'paused' && item.error === LOCKED_WAIT;
     const next = { ...item, profileKey, ...(waiting ? { state: 'queued' as const, error: null } : {}) };
     await getStore().put(next).catch(() => {});
@@ -518,7 +542,7 @@ export async function flushProgress() {
     for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
     for (const p of [...pendingQueue].sort((a, b) => a.at - b.at)) {
       try {
-        await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at } });
+        await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at, generation: p.generation } });
       } catch (e) {
         if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) break; // still offline, or busy
         if (e.status === 403 && e.message === PROFILE_LOCKED) continue; // kept: sent once unlocked again
@@ -544,5 +568,6 @@ export function _resetOffline(s: OfflineStore | null) {
   items = [];
   current = null;
   started = false;
+  libraryGeneration = undefined;
   pendingQueue = [];
 }

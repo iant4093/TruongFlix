@@ -88,6 +88,38 @@ async function storedBytes(store: OfflineStore, id: string) {
 }
 
 describe('saving a title in the browser', () => {
+  it('cancels the corresponding host request when preparation is paused', async () => {
+    const controller = new AbortController();
+    const store = memoryStore();
+    const api = vi.fn((path: string, init?: { signal?: AbortSignal }) => {
+      if (path !== '/download') return Promise.resolve({ ok: true });
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Paused', 'AbortError')), { once: true });
+      });
+    });
+    const result = runDownload(item(), deps(fakePc(), store, { api: api as never, signal: controller.signal }));
+    const cancelled = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/download', expect.anything()));
+    controller.abort();
+    await cancelled;
+    const request = api.mock.calls[0][1] as { body: { operation: string } };
+    expect(api).toHaveBeenCalledWith('/download/cancel', expect.objectContaining({ body: { operation: request.body.operation } }));
+  });
+
+  it('keeps a deleted or replaced download deleted when an old player saves its position', async () => {
+    const store = memoryStore();
+    const original = item({ state: 'done' });
+    await store.put(original);
+    expect(await store.savePosition(original, 24)).toMatchObject({ position: 24 });
+    await store.remove(original.id);
+    expect(await store.savePosition(original, 90)).toBeUndefined();
+    expect(await store.get(original.id)).toBeUndefined();
+    const replacement = { ...original, createdAt: original.createdAt + 1 };
+    await store.put(replacement);
+    expect(await store.savePosition(original, 90)).toBeUndefined();
+    expect(await store.get(original.id)).toMatchObject({ position: 0 });
+  });
+
   it('stores the file in ranged chunks and reports progress', async () => {
     const pc = fakePc();
     const store = memoryStore();

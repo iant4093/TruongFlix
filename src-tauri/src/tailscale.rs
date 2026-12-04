@@ -5,10 +5,11 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
+use tauri::{AppHandle, Manager};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -129,16 +130,47 @@ fn parse_status(json: &Value) -> TailscaleStatus {
     }
 }
 
-/// Reads `tailscale serve status --json` for `https://<dns_name>:443`.
-fn apply_serve_status(status: &mut TailscaleStatus, json: &Value, port: u16) {
-    let Some(name) = status.dns_name.clone() else { return };
+/// The port behind the exact HTTPS root proxy. Other Tailscale paths can serve other apps.
+fn apply_serve_status(status: &mut TailscaleStatus, json: &Value, port: u16, owned_port: Option<u16>) -> Option<u16> {
+    let name = status.dns_name.as_deref()?;
     let host = format!("{name}:443");
     let handlers = &json["Web"][&host]["Handlers"];
-    let ours = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    let proxies: Vec<&str> = handlers.as_object().map(|h| h.values().filter_map(|v| v["Proxy"].as_str()).collect()).unwrap_or_default();
-    status.serving = proxies.iter().any(|p| ours.iter().any(|o| p.contains(o.as_str())));
-    status.port_in_use = !status.serving && (json["TCP"]["443"].is_object() || handlers.is_object());
+    let target_port = handlers["/"]["Proxy"].as_str().and_then(|proxy| {
+        let url = reqwest::Url::parse(proxy).ok()?;
+        (url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+            && url.path() == "/"
+            && url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none())
+            .then(|| url.port_or_known_default()).flatten()
+    });
     status.funnel = json["AllowFunnel"][&host].as_bool().unwrap_or(false);
+    status.serving = target_port == Some(port) && !status.funnel;
+    let owned = target_port.filter(|target| !status.funnel && (*target == port || Some(*target) == owned_port));
+    status.port_in_use = owned.is_none() && (json["TCP"]["443"].is_object() || handlers.is_object());
+    owned
+}
+
+static SERVE_LOCK: Mutex<()> = Mutex::new(());
+
+fn serve_record(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join("tailscale-serve-port"))
+}
+
+fn read_serve_port(file: Option<&Path>) -> Option<u16> {
+    std::fs::read_to_string(file?).ok()?.trim().parse().ok()
+}
+
+fn save_serve_port(file: Option<&Path>, port: u16) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = file.ok_or_else(|| std::io::Error::other("Tailscale settings folder is unavailable"))?;
+    let parent = file.parent().ok_or_else(|| std::io::Error::other("Tailscale settings folder is unavailable"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    write!(temp, "{port}")?;
+    temp.as_file().sync_all()?;
+    temp.persist(file)?;
+    Ok(())
 }
 
 /// This device's tailnet name from the last status check; the media server only accepts browser
@@ -169,22 +201,52 @@ pub fn refresh_dns_name() {
     });
 }
 
-fn status_blocking(port: u16) -> TailscaleStatus {
-    let Some(exe) = cli() else { return TailscaleStatus::default() };
-    let mut status = base_status(&exe);
+fn status_blocking(exe: &PathBuf, port: u16, owned: Option<u16>) -> (TailscaleStatus, Option<u16>, bool) {
+    let mut status = base_status(exe);
     if status.state == "Running" {
-        if let Ok((_, out)) = run(&exe, &["serve", "status", "--json"], Duration::from_secs(8)) {
+        if let Ok((true, out)) = run(exe, &["serve", "status", "--json"], Duration::from_secs(8)) {
             if let Ok(json) = serde_json::from_str::<Value>(&out) {
-                apply_serve_status(&mut status, &json, port);
+                let root = apply_serve_status(&mut status, &json, port, owned);
+                return (status, root, true);
             }
         }
     }
-    status
+    (status, None, false)
 }
 
 #[tauri::command]
-pub async fn tailscale_status(port: u16) -> TailscaleStatus {
-    tauri::async_runtime::spawn_blocking(move || status_blocking(port)).await.unwrap_or_default()
+pub async fn tailscale_status(app: AppHandle, port: u16) -> TailscaleStatus {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(exe) = cli() else { return TailscaleStatus::default() };
+        let _guard = SERVE_LOCK.lock().unwrap();
+        let file = serve_record(&app);
+        status_blocking(&exe, port, read_serve_port(file.as_deref())).0
+    }).await.unwrap_or_default()
+}
+
+/// Retargets only a private HTTPS root that was recorded by TruongFlix, or that matches the
+/// browser listener we just replaced when upgrading from a version without ownership records.
+pub async fn reconcile_browser_port(app: AppHandle, previous: Option<u16>, port: u16) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = SERVE_LOCK.lock().unwrap();
+        let file = serve_record(&app);
+        let old = read_serve_port(file.as_deref()).or(previous).filter(|old| *old != port);
+        let (Some(old), Some(exe)) = (old, cli()) else { return };
+        let (before, owned, inspected) = status_blocking(&exe, port, Some(old));
+        if !inspected || owned != Some(old) || before.serving {
+            if before.serving {
+                let _ = save_serve_port(file.as_deref(), port);
+            }
+            return;
+        }
+        // Keep the proven previous target if the daemon denies or cannot complete the update.
+        let _ = save_serve_port(file.as_deref(), old);
+        let target = format!("http://127.0.0.1:{port}");
+        let _ = run(&exe, &["serve", "--bg", "--https=443", &target], Duration::from_secs(30));
+        if status_blocking(&exe, port, Some(old)).0.serving {
+            let _ = save_serve_port(file.as_deref(), port);
+        }
+    }).await;
 }
 
 #[derive(Debug, Serialize)]
@@ -197,29 +259,40 @@ pub struct ServeResult {
 
 /// Turns the private `https://<device>.ts.net` address for TruongFlix on or off.
 #[tauri::command]
-pub async fn tailscale_serve(enable: bool, port: u16) -> Result<ServeResult, String> {
+pub async fn tailscale_serve(app: AppHandle, enable: bool, port: u16) -> Result<ServeResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let exe = cli().ok_or("Tailscale isn't installed")?;
-        let before = status_blocking(port);
+        let _guard = SERVE_LOCK.lock().unwrap();
+        let file = serve_record(&app);
+        let recorded = read_serve_port(file.as_deref());
+        let (before, owned, inspected) = status_blocking(&exe, port, recorded);
         if before.state != "Running" {
             return Err("Open Tailscale and sign in first.".into());
         }
-        if enable && before.port_in_use {
+        if !inspected {
+            return Err("Couldn’t check this computer’s Tailscale Serve settings. Try again when Tailscale is available.".into());
+        }
+        if enable && (before.port_in_use || before.funnel) {
             return Err("Tailscale Serve already shares something else at this computer's address. Turn it off in Tailscale first.".into());
         }
         let target = format!("http://127.0.0.1:{port}");
-        let args: Vec<&str> = if enable { vec!["serve", "--bg", "--https=443", &target] } else { vec!["serve", "--https=443", "off"] };
-        if !enable && !before.serving {
+        let args: Vec<&str> = if enable { vec!["serve", "--bg", "--https=443", &target] } else { vec!["serve", "--bg", "--https=443", "--set-path=/", "off"] };
+        if !enable && owned.is_none() {
             return Ok(ServeResult { status: before, approval_url: None });
         }
         let (ok, output) = run(&exe, &args, Duration::from_secs(30))?;
         if let Some(url) = approval_url(&output) {
-            return Ok(ServeResult { status: status_blocking(port), approval_url: Some(url) });
+            return Ok(ServeResult { status: status_blocking(&exe, port, recorded).0, approval_url: Some(url) });
         }
-        let status = status_blocking(port);
-        if !ok && status.serving != enable {
+        let (status, still_owned, inspected) = status_blocking(&exe, port, recorded);
+        if !inspected || (enable && !status.serving) || (!enable && (!ok || still_owned.is_some())) {
             let detail = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("Tailscale reported an error").trim().to_string();
             return Err(detail);
+        }
+        if enable {
+            save_serve_port(file.as_deref(), port).map_err(|e| e.to_string())?;
+        } else if let Some(file) = file {
+            let _ = std::fs::remove_file(file);
         }
         Ok(ServeResult { status, approval_url: None })
     })
@@ -252,17 +325,21 @@ mod tests {
             r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.t.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8732"}}}}}"#,
         )
         .unwrap();
-        apply_serve_status(&mut s, &ours, 8732);
+        assert_eq!(apply_serve_status(&mut s, &ours, 8732, None), Some(8732));
+        assert!(s.serving && !s.port_in_use && !s.funnel);
+        assert_eq!(apply_serve_status(&mut s, &ours, 8765, Some(8732)), Some(8732));
+        assert!(!s.serving && !s.port_in_use);
+        apply_serve_status(&mut s, &ours, 8732, None);
         assert!(s.serving && !s.port_in_use && !s.funnel);
 
         let other: Value = serde_json::from_str(
             r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.t.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}},"AllowFunnel":{"pc.t.ts.net:443":true}}"#,
         )
         .unwrap();
-        apply_serve_status(&mut s, &other, 8732);
+        apply_serve_status(&mut s, &other, 8732, Some(3000));
         assert!(!s.serving && s.port_in_use && s.funnel);
 
-        apply_serve_status(&mut s, &Value::Null, 8732);
+        apply_serve_status(&mut s, &Value::Null, 8732, None);
         assert!(!s.serving && !s.port_in_use);
     }
 

@@ -57,11 +57,11 @@ export default function WatchTogether({
   if (!client.current) {
     const transport: TogetherTransport = {
       poll: (code, r) => api<TogetherState>('/together/poll', { body: { code, ...r } }),
-      act: (code, action, value, since) =>
+      act: (code, action, value, since, membership) =>
         api<TogetherState>('/together/report', {
-          body: { ...base(), code, action, since, position: value.position, rate: value.rate, on: value.on, type: value.title?.type, id: value.title?.id },
+          body: { ...base(), code, action, since, membership, position: value.position, rate: value.rate, on: value.on, type: value.title?.type, id: value.title?.id },
         }),
-      leave: (code) => api('/together/leave', { body: { code } }),
+      leave: (code, membership) => api('/together/leave', { body: { code, membership }, keepalive: true }),
     };
     client.current = new TogetherClient(
       transport,
@@ -129,8 +129,31 @@ export default function WatchTogether({
     client.current?.localTitle({ type: target.type, id: target.id });
   }, [target.type, target.id]);
 
-  // Leaving the player leaves the party.
-  useEffect(() => () => void client.current?.leave(), []);
+  const joinIntent = useRef(0);
+  const run = async (fn: () => Promise<TogetherState>, quiet = false) => {
+    const intent = ++joinIntent.current;
+    if (!quiet) {
+      setBusy(true);
+      setError('');
+    }
+    try {
+      const next = await fn();
+      if (intent === joinIntent.current) client.current!.start(next);
+      else if (next.membership != null) {
+        void api('/together/leave', { body: { code: next.code, membership: next.membership }, keepalive: true }).catch(() => {});
+      }
+    } catch (e) {
+      if (intent === joinIntent.current && !quiet) setError(errorMessage(e));
+    } finally {
+      if (intent === joinIntent.current) setBusy(false);
+    }
+  };
+
+  // Leaving the player also invalidates requests that have not returned a membership yet.
+  useEffect(() => () => {
+    ++joinIntent.current;
+    void client.current?.leave();
+  }, [who.id, who.key]);
 
   // Back from the background: catch up with the room, or join it again if this phone was dropped
   // while it was away.
@@ -149,9 +172,7 @@ export default function WatchTogether({
         void c.tick();
       } else if (rejoinable.current && lastCode.current) {
         rejoinable.current = false;
-        void api<TogetherState>('/together/join', { body: { ...base(), code: lastCode.current } })
-          .then((s) => c.start(s))
-          .catch(() => {});
+        void run(() => api<TogetherState>('/together/join', { body: { ...base(), code: lastCode.current } }), true);
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -168,19 +189,6 @@ export default function WatchTogether({
         setError(errorMessage(e));
       });
   }, [who.id, who.key]);
-
-  const run = async (fn: () => Promise<TogetherState>) => {
-    setBusy(true);
-    setError('');
-    try {
-      const s = await fn();
-      client.current!.start(s);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const create = () =>
     run(() => {
@@ -222,6 +230,8 @@ export default function WatchTogether({
             onCreate={() => void create()}
             onJoin={(code) => void join(code)}
             onLeave={() => {
+              ++joinIntent.current;
+              setBusy(false);
               lastCode.current = null;
               void client.current!.leave();
             }}

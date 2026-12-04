@@ -2467,10 +2467,18 @@ pub struct ServerInfo {
     login_paused: bool,
 }
 
+/// Serializes browser listener and HTTPS forwarding changes.
+static BROWSER_ACCESS_APPLY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Turns the browser app on/off (with its access code and port).
 #[tauri::command]
 pub async fn remote_access_set(enabled: bool, code: String, port: u16) -> Result<ServerInfo, String> {
+    let _apply = BROWSER_ACCESS_APPLY.lock().await;
     let s = shared()?;
+    let previous_port = {
+        let inner = s.inner.lock().unwrap();
+        (inner.web_enabled && inner.port != 0).then_some(inner.port)
+    };
     let bound = if enabled { ensure_server(port).await? } else { s.inner.lock().unwrap().port };
     let (ended, paused) = {
         let mut inner = s.inner.lock().unwrap();
@@ -2485,6 +2493,9 @@ pub async fn remote_access_set(enabled: bool, code: String, port: u16) -> Result
         (ended, inner.login.paused())
     };
     announce_ended(&s.app, ended);
+    if enabled {
+        crate::tailscale::reconcile_browser_port(s.app.clone(), previous_port, bound).await;
+    }
     let encoder = ENCODER.lock().unwrap().map(str::to_owned);
     Ok(ServerInfo { port: bound, addresses: lan_addresses(), web_enabled: enabled, encoder, login_paused: paused })
 }

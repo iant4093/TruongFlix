@@ -7,7 +7,9 @@ import { api, qs } from './api';
 import type { NowPlaying } from './RemoteControl';
 import { DownloadButton } from './RemoteDownloads';
 import { Img, MetaLine, MyListButton, Poster, StingerNote, type RemoteWho } from './RemoteBits';
-import type { RemoteEpisode, RemotePerson, RemotePlayable, RemoteTitle } from './types';
+import type { RemoteEpisode, RemotePerson, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
+
+type Who = RemoteWho & { profile: RemoteProfile };
 
 /**
  * A title in the browser app, with what the desktop's detail window shows: the artwork, scores
@@ -25,7 +27,7 @@ export default function TitlePage({
   openRemote,
   openDownloads,
 }: {
-  who: RemoteWho;
+  who: Who;
   itemKey: string;
   back: () => void;
   open: (key: string) => void;
@@ -268,7 +270,7 @@ function EpisodeRow({
   e: RemoteEpisode;
   itemTitle: string;
   itemKey: string;
-  who: RemoteWho;
+  who: Who;
   pc: string;
   busy: boolean;
   play: (t: RemotePlayable) => void;
