@@ -2200,8 +2200,7 @@ fn file_album(req: &AlbumRequest, format: &str, paths: &[PathBuf]) -> Result<Pat
     for (i, path) in paths.iter().enumerate() {
         library::tag(path, req, i, cover.as_deref())?;
     }
-    let dir = library::album_dir(req, format);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn’t create {}: {e}", dir.display()))?;
+    let dir = library::album_dir(req, format)?;
     for (i, path) in paths.iter().enumerate() {
         let name = library::track_file_name(req, i, format);
         library::move_into(path, &dir.join(name))?;

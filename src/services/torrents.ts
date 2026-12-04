@@ -1510,6 +1510,7 @@ function handleIncomingTorrentLink(raw: string) {
 }
 
 export async function fileToBase64TorrentSource(file: File): Promise<string> {
+  if (file.size > 16 * 1024 * 1024) throw new Error('Torrent metadata exceeds the 16 MiB limit.');
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let binary = '';

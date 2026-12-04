@@ -324,10 +324,7 @@ pub fn safe_name(text: &str) -> String {
             c => c,
         })
         .collect();
-    let mut name = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    if name.chars().count() > 120 {
-        name = name.chars().take(120).collect::<String>().trim_end_matches(['.', ' ']).to_string();
-    }
+    let mut name = bounded_name(&cleaned, 0);
     // Windows refuses these names, with or without an extension ("CON", "nul.txt", "COM1").
     let first = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
     let port = |prefix: &str| {
@@ -341,23 +338,39 @@ pub fn safe_name(text: &str) -> String {
     name
 }
 
-/// The album's folder in the music folder: a new one when that name is already taken.
-pub fn album_dir(req: &AlbumRequest, format: &str) -> PathBuf {
-    let artist = safe_name(&req.album_artist);
-    let title = match req.year() {
-        Some(year) => format!("{} ({year})", req.album),
-        None => req.album.clone(),
-    };
-    let base = Path::new(&req.destination).join(artist);
-    let first = base.join(safe_name(&title));
-    if !first.exists() {
-        return first;
+/// Leaves room for a suffix within the filesystem's length limits.
+fn bounded_name(text: &str, suffix_len: usize) -> String {
+    let text = text.trim();
+    let end = text.char_indices()
+        .take(120usize.saturating_sub(suffix_len))
+        .take_while(|(i, c)| i + c.len_utf8() <= 240usize.saturating_sub(suffix_len))
+        .last()
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    text[..end].trim_end_matches(['.', ' ']).to_owned()
+}
+
+/// Reserves a new album folder without overwriting another download.
+pub fn album_dir(req: &AlbumRequest, format: &str) -> Result<PathBuf, String> {
+    let base = Path::new(&req.destination).join(safe_name(&req.album_artist));
+    std::fs::create_dir_all(&base).map_err(|e| format!("Couldn’t create {}: {e}", base.display()))?;
+    let title = safe_name(&req.album);
+    let year = req.year().map(|year| format!(" ({year})")).unwrap_or_default();
+    let format: String = safe_name(format).to_ascii_uppercase().chars().take(12).collect();
+    for index in 0..100 {
+        let suffix = match index {
+            0 => year.clone(),
+            1 => format!("{year} [{format}]"),
+            n => format!("{year} [{format}] ({n})"),
+        };
+        let name = bounded_name(&title, suffix.len());
+        let dir = base.join(format!("{name}{suffix}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Couldn’t create {}: {e}", dir.display())),
+        }
     }
-    let with_format = base.join(safe_name(&format!("{title} [{}]", format.to_ascii_uppercase())));
-    if !with_format.exists() {
-        return with_format;
-    }
-    (2..).map(|n| base.join(safe_name(&format!("{title} [{}] ({n})", format.to_ascii_uppercase())))).find(|p| !p.exists()).unwrap()
+    Err(format!("No unused album folder is available in {}.", base.display()))
 }
 
 /// "01 - Title.flac", or "2-01 - Title.flac" on multi-disc releases.
@@ -451,11 +464,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tf-album-dir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let req = request(&dir.to_string_lossy(), vec![("Airbag", 1, 1)]);
-        let first = album_dir(&req, "flac");
+        let first = album_dir(&req, "flac").unwrap();
         assert!(first.ends_with("Radiohead/OK Computer (1997)") || first.ends_with(r"Radiohead\OK Computer (1997)"));
         std::fs::create_dir_all(&first).unwrap();
-        assert!(album_dir(&req, "flac").to_string_lossy().ends_with("OK Computer (1997) [FLAC]"));
+        assert_eq!(album_dir(&req, "flac").unwrap().file_name().unwrap(), "OK Computer (1997) [FLAC]");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_album_names_keep_distinct_suffixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(&dir.path().to_string_lossy(), vec![("Song", 1, 1)]);
+        req.album = "長".repeat(120);
+        let first = album_dir(&req, "flac").unwrap();
+        let second = album_dir(&req, "flac").unwrap();
+        let third = album_dir(&req, "flac").unwrap();
+        assert_ne!(first, second);
+        assert!(second.file_name().unwrap().to_string_lossy().ends_with("[FLAC]"));
+        assert!(third.file_name().unwrap().to_string_lossy().ends_with("[FLAC] (2)"));
     }
 
     #[test]

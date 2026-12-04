@@ -230,8 +230,12 @@ export default function App() {
       const file = Array.from(e.dataTransfer?.files ?? []).find((f) => f.name.toLowerCase().endsWith('.torrent'));
       if (file) {
         e.preventDefault();
-        const b64 = await fileToBase64TorrentSource(file);
-        useLibraryStore.getState().openAddTorrent(b64);
+        try {
+          const b64 = await fileToBase64TorrentSource(file);
+          useLibraryStore.getState().openAddTorrent(b64);
+        } catch (error) {
+          s.toast(error instanceof Error ? error.message : String(error), 'error');
+        }
         return;
       }
       const text = (e.dataTransfer?.getData('text/uri-list') || e.dataTransfer?.getData('text/plain') || '').trim();

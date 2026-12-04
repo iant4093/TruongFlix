@@ -82,6 +82,9 @@ pub(crate) fn has_video_extension(path: &Path) -> bool {
 
 /// The single definition of "a playable library video" shared by scanning, organizing and deleting.
 pub(crate) fn is_library_video(path: &Path, size: u64) -> bool {
+    if size == 0 {
+        return false;
+    }
     let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else { return false };
     if name.starts_with("._") {
         return false;
@@ -186,12 +189,24 @@ pub struct ScanResult {
 /// Runs on a blocking worker so large libraries never stall the UI thread.
 #[tauri::command]
 pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String> {
+    let partial = match crate::torrent::running_manager() {
+        Some(torrents) => torrents.unselected_video_lengths().await,
+        None => Vec::new(),
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let mut seen = HashSet::new();
         let mut files = Vec::new();
         let mut unreadable = Vec::new();
         for root in &paths {
             walk_root(root, &mut seen, &mut files, &mut unreadable);
+        }
+        if !partial.is_empty() {
+            let key = |path: &str| {
+                if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_string() }
+            };
+            let lengths: std::collections::HashMap<_, _> = partial.into_iter()
+                .map(|(path, size)| (key(&path.to_string_lossy()), size)).collect();
+            files.retain(|file| lengths.get(&key(&file.file_path)).is_none_or(|size| file.file_size == *size));
         }
         ScanResult { files, unreadable }
     })
@@ -202,6 +217,12 @@ pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_video_files_are_not_playable_library_entries() {
+        assert!(!is_library_video(Path::new("episode.mkv"), 0));
+        assert!(is_library_video(Path::new("episode.mkv"), 1));
+    }
     use std::fs;
 
     #[test]
