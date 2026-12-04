@@ -314,6 +314,7 @@ pub fn run() {
             files::trash_media,
             files::trash_music,
             files::restore_trash,
+            files::reconcile_trash,
             files::purge_trash,
             files::reveal_in_file_manager,
             imdb::imdb_lookup,

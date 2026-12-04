@@ -42,10 +42,11 @@ export type DeleteTarget =
   | { kind: 'tv'; item: MediaItem }
   | { kind: 'episode'; episode: EpisodeRow; series: MediaItem; allVersions?: boolean };
 
-interface TrashResult {
+export interface TrashResult {
   entry_dir: string;
   items: FileMove[];
   size_bytes: number;
+  journaled?: boolean;
 }
 
 function transferContainsPath(torrent: TorrentItem, path: string) {
@@ -170,18 +171,19 @@ export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
     for (const [root, rows] of groups) {
       const gMovies = rows.filter((r) => r.type === 'movie').map((r) => r.id);
       const gEpisodes = rows.filter((r) => r.type === 'episode').map((r) => r.id);
-      const snapshot = await db.snapshotFor(gMovies, gEpisodes, seriesId);
+      const snapshot = JSON.stringify(await db.snapshotFor(gMovies, gEpisodes, seriesId));
       const res = await invoke<TrashResult>('trash_media', {
         videoPaths: rows.map((r) => r.file_path), root, ...(filesOnly ? { filesOnly: true } : {}),
+        journal: { label, kind: target.kind, posterPath: poster, snapshot },
       });
       try {
-        await db.addTrash({
+        if (!res.journaled) await db.addTrash({
           label,
           kind: target.kind,
           poster_path: poster,
           entry_dir: res.entry_dir,
           items: JSON.stringify(res.items),
-          snapshot: JSON.stringify(snapshot),
+          snapshot,
           size_bytes: res.size_bytes,
         });
       } catch (e) {
@@ -260,6 +262,19 @@ export function daysLeft(row: TrashRow): number {
 /** Permanently removes entries older than the retention window (run at startup). */
 export async function autoPurgeTrash() {
   for (const row of await db.listTrash()) {
+    if (row.pending) {
+      try {
+        const moved = await invoke<FileMove[]>('reconcile_trash', { entryDir: row.entry_dir, items: JSON.parse(row.items) });
+        if (!moved.length) {
+          await purgeTrash(row);
+          continue;
+        }
+        await db.finishTrashRow(row.id, JSON.stringify(moved));
+      } catch (e) {
+        console.warn('[trash] reconciliation deferred', e);
+        continue;
+      }
+    }
     if (daysLeft(row) <= 0) await purgeTrash(row).catch((e) => console.warn('[trash] purge failed', e));
   }
 }

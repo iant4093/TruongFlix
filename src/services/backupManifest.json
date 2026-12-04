@@ -100,6 +100,7 @@
       "music_favourites",
       "music_pins",
       "music_lyrics_cache",
+      "music_playlist_imports",
       "games_library",
       "games_play_sessions"
     ],

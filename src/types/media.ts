@@ -67,6 +67,7 @@ export interface MovieRow extends TechInfo, ImdbInfo {
   stinger: string | null;
   subs_auto_at: string | null;
   subs_auto_result: string | null;
+  subs_auto_language?: string | null;
 }
 
 export interface SeriesRow extends ImdbInfo {
@@ -125,6 +126,7 @@ export interface EpisodeRow extends TechInfo, ImdbInfo {
   probe_error: string | null;
   subs_auto_at: string | null;
   subs_auto_result: string | null;
+  subs_auto_language?: string | null;
 }
 
 /** Real stream information read by the Rust `media_probe` command. */
@@ -723,6 +725,7 @@ export interface TrashRow {
   snapshot: string; // JSON TrashSnapshot (songs and albums: MusicTrashSnapshot)
   size_bytes: number;
   deleted_at: string;
+  pending?: number;
 }
 
 export interface TrashSnapshot {

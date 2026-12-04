@@ -716,6 +716,7 @@ async fn restores_a_partial_backup_and_ignores_what_it_doesnt_know() {
 
     let (other, mut db) = Computer::new(Some("b")).await;
     let playlists = dump(&mut db, "music_playlists").await;
+    let tracks = dump(&mut db, "music_tracks").await;
     let mine = settings_of(&mut db).await;
     db.close().await.unwrap();
     other.restore(&file, Vec::new(), &[]).await.unwrap();
@@ -730,8 +731,12 @@ async fn restores_a_partial_backup_and_ignores_what_it_doesnt_know() {
     assert_eq!(after.get("music_download_dir"), mine.get("music_download_dir"));
     assert_eq!(after.get("games_install_dir"), mine.get("games_install_dir"));
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM profiles").fetch_one(&mut db).await.unwrap(), "Saved profile");
-    // Tables the backup doesn't have stay as they are here.
-    assert_eq!(dump(&mut db, "music_playlists").await, playlists);
+    // Shared files stay on this computer. Personal data is only in the undo backup.
+    assert_eq!(dump(&mut db, "music_tracks").await, tracks);
+    assert!(dump(&mut db, "music_playlists").await.is_empty());
+    assert!(dump(&mut db, "music_playlist_imports").await.is_empty());
+    let mut undo = connect(&other.path().join(RECOVERY), true, true).await.unwrap();
+    assert_eq!(dump(&mut undo, "music_playlists").await, playlists);
     assert!(!has_table(&mut db, "main", "future_feature").await.unwrap());
 }
 
@@ -802,12 +807,35 @@ async fn a_restore_that_fails_part_way_changes_nothing() {
         tables.insert(table, dump(&mut db, table).await);
     }
     db.close().await.unwrap();
+    fs::copy(&file, other.path().join(RECOVERY)).unwrap();
+    let previous_recovery = fs::read(other.path().join(RECOVERY)).unwrap();
     assert!(other.restore(&file, Vec::new(), &[]).await.unwrap_err().contains("movies"));
+    publish_recovery(other.path()).await.unwrap();
+    assert_eq!(fs::read(other.path().join(RECOVERY)).unwrap(), previous_recovery);
     let mut db = other.db().await;
     assert_eq!(settings_of(&mut db).await, before);
     for table in portable_tables() {
         assert_eq!(dump(&mut db, table).await, tables[table], "{table} changed");
     }
+}
+
+#[tokio::test]
+async fn startup_publishes_a_recovery_snapshot_left_by_a_committed_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut live = fixture(path).await;
+    snapshot(&path.join(DB), &path.join(RECOVERY), &no_extras()).await.unwrap();
+    sqlx::query("UPDATE profiles SET name = 'The next recovery'").execute(&mut live).await.unwrap();
+    snapshot(&path.join(DB), &path.join(RECOVERY_NEXT), &no_extras()).await.unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES (?, '1')").bind(RECOVERY_PUBLISH)
+        .execute(&mut live).await.unwrap();
+    live.close().await.unwrap();
+
+    publish_recovery(path).await.unwrap();
+    publish_recovery(path).await.unwrap();
+    assert!(!path.join(RECOVERY_NEXT).exists());
+    let mut saved = connect(&path.join(RECOVERY), true, true).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM profiles").fetch_one(&mut saved).await.unwrap(), "The next recovery");
 }
 
 /// The games play history table as the app makes it (src/games/library.ts).

@@ -137,7 +137,8 @@ const SCHEMA = [
     items TEXT NOT NULL,              -- JSON [{from, to}] file moves to undo on restore
     snapshot TEXT NOT NULL,           -- JSON library rows (progress, My List, matches) to re-insert
     size_bytes INTEGER DEFAULT 0,
-    deleted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    deleted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    pending INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS profiles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -270,6 +271,7 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
     ['stinger', 'TEXT'], // 'during' | 'after' | 'both' | '' — scene during/after the credits
     ['subs_auto_at', 'DATETIME'], // automatic subtitle download attempted
     ['subs_auto_result', 'TEXT'], // 'found' | 'none'
+    ['subs_auto_language', 'TEXT'],
   ],
   tv_series: [
     ['imdb_id', 'TEXT'],
@@ -297,6 +299,7 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
     ['probe_error', 'TEXT'],
     ['subs_auto_at', 'DATETIME'],
     ['subs_auto_result', 'TEXT'],
+    ['subs_auto_language', 'TEXT'],
   ],
 };
 
@@ -321,6 +324,7 @@ ADDED_COLUMNS.profiles = [
 ];
 ADDED_COLUMNS.profile_state = [['watch_changed_at', 'DATETIME']];
 ADDED_COLUMNS.local_file_identity = [['fingerprint', 'TEXT']];
+ADDED_COLUMNS.trash = [['pending', 'INTEGER NOT NULL DEFAULT 0']];
 ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER'], ['fingerprint', 'TEXT']];
 
 const PROFILE_COLORS = ['#E50914', '#2E86DE', '#F5B70A', '#1ABC9C', '#8E44AD', '#E67E22'];
@@ -978,6 +982,12 @@ export async function upsertMovie(file: FileInfo, meta: MovieMetadata, tech: Tec
        trailer_key = excluded.trailer_key, enriched_at = excluded.enriched_at, stinger = excluded.stinger,
        imdb_rating = CASE WHEN movies.imdb_id IS excluded.imdb_id THEN movies.imdb_rating END,
        imdb_votes = CASE WHEN movies.imdb_id IS excluded.imdb_id THEN movies.imdb_votes END,
+       rt_score = CASE WHEN movies.imdb_id IS excluded.imdb_id THEN movies.rt_score END,
+       metacritic = CASE WHEN movies.imdb_id IS excluded.imdb_id THEN movies.metacritic END,
+       omdb_at = CASE WHEN movies.imdb_id IS excluded.imdb_id THEN movies.omdb_at END,
+       subs_auto_at = CASE WHEN movies.tmdb_id IS excluded.tmdb_id THEN movies.subs_auto_at END,
+       subs_auto_result = CASE WHEN movies.tmdb_id IS excluded.tmdb_id THEN movies.subs_auto_result END,
+       subs_auto_language = CASE WHEN movies.tmdb_id IS excluded.tmdb_id THEN movies.subs_auto_language END,
        imdb_id = excluded.imdb_id,
        tmdb_id = excluded.tmdb_id, raw_filename = excluded.raw_filename, file_mtime = excluded.file_mtime,
        title = excluded.title, original_title = excluded.original_title, year = excluded.year,
@@ -1002,7 +1012,11 @@ export async function updateMovieMetadata(id: number, meta: MovieMetadata) {
     `UPDATE movies SET tmdb_id=$1, title=$2, original_title=$3, year=$4, overview=$5, tagline=$6, runtime=$7,
        vote_average=$8, genres=$9, cast_crew=$10, poster_path=$11, backdrop_path=$12, logo_path=$13,
        imdb_id=$15, imdb_rating=NULL, imdb_votes=NULL, certification=$16, collection_id=$17, collection_name=$18,
-       trailer_key=$19, stinger=$20, enriched_at=CASE WHEN $16 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END
+       trailer_key=$19, stinger=$20, enriched_at=CASE WHEN $16 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END,
+       rt_score=CASE WHEN imdb_id IS $15 THEN rt_score END,
+       metacritic=CASE WHEN imdb_id IS $15 THEN metacritic END,
+       omdb_at=CASE WHEN imdb_id IS $15 THEN omdb_at END,
+       subs_auto_at=NULL, subs_auto_result=NULL, subs_auto_language=NULL
      WHERE id=$14`,
     [
       meta.tmdb_id, meta.title, meta.original_title, meta.year, meta.overview, meta.tagline, meta.runtime,
@@ -1043,6 +1057,9 @@ export async function upsertSeries(meta: SeriesMetadata, folderPath: string | nu
        tmdb_status = COALESCE(excluded.tmdb_status, tv_series.tmdb_status),
        next_episode = CASE WHEN excluded.enriched_at IS NULL THEN tv_series.next_episode ELSE excluded.next_episode END,
        enriched_at = COALESCE(excluded.enriched_at, tv_series.enriched_at),
+       rt_score = CASE WHEN tv_series.imdb_id IS COALESCE(excluded.imdb_id, tv_series.imdb_id) THEN tv_series.rt_score END,
+       metacritic = CASE WHEN tv_series.imdb_id IS COALESCE(excluded.imdb_id, tv_series.imdb_id) THEN tv_series.metacritic END,
+       omdb_at = CASE WHEN tv_series.imdb_id IS COALESCE(excluded.imdb_id, tv_series.imdb_id) THEN tv_series.omdb_at END,
        imdb_id = COALESCE(excluded.imdb_id, tv_series.imdb_id),
        folder_path = COALESCE(tv_series.folder_path, excluded.folder_path), title = excluded.title,
        year = excluded.year, overview = excluded.overview, vote_average = excluded.vote_average,
@@ -1084,6 +1101,9 @@ export async function upsertEpisode(seriesId: number, file: FileInfo, meta: Epis
        air_date = excluded.air_date, runtime = excluded.runtime, resolution = excluded.resolution,
        video_codec = excluded.video_codec, hdr_format = excluded.hdr_format, audio_codec = excluded.audio_codec,
        file_size = excluded.file_size,
+       subs_auto_at = CASE WHEN episodes.tmdb_episode_id IS excluded.tmdb_episode_id AND episodes.series_id = excluded.series_id THEN episodes.subs_auto_at END,
+       subs_auto_result = CASE WHEN episodes.tmdb_episode_id IS excluded.tmdb_episode_id AND episodes.series_id = excluded.series_id THEN episodes.subs_auto_result END,
+       subs_auto_language = CASE WHEN episodes.tmdb_episode_id IS excluded.tmdb_episode_id AND episodes.series_id = excluded.series_id THEN episodes.subs_auto_language END,
        intro_checked = CASE WHEN episodes.file_mtime = excluded.file_mtime THEN episodes.intro_checked END`,
     [
       seriesId, meta.tmdb_episode_id, file.file_path, file.raw_filename, file.file_mtime, meta.season_number,
@@ -1161,6 +1181,19 @@ export async function deleteMovie(id: number) {
   await pruneOrphanSubtitles();
 }
 
+/** Keep analysis and downloaded subtitle registrations with a video when its media kind changes. */
+export async function copyVideoAnalysis(from: { type: PlayableType; id: number }, to: { type: PlayableType; id: number }) {
+  const source = from.type === 'movie' ? 'movies' : 'episodes';
+  const target = to.type === 'movie' ? 'movies' : 'episodes';
+  const columns = 'file_size, media_info, segments, probed_mtime, probe_error';
+  await exec(`UPDATE ${target} SET (${columns}) = (SELECT ${columns} FROM ${source} WHERE id = $1)
+    WHERE id = $2 AND EXISTS (SELECT 1 FROM ${source} WHERE id = $1)`, [from.id, to.id]);
+  await exec(`INSERT INTO subtitles (media_type, media_id, language, file_path, source, release_name, hash_match, opensubtitles_file_id, selected, created_at)
+    SELECT $3, $4, language, file_path, source, release_name, hash_match, opensubtitles_file_id, selected, created_at
+    FROM subtitles WHERE media_type = $1 AND media_id = $2
+    ON CONFLICT(media_type, media_id, file_path) DO UPDATE SET selected = MAX(subtitles.selected, excluded.selected)`, [from.type, from.id, to.type, to.id]);
+}
+
 export async function deleteSeries(id: number) {
   await exec('DELETE FROM episodes WHERE series_id = $1', [id]);
   await exec('DELETE FROM tv_series WHERE id = $1', [id]);
@@ -1177,6 +1210,9 @@ export async function updateSeriesById(id: number, meta: SeriesMetadata) {
        poster_path=$8, backdrop_path=$9, logo_path=$10, number_of_seasons=$11,
        imdb_id=$13, imdb_rating=NULL, imdb_votes=NULL, imdb_season_ratings=NULL,
        certification=$14, trailer_key=$15, tmdb_status=$16, next_episode=$17,
+       rt_score=CASE WHEN imdb_id IS $13 THEN rt_score END,
+       metacritic=CASE WHEN imdb_id IS $13 THEN metacritic END,
+       omdb_at=CASE WHEN imdb_id IS $13 THEN omdb_at END,
        enriched_at=CASE WHEN $14 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END WHERE id=$12`,
     [
       meta.tmdb_id, meta.title, meta.year, meta.overview, meta.vote_average, json(meta.genres),
@@ -1195,7 +1231,8 @@ export async function findSeriesIdByTmdb(tmdbId: number): Promise<number | null>
 export async function updateEpisodeMetadata(id: number, meta: EpisodeMetadata) {
   await exec(
     `UPDATE episodes SET tmdb_episode_id=$1, season_number=$2, episode_number=$3, title=$4, overview=$5,
-       still_path=$6, air_date=$7, runtime=$8, imdb_id=NULL, imdb_rating=NULL, imdb_votes=NULL WHERE id=$9`,
+       still_path=$6, air_date=$7, runtime=$8, imdb_id=NULL, imdb_rating=NULL, imdb_votes=NULL,
+       subs_auto_at=NULL, subs_auto_result=NULL, subs_auto_language=NULL WHERE id=$9`,
     [
       meta.tmdb_episode_id, meta.season_number, meta.episode_number, meta.title, meta.overview, meta.still_path,
       meta.air_date, meta.runtime, id,
@@ -1430,8 +1467,8 @@ export async function setEpisodesWatched(ids: number[], watched: boolean) {
   }
 }
 
-export async function markSubtitleAttempt(table: 'movies' | 'episodes', id: number, result: 'found' | 'none') {
-  await exec(`UPDATE ${table} SET subs_auto_at = CURRENT_TIMESTAMP, subs_auto_result = $2 WHERE id = $1`, [id, result]);
+export async function markSubtitleAttempt(table: 'movies' | 'episodes', id: number, result: 'found' | 'none', language: string) {
+  await exec(`UPDATE ${table} SET subs_auto_at = CURRENT_TIMESTAMP, subs_auto_result = $2, subs_auto_language = $3 WHERE id = $1`, [id, result, language]);
 }
 
 /** A title's markers as stored now (analysis runs for minutes; markers set by hand meanwhile must survive). */
@@ -1629,6 +1666,10 @@ export async function deleteTrashRow(id: number) {
   await exec('DELETE FROM trash WHERE id = $1', [id]);
 }
 
+export async function finishTrashRow(id: number, items: string) {
+  await exec('UPDATE trash SET pending = 0, items = $2 WHERE id = $1 AND pending = 1', [id, items]);
+}
+
 export async function snapshotFor(movieIds: number[], episodeIds: number[], seriesId: number | null): Promise<TrashSnapshot> {
   const inList = (ids: number[]) => (ids.length ? ids.join(',') : '-1'); // ids are integers from our own rows
   const [movies, episodes, series, subs] = await Promise.all([
@@ -1678,8 +1719,15 @@ async function insertRow(table: string, row: object): Promise<void> {
 
 export async function sameRecoveryGeneration(generation?: string): Promise<boolean> {
   if (generation == null) return true;
+  return generation === await recoveryGeneration();
+}
+
+export async function recoveryGeneration(): Promise<string> {
+  const current = await select<{ generation: string }[]>('SELECT generation FROM local_recovery_generation WHERE slot = 1');
+  if (current.length) return current[0].generation;
+  await exec('INSERT OR IGNORE INTO local_recovery_generation (slot, generation) VALUES (1, lower(hex(randomblob(16))))');
   const [local] = await select<{ generation: string }[]>('SELECT generation FROM local_recovery_generation WHERE slot = 1');
-  return generation === local?.generation;
+  return local.generation;
 }
 
 /** Re-inserts deleted rows (with their watch progress, My List flag and TMDB match). */

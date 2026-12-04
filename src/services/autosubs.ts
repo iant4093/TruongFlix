@@ -76,8 +76,9 @@ export async function runAutoSubtitles(manual = false): Promise<AutoSubsResult> 
     const language = settings.subtitle_language || 'en';
     const { files, infos } = allFiles(movies, series, episodesBySeries, allItems);
     const missing = await findMissingSubtitles(files, infos, language);
-    const recentlyTried = (r: { subs_auto_at: string | null; subs_auto_result: string | null } | undefined) =>
-      !!r?.subs_auto_at && r.subs_auto_result === 'none' && Date.now() - Date.parse(r.subs_auto_at.replace(' ', 'T') + 'Z') < RETRY_DAYS * 864e5;
+    const recentlyTried = (r: MovieRow | EpisodeRow | undefined) =>
+      !!r?.subs_auto_at && r.subs_auto_result === 'none' && r.subs_auto_language === language
+      && Date.now() - Date.parse(r.subs_auto_at.replace(' ', 'T') + 'Z') < RETRY_DAYS * 864e5;
     // Looked up once (a search per comparison froze the window on big libraries).
     const movieById = new Map(movies.map((m) => [m.id, m]));
     const episodeById = new Map(episodes.map((e) => [e.id, e]));
@@ -109,14 +110,14 @@ export async function runAutoSubtitles(manual = false): Promise<AutoSubsResult> 
         break;
       }
       if (!pick) {
-        await db.markSubtitleAttempt(table, file.id, 'none');
+        await db.markSubtitleAttempt(table, file.id, 'none', language);
         continue;
       }
       try {
         const res = await downloadSubtitle(useLibraryStore.getState().settings, target, pick);
         result.downloaded++;
         result.remaining = res.remaining;
-        await db.markSubtitleAttempt(table, file.id, 'found');
+        await db.markSubtitleAttempt(table, file.id, 'found', language);
         // Not the exact release: line it up with the dialogue.
         if (!pick.hashMatch && useLibraryStore.getState().settings.subtitles_auto_sync) {
           store.setAnalysis({ running: true, message: `Syncing subtitles · ${file.title}` });

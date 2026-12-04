@@ -5,6 +5,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import BackupSettings from '../src/components/settings/BackupSettings';
 
 vi.mock('../src/services/db');
+vi.mock('../src/services/playlistImport', () => ({ initPlaylistImports: vi.fn(async () => {}), flushImports: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), save: vi.fn() }));
 

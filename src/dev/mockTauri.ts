@@ -1376,7 +1376,7 @@ export function installMocks() {
         case 'sidecar_subtitle_languages':
           return ((a.videoPaths as string[]) ?? []).map((p) => (p.includes('Severance/Season 1/') ? ['en'] : []));
         case 'detect_intros':
-          return ((a.paths as string[]) ?? []).map(() => null);
+          return ((a.paths as string[]) ?? []).map(() => ({ status: 'checked', intro: null }));
         case 'watch_folders':
           return ((a.paths as string[]) ?? []).length;
         case 'apply_moves':

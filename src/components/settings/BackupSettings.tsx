@@ -4,7 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { Download, FolderOpen, History, Upload } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { basename } from '../../lib/path';
-import { carriedPrefs, exportBackup, FOLDER_LABELS, prepareRestore, type BackupInfo, type BackupPath } from '../../services/backup';
+import { carriedPrefs, exportBackup, FOLDER_LABELS, flushPlaylistImports, prepareRestore, type BackupInfo, type BackupPath } from '../../services/backup';
 import { BTN, BTN_DANGER, Group, Row, ToggleRow } from './ui';
 import Spinner from '../common/Spinner';
 
@@ -80,6 +80,7 @@ export default function BackupSettings({ restoreOnly = false }: { restoreOnly?: 
       danger: true,
     });
     if (!ok) return;
+    await flushPlaylistImports();
     await invoke('backup_stage_restore', {
       local: carriedPrefs(),
       token: candidate.token,

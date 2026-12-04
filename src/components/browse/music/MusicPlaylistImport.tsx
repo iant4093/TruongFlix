@@ -1,5 +1,5 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronLeft, FileUp, ListMusic, Loader2, Play, RotateCw, Search, Square, Trash2 } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Check, ChevronLeft, ChevronRight, FileUp, ListMusic, Loader2, Play, RotateCw, Search, Square, Trash2 } from 'lucide-react';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { openRoute, openTab } from '../../../music/nav';
 import type { MusicQuality } from '../../../types/media';
@@ -9,6 +9,9 @@ import {
   addImport,
   coreTitle,
   importCounts,
+  initPlaylistImports,
+  flushImports,
+  profileCanManageImport,
   readPlaylist,
   removeImport,
   retrySong,
@@ -45,7 +48,11 @@ const clock = (ms: number | null) => {
  */
 export default function MusicPlaylistImport({ openId, onOpen }: { openId: string | null; onOpen: (id: string | null) => void }) {
   const current = usePlaylistImports((s) => (openId ? s.imports[openId] : undefined));
-  if (current) return <ImportDetail playlist={current} onBack={() => onOpen(null)} />;
+  const profile = useLibraryStore((s) => s.activeProfile);
+  useEffect(() => {
+    void initPlaylistImports().catch(() => useLibraryStore.getState().toast('Couldn’t open saved playlist imports.', 'error'));
+  }, []);
+  if (current && profileCanManageImport(current, profile)) return <ImportDetail key={current.id} playlist={current} onBack={() => onOpen(null)} />;
   return <ImportStart onOpen={onOpen} />;
 }
 
@@ -55,8 +62,10 @@ function ImportStart({ onOpen }: { onOpen: (id: string) => void }) {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState('');
   const file = useRef<HTMLInputElement>(null);
-  const order = usePlaylistImports((s) => s.order);
+  const profile = useLibraryStore((s) => s.activeProfile);
+  const all = usePlaylistImports((s) => s.order);
   const imports = usePlaylistImports((s) => s.imports);
+  const order = all.filter((id) => imports[id] && profileCanManageImport(imports[id], profile));
   const lines = text.split('\n').length;
   const read = async (input = text, fileName?: string) => {
     setReading(true);
@@ -64,7 +73,11 @@ function ImportStart({ onOpen }: { onOpen: (id: string) => void }) {
     setProgress(null);
     try {
       const playlist = await readPlaylist(input, (done, total) => setProgress({ done, total }), fileName);
-      onOpen(addImport(playlist, useLibraryStore.getState().settings.soulseek_quality));
+      await initPlaylistImports();
+      if (profile?.id !== useLibraryStore.getState().activeProfile?.id) return;
+      const id = addImport(playlist, useLibraryStore.getState().settings.soulseek_quality);
+      await flushImports();
+      onOpen(id);
       setText('');
     } catch (e) {
       setError(errorMessage(e));
@@ -170,9 +183,11 @@ function ImportRow({ playlist, onOpen }: { playlist: PlaylistImport; onOpen: () 
 }
 
 type Filter = 'all' | 'missing' | 'got';
+const SONG_PAGE = 100;
 
 function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: () => void }) {
   const [filter, setFilter] = useState<Filter>('all');
+  const [page, setPage] = useState(0);
   const [error, setError] = useState('');
   const [finding, setFinding] = useState<ImportSong | null>(null);
   const settings = useLibraryStore((s) => s.settings);
@@ -183,11 +198,14 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
   const ready = !!settings.music_directories.length;
   const songs = useMemo(
     () =>
-      playlist.songs.filter((s) =>
+      filter === 'all' ? playlist.songs : playlist.songs.filter((s) =>
         filter === 'missing' ? s.state === 'failed' || s.state === 'cancelled' : filter === 'got' ? s.state === 'done' || s.state === 'owned' : true,
       ),
     [playlist.songs, filter],
   );
+  const pageCount = Math.max(1, Math.ceil(songs.length / SONG_PAGE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const first = currentPage * SONG_PAGE;
   const start = () => {
     setError('');
     void startImport(playlist.id).catch((e) => setError(errorMessage(e)));
@@ -285,7 +303,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
       <div className="mb-3 mt-8 flex items-center justify-between gap-3">
         <SegmentedControl
           value={filter}
-          onChange={setFilter}
+          onChange={(next) => { setFilter(next); setPage(0); }}
           ariaLabel="Show songs"
           size="sm"
           options={[
@@ -294,9 +312,16 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
             { value: 'got', label: `In your library ${c.done + c.owned}` },
           ]}
         />
+        {pageCount > 1 && (
+          <div className="flex shrink-0 items-center gap-2 text-xs text-white/60">
+            <button className="nf-btn-ghost px-2" type="button" aria-label="Previous songs" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><ChevronLeft className="h-4 w-4" /></button>
+            <span>{first + 1}–{Math.min(first + SONG_PAGE, songs.length)} of {songs.length}</span>
+            <button className="nf-btn-ghost px-2" type="button" aria-label="Next songs" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}><ChevronRight className="h-4 w-4" /></button>
+          </div>
+        )}
       </div>
       <ol className="divide-y divide-white/[0.06]" aria-label="Songs">
-        {songs.map((s) => (
+        {songs.slice(first, first + SONG_PAGE).map((s) => (
           <SongRow key={s.key} song={s} onFind={setFinding} onRetry={retry} />
         ))}
       </ol>

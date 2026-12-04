@@ -31,6 +31,8 @@ const DB: &str = "truongflix.db";
 const PENDING: &str = "restore-pending.db";
 const RECOVERY: &str = "Before restore.truongflix-backup";
 const RESTORE_RECEIPT: &str = "_restore_pending_preferences";
+const RECOVERY_NEXT: &str = "restore-next-recovery.db";
+const RECOVERY_PUBLISH: &str = "_restore_publish_recovery";
 const APPLICATION_ID: i64 = 0x5452_4658; // TRFX
 /// The format this version writes.
 const VERSION: i64 = 2;
@@ -235,6 +237,10 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())
 }
 
+pub(crate) async fn writable_library_db(app: &AppHandle) -> Result<SqliteConnection, String> {
+    connect(&app_dir(app)?.join(DB), false, false).await.map_err(sql_error)
+}
+
 unsafe extern "C" fn sql_guard(
     _: *mut c_void,
     action: c_int,
@@ -433,7 +439,7 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
             sqlx::query(&format!("DELETE FROM \"{table}\"")).execute(&mut output).await.map_err(sql_error)?;
         }
     }
-    sqlx::query("DELETE FROM settings WHERE key = ?").bind(RESTORE_RECEIPT)
+    sqlx::query("DELETE FROM settings WHERE key IN (?, ?)").bind(RESTORE_RECEIPT).bind(RECOVERY_PUBLISH)
         .execute(&mut output).await.map_err(sql_error)?;
     match &extras.secrets {
         None => {
@@ -1076,12 +1082,37 @@ async fn rescan_missing_art(db: &mut SqliteConnection, art_dir: &Path) -> Result
     Ok(())
 }
 
-/// `local_secrets`: secret settings this computer keeps in its keychain. A backup without passwords
-/// and keys (or an older one that still holds some) must not override those (a settings row takes
-/// precedence over the keychain). A backup made with them replaces the ones it has.
-///
-/// Everything in the database is replaced in one transaction: on any error nothing changes.
+/// Publish a prepared undo snapshot only after the live restore committed. A restart between
+/// commit and publication completes the same operation before it can accept another restore.
+async fn publish_recovery(dir: &Path) -> Result<(), String> {
+    let path = dir.join(DB);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut db = connect(&path, false, false).await.map_err(sql_error)?;
+    if !has_table(&mut db, "main", "settings").await.map_err(sql_error)? {
+        return Ok(());
+    }
+    let committed: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?)")
+        .bind(RECOVERY_PUBLISH).fetch_one(&mut db).await.map_err(sql_error)?;
+    let next = dir.join(RECOVERY_NEXT);
+    match fs::symlink_metadata(&next) {
+        Ok(_) if committed != 0 => fs::rename(&next, dir.join(RECOVERY)),
+        Ok(_) => fs::remove_file(&next),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }.map_err(|e| format!("Could not publish the previous data backup: {e}"))?;
+    if committed != 0 {
+        sqlx::query("DELETE FROM settings WHERE key = ?").bind(RECOVERY_PUBLISH)
+            .execute(&mut db).await.map_err(sql_error)?;
+    }
+    Ok(())
+}
+
+/// Replaces the live data in one transaction and publishes the undo snapshot after commit.
+/// `local_secrets` holds the keychain settings that a password-free backup must preserve.
 async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art_dir: Option<&Path>) -> Result<Restored, String> {
+    publish_recovery(dir).await?;
     let mut source = connect(pending, true, true)
         .await
         .map_err(|error| error.to_string())?;
@@ -1135,7 +1166,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     let feature_kept = kept_feature_settings(&plans);
     let feature_kept = if feature_kept.is_empty() { "''".to_string() } else { sql_list(&feature_kept) };
     // Keep database values and, on Windows, the protected per-user credential snapshot.
-    snapshot(&live, &dir.join(RECOVERY), &Extras {
+    snapshot(&live, &dir.join(RECOVERY_NEXT), &Extras {
         secrets: Some(BTreeMap::new()),
         local: context.preferences,
         art_dir: art_dir.map(Path::to_path_buf),
@@ -1187,6 +1218,17 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         sqlx::query("DELETE FROM main.local_file_identity").execute(&mut *tx).await.map_err(sql_error)?;
     }
     let tables = portable_tables();
+    // Shared data can remain when an older backup omits a feature. Personal rows still point at
+    // the old profiles, which this restore replaces; the recovery backup retains those rows.
+    let omitted = |table: &str| tables.iter().zip(&plans).any(|(t, plan)| *t == table && matches!(plan, TablePlan::Keep));
+    for table in ["music_playlist_tracks", "music_playlists", "music_plays", "music_favourites", "music_pins", "music_playlist_imports"] {
+        if omitted(table) && has_table(&mut tx, "main", table).await.map_err(sql_error)? {
+            sqlx::query(&format!("DELETE FROM main.{table}")).execute(&mut *tx).await.map_err(sql_error)?;
+        }
+    }
+    if omitted("games_play_sessions") && has_column(&mut tx, "games_play_sessions", "profile_id").await.map_err(sql_error)? {
+        sqlx::query("DELETE FROM main.games_play_sessions WHERE profile_id IS NOT NULL").execute(&mut *tx).await.map_err(sql_error)?;
+    }
     let carried = sql_list(&carried_with_secrets());
     for (table, plan) in tables.iter().zip(&plans).rev() {
         if !matches!(plan, TablePlan::Copy(_)) {
@@ -1276,13 +1318,22 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         .bind(RESTORE_RECEIPT)
         .bind(serde_json::to_string(&restored).map_err(|e| e.to_string())?)
         .execute(&mut *tx).await.map_err(sql_error)?;
+    sqlx::query("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '1')")
+        .bind(RECOVERY_PUBLISH).execute(&mut *tx).await.map_err(sql_error)?;
     tx.commit().await.map_err(sql_error)?;
     let _ = dest.close().await;
+    // The database is already restored. Keep the marker and staged recovery if publication fails.
+    if let Err(error) = publish_recovery(dir).await {
+        eprintln!("[backup] {error}");
+    }
     Ok(restored)
 }
 
 pub fn restore_at_startup(app: &AppHandle) {
     let Ok(dir) = app_dir(app) else { return };
+    if let Err(error) = tauri::async_runtime::block_on(publish_recovery(&dir)) {
+        eprintln!("[backup] {error}");
+    }
     let pending = dir.join(PENDING);
     if !pending.is_file() {
         return;
@@ -1296,7 +1347,9 @@ pub fn restore_at_startup(app: &AppHandle) {
                 .unwrap_or_else(|_| crate::secrets::KEYS.iter().map(|k| k.to_string()).collect());
             let art_dir = crate::music::art_dir(app);
             let result = tauri::async_runtime::block_on(apply_restore(&dir, &claimed, &local_secrets, Some(&art_dir)));
-            let _ = fs::remove_file(claimed);
+            if result.is_ok() {
+                let _ = fs::remove_file(claimed);
+            }
             result
         }
         Err(error) => Err(error.to_string()),

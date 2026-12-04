@@ -2,12 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
+import { getDb } from './db';
 import { loadMusicLibrary } from '../music/actions';
 import { useMusicPlayer } from '../music/player';
 import type { MusicTrack } from '../music/types';
-import type { MusicQuality } from '../types/media';
+import type { MusicQuality, Profile } from '../types/media';
 import { catalog, chartCountry, sizedCover } from './musicCatalog';
-import { connectSoulseek, disconnectedByUser, downloadFolder, initMusicDownloads, loginRefused, useMusicDownloads, type AlbumJob, type SharedFile } from './musicDownloads';
+import { connectSoulseek, disconnectedByUser, downloadFolder, initMusicDownloads, loginRefused, subscribePlaylistJobs, useMusicDownloads, type AlbumJob, type SharedFile } from './musicDownloads';
 import { importCoverForProfile, runMusicScan, songFileGone, useMusicScan } from './music';
 import * as mdb from './musicdb';
 
@@ -127,13 +128,7 @@ interface ImportsState {
 const SAVED = 'truongflix:playlist-imports';
 
 /** Imports are kept between sessions (what was found, and what's left to find by hand). */
-function loadSaved(): ImportsState {
-  let saved: Partial<ImportsState> | null = null;
-  try {
-    saved = JSON.parse(localStorage.getItem(SAVED) ?? 'null') as Partial<ImportsState> | null;
-  } catch {
-    return { imports: {}, order: [] };
-  }
+function loadSaved(saved: Partial<ImportsState> | null): ImportsState {
   const imports: Record<string, PlaylistImport> = {};
   const order: string[] = [];
   for (const id of Array.isArray(saved?.order) ? saved.order : []) {
@@ -156,48 +151,86 @@ function loadSaved(): ImportsState {
   return { imports, order };
 }
 
-export const usePlaylistImports = create<ImportsState>(() => (typeof localStorage === 'undefined' ? { imports: {}, order: [] } : loadSaved()));
+export const usePlaylistImports = create<ImportsState>(() => ({ imports: {}, order: [] }));
 
-/** Saved at most this often while an import runs (its songs change many times a second). */
 const SAVE_EVERY = 3000;
-/** Most characters of saved imports (the newest always fits): the same storage holds the app's other settings. */
-const SAVE_BUDGET = 1_500_000;
+const dirty = new Map<string, PlaylistImport | null>();
 let saving: ReturnType<typeof setTimeout> | null = null;
+let write = Promise.resolve();
+let savingWarned = false;
+let loaded: Promise<void> | null = null;
+
+/** Legacy WebView storage stays readable until every imported row is committed. */
+export function initPlaylistImports() {
+  loaded ??= (async () => {
+    const db = await getDb();
+    await db.execute('CREATE TABLE IF NOT EXISTS music_playlist_imports (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    let legacy: ImportsState = { imports: {}, order: [] };
+    try {
+      legacy = loadSaved(JSON.parse(localStorage.getItem(SAVED) ?? 'null'));
+    } catch {
+      // A missing or unreadable legacy preference does not block the database.
+    }
+    for (const id of [...legacy.order].reverse()) {
+      const entry = legacy.imports[id];
+      if (entry.profileId == null && entry.playlistId != null) {
+        entry.profileId = (await mdb.playlistOwner(entry.playlistId)) ?? undefined;
+      }
+      await db.execute('INSERT OR IGNORE INTO music_playlist_imports (id, value) VALUES ($1,$2)', [id, JSON.stringify(entry)]);
+    }
+    if (legacy.order.length) localStorage.removeItem(SAVED);
+    const rows = await db.select<{ id: string; value: string }[]>('SELECT id, value FROM music_playlist_imports ORDER BY rowid DESC');
+    const imports: Record<string, PlaylistImport> = {};
+    for (const { id, value } of rows) {
+      try { imports[id] = JSON.parse(value) as PlaylistImport; } catch { /* Keep other imports accessible. */ }
+    }
+    usePlaylistImports.setState(loadSaved({ imports, order: rows.map((row) => row.id) }));
+    usePlaylistImports.subscribe((state, before) => {
+      for (const id of state.order) if (state.imports[id] !== before.imports[id]) dirty.set(id, state.imports[id]);
+      if (state.order !== before.order) {
+        for (const id of before.order) if (!(id in state.imports)) dirty.set(id, null);
+      }
+      if (dirty.size) saving ??= setTimeout(saveImports, SAVE_EVERY);
+    });
+    window.addEventListener('beforeunload', () => { void flushImports().catch(() => {}); });
+  })().catch((error) => {
+    loaded = null;
+    throw error;
+  });
+  return loaded;
+}
 
 function saveImports() {
   saving = null;
-  const state = usePlaylistImports.getState();
-  const order: string[] = [];
-  const parts: string[] = [];
-  let size = 0;
-  for (const id of state.order.slice(0, 20)) {
-    const p = state.imports[id];
-    if (!p) continue;
-    const json = JSON.stringify(p);
-    if (order.length && size + json.length > SAVE_BUDGET) break;
-    order.push(id);
-    parts.push(`${JSON.stringify(id)}:${json}`);
-    size += json.length;
-  }
-  try {
-    localStorage.setItem(SAVED, `{"order":${JSON.stringify(order)},"imports":{${parts.join(',')}}}`);
-  } catch {
-    // Storage full: the imports still work for this session.
-  }
-}
-
-/** Saves now anything not yet saved (when the app closes). */
-export function flushImports() {
-  if (!saving) return;
-  clearTimeout(saving);
-  saveImports();
-}
-
-if (typeof localStorage !== 'undefined') {
-  usePlaylistImports.subscribe(() => {
+  write = write.then(async () => {
+    if (!dirty.size) return;
+    const db = await getDb();
+    for (const [id, entry] of [...dirty]) {
+      if (entry) {
+        await db.execute(
+          'INSERT INTO music_playlist_imports (id, value) VALUES ($1,$2) ON CONFLICT(id) DO UPDATE SET value = excluded.value',
+          [id, JSON.stringify(entry)],
+        );
+      } else {
+        await db.execute('DELETE FROM music_playlist_imports WHERE id = $1', [id]);
+      }
+      if (dirty.get(id) === entry) dirty.delete(id);
+    }
+    savingWarned = false;
+  }).catch((error) => {
+    if (!savingWarned) useLibraryStore.getState().toast('Playlist import progress couldn’t be saved. Check the available disk space.', 'error');
+    savingWarned = true;
+    console.warn('[playlist imports] save failed', error);
     saving ??= setTimeout(saveImports, SAVE_EVERY);
   });
-  if (typeof window !== 'undefined') window.addEventListener('beforeunload', flushImports);
+  return write;
+}
+
+/** Saves now anything not yet saved (including before a backup or restart). */
+export async function flushImports() {
+  if (saving) clearTimeout(saving);
+  await saveImports();
+  if (savingWarned) throw new Error('Playlist import progress couldn’t be saved.');
 }
 
 const API = 'https://itunes.apple.com';
@@ -637,8 +670,25 @@ function patchImport(id: string, change: (p: PlaylistImport) => Partial<Playlist
   });
 }
 
+function songIndex(p: PlaylistImport, key: string) {
+  const index = Number(key);
+  return p.songs[index]?.key === key ? index : p.songs.findIndex((song) => song.key === key);
+}
+
+const jobSongs = new Map<string, string>();
 function patchSong(id: string, key: string, change: Partial<ImportSong>) {
-  patchImport(id, (p) => ({ songs: p.songs.map((s) => (s.key === key ? { ...s, ...change } : s)) }));
+  patchImport(id, (p) => {
+    const index = songIndex(p, key);
+    const previous = p.songs[index];
+    if (!previous) return {};
+    const next = { ...previous, ...change };
+    if (previous.jobId && previous.jobId !== next.jobId) jobSongs.delete(previous.jobId);
+    if (next.jobId && !isSettled(next.state)) jobSongs.set(next.jobId, key);
+    else if (next.jobId) jobSongs.delete(next.jobId);
+    const songs = p.songs.slice();
+    songs[index] = next;
+    return { songs };
+  });
 }
 
 const getImport = (id: string) => usePlaylistImports.getState().imports[id];
@@ -672,7 +722,10 @@ export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
 }
 
 export function removeImport(id: string) {
+  const entry = getImport(id);
+  if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) return;
   stopImport(id);
+  for (const song of entry.songs) if (song.jobId) jobSongs.delete(song.jobId);
   usePlaylistImports.setState((s) => {
     const imports = { ...s.imports };
     delete imports[id];
@@ -707,6 +760,8 @@ function retryOtherQuality(id: string) {
 
 /** Picks a quality for one import (it then no longer follows Settings). */
 export function setImportQuality(id: string, quality: MusicQuality) {
+  const entry = getImport(id);
+  if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) return;
   if (!getImport(id)) return;
   patchImport(id, () => ({ quality, qualityOwn: true }));
   retryOtherQuality(id);
@@ -736,34 +791,37 @@ function follow() {
         void pump(p.id);
       }
     }
-    if (s.jobs === before.jobs) return;
-    for (const job of Object.values(s.jobs)) {
-      if (job.kind !== 'song' || !job.group || before.jobs[job.id] === job) continue;
-      const p = getImport(job.group);
-      const song = p?.songs.find((x) => x.jobId === job.id);
-      if (!p || !song) continue;
-      const dropped = job.state === 'failed' && job.code === 'connection' && p.running;
-      const retry = job.state === 'failed' && (job.code === 'no-answer' || job.code === 'not-shared' || job.code === 'download') && (song.tries ?? 0) < 2 && p.running;
-      if (job.state === 'failed' && job.code === 'alone') {
-        // Its album's copies didn't give it: it's searched for on its own, as soon as there's room.
-        patchSong(p.id, song.key, { state: 'waiting', message: '', jobId: null, from: null, progress: 0, batch: null, solo: true, retryAt: undefined });
-      } else if (dropped) {
-        // The connection dropped mid-song: it starts again once Soulseek is back, as if new.
-        patchSong(p.id, song.key, { state: 'waiting', message: '', jobId: null, from: null, progress: 0, batch: null, tries: Math.max(0, (song.tries ?? 1) - 1), retryAt: Date.now() + RECONNECT_PAUSE });
-      } else if (retry) {
-        // Soulseek drops searches when it's busy, and people's queues clear: such a song waits a
-        // little (a minute when copies were found but all busy) and is tried again.
-        const wait = job.code === 'download' ? RETRY_BUSY_AFTER : RETRY_AFTER;
-        patchSong(p.id, song.key, { state: 'waiting', message: job.message, jobId: null, from: null, batch: null, retryAt: Date.now() + wait });
-      } else {
-        const change = songFromJob(job);
-        // Progress comes several times a second: an update that changes nothing shown is skipped.
-        const same =
-          change.state === song.state && change.message === song.message && change.from === (song.from ?? null) && change.path === song.path && Math.round(change.progress! * 100) === Math.round(song.progress * 100);
-        if (!same) patchSong(p.id, song.key, isSettled(change.state!) ? { ...change, batch: null } : change);
-      }
-      if (['done', 'failed', 'cancelled'].includes(job.state)) void pump(p.id);
+  });
+  subscribePlaylistJobs((job) => {
+    const key = jobSongs.get(job.id);
+    if (job.kind !== 'song' || !job.group || key == null) return;
+    const p = getImport(job.group);
+    const song = p?.songs[songIndex(p, key)];
+    if (!p || !song || song.jobId !== job.id) {
+      jobSongs.delete(job.id);
+      return;
     }
+    const dropped = job.state === 'failed' && job.code === 'connection' && p.running;
+    const retry = job.state === 'failed' && (job.code === 'no-answer' || job.code === 'not-shared' || job.code === 'download') && (song.tries ?? 0) < 2 && p.running;
+    if (job.state === 'failed' && job.code === 'alone') {
+      // Its album's copies didn't give it: it's searched for on its own, as soon as there's room.
+      patchSong(p.id, song.key, { state: 'waiting', message: '', jobId: null, from: null, progress: 0, batch: null, solo: true, retryAt: undefined });
+    } else if (dropped) {
+      // The connection dropped mid-song: it starts again once Soulseek is back, as if new.
+      patchSong(p.id, song.key, { state: 'waiting', message: '', jobId: null, from: null, progress: 0, batch: null, tries: Math.max(0, (song.tries ?? 1) - 1), retryAt: Date.now() + RECONNECT_PAUSE });
+    } else if (retry) {
+      // Soulseek drops searches when it's busy, and people's queues clear: such a song waits a
+      // little (a minute when copies were found but all busy) and is tried again.
+      const wait = job.code === 'download' ? RETRY_BUSY_AFTER : RETRY_AFTER;
+      patchSong(p.id, song.key, { state: 'waiting', message: job.message, jobId: null, from: null, batch: null, retryAt: Date.now() + wait });
+    } else {
+      const change = songFromJob(job);
+      // Progress comes several times a second: an update that changes nothing shown is skipped.
+      const same =
+        change.state === song.state && change.message === song.message && change.from === (song.from ?? null) && change.path === song.path && Math.round(change.progress! * 100) === Math.round(song.progress * 100);
+      if (!same) patchSong(p.id, song.key, isSettled(change.state!) ? { ...change, batch: null } : change);
+    }
+    if (['done', 'failed', 'cancelled'].includes(job.state)) void pump(p.id);
   });
 }
 
@@ -798,8 +856,15 @@ async function importProfile(id: string, adopt: boolean): Promise<number | null>
   return profile ?? null;
 }
 
+export function profileCanManageImport(entry: PlaylistImport, profile: Profile | null) {
+  if (!profile) return false;
+  return entry.profileId != null ? entry.profileId === profile.id : entry.playlistId == null && profile.maturity === 'all';
+}
+
 /** Starts (or resumes) downloading an import's songs. */
 export async function startImport(id: string) {
+  const entry = getImport(id);
+  if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) throw new Error('Switch to the profile that owns this import.');
   if (await importProfile(id, true) == null) throw new Error('Pick a profile before resuming the import.');
   await ready();
   const p = getImport(id);
@@ -820,6 +885,12 @@ export async function startImport(id: string) {
 
 /** Stops starting songs and cancels the ones in flight. */
 export function stopImport(id: string) {
+  const entry = getImport(id);
+  if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) return;
+  cancelImport(id);
+}
+
+function cancelImport(id: string) {
   const p = getImport(id);
   if (!p) return;
   clearTimeout(wakeups.get(id));
@@ -872,7 +943,7 @@ async function pump(id: string) {
   if (status !== 'online') {
     // Unless the user disconnected, or Soulseek turned the account down: then the import stops.
     if (disconnectedByUser() || (status === 'error' && loginRefused(message))) {
-      stopImport(id);
+      cancelImport(id);
       useLibraryStore.getState().toast(disconnectedByUser() ? `${p.name} stopped: Soulseek was disconnected.` : `${p.name} stopped: ${message}`, 'error');
       return;
     }
@@ -942,7 +1013,7 @@ async function startSong(id: string, key: string, copy?: { user: string } & Shar
       return;
     }
     // Its updates may have come in first: the newest is kept.
-    patchSong(id, key, songFromJob(useMusicDownloads.getState().jobs[job.id] ?? job));
+    if (current()?.state === 'matching') patchSong(id, key, songFromJob(job));
   } catch (e) {
     const now = current();
     if (!now || now.state !== 'matching' || (now.jobId ?? null) !== jobId) return;
@@ -1076,7 +1147,7 @@ async function startAlbum(id: string, keys: string[]) {
     // Their updates may have come in first: the newest are kept.
     for (const job of jobs) {
       const song = members.find((s) => jobIds.get(s.key) === job.id);
-      if (song && current(song.key)?.state === 'matching') patchSong(id, song.key, songFromJob(useMusicDownloads.getState().jobs[job.id] ?? job));
+      if (song && current(song.key)?.state === 'matching') patchSong(id, song.key, songFromJob(job));
     }
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -1121,6 +1192,8 @@ async function songRequest(jobId: string, group: string, source: ImportSource, s
 
 /** Tries a song again (searching for it anew): just that song when the import isn't running. */
 export function retrySong(id: string, key: string) {
+  const entry = getImport(id);
+  if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) return;
   patchSong(id, key, { state: 'waiting', message: '', jobId: null, tries: 0, retryAt: undefined, batch: null, solo: true });
   const p = getImport(id);
   if (p?.running) void pump(id);
@@ -1136,6 +1209,8 @@ export function retrySong(id: string, key: string) {
 
 /** Downloads a file the user picked for a song. */
 export async function pickSongFile(id: string, key: string, file: { user: string } & SharedFile) {
+  const entry = getImport(id);
+  if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) throw new Error('Switch to the profile that owns this import.');
   if (await importProfile(id, true) == null) throw new Error('Pick a profile before retrying the song.');
   await ready();
   await startSong(id, key, file);

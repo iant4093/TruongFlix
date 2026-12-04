@@ -55,6 +55,11 @@ export const useMusicDownloads = create<DownloadsState>(() => ({
 
 export const isActive = (job: AlbumJob) => !['done', 'failed', 'cancelled'].includes(job.state);
 
+const playlistJobs = new Set<(job: AlbumJob) => void>();
+export function subscribePlaylistJobs(handle: (job: AlbumJob) => void) {
+  playlistJobs.add(handle);
+}
+
 let started: Promise<void> | null = null;
 
 /** Starts following Soulseek status and download progress (once). */
@@ -63,10 +68,13 @@ export function initMusicDownloads(): Promise<void> {
   started = (async () => {
     await listen<SoulseekStatus>('slsk-status', ({ payload }) => useMusicDownloads.setState({ status: payload }));
     await listen<AlbumJob>('slsk-job', ({ payload }) => {
+      // A playlist's songs are tracked by the import, not by the album download list.
+      if (payload.group) {
+        for (const handle of playlistJobs) handle(payload);
+        return;
+      }
       const before = useMusicDownloads.getState().jobs[payload.id];
       useMusicDownloads.setState((s) => ({ jobs: { ...s.jobs, [payload.id]: payload } }));
-      // A playlist's songs are reported (and scanned in) by the import, not one by one.
-      if (payload.group) return;
       if (payload.state === 'done' && before?.state !== 'done') {
         useLibraryStore.getState().toast(`${payload.album} is in your music library`, 'success');
         void runMusicScan();
@@ -75,7 +83,7 @@ export function initMusicDownloads(): Promise<void> {
       }
     });
     const [status, jobs] = await Promise.all([invoke<SoulseekStatus>('slsk_status'), invoke<AlbumJob[]>('slsk_jobs')]);
-    useMusicDownloads.setState((s) => ({ status, jobs: { ...Object.fromEntries(jobs.map((j) => [j.id, j])), ...s.jobs } }));
+    useMusicDownloads.setState((s) => ({ status, jobs: { ...Object.fromEntries(jobs.filter((j) => !j.group).map((j) => [j.id, j])), ...s.jobs } }));
   })().catch((e) => {
     started = null;
     throw e;

@@ -28,8 +28,15 @@ export function carriedPrefs(storage: Pick<Storage, 'getItem'> = localStorage): 
   return out;
 }
 
-export function exportBackup(path: string, includeSecrets: boolean) {
+export async function exportBackup(path: string, includeSecrets: boolean) {
+  await flushPlaylistImports();
   return invoke('backup_export', { path, includeSecrets, local: carriedPrefs() });
+}
+
+export async function flushPlaylistImports() {
+  const imports = await import('./playlistImport');
+  await imports.initPlaylistImports();
+  await imports.flushImports();
 }
 
 /**

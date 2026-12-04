@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 /// Quiet period after the last change before the library is rescanned (lets copies finish).
 const DEBOUNCE: Duration = Duration::from_secs(5);
+const MAX_WAIT: Duration = Duration::from_secs(20);
 
 static WATCHER: Mutex<Option<RecommendedWatcher>> = Mutex::new(None);
 
@@ -102,9 +103,11 @@ fn watch_blocking(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
     // dropped (its sender closes the channel).
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
+            let started = Instant::now();
             let mut force = first.as_os_str().is_empty();
             let mut changed = HashSet::from([first]);
-            while let Ok(p) = rx.recv_timeout(DEBOUNCE) {
+            while let Some(remaining) = MAX_WAIT.checked_sub(started.elapsed()).filter(|left| !left.is_zero()) {
+                let Ok(p) = rx.recv_timeout(DEBOUNCE.min(remaining)) else { break };
                 force |= p.as_os_str().is_empty() || changed.len() >= 512;
                 if !force {
                     changed.insert(p);

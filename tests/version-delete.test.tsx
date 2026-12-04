@@ -26,6 +26,7 @@ const secondCopy = { ...episode, id: 4, file_path: '/Shows/Example/S01E03.2160p.
 const nextEpisode = { ...episode, id: 5, episode_number: 4, file_path: '/Shows/Example/S01E04.mp4' };
 const series = { ...item, kind: 'tv', id: 10, title: 'Example' } as MediaItem;
 const episodes = [episode, secondCopy, nextEpisode];
+const journal = expect.objectContaining({ label: expect.any(String), snapshot: expect.any(String) });
 
 beforeEach(() => {
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
@@ -35,7 +36,8 @@ beforeEach(() => {
     settings: { ...state.settings, media_directories: ['/Movies', '/Shows'] },
     reload: vi.fn().mockResolvedValue(undefined),
   }));
-  vi.mocked(invoke).mockResolvedValue({ entry_dir: '/Trash', items: [], size_bytes: 1 });
+  vi.mocked(db.snapshotFor).mockResolvedValue({ movies: [], episodes: [], series: null, subtitles: [], state: [] });
+  vi.mocked(invoke).mockResolvedValue({ entry_dir: '/Trash', items: [], size_bytes: 1, journaled: true });
 });
 afterEach(cleanup);
 
@@ -53,7 +55,7 @@ it('defaults to the playback version and moves only the chosen movie file to Rec
   expect(invoke).not.toHaveBeenCalled();
   fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
-  expect(invoke).toHaveBeenCalledWith('trash_media', { videoPaths: [uhd.file_path], root: '/Movies', filesOnly: true });
+  expect(invoke).toHaveBeenCalledWith('trash_media', { videoPaths: [uhd.file_path], root: '/Movies', filesOnly: true, journal });
   expect(db.removeLibraryRows).toHaveBeenCalledWith([uhd.id], []);
 });
 
@@ -68,7 +70,7 @@ it('deletes all copies of the chosen episode without including neighboring episo
   expect(within(confirm).getByText(/All 2 versions of this episode will be moved/)).toBeTruthy();
   fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
-  expect(invoke).toHaveBeenCalledWith('trash_media', { videoPaths: [episode.file_path, secondCopy.file_path], root: '/Shows', filesOnly: true });
+  expect(invoke).toHaveBeenCalledWith('trash_media', { videoPaths: [episode.file_path, secondCopy.file_path], root: '/Shows', filesOnly: true, journal });
   expect(db.removeLibraryRows).toHaveBeenCalledWith([], [episode.id, secondCopy.id]);
 });
 
@@ -89,5 +91,15 @@ it('trashes the local copy when deleting all versions also removes a separate tr
     message: expect.stringContaining('The remaining selected files will be moved to Recently deleted.'),
   }));
   expect(removeTorrent).toHaveBeenCalledWith('abc123', true);
-  expect(invoke).toHaveBeenCalledWith('trash_media', { videoPaths: [uhd.file_path], root: '/Movies' });
+  expect(invoke).toHaveBeenCalledWith('trash_media', { videoPaths: [uhd.file_path], root: '/Movies', journal });
+});
+
+it('leaves the native recovery entry available when removing the library rows fails', async () => {
+  useLibraryStore.setState({ confirm: vi.fn().mockResolvedValue(true) });
+  vi.mocked(db.removeLibraryRows).mockRejectedValueOnce(new Error('Database busy'));
+  expect(await deleteMedia({ kind: 'movie', item, versionId: hd.id })).toBe(false);
+  expect(db.addTrash).not.toHaveBeenCalled();
+  expect(db.deleteTrashRow).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith('apply_moves', expect.anything());
+  expect(invoke).not.toHaveBeenCalledWith('purge_trash', expect.anything());
 });

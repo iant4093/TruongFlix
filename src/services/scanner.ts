@@ -161,7 +161,9 @@ async function settleKind(path: string, was: { type: 'movie' | 'episode'; id: nu
   const now = was.type === 'movie' ? 'episodes' : 'movies';
   const newId = await db.mediaIdByPath(now, path);
   if (newId == null) return false;
-  await db.copyProfileState({ type: was.type, id: was.id }, { type: was.type === 'movie' ? 'episode' : 'movie', id: newId });
+  const to = { type: was.type === 'movie' ? 'episode' as const : 'movie' as const, id: newId };
+  await db.copyProfileState(was, to);
+  await db.copyVideoAnalysis(was, to);
   await db.deleteByPaths(was.type === 'movie' ? 'movies' : 'episodes', [path]);
   return true;
 }
@@ -196,6 +198,12 @@ export interface ScanOptions {
 }
 
 let rescanQueued: ScanOptions | null = null;
+
+function runQueuedScan() {
+  const next = rescanQueued;
+  rescanQueued = null;
+  if (next) void runScan(next);
+}
 
 /** Rust directory walk -> incremental SQLite diff -> parser -> TMDB -> SQLite. */
 export async function runScan(opts: ScanOptions = {}) {
@@ -413,11 +421,7 @@ export async function runScan(opts: ScanOptions = {}) {
     console.error(e);
     setScan({ running: false, phase: 'error', message: String(e) });
   }
-  if (rescanQueued) {
-    const next = rescanQueued;
-    rescanQueued = null;
-    void runScan(next);
-  }
+  runQueuedScan();
 }
 
 /** Standalone IMDb refresh (Settings button, after Fix Match), shown in the scan card. */
@@ -430,6 +434,8 @@ export async function runImdbSync(opts: { force?: boolean } = {}) {
     store.setScan({ running: false, phase: 'done', message: 'IMDb ratings updated' });
   } catch (e) {
     store.setScan({ running: false, phase: 'error', message: `IMDb ratings: ${String(e)}` });
+  } finally {
+    runQueuedScan();
   }
 }
 
@@ -440,7 +446,7 @@ export async function runImdbSync(opts: { force?: boolean } = {}) {
 const techOf = (r: TechInfo): TechInfo => ({
   resolution: r.resolution, video_codec: r.video_codec, hdr_format: r.hdr_format, audio_codec: r.audio_codec,
 });
-const fileOf = (r: MovieRow | EpisodeRow): FileInfo => ({ file_path: r.file_path, raw_filename: r.raw_filename, file_mtime: r.file_mtime });
+const fileOf = (r: MovieRow | EpisodeRow): FileInfo => ({ file_path: r.file_path, raw_filename: r.raw_filename, file_mtime: r.file_mtime, file_size: r.file_size });
 
 async function refreshEpisodes(seriesId: number, tmdbId: number, ctx: ScanContext) {
   for (const ep of await db.getEpisodesForSeries(seriesId)) {
@@ -472,7 +478,10 @@ export async function applyFixMatch(item: MediaItem, result: SearchResult, movie
         await db.upsertEpisode(series.id, fileOf(r), meta, techOf(r));
         // Progress and watched carry over to the episode; a movie on My List puts the show there.
         const epId = await db.mediaIdByPath('episodes', r.file_path);
-        if (epId != null) await db.copyProfileState({ type: 'movie', id: r.id }, { type: 'episode', id: epId });
+        if (epId != null) {
+          await db.copyProfileState({ type: 'movie', id: r.id }, { type: 'episode', id: epId });
+          await db.copyVideoAnalysis({ type: 'movie', id: r.id }, { type: 'episode', id: epId });
+        }
         await db.copyProfileState({ type: 'movie', id: r.id }, { type: 'tv', id: series.id });
         await db.deleteMovie(r.id);
       }
@@ -504,6 +513,7 @@ export async function applyFixMatch(item: MediaItem, result: SearchResult, movie
         if (movieId != null) {
           await db.copyProfileState({ type: 'episode', id: ep.id }, { type: 'movie', id: movieId });
           await db.copyProfileState({ type: 'tv', id: item.id }, { type: 'movie', id: movieId });
+          await db.copyVideoAnalysis({ type: 'episode', id: ep.id }, { type: 'movie', id: movieId });
         }
       }
       await db.deleteSeries(item.id);

@@ -492,6 +492,40 @@ pub struct TrashResult {
     entry_dir: String,
     items: Vec<FileMove>,
     size_bytes: u64,
+    journaled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashJournal {
+    label: String,
+    kind: String,
+    poster_path: Option<String>,
+    snapshot: String,
+}
+
+async fn record_trash(app: &AppHandle, journal: &TrashJournal, entry: &TrashResult) -> Result<(), String> {
+    let mut db = crate::backup::writable_library_db(app).await?;
+    let items = serde_json::to_string(&entry.items).map_err(|e| e.to_string())?;
+    sqlx::query("INSERT INTO trash (label, kind, poster_path, entry_dir, items, snapshot, size_bytes, pending)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 1)")
+        .bind(&journal.label).bind(&journal.kind).bind(&journal.poster_path).bind(&entry.entry_dir)
+        .bind(items).bind(&journal.snapshot).bind(entry.size_bytes as i64)
+        .execute(&mut db).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn finish_trash(app: &AppHandle, entry: &TrashResult) -> Result<(), String> {
+    let mut db = crate::backup::writable_library_db(app).await?;
+    if entry.items.is_empty() {
+        sqlx::query("DELETE FROM trash WHERE entry_dir = ? AND pending = 1")
+            .bind(&entry.entry_dir).execute(&mut db).await.map_err(|e| e.to_string())?;
+    } else {
+        let items = serde_json::to_string(&entry.items).map_err(|e| e.to_string())?;
+        sqlx::query("UPDATE trash SET pending = 0, items = ? WHERE entry_dir = ? AND pending = 1")
+            .bind(items).bind(&entry.entry_dir).execute(&mut db).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The folder whose trash takes these files: `root` when they're inside it, else the first file's
@@ -505,10 +539,15 @@ fn trash_root(files: &[PathBuf], root: &Path) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+#[cfg(test)]
 fn trash_paths(videos: &[PathBuf], root: &Path, files_only: bool) -> Result<TrashResult, String> {
+    trash_paths_with_journal(videos, root, files_only, None)
+}
+
+fn trash_paths_with_journal(videos: &[PathBuf], root: &Path, files_only: bool, journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
     let root = trash_root(videos, root)?;
     let targets = plan_trash(videos, &root, files_only);
-    move_to_trash(&root, &targets)
+    move_to_trash(&root, &targets, journal)
 }
 
 /// Moves the files of a delete that failed part way back from its trash `entry`. The entry is
@@ -529,35 +568,52 @@ fn roll_back(entry: &Path, items: &[FileMove]) -> Result<(), String> {
 }
 
 /// Moves `targets` into a new entry of `<root>/.truongflix-trash`, all or nothing.
-fn move_to_trash(root: &Path, targets: &[PathBuf]) -> Result<TrashResult, String> {
+fn move_to_trash(root: &Path, targets: &[PathBuf], journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
+    let _guard = RESTORE_TRASH.lock().unwrap();
     let entry = root.join(TRASH_DIR).join(entry_name());
-    let mut items = Vec::new();
-    let mut size = 0;
+    let mut res = TrashResult { entry_dir: s(&entry), items: Vec::new(), size_bytes: 0, journaled: journal.is_some() };
+    let mut planned = Vec::new();
     for (i, target) in targets.iter().enumerate() {
-        if !target.exists() {
+        if !target.try_exists().map_err(|e| e.to_string())? {
             continue;
         }
         let slot = entry.join(i.to_string());
         let dest = slot.join(target.file_name().ok_or("Invalid path")?);
-        let moved = std::fs::create_dir_all(&slot).and_then(|_| {
-            size += path_size(target);
-            std::fs::rename(target, &dest)
-        });
+        res.size_bytes += path_size(target);
+        res.items.push(FileMove { from: s(target), to: s(&dest) });
+        planned.push((target, slot, dest));
+    }
+    if res.items.is_empty() {
+        return Err("The files no longer exist on disk.".into());
+    }
+    if let Some((app, metadata)) = journal {
+        tauri::async_runtime::block_on(record_trash(app, metadata, &res))?;
+    }
+    res.items.clear();
+    for (target, slot, dest) in planned {
+        let moved = std::fs::create_dir_all(&slot).and_then(|_| std::fs::rename(target, &dest));
         if let Err(e) = moved {
             // Roll back so a half-finished delete never leaves the library inconsistent.
             let failed = format!("Couldn’t delete “{}”: {e}", s(target));
-            return Err(match roll_back(&entry, &items) {
-                Ok(()) => failed,
+            return Err(match roll_back(&entry, &res.items) {
+                Ok(()) => {
+                    if let Some((app, _)) = journal {
+                        res.items.clear();
+                        let _ = tauri::async_runtime::block_on(finish_trash(app, &res));
+                    }
+                    failed
+                }
                 Err(kept) => format!("{failed}. Some files couldn’t be put back: they’re in “{kept}”."),
             });
         }
-        items.push(FileMove { from: s(target), to: s(&dest) });
+        res.items.push(FileMove { from: s(target), to: s(&dest) });
     }
-    if items.is_empty() {
-        let _ = std::fs::remove_dir_all(&entry);
-        return Err("The files no longer exist on disk.".into());
+    if let Some((app, _)) = journal {
+        if let Err(e) = tauri::async_runtime::block_on(finish_trash(app, &res)) {
+            eprintln!("[trash] could not finalize deletion record: {e}");
+        }
     }
-    Ok(TrashResult { entry_dir: s(&entry), items, size_bytes: size })
+    Ok(res)
 }
 
 /// Moves a movie/episode/show's files into `<media root>/.truongflix-trash/<entry>/`.
@@ -567,6 +623,7 @@ pub async fn trash_media(
     video_paths: Vec<String>,
     root: String,
     files_only: Option<bool>,
+    journal: Option<TrashJournal>,
 ) -> Result<TrashResult, String> {
     let managed = managed_roots(&app).await;
     tauri::async_runtime::spawn_blocking(move || {
@@ -578,7 +635,7 @@ pub async fn trash_media(
         // Whole folders are only taken below a real library folder; otherwise just the files.
         let root_path = dir_path(&root);
         let root_known = resolve(&root_path).is_some_and(|r| allowed.contains(&r));
-        trash_paths(&videos, if root_known { root_path.as_path() } else { Path::new("") }, files_only.unwrap_or(false) || !root_known)
+        trash_paths_with_journal(&videos, if root_known { root_path.as_path() } else { Path::new("") }, files_only.unwrap_or(false) || !root_known, journal.as_ref().map(|j| (&app, j)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -654,19 +711,24 @@ fn music_root_for(songs: &[PathBuf], roots: &[PathBuf]) -> Result<PathBuf, Strin
     best.map(|(root, _)| root.clone()).ok_or_else(|| OUTSIDE.into())
 }
 
+#[cfg(test)]
 fn trash_music_inner(songs: &[PathBuf], roots: &[PathBuf]) -> Result<TrashResult, String> {
+    trash_music_with_journal(songs, roots, None)
+}
+
+fn trash_music_with_journal(songs: &[PathBuf], roots: &[PathBuf], journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
     let root = trash_root(songs, &music_root_for(songs, roots)?)?;
-    move_to_trash(&root, &plan_music_trash(songs, &root))
+    move_to_trash(&root, &plan_music_trash(songs, &root), journal)
 }
 
 /// Moves songs (with their album's folder and art when nothing else is in it) into
 /// `<music folder>/.truongflix-trash/<entry>/`, restored and purged like a movie's.
 #[tauri::command]
-pub async fn trash_music(app: AppHandle, paths: Vec<String>) -> Result<TrashResult, String> {
+pub async fn trash_music(app: AppHandle, paths: Vec<String>, journal: Option<TrashJournal>) -> Result<TrashResult, String> {
     let roots = crate::backup::music_folders(&app).await;
     tauri::async_runtime::spawn_blocking(move || {
         let songs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        trash_music_inner(&songs, &roots)
+        trash_music_with_journal(&songs, &roots, journal.as_ref().map(|j| (&app, j)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -819,6 +881,35 @@ pub async fn restore_trash(app: AppHandle, entry_dir: String, items: Vec<FileMov
     tauri::async_runtime::spawn_blocking(move || restore_trash_inner(&entry_dir, &items, Some(&resolve_roots(&managed))))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Determines which files a journaled deletion actually moved. An unavailable drive leaves the
+/// pending entry intact so startup can try again when it returns.
+#[tauri::command]
+pub async fn reconcile_trash(app: AppHandle, entry_dir: String, items: Vec<FileMove>) -> Result<Vec<FileMove>, String> {
+    let managed = trash_roots(&app).await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = RESTORE_TRASH.lock().unwrap();
+        if !reachable(&entry_dir)? {
+            return Ok(Vec::new());
+        }
+        let (entry, origin) = trash_entry(Path::new(&entry_dir)).ok_or("Not a TruongFlix trash entry")?;
+        let allowed = resolve_roots(&managed);
+        if !allowed.iter().any(|root| origin == *root || strictly_inside(&origin, root)) {
+            return Err("The original library folder is unavailable.".into());
+        }
+        let mut moved = Vec::new();
+        for item in items {
+            let path = Path::new(&item.to);
+            if !resolve(path).is_some_and(|resolved| strictly_inside(&resolved, &entry)) {
+                return Err("A file does not belong to this trash entry.".into());
+            }
+            if path.try_exists().map_err(|e| e.to_string())? {
+                moved.push(item);
+            }
+        }
+        Ok(moved)
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn purge_trash_inner(entry_dir: &str, allowed: Option<&[PathBuf]>) -> Result<(), String> {

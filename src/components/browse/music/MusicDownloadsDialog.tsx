@@ -5,7 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { cancelAlbumJob, connectSoulseek, dismissAlbumJob, isActive, jobLabel, useMusicDownloads, type AlbumJob } from '../../../services/musicDownloads';
 import { errorMessage } from '../../../lib/errors';
-import { SOURCE_NAMES, importCounts, usePlaylistImports } from '../../../services/playlistImport';
+import { SOURCE_NAMES, importCounts, profileCanManageImport, usePlaylistImports } from '../../../services/playlistImport';
 import Dialog from '../../common/Dialog';
 import { CoverArt } from './MusicArt';
 
@@ -20,7 +20,8 @@ export default function MusicDownloadsDialog({ onClose }: { onClose: () => void 
   const ordered = jobs.filter((j) => !j.group).sort((a, b) => Number(isActive(b)) - Number(isActive(a)));
   const importOrder = usePlaylistImports((s) => s.order);
   const imports = usePlaylistImports((s) => s.imports);
-  const playlists = importOrder.map((id) => imports[id]).filter((p) => p && (p.running || p.songs.some((x) => x.state !== 'waiting')));
+  const profile = useLibraryStore((s) => s.activeProfile);
+  const playlists = importOrder.map((id) => imports[id]).filter((p) => p && profileCanManageImport(p, profile) && (p.running || p.songs.some((x) => x.state !== 'waiting')));
   const reconnect = () =>
     void connectSoulseek(true).catch((e) => useLibraryStore.getState().toast(errorMessage(e), 'error'));
   return (

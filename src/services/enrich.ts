@@ -205,11 +205,17 @@ async function fetchCriticRatings(force = false): Promise<CriticRefresh> {
   const { settings, movies, series } = useLibraryStore.getState();
   if (!settings.omdb_api_key) return result;
   const stale = (at: string | null) => force || !at || Date.now() - Date.parse(at.replace(' ', 'T') + 'Z') > OMDB_REFRESH_DAYS * 864e5;
-  const todo = new Map<string, 'movies' | 'tv_series'>();
-  for (const m of movies) if (m.imdb_id && stale(m.omdb_at)) todo.set(m.imdb_id, 'movies');
-  for (const s of series) if (s.imdb_id && stale(s.omdb_at)) todo.set(s.imdb_id, 'tv_series');
-  const list = [...todo.entries()].slice(0, OMDB_PER_RUN);
-  for (const [i, [imdbId, table]] of list.entries()) {
+  const todo = new Map<string, { table: 'movies' | 'tv_series'; at: string }>();
+  for (const [table, rows] of [['movies', movies], ['tv_series', series]] as const) {
+    for (const row of rows) {
+      if (!row.imdb_id || !stale(row.omdb_at)) continue;
+      const at = row.omdb_at ?? '';
+      const prior = todo.get(row.imdb_id);
+      if (!prior || at < prior.at) todo.set(row.imdb_id, { table, at });
+    }
+  }
+  const list = [...todo.entries()].sort((a, b) => a[1].at.localeCompare(b[1].at)).slice(0, OMDB_PER_RUN);
+  for (const [i, [imdbId, { table }]] of list.entries()) {
     status(`Fetching Rotten Tomatoes & Metacritic · ${i + 1} of ${list.length}`);
     try {
       const s = await fetchCriticScores(settings.omdb_api_key, imdbId);
@@ -269,7 +275,7 @@ async function detectIntros() {
         }
         currentStep = `Detecting intros · ${show.title} S${season}`;
         status(currentStep);
-        const found = await invoke<([number, number] | null)[]>('detect_intros', {
+        const found = await invoke<({ status: 'checked'; intro: [number, number] | null } | { status: 'unavailable' })[]>('detect_intros', {
           paths: group.map((e) => e.file_path),
           windowSeconds: INTRO_WINDOW_SECONDS,
         }).catch((e) => {
@@ -278,7 +284,9 @@ async function detectIntros() {
         });
         if (!found) continue;
         for (const [k, e] of group.entries()) {
-          const seg = found[k];
+          const result = found[k];
+          if (result?.status !== 'checked') continue;
+          const seg = result.intro;
           // Read again: detection takes minutes, and an intro or credits set by hand meanwhile stays.
           const now = await db.currentSegments('episodes', e.id).catch(() => undefined);
           const existing = parseSegments(now === undefined ? e.segments : now);

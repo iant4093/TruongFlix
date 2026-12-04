@@ -984,25 +984,38 @@ struct IntroProgress {
     total: usize,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum IntroResult {
+    Unavailable,
+    Checked { intro: Option<[f64; 2]> },
+}
+
 /// For a season's episodes (in order), returns each episode's intro as [start, end] seconds.
 /// Each episode is compared with its neighbours; see `pick_intros`.
 #[tauri::command]
-pub async fn detect_intros(app: AppHandle, paths: Vec<String>, window_seconds: f64) -> Result<Vec<Option<[f64; 2]>>, String> {
+pub async fn detect_intros(app: AppHandle, paths: Vec<String>, window_seconds: f64) -> Result<Vec<IntroResult>, String> {
     let tmp_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("intro-analysis");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let work = tempfile::tempdir_in(&tmp_dir).map_err(|e| e.to_string())?;
         let total = paths.len();
         let prints: Vec<Vec<u32>> = paths
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let fp = decode_audio(p, window_seconds, &tmp_dir.join(format!("{i}.pcm"))).map(|s| fingerprint(&s)).unwrap_or_default();
+                let fp = decode_audio(p, window_seconds, &work.path().join(format!("{i}.pcm"))).map(|s| fingerprint(&s)).unwrap_or_default();
                 let _ = app.emit("intro-progress", IntroProgress { done: i + 1, total });
                 fp
             })
             .collect();
         let shared: Vec<Vec<Shared>> = prints.windows(2).map(|w| shared_segments(&w[0], &w[1])).collect();
-        Ok(pick_intros(&shared, total))
+        Ok(pick_intros(&shared, total).into_iter().enumerate().map(|(i, intro)| {
+            let missing = prints[i].is_empty() || (intro.is_none() && (
+                i.checked_sub(1).is_some_and(|j| prints[j].is_empty()) || prints.get(i + 1).is_some_and(Vec::is_empty)
+            ));
+            if missing { IntroResult::Unavailable } else { IntroResult::Checked { intro } }
+        }).collect())
     })
     .await
     .map_err(|e| e.to_string())?

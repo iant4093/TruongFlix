@@ -58,6 +58,10 @@ function fakeRust() {
         else trash.delete(entry);
         return { restored: back.length, restored_items: back, conflicts };
       }
+      case 'reconcile_trash': {
+        const moved = trash.get(args.entryDir as string) ?? [];
+        return (args.items as { from: string; to: string }[]).filter((item) => moved.includes(item.from));
+      }
       case 'purge_trash':
         trash.delete(args.entryDir as string);
         return null;
@@ -114,7 +118,9 @@ describe('deleting music', () => {
     expect(await deleteMusic({ kind: 'album', albumId: album.id })).toBe(true);
     expect(askConfirm).toHaveBeenCalledWith('Delete the album “Neon”?', expect.stringContaining('Recently deleted'), 'Delete');
     expect(askConfirm.mock.calls[0][1]).toContain('album’s folder and cover art');
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith('trash_music', { paths: neon });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('trash_music', {
+      paths: neon, journal: expect.objectContaining({ kind: 'album', snapshot: expect.any(String) }),
+    });
     // Out of the library and the playlist right away; the other album stays.
     let now = await mdb.loadMusic(1);
     expect(now.tracks.map((t) => t.title)).toEqual(['Song 4']);
@@ -172,6 +178,25 @@ describe('deleting music', () => {
     expect(await trashRows()).toEqual([]);
   });
 
+  it('reconciles the files moved before an interrupted album deletion', async () => {
+    const { mdb, id, files } = await setup();
+    const entry = `${ROOT}\\.truongflix-trash\\1700000000-0a1b2c3d`;
+    const items = neon.map((from, i) => ({ from, to: `${entry}\\${i}\\${from.split('\\').pop()}` }));
+    const snap = await mdb.musicTrashSnapshot([id(1), id(2), id(3)]);
+    await conn.execute(`INSERT INTO trash (label, kind, entry_dir, items, snapshot, pending) VALUES ($1,'album',$2,$3,$4,1)`,
+      ['Neon', entry, JSON.stringify(items), JSON.stringify(snap)]);
+    disk.delete(neon[0]);
+    trash.set(entry, [neon[0]]);
+
+    await files.autoPurgeTrash();
+    const [row] = await files.listTrash();
+    expect(row.pending).toBe(0);
+    expect(JSON.parse(row.items)).toEqual([items[0]]);
+    await files.restoreTrash(row);
+    expect(disk.has(neon[0])).toBe(true);
+    expect(await files.listTrash()).toEqual([]);
+  });
+
   it('a play given back twice is counted once', async () => {
     const { mdb, id } = await setup();
     const snap = await mdb.musicTrashSnapshot([id(1)]);
@@ -184,7 +209,9 @@ describe('deleting music', () => {
     const { mdb, id, pl, deleteMusic, files, askConfirm } = await setup();
     expect(await deleteMusic({ kind: 'song', trackId: id(2) })).toBe(true);
     expect(askConfirm).toHaveBeenCalledWith('Delete “Song 2”?', expect.stringContaining('The song will be moved to Recently deleted in Settings.'), 'Delete');
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith('trash_music', { paths: [neon[1]] });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('trash_music', {
+      paths: [neon[1]], journal: expect.objectContaining({ kind: 'song', snapshot: expect.any(String) }),
+    });
     const now = await mdb.loadMusic(1);
     expect(now.tracks.map((t) => t.title).sort()).toEqual(['Song 1', 'Song 3', 'Song 4']);
     expect(now.playlists.find((p) => p.id === pl.id)!.trackIds).toEqual([id(4), id(1)]);

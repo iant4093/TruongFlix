@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ChevronLeft, Download, FolderSearch, ListMusic, Music2, RefreshCw } from 'lucide-react';
 import { useSectionState } from '../../../lib/sectionMemory';
+import { useLibraryStore } from '../../../store/useLibraryStore';
 import { loadMusicLibrary } from '../../../music/actions';
 import { useMusicPlayer } from '../../../music/player';
 import {
@@ -18,6 +19,7 @@ import {
   type CatalogArtist,
 } from '../../../services/musicCatalog';
 import { initMusicDownloads, isActive, useMusicDownloads } from '../../../services/musicDownloads';
+import { profileCanManageImport, usePlaylistImports } from '../../../services/playlistImport';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import SearchField from '../../common/SearchField';
 import { Bone } from '../../common/Skeleton';
@@ -58,7 +60,12 @@ export default function MusicBrowse({ kindControl }: { kindControl: ReactNode })
   const library = useMusicPlayer((s) => s.library);
   const jobs = useMusicDownloads((s) => s.jobs);
   const status = useMusicDownloads((s) => s.status.state);
-  const activeJobs = Object.values(jobs).filter(isActive).length;
+  const profile = useLibraryStore((s) => s.activeProfile);
+  const activeImports = usePlaylistImports((s) => s.order.filter((id) => {
+    const entry = s.imports[id];
+    return entry?.running && profileCanManageImport(entry, profile);
+  }).length);
+  const activeJobs = Object.values(jobs).filter(isActive).length + activeImports;
   // One pool of what's most played feeds new releases, artists and every genre.
   const pool = useCatalogQuery('chart-pool', chartPool);
   const genres = useMemo(() => (pool.data ? genresIn(pool.data) : []), [pool.data]);

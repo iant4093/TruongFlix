@@ -116,6 +116,7 @@ export default function App() {
       })
       .then(() => autoPurgeTrash().catch((e) => console.warn('[trash] auto-purge failed', e)))
       .then(async () => {
+        void import('./services/playlistImport').then((m) => m.initPlaylistImports()).catch((e) => console.warn('[playlist imports]', e));
         void initTorrentService()
           .then(() => (__GAMES__ ? import('./games/jobs').then((m) => m.initGames()) : undefined))
           .catch((e) => console.warn('[torrents]', e));

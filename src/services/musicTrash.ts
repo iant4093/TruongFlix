@@ -4,23 +4,16 @@ import { loadMusicLibrary } from '../music/actions';
 import { releaseTracks, useMusicPlayer } from '../music/player';
 import { askConfirm } from '../music/components/Overlays';
 import type { MusicDeleteTarget } from '../music/api';
-import type { FileMove } from '../types/media';
 import { errorMessage } from '../lib/errors';
 import * as db from './db';
 import * as mdb from './musicdb';
-import { revealInFileManager, rootFor, TRASH_RETENTION_DAYS } from './files';
+import { revealInFileManager, rootFor, TRASH_RETENTION_DAYS, type TrashResult } from './files';
 
 /**
  * Deleting songs and albums from the music library: their files go to Settings › Recently deleted
  * (the same trash as movies and TV, restored and purged by `restoreTrash` / `purgeTrash`), and they
  * leave the library and their playlists right away.
  */
-
-interface TrashResult {
-  entry_dir: string;
-  items: FileMove[];
-  size_bytes: number;
-}
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
@@ -73,16 +66,21 @@ export async function deleteMusic(target: MusicDeleteTarget): Promise<boolean> {
 
   try {
     for (const [, songs] of groups) {
-      const snapshot = await mdb.musicTrashSnapshot(songs.map((s) => s.id));
-      const res = await invoke<TrashResult>('trash_music', { paths: songs.map((s) => s.file_path) });
+      const snapshot = JSON.stringify(await mdb.musicTrashSnapshot(songs.map((s) => s.id)));
+      const label = groups.size > 1 ? `${what.label} (${plural(songs.length, 'song')})` : what.label;
+      const kind = target.kind === 'album' ? 'album' : 'song';
+      const posterPath = what.art ?? null;
+      const res = await invoke<TrashResult>('trash_music', {
+        paths: songs.map((s) => s.file_path), journal: { label, kind, posterPath, snapshot },
+      });
       try {
-        await db.addTrash({
-          label: groups.size > 1 ? `${what.label} (${plural(songs.length, 'song')})` : what.label,
-          kind: target.kind === 'album' ? 'album' : 'song',
-          poster_path: what.art ?? null,
+        if (!res.journaled) await db.addTrash({
+          label,
+          kind,
+          poster_path: posterPath,
           entry_dir: res.entry_dir,
           items: JSON.stringify(res.items),
-          snapshot: JSON.stringify(snapshot),
+          snapshot,
           size_bytes: res.size_bytes,
         });
       } catch (e) {

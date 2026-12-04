@@ -2,7 +2,7 @@
 //! HTTP runs here (not in the webview) because the API requires an app User-Agent header.
 
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -343,28 +343,28 @@ fn local_subtitles(video_path: String) -> Vec<LocalSubtitle> {
     let (Some(dir), Some(stem)) = (video.parent(), video.file_stem()) else {
         return Vec::new();
     };
-    let stem = stem.to_string_lossy().to_lowercase();
-    let mut out = Vec::new();
-    let mut push = |p: PathBuf, require_stem: bool| {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let lower = name.to_lowercase();
-        if require_stem && !lower.starts_with(&stem) {
-            return;
-        }
-        let rest = lower.strip_prefix(&stem).unwrap_or(&lower);
-        let rest = rest.rsplit_once('.').map(|(r, _)| r).unwrap_or(rest);
-        out.push(LocalSubtitle { path: p.to_string_lossy().into_owned(), file_name: name, language: language_hint(rest) });
-    };
+    subtitle_index(dir).remove(&stem.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Reads each directory once and assigns a sidecar to its longest matching video stem. Generic
+/// names in Subs belong to the video only when there is exactly one video beside that folder.
+fn subtitle_index(dir: &Path) -> HashMap<String, Vec<LocalSubtitle>> {
+    let mut stems = HashSet::new();
+    let mut subtitles = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_file() && is_subtitle(&p) {
-                push(p, true);
+            if crate::scanner::has_video_extension(&p) && p.is_file() {
+                if let Some(stem) = p.file_stem() {
+                    stems.insert(stem.to_string_lossy().to_lowercase());
+                }
+            } else if is_subtitle(&p) && p.is_file() {
+                subtitles.push((p, false));
             }
         }
     }
     // "Subs" and "subs" are the same folder on case-insensitive filesystems (macOS, Windows).
-    let mut seen_dirs = std::collections::HashSet::new();
+    let mut seen_dirs = HashSet::new();
     for folder in SUB_FOLDERS {
         let sub_dir = dir.join(folder);
         let Ok(canonical) = std::fs::canonicalize(&sub_dir) else { continue };
@@ -374,14 +374,31 @@ fn local_subtitles(video_path: String) -> Vec<LocalSubtitle> {
         if let Ok(entries) = std::fs::read_dir(&sub_dir) {
             for e in entries.flatten() {
                 let p = e.path();
-                if p.is_file() && is_subtitle(&p) {
-                    push(p, false);
+                if is_subtitle(&p) && p.is_file() {
+                    subtitles.push((p, true));
                 }
             }
         }
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out.dedup_by(|a, b| a.path == b.path);
+    let only_video = (stems.len() == 1).then(|| stems.iter().next().unwrap());
+    let mut out: HashMap<String, Vec<LocalSubtitle>> = HashMap::new();
+    for (path, in_subfolder) in subtitles {
+        let Some(file_name) = path.file_name() else { continue };
+        let file_name = file_name.to_string_lossy().into_owned();
+        let lower = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        let matching = stems.get(&lower).or_else(|| lower.char_indices().rev().find_map(|(index, c)| {
+            matches!(c, '.' | '-' | '_' | ' ' | '[' | '(').then(|| stems.get(&lower[..index])).flatten()
+        }));
+        let Some(owner) = matching.or_else(|| if in_subfolder { only_video } else { None }) else { continue };
+        let hint = matching.and_then(|stem| lower.strip_prefix(stem)).unwrap_or(&lower);
+        out.entry(owner.clone()).or_default().push(LocalSubtitle {
+            path: path.to_string_lossy().into_owned(), file_name, language: language_hint(hint),
+        });
+    }
+    for entries in out.values_mut() {
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        entries.dedup_by(|a, b| a.path == b.path);
+    }
     out
 }
 
@@ -389,9 +406,16 @@ fn local_subtitles(video_path: String) -> Vec<LocalSubtitle> {
 #[tauri::command]
 pub async fn sidecar_subtitle_languages(video_paths: Vec<String>) -> Vec<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
+        let mut folders = HashMap::new();
         video_paths
             .into_iter()
-            .map(|p| local_subtitles(p).into_iter().map(|s| s.language.unwrap_or_default()).collect())
+            .map(|p| {
+                let path = Path::new(&p);
+                let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else { return Vec::new() };
+                folders.entry(parent.to_path_buf()).or_insert_with(|| subtitle_index(parent))
+                    .get(&stem.to_string_lossy().to_lowercase()).into_iter().flatten()
+                    .map(|s| s.language.clone().unwrap_or_default()).collect()
+            })
             .collect()
     })
     .await
@@ -465,5 +489,18 @@ mod tests {
             [("Show.S01E01.en.srt", Some("en")), ("Show.S01E01.eng.forced.srt", Some("eng")), ("English.srt", None)]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn assigns_shared_subs_to_the_named_episode_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Subs")).unwrap();
+        for file in ["Episode 1.mkv", "Episode 10.mkv", "Subs/Episode 10.en.srt", "Subs/English.srt"] {
+            std::fs::write(dir.path().join(file), b"1").unwrap();
+        }
+        let index = subtitle_index(dir.path());
+        assert!(!index.contains_key("episode 1"));
+        assert_eq!(index["episode 10"].len(), 1);
+        assert_eq!(index["episode 10"][0].language.as_deref(), Some("en"));
     }
 }
