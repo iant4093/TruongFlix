@@ -18,13 +18,14 @@ vi.mock('../src/services/music', async () => {
 vi.mock('../src/services/musicdb', () => ({
   musicFileIndex: async () => scan.files,
   listPlaylists: async (profile: number) => profile === 1 ? (useMusicPlayer.getState().library?.playlists ?? []) : [],
-  createPlaylist: vi.fn(async (_profile: number, name: string, trackIds: number[]) => ({ id: 77, name, trackIds, updatedAt: 0 })),
-  setPlaylistTracks: vi.fn(async () => {}),
+  playlistMadeByImport: async () => null,
+  createImportPlaylist: vi.fn(async (_profile: number, _id: string, _name: string, trackIds: number[]) => ({ id: 77, trackIds })),
+  setPlaylistTracks: vi.fn(async (_profile: number, _id: number, trackIds: number[]) => trackIds),
   appendImportedTracks: vi.fn(async () => []),
 }));
 vi.mock('../src/music/actions', () => ({ loadMusicLibrary: vi.fn(async () => {}) }));
 
-import { appendImportedTracks, createPlaylist, setPlaylistTracks } from '../src/services/musicdb';
+import { appendImportedTracks, createImportPlaylist, setPlaylistTracks } from '../src/services/musicdb';
 import { importCoverForProfile as importPlaylistCover } from '../src/services/music';
 import { useMusicPlayer } from '../src/music/player';
 import type { MusicTrack } from '../src/music/types';
@@ -51,7 +52,7 @@ const emit = (name: string, payload: unknown) => events.get(name)?.forEach((cb) 
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
-  vi.mocked(createPlaylist).mockClear();
+  vi.mocked(createImportPlaylist).mockClear();
   vi.mocked(setPlaylistTracks).mockClear();
   vi.mocked(appendImportedTracks).mockClear();
   vi.mocked(importPlaylistCover).mockReset();
@@ -179,7 +180,7 @@ it('an import skips songs you have, downloads the rest one by one, and makes the
   emit('slsk-job', job(housewife, { state: 'done', path: 'C:/Music/Tate McRae/Housewife (2025)/01 - Housewife.flac' }));
   expect(songs()[0].state).toBe('done');
   // Downloaded and already-owned songs, in the playlist's order.
-  await vi.waitFor(() => expect(createPlaylist).toHaveBeenCalledWith(1, 'Mix', [9, 5]));
+  await vi.waitFor(() => expect(createImportPlaylist).toHaveBeenCalledWith(1, expect.any(String), 'Mix', [9, 5]));
   await vi.waitFor(() => expect(usePlaylistImports.getState().imports[id].playlistId).toBe(77));
   // Each song isn't announced on its own.
   expect(useLibraryStore.getState().toasts.map((t) => t.message)).toEqual(['Mix is in your music library (1 song not found)']);
@@ -435,7 +436,7 @@ it('another playlist that only shares a name isn’t overwritten', async () => {
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   scan.files = new Map([['C:\\Music\\Kali Uchis\\Singles\\Moonlight.flac', { id: 12, mtime: 0, size: 1 }]]);
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Kali Uchis/Singles/Moonlight.flac' }));
-  await vi.waitFor(() => expect(createPlaylist).toHaveBeenCalledWith(1, 'Pasted songs', [12]));
+  await vi.waitFor(() => expect(createImportPlaylist).toHaveBeenCalledWith(1, expect.any(String), 'Pasted songs', [12]));
   expect(setPlaylistTracks).not.toHaveBeenCalled();
   // A pasted list has no artwork: the playlist keeps its mosaic.
   expect(importPlaylistCover).not.toHaveBeenCalled();
@@ -450,9 +451,9 @@ it('the source playlist’s artwork becomes the cover of the playlist an import 
   scan.files = new Map([['C:\\Music\\Kali Uchis\\Singles\\Moonlight.flac', { id: 12, mtime: 0, size: 1 }]]);
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Kali Uchis/Singles/Moonlight.flac' }));
   await vi.waitFor(() => expect(importPlaylistCover).toHaveBeenCalledWith(1, 77, cover));
-  expect(createPlaylist).toHaveBeenCalledWith(1, 'Road Trip', [12]);
+  expect(createImportPlaylist).toHaveBeenCalledWith(1, expect.any(String), 'Road Trip', [12]);
   // Saved once the playlist exists.
-  expect(vi.mocked(createPlaylist).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(importPlaylistCover).mock.invocationCallOrder[0]);
+  expect(vi.mocked(createImportPlaylist).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(importPlaylistCover).mock.invocationCallOrder[0]);
 
   // The same playlist imported again (new artwork since): its playlist is updated, cover included.
   useMusicPlayer.setState((s) => ({ library: { ...s.library!, playlists: [{ id: 77, name: 'Road Trip', trackIds: [12], updatedAt: 0 }] } }));
@@ -462,7 +463,7 @@ it('the source playlist’s artwork becomes the cover of the playlist an import 
   await startImport(again);
   await vi.waitFor(() => expect(setPlaylistTracks).toHaveBeenCalledWith(1, 77, [12]));
   await vi.waitFor(() => expect(importPlaylistCover).toHaveBeenCalledWith(1, 77, `${cover}-new`));
-  expect(createPlaylist).toHaveBeenCalledTimes(1);
+  expect(createImportPlaylist).toHaveBeenCalledTimes(1);
 });
 
 it('finishes a playlist in the profile that started it', async () => {
@@ -475,7 +476,7 @@ it('finishes a playlist in the profile that started it', async () => {
   scan.files = new Map([['C:/Music/Moonlight.flac', { id: 12, mtime: 0, size: 1 }]]);
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Moonlight.flac' }));
 
-  await vi.waitFor(() => expect(createPlaylist).toHaveBeenCalledWith(1, 'Original profile', [12]));
+  await vi.waitFor(() => expect(createImportPlaylist).toHaveBeenCalledWith(1, expect.any(String), 'Original profile', [12]));
   expect(usePlaylistImports.getState().imports[id].songs[0].trackId).toBe(12);
 });
 
@@ -718,7 +719,7 @@ it('importing a playlist again takes over an empty playlist of its name instead 
   scan.files = new Map([['C:\\Music\\Kali Uchis\\Singles\\Moonlight.flac', { id: 12, mtime: 0, size: 1 }]]);
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Kali Uchis/Singles/Moonlight.flac' }));
   await vi.waitFor(() => expect(setPlaylistTracks).toHaveBeenCalledWith(1, 77, [12]));
-  expect(createPlaylist).not.toHaveBeenCalled();
+  expect(createImportPlaylist).not.toHaveBeenCalled();
 });
 
 it('appends the recovered song even if a previously imported track was removed', async () => {

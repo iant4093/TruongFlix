@@ -281,7 +281,7 @@ describe('playlist descriptions and covers', () => {
     const t = await seed();
     await mdb.setPlaylistTracks(1, 1, [t.Song.id, t.Intro.id]);
     const cols = (conn.raw.prepare('PRAGMA table_info(music_playlists)').all() as { name: string }[]).map((c) => c.name);
-    expect(cols).toEqual(['id', 'profile_id', 'name', 'created_at', 'updated_at', 'description', 'cover', 'import_cover', 'import_cover_url']);
+    expect(cols).toEqual(['id', 'profile_id', 'name', 'created_at', 'updated_at', 'description', 'cover', 'import_cover', 'import_cover_url', 'source_import_id']);
     expect((await mdb.loadMusic(1)).playlists).toEqual([expect.objectContaining({ id: 1, name: 'Old Mix', trackIds: [t.Song.id, t.Intro.id], description: '', cover: null, customCover: false })]);
   });
 

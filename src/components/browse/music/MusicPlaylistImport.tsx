@@ -11,9 +11,11 @@ import {
   importCounts,
   initPlaylistImports,
   flushImports,
+  needsPlaylistFinalization,
   profileCanManageImport,
   readPlaylist,
   removeImport,
+  retryPlaylistFinalization,
   retrySong,
   setImportQuality,
   importQuality,
@@ -261,6 +263,14 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
               )
             )}
             {!playlist.running && <Dropdown value={importQuality(playlist)} options={QUALITIES} onChange={(q) => setImportQuality(playlist.id, q)} ariaLabel="Download quality" />}
+            {!playlist.running && !playlist.finishing && needsPlaylistFinalization(playlist) && (
+              <button className="nf-btn-red px-6" onClick={() => {
+                setError('');
+                void retryPlaylistFinalization(playlist.id).catch((e) => setError(errorMessage(e)));
+              }}>
+                <ListMusic className="h-4 w-4" /> Add downloaded songs to Music
+              </button>
+            )}
             {playlist.finishing && (
               <span className="flex items-center gap-2 text-sm text-white/60">
                 <Loader2 className="h-4 w-4 animate-spin" /> Adding to your library…

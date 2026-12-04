@@ -118,6 +118,7 @@ const MUSIC_ADDED_COLUMNS: Record<string, [string, string][]> = {
     ['cover', 'TEXT'],
     ['import_cover', 'TEXT'],
     ['import_cover_url', 'TEXT'],
+    ['source_import_id', 'TEXT'],
   ],
 };
 
@@ -132,6 +133,7 @@ export function musicDb(): Promise<Database> {
         const existing = new Set((await db.select<{ name: string }[]>(`PRAGMA table_info(${table})`)).map((c) => c.name));
         for (const [name, type] of columns) if (!existing.has(name)) await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
       }
+      await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_music_playlists_source_import ON music_playlists(profile_id, source_import_id)');
       return db;
     })();
     ready.catch(() => (ready = null));
@@ -916,6 +918,32 @@ export async function createPlaylist(profileId: number, name: unknown, trackIds:
   const ids = await existingIds(db, cleanTrackIds(trackIds));
   await writeEntries(db, id, ids, 0);
   return { id, name: clean, trackIds: ids, updatedAt: now, description: '', cover: null, customCover: false };
+}
+
+export async function playlistMadeByImport(profileId: number, importId: string): Promise<number | null> {
+  const db = await musicDb();
+  const [row] = await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE profile_id = $1 AND source_import_id = $2', [profileId, importId]);
+  return row?.id ?? null;
+}
+
+/** Claims a playlist for this import once and adds the initial order in one SQLite statement. */
+export async function createImportPlaylist(profileId: number, importId: string, name: string, trackIds: number[], now = Date.now()) {
+  const db = await musicDb();
+  await db.execute(`INSERT INTO music_playlists (profile_id, name, created_at, updated_at, source_import_id)
+    VALUES ($1, $2, $3, $3, $4) ON CONFLICT(profile_id, source_import_id) DO NOTHING`, [profileId, cleanPlaylistName(name), now, importId]);
+  const id = await playlistMadeByImport(profileId, importId);
+  if (id == null) throw new Error('Could not open the playlist for this import.');
+  return onePlaylistAtATime(id, async () => {
+    await db.execute(`INSERT INTO music_playlist_tracks (playlist_id, position, track_id)
+      SELECT $1, CAST(song.key AS INTEGER), track.id
+      FROM json_each($2) song JOIN music_tracks track ON track.id = song.value
+      WHERE EXISTS (SELECT 1 FROM music_playlists WHERE id = $1)
+        AND NOT EXISTS (SELECT 1 FROM music_playlist_tracks WHERE playlist_id = $1)`, [id, JSON.stringify(cleanTrackIds(trackIds))]);
+    const rows = await db.select<{ track_id: number }[]>(
+      'SELECT track_id FROM music_playlist_tracks WHERE playlist_id = $1 ORDER BY position', [id],
+    );
+    return { id, trackIds: rows.map((row) => row.track_id) };
+  });
 }
 
 export async function renamePlaylist(profileId: number, id: number, name: unknown, now = Date.now()) {

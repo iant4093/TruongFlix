@@ -672,6 +672,19 @@ fn remap_path(path: &str, mappings: &[FolderMapping]) -> Option<String> {
     None
 }
 
+fn remap_import_songs(import: &mut Value, mappings: &[FolderMapping]) -> bool {
+    let Some(songs) = import.get_mut("songs").and_then(Value::as_array_mut) else { return false };
+    let mut changed = false;
+    for song in songs {
+        let Some(path) = song.get_mut("path") else { continue };
+        if let Some(next) = path.as_str().and_then(|p| remap_path(p, mappings)).filter(|next| path.as_str() != Some(next)) {
+            *path = Value::String(next);
+            changed = true;
+        }
+    }
+    changed
+}
+
 async fn remap_folders(
     db: &mut SqliteConnection,
     mappings: &[FolderMapping],
@@ -700,17 +713,24 @@ async fn remap_folders(
             .fetch_optional(&mut *tx).await?;
         if let Some(mut saved) = saved.and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok()) {
             if let Some(imports) = saved.get_mut("imports").and_then(serde_json::Value::as_object_mut) {
-                for entry in imports.values_mut() {
-                    if let Some(songs) = entry.get_mut("songs").and_then(serde_json::Value::as_array_mut) {
-                        for song in songs {
-                            if let Some(path) = song.get("path").and_then(serde_json::Value::as_str).and_then(|p| remap_path(p, mappings)) {
-                                song["path"] = serde_json::Value::String(path);
-                            }
-                        }
-                    }
-                }
+                imports.values_mut().for_each(|entry| { remap_import_songs(entry, mappings); });
                 sqlx::query("UPDATE backup_local SET value = ? WHERE key = 'truongflix:playlist-imports'")
                     .bind(saved.to_string()).execute(&mut *tx).await?;
+            }
+        }
+    }
+    if has_column(&mut tx, "music_playlist_imports", "value").await? {
+        // One import can hold ten thousand songs, so don't load the whole history at once.
+        let mut last = 0;
+        while let Some((rowid, value)) = sqlx::query_as::<_, (i64, String)>(
+            "SELECT rowid, value FROM music_playlist_imports WHERE rowid > ? ORDER BY rowid LIMIT 1"
+        ).bind(last).fetch_optional(&mut *tx).await? {
+            last = rowid;
+            if let Ok(mut import) = serde_json::from_str::<Value>(&value) {
+                if remap_import_songs(&mut import, mappings) {
+                    sqlx::query("UPDATE music_playlist_imports SET value = ? WHERE rowid = ?")
+                        .bind(import.to_string()).bind(rowid).execute(&mut *tx).await?;
+                }
             }
         }
     }

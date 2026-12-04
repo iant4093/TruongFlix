@@ -309,6 +309,27 @@ fn relinks_windows_roots_without_matching_sibling_directories() {
     assert_eq!(remap_path("C:\\Library\\TV\\..\\File.mkv", &mappings), None);
 }
 
+#[tokio::test]
+async fn relinks_paths_in_durable_music_playlist_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = fixture(dir.path()).await;
+    sqlx::query("CREATE TABLE music_playlist_imports (id TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .execute(&mut db).await.unwrap();
+    let import = serde_json::json!({"songs": [
+        {"path": "/old/music/Album/01.flac", "trackId": null, "state": "done"},
+        {"path": "/old/music-archive/02.flac", "trackId": 42},
+        {"path": null},
+    ]});
+    sqlx::query("INSERT INTO music_playlist_imports VALUES ('import-a', ?)")
+        .bind(import.to_string()).execute(&mut db).await.unwrap();
+    remap_folders(&mut db, &[FolderMapping { from: "/old/music".into(), to: dir.path().to_string_lossy().into_owned() }]).await.unwrap();
+    let value: String = sqlx::query_scalar("SELECT value FROM music_playlist_imports WHERE id = 'import-a'")
+        .fetch_one(&mut db).await.unwrap();
+    let mut expected = import;
+    expected["songs"][0]["path"] = Value::String(dir.path().join("Album").join("01.flac").to_string_lossy().into_owned());
+    assert_eq!(serde_json::from_str::<Value>(&value).unwrap(), expected);
+}
+
 // ---------------------------------------------------------------------------
 // Whole setups, driven by the manifest: a setting or table added to it is covered here without
 // touching these tests (and tests/backup.test.ts fails for one that isn't in it).
