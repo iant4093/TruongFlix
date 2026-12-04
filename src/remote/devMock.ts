@@ -212,6 +212,7 @@ function answer(method: string, path: string, body: Record<string, unknown>): [n
     const quality = (body.quality as Quality | undefined) ?? { res: '1080', level: 'high' };
     const d: RemoteDownload = {
       token: 'mock',
+      mediaVersion: `${body.type}:${body.id}`,
       url: '/stream/mock/download.mp4',
       mode: 'convert',
       mime: 'video/mp4',

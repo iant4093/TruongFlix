@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
 import { movie } from './fixtures';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
@@ -60,6 +61,7 @@ const kid = { id: 2, name: 'Kids', color: '#F5B70A', maturity: 'kids', pin: '', 
 const locked = { id: 3, name: 'Locked', color: '#2E86DE', maturity: 'all', pin: '4321', daily_limit: 0, bedtime: '', wake_time: '07:00' };
 const rated = { ...movie, id: 1, title: 'Grown-up film', certification: 'R' };
 const family = { ...movie, id: 2, title: 'Family film', file_path: '/Movies/Family.mp4', certification: 'G' };
+let mediaRows: (typeof family)[];
 
 const A = { session: 'sessA', device: 'iPhone · Safari' };
 const B = { session: 'sessB', device: 'Windows PC · Edge' };
@@ -71,7 +73,9 @@ beforeEach(async () => {
   // Wrong-PIN lockouts are kept across restarts (in storage); each test starts without one.
   localStorage.removeItem('tf-pin-lockouts');
   vi.useRealTimers();
+  if (!crypto.subtle) vi.stubGlobal('crypto', webcrypto);
   streamCount = 0;
+  mediaRows = [rated, family];
   db = await import('../src/services/db');
   streaming = await import('../src/services/streaming');
   limits = await import('../src/services/limits');
@@ -82,13 +86,14 @@ beforeEach(async () => {
   // One-row lookups used by /progress.
   vi.mocked(db.getDb).mockResolvedValue({
     select: vi.fn(async (sql: string, [id]: number[]) => {
-      if (sql.includes('FROM movies')) return [rated, family].filter((m) => m.id === id).map((m) => ({ certification: m.certification }));
+      if (sql.includes('FROM movies')) return mediaRows.filter((m) => m.id === id);
       return [];
     }),
   } as never);
   vi.mocked(limits.limitStatus).mockResolvedValue({ blocked: null, remaining: null });
   remote = await import('../src/services/remoteapi');
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe('browser API rules', () => {
   it('lets kids profiles play only titles their rating allows', async () => {
@@ -138,14 +143,16 @@ describe('browser API rules', () => {
     const patchProgress = vi.fn();
     const reload = vi.fn(async () => {});
     useLibraryStore.setState({ activeProfile: adult, patchProgress, reload } as never);
-    await expect(remote.route(A, 'POST', '/progress', {}, { profile: 2, type: 'movie', id: 1, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
-    await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'episode', id: 99, time: 10, duration: 100 })).rejects.toMatchObject({ status: 404 });
+    const { token, mediaVersion } = (await play(A, 1, 1)) as import('../src/remote/types').RemoteStream;
+    vi.mocked(db.loadLibrary).mockClear();
+    await expect(remote.route(A, 'POST', '/progress', {}, { profile: 2, type: 'movie', id: 1, time: 10, duration: 100, generation })).rejects.toMatchObject({ status: 404 });
+    await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'episode', id: 99, time: 10, duration: 100, generation })).rejects.toMatchObject({ status: 404 });
     expect(db.recordProgress).not.toHaveBeenCalled();
     vi.mocked(db.recordProgress).mockResolvedValueOnce('ignored');
-    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000, generation });
+    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000, generation, mediaVersion });
     expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 20, 100, 1, 1000);
     expect(patchProgress).not.toHaveBeenCalled();
-    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 40, duration: 100 });
+    await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 40, duration: 100, token });
     const savedAt = vi.mocked(db.recordProgress).mock.lastCall?.[5];
     expect(savedAt).toEqual(expect.any(Number));
     expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 40, 100, 1, savedAt);
@@ -408,7 +415,8 @@ describe('browser quality and downloads', () => {
   const status = (caller: typeof A, token: string) => remote.route(caller, 'GET', '/download/status', { token }, {});
 
   beforeEach(() => {
-    vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [rated, { ...family, media_info: info1080, file_path: '/Movies/Family.mkv' }], series: [], episodes: [] } as never);
+    mediaRows = [rated, { ...family, media_info: info1080, file_path: '/Movies/Family.mkv' }];
+    vi.mocked(db.loadLibrary).mockResolvedValue({ movies: mediaRows, series: [], episodes: [] } as never);
   });
 
   it('only accepts known quality values', async () => {
@@ -452,8 +460,9 @@ describe('browser quality and downloads', () => {
   });
 
   it('sends files browsers can play as they are', async () => {
+    mediaRows = [{ ...family, file_size: 5000, media_info: JSON.stringify({ duration: 100, width: 1280, height: 720, video_codec: 'h264', gamma: null, audio: [], subs: [], chapters: [] }) }];
     vi.mocked(db.loadLibrary).mockResolvedValue({
-      movies: [{ ...family, file_size: 5000, media_info: JSON.stringify({ duration: 100, width: 1280, height: 720, video_codec: 'h264', gamma: null, audio: [], subs: [], chapters: [] }) }],
+      movies: mediaRows,
       series: [],
       episodes: [],
     } as never);
@@ -478,25 +487,68 @@ describe('browser quality and downloads', () => {
   });
 
   it('checks limits before offline viewing and credits its watch time', async () => {
+    const { mediaVersion } = (await download()) as import('../src/remote/types').RemoteDownload;
     vi.mocked(limits.limitStatus).mockResolvedValueOnce({ blocked: 'bedtime', remaining: null });
     await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation })).rejects.toMatchObject({ status: 403 });
     await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'movie', id: 1, generation })).rejects.toMatchObject({ status: 403 });
     await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'episode', id: 99, generation })).rejects.toMatchObject({ status: 404 });
-    const { token } = (await remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation })) as { token: string };
+    const { token } = (await remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation, mediaVersion })) as { token: string };
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 5, token });
     expect(db.logWatchTime).toHaveBeenCalled();
     // Saved copies don't use the PC, so they don't take a device slot.
+    remote.endRemoteSession(A.session);
     for (let i = 0; i < remote.MAX_REMOTE_STREAMS; i++) await play({ session: `p${i}`, device: 'x' });
-    await expect(remote.route(B, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation })).resolves.toMatchObject({ token: expect.any(String) });
+    await expect(remote.route(B, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation, mediaVersion })).resolves.toMatchObject({ token: expect.any(String) });
   });
 
   it('requires the current library generation for downloads and delayed viewing reports', async () => {
     const stale = { profile: 1, type: 'movie', id: 2, generation: 'library-previous' };
     await expect(remote.route(A, 'GET', '/profiles', {}, {})).resolves.toContainEqual(expect.objectContaining({ id: 1, generation }));
-    await expect(remote.route(A, 'POST', '/download', {}, stale)).rejects.toMatchObject({ status: 409 });
-    await expect(remote.route(A, 'POST', '/offline/start', {}, stale)).rejects.toMatchObject({ status: 409 });
-    await expect(remote.route(A, 'POST', '/progress', {}, { ...stale, time: 70, duration: 100, at: 1000 })).rejects.toMatchObject({ status: 409 });
+    await expect(remote.route(A, 'POST', '/download', {}, stale)).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, stale)).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, { ...stale, generation: undefined })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/progress', {}, { ...stale, time: 70, duration: 100, at: 1000 })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/progress', {}, { ...stale, generation: undefined, time: 70, duration: 100 })).rejects.toMatchObject({ status: 403 });
     expect(db.recordProgress).not.toHaveBeenCalled();
+  });
+
+  it('renews an idle saved-video session without reloading it', async () => {
+    const { mediaVersion } = (await download()) as import('../src/remote/types').RemoteDownload;
+    const saved = { profile: 1, type: 'movie', id: 2, generation, mediaVersion };
+    const { token } = (await remote.route(A, 'POST', '/offline/start', {}, saved)) as { token: string };
+    remote.sweepIdleStreams(Date.now() + remote.STREAM_IDLE_MS + 1);
+    const response = await remote.route(A, 'POST', '/progress', {}, { ...saved, token, offline: true, time: 40, duration: 100 });
+    expect(response).toMatchObject({ ok: true, blocked: null, token: expect.any(String) });
+    expect(response).not.toMatchObject({ token });
+    expect(db.recordProgress).toHaveBeenCalledWith('movie', 2, 40, 100, 1, expect.any(Number));
+    vi.mocked(db.recordProgress).mockClear();
+    remote.sweepIdleStreams(Date.now() + remote.STREAM_IDLE_MS + 1);
+    await expect(remote.route(A, 'POST', '/progress', {}, { ...saved, token, offline: true, unchanged: true, time: 40, duration: 100 })).resolves.toMatchObject({ token: expect.any(String) });
+    expect(db.recordProgress).not.toHaveBeenCalled();
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState({ profiles: [kid, locked] as never });
+    await expect(remote.route(A, 'POST', '/offline/start', {}, saved)).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/progress', {}, { ...saved, token, offline: true, time: 50, duration: 100 })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('does not apply a saved copy or delayed report after its title is rematched', async () => {
+    const { mediaVersion } = (await download()) as import('../src/remote/types').RemoteDownload;
+    const saved = { profile: 1, type: 'movie', id: 2, generation, mediaVersion };
+    mediaRows = mediaRows.map((row) => row.id === 2 ? { ...row, tmdb_id: 12345 } : row);
+    await expect(remote.route(A, 'POST', '/offline/start', {}, saved)).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/progress', {}, { ...saved, time: 75, duration: 100, at: 1000 })).rejects.toMatchObject({ status: 403 });
+    expect(db.recordProgress).not.toHaveBeenCalled();
+  });
+
+  it('rejects replaced source bytes even before the library scan changes its row', async () => {
+    const row = mediaRows[1];
+    const file = { size: row.file_size, mtime: row.file_mtime, fingerprint: 'original' };
+    vi.mocked(core.invoke).mockResolvedValueOnce([file]);
+    const { mediaVersion, sourceVersion } = (await download()) as import('../src/remote/types').RemoteDownload;
+    expect(sourceVersion).toBe(`${file.size}:original`);
+    vi.mocked(core.invoke).mockResolvedValueOnce([{ ...file, fingerprint: 'replacement' }]);
+    const saved = { profile: 1, type: 'movie', id: 2, generation, mediaVersion, sourceVersion };
+    await expect(remote.route(A, 'POST', '/offline/start', {}, saved)).rejects.toMatchObject({ status: 403 });
   });
 
   it('frees a cancelled preparation without releasing a later download', async () => {

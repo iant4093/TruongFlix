@@ -113,7 +113,7 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; convert?: boolean; operation?: string; lastTime?: number }
+  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number }
 >();
 
 type StreamReservation = { profile: number; operation?: string };
@@ -222,13 +222,14 @@ function revokeProfile(profile: number) {
 
 async function assertLibrary(generation: unknown) {
   if (typeof generation !== 'string' || generation !== await db.recoveryGeneration()) {
-    throw new ApiError(409, 'This save belongs to a different library. Open the profile again and download a new copy.');
+    // Older browser players also treat 403 as an explicit refusal and keep the local file closed.
+    throw new ApiError(403, 'This save belongs to a different library. Open the profile again and download a new copy.');
   }
 }
 
-function profileFor(caller: Caller, id: unknown, unlock: unknown): Profile {
+function profileFor(caller: Caller, id: unknown, unlock: unknown, missingStatus = 404): Profile {
   const profile = useLibraryStore.getState().profiles.find((p) => p.id === Number(id));
-  if (!profile) throw new ApiError(404, 'Unknown profile');
+  if (!profile) throw new ApiError(missingStatus, 'Unknown profile');
   if (profile.pin) {
     const entry = unlocked.get(caller.session)?.get(String(unlock ?? ''));
     if (!entry || entry.profile !== profile.id || entry.expires < Date.now() || entry.pin !== profile.pin) throw new ApiError(403, PROFILE_LOCKED);
@@ -250,18 +251,62 @@ function allowedTitle(items: MediaItem[], episodes: EpisodeRow[], type: 'movie' 
   return !!episode && items.some((i) => i.kind === 'tv' && i.id === episode.series_id);
 }
 
-/** Whether the profile may see a movie or an episode (via its show's rating), reading just that row. */
-async function allowedRow(profile: Profile, type: 'movie' | 'episode', id: number) {
+type MediaIdentity = {
+  certification: string | null;
+  file_path: string;
+  file_mtime: number;
+  file_size: number | null;
+  tmdb_id: number | null;
+  title: string;
+  series_tmdb_id?: number | null;
+  season_number?: number;
+  episode_number?: number;
+};
+
+async function mediaIdentity(type: 'movie' | 'episode', id: number) {
   if (!Number.isFinite(id)) return null;
   const conn = await db.getDb();
-  const rows = await conn.select<{ certification: string | null }[]>(
+  const [row] = await conn.select<MediaIdentity[]>(
     type === 'movie'
-      ? 'SELECT certification FROM movies WHERE id = $1'
-      : 'SELECT s.certification FROM episodes e JOIN tv_series s ON s.id = e.series_id WHERE e.id = $1',
+      ? 'SELECT certification, file_path, file_mtime, file_size, tmdb_id, title FROM movies WHERE id = $1'
+      : `SELECT s.certification, e.file_path, e.file_mtime, e.file_size, e.tmdb_episode_id AS tmdb_id, e.title,
+           s.tmdb_id AS series_tmdb_id, e.season_number, e.episode_number
+         FROM episodes e JOIN tv_series s ON s.id = e.series_id WHERE e.id = $1`,
     [id],
   );
-  if (!rows.length) return null;
-  return allowedForMaturity({ certification: rows[0].certification || null } as MediaItem, profile.maturity);
+  return row ?? null;
+}
+
+function allowsMedia(profile: Profile, media: MediaIdentity) {
+  return allowedForMaturity({ certification: media.certification || null } as MediaItem, profile.maturity);
+}
+
+async function mediaVersion(media: MediaIdentity) {
+  const identity = JSON.stringify([media.tmdb_id ?? media.title, media.series_tmdb_id, media.season_number, media.episode_number, media.file_mtime, media.file_size]);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+type SourceIdentity = { fingerprint: string | null; size: number; mtime: number };
+
+async function observeSource(path: string): Promise<SourceIdentity | null> {
+  const [file] = await invoke<(SourceIdentity | null)[]>('scan_file_identities', { paths: [path] }).catch(() => null) ?? [];
+  return file ?? null;
+}
+
+function sourceVersion(file: SourceIdentity | null) {
+  return file ? `${file.size}:${file.fingerprint ?? file.mtime}` : undefined;
+}
+
+const SAVE_CHANGED = 'This saved video no longer matches the library. Delete it and download it again.';
+
+async function assertMedia(media: MediaIdentity, version: unknown, file: unknown, verifySource: boolean) {
+  if (typeof version !== 'string' || version !== await mediaVersion(media)) throw new ApiError(403, SAVE_CHANGED);
+  if (verifySource && typeof file === 'string') {
+    // A disconnected drive does not prevent playing a saved copy of the verified catalog entry.
+    const current = sourceVersion(await observeSource(media.file_path));
+    if (current && current !== file) throw new ApiError(403, SAVE_CHANGED);
+  }
 }
 
 function ownedStream(token: unknown, caller: Caller) {
@@ -535,6 +580,9 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     plan.sid = null;
     plan.subtitle_file = registered;
   }
+  const media = await mediaIdentity(type, id);
+  if (!media || !allowsMedia(profile, media) || media.file_path !== row.file_path) throw new ApiError(404, 'Not found');
+  const version = await mediaVersion(media);
   check();
   const token = await registerStream(row.file_path, plan, caller.session);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
@@ -547,7 +595,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     releaseStream(token);
     throw e;
   }
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play' });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', mediaVersion: version });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
@@ -573,6 +621,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
   return {
     token,
+    mediaVersion: version,
     url: url.path,
     offset: url.offset,
     duration,
@@ -618,6 +667,13 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
   if (downloadBlockingPlayback(row.file_path, useLibraryStore.getState().torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
   if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
+  const media = await mediaIdentity(type, id);
+  if (!media || !allowsMedia(profile, media) || media.file_path !== row.file_path) throw new ApiError(404, 'Not found');
+  const version = await mediaVersion(media);
+  const observed = await observeSource(row.file_path);
+  if (observed && (observed.mtime !== media.file_mtime || (media.file_size != null && observed.size !== media.file_size))) {
+    throw new ApiError(409, 'This file changed. Wait for the PC library to finish scanning and try again.');
+  }
   check();
 
   const { options, quality } = planDownload(row, requested);
@@ -637,6 +693,8 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   const { title: titleText, subtitle, stinger, itemKey } = describe(row, type, items, bySeries);
   return {
     token,
+    mediaVersion: version,
+    sourceVersion: sourceVersion(observed),
     url: path,
     mode: convert ? 'convert' : 'file',
     mime: convert ? 'video/mp4' : mimeFor(row.file_path),
@@ -668,28 +726,61 @@ async function downloadProgress(caller: Caller, token: unknown): Promise<RemoteD
  * Watching a saved copy while the PC is reachable: the same limit and rating checks, and a token
  * so `/progress` credits the watch time.
  */
-async function offlineStart(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number) {
-  rateLimit(caller, 'offline', 20, 60_000);
+async function authorizeOffline(profile: Profile) {
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   if (profile.daily_limit || profile.bedtime) throw new ApiError(403, 'Downloads aren’t available on profiles with a daily limit or bedtime.');
-  const allowed = await allowedRow(profile, type, id);
-  if (allowed === false) throw new ApiError(403, 'This title is restricted on this profile.');
-  if (allowed == null) throw new ApiError(404, 'Not found');
-  if (!samePermissions(profile, useLibraryStore.getState().profiles.find((p) => p.id === profile.id))) throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
-  replaceOwn(caller, 'offline');
-  const token = key();
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'offline' });
-  return { token };
 }
 
-async function progress(caller: Caller, profile: Profile, body: { type: 'movie' | 'episode'; id: number; time: number; duration: number; watched?: number; token?: string; at?: number; generation?: string }) {
-  if (body.at != null || body.generation != null) await assertLibrary(body.generation);
+function offlineGrant(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, version: string, reuse = false) {
+  if (!samePermissions(profile, useLibraryStore.getState().profiles.find((p) => p.id === profile.id))) throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
+  if (reuse) {
+    for (const [token, session] of sessions) {
+      if (session.kind === 'offline' && session.session === caller.session && session.profile === profile.id
+        && session.type === type && session.id === id && session.mediaVersion === version) return token;
+    }
+  } else replaceOwn(caller, 'offline');
+  const token = key();
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'offline', mediaVersion: version });
+  return token;
+}
+
+async function offlineStart(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, version: unknown, file: unknown) {
+  rateLimit(caller, 'offline', 20, 60_000);
+  await authorizeOffline(profile);
+  const media = await mediaIdentity(type, id);
+  if (!media) throw new ApiError(404, 'Not found');
+  if (!allowsMedia(profile, media)) throw new ApiError(403, 'This title is restricted on this profile.');
+  await assertMedia(media, version, file, true);
+  return { token: offlineGrant(caller, profile, type, id, String(version)) };
+}
+
+async function progress(caller: Caller, profile: Profile, body: { type: 'movie' | 'episode'; id: number; time: number; duration: number; watched?: number; token?: string; at?: number; generation?: string; mediaVersion?: string; sourceVersion?: string; offline?: boolean; unchanged?: boolean }) {
+  const localPlayback = body.offline === true && body.at == null;
+  let stream = ownedStream(body.token, caller);
+  if (!stream || body.at != null || body.generation != null || localPlayback) await assertLibrary(body.generation);
   const type = body.type === 'episode' ? 'episode' : 'movie';
   const id = Number(body.id);
-  const stream = ownedStream(body.token, caller);
-  if (body.token && !stream) throw new ApiError(403, 'This playback session ended. Open the title again.');
-  if (!(await allowedRow(profile, type, id))) throw new ApiError(404, 'Not found');
+  if (body.token && !stream && !localPlayback) throw new ApiError(403, 'This playback session ended. Open the title again.');
+  if (stream && (stream.profile !== profile.id || stream.type !== type || stream.id !== id || stream.kind === 'download')) {
+    throw new ApiError(403, 'This playback session ended. Open the title again.');
+  }
+  const media = await mediaIdentity(type, id);
+  if (!media) throw new ApiError(404, 'Not found');
+  if (!allowsMedia(profile, media)) throw new ApiError(localPlayback ? 403 : 404, 'This title is restricted on this profile.');
+  const version = body.mediaVersion ?? stream?.mediaVersion;
+  await assertMedia(media, version, body.sourceVersion, !stream);
+  let renewed: string | undefined;
+  if (!stream && localPlayback) {
+    rateLimit(caller, 'offline', 20, 60_000);
+    await authorizeOffline(profile);
+    renewed = offlineGrant(caller, profile, type, id, String(version), true);
+    stream = ownedStream(renewed, caller);
+  }
+  if (!samePermissions(profile, useLibraryStore.getState().profiles.find((p) => p.id === profile.id))) {
+    throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
+  }
+  if (stream && sessions.get(renewed ?? String(body.token)) !== stream) throw new ApiError(403, 'This playback session ended. Open the title again.');
   const time = Math.max(0, Number(body.time) || 0);
   const duration = Math.max(0, Number(body.duration) || 0);
   // Progress saved offline arrives later, stamped with when it happened: it never replaces anything
@@ -701,7 +792,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   // saving it undid whatever happened since (finishing the film on the PC un-finished it).
   const sameTitle = !!stream && stream.profile === profile.id && stream.type === type && stream.id === id;
   const still = sameTitle && stream!.lastTime != null && Math.abs(time - stream!.lastTime) < 1;
-  if (!still) {
+  if (!still && !(localPlayback && body.unchanged === true)) {
     const outcome = await db.recordProgress(type, id, time, duration, profile.id, at);
     if (outcome !== 'ignored' && useLibraryStore.getState().activeProfile?.id === profile.id) {
       useLibraryStore.getState().patchProgress(type, id, time, duration, undefined, at);
@@ -721,7 +812,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
     stream.lastProgress = now;
     stream.lastSeen = now;
     // A paused browser fetches nothing: its reports keep the PC from expiring the stream.
-    void invoke('stream_touch', { token: body.token }).catch(() => {});
+    if (stream.kind === 'play') void invoke('stream_touch', { token: body.token }).catch(() => {});
   }
   body = { ...body, type, id, watched };
   if (body.watched && body.watched > 0) {
@@ -731,7 +822,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   const st = await limitStatus(profile);
   // A limit reached during playback stops the stream here too, not just in the browser.
   if (st.blocked) for (const [token, s] of [...sessions]) if (s.profile === profile.id) stopStream(token);
-  return { ok: true, blocked: st.blocked ? blockedMessage(profile, st.blocked) : null };
+  return { ok: true, blocked: st.blocked ? blockedMessage(profile, st.blocked) : null, ...(renewed && { token: renewed }) };
 }
 
 async function unlock(caller: Caller, body: Record<string, unknown>) {
@@ -914,7 +1005,7 @@ async function liveOnPc(caller: Caller, profile: Profile, playlistId: string, ch
 }
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
-  const p = () => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key);
+  const p = (missingStatus = 404) => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, missingStatus);
   if (method === 'GET' && path === '/profiles') {
     const generation = await db.recoveryGeneration();
     return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime, generation }));
@@ -946,7 +1037,7 @@ export async function route(caller: Caller, method: string, path: string, query:
   }
   if (method === 'POST' && path === '/offline/start') {
     await assertLibrary(body.generation);
-    return offlineStart(caller, p(), parseType(body.type), Number(body.id));
+    return offlineStart(caller, p(403), parseType(body.type), Number(body.id), body.mediaVersion, body.sourceVersion);
   }
   if (method === 'POST' && path === '/seek') {
     const s = ownedStream(body.token, caller);
@@ -961,7 +1052,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     const url = await streamUrl(String(body.token), Math.max(0, Number(body.time) || 0));
     return { url: url.path, offset: url.offset };
   }
-  if (method === 'POST' && path === '/progress') return progress(caller, p(), body as never);
+  if (method === 'POST' && path === '/progress') return progress(caller, p(403), body as never);
   if (method === 'POST' && path === '/mylist') {
     const profile = p();
     const kind = body.kind === 'tv' ? 'tv' : 'movie';

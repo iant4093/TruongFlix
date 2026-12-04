@@ -93,6 +93,7 @@ export default function RemotePlayer({
   const [stream, setStream] = useState<RemoteStream | null>(null);
   /** Where playback last was (seconds into the title), for saving after the video element is gone. */
   const lastPos = useRef<number | null>(null);
+  const lastOfflineReport = useRef<{ load: number; position: number } | null>(null);
   const [offset, setOffset] = useState(0);
   const [time, setTime] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
@@ -265,9 +266,17 @@ export default function RemotePlayer({
       setError('This save belongs to a different library. Download a new copy.');
       return null;
     }
+    if (!offline.mediaVersion) {
+      setLoading(false);
+      setError('This saved copy could not be verified. Delete it and download it again.');
+      return null;
+    }
     try {
       // A few seconds at most: away from home the PC can't answer, and a saved copy should just play.
-      const { token } = await api<{ token: string }>('/offline/start', { body: { ...base, type: offline.type, id: offline.mediaId, generation: offline.generation }, timeout: 4000 });
+      const { token } = await api<{ token: string }>('/offline/start', {
+        body: { ...base, type: offline.type, id: offline.mediaId, generation: offline.generation, mediaVersion: offline.mediaVersion, sourceVersion: offline.sourceVersion },
+        timeout: 4000,
+      });
       if (!mounted.current || seq !== loadSeq.current) {
         void api('/stop', { body: { token } }).catch(() => {});
         return null;
@@ -301,6 +310,7 @@ export default function RemotePlayer({
     const resume = start ?? (offline.position > 0 && offline.position < offline.duration - 30 ? offline.position : 0);
     const s: RemoteStream = {
       token: streamToken.current ?? '',
+      mediaVersion: offline.mediaVersion,
       url: blobUrl.current,
       offset: 0,
       duration: offline.duration,
@@ -401,7 +411,7 @@ export default function RemotePlayer({
 
   const report = useCallback(
     async (final = false) => {
-      if (!stream || !duration || (!final && leaving.current)) return;
+      if (!stream || !duration || (!final && (leaving.current || loadBusy.current))) return;
       const at = Date.now();
       const load = loadSeq.current;
       const token = streamToken.current;
@@ -410,6 +420,10 @@ export default function RemotePlayer({
       // On the way out the video element may already be gone: the last known place is used then.
       const cur = video.current ? offset + video.current.currentTime : lastPos.current;
       if (cur == null) return;
+      const mediaVersion = offline?.mediaVersion ?? stream.mediaVersion;
+      const generation = who.profile.generation;
+      const last = lastOfflineReport.current;
+      const unchanged = !!offline && last?.load === load && Math.abs(last.position - cur) < 1;
       if (offline) void savePosition(offline, cur).catch(() => {});
       const stopPlayback = (message: string) => {
         if (final || !mounted.current || leaving.current || load !== loadSeq.current || token !== streamToken.current) return;
@@ -425,21 +439,26 @@ export default function RemotePlayer({
         setError(message);
       };
       let denied = false;
-      const res = await api<{ blocked: string | null }>('/progress', {
-        body: { ...base, type: target.type, id: target.id, time: cur, duration, watched: seconds, token, generation: offline?.generation },
+      const res = await api<{ blocked: string | null; token?: string }>('/progress', {
+        body: { ...base, type: target.type, id: target.id, time: cur, duration, watched: seconds, token, generation: offline || !token ? generation : undefined, mediaVersion, sourceVersion: offline?.sourceVersion, offline: !!offline, unchanged },
         keepalive: final,
       }).catch((error: unknown) => {
         denied = error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500 && error.status !== 429);
         // A verified save can still play if the PC has since removed the title.
-        const removedCopy = offline && !token && error instanceof ApiStatusError && error.status === 404;
+        const removedCopy = offline && error instanceof ApiStatusError && error.status === 404;
         if (denied && !removedCopy) stopPlayback(errorMessage(error));
         return null;
       });
       // Saved copies keep their place for the PC until it can be reached again.
-      if ((offline || final) && !res && !denied && who.profile.generation) {
-        void queueProgress({ generation: who.profile.generation, profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, at);
+      if ((offline || final) && !res && !denied && generation && mediaVersion) {
+        void queueProgress({ generation, mediaVersion, sourceVersion: offline?.sourceVersion, profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, at);
       }
+      if (offline && res && !res.blocked && load === loadSeq.current) lastOfflineReport.current = { load, position: cur };
       if (res?.blocked) stopPlayback(res.blocked);
+      else if (res?.token) {
+        if (!final && mounted.current && !leaving.current && load === loadSeq.current && token === streamToken.current) streamToken.current = res.token;
+        else if (res.token !== streamToken.current) void api('/stop', { body: { token: res.token }, keepalive: true }).catch(() => {});
+      }
     },
     [stream, offset, duration, target.type, target.id, offline, base.profile, base.key, who.profile.generation],
   );

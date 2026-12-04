@@ -180,6 +180,7 @@ export interface RemoteQualities {
 
 export interface RemoteStream {
   token: string;
+  mediaVersion?: string;
   /** Relative URL on the TruongFlix server. */
   url: string;
   /** Media time where the stream starts (0 for direct & VOD HLS). */
@@ -207,6 +208,8 @@ export interface RemoteStream {
 /** A file prepared on the PC for saving in the browser. */
 export interface RemoteDownload {
   token: string;
+  mediaVersion?: string;
+  sourceVersion?: string;
   /** Relative URL of the bytes, fetched with byte ranges. */
   url: string;
   /** 'file': the original file; 'convert': an MP4 the PC converts first (poll `/download/status`). */

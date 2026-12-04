@@ -85,6 +85,8 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     dl = reused
       ? {
           token: kept!.token,
+          mediaVersion: item.mediaVersion,
+          sourceVersion: item.sourceVersion,
           url: kept!.url,
           mode: 'convert',
           mime: item.mime,
@@ -128,12 +130,23 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
       item = next;
       deps.onChange(item);
     };
-    const keep = item.bytes > 0 && ((item.mode === 'file' && dl.mode === 'file') || reused)
+    const fileChanged = async () => {
+      await reset();
+      // The grant describes the version seen before the first range. Get a fresh grant before
+      // saving bytes from a replacement, even if the old URL still responds.
+      if (!item.mediaVersion) return null;
+      stop();
+      return save({ state: 'paused', job: null, error: 'The file changed on the PC. Resume to download the new copy.' });
+    };
+    const keep = item.bytes > 0 && item.mediaVersion === dl.mediaVersion && item.sourceVersion === dl.sourceVersion
+      && ((item.mode === 'file' && dl.mode === 'file') || reused)
       && await store.contiguousSize(item.id, item.chunks) === item.bytes;
     if (!keep) await reset();
     await save({
       job: dl.mode === 'convert' ? { token: dl.token, url: dl.url } : null,
       mode: dl.mode,
+      mediaVersion: dl.mediaVersion,
+      sourceVersion: dl.sourceVersion,
       mime: dl.mime,
       quality: dl.quality,
       itemKey: dl.itemKey ?? item.itemKey,
@@ -193,7 +206,8 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         const changedSize = /^bytes\s+\*\/(\d+)$/i.exec(contentRange ?? '');
         if (res.status === 416 && item.bytes > 0 && changedSize && Number(changedSize[1]) !== item.total) {
           await res.body?.cancel().catch(() => {});
-          await reset();
+          const paused = await fileChanged();
+          if (paused) return paused;
           continue;
         }
         if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
@@ -203,7 +217,8 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           || (dl.mode === 'file' && item.validator !== validator))) {
           // The file on the PC changed: start over.
           await res.body?.cancel().catch(() => {});
-          await reset();
+          const paused = await fileChanged();
+          if (paused) return paused;
           continue;
         }
         if (item.total == null) {
@@ -542,7 +557,7 @@ export async function flushProgress() {
     for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
     for (const p of [...pendingQueue].sort((a, b) => a.at - b.at)) {
       try {
-        await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at, generation: p.generation } });
+        await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at, generation: p.generation, mediaVersion: p.mediaVersion, sourceVersion: p.sourceVersion } });
       } catch (e) {
         if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) break; // still offline, or busy
         if (e.status === 403 && e.message === PROFILE_LOCKED) continue; // kept: sent once unlocked again

@@ -17,6 +17,8 @@ export interface OfflineItem {
   /** Namespaced to the library that assigned the profile and title IDs. */
   id: string;
   generation?: string;
+  mediaVersion?: string;
+  sourceVersion?: string;
   profile: number;
   /** Unlock key for a PIN-protected profile, at the time of saving. */
   profileKey?: string;
@@ -57,6 +59,8 @@ export interface OfflineItem {
 export interface PendingProgress {
   key: string;
   generation?: string;
+  mediaVersion?: string;
+  sourceVersion?: string;
   profile: number;
   profileKey?: string;
   type: 'movie' | 'episode';
@@ -68,7 +72,8 @@ export interface PendingProgress {
 }
 
 export const downloadId = (profile: number, type: 'movie' | 'episode', id: number, generation?: string) => `${generation ? `${generation}:` : ''}${profile}:${type}:${id}`;
-export const progressKey = (p: { generation?: string; profile: number; type: 'movie' | 'episode'; id: number }) => downloadId(p.profile, p.type, p.id, p.generation);
+export const progressKey = (p: Pick<PendingProgress, 'generation' | 'profile' | 'type' | 'id' | 'mediaVersion' | 'sourceVersion'>) =>
+  `${downloadId(p.profile, p.type, p.id, p.generation)}${p.mediaVersion ? `:${p.mediaVersion}` : ''}${p.sourceVersion ? `:${p.sourceVersion}` : ''}`;
 
 export function newItem(fields: Pick<OfflineItem, 'generation' | 'profile' | 'profileKey' | 'type' | 'mediaId' | 'title' | 'subtitle' | 'requested'> & { itemKey?: string | null }): OfflineItem {
   return {
