@@ -37,6 +37,7 @@ const UTP_LINK_MTU: usize = 1400;
 const IPV6_PROBE_TARGETS: [&str; 2] = ["[2606:4700:4700::1111]:443", "[2001:4860:4860::8888]:443"];
 const SETTINGS_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 const NETWORK_RECHECK_INTERVAL: Duration = Duration::from_secs(120);
+const MAGNET_METADATA_LIMIT: Duration = Duration::from_secs(120);
 /// VPN tunnels add latency and jitter, so give peers longer before treating them as dead, and send
 /// keep-alives often enough that the tunnel's NAT does not forget idle connections.
 const PEER_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -915,6 +916,11 @@ impl TorrentManager {
         // Keep restarts serialized with Add, delete and cancellation so a new magnet cannot start
         // on a session about to stop.
         let _transfers = self.pending_file_deletes.lock().await;
+        self.reconcile_session_locked(check_network).await
+    }
+
+    /// Called only while the transfer mutation lock is held.
+    async fn reconcile_session_locked(&self, check_network: bool) -> Result<Option<u16>, String> {
         let mut guard = self.session.lock().await;
         let cfg = self.config.read().await.clone();
         let applied = self.applied_config.lock().unwrap().clone();
@@ -1302,6 +1308,9 @@ impl TorrentManager {
             return Err("Retry deleting this torrent's remaining files, or remove the transfer while keeping its files, before adding it again.".into());
         }
 
+        // If this is a retry after discovery failed, use the latest settings even when the
+        // background reconciliation tick has not run yet.
+        self.reconcile_session_locked(false).await?;
         let session = self.ensure_session().await?;
         let listen_port = session.listen_addr().map(|a| a.port());
         let cache_dir = self.stream_cache_root().await.join(&info_hash);
@@ -1358,6 +1367,7 @@ impl TorrentManager {
             output_folder: Some(target_dir_str.clone()),
             initial_peers,
             sequential: Some(req.is_stream),
+            magnet_metadata_timeout: Some(MAGNET_METADATA_LIMIT),
             ..Default::default()
         };
 
@@ -2606,6 +2616,35 @@ mod tests {
         assert_eq!(mgr.applied_config.lock().unwrap().as_ref(), Some(&desired));
         assert!(!Arc::ptr_eq(&mgr.ensure_session().await.unwrap(), &session));
         mgr.ensure_session().await.unwrap().stop().await;
+    }
+
+    #[tokio::test]
+    async fn stalled_magnet_expires_before_registering_a_transfer() {
+        let root = tempfile::tempdir().unwrap();
+        let mgr = TorrentManager::new(root.path().to_path_buf());
+        let settings = TorrentEngineConfig {
+            enable_dht: false,
+            enable_upnp: false,
+            enable_lsd: false,
+            disable_trackers: true,
+            ..Default::default()
+        };
+        let session = mgr.start_session(&settings, true).await.unwrap();
+        // The local peer accepts connections at the TCP layer and never sends metadata.
+        let peer = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let hash = "cab507494d02ebb1178b38f2e9d7be299c86b862";
+        let result = session.add_torrent(
+            AddTorrent::from_url(format!("magnet:?xt=urn:btih:{hash}")),
+            Some(AddTorrentOptions {
+                initial_peers: Some(vec![peer.local_addr().unwrap()]),
+                magnet_metadata_timeout: Some(Duration::from_millis(100)),
+                ..Default::default()
+            }),
+        ).await;
+        let Err(error) = result else { panic!("stalled magnet unexpectedly completed") };
+        assert!(error.to_string().contains("Timed out fetching magnet metadata"));
+        assert!(session.get(TorrentIdOrHash::Hash(hash.parse().unwrap())).is_none());
+        session.stop().await;
     }
 
     #[tokio::test]

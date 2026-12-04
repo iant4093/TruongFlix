@@ -450,11 +450,16 @@ const POST_ACTION_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// Left in a game folder that TruongFlix's install created.
 const CREATED_MARKER: &str = ".truongflix-installed";
 
-/// Windows installer products may succeed but require a reboot before use.
-fn prerequisite_restart(code: Option<i32>) -> Option<bool> {
-    match code {
+/// Returns whether the installed prerequisite needs a reboot. Modern Visual C++ packages
+/// deliberately reject an older version when a binary-compatible newer runtime is present.
+fn prerequisite_restart(filename: &Path, code: Option<i32>) -> Option<bool> {
+    match code.map(|code| code as u32) {
         Some(0) => Some(false),
         Some(1641 | 3010) => Some(true),
+        Some(1638 | 0x80070666) if filename.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+            ["vc_redist.x86.exe", "vc_redist.x64.exe", "vc_redist.arm64.exe"]
+                .iter().any(|package| name.eq_ignore_ascii_case(package))
+        }) => Some(false),
         _ => None,
     }
 }
@@ -484,7 +489,7 @@ fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<
             automation::hide(hwnd);
         }
         match child.try_wait() {
-            Ok(Some(status)) => return prerequisite_restart(status.code())
+            Ok(Some(status)) => return prerequisite_restart(&action.filename, status.code())
                 .ok_or_else(|| format!("{} returned {status}", action.label)),
             Ok(None) => {}
             Err(error) => return Err(format!("Could not verify {}: {error}", action.label)),
@@ -767,11 +772,23 @@ mod tests {
 
     #[test]
     fn prerequisite_exit_codes_distinguish_restarts_and_failures() {
-        assert_eq!(prerequisite_restart(Some(0)), Some(false));
-        assert_eq!(prerequisite_restart(Some(3010)), Some(true));
-        assert_eq!(prerequisite_restart(Some(1641)), Some(true));
-        assert_eq!(prerequisite_restart(Some(1603)), None);
-        assert_eq!(prerequisite_restart(None), None);
+        let installer = Path::new("DXSETUP.exe");
+        assert_eq!(prerequisite_restart(installer, Some(0)), Some(false));
+        assert_eq!(prerequisite_restart(installer, Some(3010)), Some(true));
+        assert_eq!(prerequisite_restart(installer, Some(1641)), Some(true));
+        assert_eq!(prerequisite_restart(installer, Some(1603)), None);
+        assert_eq!(prerequisite_restart(installer, None), None);
+    }
+
+    #[test]
+    fn compatible_newer_visual_cpp_runtime_satisfies_the_prerequisite() {
+        let newer_runtime = 0x80070666u32 as i32;
+        let redist = Path::new("VC_redist.x64.exe");
+        assert_eq!(prerequisite_restart(redist, Some(newer_runtime)), Some(false));
+        assert_eq!(prerequisite_restart(redist, Some(1638)), Some(false));
+        assert_eq!(prerequisite_restart(redist, Some(1603)), None);
+        assert_eq!(prerequisite_restart(Path::new("setup.msi"), Some(1638)), None);
+        assert_eq!(prerequisite_restart(Path::new("vcredist_x64.exe"), Some(newer_runtime)), None);
     }
 
     #[test]

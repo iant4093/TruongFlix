@@ -295,6 +295,10 @@ pub struct AddTorrentOptions {
     /// TruongFlix patch: download pieces in file order (default) or rarest-first when false.
     #[serde(default)]
     pub sequential: Option<bool>,
+
+    /// TruongFlix patch: bound discovery before a magnet creates a managed torrent.
+    #[serde(skip)]
+    pub magnet_metadata_timeout: Option<Duration>,
 }
 
 pub struct ListOnlyResponse {
@@ -1259,9 +1263,13 @@ impl Session {
                     let peer_rx = make_peer_rx().context(
                         "no known way to resolve peers (no DHT, no trackers, no initial_peers)",
                     )?;
-                    let resolved_magnet = self
-                        .resolve_magnet(info_hash, peer_rx, &trackers, opts.peer_opts)
-                        .await?;
+                    let resolve = self.resolve_magnet(info_hash, peer_rx, &trackers, opts.peer_opts);
+                    let resolved_magnet = match opts.magnet_metadata_timeout {
+                        Some(timeout) => tokio::time::timeout(timeout, resolve)
+                            .await
+                            .context("Timed out fetching magnet metadata. Check peer discovery settings and try again.")??,
+                        None => resolve.await?,
+                    };
 
                     // Add back seen_peers into the peer stream, as we consumed some peers
                     // while resolving the magnet.
