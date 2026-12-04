@@ -27,7 +27,14 @@ interface HelperEvent {
   percent?: number;
   status?: string;
   message?: string;
-  cancelled?: boolean;
+}
+
+interface InstallerResult {
+  ok: boolean;
+  cancelled: boolean;
+  warning?: string | null;
+  restartRequired?: boolean;
+  cleanupPending?: boolean;
 }
 
 interface VerifyProgress { doneBytes: number; totalBytes: number; filesDone: number; filesTotal: number; current: string }
@@ -125,13 +132,15 @@ async function forgetInstallerJob(id: number, job: string) {
 async function reconnectInstaller(game: LibraryGame, id: string) {
   setJob(game.id, { jobId: id, phase: 'starting', percent: null, status: 'Checking the previous Windows installer…' });
   try {
-    const finished = await invoke<boolean | null>('games_previous_job', { jobId: id });
-    if (game.status === 'uninstalling') {
-      if (finished) await finishUninstall(game);
-      else await patchGame(game.id, { status: 'installed', error: 'Uninstall did not finish. Try again.' });
-    } else if ((finished || game.status === 'verifying') && game.installDir) {
+    const finished = await invoke<InstallerResult | null>('games_previous_job', { jobId: id });
+    if (game.status === 'uninstalling' || game.status === 'uninstall_cleanup') {
+      if (finished?.ok) await finishUninstall(game, finished);
+      else if (game.status === 'uninstalling') {
+        await patchGame(game.id, { status: 'installed', error: 'Uninstall did not finish. Try again.' });
+      }
+    } else if ((finished?.ok || game.status === 'verifying') && game.installDir) {
       const info = await inspectInstaller(game.id).catch(() => null);
-      await finishInstall(game, id, game.installDir, info);
+      await finishInstall(game, id, game.installDir, info, finished);
     } else {
       await patchGame(game.id, { status: 'install_failed', error: 'The previous installation stopped. Install again to finish.' });
     }
@@ -154,7 +163,7 @@ export function initGames(): Promise<void> {
     const interrupted = activeInstallerJobs();
     for (const g of games) {
       const job = interrupted[g.id];
-      if (job && (g.status === 'installing' || g.status === 'verifying' || g.status === 'uninstalling')) {
+      if (job && (g.status === 'installing' || g.status === 'verifying' || g.status === 'uninstalling' || g.status === 'uninstall_cleanup')) {
         void reconnectInstaller(g, job);
       } else if (job) {
         void forgetInstallerJob(g.id, job);
@@ -318,7 +327,6 @@ export function missingOptionalFor(game: LibraryGame): string[] {
 
 const jobOwners = new Map<string, number>();
 const jobErrors = new Map<string, string>();
-const jobCancelled = new Set<string>();
 
 function onHelperEvent(jobId: string, event: HelperEvent) {
   const gameId = jobOwners.get(jobId);
@@ -330,8 +338,6 @@ function onHelperEvent(jobId: string, event: HelperEvent) {
     setJob(gameId, { jobId, phase: current?.phase ?? 'installing', percent: event.percent ?? null, status: event.status ?? '' });
   } else if (event.type === 'error' && event.message) {
     jobErrors.set(jobId, event.message);
-  } else if (event.type === 'done' && event.cancelled) {
-    jobCancelled.add(jobId);
   }
 }
 
@@ -393,9 +399,9 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
     rememberInstallerJob(gameId, jobId);
     await patchGame(gameId, { status: 'installing', choices, installDir: choices.installDir, error: null });
 
-    const ok = await invoke<boolean>('games_install', { jobId, gameId, job });
-    if (!ok) {
-      if (jobCancelled.has(jobId)) {
+    const result = await invoke<InstallerResult>('games_install', { jobId, gameId, job });
+    if (!result.ok) {
+      if (result.cancelled) {
         await patchGame(gameId, { status: 'downloaded', installDir: null, error: null });
         toast(`Canceled installing “${game.title}”`, 'info');
       } else {
@@ -404,49 +410,80 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
       return;
     }
 
-    await finishInstall(game, jobId, choices.installDir, info);
+    await finishInstall(game, jobId, choices.installDir, info, result);
   } catch (e) {
-    await patchGame(gameId, { status: game.installDir && game.status === 'installed' ? 'installed' : 'install_failed', error: String(e) });
+    await patchGame(gameId, { status: game.status === 'installed' ? 'installed' : 'install_failed', installDir: game.installDir, error: errorMessage(e) });
     throw e;
   } finally {
     await forgetInstallerJob(gameId, jobId);
     setJob(gameId, null);
     jobOwners.delete(jobId);
     jobErrors.delete(jobId);
-    jobCancelled.delete(jobId);
   }
 }
 
-async function finishInstall(game: LibraryGame, jobId: string, installDir: string, info: InstallerInfo | null) {
+async function finishInstall(game: LibraryGame, jobId: string, installDir: string, info: InstallerInfo | null, outcome?: InstallerResult | null) {
   const gameId = game.id;
+  const prerequisiteFailure = outcome?.warning;
+  if (prerequisiteFailure) {
+    const error = `The game files were installed. A prerequisite needs repair: ${prerequisiteFailure} The installer was kept.`;
+    await patchGame(gameId, { status: 'install_failed', error });
+    toast(error, 'error');
+    return;
+  }
   setJob(gameId, { jobId, phase: 'verifying', percent: 0, status: 'Checking installed files…' });
   await patchGame(gameId, { status: 'verifying' });
-  const result = await invoke<VerifyResult>('games_verify', { jobId, installDir: installDir });
+  let result: VerifyResult;
+  try {
+    result = await invoke<VerifyResult>('games_verify', { jobId, installDir });
+  } catch (e) {
+    const error = `${errorMessage(e)} The installer was kept.`;
+    await patchGame(gameId, { status: 'verify_failed', error });
+    toast(error, 'error');
+    return;
+  }
   const bad = [...result.mismatched.map((f) => `${f} (damaged)`), ...result.missing.map((f) => `${f} (missing)`)];
+  useGamesStore.setState((s) => ({ verifyFailures: { ...s.verifyFailures, [gameId]: bad } }));
 
   setJob(gameId, { jobId, phase: 'finishing', percent: null, status: 'Finishing up…' });
   const exePath = await findGameExe(info, installDir);
   const sizeBytes = await invoke<number>('games_folder_size', { dir: installDir }).catch(() => null);
-  if (bad.length) {
-    useGamesStore.setState((s) => ({ verifyFailures: { ...s.verifyFailures, [gameId]: bad } }));
-    await patchGame(gameId, {
-      status: 'verify_failed',
-      exePath,
-      sizeBytes,
-      installedAt: new Date().toISOString(),
-      error: `${bad.length} file${bad.length === 1 ? '' : 's'} didn't match. The installer was kept so you can reinstall.`,
-    });
-    toast(`“${game.title}” installed, but some files didn't verify.`, 'error');
+  const installedAt = game.installedAt ?? new Date().toISOString();
+  if (bad.length || !exePath) {
+    const error = bad.length
+      ? `${bad.length} file${bad.length === 1 ? '' : 's'} didn’t match. The installer was kept so you can reinstall.`
+      : 'The game program couldn’t be found. Check the install folder or choose the program. The installer was kept.';
+    await patchGame(gameId, { status: 'verify_failed', exePath, sizeBytes, installedAt, error });
+    toast(error, 'error');
     return;
   }
-  await patchGame(gameId, { status: 'installed', exePath, sizeBytes, installedAt: new Date().toISOString(), error: null });
+  const restart = outcome?.restartRequired ? 'Restart Windows to finish installing the game’s prerequisites.' : null;
+  await patchGame(gameId, { status: 'installed', exePath, sizeBytes, installedAt, error: restart });
   if (game.deleteInstaller) {
     await removeInstaller(gameById(gameId) ?? game).catch((e) => {
       toast(`Couldn’t delete the installer. Retry from this game’s details. ${errorMessage(e)}`, 'error');
     });
   }
   await refresh();
-  toast(`“${game.title}” is ready to play${result.available ? ' — all files verified' : ''}.`, 'success');
+  if (restart) toast(restart, 'info');
+  else toast(`“${game.title}” is ready to play${result.available ? ' — all files verified' : ''}.`, 'success');
+}
+
+export async function retryInstallVerification(gameId: number) {
+  const game = gameById(gameId);
+  if (!game?.installDir || game.status !== 'verify_failed' || useGamesStore.getState().jobs[gameId]) return;
+  const jobId = newJobId(gameId);
+  jobOwners.set(jobId, gameId);
+  rememberInstallerJob(gameId, jobId);
+  setJob(gameId, { jobId, phase: 'starting', percent: null, status: 'Checking installed files…' });
+  try {
+    const info = await inspectInstaller(gameId).catch(() => null);
+    await finishInstall(game, jobId, game.installDir, info);
+  } finally {
+    await forgetInstallerJob(gameId, jobId);
+    setJob(gameId, null);
+    jobOwners.delete(jobId);
+  }
 }
 
 export async function cancelJob(gameId: number) {
@@ -581,15 +618,15 @@ export async function uninstallGame(gameId: number) {
   setJob(gameId, { jobId, phase: 'uninstalling', percent: null, status: 'Waiting for Windows permission…' });
   try {
     rememberInstallerJob(gameId, jobId);
-    await patchGame(gameId, { status: 'uninstalling' });
-    const ok = await invoke<boolean>('games_uninstall', { jobId, gameId });
-    if (!ok) {
-      await patchGame(gameId, { status: 'installed', error: jobErrors.get(jobId) ?? 'Uninstall did not finish.' });
+    if (game.status !== 'uninstall_cleanup') await patchGame(gameId, { status: 'uninstalling' });
+    const result = await invoke<InstallerResult>('games_uninstall', { jobId, gameId });
+    if (!result.ok) {
+      await patchGame(gameId, { status: game.status, error: jobErrors.get(jobId) ?? 'Uninstall did not finish.' });
       return;
     }
-    await finishUninstall(game);
+    await finishUninstall(game, result);
   } catch (e) {
-    await patchGame(gameId, { status: 'installed', error: String(e) });
+    await patchGame(gameId, { status: game.status, error: errorMessage(e) });
     throw e;
   } finally {
     await forgetInstallerJob(gameId, jobId);
@@ -599,8 +636,14 @@ export async function uninstallGame(gameId: number) {
   }
 }
 
-async function finishUninstall(game: LibraryGame) {
+async function finishUninstall(game: LibraryGame, result: InstallerResult) {
   const gameId = game.id;
+  if (result.cleanupPending) {
+    const error = result.warning ?? 'The game was uninstalled. Retry deleting the remaining files.';
+    await patchGame(gameId, { status: 'uninstall_cleanup', exePath: null, sizeBytes: null, installedAt: null, error });
+    toast(error, 'error');
+    return;
+  }
   if (game.installerDir) {
     await patchGame(gameId, { status: 'downloaded', installDir: null, exePath: null, sizeBytes: null, installedAt: null, error: null });
   } else {

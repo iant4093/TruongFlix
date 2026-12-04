@@ -97,19 +97,22 @@ fn md5_file(path: &Path, mut on_bytes: impl FnMut(u64)) -> std::io::Result<Strin
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub fn verify(install_dir: &Path, mut on_progress: impl FnMut(&VerifyProgress)) -> VerifyResult {
+pub fn verify(install_dir: &Path, mut on_progress: impl FnMut(&VerifyProgress)) -> Result<VerifyResult, String> {
+    let unavailable_folder = || format!("The installed game folder ‘{}’ is unavailable. Reconnect its drive and check again.", install_dir.display());
+    let check_folder = || std::fs::read_dir(install_dir).map(|_| ()).map_err(|_| unavailable_folder());
+    check_folder()?;
     let unavailable = VerifyResult { available: false, files_checked: 0, mismatched: vec![], missing: vec![] };
     let Some(list) = find_checksum_list(install_dir) else {
-        return unavailable;
+        check_folder()?;
+        return Ok(unavailable);
     };
-    let Ok(bytes) = std::fs::read(&list) else {
-        return unavailable;
-    };
+    let bytes = std::fs::read(&list).map_err(|e| format!("Couldn’t read the game’s checksums: {e}"))?;
     let list_dir = list.parent().unwrap_or(install_dir);
     let install_dir = normalize(install_dir).unwrap_or_else(|| install_dir.to_path_buf());
     let entries = parse_checksum_list(&String::from_utf8_lossy(&bytes), list_dir, &install_dir);
     if entries.is_empty() {
-        return unavailable;
+        check_folder()?;
+        return Ok(unavailable);
     }
 
     let display = |p: &Path| p.strip_prefix(&install_dir).unwrap_or(p).to_string_lossy().into_owned();
@@ -146,7 +149,8 @@ pub fn verify(install_dir: &Path, mut on_progress: impl FnMut(&VerifyProgress)) 
         result.files_checked += 1;
     }
     on_progress(&progress);
-    result
+    check_folder()?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -185,7 +189,7 @@ mod tests {
         )
         .unwrap();
         let mut last = None;
-        let result = verify(root, |p| last = Some(p.clone()));
+        let result = verify(root, |p| last = Some(p.clone())).unwrap();
         assert!(result.available);
         assert_eq!(result.files_checked, 3);
         assert_eq!(result.mismatched, vec!["bad.bin".to_string()]);
@@ -201,7 +205,7 @@ mod tests {
             return;
         };
         let started = std::time::Instant::now();
-        let result = verify(Path::new(&dir), |_| {});
+        let result = verify(Path::new(&dir), |_| {}).unwrap();
         println!("{result:?} in {:?}", started.elapsed());
         assert!(result.available);
         assert!(result.mismatched.is_empty() && result.missing.is_empty());
@@ -210,6 +214,7 @@ mod tests {
     #[test]
     fn reports_unavailable_without_a_list() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(!verify(dir.path(), |_| {}).available);
+        assert!(!verify(dir.path(), |_| {}).unwrap().available);
+        assert!(verify(&dir.path().join("unavailable"), |_| {}).is_err());
     }
 }

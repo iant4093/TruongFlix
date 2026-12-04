@@ -75,7 +75,7 @@ export function handleGamesCommand(cmd: string, a: Record<string, unknown>): unk
         await simulate(jobId, 20, (n) => ({ event: { type: 'progress', percent: n * 5, status: 'Unpacking...' } }), 'games-job');
         void emit('games-job', { jobId, event: { type: 'phase', phase: 'cleanup' } });
         await wait(400);
-        return true;
+        return { ok: true, cancelled: false };
       })();
     }
     case 'games_verify': {
@@ -85,7 +85,7 @@ export function handleGamesCommand(cmd: string, a: Record<string, unknown>): unk
         .then(() => ({ available: true, filesChecked: 115, mismatched: [], missing: [] }));
     }
     case 'games_uninstall':
-      return wait(1500).then(() => true);
+      return wait(1500).then(() => ({ ok: true, cancelled: false }));
     case 'games_launch':
       setTimeout(() => void emit('games-session', { gameId: String(a.gameId), seconds: 1860, error: null }), 5000);
       return null;

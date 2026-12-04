@@ -14,6 +14,7 @@ pub struct GameRecord {
     pub install_dir: Option<String>,
     pub exe_path: Option<String>,
     pub info_hash: Option<String>,
+    pub status: String,
 }
 
 async fn connect(app: &AppHandle, read_only: bool) -> Result<SqliteConnection, String> {
@@ -35,14 +36,14 @@ fn text(value: Option<String>) -> Option<String> {
 
 pub async fn game(app: &AppHandle, id: i64) -> Result<GameRecord, String> {
     let mut db = connect(app, true).await?;
-    let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash FROM games_library WHERE id = ?")
+    let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String)> =
+        sqlx::query_as("SELECT installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash, status FROM games_library WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut db)
             .await
             .map_err(|e| e.to_string())?;
     let _ = db.close().await;
-    let (installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash) = row.ok_or("This game is no longer in the library.")?;
+    let (installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash, status) = row.ok_or("This game is no longer in the library.")?;
     Ok(GameRecord {
         installer_dir: text(installer_dir),
         installer_file: text(installer_file),
@@ -50,6 +51,7 @@ pub async fn game(app: &AppHandle, id: i64) -> Result<GameRecord, String> {
         install_dir: text(install_dir),
         exe_path: text(exe_path),
         info_hash: text(info_hash),
+        status,
     })
 }
 
@@ -90,4 +92,13 @@ pub async fn torrent_save_path(app: &AppHandle, info_hash: &str) -> Result<Optio
         .map_err(|e| e.to_string())?;
     let _ = db.close().await;
     Ok(text(value))
+}
+
+/// Recorded installation folders keep installer and uninstall cleanup scoped to the right files.
+pub async fn install_dirs(app: &AppHandle, except: Option<i64>) -> Result<Vec<String>, String> {
+    let mut db = connect(app, true).await?;
+    let dirs: Vec<String> = sqlx::query_scalar(
+        "SELECT install_dir FROM games_library WHERE install_dir IS NOT NULL AND (? IS NULL OR id <> ?)"
+    ).bind(except).bind(except).fetch_all(&mut db).await.map_err(|e| e.to_string())?;
+    Ok(dirs.into_iter().filter(|dir| !dir.trim().is_empty()).collect())
 }

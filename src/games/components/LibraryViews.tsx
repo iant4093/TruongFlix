@@ -10,7 +10,7 @@ import Dropdown from '../../components/common/Dropdown';
 import IconButton from '../../components/common/IconButton';
 import ProgressBar from '../../components/common/ProgressBar';
 import { Bone, PosterGridSkeleton } from '../../components/common/Skeleton';
-import { cancelJob, launchGame, retryDownload, useGamesStore } from '../jobs';
+import { cancelJob, launchGame, retryDownload, uninstallGame, useGamesStore } from '../jobs';
 import {
   filterCounts, LIBRARY_FILTERS, LIBRARY_SORTS, parseLibraryTime, useLibraryView,
   type LibraryFilter, type LibraryLayout, type LibrarySort,
@@ -273,6 +273,9 @@ function RowAction({ game, openers }: { game: LibraryGame; openers: GameOpeners 
   if (job) {
     const cancellable = ['starting', 'installing', 'finalizing'].includes(job.phase);
     return <button type="button" className={SECONDARY} disabled={busy || !cancellable} onClick={() => void run(() => cancelJob(game.id))}><X className="h-4 w-4" />Cancel</button>;
+  }
+  if (game.status === 'uninstall_cleanup') {
+    return <button type="button" className={SECONDARY} disabled={busy} onClick={() => void run(() => uninstallGame(game.id))}><RotateCcw className="h-4 w-4" />Retry cleanup</button>;
   }
   if (isInstalled(game)) {
     return (

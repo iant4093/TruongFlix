@@ -48,6 +48,11 @@ pub fn same(a: &Path, b: &Path) -> bool {
     key(a) == key(b)
 }
 
+pub fn overlaps(a: &Path, b: &Path) -> bool {
+    let (a, b) = (key(a), key(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
 /// `path` lies below `root` (and is not `root` itself).
 pub fn strictly_inside(path: &Path, root: &Path) -> bool {
     let (path, root) = (key(path), key(root));

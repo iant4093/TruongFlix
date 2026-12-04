@@ -38,6 +38,8 @@ pub struct InstallJob {
     pub setup_digest: String,
     /// The games download folder the installer must be in.
     pub download_root: PathBuf,
+    /// The exact torrent output folder which can later be removed with the installer.
+    pub package_dir: PathBuf,
     pub install_dir: PathBuf,
     pub language: Option<String>,
     pub components: Option<Vec<String>>,
@@ -104,7 +106,15 @@ pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[
     }
     let setup_file = open_verified_installer(&setup_exe, &job.setup_digest)?;
     let info = installer::read(&setup_exe)?;
+    let package_dir = guard::resolve(&job.package_dir)?;
+    if !package_dir.is_dir() || !(guard::same(&package_dir, &root) || guard::strictly_inside(&package_dir, &root))
+        || !guard::strictly_inside(&setup_exe, &package_dir) {
+        return Err("The download folder no longer contains this installer.".into());
+    }
     let install_dir = guard::install_dir(&job.install_dir, protected)?;
+    if guard::overlaps(&install_dir, &package_dir) {
+        return Err("Choose an install folder outside the downloaded installer’s folder.".into());
+    }
     let language = job.language.as_deref().map(|l| guard::language(l, &info)).transpose()?;
     let components = job.components.as_deref().map(|c| guard::components(c, &info)).transpose()?;
     let tasks = job.tasks.as_deref().map(|t| guard::tasks(t, &info)).transpose()?;
@@ -135,6 +145,7 @@ pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[
 pub enum JobKind {
     Install(InstallJob),
     Uninstall(UninstallJob),
+    Cleanup(UninstallJob),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,14 +226,27 @@ pub fn wait_until_idle(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub fn previous_result(path: &Path) -> Option<bool> {
+pub fn previous_result(path: &Path) -> Option<JobResult> {
     let reader = BufReader::new(File::open(path).ok()?);
     reader.lines().map_while(Result::ok).filter_map(|line| {
         match serde_json::from_str::<HelperEvent>(&line).ok()? {
-            HelperEvent::Done { ok, .. } => Some(ok),
+            HelperEvent::Done { result } => Some(result),
             _ => None,
         }
     }).last()
+}
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobResult {
+    pub ok: bool,
+    pub cancelled: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
+    #[serde(default)]
+    pub restart_required: bool,
+    #[serde(default)]
+    pub cleanup_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,7 +255,7 @@ pub enum HelperEvent {
     Phase { phase: String },
     Progress { percent: f64, status: String },
     Error { message: String },
-    Done { ok: bool, cancelled: bool },
+    Done { #[serde(flatten)] result: JobResult },
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -250,6 +274,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 
 struct Reporter {
     file: File,
+    result: JobResult,
 }
 
 impl Reporter {
@@ -300,7 +325,7 @@ pub fn run_from_args() -> Option<i32> {
     let Some(file) = open_progress(&job.progress_file) else {
         return Some(1);
     };
-    let mut reporter = Reporter { file };
+    let mut reporter = Reporter { file, result: JobResult::default() };
     let cancel_file = job.cancel_file.clone();
     let cancelled = move || cancel_file.exists() || !parent.alive();
     let log_file = job.progress_file.with_extension("log");
@@ -323,9 +348,11 @@ pub fn run_from_args() -> Option<i32> {
             }
         }
         JobKind::Uninstall(uninstall) => run_uninstall(uninstall, &protected, &mut reporter, &cancelled),
+        JobKind::Cleanup(uninstall) => retry_uninstall_cleanup(uninstall, &protected, &mut reporter),
     };
-    let was_cancelled = cancelled();
-    reporter.send(HelperEvent::Done { ok, cancelled: was_cancelled });
+    reporter.result.ok = ok;
+    reporter.result.cancelled = cancelled();
+    reporter.send(HelperEvent::Done { result: reporter.result.clone() });
     drop(worker_lock);
     Some(if ok { 0 } else { 1 })
 }
@@ -423,8 +450,27 @@ const POST_ACTION_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// Left in a game folder that TruongFlix's install created.
 const CREATED_MARKER: &str = ".truongflix-installed";
 
-fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
-    let mut command = Command::new(&action.filename);
+/// Windows installer products may succeed but require a reboot before use.
+fn prerequisite_restart(code: Option<i32>) -> Option<bool> {
+    match code {
+        Some(0) => Some(false),
+        Some(1641 | 3010) => Some(true),
+        _ => None,
+    }
+}
+
+fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+    let mut command;
+    if action.filename.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("msi")) {
+        let system = guard::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_System);
+        if system.is_empty() {
+            return Err(format!("{}: Could not find Windows Installer", action.label));
+        }
+        command = Command::new(Path::new(&system).join("msiexec.exe"));
+        command.arg("/i").arg(&action.filename);
+    } else {
+        command = Command::new(&action.filename);
+    }
     command.raw_arg(silent_parameters(&action.filename, &action.parameters));
     command.creation_flags(CREATE_NO_WINDOW);
     if let Some(dir) = action.working_dir.as_deref().or_else(|| action.filename.parent()) {
@@ -437,8 +483,11 @@ fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<
         for hwnd in automation::tree_windows() {
             automation::hide(hwnd);
         }
-        if let Ok(Some(_)) = child.try_wait() {
-            return Ok(());
+        match child.try_wait() {
+            Ok(Some(status)) => return prerequisite_restart(status.code())
+                .ok_or_else(|| format!("{} returned {status}", action.label)),
+            Ok(None) => {}
+            Err(error) => return Err(format!("Could not verify {}: {error}", action.label)),
         }
         if cancelled() || started.elapsed() > POST_ACTION_LIMIT {
             let _ = child.kill();
@@ -503,15 +552,22 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
             if !job.post_actions.is_empty() {
                 reporter.send(HelperEvent::Phase { phase: "afterInstall".into() });
             }
-            let mut ok = true;
+            let mut warnings = Vec::new();
             for action in &job.post_actions {
+                if cancelled() {
+                    warnings.push("Prerequisite installation was interrupted.".to_string());
+                    break;
+                }
                 reporter.send(HelperEvent::Progress { percent: 100.0, status: action.label.clone() });
-                if let Err(message) = run_post_action(action, cancelled) {
-                    reporter.send(HelperEvent::Error { message });
-                    ok = false;
+                match run_post_action(action, cancelled) {
+                    Ok(restart) => reporter.result.restart_required |= restart,
+                    Err(message) => warnings.push(message),
                 }
             }
-            ok
+            if !warnings.is_empty() {
+                reporter.result.warning = Some(warnings.join(" · "));
+            }
+            true
         }
         WizardOutcome::Cancelled => false,
         WizardOutcome::Failed(message) => {
@@ -583,19 +639,59 @@ fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Repor
             return false;
         }
     }
-    // What the uninstaller left (saves, settings, logs) goes too, but only from a folder the install
-    // made for the game, and only when no other program installed there still has its uninstaller.
-    // A folder that already held other things (D:\Games, a folder with mods) keeps them.
-    if dir.exists() && !guard::has_uninstaller(&dir) {
-        if dir.join(CREATED_MARKER).is_file() {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
-                reporter.send(HelperEvent::Error { message: format!("Could not delete '{}': {e}", dir.display()) });
-                return false;
+    finish_uninstall_cleanup(&dir, reporter);
+    true
+}
+
+/// Once the uninstaller is gone, locked remnants are a cleanup job, not an installed game.
+fn finish_uninstall_cleanup(dir: &Path, reporter: &mut Reporter) {
+    if !dir.exists() || guard::has_uninstaller(dir) {
+        return;
+    }
+    if dir.join(CREATED_MARKER).is_file() {
+        if let Err(error) = remove_created_game_folder(dir) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                reporter.result.cleanup_pending = true;
+                reporter.result.warning = Some(format!("The game was uninstalled, but some files in ‘{}’ couldn’t be deleted: {error}", dir.display()));
             }
+        }
+    } else {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+// Leave the marker in place until all other entries are gone so a partial cleanup is retryable.
+fn remove_created_game_folder(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == CREATED_MARKER {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
         } else {
-            let _ = std::fs::remove_dir(&dir); // only if the uninstaller left it empty
+            std::fs::remove_file(entry.path())?;
         }
     }
+    std::fs::remove_file(dir.join(CREATED_MARKER))?;
+    match std::fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::write(dir.join(CREATED_MARKER), b"");
+            Err(error)
+        }
+    }
+}
+
+fn retry_uninstall_cleanup(job: &UninstallJob, protected: &Protected, reporter: &mut Reporter) -> bool {
+    let dir = match guard::install_dir(&job.install_dir, protected) {
+        Ok(dir) => dir,
+        Err(message) => {
+            reporter.send(HelperEvent::Error { message });
+            return false;
+        }
+    };
+    finish_uninstall_cleanup(&dir, reporter);
     true
 }
 
@@ -604,13 +700,14 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Starts the helper with administrator rights and relays its events until it exits.
-pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> Result<bool, String> {
+pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> Result<JobResult, String> {
     let dir = job.progress_file.parent().ok_or("Missing installer job folder")?;
     let _launcher = exclusive_lock(&dir.join("installer.launcher")).map_err(|_| "Another Windows game installer is already running.")?;
     wait_until_idle(dir)?;
     if job.cancel_file.is_file() {
-        on_event(HelperEvent::Done { ok: false, cancelled: true });
-        return Ok(false);
+        let result = JobResult { cancelled: true, ..JobResult::default() };
+        on_event(HelperEvent::Done { result: result.clone() });
+        return Ok(result);
     }
     File::create(&job.progress_file).map_err(|e| format!("Could not create the progress file: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -661,16 +758,34 @@ pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> R
     }
     read_events(&mut reader, &mut position);
     let _ = std::fs::remove_file(&job.cancel_file);
-    Ok(code == 0)
+    Ok(previous_result(&job.progress_file).unwrap_or(JobResult { ok: code == 0, ..JobResult::default() }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn prerequisite_exit_codes_distinguish_restarts_and_failures() {
+        assert_eq!(prerequisite_restart(Some(0)), Some(false));
+        assert_eq!(prerequisite_restart(Some(3010)), Some(true));
+        assert_eq!(prerequisite_restart(Some(1641)), Some(true));
+        assert_eq!(prerequisite_restart(Some(1603)), None);
+        assert_eq!(prerequisite_restart(None), None);
+    }
+
+    #[test]
+    fn helper_reads_an_existing_job_record_without_new_fields() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), r#"{"type":"done","ok":true,"cancelled":false}"#).unwrap();
+        let result = previous_result(file.path()).unwrap();
+        assert!(result.ok && !result.cleanup_pending && result.warning.is_none());
+    }
+
     fn install_job(setup_exe: PathBuf, download_root: PathBuf, install_dir: PathBuf) -> InstallJob {
         InstallJob {
             setup_digest: installer_fingerprint(&setup_exe).map(|(_, digest)| digest).unwrap_or_default(),
+            package_dir: setup_exe.parent().unwrap().to_path_buf(),
             setup_exe,
             download_root,
             install_dir,

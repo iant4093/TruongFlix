@@ -16,7 +16,7 @@ import ProgressBar from '../../components/common/ProgressBar';
 import Spinner from '../../components/common/Spinner';
 import { revealInFileManager } from '../../services/files';
 import { BTN, BTN_DANGER } from '../../components/settings/ui';
-import { deleteInstallerNow, remeasureGame, removeGame, setGameExe, uninstallGame, useGamesStore } from '../jobs';
+import { deleteInstallerNow, remeasureGame, removeGame, retryInstallVerification, setGameExe, uninstallGame, useGamesStore } from '../jobs';
 import { fetchGame } from '../source';
 import type { GameCard, GameDetail, LibraryGame } from '../types';
 import { hasInstaller, PrimaryAction, toastError, useBusy, useOwnedGame } from './actions';
@@ -157,6 +157,8 @@ function Manage({ game, onRemoved, onReinstall }: { game: LibraryGame; onRemoved
     <div className="flex flex-wrap gap-2 pt-2">
       {installed && game.installDir && <button className={BTN} onClick={() => void revealInFileManager(game.installDir!).catch(toastError)}><FolderOpen className="h-4 w-4" />Open folder</button>}
       {installed && <button className={BTN} disabled={busy} onClick={() => void chooseExe()}><FileCog className="h-4 w-4" />Change program</button>}
+      {game.status === 'verify_failed' && <button className={BTN} disabled={busy} onClick={() => void run(() => retryInstallVerification(game.id))}><RotateCcw className="h-4 w-4" />Check files again</button>}
+      {game.status === 'uninstall_cleanup' && <button className={BTN} disabled={busy} onClick={() => void run(() => uninstallGame(game.id))}><RotateCcw className="h-4 w-4" />Retry cleanup</button>}
       {installed && installer && <button className={BTN} disabled={busy} onClick={onReinstall}><RotateCcw className="h-4 w-4" />Reinstall</button>}
       {installer && <button className={BTN} disabled={busy} onClick={() => void confirmThen('Delete installer?', `The downloaded installer for “${game.title}” will be deleted and stop seeding.${installed ? ' The installed game is not affected.' : ''}`, 'Delete installer', () => deleteInstallerNow(game.id))}><Trash2 className="h-4 w-4" />Delete installer</button>}
       {installed && <button className={BTN_DANGER} disabled={busy || running} onClick={() => void confirmThen('Uninstall game?', `“${game.title}” will be uninstalled and its folder deleted, including saved games stored there.`, 'Uninstall', async () => { await uninstallGame(game.id); })}><Trash2 className="h-4 w-4" />Uninstall</button>}

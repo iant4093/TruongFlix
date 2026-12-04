@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use guard::Protected;
-use helper::{HelperEvent, HelperJob, InstallJob, JobKind, UninstallJob};
+use helper::{HelperEvent, HelperJob, InstallJob, JobKind, JobResult, UninstallJob};
 
 fn cache_dir(app: &AppHandle, sub: &str) -> Result<PathBuf, String> {
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join(sub);
@@ -47,7 +47,7 @@ struct JobEvent {
 
 static INSTALLER_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<bool, String> {
+async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<JobResult, String> {
     let (progress_file, cancel_file) = job_files(&app, &job_id)?;
     let notify = |event| {
         let _ = app.emit("games-job", JobEvent { job_id: job_id.clone(), event });
@@ -60,8 +60,9 @@ async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<bool
         }
     };
     if cancel_file.is_file() {
-        notify(HelperEvent::Done { ok: false, cancelled: true });
-        return Ok(false);
+        let result = JobResult { cancelled: true, ..JobResult::default() };
+        notify(HelperEvent::Done { result: result.clone() });
+        return Ok(result);
     }
     notify(HelperEvent::Progress { percent: 0.0, status: "Waiting for Windows permission…".into() });
     let helper_job = HelperJob { job, progress_file, cancel_file, parent: helper::ProcessIdentity::current() };
@@ -75,7 +76,7 @@ async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<bool
 }
 
 #[tauri::command]
-pub async fn games_previous_job(app: AppHandle, job_id: String) -> Result<Option<bool>, String> {
+pub async fn games_previous_job(app: AppHandle, job_id: String) -> Result<Option<JobResult>, String> {
     let (progress, _) = job_files(&app, &job_id)?;
     blocking(move || {
         helper::wait_until_idle(progress.parent().ok_or("Missing installer job folder")?)?;
@@ -224,14 +225,22 @@ pub struct InstallRequest {
 }
 
 #[tauri::command]
-pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: InstallRequest) -> Result<bool, String> {
+pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: InstallRequest) -> Result<JobResult, String> {
     safe_job_id(&job_id)?;
     let game = load_installer(&app, game_id).await?;
     let roots = download_roots(&app, &game).await?;
+    let package = match &game.info_hash {
+        Some(hash) => store::torrent_save_path(&app, hash).await?,
+        None => None,
+    };
     let job = blocking(move || {
         let (setup_exe, root, setup_digest) = pinned_setup(game, &roots)?;
+        let package_dir = package.map(PathBuf::from)
+            .or_else(|| setup_exe.parent().map(Path::to_path_buf))
+            .ok_or("The installer folder is missing.")?;
         let job = InstallJob {
             setup_exe,
+            package_dir,
             setup_digest,
             download_root: root,
             install_dir: job.install_dir,
@@ -251,16 +260,29 @@ pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: In
 }
 
 #[tauri::command]
-pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Result<bool, String> {
+pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Result<JobResult, String> {
     safe_job_id(&job_id)?;
     let game = store::game(&app, game_id).await?;
     let Some(dir) = game.install_dir else {
-        return Ok(true);
+        return Ok(JobResult { ok: true, ..JobResult::default() });
     };
+    let cleanup = game.status == "uninstall_cleanup";
+    let other_installs = store::install_dirs(&app, Some(game_id)).await?;
     let install_dir = blocking(move || {
         let target = Path::new(&dir);
         match target.symlink_metadata() {
-            Ok(_) => guard::uninstall_target(target, &Protected::system()).map(|(dir, _)| Some(dir)),
+            Ok(_) => {
+                let dir = guard::install_dir(target, &Protected::system())?;
+                if other_installs.iter().map(Path::new).any(|other| {
+                    guard::overlaps(&dir, &guard::resolve(other).unwrap_or_else(|_| other.to_path_buf()))
+                }) {
+                    return Err("Another game shares this folder. Use Windows Settings to uninstall it.".into());
+                }
+                if !cleanup {
+                    guard::uninstall_target(&dir, &Protected::system())?;
+                }
+                Ok(Some(dir))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if target.ancestors().last().is_some_and(Path::is_dir) {
                     Ok(None)
@@ -273,8 +295,11 @@ pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Re
     })
     .await??;
     match install_dir {
-        Some(install_dir) => run_helper(app, job_id, JobKind::Uninstall(UninstallJob { install_dir })).await,
-        None => Ok(true),
+        Some(install_dir) => {
+            let job = UninstallJob { install_dir };
+            run_helper(app, job_id, if cleanup { JobKind::Cleanup(job) } else { JobKind::Uninstall(job) }).await
+        }
+        None => Ok(JobResult { ok: true, ..JobResult::default() }),
     }
 }
 
@@ -298,7 +323,7 @@ pub async fn games_verify(app: AppHandle, job_id: String, install_dir: String) -
             let _ = app.emit("games-verify", VerifyEvent { job_id: job_id.clone(), progress: progress.clone() });
         })
     })
-    .await
+    .await?
 }
 
 #[derive(Clone, Serialize)]
@@ -393,6 +418,7 @@ pub async fn games_delete_folder(app: AppHandle, game_id: i64) -> Result<(), Str
     let Some(target) = saved.or(game.installer_dir) else {
         return Ok(());
     };
+    let installs = store::install_dirs(&app, None).await?;
     let dir = blocking(move || {
         let target = Path::new(&target);
         match target.symlink_metadata() {
@@ -414,6 +440,11 @@ pub async fn games_delete_folder(app: AppHandle, game_id: i64) -> Result<(), Str
         let dir = guard::existing_inside(target, &root).map_err(|_| refused)?;
         if !dir.is_dir() || protected.covers(&dir) {
             return Err(refused.to_string());
+        }
+        if installs.iter().map(Path::new).any(|install| {
+            guard::overlaps(&dir, &guard::resolve(install).unwrap_or_else(|_| install.to_path_buf()))
+        }) {
+            return Err("The installer folder overlaps an installed game. Move the game before deleting the installer.".into());
         }
         Ok(Some(dir))
     })

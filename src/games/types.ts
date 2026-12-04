@@ -175,7 +175,8 @@ export type GameStatus =
   | 'installed'
   | 'install_failed'
   | 'verify_failed'
-  | 'uninstalling';
+  | 'uninstalling'
+  | 'uninstall_cleanup';
 
 export interface LibraryGame {
   id: number;

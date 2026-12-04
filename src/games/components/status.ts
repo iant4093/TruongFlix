@@ -40,6 +40,7 @@ export function gameStatusLabel(game: LibraryGame, job: JobState | undefined, to
     case 'install_failed': return 'Install failed';
     case 'verify_failed': return 'Verification failed';
     case 'uninstalling': return 'Uninstalling…';
+    case 'uninstall_cleanup': return 'Cleanup pending';
   }
 }
 

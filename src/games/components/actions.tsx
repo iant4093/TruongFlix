@@ -3,7 +3,7 @@ import { Download, Gamepad2, Loader2, Pause, Play, RotateCcw, X } from 'lucide-r
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { errorMessage } from '../../lib/errors';
 import { pauseTorrent, resumeTorrent } from '../../services/torrents';
-import { cancelJob, launchGame, retryDownload, useGamesStore } from '../jobs';
+import { cancelJob, launchGame, retryDownload, uninstallGame, useGamesStore } from '../jobs';
 import type { GameDetail, LibraryGame } from '../types';
 import { gameStatusLabel, isInstalled } from './status';
 
@@ -48,6 +48,9 @@ export function PrimaryAction({ slug, detail, onDownload, onInstall, size = 'lg'
     return <button className={info} disabled={busy || !['starting', 'installing', 'finalizing'].includes(job.phase)} onClick={() => void run(() => cancelJob(owned.id))}>
       <X className={icon} />Cancel install
     </button>;
+  }
+  if (owned?.status === 'uninstall_cleanup') {
+    return <button className={info} disabled={busy} onClick={() => void run(() => uninstallGame(owned.id))}><RotateCcw className={icon} />Retry cleanup</button>;
   }
   if (owned && isInstalled(owned)) {
     return <button className={play} disabled={running || busy || !owned.exePath} onClick={() => void run(() => launchGame(owned.id))}>
