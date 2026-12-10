@@ -117,7 +117,7 @@ pub async fn player_multiview_open(
     let handle = match create_core(api, "", "", video_window) {
         Ok(handle) => handle,
         Err(error) => {
-            retire_window(&app, 0, video_window);
+            let _ = retire_window(&app, 0, video_window);
             destroy_window(&app, video_window);
             return Err(error);
         }
@@ -152,9 +152,8 @@ pub async fn player_multiview_open(
         api.command(handle, &["loadfile", &source.url, "replace"])
     };
     if let Err(error) = initialize() {
-        retire_window(&app, address, video_window);
-        unsafe {
-            (api.terminate_destroy)(handle);
+        if retire_window(&app, address, video_window).is_ok() {
+            unsafe { (api.terminate_destroy)(handle) };
         }
         destroy_window(&app, video_window);
         return Err(error);
@@ -177,9 +176,8 @@ pub async fn player_multiview_open(
             monitor(worker_app, address, video_window, stop_worker, state);
         })
     {
-        retire_window(&app, address, video_window);
-        unsafe {
-            (api.terminate_destroy)(handle);
+        if retire_window(&app, address, video_window).is_ok() {
+            unsafe { (api.terminate_destroy)(handle) };
         }
         destroy_window(&app, video_window);
         return Err(error.to_string());
@@ -249,12 +247,13 @@ fn monitor(
     destroy_window(&app, window);
 }
 
-fn retire_window(app: &AppHandle, address: usize, window: Option<isize>) {
+fn retire_window(app: &AppHandle, address: usize, window: Option<isize>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let _ = on_main(app, move || super::macos::detach_for(address));
+    super::detach_on_main(app, address)?;
     #[cfg(windows)]
     let _ = on_main(app, super::win32::release_secondary);
     let _ = (app, address, window);
+    Ok(())
 }
 
 fn destroy_window(app: &AppHandle, window: Option<isize>) {
@@ -280,8 +279,9 @@ pub(super) fn stop(app: &AppHandle, primary: Option<usize>) {
     let window = Some(secondary.window);
     #[cfg(not(windows))]
     let window = None;
-    retire_window(app, secondary.handle, window);
-    secondary.stop.store(true, Ordering::Release);
+    if retire_window(app, secondary.handle, window).is_ok() {
+        secondary.stop.store(true, Ordering::Release);
+    }
 }
 
 pub(super) fn primary_exited(app: &AppHandle, handle: usize) {

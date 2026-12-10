@@ -13,7 +13,7 @@ mod win32;
 use serde::Serialize;
 use std::ffi::{c_int, CStr};
 use std::sync::mpsc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, WebviewWindow};
 
@@ -153,14 +153,37 @@ fn video_started(_app: &AppHandle) {
     let _ = _app.run_on_main_thread(win32::video_started);
 }
 
-/// Runs `f` on the main (render) thread and waits for it.
+/// Cancels work that misses its start deadline. Once it starts, its caller must wait for the
+/// result before releasing any native objects the operation depends on.
 fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = mpsc::channel();
+    let pending = Arc::new(Mutex::new(Some(f)));
+    let work = pending.clone();
     app.run_on_main_thread(move || {
-        let _ = tx.send(f());
+        let task = work.lock().unwrap().take();
+        if let Some(task) = task {
+            let _ = tx.send(task());
+        }
     })
     .map_err(|e| e.to_string())?;
-    rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "Main thread did not respond".to_string())
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(value) => Ok(value),
+        Err(mpsc::RecvTimeoutError::Timeout) if pending.lock().unwrap().take().is_none() => {
+            rx.recv().map_err(|_| "Main thread did not respond".to_string())
+        }
+        Err(_) => Err("Main thread did not respond".into()),
+    }
+}
+
+/// The render context must be detached before its core can be freed, even if the UI is stalled.
+#[cfg(target_os = "macos")]
+fn detach_on_main(app: &AppHandle, handle: usize) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        macos::detach_for(handle);
+        let _ = tx.send(());
+    }).map_err(|error| error.to_string())?;
+    rx.recv().map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -437,7 +460,10 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
     multiview::primary_exited(&app, handle_addr);
     // macOS: the render context must be gone before the core is destroyed.
     #[cfg(target_os = "macos")]
-    let _ = on_main(&app, move || macos::detach_for(handle_addr));
+    if detach_on_main(&app, handle_addr).is_ok() {
+        unsafe { (api.terminate_destroy)(h) };
+    }
+    #[cfg(not(target_os = "macos"))]
     unsafe { (api.terminate_destroy)(h) };
     // Windows: this player's own window goes once mpv no longer renders into it (a newer player
     // has its own window, so it's never the one destroyed here).
@@ -546,8 +572,10 @@ fn open_blocking(
 
             #[cfg(target_os = "macos")]
             {
-                let ns_window = window.ns_window().map_err(|e| e.to_string())? as usize;
-                let attached = on_main(&app, move || macos::attach(ns_window as *mut _, addr as *mut _)).and_then(|r| r);
+                let attached = window.ns_window().map_err(|e| e.to_string()).and_then(|window| {
+                    let ns_window = window as usize;
+                    on_main(&app, move || macos::attach(ns_window as *mut _, addr as *mut _))?
+                });
                 if let Err(e) = attached {
                     *SESSION.lock().unwrap() = None;
                     unsafe { (api.terminate_destroy)(h) };
@@ -841,7 +869,7 @@ pub async fn player_close(app: AppHandle) -> Result<(), String> {
     };
     multiview::stop(&app, None);
     #[cfg(target_os = "macos")]
-    on_main(&app, move || macos::detach_for(addr))?;
+    detach_on_main(&app, addr)?;
     // Windows: give the UI back immediately; the window itself is destroyed after mpv quits.
     #[cfg(windows)]
     on_main(&app, win32::release)?;
