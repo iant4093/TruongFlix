@@ -114,16 +114,15 @@ export default function App() {
           useLibraryStore.getState().toast(`Backup restore failed: ${String(error)}`, 'error');
         }
       })
-      .then(() => autoPurgeTrash().catch((e) => console.warn('[trash] auto-purge failed', e)))
       .then(async () => {
+        void autoPurgeTrash().catch((e) => console.warn('[trash] auto-purge failed', e));
         void import('./services/playlistImport').then((m) => m.initPlaylistImports()).catch((e) => console.warn('[playlist imports]', e));
         void initTorrentService()
           .then(() => (__GAMES__ ? import('./games/jobs').then((m) => m.initGames()) : undefined))
           .catch((e) => console.warn('[torrents]', e));
         void applyRemoteAccess().catch((e) => console.warn('[remote]', e));
-        // Bring back NAS folders that dropped off while the app was closed, then note any shares.
-        await reconnectOfflineShares().catch(() => []);
-        void refreshShares().then(() => startFolderWatch());
+        // A stalled NAS shouldn't hold up local startup work.
+        void reconnectOfflineShares().then(refreshShares).then(startFolderWatch).catch((e) => console.warn('[nas]', e));
         // Files added or deleted while TruongFlix was closed: the folder watcher only sees changes
         // from now on. Music needs no TMDB key, so a music-only library is checked too.
         const s = useLibraryStore.getState().settings;
@@ -199,7 +198,10 @@ export default function App() {
   // Restart folder watching when the folders or the setting change.
   const dirsKey = useLibraryStore((s) => `${s.settings.watch_folders}|${s.settings.tmdb_api_key ? 1 : 0}|${s.settings.media_directories.join('|')}|${(s.settings.music_directories ?? []).join('|')}`);
   useEffect(() => {
-    if (ready) void refreshShares().then(() => startFolderWatch());
+    if (ready) {
+      void startFolderWatch().catch((e) => console.warn('[watch]', e));
+      void refreshShares().then(startFolderWatch).catch((e) => console.warn('[nas]', e));
+    }
   }, [ready, dirsKey]);
 
   // Escape closes the top-most overlay; global drag-and-drop opens .torrent files & magnet links.

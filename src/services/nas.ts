@@ -32,7 +32,7 @@ export async function refreshShares() {
 }
 
 /** Tries to bring offline network folders back (no Wake-on-LAN). Returns the folders reconnected. */
-export async function reconnectOfflineShares(): Promise<string[]> {
+export async function reconnectOfflineShares({ rewatch: shouldRewatch = true } = {}): Promise<string[]> {
   const { settings } = useLibraryStore.getState();
   const dirs = configuredFolders().filter((d) => settings.network_shares[d]);
   if (!dirs.length) return [];
@@ -46,7 +46,7 @@ export async function reconnectOfflineShares(): Promise<string[]> {
     );
     if (ok) back.push(dir);
   }
-  if (back.length) rewatch();
+  if (back.length && shouldRewatch) rewatch();
   return back;
 }
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
-import { DatabaseZap, FilePen, HeartPulse, Music, RefreshCw, Trash2 } from 'lucide-react';
+import { DatabaseZap, FilePen, HeartPulse, RefreshCw, Trash2 } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { runScan } from '../../services/scanner';
 import { clearLibrary } from '../../services/db';
@@ -52,14 +52,6 @@ export default function LibraryPage() {
         <Block>
           <FolderList value={settings.media_directories} onChange={(dirs) => void updateSettings({ media_directories: dirs }).then(() => scanAfterFolderChange(settings.media_directories, dirs))} />
         </Block>
-      </Group>
-
-      <Group title="Music">
-        <Row label="Music folders" description={settings.music_directories.length ? `${settings.music_directories.length} folder${settings.music_directories.length === 1 ? '' : 's'}. Music is kept out of Movies & TV.` : 'Add your music folders to fill the Music section.'}>
-          <button onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'music')} className={BTN}>
-            <Music className="h-4 w-4" /> Music settings
-          </button>
-        </Row>
       </Group>
 
       <NetworkShares />
