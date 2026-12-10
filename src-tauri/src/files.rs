@@ -213,20 +213,62 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Renames `from` to `to`, creating folders. Handles case-only renames on case-insensitive disks.
-fn move_one(from: &Path, to: &Path) -> std::io::Result<()> {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    let result = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain([0]).collect();
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
+}
+
+/// Moves a file into place without replacing an existing destination.
+pub(crate) fn move_one(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from == to {
+        return Ok(());
+    }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if to.exists() {
-        if !same_file(from, to) {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination already exists"));
+    if same_file(from, to) {
+        // Case-only rename. Keep the old directory entry recoverable if the new one is claimed.
+        let parent = to.parent().ok_or_else(|| std::io::Error::other("invalid destination"))?;
+        let staging = tempfile::Builder::new().prefix(".tfx-rename-").tempdir_in(parent)?;
+        let parked = staging.path().join("original");
+        rename_exclusive(from, &parked)?;
+        if let Err(error) = rename_exclusive(&parked, to) {
+            if rename_exclusive(&parked, from).is_err() {
+                let _ = staging.keep();
+                return Err(std::io::Error::other(format!("{error}. Original remains at {}", parked.display())));
+            }
+            return Err(error);
         }
-        let tmp = to.with_extension(format!("{}.tfx-rename", to.extension().map(|e| e.to_string_lossy()).unwrap_or_default()));
-        std::fs::rename(from, &tmp)?;
-        return std::fs::rename(&tmp, to);
+        return Ok(());
     }
-    match std::fs::rename(from, to) {
+    match rename_exclusive(from, to) {
         Err(e) if cross_device(&e) => copy_then_remove(from, to),
         other => other,
     }
@@ -241,24 +283,23 @@ fn cross_device(e: &std::io::Error) -> bool {
 /// Copies under a temporary name, checks the size, puts it in place, then removes the original.
 /// Nothing is left half-copied at the destination, and the original stays if anything fails.
 fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
-    let tmp = to.with_extension(format!("{}.tfx-copy", to.extension().map(|e| e.to_string_lossy()).unwrap_or_default()));
-    let copied = std::fs::copy(from, &tmp).and_then(|n| {
-        if n == std::fs::metadata(from)?.len() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other("the copy is incomplete"))
-        }
-    });
-    if let Err(e) = copied.and_then(|_| std::fs::rename(&tmp, to)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+    let parent = to.parent().ok_or_else(|| std::io::Error::other("invalid destination"))?;
+    let mut source = std::fs::File::open(from)?;
+    let metadata = source.metadata()?;
+    let mut tmp = tempfile::Builder::new().prefix(".tfx-copy-").tempfile_in(parent)?;
+    if std::io::copy(&mut source, tmp.as_file_mut())? != metadata.len() {
+        return Err(std::io::Error::other("the copy is incomplete"));
     }
-    if let Err(e) = std::fs::remove_file(from) {
-        // Two copies are worse than none moved: undo, and report it.
-        let _ = std::fs::remove_file(to);
-        return Err(e);
+    tmp.as_file().set_permissions(metadata.permissions())?;
+    if let Ok(modified) = metadata.modified() {
+        tmp.as_file().set_times(std::fs::FileTimes::new().set_modified(modified))?;
     }
-    Ok(())
+    tmp.as_file().sync_all()?;
+    // The platform rename leaves the staging file in place on conflict, for Drop to clean up.
+    let tmp = tmp.into_temp_path();
+    rename_exclusive(&tmp, to)?;
+    drop(source);
+    std::fs::remove_file(from)
 }
 
 /// Removes now-empty folders (ignoring OS junk files), walking up but never removing a root.
@@ -313,14 +354,22 @@ fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf])
         if let Some(p) = src.parent() {
             touched_dirs.push(p.to_path_buf());
         }
-        let old_stem = src.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let old_stem = src.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
         let new_stem = dest.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         for side in sidecars {
             let name = side.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let suffix = &name[old_stem.len().min(name.len())..];
+            let Some(suffix) = name.char_indices().find_map(|(at, _)| {
+                name[at..].starts_with(['.', '-', '_', ' ']).then(|| &name[..at])
+                    .filter(|prefix| prefix.to_lowercase() == old_stem)
+                    .map(|_| &name[at..])
+            }) else {
+                out.errors.push(format!("{}: could not match the sidecar name", side.display()));
+                continue;
+            };
             let side_dest = dest.with_file_name(format!("{new_stem}{suffix}"));
-            if move_one(&side, &side_dest).is_ok() {
-                out.applied.push(FileMove { from: s(&side), to: s(&side_dest) });
+            match move_one(&side, &side_dest) {
+                Ok(()) => out.applied.push(FileMove { from: s(&side), to: s(&side_dest) }),
+                Err(error) => out.errors.push(format!("{}: {error}", side.display())),
             }
         }
     }
@@ -400,10 +449,11 @@ const TITLE_EXTRAS: &[&str] = &["sup", "smi", "tbn", "sfv", "md5", "gif", "bmp",
 /// photos, archives, music) means the folder isn't the title's to take: only counting videos
 /// used to send a downloads folder's other files to the trash (and on to deletion 30 days later).
 fn owned_folder(dir: &Path, wanted: &HashSet<&PathBuf>) -> bool {
-    // Hidden and system entries (a NAS's @eaDir thumbnails, .DS_Store folders) go along with the
-    // folder: they used to make every folder on a Synology share look like someone else's.
-    WalkDir::new(dir).into_iter().filter_entry(|e| !crate::scanner::is_hidden_or_system(e)).all(|entry| {
+    WalkDir::new(dir).into_iter().filter_entry(|entry| entry.file_name() != "@eaDir").all(|entry| {
         let Ok(e) = entry else { return false }; // unreadable: don't take it
+        if e.file_name() == TRASH_DIR || e.file_type().is_symlink() {
+            return false;
+        }
         if !e.file_type().is_file() {
             return true;
         }
@@ -425,9 +475,9 @@ fn owned_folder(dir: &Path, wanted: &HashSet<&PathBuf>) -> bool {
 /// Decides what to move for a set of videos: the highest folder (below the media root) that
 /// contains nothing but these videos and their extras — e.g. a movie's folder or a whole show —
 /// otherwise just the video files plus their sidecars.
-fn plan_trash(videos: &[PathBuf], root: &Path, files_only: bool) -> Vec<PathBuf> {
+fn plan_trash(videos: &[PathBuf], root: &Path, files_only: bool, protected: &[PathBuf]) -> Vec<PathBuf> {
     let wanted: HashSet<&PathBuf> = videos.iter().collect();
-    plan_trash_with(videos, root, files_only, |dir| owned_folder(dir, &wanted), |video| {
+    plan_trash_with(videos, root, files_only, protected, |dir| owned_folder(dir, &wanted), |video| {
         video.parent().and_then(|parent| sidecars_by_video(parent, Some(&wanted)).remove(video)).unwrap_or_default()
     })
 }
@@ -438,6 +488,7 @@ fn plan_trash_with(
     files: &[PathBuf],
     root: &Path,
     files_only: bool,
+    protected: &[PathBuf],
     owned: impl Fn(&Path) -> bool,
     sidecars: impl Fn(&PathBuf) -> Vec<PathBuf>,
 ) -> Vec<PathBuf> {
@@ -450,7 +501,9 @@ fn plan_trash_with(
             if !strictly_inside(dir, root) {
                 break;
             }
-            let is_owned = *owned_cache.entry(dir.to_path_buf()).or_insert_with(|| owned(dir));
+            let is_owned = *owned_cache.entry(dir.to_path_buf()).or_insert_with(|| {
+                resolve(dir).is_some_and(|dir| !protected.iter().any(|root| root.starts_with(&dir))) && owned(dir)
+            });
             if !is_owned {
                 break;
             }
@@ -541,12 +594,12 @@ fn trash_root(files: &[PathBuf], root: &Path) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 fn trash_paths(videos: &[PathBuf], root: &Path, files_only: bool) -> Result<TrashResult, String> {
-    trash_paths_with_journal(videos, root, files_only, None)
+    trash_paths_with_journal(videos, root, files_only, &[], None)
 }
 
-fn trash_paths_with_journal(videos: &[PathBuf], root: &Path, files_only: bool, journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
+fn trash_paths_with_journal(videos: &[PathBuf], root: &Path, files_only: bool, protected: &[PathBuf], journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
     let root = trash_root(videos, root)?;
-    let targets = plan_trash(videos, &root, files_only);
+    let targets = plan_trash(videos, &root, files_only, protected);
     move_to_trash(&root, &targets, journal)
 }
 
@@ -556,7 +609,7 @@ fn trash_paths_with_journal(videos: &[PathBuf], root: &Path, files_only: bool, j
 fn roll_back(entry: &Path, items: &[FileMove]) -> Result<(), String> {
     let mut all_back = true;
     for FileMove { from, to } in items.iter().rev() {
-        if std::fs::rename(to, from).is_err() {
+        if rename_exclusive(Path::new(to), Path::new(from)).is_err() {
             all_back = false;
         }
     }
@@ -626,6 +679,7 @@ pub async fn trash_media(
     journal: Option<TrashJournal>,
 ) -> Result<TrashResult, String> {
     let managed = managed_roots(&app).await;
+    let music = crate::backup::music_folders(&app).await;
     tauri::async_runtime::spawn_blocking(move || {
         let allowed = resolve_roots(&managed);
         let videos: Vec<PathBuf> = video_paths.into_iter().map(PathBuf::from).collect();
@@ -635,7 +689,8 @@ pub async fn trash_media(
         // Whole folders are only taken below a real library folder; otherwise just the files.
         let root_path = dir_path(&root);
         let root_known = resolve(&root_path).is_some_and(|r| allowed.contains(&r));
-        trash_paths_with_journal(&videos, if root_known { root_path.as_path() } else { Path::new("") }, files_only.unwrap_or(false) || !root_known, journal.as_ref().map(|j| (&app, j)))
+        let protected: Vec<_> = allowed.into_iter().chain(resolve_roots(&music)).collect();
+        trash_paths_with_journal(&videos, if root_known { root_path.as_path() } else { Path::new("") }, files_only.unwrap_or(false) || !root_known, &protected, journal.as_ref().map(|j| (&app, j)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -645,49 +700,55 @@ pub async fn trash_media(
 // Songs and albums ("Recently Deleted" as for videos)
 // ---------------------------------------------------------------------------
 
-/// Files that only exist for the songs next to them: deleting an album takes them along (cover
-/// art, lyrics, rip logs and cue sheets, playlists of the album, a booklet).
-const SONG_EXTRAS: &[&str] = &[
-    "lrc", "txt", "cue", "log", "m3u", "m3u8", "nfo", "sfv", "md5", "ffp", "accurip", "pdf", "jpg", "jpeg", "png", "webp", "gif", "bmp",
-];
-
-fn is_song_extra(p: &Path) -> bool {
-    p.extension().is_some_and(|e| SONG_EXTRAS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
+fn is_song_lyrics(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
 }
 
-/// Whether a folder holds nothing but these songs and things that belong to them (cover art,
-/// lyrics, logs, Thumbs.db). Another song, a video or a document keeps it: then only the songs go.
-fn owned_music_folder(dir: &Path, wanted: &HashSet<&PathBuf>) -> bool {
-    WalkDir::new(dir).into_iter().filter_entry(|e| !crate::scanner::is_hidden_or_system(e)).all(|entry| {
+/// Only move a whole folder when every entry belongs to one of the selected songs.
+fn owned_music_folder(dir: &Path, wanted: &HashSet<&PathBuf>, song_folders: &HashSet<&Path>, lyrics: &HashMap<PathBuf, HashSet<String>>) -> bool {
+    WalkDir::new(dir).into_iter().filter_entry(|entry| entry.file_name() != "@eaDir").all(|entry| {
         let Ok(e) = entry else { return false };
+        if e.file_name() == TRASH_DIR || e.file_type().is_symlink() {
+            return false;
+        }
         if !e.file_type().is_file() {
             return true;
         }
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_ascii_lowercase();
         wanted.contains(&p.to_path_buf())
-            || is_song_extra(p)
+            || (is_song_lyrics(p) && p.parent().and_then(|folder| lyrics.get(folder)).is_some_and(|stems| {
+                p.file_stem().is_some_and(|stem| stems.contains(&stem.to_string_lossy().to_lowercase()))
+            }))
+            || (p.parent().is_some_and(|folder| song_folders.contains(folder)) && crate::music::is_folder_cover(p))
             || matches!(name.as_str(), "thumbs.db" | "desktop.ini" | ".ds_store")
             || name.starts_with("._")
     })
 }
 
-/// A song's own lyrics and notes ("Song.lrc", "Song.txt" next to "Song.flac").
+/// A song's own lyrics ("Song.lrc" next to "Song.flac").
 fn song_sidecars(song: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(stem)) = (song.parent(), song.file_stem()) else { return Vec::new() };
     let stem = stem.to_string_lossy().to_lowercase();
     visible_files(dir)
         .into_iter()
-        .filter(|p| p != song && is_song_extra(p) && p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem))
+        .filter(|p| p != song && is_song_lyrics(p) && p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem))
         .collect()
 }
 
 /// What deleting these songs moves: their album's folder (and the artist's, if it holds nothing
 /// else) when it holds only these songs and their art, else each song with its own lyrics. The
 /// music folder itself never goes.
-fn plan_music_trash(songs: &[PathBuf], root: &Path) -> Vec<PathBuf> {
+fn plan_music_trash(songs: &[PathBuf], root: &Path, protected: &[PathBuf]) -> Vec<PathBuf> {
     let wanted: HashSet<&PathBuf> = songs.iter().collect();
-    plan_trash_with(songs, root, false, |dir| owned_music_folder(dir, &wanted), |song| song_sidecars(song))
+    let song_folders: HashSet<_> = songs.iter().filter_map(|p| p.parent()).collect();
+    let mut lyrics: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    for song in songs {
+        if let (Some(folder), Some(stem)) = (song.parent(), song.file_stem()) {
+            lyrics.entry(folder.to_path_buf()).or_default().insert(stem.to_string_lossy().to_lowercase());
+        }
+    }
+    plan_trash_with(songs, root, false, protected, |dir| owned_music_folder(dir, &wanted, &song_folders, &lyrics), |song| song_sidecars(song))
 }
 
 /// The music folder (as configured) that holds every one of `songs`. Only audio files inside one
@@ -713,12 +774,12 @@ fn music_root_for(songs: &[PathBuf], roots: &[PathBuf]) -> Result<PathBuf, Strin
 
 #[cfg(test)]
 fn trash_music_inner(songs: &[PathBuf], roots: &[PathBuf]) -> Result<TrashResult, String> {
-    trash_music_with_journal(songs, roots, None)
+    trash_music_with_journal(songs, roots, roots, None)
 }
 
-fn trash_music_with_journal(songs: &[PathBuf], roots: &[PathBuf], journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
+fn trash_music_with_journal(songs: &[PathBuf], roots: &[PathBuf], protected: &[PathBuf], journal: Option<(&AppHandle, &TrashJournal)>) -> Result<TrashResult, String> {
     let root = trash_root(songs, &music_root_for(songs, roots)?)?;
-    move_to_trash(&root, &plan_music_trash(songs, &root), journal)
+    move_to_trash(&root, &plan_music_trash(songs, &root, &resolve_roots(protected)), journal)
 }
 
 /// Moves songs (with their album's folder and art when nothing else is in it) into
@@ -726,9 +787,10 @@ fn trash_music_with_journal(songs: &[PathBuf], roots: &[PathBuf], journal: Optio
 #[tauri::command]
 pub async fn trash_music(app: AppHandle, paths: Vec<String>, journal: Option<TrashJournal>) -> Result<TrashResult, String> {
     let roots = crate::backup::music_folders(&app).await;
+    let protected: Vec<_> = crate::backup::library_folders(&app).await.into_iter().chain(roots.iter().cloned()).collect();
     tauri::async_runtime::spawn_blocking(move || {
         let songs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        trash_music_with_journal(&songs, &roots, journal.as_ref().map(|j| (&app, j)))
+        trash_music_with_journal(&songs, &roots, &protected, journal.as_ref().map(|j| (&app, j)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1185,23 +1247,30 @@ mod tests {
 
         let movies_root = root.join("Movies");
         // A movie in its own folder: the whole folder goes.
-        assert_eq!(plan_trash(&[movie.clone()], &movies_root, false), [root.join("Movies/Dune (2021)")]);
+        assert_eq!(plan_trash(&[movie.clone()], &movies_root, false, &[]), [root.join("Movies/Dune (2021)")]);
         // One episode of several: just that file + its subtitle.
         let shows_root = root.join("Shows");
         assert_eq!(
-            plan_trash(&[e1.clone()], &shows_root, false),
+            plan_trash(&[e1.clone()], &shows_root, false, &[]),
             [root.join("Shows/Severance/Season 01/S01E01.en.srt"), e1.clone()]
         );
         // Every episode: the whole show folder.
-        assert_eq!(plan_trash(&[e1.clone(), e2.clone()], &shows_root, false), [root.join("Shows/Severance")]);
+        assert_eq!(plan_trash(&[e1.clone(), e2.clone()], &shows_root, false, &[]), [root.join("Shows/Severance")]);
+        let season = resolve(e1.parent().unwrap()).unwrap();
+        assert_eq!(plan_trash(&[e2.clone()], &shows_root, false, &[season]), [e2.clone()]);
+        let earlier = root.join("Shows/Severance/Season 01").join(TRASH_DIR).join("earlier");
+        touch(&earlier.join("movie.mkv"), BIG);
+        let planned = plan_trash(&[e1.clone(), e2.clone()], &shows_root, false, &[]);
+        assert!(planned.contains(&e1) && planned.contains(&e2) && !planned.iter().any(|p| earlier.starts_with(p)));
+        fs::remove_dir_all(earlier.parent().unwrap()).unwrap();
         // Loose file in the root: file + its own sidecar only (not Loose.Movie.Two).
-        assert_eq!(plan_trash(&[loose.clone()], &root, false), [root.join("Loose.Movie.en.srt"), loose.clone()]);
+        assert_eq!(plan_trash(&[loose.clone()], &root, false, &[]), [root.join("Loose.Movie.en.srt"), loose.clone()]);
         // A folder that also holds other files (a downloads folder) isn't taken: just the movie.
         let shared = root.join("Downloads/Heat.1995.mkv");
         touch(&shared, BIG);
         touch(&root.join("Downloads/taxes-2025.pdf"), 10);
         touch(&root.join("Downloads/Heat.1995.nfo"), 10);
-        let planned = plan_trash(&[shared.clone()], &root, false);
+        let planned = plan_trash(&[shared.clone()], &root, false, &[]);
         assert_eq!(planned.len(), 2);
         assert!(planned.contains(&shared) && planned.contains(&root.join("Downloads/Heat.1995.nfo")));
         // Its own folder with a sample and artwork still goes whole.
@@ -1209,7 +1278,7 @@ mod tests {
         touch(&own, BIG);
         touch(&root.join("Films/Ronin (1998)/Sample/ronin-sample.mkv"), 10);
         touch(&root.join("Films/Ronin (1998)/poster.jpg"), 10);
-        assert_eq!(plan_trash(&[own.clone()], &root.join("Films"), false), [root.join("Films/Ronin (1998)")]);
+        assert_eq!(plan_trash(&[own.clone()], &root.join("Films"), false, &[]), [root.join("Films/Ronin (1998)")]);
 
         let res = trash_paths(&[e1.clone(), e2.clone()], &shows_root, false).unwrap();
         assert!(!root.join("Shows/Severance").exists());
@@ -1265,39 +1334,44 @@ mod tests {
         touch(&two, 2000);
         touch(&neon.join("01 Glow.lrc"), 10);
         touch(&neon.join("cover.jpg"), 50);
-        touch(&neon.join("Scans/back.png"), 5);
         let other = music.join("Luma/Dusk/03 Dawn.mp3");
         touch(&other, 1000);
 
         // The whole album: its folder goes with the cover and lyrics (the artist's stays: another album is in it).
-        assert_eq!(plan_music_trash(&[one.clone(), two.clone()], &music), [neon.clone()]);
+        assert_eq!(plan_music_trash(&[one.clone(), two.clone()], &music, &[]), [neon.clone()]);
         // One song of several: that song and its own lyrics only.
-        assert_eq!(plan_music_trash(&[one.clone()], &music), [neon.join("01 Glow.lrc"), one.clone()]);
+        assert_eq!(plan_music_trash(&[one.clone()], &music, &[]), [neon.join("01 Glow.lrc"), one.clone()]);
         // Every song of the artist: the artist's folder, so no empty folders are left behind.
-        assert_eq!(plan_music_trash(&[one.clone(), two.clone(), other.clone()], &music), [music.join("Luma")]);
+        assert_eq!(plan_music_trash(&[one.clone(), two.clone(), other.clone()], &music, &[]), [music.join("Luma")]);
         // The last song left in an album folder: the folder too.
-        assert_eq!(plan_music_trash(&[other.clone()], &music), [music.join("Luma/Dusk")]);
+        assert_eq!(plan_music_trash(&[other.clone()], &music, &[]), [music.join("Luma/Dusk")]);
         // A song loose in the music folder: just the file (the music folder never goes).
         let loose = music.join("Single.mp3");
         touch(&loose, 1000);
-        assert_eq!(plan_music_trash(&[loose.clone()], &music), [loose.clone()]);
+        assert_eq!(plan_music_trash(&[loose.clone()], &music, &[]), [loose.clone()]);
         // A folder with something else in it (a video, a song in a format the library doesn't read) stays.
         let mixed = music.join("Mixed/Track.mp3");
         touch(&mixed, 1000);
         touch(&music.join("Mixed/Live.mkv"), 1000);
         touch(&music.join("Mixed/Bonus.wma"), 1000);
-        assert_eq!(plan_music_trash(&[mixed.clone()], &music), [mixed.clone()]);
+        assert_eq!(plan_music_trash(&[mixed.clone()], &music, &[]), [mixed.clone()]);
+        let shared = music.join("Shared/01 Song.mp3");
+        touch(&shared, 1000);
+        touch(&shared.with_extension("lrc"), 10);
+        touch(&shared.with_extension("pdf"), 500);
+        touch(&music.join("Shared/Photos/back.png"), 500);
+        assert_eq!(plan_music_trash(&[shared.clone()], &music, &[]), [shared.with_extension("lrc"), shared]);
 
         let res = trash_music_inner(&[one.clone(), two.clone()], &[music.clone()]).unwrap();
         assert!(!neon.exists() && other.exists());
         assert!(Path::new(&res.entry_dir).starts_with(music.join(TRASH_DIR)));
         assert_eq!(res.items, [FileMove { from: s(&neon), to: res.items[0].to.clone() }]);
-        assert_eq!(res.size_bytes, 1000 + 2000 + 10 + 50 + 5);
+        assert_eq!(res.size_bytes, 1000 + 2000 + 10 + 50);
 
         // Restored like a movie: the folder comes back with its art, and the entry is gone.
         let restored = restore_trash_inner(&res.entry_dir, &res.items, Some(&resolve_roots(&[music.clone()]))).unwrap();
         assert_eq!(restored.restored, 1);
-        assert!(one.exists() && two.exists() && neon.join("cover.jpg").exists() && neon.join("Scans/back.png").exists());
+        assert!(one.exists() && two.exists() && neon.join("cover.jpg").exists());
         purge_trash_inner(&res.entry_dir, Some(&resolve_roots(&[music.clone()]))).unwrap();
         assert!(!Path::new(&res.entry_dir).exists());
 
@@ -1442,9 +1516,9 @@ mod tests {
         }
 
         for path in [&first, &second] {
-            assert_eq!(plan_trash(std::slice::from_ref(path), &root, true), vec![path.clone()]);
+            assert_eq!(plan_trash(std::slice::from_ref(path), &root, true, &[]), vec![path.clone()]);
         }
-        assert!(plan_trash(&[first, second], &root, true).contains(&subtitle));
+        assert!(plan_trash(&[first, second], &root, true, &[]).contains(&subtitle));
         fs::remove_dir_all(&root).unwrap();
     }
 }

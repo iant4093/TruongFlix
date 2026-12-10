@@ -22,6 +22,10 @@ use walkdir::WalkDir;
 
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav"];
 const FOLDER_COVERS: &[&str] = &["cover", "folder", "front", "album", "albumart"];
+pub(crate) fn is_folder_cover(path: &Path) -> bool {
+    path.file_stem().is_some_and(|stem| FOLDER_COVERS.iter().any(|name| stem.eq_ignore_ascii_case(name)))
+        && path.extension().is_some_and(|ext| ["jpg", "jpeg", "png", "webp"].iter().any(|name| ext.eq_ignore_ascii_case(name)))
+}
 const MAX_LYRICS_BYTES: u64 = 256 * 1024;
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -199,13 +203,11 @@ impl ArtCache {
             return hit.clone();
         }
         let found = std::fs::read_dir(folder).ok().and_then(|entries| {
-            let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+            let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| is_folder_cover(p) && p.is_file()).collect();
             files.sort();
             FOLDER_COVERS.iter().find_map(|want| {
                 files.iter().find(|p| {
-                    let stem = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                    let ext = p.extension().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                    stem == *want && matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp")
+                    p.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(want))
                 }).cloned()
             })
         });
