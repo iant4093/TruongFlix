@@ -4,6 +4,7 @@ import { hashPin, isPlainPin, storedPin } from './pin';
 import { parseTvMode } from '../lib/tvMode';
 import { missingFileMatcher } from '../lib/relink';
 import type { SavedBrowseTitle } from '../types/browse';
+import type { LivePlaylist, LivePreferences } from '../types/live';
 import type {
   CollectionPart,
   CollectionRow,
@@ -398,6 +399,30 @@ export async function migrateSecrets(db: Database) {
   }
 }
 
+/** Runs after native startup restore as well as on upgrade. Missing source kinds are IPTV. */
+export async function retireWebChannels(db: Database) {
+  const [saved] = await db.select<{ value: string }[]>("SELECT value FROM live_data WHERE key = 'playlists'");
+  if (!saved) return;
+  let playlists: (LivePlaylist & { kind?: string })[];
+  try { playlists = JSON.parse(saved.value); } catch { return; }
+  if (!Array.isArray(playlists)) return;
+  const retired = new Set(playlists.filter((playlist) => playlist?.kind === 'web').map((playlist) => playlist.id));
+  if (!retired.size) return;
+  const profiles = await db.select<{ key: string; value: string }[]>("SELECT key, value FROM live_data WHERE key LIKE 'profile:%'");
+  const retiredChannel = (key: unknown) => typeof key === 'string' && retired.has(key.split('/', 1)[0]);
+  for (const { key, value } of profiles) {
+    let prefs: Partial<LivePreferences>;
+    try { prefs = JSON.parse(value); } catch { continue; }
+    if (!prefs || typeof prefs !== 'object') continue;
+    if (prefs.playlist && retired.has(prefs.playlist)) prefs.playlist = '';
+    if (Array.isArray(prefs.favourites)) prefs.favourites = prefs.favourites.filter((channel) => !retiredChannel(channel));
+    if (prefs.matches) prefs.matches = Object.fromEntries(Object.entries(prefs.matches).filter(([, channel]) => !retiredChannel(channel)));
+    const updated = JSON.stringify(prefs);
+    if (updated !== value) await db.execute('UPDATE live_data SET value = $2 WHERE key = $1', [key, updated]);
+  }
+  await db.execute("UPDATE live_data SET value = $1 WHERE key = 'playlists'", [JSON.stringify(playlists.filter((playlist) => playlist?.kind !== 'web'))]);
+}
+
 let dbPromise: Promise<Database> | null = null;
 
 export function getDb(): Promise<Database> {
@@ -406,6 +431,7 @@ export function getDb(): Promise<Database> {
       const db = await Database.load(DB_URL);
       for (const stmt of SCHEMA) await db.execute(stmt);
       await migrate(db);
+      await retireWebChannels(db);
       await migratePins(db);
       await migrateSecrets(db);
       await db.execute('PRAGMA foreign_keys = ON');

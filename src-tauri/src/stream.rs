@@ -740,7 +740,7 @@ async fn read_request(conn: &mut TcpStream) -> Option<Request> {
 /// Media only: TVs and Chromecast receivers fetch streams from another origin.
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, ETag\r\n";
 const SECURITY_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
-const APP_CSP: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://image.tmdb.org https://a.espncdn.com; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; frame-src https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n";
+const APP_CSP: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://image.tmdb.org https://a.espncdn.com; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n";
 
 tokio::task_local! {
     /// Set while answering a `/stream/…` request, whose responses carry CORS headers.

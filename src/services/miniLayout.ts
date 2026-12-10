@@ -4,7 +4,7 @@ import { create } from 'zustand';
 /**
  * Where the mini player sits: one of the window's four corners, which the user picks by dragging
  * it there (it snaps to the nearest corner on release). Pure geometry plus a tiny store, so the
- * frame, the web channel frame, the native video surface and the toasts all agree on one spot.
+ * frame, the native video surface, and the toasts all agree on one spot.
  */
 
 export type MiniCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';

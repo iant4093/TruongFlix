@@ -242,7 +242,6 @@ export interface RemoteLiveChannel {
   group: string;
   /** The source's name, as the user typed it. */
   source: string;
-  kind: 'm3u' | 'web';
 }
 
 export interface RemoteLiveTeam {

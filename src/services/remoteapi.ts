@@ -26,7 +26,7 @@ import { parseMediaInfo, parseSegments } from './mediainfo';
 import { playLive, subtitleOptions } from './player';
 import { PROFILE_LOCKED } from '../remote/types';
 import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLimit, startOnPc, type Caller } from './remotecontrol';
-import { eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore, webPlayerUrl } from './live';
+import { eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
 import type { LiveChannel, LivePlaylist, LivePreferences } from '../types/live';
 import {
   conversionKbps,
@@ -119,6 +119,7 @@ const sessions = new Map<
 type StreamReservation = { profile: number; operation?: string };
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
 const cancelledDownloads = new Map<string, Map<string, number>>();
+const pendingLiveStarts = new Map<string, Profile>();
 
 async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: () => void) => Promise<T>): Promise<T> {
   sweepIdleStreams();
@@ -215,7 +216,6 @@ function revokeProfile(profile: number) {
     for (const [kind, grant] of pending) if (grant.profile === profile) pending.delete(kind);
     if (!pending.size) preparingStreams.delete(session);
   }
-  for (const [session, lease] of liveLeases) if (lease.profile === profile) liveLeases.delete(session);
   revokeMusicProfile(profile);
   revokePartyProfile(profile);
 }
@@ -329,20 +329,15 @@ export function sweepIdleStreams(now = Date.now()) {
     if (!cancelled.size) cancelledDownloads.delete(session);
   }
   for (const [token, s] of [...sessions]) if (now - s.lastSeen > (s.kind === 'download' ? DOWNLOAD_IDLE_MS : STREAM_IDLE_MS)) stopStream(token);
-  for (const [session, lease] of liveLeases) {
-    if (now >= lease.expires && !lease.checking) {
-      liveLeases.delete(session);
-      void db.logLiveViewing(lease.profile, Math.max(0, lease.expires - lease.last) / 1000).catch(() => {});
-    }
-  }
+
 }
 
 /** Ends playback that belonged to a browser that was signed out. */
 export function endRemoteSession(session: string) {
   unlocked.delete(session);
-  liveLeases.delete(session);
   preparingStreams.delete(session);
   cancelledDownloads.delete(session);
+  pendingLiveStarts.delete(session);
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
   endMusicSession(session);
   endPartySession(session);
@@ -884,7 +879,6 @@ function liveChannel(playlist: LivePlaylist, channel: LiveChannel): RemoteLiveCh
     name: channel.name,
     group: channel.group,
     source: playlist.name,
-    kind: channel.web ? 'web' : 'm3u',
   };
 }
 
@@ -946,62 +940,31 @@ async function live(profile: Profile, search = '', offset = 0, view?: string): P
   };
 }
 
-const LIVE_LEASE_MS = 20_000;
-const liveLeases = new Map<string, { token: string; profile: number; expires: number; last: number; checking: boolean }>();
-
-async function liveGrant(caller: Caller, profile: Profile, body: Record<string, unknown>) {
-  liveProfile(profile);
-  const playlists = await loadLivePlaylists();
-  const playlist = playlists.find((p) => p.id === body.playlistId);
-  const channel = playlist?.channels.find((c) => c.id === body.id);
-  if (!channel?.web?.live || playlist?.health[channel.id]?.state === 'unavailable') throw new ApiError(404, 'This web channel isn’t available');
-  const status = await limitStatus(profile);
-  if (status.blocked) throw new ApiError(403, blockedMessage(profile, status.blocked));
-  if (liveLeases.has(caller.session)) throw new ApiError(409, 'Close the other Live TV player first.');
-  const now = Date.now();
-  const token = key();
-  const validFor = Math.min(LIVE_LEASE_MS, (status.remaining ?? Infinity) * 1000);
-  liveLeases.set(caller.session, { token, profile: profile.id, expires: now + validFor, last: now, checking: false });
-  return { token, validFor, url: webPlayerUrl(channel.web.url) };
-}
-
-async function renewLive(caller: Caller, profile: Profile, body: Record<string, unknown>, stopped: boolean) {
-  const lease = liveLeases.get(caller.session);
-  const now = Date.now();
-  if (!lease || lease.token !== body.token || lease.profile !== profile.id) throw new ApiError(404, 'This Live TV session ended');
-  if (lease.checking && !stopped) throw new ApiError(409, 'The last Live TV check is still running.');
-  const elapsed = Math.max(0, (Math.min(now, lease.expires) - lease.last) / 1000);
-  lease.last = now;
-  lease.checking = true;
-  try {
-    await db.logLiveViewing(profile.id, elapsed);
-    if (stopped) return { ok: true };
-    liveProfile(profile);
-    const status = await limitStatus(profile);
-    if (status.blocked) throw new ApiError(403, blockedMessage(profile, status.blocked));
-    if (now >= lease.expires || liveLeases.get(caller.session) !== lease) throw new ApiError(404, 'This Live TV session ended');
-    const validFor = Math.min(LIVE_LEASE_MS, (status.remaining ?? Infinity) * 1000);
-    lease.expires = now + validFor;
-    return { validFor };
-  } finally {
-    lease.checking = false;
-    if ((stopped || now >= lease.expires) && liveLeases.get(caller.session) === lease) liveLeases.delete(caller.session);
-  }
-}
-
 /** Plays a Live TV channel on the PC (M3U channels can't be played in a browser). */
-async function liveOnPc(caller: Caller, profile: Profile, playlistId: string, channelId: string, eventId: string | undefined) {
+async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: string, channelId: string, eventId: string | undefined) {
+  const profile = authorize();
   liveProfile(profile);
-  const store = useLibraryStore.getState();
-  if (store.activeProfile?.id !== profile.id)
-    throw new ApiError(403, store.activeProfile ? `The PC is using ${store.activeProfile.name}’s profile. Switch to ${profile.name} there to play.` : `Pick ${profile.name}’s profile on the PC first.`);
-  if (useLiveStore.getState().profileId !== profile.id || !useLiveStore.getState().ready) await initLive(profile.id);
-  const match = findLiveChannel(playlistId, channelId);
-  if (!match) throw new ApiError(404, 'This channel is no longer in your sources');
-  const event = eventId ? (await todaysEvents()).events.find((e) => e.id === eventId) : undefined;
-  noteController(caller);
-  await Promise.race([playLive(match, event), new Promise((r) => setTimeout(r, 8000))]);
-  return { ok: true };
+  const request = { ...profile };
+  pendingLiveStarts.set(caller.session, request);
+  const check = () => {
+    if (pendingLiveStarts.get(caller.session) !== request) throw new ApiError(409, 'This playback request ended.');
+    if (!samePermissions(profile, authorize())) throw new ApiError(403, 'This profile’s permissions changed.');
+    const { activeProfile, profileGate } = useLibraryStore.getState();
+    if (profileGate || activeProfile?.id !== profile.id) throw new ApiError(403, `Open ${profile.name}’s profile on the PC first.`);
+  };
+  try {
+    check();
+    if (useLiveStore.getState().profileId !== profile.id || !useLiveStore.getState().ready) await initLive(profile.id);
+    const match = findLiveChannel(playlistId, channelId);
+    if (!match) throw new ApiError(404, 'This channel is no longer in your sources');
+    const event = eventId ? (await todaysEvents()).events.find((e) => e.id === eventId) : undefined;
+    check();
+    noteController(caller);
+    await playLive(match, event, undefined, undefined, check);
+    return { ok: true };
+  } finally {
+    if (pendingLiveStarts.get(caller.session) === request) pendingLiveStarts.delete(caller.session);
+  }
 }
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
@@ -1075,17 +1038,9 @@ export async function route(caller: Caller, method: string, path: string, query:
     rateLimit(caller, 'live', 20, 60_000);
     return live(p(), query.search, Math.max(0, Math.floor(Number(query.offset) || 0)), query.view);
   }
-  if (method === 'POST' && path === '/live/watch') {
-    rateLimit(caller, 'live-watch', 12, 60_000);
-    sweepIdleStreams();
-    return liveGrant(caller, p(), body);
-  }
-  if (method === 'POST' && (path === '/live/renew' || path === '/live/stop')) {
-    return renewLive(caller, p(), body, path === '/live/stop');
-  }
   if (method === 'POST' && path === '/live/pc') {
     rateLimit(caller, 'live-pc', 10, 60_000);
-    return liveOnPc(caller, p(), String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined);
+    return liveOnPc(caller, p, String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined);
   }
   if (method === 'POST' && path === '/remote/play') return playOnPc(caller, p(), body.type === 'episode' ? 'episode' : 'movie', Number(body.id));
   if (path.startsWith('/music/')) return musicRoute(caller, p(), method, path, query, body);

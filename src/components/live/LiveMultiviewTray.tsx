@@ -1,20 +1,18 @@
-import { Globe, PanelsTopLeft, Plus, X } from 'lucide-react';
+import { PanelsTopLeft, Plus, X } from 'lucide-react';
 import type { LiveFeed } from '../../services/live';
-import { MULTIVIEW_MAX, MULTIVIEW_NATIVE_MAX } from '../../types/live';
+import { MULTIVIEW_MAX } from '../../types/live';
 import { LiveArtwork } from './LiveArtwork';
 import Spinner from '../common/Spinner';
 import { button } from './ui';
 
-/** Which feeds can still be added: four channels in all, at most two of them M3U. */
+/** Which feeds can still be added: up to two IPTV channels. */
 export function multiviewBlock(feeds: LiveFeed[], next: LiveFeed): string {
   if (feeds.some((f) => f.match.key === next.match.key)) return 'That channel is already selected for multiview.';
   if (feeds.length >= MULTIVIEW_MAX) return 'Remove a channel before adding another one.';
-  if (!next.match.channel.web && feeds.filter((f) => !f.match.channel.web).length >= MULTIVIEW_NATIVE_MAX)
-    return 'Multiview can show up to two M3U channels. Add web channels for the rest.';
   return '';
 }
 
-/** The four multiview slots, filled in the order they will appear (left to right, top to bottom). */
+/** The two multiview slots, left to right. */
 export default function MultiviewTray({
   feeds,
   fixed = 0,
@@ -33,17 +31,16 @@ export default function MultiviewTray({
   onClear?: () => void;
   onWatch: () => void;
 }) {
-  const natives = feeds.filter((f) => !f.match.channel.web).length;
   return (
     <section aria-label="Multiview selection" className="rounded-lg border border-white/10 bg-nf-hover p-4">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <PanelsTopLeft className="h-5 w-5 text-nf-red" aria-hidden />
         <div className="mr-auto min-w-0">
-          <h2 className="font-semibold">Watch up to four channels</h2>
+          <h2 className="font-semibold">Watch two channels</h2>
           <p className="text-sm text-nf-secondary">{hint}</p>
         </div>
         <span className="text-xs text-nf-muted">
-          {feeds.length}/{MULTIVIEW_MAX} channels · {natives}/{MULTIVIEW_NATIVE_MAX} M3U
+          {feeds.length}/{MULTIVIEW_MAX} channels
         </span>
         {onClear && feeds.length > fixed && (
           <button className={button} onClick={onClear}>
@@ -54,7 +51,7 @@ export default function MultiviewTray({
           {opening ? <Spinner className="h-4 w-4" tone="inherit" /> : <PanelsTopLeft className="h-4 w-4" />} Watch multiview
         </button>
       </div>
-      <ol className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <ol className="grid grid-cols-2 gap-3">
         {Array.from({ length: MULTIVIEW_MAX }, (_, slot) => {
           const feed = feeds[slot];
           if (!feed)
@@ -62,7 +59,7 @@ export default function MultiviewTray({
               <li key={slot} className="flex min-h-[72px] items-center gap-3 rounded-md border border-dashed border-white/15 p-3 text-sm text-nf-muted">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/5 text-xs font-bold">{slot + 1}</span>
                 <Plus className="h-4 w-4 shrink-0" aria-hidden />
-                <span>{slot < 2 ? 'Add a channel' : 'Optional'}</span>
+                <span>Add a channel</span>
               </li>
             );
           const { match, event } = feed;
@@ -73,8 +70,7 @@ export default function MultiviewTray({
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-bold" title={match.channel.name}>{match.channel.name}</span>
                 <span className="flex min-w-0 items-center gap-1 truncate text-xs text-nf-secondary" title={event?.name ?? match.playlist.name}>
-                  {match.channel.web && <Globe className="h-3 w-3 shrink-0" aria-hidden />}
-                  <span className="truncate">{event?.name ?? `${match.playlist.name} · ${match.channel.web ? 'Web player' : 'M3U'}`}</span>
+                  <span className="truncate">{event?.name ?? `${match.playlist.name} · M3U`}</span>
                 </span>
               </span>
               {slot < fixed ? (

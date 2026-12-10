@@ -88,7 +88,7 @@ export default function PlayerScreen() {
 /**
  * Going full screen: the movie player's controls stay hidden until the window has its final
  * size, then show once in place (they used to flash and jump with each step of the resize).
- * Only controls are hidden this way: the live players hide their own, never a web channel's frame.
+ * The Live TV player manages its own controls.
  */
 function SettlingChrome({ children }: { children: ReactNode }) {
   const settling = useResizeSettling();

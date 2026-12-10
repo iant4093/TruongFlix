@@ -17,8 +17,6 @@ import {
   stopPlayback,
   toggleFullscreen,
 } from './player';
-import { useLiveStore } from './live';
-import type { PlaybackSession } from '../types/media';
 import { languageName } from './subtitles';
 import { allowedForMaturity } from '../store/selectors';
 
@@ -125,13 +123,6 @@ function artFor(itemKey: string | null) {
   return { art: item?.backdrop ?? item?.poster ?? null, poster: item?.poster ?? null };
 }
 
-/** GET /remote/state */
-const webOnly = (s: PlaybackSession) => 'web' in s && !!s.web
-  && (!s.multiview || !!s.multiview.web) && (s.more ?? []).every((pane) => !!pane.web);
-const hasWeb = (s: PlaybackSession) => ('web' in s && !!s.web)
-  || ('multiview' in s && !!s.multiview?.web)
-  || ('more' in s && !!s.more?.some((pane) => pane.web));
-
 function vlcTarget() {
   const { playback, items, episodes } = useLibraryStore.getState();
   if (!playback.active || playback.id == null || !playback.type) return null;
@@ -162,7 +153,6 @@ export async function nowPlaying(caller: Caller, profile: Profile): Promise<Remo
   if (session) {
     const live = session.target.type === 'live';
     const multiview = 'multiview' in session && !!session.multiview;
-    const web = webOnly(session);
     const { art, poster } = artFor(session.itemKey);
     return {
       active: true,
@@ -178,8 +168,8 @@ export async function nowPlaying(caller: Caller, profile: Profile): Promise<Remo
       logo: session.logo,
       time: state?.time ?? 0,
       duration: live ? 0 : (state?.duration ?? 0),
-      paused: web ? useLiveStore.getState().webPaused : state?.paused ?? false,
-      buffering: !web && (!state?.loaded || !!state?.buffering),
+      paused: state?.paused ?? false,
+      buffering: !state?.loaded || !!state?.buffering,
       volume: state ? Math.round(state.volume) : null,
       muted: !!state?.muted,
       fullscreen: await isFullscreen(),
@@ -189,8 +179,8 @@ export async function nowPlaying(caller: Caller, profile: Profile): Promise<Remo
       prompt: playerPrompt,
       can: {
         seek: !live,
-        skip: !multiview && !web,
-        volume: !web,
+        skip: !multiview,
+        volume: true,
         tracks: !live,
         next: !live && !!('next' in session && session.next),
         fullscreen: true,
@@ -275,17 +265,6 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
     if (playerPrompt === 'limit' || playerPrompt === 'bedtime') throw new ApiError(403, 'Playback is paused by this profile’s viewing limits.');
     dismissPrompt();
   };
-  if (hasWeb(s) && (action === 'toggle' || action === 'play' || action === 'pause')) {
-    const onlyWeb = webOnly(s);
-    const paused = onlyWeb ? useLiveStore.getState().webPaused : state?.paused ?? false;
-    const pause = action === 'pause' || (action === 'toggle' && !paused && !playerPrompt);
-    const resumedPrompt = !pause && !!playerPrompt;
-    if (resumedPrompt) resume();
-    if (!onlyWeb && !resumedPrompt) await playerSet('pause', pause ? 'yes' : 'no');
-    useLiveStore.setState({ webPaused: pause });
-    return { ok: true };
-  }
-  if (webOnly(s) && (action === 'volume' || action === 'mute' || action === 'skip')) throw new ApiError(400, 'This web player does not offer that control.');
   switch (action) {
     case 'toggle':
       if (playerPrompt) resume();

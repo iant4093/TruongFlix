@@ -5,7 +5,6 @@ import type { PlaybackSession } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { closeBuiltin, dismissPrompt, exitMini, goLive, noteUserActivity, placeMini, playerCommand } from '../../services/player';
 import { cornerPosition, isDrag, MINI, miniFramePosition, nearestCorner, setMiniCorner, useMiniLayout, useMiniVideoRect, type Point } from '../../services/miniLayout';
-import { useLiveStore } from '../../services/live';
 
 /** How long the mini player glides into its corner after a drag. */
 const SNAP_MS = 280;
@@ -44,7 +43,6 @@ type Press = { id: number; start: Point; origin: Point; dragging: boolean };
 function Mini({ session }: { session: PlaybackSession }) {
   const state = useLibraryStore((s) => s.playerState);
   const prompt = useLibraryStore((s) => s.playerPrompt);
-  const webPaused = useLiveStore((s) => s.webPaused);
   const top = useMiniLayout((s) => s.corner.startsWith('top'));
   const rect = useMiniVideoRect();
   const [dragging, setDragging] = useState(false);
@@ -162,10 +160,8 @@ function Mini({ session }: { session: PlaybackSession }) {
   };
 
   const live = session.target.type === 'live';
-  // Web channels draw their own frame over the video area and can only be stopped and restarted.
-  const web = live && 'web' in session && !!session.web;
-  const paused = web ? webPaused : state?.paused;
-  const togglePause = () => (web ? useLiveStore.setState({ webPaused: !webPaused }) : void playerCommand('cycle', 'pause'));
+  const paused = state?.paused;
+  const togglePause = () => void playerCommand('cycle', 'pause');
   const progress = !live && state?.duration ? state.time / state.duration : 0;
   const btn = 'flex h-9 w-9 items-center justify-center rounded-full text-white/90 transition hover:bg-white/15 hover:text-white';
 
@@ -221,7 +217,7 @@ function Mini({ session }: { session: PlaybackSession }) {
           <button type="button" className={btn} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'} onClick={togglePause}>
             {paused ? <Play className="h-5 w-5 fill-white" strokeWidth={0} /> : <Pause className="h-5 w-5 fill-white" strokeWidth={0} />}
           </button>
-          {!web && <button type="button" className={btn} aria-label={live ? 'Go live' : 'Back 10 seconds'} title={live ? 'Go live' : 'Back 10 seconds'} onClick={() => void (live ? goLive() : playerCommand('seek', -10, 'relative'))}>
+          {<button type="button" className={btn} aria-label={live ? 'Go live' : 'Back 10 seconds'} title={live ? 'Go live' : 'Back 10 seconds'} onClick={() => void (live ? goLive() : playerCommand('seek', -10, 'relative'))}>
             <RotateCcw className="h-[18px] w-[18px]" />
           </button>}
           <div className="min-w-0 flex-1 px-2 leading-tight">

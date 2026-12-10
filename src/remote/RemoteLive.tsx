@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import SlidingPill from '../components/common/SlidingPill';
-import { ArrowLeft, Globe, Maximize, Minimize, Monitor, Play, Radio, RefreshCw } from 'lucide-react';
+import { Monitor, Radio, RefreshCw } from 'lucide-react';
 import type { RemoteLive, RemoteLiveChannel, RemoteLiveEvent, RemoteProfile } from './types';
 import { api, qs } from './api';
 import { errorMessage } from '../lib/errors';
-import { useBackToClose } from './backStack';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
-type Watching = { token: string; url: string; validFor: number; title: string; subtitle: string };
-
 const timeLabel = (date: string) => new Date(date).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
 /** Live TV in the browser: today's games with the channels that carry them, and all channels. */
@@ -18,7 +15,6 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   const [view, setView] = useState<'games' | 'channels'>('games');
   const [league, setLeague] = useState('all');
   const [query, setQuery] = useState('');
-  const [watching, setWatching] = useState<Watching | null>(null);
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -53,10 +49,9 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   }, [who.id, who.key, view, channelSearch, page]);
   useEffect(() => () => { ++watchRequest.current; }, [who.id]);
   useEffect(() => {
-    if (watching) return;
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, anyLive ? 30_000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [anyLive, watching, who.id, who.key, view, channelSearch, page]);
+  }, [anyLive, who.id, who.key, view, channelSearch, page]);
 
   const watch = async (channel: RemoteLiveChannel, event?: RemoteLiveEvent) => {
     if (starting) return;
@@ -64,21 +59,12 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
     setStarting(true);
     setNotice('');
     try {
-      if (channel.kind === 'web') {
-        const grant = await api<Pick<Watching, 'token' | 'url' | 'validFor'>>('/live/watch', {
-          body: { profile: who.id, key: who.key, playlistId: channel.playlistId, id: channel.id },
-        });
-        if (id !== watchRequest.current) {
-          void api('/live/stop', { body: { profile: who.id, key: who.key, token: grant.token } }).catch(() => {});
-          return;
-        }
-        setWatching({ ...grant, title: channel.name, subtitle: event?.name ?? channel.source });
-        return;
-      }
       await api('/live/pc', { body: { profile: who.id, key: who.key, playlistId: channel.playlistId, id: channel.id, eventId: event?.id } });
+      if (id !== watchRequest.current) return;
       setNotice(`${channel.name} is playing on the PC.`);
       onPlayedOnPc();
     } catch (e) {
+      if (id !== watchRequest.current) return;
       onAuthError(e);
       setNotice(errorMessage(e));
     } finally {
@@ -102,8 +88,6 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   );
   const channels = data?.channels ?? [];
 
-  useBackToClose(!!watching, () => setWatching(null));
-  if (watching) return <WebChannelPlayer who={who} watching={watching} onBack={(message) => { setWatching(null); if (message) setNotice(message); }} />;
   return (
     <div className="px-4">
       {/* Sports / Channels and Refresh share one row on every screen; the leagues scroll on their own row. */}
@@ -183,13 +167,13 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
           {channels.map((c) => (
             <button key={`${c.playlistId}/${c.id}`} onClick={() => void watch(c)} className="flex min-w-0 items-center gap-3 rounded-md border border-white/10 bg-nf-hover p-3 text-left active:bg-white/10">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10">
-                {c.kind === 'web' ? <Play className="h-4 w-4 fill-current" /> : <Monitor className="h-4 w-4" />}
+                <Monitor className="h-4 w-4" />
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-bold">{c.name}</span>
                 <span className="flex items-center gap-1 truncate text-xs text-nf-muted">
-                  {c.kind === 'web' ? <Globe className="h-3 w-3 shrink-0" /> : <Radio className="h-3 w-3 shrink-0" />}
-                  {c.source} · {c.kind === 'web' ? 'Plays here' : 'Plays on the PC'}
+                  <Radio className="h-3 w-3 shrink-0" />
+                  {c.source} · Plays on the PC
                 </span>
               </span>
             </button>
@@ -243,9 +227,9 @@ function GameCard({ event, onWatch }: { event: RemoteLiveEvent; onWatch: (c: Rem
           <div className="flex flex-wrap gap-2 pt-1">
             {event.channels.map((c) => (
               <button key={`${c.playlistId}/${c.id}`} onClick={() => onWatch(c)} className="inline-flex max-w-full items-center gap-1.5 rounded bg-white/10 px-3 py-1.5 text-xs font-semibold active:bg-white/20">
-                {c.kind === 'web' ? <Play className="h-3 w-3 shrink-0 fill-current" /> : <Monitor className="h-3 w-3 shrink-0" />}
+                <Monitor className="h-3 w-3 shrink-0" />
                 <span className="truncate">{c.name}</span>
-                <span className="shrink-0 font-normal text-nf-muted">{c.kind === 'web' ? 'Watch' : 'On PC'}</span>
+                <span className="shrink-0 font-normal text-nf-muted">On PC</span>
               </button>
             ))}
             {!event.channels.length && <span className="text-xs text-nf-muted">No matching channel in your sources</span>}
@@ -253,100 +237,5 @@ function GameCard({ event, onWatch }: { event: RemoteLiveEvent; onWatch: (c: Rem
         )}
       </div>
     </article>
-  );
-}
-
-/**
- * A web channel's player, full screen in the browser. Full screen uses the browser's own where it
- * has one; iPhones have none for a page (only for videos), so there the stream fills the whole
- * screen instead, with a small button to come back.
- */
-function WebChannelPlayer({ who, watching, onBack }: { who: Who; watching: Watching; onBack: (message?: string) => void }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [immersive, setImmersive] = useState(false);
-  const [native, setNative] = useState(false);
-  const close = useRef(onBack);
-  const stopTimer = useRef<number | undefined>(undefined);
-  close.current = onBack;
-  useEffect(() => {
-    window.clearTimeout(stopTimer.current);
-    const body = { profile: who.id, key: who.key, token: watching.token };
-    let disposed = false;
-    let expiry: number;
-    let renew: number;
-    const arm = (validFor: number) => {
-      window.clearTimeout(expiry);
-      expiry = window.setTimeout(() => close.current('The Live TV viewing session ended.'), validFor);
-      renew = window.setTimeout(async () => {
-        try {
-          const grant = await api<{ validFor: number }>('/live/renew', { body });
-          if (!disposed) arm(grant.validFor);
-        } catch (e) {
-          if (!disposed) close.current(errorMessage(e));
-        }
-      }, Math.min(6000, validFor));
-    };
-    arm(watching.validFor);
-    return () => {
-      disposed = true;
-      window.clearTimeout(expiry);
-      window.clearTimeout(renew);
-      stopTimer.current = window.setTimeout(() => void api('/live/stop', { body, keepalive: true }).catch(() => {}), 0);
-    };
-  }, [watching.token, watching.validFor, who.id, who.key]);
-  useEffect(() => {
-    const on = () => setNative(!!document.fullscreenElement);
-    document.addEventListener('fullscreenchange', on);
-    return () => document.removeEventListener('fullscreenchange', on);
-  }, []);
-  const full = native || immersive;
-  const toggle = async () => {
-    if (document.fullscreenElement) return void document.exitFullscreen().catch(() => {});
-    if (immersive) return setImmersive(false);
-    const el = box.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null;
-    try {
-      if (el?.requestFullscreen) await el.requestFullscreen();
-      else if (el?.webkitRequestFullscreen) await el.webkitRequestFullscreen();
-      else setImmersive(true);
-    } catch {
-      setImmersive(true);
-    }
-  };
-  return (
-    <div ref={box} className="nf-fade fixed inset-0 z-50 flex flex-col bg-black">
-      {!full && (
-        <header className="flex items-center gap-3 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
-          <button onClick={() => onBack()} aria-label="Back to Live TV" className="nf-press rounded-full p-2">
-            <ArrowLeft className="h-6 w-6" />
-          </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="rounded bg-nf-red px-1.5 py-0.5 text-[10px] font-bold tracking-widest">LIVE</span>
-              <h1 className="truncate font-bold">{watching.title}</h1>
-            </div>
-            <p className="truncate text-xs text-white/60">{watching.subtitle}</p>
-          </div>
-          <button onClick={() => void toggle()} aria-label="Full screen" className="nf-press rounded-full p-2">
-            <Maximize className="h-5 w-5" />
-          </button>
-        </header>
-      )}
-      <iframe
-        title={`${watching.title} live`}
-        src={watching.url}
-        sandbox="allow-scripts allow-same-origin allow-presentation"
-        allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-        className="min-h-0 w-full flex-1 border-0 bg-black"
-      />
-      {immersive && (
-        <button
-          onClick={() => setImmersive(false)}
-          aria-label="Exit full screen"
-          className="nf-fade nf-press absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] rounded-full bg-black/55 p-2.5 text-white/90 backdrop-blur-sm"
-        >
-          <Minimize className="h-5 w-5" />
-        </button>
-      )}
-    </div>
   );
 }

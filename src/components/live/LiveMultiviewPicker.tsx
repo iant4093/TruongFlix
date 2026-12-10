@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Globe, Plus, Star, X } from 'lucide-react';
+import { Plus, Star, X } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { channelKey, findLiveChannel, useLiveStore, type LiveFeed } from '../../services/live';
 import { playLiveMultiview } from '../../services/player';
@@ -9,7 +9,7 @@ import SearchField from '../common/SearchField';
 import MultiviewTray, { multiviewBlock } from './LiveMultiviewTray';
 
 /**
- * Opened from the player: keeps the channel that is playing in slot 1 and adds up to three more,
+ * Opened from the player: keeps the channel that is playing in slot 1 and adds a second channel,
  * then switches straight into multiview.
  */
 export default function MultiviewPicker({ session, onClose }: { session: LivePlayerSession; onClose: () => void }) {
@@ -56,7 +56,7 @@ export default function MultiviewPicker({ session, onClose }: { session: LivePla
         feeds={feeds}
         fixed={current ? 1 : 0}
         opening={opening}
-        hint="The channel you’re watching stays in slot 1. Add up to three more."
+        hint="The channel you’re watching stays in slot 1. Choose a second channel."
         onRemove={(key) => setFeeds((list) => list.filter((f) => f.match.key !== key))}
         onWatch={async () => {
           if (feeds.length < 2 || opening) return;
@@ -94,8 +94,7 @@ export default function MultiviewPicker({ session, onClose }: { session: LivePla
                   <span className="truncate">{match.channel.name}</span>
                 </span>
                 <span className="flex items-center gap-1 truncate text-xs text-nf-muted">
-                  {match.channel.web && <Globe className="h-3 w-3 shrink-0" aria-hidden />}
-                  <span className="truncate">{match.playlist.name} · {match.channel.web ? 'Web player' : 'M3U'}</span>
+                  <span className="truncate">{match.playlist.name} · M3U</span>
                 </span>
               </span>
               {!chosen && <Plus className="h-4 w-4 shrink-0 text-nf-muted" aria-hidden />}

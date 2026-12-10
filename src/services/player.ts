@@ -7,7 +7,6 @@ import { episodeTarget, sameEpisode, playTargetFor } from '../store/selectors';
 import { IS_MAC } from '../lib/platform';
 import type {
   AudioDevice,
-  PlaybackSession,
   BuiltinPlayerState,
   EngineStatus,
   EpisodeRow,
@@ -21,7 +20,7 @@ import type {
 } from '../types/media';
 import { getSelectedSubtitlePath, logLiveViewing, logWatchTime, recordProgress } from './db';
 import { findLiveChannel, sameLiveFeed, useLiveStore, verifiedChannel, type ChannelMatch, type LiveFeed } from './live';
-import { MULTIVIEW_MAX, MULTIVIEW_NATIVE_MAX } from '../types/live';
+import { MULTIVIEW_MAX } from '../types/live';
 import type { LiveMultiviewState, LivePlayerSession, MultiviewPane, SportsEvent } from '../types/live';
 import { parseMediaInfo } from './mediainfo';
 import { ensureReachable } from './nas';
@@ -638,50 +637,27 @@ export function livePanes(session: LivePlayerSession): MultiviewPane[] {
     title: session.title,
     subtitle: session.subtitle ?? '',
     event: session.event,
-    web: session.web,
   };
-  return [first, ...(session.multiview ? [session.multiview] : []), ...(session.more ?? [])];
+  return [first, ...(session.multiview ? [session.multiview] : [])];
 }
 
-/** Whether a session's video (or one of its multiview panes) plays in the native player. */
-function usesNativePlayer(session: PlaybackSession | null) {
-  if (!session) return false;
-  if (session.target.type !== 'live') return true;
-  return livePanes(session as LivePlayerSession).some((pane) => !pane.web);
-}
-
-/** The live session when it (or one of its multiview panes) plays in a web player. */
-function webSession() {
-  const session = useLibraryStore.getState().playerSession;
-  if (session?.target.type !== 'live') return null;
-  const live = session as LivePlayerSession;
-  return livePanes(live).some((pane) => pane.web) ? live : null;
-}
-
-/** Called every second while only web players are on screen, for watch time and limits. */
-export function tickWebLive(playing: boolean) {
-  const session = useLibraryStore.getState().playerSession;
-  if (webSession() && !usesNativePlayer(session)) countLiveTime(playing);
-}
 function playingLive(state: BuiltinPlayerState | LiveMultiviewState | null) {
   return !!state?.loaded && !state.paused && !state.buffering && !('eof' in state ? state.eof : state.failed);
 }
 
 /** Live sessions share the native renderer without library resume points or episode policy. */
-export async function playLive(match: ChannelMatch, event?: SportsEvent, channels?: ChannelMatch[], others: LiveFeed[] = []) {
+export async function playLive(match: ChannelMatch, event?: SportsEvent, channels?: ChannelMatch[], second?: LiveFeed, check?: () => void) {
+  check?.();
   const store = useLibraryStore.getState();
-  if (store.playerPrompt) return;
+  if (store.playerPrompt || store.profileGate) return;
   const intent = ++playbackIntent;
   const limit = await limitStatus(store.activeProfile, liveSeconds + pendingSeconds);
   if (intent !== playbackIntent) return;
   if (limit.blocked) return store.toast(blockedMessage(store.activeProfile!, limit.blocked), 'error');
   if (store.activeProfile?.maturity !== 'all')
     return store.toast('Live channels have no verified age ratings. Switch to an unrestricted profile to watch.', 'info');
-  const web = match.channel.web;
-  const multiview = others.length > 0;
-  // The native player plays the first native channel; web channels draw their own video.
-  const nativeMatch = [match, ...others.map((o) => o.match)].find((m) => !m.channel.web);
-  if (nativeMatch && !(await engineStatus()).available)
+  const multiview = !!second;
+  if (!(await engineStatus()).available)
     return store.toast(
       'Live TV needs the built-in player. Reinstall TruongFlix to restore its player engine.',
       'error',
@@ -690,23 +666,22 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   await flushWatchTime();
   await flushLiveTime();
   const current = useLibraryStore.getState();
-  if (intent !== playbackIntent || current.playerPrompt) return;
+  if (intent !== playbackIntent || current.playerPrompt || current.profileGate || current.activeProfile?.id !== store.activeProfile?.id || current.activeProfile?.maturity !== 'all') return;
   if (vlcSession || pendingVlc !== null) {
     await closeVlcThrough(intent - 1).catch(() => {});
     if (intent !== playbackIntent) return;
   }
+  check?.();
   tick = null;
   liveTick = null;
   noteUserActivity();
   if (store.sleepTimer?.mode === 'episode') setSleepTimer(null);
   const generation = ++openGeneration;
-  useLiveStore.setState({ playbackError: '', multiviewState: null, webPaused: false });
+  useLiveStore.setState({ playbackError: '', multiviewState: null });
   const loadId = crypto.randomUUID();
   const session: LivePlayerSession = {
     event,
-    ...(web && { web: { url: web.url, source: match.playlist.name } }),
-    ...(multiview && { multiview: paneFor(others[0]) }),
-    ...(others.length > 1 && { more: others.slice(1, MULTIVIEW_MAX - 1).map(paneFor) }),
+    multiview: second && paneFor(second),
     channels: channels?.map((m) => ({ playlistId: m.playlist.id, id: m.channel.id })),
     loadId,
     target: { type: 'live', id: match.channel.id, playlistId: match.playlist.id, label: match.channel.name },
@@ -718,32 +693,18 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
     next: null,
     nextLabel: null,
   };
-  const native = usesNativePlayer(store.playerSession);
   store.setPlayerSession(session);
   if (multiview) store.setPlayerMini(false);
   store.setPlayerState(null);
   store.setPlayerTracks([]);
   store.setPlayerChapters([]);
   store.setPlayerPrompt(null);
-  if (!nativeMatch) {
-    // Web players draw their own video, so the native one is shut down.
-    stopOutputWatch();
-    setVideoSurface(false);
-    if (native) {
-      const close = openQueue.catch(() => {}).then(async () => {
-        if (generation === openGeneration) await invoke('player_close');
-      });
-      openQueue = close;
-      await close.catch((e) => console.warn('[player] close failed', e));
-    }
-    return;
-  }
   try {
     const { settings } = store;
     await queueOpen(generation, {
       loadId,
-      filePath: nativeMatch.channel.transport.url,
-      liveSource: nativeMatch.channel.transport,
+      filePath: match.channel.transport.url,
+      liveSource: match.channel.transport,
       startTime: 0,
       subtitlePath: null,
       audioLang: null,
@@ -777,19 +738,15 @@ function paneFor({ match, event }: LiveFeed): MultiviewPane {
     title: match.channel.name,
     subtitle: event?.name ?? match.playlist.name,
     event,
-    ...(match.channel.web && { web: { url: match.channel.web.url, source: match.playlist.name } }),
   };
 }
 
 export async function playLiveMultiview(feeds: LiveFeed[]) {
   const store = useLibraryStore.getState();
-  const found = feeds.slice(0, MULTIVIEW_MAX).map((f) => findLiveChannel(f.match.playlist.id, f.match.channel.id));
-  if (found.length < 2 || found.some((m) => !m) || found.some((m, i) => found.some((o, j) => j < i && sameLiveFeed(m!, o!))))
-    return store.toast('Choose two to four different available channels for multiview.', 'info');
-  if (found.filter((m) => !m!.channel.web).length > MULTIVIEW_NATIVE_MAX)
-    return store.toast('Multiview can show up to two M3U channels. Use web channels for the rest.', 'info');
-  const [first, ...rest] = found as ChannelMatch[];
-  await playLive(first, feeds[0].event, undefined, rest.map((match, i) => ({ match, event: feeds[i + 1].event })));
+  const [first, second] = feeds.map((f) => findLiveChannel(f.match.playlist.id, f.match.channel.id));
+  if (feeds.length !== MULTIVIEW_MAX || !first || !second || sameLiveFeed(first, second))
+    return store.toast('Choose two different available channels for multiview.', 'info');
+  await playLive(first, feeds[0].event, undefined, { match: second, event: feeds[1].event });
 }
 
 export function watchLivePane(session: LivePlayerSession, index: number) {
@@ -800,19 +757,17 @@ export function watchLivePane(session: LivePlayerSession, index: number) {
 }
 
 export async function retryLiveMultiview(session: LivePlayerSession) {
-  const panes = livePanes(session);
-  const matches = panes.map((p) => findLiveChannel(p.playlistId, p.id));
-  if (matches.every(Boolean)) {
-    const [first, ...rest] = matches as ChannelMatch[];
-    await playLive(first, session.event, undefined, rest.map((match, i) => ({ match, event: panes[i + 1].event })));
-  } else useLibraryStore.getState().toast('A channel is no longer in your playlists.', 'info');
+  const first = findLiveChannel(session.target.playlistId, session.target.id);
+  const pane = session.multiview;
+  const second = pane && findLiveChannel(pane.playlistId, pane.id);
+  if (!first || !second) return useLibraryStore.getState().toast('A channel is no longer in your playlists.', 'info');
+  await playLive(first, session.event, undefined, { match: second, event: pane.event });
 }
 type PaneRect = ReturnType<typeof miniRect>;
 export type MultiviewLayout = { left: PaneRect; right: PaneRect };
 
 export async function openLiveMultiviewPane(session: LivePlayerSession, paneId: string, layout: MultiviewLayout) {
-  // The second native channel gets the native multiview view.
-  const target = livePanes(session).filter((pane) => !pane.web)[1];
+  const target = session.multiview;
   const match = target && findLiveChannel(target.playlistId, target.id);
   if (!match) throw new Error('This channel is no longer in your playlists.');
   await openQueue;
@@ -1128,7 +1083,7 @@ function moveNativeMini(rect: MiniVideoRect) {
       const next = nativeNext;
       nativeNext = null;
       const { playerMini, playerSession } = useLibraryStore.getState();
-      if (miniSwitching() || !playerMini || !usesNativePlayer(playerSession)) break;
+      if (miniSwitching() || !playerMini || !playerSession) break;
       await invoke('player_layout', { rect: next }).catch(() => {});
     }
     nativeNext = null;
@@ -1158,7 +1113,6 @@ export async function enterMini() {
   useMiniLayout.setState({ free: null });
   const session = store.playerSession;
   store.setPlayerMini(true);
-  if (!usesNativePlayer(session)) return;
   // On Windows the page is see-through over the full-window video. Moving the video into the
   // corner before the opaque library has reached the screen showed the desktop through the whole
   // window for a moment, so the video stays full-size (hidden behind the page) until it has.
@@ -1187,7 +1141,7 @@ export async function exitMini() {
     await nativeMove;
     // The video goes full-size behind the (still opaque) page first; only then does the page turn
     // see-through, so there is no moment where neither covers the window.
-    if (usesNativePlayer(store.playerSession))
+    if (store.playerSession)
       await invoke('player_layout', { rect: null }).catch((e) => console.warn('[player]', e));
     useMiniLayout.setState({ free: null });
     store.setPlayerMini(false);
@@ -1200,7 +1154,7 @@ export async function exitMini() {
 export function syncMiniLayout() {
   refreshMiniViewport();
   const { playerMini, playerSession } = useLibraryStore.getState();
-  if (playerMini && usesNativePlayer(playerSession)) moveNativeMini(miniRect());
+  if (playerMini && playerSession) moveNativeMini(miniRect());
 }
 
 /** Hands the current item to external VLC at the same position. */
@@ -1352,8 +1306,7 @@ export async function initPlayerEvents() {
       if (store.playerSession.target.type === 'live') {
         if (playingLive(payload)) {
           if (payload.time > 1 && useLiveStore.getState().playbackError) useLiveStore.setState({ playbackError: '' });
-          // With a web channel first, the native player is showing the multiview's second channel.
-          const target = livePanes(store.playerSession as LivePlayerSession).find((pane) => !pane.web)!;
+          const target = store.playerSession.target;
           const health = useLiveStore.getState().playlists.find((p) => p.id === target.playlistId)?.health[target.id];
           if (payload.time > 1 && health?.state !== 'verified') verifiedChannel(target.playlistId, target.id);
         }
@@ -1416,15 +1369,7 @@ export async function initPlayerEvents() {
 /** Pauses the video being watched in TruongFlix (and VLC's, when `vlc`). */
 function pauseUnseenVideo(why: string, vlc: boolean) {
   const store = useLibraryStore.getState();
-  if (webSession()) {
-    // Web players are stopped; a native pane beside them is paused too.
-    const pauseNative = usesNativePlayer(store.playerSession) && !store.playerState?.paused;
-    if (pauseNative) void playerSet('pause', 'yes');
-    if (!useLiveStore.getState().webPaused || pauseNative) {
-      useLiveStore.setState({ webPaused: true });
-      store.toast(`Paused because ${why}`, 'info');
-    }
-  } else if (store.playerSession && ((store.playerState && !store.playerState.paused) ||
+  if (store.playerSession && ((store.playerState && !store.playerState.paused) ||
       ('multiview' in store.playerSession && store.playerSession.multiview))) {
     void playerSet('pause', 'yes');
     store.toast(`Paused because ${why}`, 'info');
@@ -1444,9 +1389,6 @@ export function isPlayingVideo(): boolean {
   const { playerSession: session, playerState: state, playback } = useLibraryStore.getState();
   if (playback.active) return true;
   if (!session) return false;
-  // A web player can't report pauses; it counts as playing while on screen.
-  if (webSession() && !useLiveStore.getState().webPaused && !useLibraryStore.getState().playerPrompt) return true;
-  if (!usesNativePlayer(session)) return false;
   const playing = (s: BuiltinPlayerState | LiveMultiviewState | null) =>
     !!s?.loaded && !s.paused && !('eof' in s ? s.eof : s.failed);
   if (playing(state)) return true;

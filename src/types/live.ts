@@ -4,14 +4,6 @@ export interface LiveTransport {
   userAgent: string;
 }
 
-/** A channel from a web channel list: it plays in the list's own web player. */
-export interface WebChannelInfo {
-  url: string;
-  region: string;
-  quality: string;
-  live: boolean;
-}
-
 export interface LiveChannel {
   id: string;
   tvgId: string;
@@ -19,7 +11,6 @@ export interface LiveChannel {
   logo: string;
   group: string;
   transport: LiveTransport;
-  web?: WebChannelInfo;
 }
 
 export interface ChannelHealth {
@@ -32,8 +23,6 @@ export interface ChannelHealth {
 
 export interface LivePlaylist {
   id: string;
-  /** `web`: a JSON channel list whose channels play in a web player. Missing means M3U. */
-  kind?: 'm3u' | 'web';
   name: string;
   input: string;
   channels: LiveChannel[];
@@ -68,21 +57,14 @@ export interface MultiviewPane {
   title: string;
   subtitle: string;
   event?: SportsEvent;
-  web?: { url: string; source: string };
 }
 
-/** Multiview shows up to four channels; at most two of them can be native (M3U) channels. */
-export const MULTIVIEW_MAX = 4;
-export const MULTIVIEW_NATIVE_MAX = 2;
+export const MULTIVIEW_MAX = 2;
 
 export interface LivePlayerSession {
   event?: SportsEvent;
-  /** Set when the channel plays in its source's web player instead of the native one. */
-  web?: { url: string; source: string };
   /** The second multiview pane. */
   multiview?: MultiviewPane;
-  /** The third and fourth multiview panes. */
-  more?: MultiviewPane[];
   channels?: { playlistId: string; id: string }[];
   loadId?: string;
   target: { type: 'live'; id: string; playlistId: string; label: string };

@@ -39,7 +39,6 @@ import { isPlayerShortcut, playerControlTitles } from '../player/shortcuts';
 import { usePictureDoubleClick } from '../player/pictureDoubleClick';
 import { useResizeSettling } from '../../services/resizeSettle';
 import LiveMultiview from './LiveMultiview';
-import LiveWebPlayer from './LiveWebPlayer';
 import MultiviewPicker from './LiveMultiviewPicker';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -50,7 +49,6 @@ export default function LivePlayer({ session }: { session: LivePlayerSession }) 
   if (session.multiview) {
     return <LiveMultiview key={session.loadId} session={{ ...session, multiview: session.multiview }} />;
   }
-  if (session.web) return <LiveWebPlayer session={{ ...session, web: session.web }} />;
   return <SingleLivePlayer session={session} />;
 }
 

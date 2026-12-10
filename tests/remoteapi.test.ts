@@ -40,6 +40,7 @@ vi.mock('../src/services/player', () => ({
   noteUserActivity: vi.fn(),
   play: vi.fn(async () => {}),
   playBuiltin: vi.fn(async () => {}),
+  playLive: vi.fn(async () => {}),
   playerCommand: vi.fn(async () => {}),
   playerSet: vi.fn(async () => {}),
   seekLive: vi.fn(async () => {}),
@@ -376,10 +377,10 @@ describe('phone as a remote for the PC', () => {
 
 describe('browser Live TV', () => {
   const sources = [{
-    id: 'web', kind: 'web', name: 'My web TV', input: '', updatedAt: 0, health: { 'web:off': { state: 'unavailable' } },
+    id: 'm3u', name: 'Local IPTV', input: '', updatedAt: 0, health: { 'offline': { state: 'unavailable' } },
     channels: [
-      { id: 'web:abc', tvgId: '', name: 'ABC', logo: '', group: 'Sports', transport: { url: 'https://tv.example/embed/abc', referrer: '', userAgent: '' }, web: { url: 'https://tv.example/embed/abc', region: '', quality: 'HD', live: true } },
-      { id: 'web:off', tvgId: '', name: 'Off air', logo: '', group: 'Sports', transport: { url: 'https://tv.example/embed/off', referrer: '', userAgent: '' }, web: { url: 'https://tv.example/embed/off', region: '', quality: '', live: false } },
+      { id: 'abc', tvgId: '', name: 'ABC', logo: '', group: 'Sports', transport: { url: 'https://tv.example/abc.m3u8', referrer: '', userAgent: '' } },
+      { id: 'offline', tvgId: '', name: 'Off air', logo: '', group: 'Sports', transport: { url: 'https://tv.example/off.m3u8', referrer: '', userAgent: '' } },
     ],
   }];
   const schedule = { events: [{ id: '9', name: 'Ducks at Huskies', date: new Date().toISOString(), competitions: [{
@@ -392,7 +393,7 @@ describe('browser Live TV', () => {
     await expect(remote.route(A, 'GET', '/live', { profile: '2' }, {})).rejects.toMatchObject({ status: 403 });
   });
 
-  it('lists today’s games with matching channels that play in the browser', async () => {
+  it('lists today’s games and opens the matching IPTV channel on the PC', async () => {
     vi.mocked(db.readLiveData).mockImplementation(async (key: string, fallback: unknown) => (key === 'playlists' ? sources : fallback) as never);
     vi.mocked(core.invoke).mockImplementation(async (cmd: string, args?: { league?: string }) =>
       (cmd === 'live_sports' ? (args?.league === 'football/college-football' ? schedule : { events: [] }) : null) as never);
@@ -401,10 +402,13 @@ describe('browser Live TV', () => {
     expect(live.events[0]).toMatchObject({ status: 'live', leagueLabel: 'College football' });
     expect(live.events[0].teams[0]).toMatchObject({ abbreviation: 'UW', rank: 8 });
     expect(live.events[0].channels.map((c) => c.name)).toEqual(['ABC']);
-    const selection = { profile: 1, playlistId: 'web', id: 'web:abc' };
-    vi.mocked(limits.limitStatus).mockResolvedValueOnce({ blocked: 'bedtime', remaining: null });
-    await expect(remote.route(A, 'POST', '/live/watch', {}, selection)).rejects.toMatchObject({ status: 403 });
-    await expect(remote.route(A, 'POST', '/live/watch', {}, selection)).resolves.toMatchObject({ url: expect.stringContaining('https://tv.example/embed/abc?') });
+    const selection = { profile: 1, playlistId: 'm3u', id: 'abc' };
+    await expect(remote.route(A, 'POST', '/live/pc', {}, selection)).rejects.toMatchObject({ status: 403 });
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState({ activeProfile: adult as never });
+    await expect(remote.route(A, 'POST', '/live/pc', {}, selection)).resolves.toEqual({ ok: true });
+    const { playLive } = await import('../src/services/player');
+    expect(playLive).toHaveBeenCalledWith(expect.objectContaining({ channel: sources[0].channels[0] }), undefined, undefined, undefined, expect.any(Function));
     expect(live.channels.map((c) => c.name)).toEqual(['ABC']);
   });
 });
