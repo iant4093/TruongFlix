@@ -5,6 +5,8 @@ import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { Profile } from '../src/types/media';
 
 const db = memoryDb();
+await db.execute('CREATE TABLE profiles (id INTEGER PRIMARY KEY)');
+await db.execute('INSERT INTO profiles (id) VALUES (1)');
 vi.mock('../src/services/db', async (load) => ({
   ...await load<typeof import('../src/services/db')>(),
   getDb: async () => db,

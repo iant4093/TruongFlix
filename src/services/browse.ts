@@ -12,6 +12,7 @@ import { formatBytes } from '../lib/format';
 import { canStreamTorrent, initiateTorrent, inspectTorrentFilesLive, pickDestinationFolder, playTorrentByHash } from './torrents';
 
 export const canceled = () => new DOMException('Canceled', 'AbortError');
+class ReleaseCaptureError extends Error {}
 const abort = (signal: AbortSignal) => { if (signal.aborted) throw canceled(); };
 export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   abort(signal);
@@ -62,7 +63,13 @@ class SourceSession {
   async wait(kind: SourceEvent['kind'], timeout = 60_000, matches: (event: SourceEvent) => boolean = () => true): Promise<SourceEvent> {
     abort(this.signal);
     const consume = (e: SourceEvent) => {
-      if (e.kind === 'error') throw new Error(e.message || 'The source browser could not complete this request.');
+      if (e.kind === 'error') {
+        if (e.releaseId) {
+          if (kind === 'magnet' && matches(e)) throw new ReleaseCaptureError(e.message);
+          return false;
+        }
+        throw new Error(e.message || 'The source browser could not complete this request.');
+      }
       if (e.kind === 'closed') throw canceled();
       return e.kind === kind && matches(e);
     };
@@ -70,7 +77,11 @@ class SourceSession {
     return new Promise((resolve, reject) => {
       const cleanup = () => { clearTimeout(timer); this.signal.removeEventListener('abort', stop); this.waiter = null; };
       const stop = () => { cleanup(); reject(canceled()); };
-      const timer = window.setTimeout(() => { cleanup(); reject(new Error('The source took too long. Complete any verification in the title dialog, or browse torrents manually.')); }, timeout);
+      const timer = window.setTimeout(() => {
+        cleanup();
+        const message = 'The source took too long. Complete any verification in the title dialog, or browse torrents manually.';
+        reject(kind === 'magnet' ? new ReleaseCaptureError(message) : new Error(message));
+      }, timeout);
       this.signal.addEventListener('abort', stop, { once: true });
       this.waiter = (e) => {
         try { if (consume(e)) { cleanup(); resolve(e); } }
@@ -296,8 +307,15 @@ export async function quickTorrent(opts: QuickOptions) {
         if (++attempts > 6) break;
         tried.add(row.id);
         opts.progress(opts.release ? `Verifying ${row.title}…` : `Checking release ${attempts} of 6: ${row.title}`);
-        await session.control('capture', row.id);
-        const capture = await session.wait('magnet', 12_000, (event) => event.releaseId === row.id);
+        let capture: SourceEvent;
+        try {
+          await session.control('capture', row.id);
+          capture = await session.wait('magnet', 12_000, (event) => event.releaseId === row.id);
+        } catch (error) {
+          valid();
+          if (opts.release || (!(error instanceof ReleaseCaptureError) && String(error) !== 'This release is no longer on the source page')) throw error;
+          continue;
+        }
         valid();
         if (!capture.magnet) continue;
         let inspected: InspectTorrentRes;

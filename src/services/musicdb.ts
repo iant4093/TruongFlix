@@ -930,7 +930,8 @@ export async function playlistMadeByImport(profileId: number, importId: string):
 export async function createImportPlaylist(profileId: number, importId: string, name: string, trackIds: number[], now = Date.now()) {
   const db = await musicDb();
   await db.execute(`INSERT INTO music_playlists (profile_id, name, created_at, updated_at, source_import_id)
-    VALUES ($1, $2, $3, $3, $4) ON CONFLICT(profile_id, source_import_id) DO NOTHING`, [profileId, cleanPlaylistName(name), now, importId]);
+    SELECT $1, $2, $3, $3, $4 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)
+    ON CONFLICT(profile_id, source_import_id) DO NOTHING`, [profileId, cleanPlaylistName(name), now, importId]);
   const id = await playlistMadeByImport(profileId, importId);
   if (id == null) throw new Error('Could not open the playlist for this import.');
   return onePlaylistAtATime(id, async () => {

@@ -29,6 +29,7 @@ import { PROFILE_LOCKED } from './types';
 
 const RETRIES = 5;
 const STATUS_POLL_MS = 2000;
+const RANGE_TIMEOUT_MS = 45_000;
 /** Keeps the PC from ending the download while chunks are fetched. */
 const KEEPALIVE_MS = 15_000;
 
@@ -199,8 +200,12 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     let lastPing = Date.now();
     for (let range = nextRange(item.bytes, item.total, deps.chunkBytes); range; range = nextRange(item.bytes, item.total, deps.chunkBytes)) {
       check();
+      const request = new AbortController();
+      const cancel = () => request.abort();
+      signal.addEventListener('abort', cancel, { once: true });
+      const deadline = setTimeout(cancel, RANGE_TIMEOUT_MS);
       try {
-        const res = await deps.fetch(dl.url, { headers: { Range: `bytes=${range.start}-${range.end}` }, signal });
+        const res = await deps.fetch(dl.url, { headers: { Range: `bytes=${range.start}-${range.end}` }, signal: request.signal });
         const contentRange = res.headers.get('Content-Range');
         const validator = res.headers.get('ETag') ?? undefined;
         const changedSize = /^bytes\s+\*\/(\d+)$/i.exec(contentRange ?? '');
@@ -229,6 +234,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           }
         }
         const data = await res.blob();
+        clearTimeout(deadline);
         if (data.size !== got.end - got.start + 1) throw new Error('Short read');
         check();
         const next = { ...item, total: got.total, validator, bytes: item.bytes + data.size, chunks: item.chunks + 1 };
@@ -241,7 +247,8 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           void deps.api(`/download/status?token=${encodeURIComponent(dl.token)}`).catch(() => {});
         }
       } catch (e) {
-        if (isAbort(e) || signal.aborted) throw abortError();
+        if (signal.aborted) throw abortError();
+        request.abort();
         if (isQuotaError(e)) {
           hold();
           return save({ state: 'paused', error: STORAGE_FULL });
@@ -251,6 +258,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           return save({ state: 'paused', error: INTERRUPTED });
         }
         await wait(retryDelay(attempts));
+      } finally {
+        clearTimeout(deadline);
+        signal.removeEventListener('abort', cancel);
+        request.abort();
       }
     }
     if (item.total == null || item.bytes !== item.total || await store.contiguousSize(item.id, item.chunks) !== item.total) {

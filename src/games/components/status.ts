@@ -33,7 +33,8 @@ export function gameStatusLabel(game: LibraryGame, job: JobState | undefined, to
       if (torrent.paused) return `Paused ${Math.floor(torrent.progressPct)}%`;
       if (torrent.state === 'resolving' || torrent.state === 'initializing') return 'Connecting…';
       return `Downloading ${Math.floor(torrent.progressPct)}%`;
-    case 'downloaded': return 'Ready to install';
+    case 'downloaded': return game.installerDir ? 'Ready to install' : 'Download removed';
+    case 'download_removed': return 'Download removed';
     case 'installing': return 'Installing…';
     case 'verifying': return 'Verifying files…';
     case 'installed': return 'Installed';

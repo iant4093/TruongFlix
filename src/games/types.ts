@@ -170,6 +170,7 @@ export interface InstallJobPayload {
 export type GameStatus =
   | 'downloading'
   | 'downloaded'
+  | 'download_removed'
   | 'installing'
   | 'verifying'
   | 'installed'

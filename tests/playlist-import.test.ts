@@ -461,7 +461,7 @@ it('the source playlist’s artwork becomes the cover of the playlist an import 
   const again = addImport({ source: 'spotify', id: 'sp1', name: 'Road Trip', owner: null, cover: `${cover}-new`, total: null, songs: [plainSong('Moonlight', 'Kali Uchis')] }, 'any');
   useMusicPlayer.setState((s) => ({ library: { ...s.library!, tracks: [{ id: 12, title: 'Moonlight', artist: 'Kali Uchis', albumArtist: 'Kali Uchis' } as MusicTrack] } }));
   await startImport(again);
-  await vi.waitFor(() => expect(setPlaylistTracks).toHaveBeenCalledWith(1, 77, [12]));
+  await vi.waitFor(() => expect(appendImportedTracks).toHaveBeenCalledWith(1, 77, [12]));
   await vi.waitFor(() => expect(importPlaylistCover).toHaveBeenCalledWith(1, 77, `${cover}-new`));
   expect(createImportPlaylist).toHaveBeenCalledTimes(1);
 });
@@ -718,7 +718,7 @@ it('importing a playlist again takes over an empty playlist of its name instead 
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   scan.files = new Map([['C:\\Music\\Kali Uchis\\Singles\\Moonlight.flac', { id: 12, mtime: 0, size: 1 }]]);
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Kali Uchis/Singles/Moonlight.flac' }));
-  await vi.waitFor(() => expect(setPlaylistTracks).toHaveBeenCalledWith(1, 77, [12]));
+  await vi.waitFor(() => expect(appendImportedTracks).toHaveBeenCalledWith(1, 77, [12]));
   expect(createImportPlaylist).not.toHaveBeenCalled();
 });
 

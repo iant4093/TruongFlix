@@ -531,11 +531,12 @@ export async function findSeries(title: string, year: number | null): Promise<nu
   return best?.id ?? null;
 }
 
-export async function getSeriesDetails(tmdbId: number): Promise<SeriesMetadata> {
+export async function getSeriesDetails(tmdbId: number, includeSchedule = true): Promise<SeriesMetadata> {
   const d = await request<TmdbTv>(`/tv/${tmdbId}`, {
     append_to_response: 'credits,images,external_ids,content_ratings,videos',
     include_image_language: 'en,null',
   });
+  const extras = seriesExtras(d);
   return {
     tmdb_id: d.id,
     title: d.name,
@@ -549,7 +550,7 @@ export async function getSeriesDetails(tmdbId: number): Promise<SeriesMetadata> 
     logo_path: pickLogo(d.images?.logos),
     number_of_seasons: d.number_of_seasons ?? 1,
     imdb_id: d.external_ids?.imdb_id || '',
-    extras: await withEarliestNext(seriesExtras(d), d),
+    extras: includeSchedule ? await withEarliestNext(extras, d) : extras,
   };
 }
 
@@ -570,12 +571,12 @@ function toEpisodeMeta(e: TmdbEpisode): EpisodeMetadata {
  * Whole-season lookup. The scanner uses this (cached per season) so a 10-episode season costs
  * one request instead of ten; the payload carries the same fields as the per-episode endpoint.
  */
-export async function getSeasonEpisodes(tvId: number, season: number): Promise<Map<number, EpisodeMetadata>> {
+export async function getSeasonEpisodes(tvId: number, season: number, includeSchedule = true): Promise<Map<number, EpisodeMetadata>> {
   const map = new Map<number, EpisodeMetadata>();
   try {
     const data = await request<{ episodes?: TmdbEpisode[] }>(`/tv/${tvId}/season/${season}`);
     let episodes = (data.episodes ?? []).map(toEpisodeMeta);
-    if (season > 0 && seasonNeedsSchedule(episodes.map((e) => e.air_date))) {
+    if (includeSchedule && season > 0 && seasonNeedsSchedule(episodes.map((e) => e.air_date))) {
       const schedule = await getAirSchedule(tvId, () => showIds(tvId)).catch(() => null);
       episodes = mergeSeasonAirDates(season, episodes, schedule);
     }

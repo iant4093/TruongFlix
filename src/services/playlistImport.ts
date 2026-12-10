@@ -186,7 +186,8 @@ export function initPlaylistImports() {
       if (entry.profileId == null && entry.playlistId != null) {
         entry.profileId = (await mdb.playlistOwner(entry.playlistId)) ?? undefined;
       }
-      await db.execute('INSERT OR IGNORE INTO music_playlist_imports (id, value) VALUES ($1,$2)', [id, JSON.stringify(entry)]);
+      await db.execute(`INSERT OR IGNORE INTO music_playlist_imports (id, value) SELECT $1, $2
+        WHERE $3 IS NULL OR EXISTS (SELECT 1 FROM profiles WHERE id = $3)`, [id, JSON.stringify(entry), entry.profileId ?? null]);
     }
     if (legacy.order.length) localStorage.removeItem(SAVED);
     const rows = await db.select<{ id: string; value: string }[]>('SELECT id, value FROM music_playlist_imports ORDER BY rowid DESC');
@@ -221,8 +222,10 @@ function saveImports() {
     for (const [id, entry] of [...dirty]) {
       if (entry) {
         await db.execute(
-          'INSERT INTO music_playlist_imports (id, value) VALUES ($1,$2) ON CONFLICT(id) DO UPDATE SET value = excluded.value',
-          [id, JSON.stringify(entry)],
+          `INSERT INTO music_playlist_imports (id, value) SELECT $1, $2
+           WHERE $3 IS NULL OR EXISTS (SELECT 1 FROM profiles WHERE id = $3)
+           ON CONFLICT(id) DO UPDATE SET value = excluded.value`,
+          [id, JSON.stringify(entry), entry.profileId ?? null],
         );
       } else {
         await db.execute('DELETE FROM music_playlist_imports WHERE id = $1', [id]);
@@ -737,7 +740,18 @@ export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
 export function removeImport(id: string) {
   const entry = getImport(id);
   if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) return;
-  stopImport(id);
+  discardImport(entry);
+}
+
+export function removeProfileImports(profileId: number) {
+  for (const entry of Object.values(usePlaylistImports.getState().imports)) {
+    if (entry.profileId === profileId) discardImport(entry);
+  }
+}
+
+function discardImport(entry: PlaylistImport) {
+  const { id } = entry;
+  cancelImport(id);
   for (const song of entry.songs) if (song.jobId) jobSongs.delete(song.jobId);
   usePlaylistImports.setState((s) => {
     const imports = { ...s.imports };
@@ -1307,7 +1321,8 @@ async function finish(id: string) {
         for (const track of await mdb.appendImportedTracks(profile, playlistId, unoffered)) offered.add(track);
       }
     } else {
-      offered = new Set(await mdb.setPlaylistTracks(profile, target, ids));
+      const existing = playlists.find((playlist) => playlist.id === target)?.trackIds ?? [];
+      offered = new Set([...existing, ...await mdb.appendImportedTracks(profile, target, ids)]);
     }
     const resolved = new Map(songs.filter((s) => s.trackId != null && offered.has(s.trackId)).map((s) => [s.key, s.trackId]));
     patchImport(id, (current) => {

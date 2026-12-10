@@ -389,7 +389,7 @@ async fn has_column(db: &mut SqliteConnection, table: &str, column: &str) -> Res
 }
 
 /// Playlist covers named in the database that are in `art_dir`.
-async fn art_files(db: &mut SqliteConnection, art_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, sqlx::Error> {
+async fn art_names(db: &mut SqliteConnection) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
     let mut names = std::collections::BTreeSet::new();
     for (table, column) in ART_COLUMNS {
         if !has_column(db, table, column).await? {
@@ -400,22 +400,11 @@ async fn art_files(db: &mut SqliteConnection, art_dir: &Path) -> Result<Vec<(Str
             .await?;
         names.extend(found.into_iter().filter(|name| crate::music::valid_art_name(name)));
     }
-    let mut out = Vec::new();
-    for name in names {
-        let path = art_dir.join(&name);
-        // A cover that's gone just isn't carried: the playlist shows its songs' covers.
-        let Ok(meta) = fs::metadata(&path) else { continue };
-        if !meta.is_file() || meta.len() > MAX_ITEM_BYTES {
-            continue;
-        }
-        if let Ok(data) = fs::read(&path) {
-            out.push((name, data));
-        }
-    }
-    Ok(out)
+    Ok(names)
 }
 
-async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<(), String> {
+async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<usize, String> {
+    let recovery = extras.recovery_generation.is_some();
     let parent = destination.parent().ok_or("Choose a destination folder.")?;
     let temp = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
     let mut input = connect(source, true, false)
@@ -493,8 +482,28 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
     for (key, value) in local {
         sqlx::query("INSERT INTO backup_local (key, value) VALUES (?, ?)").bind(key).bind(value).execute(&mut output).await.map_err(sql_error)?;
     }
+    // Omitted local history and old free pages don't use the artwork budget.
+    let free_pages: i64 = sqlx::query_scalar("PRAGMA freelist_count").fetch_one(&mut output).await.map_err(sql_error)?;
+    if free_pages > 0 {
+        sqlx::query("VACUUM").execute(&mut output).await.map_err(sql_error)?;
+    }
+    let mut omitted = 0;
     if let Some(art_dir) = &extras.art_dir {
-        for (name, data) in art_files(&mut output, art_dir).await.map_err(sql_error)? {
+        for name in art_names(&mut output).await.map_err(sql_error)? {
+            let path = art_dir.join(&name);
+            let Ok(file) = fs::File::open(&path) else { continue };
+            let Ok(meta) = file.metadata() else { continue };
+            if !meta.is_file() || meta.len() > MAX_ITEM_BYTES { continue; }
+            let mut data = Vec::new();
+            file.take(MAX_ITEM_BYTES + 1).read_to_end(&mut data).map_err(|error| error.to_string())?;
+            let size = data.len() as u64;
+            if size > MAX_ITEM_BYTES { continue; }
+            let used = fs::metadata(temp.path()).map_err(|error| error.to_string())?.len();
+            // Allow for overflow-page pointers and page splits when adding a BLOB.
+            if !recovery && used.saturating_add(size + size / 64 + 16 * 1024) > MAX_BYTES {
+                omitted += 1;
+                continue;
+            }
             sqlx::query("INSERT INTO backup_files (folder, name, data) VALUES (?, ?, ?)")
                 .bind(ART_FOLDER)
                 .bind(name)
@@ -504,19 +513,14 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
                 .map_err(sql_error)?;
         }
     }
-    // Omitted local history and old free pages do not count toward the portable file's limit.
-    let free_pages: i64 = sqlx::query_scalar("PRAGMA freelist_count").fetch_one(&mut output).await.map_err(sql_error)?;
-    if free_pages > 0 {
-        sqlx::query("VACUUM").execute(&mut output).await.map_err(sql_error)?;
-    }
     output.close().await.map_err(|error| error.to_string())?;
-    check_file(temp.path())?;
+    if !recovery { check_file(temp.path())?; }
     temp.as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
     temp.persist(destination)
         .map_err(|error| error.to_string())?;
-    Ok(())
+    Ok(omitted)
 }
 
 /// The window-storage preferences a backup carries (others, and oversized ones, are dropped).
@@ -690,6 +694,7 @@ async fn remap_folders(
     mappings: &[FolderMapping],
 ) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
+    let nonce: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))").fetch_one(&mut *tx).await?;
     for (table, column) in PATH_COLUMNS {
         // Music's and Games' tables only exist once they have been opened.
         if !has_column(&mut tx, table, column).await? {
@@ -698,14 +703,15 @@ async fn remap_folders(
         let read = format!("SELECT rowid, {column} FROM {table} WHERE {column} IS NOT NULL");
         let update = format!("UPDATE {table} SET {column} = ? WHERE rowid = ?");
         let rows: Vec<(i64, String)> = sqlx::query_as(&read).fetch_all(&mut *tx).await?;
-        for (id, current) in rows {
-            if let Some(next) = remap_path(&current, mappings).filter(|next| next != &current) {
-                sqlx::query(&update)
-                    .bind(next)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
+        let changes: Vec<_> = rows.into_iter().filter_map(|(id, current)| {
+            remap_path(&current, mappings).filter(|next| next != &current).map(|next| (id, next))
+        }).collect();
+        // Clear all original keys before writing destinations so a folder swap works with unique paths.
+        for (id, _) in &changes {
+            sqlx::query(&update).bind(format!("truongflix-relink:{nonce}:{id}")).bind(id).execute(&mut *tx).await?;
+        }
+        for (id, next) in changes {
+            sqlx::query(&update).bind(next).bind(id).execute(&mut *tx).await?;
         }
     }
     if has_table(&mut tx, "main", "backup_local").await? {
@@ -778,7 +784,7 @@ pub async fn backup_export(
     path: PathBuf,
     include_secrets: Option<bool>,
     local: Option<BTreeMap<String, String>>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     main_window(&window)?;
     let _lock = state.operation.lock().await;
     if path.extension().and_then(|e| e.to_str()) != Some("truongflix-backup") {
@@ -917,13 +923,14 @@ async fn check_schema(
     Ok(tables)
 }
 
-fn copy_file(dir: &Path, path: &Path) -> Result<NamedTempFile, String> {
-    check_file(path)?;
+fn copy_file(dir: &Path, path: &Path, recovery: bool) -> Result<NamedTempFile, String> {
+    if !recovery { check_file(path)?; }
+    let limit = if recovery { u64::MAX - 1 } else { MAX_BYTES };
     let mut input = fs::File::open(path)
         .map_err(|error| error.to_string())?
-        .take(MAX_BYTES + 1);
+        .take(limit + 1);
     let mut temp = NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
-    if std::io::copy(&mut input, &mut temp).map_err(|error| error.to_string())? > MAX_BYTES {
+    if std::io::copy(&mut input, &mut temp).map_err(|error| error.to_string())? > limit {
         return Err("The backup exceeds 512 MB.".into());
     }
     temp.flush().map_err(|error| error.to_string())?;
@@ -942,7 +949,7 @@ pub async fn backup_inspect(
     let dir = app_dir(&app)?;
     let recovery = path.canonicalize().ok().zip(dir.join(RECOVERY).canonicalize().ok()).is_some_and(|(a, b)| a == b);
     let copy_dir = dir.clone();
-    let file = tauri::async_runtime::spawn_blocking(move || copy_file(&copy_dir, &path))
+    let file = tauri::async_runtime::spawn_blocking(move || copy_file(&copy_dir, &path, recovery))
         .await
         .map_err(|error| error.to_string())??;
     let mut source = connect(file.path(), true, true)
@@ -988,7 +995,8 @@ async fn stage(dir: &Path, path: &Path, mappings: Vec<FolderMapping>) -> Result<
 async fn stage_with_context(dir: &Path, path: &Path, mut mappings: Vec<FolderMapping>, context: RestoreContext) -> Result<(), String> {
     let copy_dir = dir.to_path_buf();
     let copy_path = path.to_path_buf();
-    let temp = tauri::async_runtime::spawn_blocking(move || copy_file(&copy_dir, &copy_path))
+    let recovery = context.recovery;
+    let temp = tauri::async_runtime::spawn_blocking(move || copy_file(&copy_dir, &copy_path, recovery))
         .await
         .map_err(|error| error.to_string())??;
     let mut db = connect(temp.path(), false, false)
@@ -1059,20 +1067,23 @@ async fn restore_art(db: &mut SqliteConnection, art_dir: &Path) -> Result<(), St
     if !has_table(db, "incoming", "backup_files").await.map_err(sql_error)? {
         return Ok(());
     }
-    let files: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT name, data FROM incoming.backup_files WHERE folder = ?")
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM incoming.backup_files WHERE folder = ? AND length(data) <= ?")
         .bind(ART_FOLDER)
+        .bind(MAX_ITEM_BYTES as i64)
         .fetch_all(&mut *db)
         .await
         .map_err(sql_error)?;
-    let files: Vec<_> = files
+    let names: Vec<_> = names
         .into_iter()
-        .filter(|(name, data)| crate::music::valid_art_name(name) && data.len() as u64 <= MAX_ITEM_BYTES && !art_dir.join(name).is_file())
+        .filter(|name| crate::music::valid_art_name(name) && !art_dir.join(name).is_file())
         .collect();
-    if files.is_empty() {
+    if names.is_empty() {
         return Ok(());
     }
     fs::create_dir_all(art_dir).map_err(|error| format!("Could not save the playlist covers: {error}"))?;
-    for (name, data) in files {
+    for name in names {
+        let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM incoming.backup_files WHERE folder = ? AND name = ?")
+            .bind(ART_FOLDER).bind(&name).fetch_one(&mut *db).await.map_err(sql_error)?;
         let mut temp = NamedTempFile::new_in(art_dir).map_err(|error| error.to_string())?;
         temp.write_all(&data).map_err(|error| error.to_string())?;
         temp.persist(art_dir.join(name)).map_err(|error| error.to_string())?;

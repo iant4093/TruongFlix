@@ -293,7 +293,7 @@ function RowAction({ game, openers }: { game: LibraryGame; openers: GameOpeners 
   if (hasInstaller(game)) {
     return <button type="button" className={PLAY} onClick={() => openers.onInstall(game)}><Gamepad2 className="h-4 w-4" />{game.status === 'downloaded' ? 'Install' : 'Reinstall'}</button>;
   }
-  if (game.status === 'install_failed') {
+  if (game.status === 'install_failed' || game.status === 'download_removed' || game.status === 'downloaded') {
     return <button type="button" className={PLAY} disabled={busy || !game.detail} onClick={() => void run(() => retryDownload(game.id))}><RotateCcw className="h-4 w-4" />Download</button>;
   }
   return <button type="button" className={SECONDARY} disabled><Loader2 className="h-4 w-4 animate-spin" />Working</button>;

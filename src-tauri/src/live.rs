@@ -484,6 +484,17 @@ fn media_bytes(data: &[u8]) -> bool {
 }
 
 async fn probe(transport: &Transport) -> Result<Check, Check> {
+    let mut alternatives = false;
+    let outcome = probe_chain(transport, &mut alternatives).await;
+    match outcome {
+        Err(check) if alternatives && check.state == "failed" => {
+            Err(result("variant_unknown", "One rendition failed. Play this channel to verify it."))
+        }
+        other => other,
+    }
+}
+
+async fn probe_chain(transport: &Transport, alternatives: &mut bool) -> Result<Check, Check> {
     let mut url = transport.validate().map_err(|e| result("failed", &e))?;
     let client = client().map_err(|e| result("unknown", &e))?;
     let lan_source = local_target(&url);
@@ -522,6 +533,7 @@ async fn probe(transport: &Transport) -> Result<Check, Check> {
             .iter()
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .collect();
+        *alternatives |= master && targets.len() > 1;
         let target = if master {
             targets.first()
         } else {

@@ -73,8 +73,8 @@ class ScanContext {
     if (!p) {
       p = (async () => {
         const tmdbId = knownTmdbId ?? (await tmdb.findSeries(title, year));
-        const meta = tmdbId ? await tmdb.getSeriesDetails(tmdbId) : unmatchedSeries(title, year);
-        const id = await db.upsertSeries(meta, folder);
+        const meta = tmdbId ? await tmdb.getSeriesDetails(tmdbId, false) : unmatchedSeries(title, year);
+        const id = await db.upsertSeries(meta, folder, true);
         return { id, tmdbId: meta.tmdb_id, seasons: meta.number_of_seasons };
       })();
       this.series.set(key, p);
@@ -87,7 +87,7 @@ class ScanContext {
     const key = `${tvId}:${season}`;
     let p = this.seasons.get(key);
     if (!p) {
-      p = tvId > 0 ? tmdb.getSeasonEpisodes(tvId, season) : Promise.resolve(new Map());
+      p = tvId > 0 ? tmdb.getSeasonEpisodes(tvId, season, false) : Promise.resolve(new Map());
       this.seasons.set(key, p);
       p.catch(() => this.seasons.delete(key));
     }
@@ -102,6 +102,10 @@ class ScanContext {
       const map = await this.season(tvId, s).catch(() => new Map<number, EpisodeMetadata>());
       for (const e of map.values()) if (e.air_date === date) return { season: s, episode: e.episode_number };
     }
+    // A date-only filename may need the alternate provider to identify the episode.
+    const current = Math.max(1, seasons);
+    const recent = await tmdb.getSeasonEpisodes(tvId, current).catch(() => new Map<number, EpisodeMetadata>());
+    for (const e of recent.values()) if (e.air_date === date) return { season: current, episode: e.episode_number };
     return null;
   }
 

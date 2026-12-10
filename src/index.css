@@ -293,6 +293,8 @@ html.player-mode {
 }
 html.player-mode #app-shell {
   visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 @layer components {

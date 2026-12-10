@@ -5,6 +5,7 @@ import { Download, Lock, Search, X } from 'lucide-react';
 import SlidingPill from '../components/common/SlidingPill';
 import ProfileAvatar from '../components/common/ProfileAvatar';
 import type { RemoteItem, RemoteLibrary, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
+import { PROFILE_LOCKED } from './types';
 import { Featured, Poster, Row } from './RemoteBits';
 import TitlePage from './RemoteTitle';
 import { api, ApiStatusError, AuthError, getToken, login, qs, SIGNED_OUT } from './api';
@@ -192,8 +193,38 @@ export default function RemoteApp() {
     if (e instanceof AuthError) {
       clearProfile();
       setSignedIn(false);
+    } else if (e instanceof ApiStatusError && (e.message === PROFILE_LOCKED || e.message === 'Unknown profile')) {
+      clearProfile();
     }
   }, [clearProfile]);
+
+  useEffect(() => {
+    if (!signedIn || !who || offlineEntry) return;
+    const controller = new AbortController();
+    let checking = false;
+    const check = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try {
+        const current = await api<Pick<RemoteProfile, 'maturity' | 'offlineAllowed'>>(
+          `/profile/access${qs({ profile: who.id, key: who.key })}`, { signal: controller.signal, timeout: 5000 },
+        );
+        if (current.maturity !== who.profile.maturity || current.offlineAllowed !== who.profile.offlineAllowed) clearProfile();
+      } catch (error) {
+        if (!controller.signal.aborted) onAuthError(error);
+      } finally {
+        checking = false;
+      }
+    };
+    void check();
+    const timer = window.setInterval(check, 15_000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [signedIn, who, offlineEntry, clearProfile, onAuthError]);
   useEffect(() => {
     void initOffline();
   }, []);

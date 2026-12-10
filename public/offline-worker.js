@@ -2,7 +2,12 @@
 const CACHE = 'truongflix-browser-shell-v1';
 const PAGE = '/remote.html';
 const routes = ['/', PAGE, '/offline'];
-const timeout = (ms) => AbortSignal.timeout(ms);
+const timeout = (ms) => {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+};
 
 async function saveShell(page) {
   if (!page.ok || !page.headers.get('content-type')?.includes('text/html')) return;

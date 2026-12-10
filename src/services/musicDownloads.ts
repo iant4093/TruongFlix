@@ -108,8 +108,10 @@ function randomText(alphabet: string, n: number): string {
 export function newSoulseekAccount(): { soulseek_username: string; soulseek_password: string; soulseek_made_up: true } {
   const letters = 'abcdefghijklmnopqrstuvwxyz';
   const lower = `${letters}0123456789`;
+  let username = randomText(letters, 1) + randomText(lower, 11);
+  while (username.startsWith('tf')) username = randomText(letters, 1) + randomText(lower, 11);
   return {
-    soulseek_username: randomText(letters, 1) + randomText(lower, 11),
+    soulseek_username: username,
     soulseek_password: randomText(`${lower}ABCDEFGHIJKLMNOPQRSTUVWXYZ`, 24),
     soulseek_made_up: true,
   };

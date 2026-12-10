@@ -385,11 +385,22 @@ struct Inner {
     /// Signed-in browsers by secret token.
     web_sessions: HashMap<String, WebSession>,
     login: LoginGuard,
-    pending: HashMap<u64, tokio::sync::oneshot::Sender<(u16, String)>>,
+    pending: HashMap<u64, PendingReply>,
     next_request: u64,
 }
 
+struct PendingReply {
+    session: String,
+    reply: tokio::sync::oneshot::Sender<(u16, String)>,
+}
+
+const SIGN_IN_REQUIRED: &str = r#"{"error":"Sign in with the access code"}"#;
+
 impl Inner {
+    fn can_reply(&self, session: &str) -> bool {
+        self.web_enabled && self.web_sessions.values().any(|entry| entry.id == session && !entry.expired(SystemTime::now()))
+    }
+
     /// The session for `token` (refreshing its last use), or None if unknown or expired.
     fn session_for(&mut self, token: &str, ip: IpAddr, ended: &mut Vec<String>) -> Option<(String, String)> {
         if token.is_empty() {
@@ -428,6 +439,7 @@ fn announce_ended(app: &AppHandle, ended: Vec<String>) {
     if let Ok(server) = shared() {
         let removed = {
             let mut inner = server.inner.lock().unwrap();
+            inner.pending.retain(|_, pending| !ended.contains(&pending.session));
             let tokens: Vec<_> = inner.streams.iter()
                 .filter(|(_, stream)| stream.owner.as_ref().is_some_and(|id| ended.contains(id)))
                 .map(|(token, _)| token.clone()).collect();
@@ -932,9 +944,12 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
     let session = s.inner.lock().unwrap().session_for(&token, client_ip, &mut ended);
     announce_ended(&s.app, ended);
     let Some((session_id, device)) = session else {
-        return respond_json(&mut conn, 401, r#"{"error":"Sign in with the access code"}"#).await;
+        return respond_json(&mut conn, 401, SIGN_IN_REQUIRED).await;
     };
     let (status, body) = forward_api(&req, &session_id, &device).await;
+    if !s.inner.lock().unwrap().can_reply(&session_id) {
+        return respond_json(&mut conn, 401, SIGN_IN_REQUIRED).await;
+    }
     respond_json(&mut conn, status, &body).await
 }
 
@@ -946,9 +961,12 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
     let (tx, rx) = tokio::sync::oneshot::channel();
     let id = {
         let mut inner = s.inner.lock().unwrap();
+        if !inner.can_reply(session) {
+            return (401, SIGN_IN_REQUIRED.into());
+        }
         inner.next_request += 1;
         let id = inner.next_request;
-        inner.pending.insert(id, tx);
+        inner.pending.insert(id, PendingReply { session: session.into(), reply: tx });
         id
     };
     let payload = serde_json::json!({
@@ -1006,8 +1024,11 @@ fn pc_name() -> &'static str {
 #[tauri::command]
 pub fn remote_api_reply(id: u64, status: u16, body: String) {
     if let Ok(s) = shared() {
-        if let Some(tx) = s.inner.lock().unwrap().pending.remove(&id) {
-            let _ = tx.send((status, body));
+        let mut inner = s.inner.lock().unwrap();
+        if let Some(pending) = inner.pending.remove(&id) {
+            if inner.can_reply(&pending.session) {
+                let _ = pending.reply.send((status, body));
+            }
         }
     }
 }

@@ -149,7 +149,7 @@ function GameHoverCard({ game, rect, onClose, openers }: { game: GameCard; rect:
         : <HoverButton primary label="Pause download" onClick={act(() => pauseTorrent(torrent.infoHash))}><Pause className="h-4 w-4 fill-black" strokeWidth={0} /></HoverButton>;
   } else if (owned && hasInstaller(owned)) {
     primary = <HoverButton primary label={owned.status === 'downloaded' ? 'Install' : 'Install again'} onClick={act(() => openers.onInstall(owned))}><Gamepad2 className="h-4 w-4" /></HoverButton>;
-  } else if (owned?.status === 'install_failed') {
+  } else if (owned?.status === 'install_failed' || owned?.status === 'download_removed' || owned?.status === 'downloaded') {
     primary = <HoverButton primary label="Download again" disabled={!owned.detail} onClick={act(() => retryDownload(owned.id))}><RotateCcw className="h-4 w-4" /></HoverButton>;
   } else if (owned) {
     primary = <HoverButton primary label={status ?? 'Working'} disabled onClick={() => {}}><Loader2 className="h-4 w-4 animate-spin" /></HoverButton>;

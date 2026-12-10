@@ -19,7 +19,7 @@ import type {
   SubtitleStyle,
 } from '../types/media';
 import { getSelectedSubtitlePath, logLiveViewing, logWatchTime, recordProgress } from './db';
-import { findLiveChannel, sameLiveFeed, useLiveStore, verifiedChannel, type ChannelMatch, type LiveFeed } from './live';
+import { cancelChecks, findLiveChannel, sameLiveFeed, useLiveStore, verifiedChannel, type ChannelMatch, type LiveFeed } from './live';
 import { MULTIVIEW_MAX } from '../types/live';
 import type { LiveMultiviewState, LivePlayerSession, MultiviewPane, SportsEvent } from '../types/live';
 import { parseMediaInfo } from './mediainfo';
@@ -592,6 +592,12 @@ function queueOpen(generation: number, args: Record<string, unknown>) {
     .then(async () => {
       if (generation !== openGeneration) return;
       const waiting = !document.documentElement.classList.contains('player-surface');
+      if (waiting && !useLibraryStore.getState().playerMini && document.getElementById('app-shell')) {
+        // Paint the opaque player before mpv attaches its native surface. This also flushes
+        // the compositor layers of library cards that were animating when Play was pressed.
+        await afterPaint(2);
+        if (generation !== openGeneration) return;
+      }
       await invoke('player_open', args);
       if (generation !== openGeneration || !waiting) return;
       // A first frame that came in before `player_open` returned already turned the page.
@@ -700,6 +706,8 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   store.setPlayerChapters([]);
   store.setPlayerPrompt(null);
   try {
+    await cancelChecks().catch(() => {});
+    if (generation !== openGeneration || intent !== playbackIntent) return;
     const { settings } = store;
     await queueOpen(generation, {
       loadId,
@@ -1003,6 +1011,7 @@ async function fadeOutAndPause() {
 
 let limitTick: number | null = null;
 let warnedFor = '';
+let checkingLimit = false;
 const LIMIT_CHECK_MS = 20_000;
 
 /** While something plays on a profile with limits: warn at 5 minutes left, stop when time's up. */
@@ -1012,14 +1021,24 @@ export function startLimitWatch() {
     const store = useLibraryStore.getState();
     const profile = store.activeProfile;
     const casting = store.cast?.state === 'playing';
-    const playing = !!store.playerSession || store.playback.active || casting;
-    if (!playing || !profile || (!profile.daily_limit && !profile.bedtime) || store.playerPrompt === 'limit' || store.playerPrompt === 'bedtime') return;
-    const st = await limitStatus(profile, pendingSeconds + liveSeconds);
+    const localPrompt = store.playerPrompt === 'limit' || store.playerPrompt === 'bedtime';
+    const playing = (!!store.playerSession && !localPrompt) || store.playback.active || casting;
+    if (checkingLimit || !playing || !profile || (!profile.daily_limit && !profile.bedtime)) return;
+    const intent = playbackIntent;
+    checkingLimit = true;
+    const st = await limitStatus(profile, pendingSeconds + liveSeconds).catch(() => null).finally(() => { checkingLimit = false; });
+    const current = useLibraryStore.getState();
+    if (!st || current.activeProfile !== profile || intent !== playbackIntent) return;
     if (st.blocked) {
       store.toast(blockedMessage(profile, st.blocked), 'info');
-      if (store.playerSession) void pauseForPrompt(st.blocked);
-      else if (casting) void import('./cast').then((m) => m.stopCasting());
-      else void stopPlayback();
+      if (current.cast?.target === store.cast?.target && casting) {
+        void import('./cast').then((m) => {
+          const now = useLibraryStore.getState();
+          if (now.cast?.target === store.cast?.target && now.activeProfile === profile) return m.stopCasting();
+        });
+      }
+      if (current.playerSession && current.playerSession.loadId === store.playerSession?.loadId && !localPrompt) void pauseForPrompt(st.blocked);
+      if (current.playback.active) void stopPlayback();
       return;
     }
     const today = new Date().toDateString();

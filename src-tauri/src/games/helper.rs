@@ -242,6 +242,8 @@ pub struct JobResult {
     pub ok: bool,
     pub cancelled: bool,
     #[serde(default)]
+    pub not_started: bool,
+    #[serde(default)]
     pub warning: Option<String>,
     #[serde(default)]
     pub restart_required: bool,
@@ -710,7 +712,7 @@ pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> R
     let _launcher = exclusive_lock(&dir.join("installer.launcher")).map_err(|_| "Another Windows game installer is already running.")?;
     wait_until_idle(dir)?;
     if job.cancel_file.is_file() {
-        let result = JobResult { cancelled: true, ..JobResult::default() };
+        let result = JobResult { cancelled: true, not_started: true, ..JobResult::default() };
         on_event(HelperEvent::Done { result: result.clone() });
         return Ok(result);
     }

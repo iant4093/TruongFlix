@@ -156,6 +156,7 @@ fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
                     .process_group(0)
                     .spawn();
                 if spawned.is_ok() {
+                    stop_external_services(app);
                     app.cleanup_before_exit();
                     std::process::exit(0);
                 }
@@ -164,6 +165,11 @@ fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
     }
 
     app.restart();
+}
+
+fn stop_external_services(app: &tauri::AppHandle) {
+    vlc::close_on_exit(app);
+    soulseek::close_on_exit();
 }
 
 #[cfg(target_os = "macos")]
@@ -428,8 +434,7 @@ pub fn run() {
                 }
             }
             if let tauri::RunEvent::Exit = &event {
-                vlc::close_on_exit(app);
-                soulseek::close_on_exit();
+                stop_external_services(app);
             }
             // Clicking the Dock icon while the window is hidden.
             #[cfg(target_os = "macos")]

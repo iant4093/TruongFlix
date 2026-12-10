@@ -237,7 +237,7 @@ export function HoverCardLayer({ rect, children }: { rect: HoverRect | null; chi
     <AnimatePresence onExitComplete={() => setMounted(false)}>
       {rect && <motion.div key={`${rect.left}:${rect.top}`} className="contents">{children(rect)}</motion.div>}
     </AnimatePresence>,
-    document.body,
+    document.getElementById('app-shell') ?? document.body,
   );
 }
 

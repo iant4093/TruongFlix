@@ -11,6 +11,7 @@ import ProfileAvatar from '../common/ProfileAvatar';
 import Dropdown from '../common/Dropdown';
 import { Wordmark } from '../layout/Navbar';
 import { errorMessage } from '../../lib/errors';
+import { removeProfileImports } from '../../services/playlistImport';
 
 const MATURITY_HINT: Record<Maturity, string> = {
   all: 'Every title in your library.',
@@ -211,6 +212,7 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
     });
     if (!ok) return;
     await db.deleteProfile(profile.id);
+    removeProfileImports(profile.id);
     await loadProfiles();
     if (profile.id === active?.id) {
       const next = useLibraryStore.getState().profiles[0];

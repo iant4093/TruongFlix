@@ -750,7 +750,7 @@ async function offlineStart(caller: Caller, profile: Profile, type: 'movie' | 'e
   return { token: offlineGrant(caller, profile, type, id, String(version)) };
 }
 
-async function progress(caller: Caller, profile: Profile, body: { type: 'movie' | 'episode'; id: number; time: number; duration: number; watched?: number; token?: string; at?: number; generation?: string; mediaVersion?: string; sourceVersion?: string; offline?: boolean; unchanged?: boolean }) {
+async function progress(caller: Caller, profile: Profile, body: { type: 'movie' | 'episode'; id: number; time: number; duration: number; watched?: number; token?: string; at?: number; generation?: string; mediaVersion?: string; sourceVersion?: string; offline?: boolean; unchanged?: boolean; positionAt?: number }) {
   const localPlayback = body.offline === true && body.at == null;
   let stream = ownedStream(body.token, caller);
   if (!stream || body.at != null || body.generation != null || localPlayback) await assertLibrary(body.generation);
@@ -780,7 +780,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   const duration = Math.max(0, Number(body.duration) || 0);
   // Progress saved offline arrives later, stamped with when it happened: it never replaces anything
   // watched since (finishing a film on the PC, then reconnecting the phone, used to un-finish it).
-  const reportedAt = Number(body.at);
+  const reportedAt = Number(body.at ?? (localPlayback ? body.positionAt : undefined));
   const receivedAt = Date.now();
   const at = Number.isFinite(reportedAt) && reportedAt > 0 ? Math.min(reportedAt, receivedAt) : receivedAt;
   // A paused browser keeps reporting the same place every few seconds: that isn't new progress, and
@@ -802,7 +802,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
     // whichever is more: a browser reporting nothing no longer gets unlimited screen time.
     const reported = Math.max(0, Number(body.watched) || 0);
     const moved = stream.lastTime != null ? Math.abs(time - stream.lastTime) : 0;
-    watched = Math.min(Math.max(reported, moved), cap);
+    watched = Math.min(body.watched == null ? moved : reported, cap);
     stream.lastTime = time;
     stream.lastProgress = now;
     stream.lastSeen = now;
@@ -974,6 +974,10 @@ export async function route(caller: Caller, method: string, path: string, query:
     return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime, generation }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);
+  if (method === 'GET' && path === '/profile/access') {
+    const profile = p(403);
+    return { maturity: profile.maturity, offlineAllowed: !profile.pin && !profile.daily_limit && !profile.bedtime };
+  }
   if (method === 'GET' && path === '/library') return library(p());
   if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
@@ -1073,7 +1077,12 @@ export async function initRemoteApi() {
     let body: unknown;
     try {
       const caller: Caller = { session: payload.session, device: payload.device, pc: payload.pc };
+      const profileId = Number(payload.query?.profile ?? payload.body?.profile);
+      const owner = useLibraryStore.getState().profiles.find((profile) => profile.id === profileId);
       body = await route(caller, payload.method, payload.path, payload.query ?? {}, payload.body ?? {});
+      if (owner && !samePermissions(owner, useLibraryStore.getState().profiles.find((profile) => profile.id === owner.id))) {
+        throw new ApiError(403, PROFILE_LOCKED);
+      }
     } catch (e) {
       status = e instanceof ApiError ? e.status : 500;
       // Unexpected errors can contain file paths; browsers only get a generic message.

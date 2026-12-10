@@ -32,6 +32,7 @@ interface HelperEvent {
 interface InstallerResult {
   ok: boolean;
   cancelled: boolean;
+  notStarted?: boolean;
   warning?: string | null;
   restartRequired?: boolean;
   cleanupPending?: boolean;
@@ -378,7 +379,11 @@ async function removeInstaller(game: LibraryGame) {
   if (game.infoHash) await invoke('torrent_action', { infoHash: game.infoHash, action: 'delete_keep_files' });
   if (game.infoHash || game.installerDir) await invoke('games_delete_folder', { gameId: game.id });
   if (game.infoHash) await db.deleteTorrentRecord(game.infoHash);
-  await lib.updateGame(game.id, { installerDir: null, infoHash: null });
+  await lib.updateGame(game.id, {
+    installerDir: null,
+    infoHash: null,
+    ...(game.status === 'downloaded' && { status: 'download_removed' }),
+  });
   await pollTorrents();
 }
 
@@ -402,7 +407,9 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
     const result = await invoke<InstallerResult>('games_install', { jobId, gameId, job });
     if (!result.ok) {
       if (result.cancelled) {
-        await patchGame(gameId, { status: 'downloaded', installDir: null, error: null });
+        await patchGame(gameId, result.notStarted
+          ? { status: game.status, installDir: game.installDir, choices: game.choices, error: game.error }
+          : { status: 'downloaded', installDir: null, error: null });
         toast(`Canceled installing “${game.title}”`, 'info');
       } else {
         await patchGame(gameId, { status: 'install_failed', error: jobErrors.get(jobId) ?? 'The installer stopped before finishing.' });

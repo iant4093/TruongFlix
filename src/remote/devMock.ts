@@ -130,6 +130,7 @@ function command(action: string, value: unknown) {
 function answer(method: string, path: string, body: Record<string, unknown>): [number, unknown] {
   if (path === '/login') return [200, { token: 'dev' }];
   if (path === '/profiles') return [200, profiles];
+  if (path === '/profile/access') return [200, profiles.find((p) => p.id === Number(body.profile)) ?? profiles[0]];
   if (path === '/library') {
     const lib: RemoteLibrary = {
       featured: items[0],

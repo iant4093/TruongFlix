@@ -423,6 +423,21 @@ export async function retireWebChannels(db: Database) {
   await db.execute("UPDATE live_data SET value = $1 WHERE key = 'playlists'", [JSON.stringify(playlists.filter((playlist) => playlist?.kind !== 'web'))]);
 }
 
+async function removeOrphanedMusic(db: Database) {
+  const tables = await db.select<{ name: string }[]>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'music_%'");
+  const existing = new Set(tables.map(({ name }) => name));
+  for (const table of ['music_plays', 'music_favourites', 'music_pins', 'music_playlists']) {
+    if (existing.has(table)) await db.execute(`DELETE FROM ${table} WHERE profile_id NOT IN (SELECT id FROM profiles)`);
+  }
+  if (existing.has('music_playlist_tracks') && existing.has('music_playlists')) {
+    await db.execute('DELETE FROM music_playlist_tracks WHERE playlist_id NOT IN (SELECT id FROM music_playlists)');
+  }
+  if (existing.has('music_playlist_imports')) {
+    await db.execute(`DELETE FROM music_playlist_imports WHERE CASE WHEN json_valid(value) THEN
+      json_extract(value, '$.profileId') NOT IN (SELECT id FROM profiles) ELSE 0 END`);
+  }
+}
+
 let dbPromise: Promise<Database> | null = null;
 
 export function getDb(): Promise<Database> {
@@ -432,6 +447,7 @@ export function getDb(): Promise<Database> {
       for (const stmt of SCHEMA) await db.execute(stmt);
       await migrate(db);
       await retireWebChannels(db);
+      await removeOrphanedMusic(db);
       await migratePins(db);
       await migrateSecrets(db);
       await db.execute('PRAGMA foreign_keys = ON');
@@ -707,6 +723,7 @@ export async function deleteProfile(id: number) {
   await exec('DELETE FROM profile_state WHERE profile_id = $1', [id]);
   await exec('DELETE FROM watch_log WHERE profile_id = $1', [id]);
   await exec('DELETE FROM profiles WHERE id = $1', [id]);
+  await removeOrphanedMusic(await getDb());
 }
 
 export const nextProfileColor = (used: string[]) => PROFILE_COLORS.find((c) => !used.includes(c)) ?? PROFILE_COLORS[used.length % PROFILE_COLORS.length];
@@ -1070,13 +1087,13 @@ export interface SeriesMetadata {
 }
 
 /** Inserts or refreshes a series by TMDB id and returns its local row id. */
-export async function upsertSeries(meta: SeriesMetadata, folderPath: string | null): Promise<number> {
+export async function upsertSeries(meta: SeriesMetadata, folderPath: string | null, deferSchedule = false): Promise<number> {
   await exec(
     `INSERT INTO tv_series (tmdb_id, folder_path, title, year, overview, vote_average, genres, cast_crew,
        poster_path, backdrop_path, logo_path, number_of_seasons, imdb_id,
        certification, trailer_key, tmdb_status, next_episode, enriched_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-       CASE WHEN $14 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END)
+       CASE WHEN $14 IS NULL OR $18 THEN NULL ELSE CURRENT_TIMESTAMP END)
      ON CONFLICT(tmdb_id) DO UPDATE SET
        certification = COALESCE(excluded.certification, tv_series.certification),
        trailer_key = COALESCE(excluded.trailer_key, tv_series.trailer_key),
@@ -1096,7 +1113,7 @@ export async function upsertSeries(meta: SeriesMetadata, folderPath: string | nu
       meta.tmdb_id, folderPath, meta.title, meta.year, meta.overview, meta.vote_average, json(meta.genres),
       json(meta.cast_crew), meta.poster_path, meta.backdrop_path, meta.logo_path, meta.number_of_seasons,
       meta.imdb_id, meta.extras?.certification ?? null, meta.extras?.trailer_key ?? null,
-      meta.extras?.tmdb_status ?? null, json(meta.extras?.next_episode ?? null),
+      meta.extras?.tmdb_status ?? null, json(meta.extras?.next_episode ?? null), deferSchedule ? 1 : 0,
     ],
   );
   const rows = await select<{ id: number }[]>('SELECT id FROM tv_series WHERE tmdb_id = $1', [meta.tmdb_id]);

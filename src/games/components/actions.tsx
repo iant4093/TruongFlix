@@ -70,7 +70,7 @@ export function PrimaryAction({ slug, detail, onDownload, onInstall, size = 'lg'
       <Gamepad2 className={icon} />{owned.status === 'downloaded' ? 'Install' : 'Install again'}
     </button>;
   }
-  if (owned?.status === 'install_failed') {
+  if (owned?.status === 'install_failed' || owned?.status === 'download_removed' || owned?.status === 'downloaded') {
     return <button className={play} disabled={busy || !owned.detail} onClick={() => void run(() => retryDownload(owned.id))}><RotateCcw className={icon} />Download again</button>;
   }
   if (owned) {

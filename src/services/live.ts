@@ -91,10 +91,40 @@ export async function setLivePreferences(patch: Partial<LivePreferences>) {
   useLiveStore.setState({ preferences });
   await writeLiveData(`profile:${state.profileId}`, preferences);
 }
+
+/** The same feed can get a new parser ID when a provider adds or removes a quality variant. */
+function reconcileChannelIds(channels: LiveChannel[], old: LivePlaylist | undefined) {
+  if (!old) return channels;
+  const identity = (channel: LiveChannel) => {
+    const endpoint = new URL(channel.transport.url);
+    const credentials = /^(token|expires|signature|auth|password|username|key|api_key)$/i;
+    for (const key of [...endpoint.searchParams.keys()]) if (credentials.test(key)) endpoint.searchParams.delete(key);
+    endpoint.searchParams.sort();
+    endpoint.hash = '';
+    return JSON.stringify([channel.tvgId, channel.name, endpoint.href]);
+  };
+  const previous = new Map<string, LiveChannel | null>();
+  for (const channel of old.channels) {
+    const key = identity(channel);
+    previous.set(key, previous.has(key) ? null : channel);
+  }
+  const used = new Set(channels.map((channel) => channel.id));
+  return channels.map((channel) => {
+    const key = identity(channel);
+    const oldId = previous.get(key)?.id;
+    if (!oldId || oldId === channel.id || used.has(oldId)) return channel;
+    previous.delete(key);
+    used.add(oldId);
+    return { ...channel, id: oldId };
+  });
+}
+
 export async function importPlaylist(name: string, input: string, existing?: string) {
-  const channels = await invoke<LiveChannel[]>('live_import', { input });
+  const parsed = await invoke<LiveChannel[]>('live_import', { input });
   const state = useLiveStore.getState();
   const old = state.playlists.find((p) => p.id === existing);
+  if (existing && !old) throw new Error('This playlist was removed while it was refreshing.');
+  const channels = reconcileChannelIds(parsed, old);
   const previousChannels = new Map(old?.channels.map((channel) => [channel.id, channel]));
   const health: Record<string, ChannelHealth> = {};
   for (const channel of channels) {
@@ -377,7 +407,7 @@ export function sportsSchedule(league: string, date: string, force = false) {
 }
 
 interface CheckResult {
-  state: 'reachable' | 'failed' | 'unknown' | 'rate_limited' | 'cancelled';
+  state: 'reachable' | 'failed' | 'unknown' | 'variant_unknown' | 'rate_limited' | 'cancelled';
   reason: string;
   retryAfter: number;
 }
@@ -402,8 +432,8 @@ export function applyHealth(
     const base = Math.max(60, result.retryAfter || 300) * 1000;
     const before = previous && previous.reason === result.reason ? previous.retryAt - previous.checkedAt : 0;
     return {
-      state: previous?.state ?? 'unknown',
-      failures: previous?.failures ?? 0,
+      state: result.state === 'variant_unknown' && previous?.state !== 'verified' ? 'unknown' : previous?.state ?? 'unknown',
+      failures: result.state === 'variant_unknown' ? 0 : previous?.failures ?? 0,
       checkedAt: now,
       retryAt: now + Math.min(Math.max(base, before * 3), 6 * 3600_000),
       reason: result.reason,
@@ -432,6 +462,8 @@ export async function cancelChecks() {
   await invoke('live_check_begin');
 }
 export async function checkChannels(matches: ChannelMatch[], force = false) {
+  // Providers may count a manifest or media probe as another playback connection.
+  if (useLibraryStore.getState().playerSession?.target.type === 'live') return;
   const ticket = ++scan;
   const generation = await invoke<number>('live_check_begin');
   if (ticket !== scan) return;
@@ -473,12 +505,7 @@ export async function checkChannels(matches: ChannelMatch[], force = false) {
         while (next < queue.length && ticket === scan) {
           const match = queue[next++];
           if (navigator.onLine === false) break;
-          const target = useLibraryStore.getState().playerSession?.target;
-          if (target?.type === 'live') {
-            const playlist = useLiveStore.getState().playlists.find((p) => p.id === target.playlistId);
-            const active = playlist && playlistIndex(playlist).byId.get(target.id);
-            if (active && new URL(active.transport.url).host === new URL(match.channel.transport.url).host) continue;
-          }
+          if (useLibraryStore.getState().playerSession?.target.type === 'live') break;
           const response = await invoke<CheckResult>('live_check', {
             transport: match.channel.transport,
             generation,

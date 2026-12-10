@@ -60,7 +60,7 @@ async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<JobR
         }
     };
     if cancel_file.is_file() {
-        let result = JobResult { cancelled: true, ..JobResult::default() };
+        let result = JobResult { cancelled: true, not_started: true, ..JobResult::default() };
         notify(HelperEvent::Done { result: result.clone() });
         return Ok(result);
     }

@@ -235,6 +235,7 @@ fn handle_navigation(app: &tauri::AppHandle, id: &str, url: &tauri::Url) -> bool
             }
         } else {
             let mut e = event(id, "error");
+            e.release_id = session.pending.take();
             e.message =
                 Some("This magnet does not contain a supported BitTorrent v1 identity".into());
             publish(app, e);
@@ -385,7 +386,7 @@ pub fn source_browser_control(
         let state = app.state::<SourceState>();
         let mut guard = state.0.lock().unwrap();
         let Some(session) = guard.as_mut().filter(|s| s.request_id == request_id) else {
-            return Ok(());
+            return if action == "capture" { Err("The source browser is closed".into()) } else { Ok(()) };
         };
         match action.as_str() {
             "close" => *guard = None,

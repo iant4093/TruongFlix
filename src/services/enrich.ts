@@ -20,6 +20,14 @@ const OMDB_PER_RUN = 300;
 
 let running = false;
 let again = false;
+let metadataRetryAt = 0;
+
+function metadataUnavailable(error: unknown) {
+  if (!(error instanceof tmdb.TmdbError)) return false;
+  if (!error.network && error.status !== 401 && error.status !== 429 && (error.status ?? 0) < 500) return false;
+  metadataRetryAt = Date.now() + 60_000;
+  return true;
+}
 
 const status = (message: string) => useLibraryStore.getState().setAnalysis({ running: true, message });
 
@@ -47,8 +55,8 @@ async function reloadIfChanged(final = false) {
  * Background library analysis, run after scans and at launch:
  *  1. read real stream info (badges, chapters, Dolby Vision) for new/changed files, and work out
  *     the markers again from chapters read before (once per launch)
- *  2. TMDB extras: age ratings, trailers, collections, series status / next episode
- *  3. detect intros from audio for seasons with new episodes
+ *  2. detect intros for seasons with new episodes and fetch their subtitles
+ *  3. check providers for ratings, trailers, collections, series status and the next episode
  * Each step only touches what's missing, so repeat runs are cheap.
  */
 export async function startBackgroundAnalysis() {
@@ -62,11 +70,11 @@ export async function startBackgroundAnalysis() {
       again = false;
       await probeFiles();
       await refreshChapterMarkers();
-      await fetchExtras();
-      await fetchCollections();
-      await fetchCriticRatings();
       if (useLibraryStore.getState().settings.intro_detection) await detectIntros();
       if (useLibraryStore.getState().settings.subtitles_auto) await runAutoSubtitles();
+      if (Date.now() >= metadataRetryAt) await fetchExtras();
+      if (Date.now() >= metadataRetryAt) await fetchCollections();
+      await fetchCriticRatings();
     } while (again);
   } catch (e) {
     console.warn('[analysis]', e);
@@ -161,7 +169,7 @@ async function fetchExtras() {
     try {
       touched(await db.saveMovieExtras(id, await tmdb.getMovieExtras(id)));
     } catch (e) {
-      if (e instanceof tmdb.TmdbError && (e.network || e.status === 401)) return;
+      if (metadataUnavailable(e)) return;
     }
   }
   for (const s of shows) {
@@ -169,7 +177,7 @@ async function fetchExtras() {
     try {
       touched(await db.saveSeriesExtras(s.id, s.tmdb_id, await tmdb.getSeriesExtras(s.tmdb_id)));
     } catch (e) {
-      if (e instanceof tmdb.TmdbError && (e.network || e.status === 401)) return;
+      if (metadataUnavailable(e)) return;
     }
   }
   await reloadIfChanged();
@@ -186,8 +194,8 @@ async function fetchCollections() {
     status(`Fetching collections · ${i + 1} of ${ids.length}`);
     try {
       touched(await db.saveCollection(await tmdb.getCollection(id)));
-    } catch {
-      /* try again next run */
+    } catch (error) {
+      if (metadataUnavailable(error)) break;
     }
   }
   await reloadIfChanged();

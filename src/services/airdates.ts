@@ -147,24 +147,23 @@ export interface ShowIds {
 const cache = new Map<number, { schedule: AirSchedule | null; at: number; ttl: number }>();
 const pending = new Map<number, Promise<AirSchedule | null>>();
 let queue: Promise<unknown> = Promise.resolve();
+let retryProviderAt = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Requests run one after another with a short gap, staying inside TVmaze's rate limit. */
 function tvmaze<T>(path: string): Promise<T | null> {
   const run = queue.then(async () => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // A request that never answers (Wi-Fi change, sleep) would hold up every later one in the queue.
-      const res = await fetch(API + path, { headers: { Accept: 'application/json' }, signal: timeoutSignal(20_000) });
+    if (Date.now() < retryProviderAt) throw new Error('TVmaze is temporarily unavailable');
+    try {
+      const res = await fetch(API + path, { headers: { Accept: 'application/json' }, signal: timeoutSignal(5000) });
       await sleep(550);
-      if (res.status === 429) {
-        await sleep(2000);
-        continue;
-      }
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`TVmaze ${res.status}`);
       return (await res.json()) as T;
+    } catch (error) {
+      retryProviderAt = Date.now() + FAILURE_RETRY_MS;
+      throw error;
     }
-    throw new Error('TVmaze rate limit');
   });
   queue = run.catch(() => {});
   return run;
@@ -183,6 +182,7 @@ async function loadSchedule(ids: ShowIds): Promise<AirSchedule | null> {
 export function getAirSchedule(tmdbId: number, resolveIds: () => Promise<ShowIds> | ShowIds): Promise<AirSchedule | null> {
   const saved = cache.get(tmdbId);
   if (saved && Date.now() - saved.at < saved.ttl) return Promise.resolve(saved.schedule);
+  if (Date.now() < retryProviderAt) return Promise.resolve(saved?.schedule ?? null);
   const inFlight = pending.get(tmdbId);
   if (inFlight) return inFlight;
   const result = (async () => {
