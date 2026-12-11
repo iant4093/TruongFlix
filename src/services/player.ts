@@ -388,6 +388,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       `${target.startTime > 0 ? 'Resuming' : 'Playing'} ${target.label} in VLC${subtitlePath ? ' with subtitles' : ''}`,
       'info',
     );
+    return true;
   } catch (e) {
     if (intent === playbackIntent) store.toast(errorMessage(e), 'error');
   } finally {
@@ -552,6 +553,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
     // Keep the video surface in sync with the UI (e.g. the next episode starting inside the mini-player).
     const mini = useLibraryStore.getState().playerMini;
     await invoke('player_layout', { rect: mini ? miniRect() : null }).catch(() => {});
+    return generation === openGeneration && intent === playbackIntent;
   } catch (e) {
     if (generation !== openGeneration || intent !== playbackIntent) return;
     // The title before it (Next was pressed) may still be playing: stop it and clear the mini
@@ -559,7 +561,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
     finishSession(false);
     await invoke('player_close').catch(() => {});
     store.toast(`Built-in player couldn’t start: ${errorMessage(e)} Opening in VLC instead.`, 'error');
-    if (intent === playbackIntent) await playInVlc(target, intent);
+    if (intent === playbackIntent) return playInVlc(target, intent);
   }
 }
 
@@ -586,6 +588,8 @@ export function videoShowing(state: Pick<BuiltinPlayerState, 'loaded' | 'rendere
 let openGeneration = 0;
 let playbackIntent = Date.now();
 
+export const currentPlaybackIntent = () => playbackIntent;
+
 /** Binds deferred playback to the request and profile that started the work. */
 export function deferPlayback() {
   const intent = ++playbackIntent;
@@ -596,12 +600,13 @@ export function deferPlayback() {
   };
 }
 let openQueue: Promise<unknown> = Promise.resolve();
-function queueOpen(generation: number, args: Record<string, unknown>, ready?: () => Promise<boolean>) {
+function queueOpen(generation: number, args: Record<string, unknown>, prepare?: () => Promise<void>, check?: () => void) {
   const next = openQueue
     .catch(() => {})
     .then(async () => {
       if (generation !== openGeneration) return;
-      if (ready && (!(await ready()) || generation !== openGeneration)) return;
+      if (prepare) await prepare();
+      if (generation !== openGeneration) return;
       const waiting = !document.documentElement.classList.contains('player-surface');
       if (waiting && !useLibraryStore.getState().playerMini && document.getElementById('app-shell')) {
         // Paint the opaque player before mpv attaches its native surface. This also flushes
@@ -609,6 +614,7 @@ function queueOpen(generation: number, args: Record<string, unknown>, ready?: ()
         await afterPaint(2);
         if (generation !== openGeneration) return;
       }
+      check?.();
       await invoke('player_open', args);
       if (generation !== openGeneration || !waiting) return;
       // A first frame that came in before `player_open` returned already turned the page.
@@ -694,6 +700,7 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   noteUserActivity();
   if (store.sleepTimer?.mode === 'episode') setSleepTimer(null);
   const generation = ++openGeneration;
+  const previousLive = useLiveStore.getState();
   useLiveStore.setState({ playbackError: '', multiviewState: null });
   const loadId = crypto.randomUUID();
   const session: LivePlayerSession = {
@@ -716,6 +723,7 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   store.setPlayerTracks([]);
   store.setPlayerChapters([]);
   store.setPlayerPrompt(null);
+  let denied = false;
   try {
     const { settings } = store;
     await queueOpen(generation, {
@@ -735,16 +743,31 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
         ['af', audioFilterChain(settings, 2)],
         ...passthroughOptions(settings.audio_passthrough),
       ],
-    }, async () => {
-      await cancelChecks().catch(() => {});
-      return intent === playbackIntent;
+    }, () => cancelChecks().catch(() => {}), () => {
+      try {
+        if (intent !== playbackIntent) throw new Error('This playback request ended.');
+        check?.();
+      } catch (error) {
+        denied = true;
+        throw error;
+      }
     });
     if (generation !== openGeneration) return;
     startOutputWatch();
     void syncOutput(true);
     if (!multiview) await invoke('player_layout', { rect: useLibraryStore.getState().playerMini ? miniRect() : null });
-  } catch {
+  } catch (error) {
     if (generation === openGeneration) {
+      if (denied) {
+        store.setPlayerSession(current.playerSession);
+        store.setPlayerState(current.playerState);
+        store.setPlayerTracks(current.playerTracks);
+        store.setPlayerChapters(current.playerChapters);
+        store.setPlayerMini(current.playerMini);
+        useLiveStore.setState({ playbackError: previousLive.playbackError, multiviewState: previousLive.multiviewState });
+        if (check) throw error;
+        return;
+      }
       useLiveStore.setState({ playbackError: 'This channel could not start.' });
       store.toast('This channel could not start. Retry or choose another feed.', 'error');
     }

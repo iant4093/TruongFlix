@@ -114,19 +114,23 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number; totalWatched?: number; releaseSource?: () => void }
+  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
 type StreamReservation = { profile: number; operation?: string; releaseSource?: () => void };
 type HoldStreamSource = (path: string) => () => void;
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
-const cancelledDownloads = new Map<string, Map<string, number>>();
+const cancelledOperations = new Map<string, Map<string, number>>();
 const pendingLiveStarts = new Map<string, Profile>();
 
 async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: () => void, holdSource: HoldStreamSource) => Promise<T>): Promise<T> {
   sweepIdleStreams();
-  if (operation && cancelledDownloads.get(caller.session)?.has(operation)) throw new ApiError(409, 'This download was paused.');
+  if (operation && cancelledOperations.get(caller.session)?.has(`${kind}:${operation}`)) throw new ApiError(409, 'This request ended.');
   const pending = preparingStreams.get(caller.session) ?? new Map();
+  if (kind === 'play' && operation) {
+    pending.get(kind)?.releaseSource?.();
+    pending.delete(kind);
+  }
   if (pending.has(kind)) throw new ApiError(409, 'This browser is already preparing a video.');
   replaceOwn(caller, kind);
   const active = [...sessions.values()].filter((s) => s.kind !== 'offline').length;
@@ -158,15 +162,19 @@ async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' 
   }
 }
 
-function cancelDownload(caller: Caller, operation: unknown) {
-  if (typeof operation !== 'string' || !/^[a-f0-9]{32}$/.test(operation)) throw new ApiError(400, 'Unknown download request');
-  rateLimit(caller, 'download-cancel', 30, 60_000);
-  const cancelled = cancelledDownloads.get(caller.session) ?? new Map<string, number>();
-  cancelled.set(operation, Date.now() + 190_000);
-  cancelledDownloads.set(caller.session, cancelled);
+function cancelPreparation(caller: Caller, kind: 'play' | 'download', operation: unknown) {
+  if (typeof operation !== 'string' || !/^[a-f0-9]{32}$/.test(operation)) throw new ApiError(400, 'Unknown request');
+  rateLimit(caller, `${kind}-cancel`, 30, 60_000);
+  const cancelled = cancelledOperations.get(caller.session) ?? new Map<string, number>();
+  cancelled.set(`${kind}:${operation}`, Date.now() + 190_000);
+  cancelledOperations.set(caller.session, cancelled);
   const pending = preparingStreams.get(caller.session);
-  if (pending?.get('download')?.operation === operation) pending?.delete('download');
-  for (const [token, s] of sessions) if (s.session === caller.session && s.kind === 'download' && s.operation === operation) stopStream(token);
+  const reservation = pending?.get(kind);
+  if (reservation?.operation === operation) {
+    reservation.releaseSource?.();
+    pending?.delete(kind);
+  }
+  for (const [token, s] of sessions) if (s.session === caller.session && s.kind === kind && s.operation === operation) stopStream(token);
   return { ok: true };
 }
 
@@ -224,7 +232,10 @@ function samePermissions(before: Profile, after: Profile | undefined) {
 function revokeProfile(profile: number) {
   for (const [token, s] of sessions) if (s.profile === profile) stopStream(token);
   for (const [session, pending] of preparingStreams) {
-    for (const [kind, grant] of pending) if (grant.profile === profile) pending.delete(kind);
+    for (const [kind, grant] of pending) if (grant.profile === profile) {
+      grant.releaseSource?.();
+      pending.delete(kind);
+    }
     if (!pending.size) preparingStreams.delete(session);
   }
   revokeMusicProfile(profile);
@@ -336,9 +347,9 @@ function stopStream(token: string) {
 export const DOWNLOAD_IDLE_MS = 30 * 60_000;
 
 export function sweepIdleStreams(now = Date.now()) {
-  for (const [session, cancelled] of cancelledDownloads) {
+  for (const [session, cancelled] of cancelledOperations) {
     for (const [operation, expires] of cancelled) if (now >= expires) cancelled.delete(operation);
-    if (!cancelled.size) cancelledDownloads.delete(session);
+    if (!cancelled.size) cancelledOperations.delete(session);
   }
   for (const [token, s] of [...sessions]) if (now - s.lastSeen > (s.kind === 'download' ? DOWNLOAD_IDLE_MS : STREAM_IDLE_MS)) stopStream(token);
 
@@ -347,8 +358,9 @@ export function sweepIdleStreams(now = Date.now()) {
 /** Ends playback that belonged to a browser that was signed out. */
 export function endRemoteSession(session: string) {
   unlocked.delete(session);
+  for (const grant of preparingStreams.get(session)?.values() ?? []) grant.releaseSource?.();
   preparingStreams.delete(session);
-  cancelledDownloads.delete(session);
+  cancelledOperations.delete(session);
   pendingLiveStarts.delete(session);
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
   endMusicSession(session);
@@ -505,6 +517,7 @@ interface PlayOptions {
   sid?: number;
   subStyle?: Partial<RemoteSubStyle>;
   quality?: Partial<Quality>;
+  operation?: string;
 }
 
 const TOO_MANY = 'Too many devices are watching or downloading right now. Stop on another device and try again.';
@@ -603,7 +616,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     releaseStream(token);
     throw e;
   }
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', mediaVersion: version, releaseSource });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', mediaVersion: version, releaseSource, operation: opts.operation });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
@@ -808,32 +821,37 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
     }
   }
   // Watch time counts toward daily limits; credit no more than the real time since the last report.
-  let watched = 0;
   if (stream && sameTitle) {
-    const now = Date.now();
-    const cap = Math.min((now - stream.lastProgress) / 1000 + 5, 120);
-    // Only new viewing time counts. Cumulative reports recover a dropped request and allow
-    // retries without crediting the same interval twice.
-    const reported = Math.max(0, Number(body.watched) || 0);
-    const moved = stream.lastTime != null ? Math.abs(time - stream.lastTime) : 0;
-    const total = Number(body.totalWatched);
-    if (Number.isFinite(total) && total >= 0) {
-      const previous = stream.totalWatched ?? (renewed ? Math.max(0, total - reported) : 0);
-      watched = Math.min(Math.max(0, total - previous), cap);
-      stream.totalWatched = Math.max(total, previous);
-    } else {
-      watched = Math.min(body.watched == null ? moved : reported, cap);
-    }
-    stream.lastTime = time;
-    stream.lastProgress = now;
-    stream.lastSeen = now;
+    const active = stream;
+    active.lastSeen = receivedAt;
     // A paused browser fetches nothing: its reports keep the PC from expiring the stream.
-    if (stream.kind === 'play') void invoke('stream_touch', { token: body.token }).catch(() => {});
-  }
-  body = { ...body, type, id, watched };
-  if (body.watched && body.watched > 0) {
-    const meta = watchMeta(body.type, body.id) ?? { title: '', series_id: null, series_title: null, genres: [], season: null, episode: null, poster: null };
-    await db.logWatchTime(body.type, body.id, Math.min(body.watched, 120), meta, profile.id);
+    if (active.kind === 'play') void invoke('stream_touch', { token: body.token }).catch(() => {});
+    const save = async () => {
+      if (sessions.get(renewed ?? String(body.token)) !== active) return;
+      const cap = Math.min(Math.max(0, (receivedAt - active.lastProgress) / 1000) + 5, 120);
+      const reported = Math.max(0, Number(body.watched) || 0);
+      const moved = active.lastTime != null ? Math.abs(time - active.lastTime) : 0;
+      const total = Number(body.totalWatched);
+      const cumulative = Number.isFinite(total) && total >= 0;
+      const previous = active.totalWatched ?? (renewed ? Math.max(0, total - reported) : 0);
+      const elapsed = cumulative ? Math.max(0, total - previous) : body.watched == null ? moved : reported;
+      if (elapsed > 0) {
+        const meta = watchMeta(type, id) ?? { title: '', series_id: null, series_title: null, genres: [], season: null, episode: null, poster: null };
+        await db.logWatchTime(type, id, Math.min(elapsed, cap), meta, profile.id);
+      }
+      if (cumulative) active.totalWatched = Math.max(total, previous);
+      active.lastTime = time;
+      active.lastProgress = Math.max(receivedAt, active.lastProgress);
+    };
+    // Update the acknowledgement only after the viewing log commits. Concurrent reports must
+    // see the same acknowledgement so a retry cannot double-count an interval.
+    const write = (active.watchWrite ?? Promise.resolve()).catch(() => {}).then(save);
+    active.watchWrite = write;
+    try {
+      await write;
+    } finally {
+      if (active.watchWrite === write) active.watchWrite = undefined;
+    }
   }
   const st = await limitStatus(profile);
   // A limit reached during playback stops the stream here too, not just in the browser.
@@ -1003,14 +1021,17 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
     const profile = p();
-    return withStreamSlot(caller, profile, 'play', undefined, (check, holdSource) => play(caller, profile, body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
+    const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
+    return withStreamSlot(caller, profile, 'play', operation, (check, holdSource) => play(caller, profile, body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
       start: body.start != null ? Number(body.start) : undefined,
       aid: body.aid != null ? Number(body.aid) : undefined,
       sid: body.sid != null ? Number(body.sid) : undefined,
       subStyle: (body.subStyle as Partial<RemoteSubStyle> | undefined) ?? undefined,
       quality: parseQuality(body.quality),
+      operation,
     }, check, holdSource));
   }
+  if (method === 'POST' && path === '/play/cancel') return cancelPreparation(caller, 'play', body.operation);
   if (method === 'GET' && path === '/qualities') return qualities(p(), parseType(query.type), Number(query.id));
   if (method === 'POST' && path === '/download') {
     await assertLibrary(body.generation);
@@ -1018,7 +1039,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
     return withStreamSlot(caller, profile, 'download', operation, (check, holdSource) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), operation, check, holdSource));
   }
-  if (method === 'POST' && path === '/download/cancel') return cancelDownload(caller, body.operation);
+  if (method === 'POST' && path === '/download/cancel') return cancelPreparation(caller, 'download', body.operation);
   if (method === 'GET' && path === '/download/status') {
     rateLimit(caller, 'download-status', 120, 60_000);
     return downloadProgress(caller, query.token);

@@ -278,7 +278,7 @@ async function detectIntros() {
         }
         const group = [...include].sort((a, b) => a - b).map((j) => list[j]);
         if (group.length < 2) {
-          touched(await db.markIntroChecked(pending.map((e) => e.id)));
+          for (const episode of pending) touched(await db.markIntroChecked(episode));
           continue;
         }
         currentStep = `Detecting intros · ${show.title} S${season}`;
@@ -297,15 +297,16 @@ async function detectIntros() {
           const seg = result.intro;
           // Read again: detection takes minutes, and an intro or credits set by hand meanwhile stays.
           const now = await db.currentSegments('episodes', e.id).catch(() => undefined);
-          const existing = parseSegments(now === undefined ? e.segments : now);
+          if (now === undefined) continue;
+          const existing = parseSegments(now);
           const isPending = pending.includes(e);
           // Never replace an intro set by hand; an intro chapter elsewhere in the file also wins.
           const manual = existing.some((s) => s.kind === 'intro' && s.source === 'manual');
           const next = seg && !manual && (isPending || !existing.some((s) => s.kind === 'intro')) ? withAudioIntro(existing, seg) : null;
           if (next) {
-            touched(await db.saveSegments(e.id, next));
+            touched(await db.saveSegments(e, next, now));
           } else if (isPending) {
-            touched(await db.markIntroChecked([e.id]));
+            touched(await db.markIntroChecked(e));
           }
         }
         await reloadIfChanged();

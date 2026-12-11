@@ -340,7 +340,6 @@ export async function startOnPc(caller: Caller, profile: Profile, target: PlayTa
   }
   if (store.playerPrompt === 'limit' || store.playerPrompt === 'bedtime') throw new ApiError(403, 'Playback is paused by this profile’s viewing limits.');
   noteController(caller);
-  // play() checks limits, reachability and the engine itself and reports problems on the PC.
-  await Promise.race([play(target), new Promise((r) => setTimeout(r, 8000))]);
+  if (!(await play(target))) throw new ApiError(409, `Couldn’t start this title on ${pcName(caller)}.`);
   return { ok: true };
 }

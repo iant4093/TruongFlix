@@ -89,7 +89,7 @@ export default function BackupSettings({ restoreOnly = false }: { restoreOnly?: 
     });
   });
 
-  const missing = candidate?.paths.filter((p) => !p.exists && !p.share && !mappings[p.path]).length ?? 0;
+  const missing = candidate?.paths.filter((p) => !p.exists && !mappings[p.path]).length ?? 0;
 
   return (
     <Group

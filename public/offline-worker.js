@@ -10,10 +10,10 @@ const timeout = (ms) => {
 };
 
 async function saveShell(page) {
-  if (!page.ok || !page.headers.get('content-type')?.includes('text/html')) return;
+  if (!page.ok || !page.headers.get('content-type')?.includes('text/html')) return false;
   const html = await page.clone().text();
   const assets = [...new Set([...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]))];
-  if (!assets.some((path) => path.startsWith('/assets/remote-') && path.endsWith('.js'))) return;
+  if (!assets.some((path) => path.startsWith('/assets/remote-') && path.endsWith('.js'))) return false;
   const cache = await caches.open(CACHE);
   await Promise.all(assets.map(async (path) => {
     if (!await cache.match(path)) await cache.add(path);
@@ -24,10 +24,14 @@ async function saveShell(page) {
     const path = new URL(key.url).pathname;
     if (path.startsWith('/assets/') && !active.has(path)) await cache.delete(key);
   }
+  return true;
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(fetch(PAGE, { cache: 'no-store', signal: timeout(8000) }).then(saveShell).then(() => self.skipWaiting()));
+  event.waitUntil(fetch(PAGE, { cache: 'no-store', signal: timeout(8000) }).then(saveShell).then((saved) => {
+    if (!saved) throw new Error('The offline library page could not be saved.');
+    return self.skipWaiting();
+  }));
 });
 
 self.addEventListener('activate', (event) => {

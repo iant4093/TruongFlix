@@ -51,7 +51,7 @@ import {
   toggleFullscreen,
 } from '../../services/player';
 import { parseMediaInfo, parseSegments } from '../../services/mediainfo';
-import { setSegments } from '../../services/db';
+import { setSegments, subtitleUsedByAnotherTitle } from '../../services/db';
 import { cancelFrames, coarseToFine, extractFrames } from '../../services/frames';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isPlayerShortcut, playerControlTitles } from './shortcuts';
@@ -579,6 +579,10 @@ function SubtitleSync({ subtitlePath }: { subtitlePath: string }) {
     const off = await listen<{ fraction: number }>('subsync-progress', ({ payload }) => setBusy(payload.fraction));
     try {
       if (session.target.type === 'live') return;
+      if (await subtitleUsedByAnotherTitle(subtitlePath, session.target.type, session.target.id)) {
+        toast('This subtitle is shared with another title. Download a separate copy before syncing.', 'info');
+        return;
+      }
       const res = await invoke<{ applied: boolean; message: string }>('sync_subtitle', { videoPath: session.target.filePath, subtitlePath });
       if (res.applied) {
         await playerSet('sub-delay', '0');
@@ -595,6 +599,12 @@ function SubtitleSync({ subtitlePath }: { subtitlePath: string }) {
   };
 
   const undo = async () => {
+    const target = session?.target;
+    if (!target || target.type === 'live') return;
+    if (await subtitleUsedByAnotherTitle(subtitlePath, target.type, target.id).catch(() => true)) {
+      toast('This subtitle is shared with another title. Download a separate copy to edit its timing.', 'info');
+      return;
+    }
     if (await invoke<boolean>('undo_subtitle_sync', { subtitlePath }).catch(() => false)) {
       await playerCommand('sub-reload');
       setCanUndo(false);

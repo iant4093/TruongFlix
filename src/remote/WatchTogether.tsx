@@ -4,7 +4,7 @@ import { Users } from 'lucide-react';
 import { api } from './api';
 import { errorMessage } from '../lib/errors';
 import type { RemotePlayable, RemoteProfile } from './types';
-import type { TogetherRoomSummary, TogetherState, TogetherTitle } from './together';
+import { PARTY_MEMBERSHIP_ENDED, type TogetherRoomSummary, type TogetherState, type TogetherTitle } from './together';
 import { TogetherClient, type TogetherTransport } from './togetherClient';
 import { TogetherPanel, TogetherToasts } from './TogetherPanel';
 
@@ -52,6 +52,7 @@ export default function WatchTogether({
   const live = useRef({ target, offset, seek, onSwitch, who });
   live.current = { target, offset, seek, onSwitch, who };
   const base = () => ({ profile: live.current.who.id, key: live.current.who.key });
+  const resumeRoom = useRef<() => boolean>(() => false);
 
   const client = useRef<TogetherClient | null>(null);
   if (!client.current) {
@@ -86,6 +87,7 @@ export default function WatchTogether({
         onState: setState,
         onEvent: (e) => push(e.text),
         onEnded: (reason) => {
+          if (reason === PARTY_MEMBERSHIP_ENDED && resumeRoom.current()) return;
           if (reason) push(reason);
         },
       },
@@ -160,6 +162,13 @@ export default function WatchTogether({
   const lastCode = useRef<string | null>(null);
   if (state?.code) lastCode.current = state.code;
   const rejoinable = useRef(false);
+  resumeRoom.current = () => {
+    const code = lastCode.current;
+    if (document.hidden || !rejoinable.current || !code) return false;
+    rejoinable.current = false;
+    void run(() => api<TogetherState>('/together/join', { body: { ...base(), code } }), true);
+    return true;
+  };
   useEffect(() => {
     const onVisible = () => {
       if (document.hidden) {
@@ -170,9 +179,8 @@ export default function WatchTogether({
       if (c.code) {
         c.settle();
         void c.tick();
-      } else if (rejoinable.current && lastCode.current) {
-        rejoinable.current = false;
-        void run(() => api<TogetherState>('/together/join', { body: { ...base(), code: lastCode.current } }), true);
+      } else {
+        resumeRoom.current();
       }
     };
     document.addEventListener('visibilitychange', onVisible);

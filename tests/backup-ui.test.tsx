@@ -48,5 +48,5 @@ it('shows which folders need relinking before a restore', async () => {
   expect(screen.getByText('Found on this computer')).toBeTruthy();
   expect(screen.getByText(/Not on this computer/)).toBeTruthy();
   expect(screen.getByText('On a network share')).toBeTruthy();
-  expect(screen.getByText(/1 folder isn’t on this computer/)).toBeTruthy();
+  expect(screen.getByText(/2 folders aren’t on this computer/)).toBeTruthy();
 });

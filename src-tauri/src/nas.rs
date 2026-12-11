@@ -3,8 +3,10 @@
 //! with Wake-on-LAN first.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -109,11 +111,32 @@ struct NasProgress {
     stage: &'static str,
 }
 
+static CONNECTING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static CONNECT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+struct Connecting(String);
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        CONNECTING.lock().unwrap().remove(&self.0);
+    }
+}
+
 /// Makes `share` available: reconnects it, and with `wake` first sends Wake-on-LAN and waits for
 /// the NAS to come online. Returns the stage reached ("ready").
 #[tauri::command]
 pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let key = share.mount_point.replace('\\', "/").to_lowercase();
+    if !CONNECTING.lock().unwrap().insert(key.clone()) {
+        return Err("The network share is still trying to reconnect.".into());
+    }
+    let claim = Connecting(key);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(if wake { 155 } else { 25 });
+    let permit = tokio::time::timeout_at(deadline, CONNECT_SLOTS.acquire()).await
+        .map_err(|_| "Timed out waiting to reconnect the network share.")?
+        .map_err(|e| e.to_string())?;
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let _claim = claim;
         let progress = |stage: &'static str| {
             let _ = app.emit("nas-progress", NasProgress { host: share.host.clone(), stage });
         };
@@ -156,9 +179,10 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
             std::thread::sleep(Duration::from_millis(300));
         }
         Err(format!("{} is online but {} didn’t appear", share.host, share.mount_point))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    });
+    tokio::time::timeout_at(deadline, task).await
+        .map_err(|_| "The network share did not reconnect in time.")?
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(target_os = "macos")]

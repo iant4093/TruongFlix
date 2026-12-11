@@ -1,6 +1,6 @@
 import type { MediaItem, Maturity, Profile } from '../types/media';
 import type { TogetherAction, TogetherEvent, TogetherEventKind, TogetherMember, TogetherRoomSummary, TogetherState, TogetherTitle } from '../remote/together';
-import { memberLabel } from '../remote/together';
+import { memberLabel, PARTY_MEMBERSHIP_ENDED } from '../remote/together';
 import { allowedForMaturity } from '../store/selectors';
 import { formatClock } from '../lib/format';
 import * as db from './db';
@@ -165,9 +165,9 @@ export class WatchParties {
   private mine(memberId: string, code: unknown, membership?: number) {
     this.sweep();
     const room = this.roomOf(memberId);
-    if (!room || (code != null && code !== '' && String(code).toUpperCase() !== room.code)) throw new ApiError(404, 'You’re not in this watch party any more');
+    if (!room || (code != null && code !== '' && String(code).toUpperCase() !== room.code)) throw new ApiError(404, PARTY_MEMBERSHIP_ENDED);
     const m = room.members.get(memberId)!;
-    if (membership != null && m.membership !== membership) throw new ApiError(404, 'You’re not in this watch party any more');
+    if (membership != null && m.membership !== membership) throw new ApiError(404, PARTY_MEMBERSHIP_ENDED);
     m.lastSeen = this.now();
     return { room, m };
   }

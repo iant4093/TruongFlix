@@ -961,15 +961,10 @@ pub async fn backup_inspect(
         .map_err(|error| error.to_string())?;
     check_schema(&mut source, &mut dest).await?;
     source.close().await.map_err(|error| error.to_string())?;
-    let mut paths = std::mem::take(&mut info.paths);
-    info.paths = tauri::async_runtime::spawn_blocking(move || {
-        for path in &mut paths {
-            path.exists = Path::new(&path.path).is_dir();
-        }
-        paths
-    })
-    .await
-    .map_err(|error| error.to_string())?;
+    let available = crate::scanner::check_directories(info.paths.iter().map(|path| path.path.clone()).collect()).await;
+    for (path, exists) in info.paths.iter_mut().zip(available) {
+        path.exists = exists;
+    }
     let mut nonce = [0; 16];
     getrandom::getrandom(&mut nonce).map_err(|error| error.to_string())?;
     let token: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -1248,6 +1243,9 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     if has_table(&mut tx, "main", "local_file_identity").await.map_err(sql_error)? {
         sqlx::query("DELETE FROM main.local_file_identity").execute(&mut *tx).await.map_err(sql_error)?;
     }
+    if has_table(&mut tx, "main", "local_removed_media_folders").await.map_err(sql_error)? {
+        sqlx::query("DELETE FROM main.local_removed_media_folders").execute(&mut *tx).await.map_err(sql_error)?;
+    }
     let tables = portable_tables();
     // Shared data can remain when an older backup omits a feature. Personal rows still point at
     // the old profiles, which this restore replaces; the recovery backup retains those rows.
@@ -1334,13 +1332,14 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     if let Some(art_dir) = art_dir.filter(|_| songs_restored) {
         rescan_missing_art(&mut tx, art_dir).await.map_err(|error| format!("Could not restore music_tracks: {error}"))?;
     }
-    let missing = settings_paths(&mut tx)
+    let folders: Vec<_> = settings_paths(&mut tx)
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| !p.share && !Path::new(&p.path).is_dir())
         .map(|p| p.path)
         .collect();
+    let available = crate::scanner::check_directories(folders.clone()).await;
+    let missing = folders.into_iter().zip(available).filter_map(|(path, exists)| (!exists).then_some(path)).collect();
     let receipt = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
         .fetch_one(&mut *tx).await.map_err(sql_error)?;
     let restored = Restored { local, missing, clear_local: context.recovery, receipt };

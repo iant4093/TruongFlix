@@ -205,6 +205,8 @@ export async function selectLocalSubtitle(target: SubtitleTarget, local: LocalSu
 
 /** Forgets a subtitle; files TruongFlix downloaded are deleted, the user's own files are kept. */
 export async function removeSubtitle(row: SubtitleRow) {
-  if (row.source === 'opensubtitles') await invoke('delete_subtitle_file', { path: row.file_path });
+  if (row.source === 'opensubtitles' && !(await db.subtitleUsedByAnotherTitle(row.file_path, row.media_type, row.media_id))) {
+    await invoke('delete_subtitle_file', { path: row.file_path });
+  }
   await db.deleteSubtitle(row.id);
 }

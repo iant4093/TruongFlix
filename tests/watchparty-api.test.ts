@@ -25,6 +25,7 @@ vi.mock('../src/services/limits', () => ({ limitStatus: vi.fn(async () => ({ blo
 vi.mock('../src/services/torrents', () => ({ downloadBlockingPlayback: () => null, stillDownloadingMessage: () => '' }));
 vi.mock('../src/services/player', () => ({
   subtitleOptions: () => [],
+  currentPlaybackIntent: () => 1,
   closeBuiltin: vi.fn(async () => {}),
   dismissPrompt: vi.fn(),
   exitMini: vi.fn(async () => {}),

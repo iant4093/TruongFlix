@@ -10,6 +10,19 @@ const configuredFolders = () => {
   return [...new Set([...settings.media_directories, ...(settings.music_directories ?? [])])];
 };
 
+const reconnecting = new Map<string, { run: Promise<string>; wake: boolean }>();
+function mountShare(share: ShareInfo, wake: boolean): Promise<string> {
+  const key = share.mount_point.replace(/\\/g, '/').toLowerCase();
+  const pending = reconnecting.get(key);
+  if (pending) return pending.run.catch((error) => {
+    if (!wake || pending.wake) throw error;
+    return mountShare(share, true);
+  });
+  const run = invoke<string>('connect_share', { share, wake }).finally(() => reconnecting.delete(key));
+  reconnecting.set(key, { run, wake });
+  return run;
+}
+
 /**
  * Records which media folders live on network shares (and the NAS's Wake-on-LAN address) while
  * they're connected, so they can be reconnected — and the NAS woken — when they're not.
@@ -37,15 +50,9 @@ export async function reconnectOfflineShares({ rewatch: shouldRewatch = true } =
   const dirs = configuredFolders().filter((d) => settings.network_shares[d]);
   if (!dirs.length) return [];
   const online = await invoke<boolean[]>('check_paths', { paths: dirs }).catch(() => dirs.map(() => true));
-  const back: string[] = [];
-  for (const [i, dir] of dirs.entries()) {
-    if (online[i]) continue;
-    const ok = await invoke('connect_share', { share: settings.network_shares[dir], wake: false }).then(
-      () => true,
-      () => false,
-    );
-    if (ok) back.push(dir);
-  }
+  const disconnected = dirs.filter((_, i) => !online[i]);
+  const reconnected = await Promise.allSettled(disconnected.map((dir) => mountShare(settings.network_shares[dir], false)));
+  const back = disconnected.filter((dir, index) => reconnected[index].status === 'fulfilled' && configuredFolders().includes(dir));
   if (back.length && shouldRewatch) rewatch();
   return back;
 }
@@ -67,7 +74,7 @@ export async function connectShare(dir: string, opts: { wake: boolean; quiet?: b
         else if (payload.stage === 'connecting') toast(`Connecting to ${payload.host}…`, 'info');
       });
   try {
-    await invoke('connect_share', { share, wake: opts.wake });
+    await mountShare(share, opts.wake);
     rewatch();
     return true;
   } catch (e) {

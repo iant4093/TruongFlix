@@ -1,6 +1,8 @@
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use tokio::sync::Semaphore;
 use std::time::UNIX_EPOCH;
 use walkdir::{DirEntry, WalkDir};
 
@@ -294,16 +296,77 @@ mod tests {
 /// so the frontend never prunes a library just because a disk is unplugged.
 /// An offline network share can block a folder check for a long time; it counts as unreachable.
 const PATH_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+static PATH_CHECK_SLOTS: Semaphore = Semaphore::const_new(16);
+static PATH_MOUNTS: LazyLock<Mutex<HashMap<String, Weak<Semaphore>>>> = LazyLock::new(Mutex::default);
+
+fn mount_slots(path: &str) -> Option<Arc<Semaphore>> {
+    let normalized = path.replace('\\', "/");
+    let key = if let Some(network) = normalized.strip_prefix("//") {
+        network.split('/').next()?.to_lowercase()
+    } else if normalized.as_bytes().get(1) == Some(&b':') {
+        normalized[..2].to_ascii_lowercase()
+    } else {
+        let mut parts = normalized.split('/').filter(|part| !part.is_empty());
+        let root = parts.next()?;
+        if !matches!(root, "Volumes" | "mnt" | "media") {
+            return None;
+        }
+        format!("{root}/{}", parts.next()?.to_lowercase())
+    };
+    let mut mounts = PATH_MOUNTS.lock().unwrap();
+    mounts.retain(|_, slots| slots.strong_count() != 0);
+    if let Some(slots) = mounts.get(&key).and_then(Weak::upgrade) {
+        return Some(slots);
+    }
+    let slots = Arc::new(Semaphore::new(4));
+    mounts.insert(key, Arc::downgrade(&slots));
+    Some(slots)
+}
+
+async fn check_files<T>(
+    paths: Vec<String>,
+    fallback: impl Fn() -> T,
+    probe: impl Fn(&Path) -> T + Copy + Send + 'static,
+) -> Vec<T>
+where
+    T: Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + PATH_CHECK_TIMEOUT;
+    let mut out: Vec<T> = (0..paths.len()).map(|_| fallback()).collect();
+    let mut checks = tokio::task::JoinSet::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        checks.spawn(async move {
+            let mount = match mount_slots(&path) {
+                Some(slots) => Some(tokio::time::timeout_at(deadline, slots.acquire_owned()).await.ok()?.ok()?),
+                None => None,
+            };
+            let slot = tokio::time::timeout_at(deadline, PATH_CHECK_SLOTS.acquire()).await.ok()?.ok()?;
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            // A filesystem call can outlast the request. The worker retains both permits until
+            // it actually returns so a stalled share cannot queue hundreds of blocking workers.
+            tokio::task::spawn_blocking(move || {
+                let _permits = (mount, slot);
+                (index, probe(Path::new(&path)))
+            }).await.ok()
+        });
+    }
+    while let Ok(Some(result)) = tokio::time::timeout_at(deadline, checks.join_next()).await {
+        if let Ok(Some((index, value))) = result {
+            out[index] = value;
+        }
+    }
+    out
+}
 
 #[tauri::command]
 pub async fn check_paths(paths: Vec<String>) -> Vec<bool> {
-    let checks: Vec<_> = paths.into_iter().map(|p| tauri::async_runtime::spawn_blocking(move || Path::new(&p).exists())).collect();
-    let deadline = tokio::time::Instant::now() + PATH_CHECK_TIMEOUT;
-    let mut out = Vec::with_capacity(checks.len());
-    for check in checks {
-        out.push(matches!(tokio::time::timeout_at(deadline, check).await, Ok(Ok(true))));
-    }
-    out
+    check_files(paths, || false, Path::exists).await
+}
+
+pub(crate) async fn check_directories(paths: Vec<String>) -> Vec<bool> {
+    check_files(paths, || false, Path::is_dir).await
 }
 
 /// Who a library folder is: the disk it is on and the folder's own number on that disk.
@@ -470,16 +533,7 @@ pub async fn folder_ids(app: tauri::AppHandle, paths: Vec<String>) -> Vec<Folder
     use tauri::Manager;
     let data = app.path().app_data_dir().ok();
     let home = tauri::async_runtime::spawn_blocking(move || data.and_then(|d| folder_identity(&d)).map(|(v, _)| v)).await.ok().flatten();
-    let checks: Vec<_> = paths.into_iter().map(|p| tauri::async_runtime::spawn_blocking(move || folder_id(Path::new(&p), home))).collect();
-    let deadline = tokio::time::Instant::now() + PATH_CHECK_TIMEOUT;
-    let mut out = Vec::with_capacity(checks.len());
-    for check in checks {
-        out.push(match tokio::time::timeout_at(deadline, check).await {
-            Ok(Ok(id)) => id,
-            _ => FolderId { id: None, home: false },
-        });
-    }
-    out
+    check_files(paths, || FolderId { id: None, home: false }, move |path| folder_id(path, home)).await
 }
 
 #[cfg(test)]

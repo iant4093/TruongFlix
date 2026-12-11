@@ -5,7 +5,7 @@ import type { BuiltinPlayerState, PlayTarget } from '../types/media';
 import type { TogetherRoomSummary, TogetherState, TogetherTitle } from '../remote/together';
 import { TogetherClient, type TogetherPlayer } from '../remote/togetherClient';
 import { parties, type MemberInfo } from './watchparty';
-import { playBuiltin, playerCommand, playerSet } from './player';
+import { currentPlaybackIntent, playBuiltin, playerCommand, playerSet } from './player';
 
 /**
  * The desktop's built-in player as a watch-party participant. It talks to the rooms in-process
@@ -140,13 +140,16 @@ function unwatch() {
 
 async function begin(fn: () => Promise<TogetherState>) {
   if (useDesktopParty.getState().busy) return;
-  const profile = useLibraryStore.getState().activeProfile;
+  const { activeProfile: profile, playerSession } = useLibraryStore.getState();
+  const loadId = playerSession?.loadId;
+  const intent = currentPlaybackIntent();
   useDesktopParty.setState({ busy: true, error: '' });
   try {
     const state = await fn();
-    const current = useLibraryStore.getState().activeProfile;
-    if (profile?.id !== current?.id || profile?.maturity !== current?.maturity) {
-      await parties.leave(DESKTOP_MEMBER);
+    const current = useLibraryStore.getState();
+    if (profile?.id !== current.activeProfile?.id || profile?.maturity !== current.activeProfile?.maturity
+      || currentPlaybackIntent() !== intent || current.playerSession?.loadId !== loadId) {
+      parties.leave(DESKTOP_MEMBER, state.code, state.membership);
       return;
     }
     watch();

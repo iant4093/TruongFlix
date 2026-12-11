@@ -38,7 +38,7 @@ vi.mock('../src/services/player', () => ({
   dismissPrompt: vi.fn(),
   exitMini: vi.fn(async () => {}),
   noteUserActivity: vi.fn(),
-  play: vi.fn(async () => {}),
+  play: vi.fn(async () => true),
   playBuiltin: vi.fn(async () => {}),
   playLive: vi.fn(async () => {}),
   playerCommand: vi.fn(async () => {}),
@@ -137,6 +137,16 @@ describe('browser API rules', () => {
     // Playing or seeking again is saved.
     await report(35);
     expect(db.recordProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it('acknowledges cumulative viewing time only after the host saves it', async () => {
+    const { token } = (await play(A)) as { token: string };
+    const report = () => remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 3, duration: 100, totalWatched: 3, token });
+    vi.mocked(db.logWatchTime).mockRejectedValueOnce(new Error('database busy'));
+    await expect(report()).rejects.toThrow('database busy');
+    await Promise.all([report(), report()]);
+    expect(db.logWatchTime).toHaveBeenCalledTimes(2);
+    expect(db.logWatchTime).toHaveBeenLastCalledWith('movie', 2, 3, expect.anything(), 1);
   });
 
   it('checks the rating of just the reported title and patches the desktop rows in place', async () => {

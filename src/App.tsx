@@ -19,6 +19,7 @@ import LaunchIntro from './components/layout/LaunchIntro';
 import GamesUnavailable from './components/games/GamesUnavailable';
 import { autoPurgeTrash } from './services/files';
 import { finishRestore, restoredMessage } from './services/backup';
+import { pendingRemovedMediaFolders } from './services/db';
 import { basename } from './lib/path';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -129,6 +130,10 @@ export default function App() {
         const videos = !!s.tmdb_api_key && s.media_directories.length > 0;
         if (s.watch_folders && (videos || (s.music_directories ?? []).length > 0) && !useLibraryStore.getState().onboardingOpen) {
           window.setTimeout(() => void import('./services/scanner').then((m) => m.runScan({ quiet: true })), 5000);
+        } else {
+          void pendingRemovedMediaFolders().then((removed) => {
+            if (removed.length) return import('./services/scanner').then((m) => m.runScan({ quiet: true }));
+          }).catch((error) => console.warn('[scan] pending folder cleanup', error));
         }
         // Fill in anything missing (media info, ratings, trailers, intros) without blocking startup.
         window.setTimeout(() => void startBackgroundAnalysis(), 3000);

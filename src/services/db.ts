@@ -244,6 +244,7 @@ const SCHEMA = [
     snapshot TEXT NOT NULL
   )`,
   'CREATE TABLE IF NOT EXISTS local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS local_removed_media_folders (path TEXT PRIMARY KEY)',
   'CREATE TABLE IF NOT EXISTS local_file_identity (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, identity TEXT)',
   `CREATE INDEX IF NOT EXISTS idx_movies_tmdb ON movies(tmdb_id)`,
   `CREATE INDEX IF NOT EXISTS idx_episodes_series ON episodes(series_id, season_number, episode_number)`,
@@ -463,6 +464,18 @@ export function getDb(): Promise<Database> {
     dbPromise.catch(() => (dbPromise = null));
   }
   return dbPromise;
+}
+
+export async function rememberRemovedMediaFolders(paths: string[]) {
+  for (const path of paths) await exec('INSERT OR IGNORE INTO local_removed_media_folders (path) VALUES ($1)', [path]);
+}
+
+export async function pendingRemovedMediaFolders() {
+  return (await select<{ path: string }[]>('SELECT path FROM local_removed_media_folders')).map(({ path }) => path);
+}
+
+export async function forgetRemovedMediaFolders(paths: string[]) {
+  for (const path of paths) await exec('DELETE FROM local_removed_media_folders WHERE path = $1', [path]);
 }
 
 async function exec(sql: string, params: unknown[] = []) {
@@ -1154,7 +1167,11 @@ export async function upsertEpisode(seriesId: number, file: FileInfo, meta: Epis
        subs_auto_at = CASE WHEN episodes.tmdb_episode_id IS excluded.tmdb_episode_id AND episodes.series_id = excluded.series_id THEN episodes.subs_auto_at END,
        subs_auto_result = CASE WHEN episodes.tmdb_episode_id IS excluded.tmdb_episode_id AND episodes.series_id = excluded.series_id THEN episodes.subs_auto_result END,
        subs_auto_language = CASE WHEN episodes.tmdb_episode_id IS excluded.tmdb_episode_id AND episodes.series_id = excluded.series_id THEN episodes.subs_auto_language END,
-       intro_checked = CASE WHEN episodes.file_mtime = excluded.file_mtime THEN episodes.intro_checked END`,
+       intro_checked = CASE WHEN episodes.file_mtime = excluded.file_mtime AND episodes.file_size IS excluded.file_size THEN episodes.intro_checked END,
+       probed_mtime = CASE WHEN episodes.file_mtime = excluded.file_mtime AND episodes.file_size IS excluded.file_size THEN episodes.probed_mtime END,
+       segments = CASE WHEN episodes.file_mtime = excluded.file_mtime AND episodes.file_size IS excluded.file_size THEN episodes.segments
+         WHEN json_valid(episodes.segments) THEN (SELECT json_group_array(json(value)) FROM json_each(episodes.segments)
+           WHERE type = 'object' AND json_extract(value, '$.source') = 'manual') END`,
     [
       seriesId, meta.tmdb_episode_id, file.file_path, file.raw_filename, file.file_mtime, meta.season_number,
       meta.episode_number, meta.title, meta.overview, meta.still_path, meta.air_date, meta.runtime,
@@ -1422,13 +1439,33 @@ export async function recordProgress(
 export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean) {
   const profile = activeProfile;
   const changedAt = watchTimestamp(Date.now());
-  const applied = await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? changedAt : null, watch_changed_at: changedAt }, profile, 'manual');
+  const applied = type === 'episode'
+    ? (await setEpisodeVersionsWatched(id, watched, profile, changedAt)) > 0
+    : await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? changedAt : null, watch_changed_at: changedAt }, profile, 'manual');
   if (applied && watched && type === 'episode') {
     const series = await seriesOf(id);
     if (series != null) await upsertState('tv', series, { last_watched_at: changedAt, watch_changed_at: changedAt }, profile, 'manual');
   }
 }
 
+async function setEpisodeVersionsWatched(id: number, watched: boolean, profile: number, changedAt: string) {
+  const result = await exec(
+    `INSERT INTO profile_state (profile_id, media_type, media_id, watched, progress_seconds, last_watched_at, watch_changed_at)
+     SELECT $1, 'episode', copy.id, $3, 0, CASE WHEN $3 = 1 THEN $4 END, $4
+     FROM episodes original JOIN episodes copy ON copy.series_id = original.series_id
+       AND copy.season_number = original.season_number AND copy.episode_number = original.episode_number
+     WHERE original.id = $2
+     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
+       watched = excluded.watched,
+       progress_seconds = CASE WHEN excluded.media_id <> $2 AND profile_state.watched = 0 THEN profile_state.progress_seconds ELSE 0 END,
+       last_watched_at = CASE WHEN excluded.watched = 1 THEN excluded.last_watched_at
+         WHEN excluded.media_id <> $2 AND profile_state.watched = 0 AND profile_state.progress_seconds > 0 THEN profile_state.last_watched_at END,
+       watch_changed_at = excluded.watch_changed_at
+     WHERE COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '') <= excluded.watch_changed_at`,
+    [profile, id, watched ? 1 : 0, changedAt],
+  );
+  return result.rowsAffected;
+}
 /** Adds naturally-watched seconds to today's Viewing Activity / Wrapped log. */
 export async function logWatchTime(
   type: 'movie' | 'episode',
@@ -1527,8 +1564,12 @@ export async function currentSegments(table: 'movies' | 'episodes', id: number):
   return rows.length ? rows[0].segments : undefined;
 }
 
-export async function saveSegments(id: number, segments: Segment[]) {
-  await exec('UPDATE episodes SET segments = $2, intro_checked = $3 WHERE id = $1', [id, JSON.stringify(segments), INTRO_CHECK_VERSION]);
+type EpisodeRevision = Pick<EpisodeRow, 'id' | 'file_path' | 'file_mtime' | 'file_size'>;
+
+export async function saveSegments(episode: EpisodeRevision, segments: Segment[], previous: string | null) {
+  await exec(`UPDATE episodes SET segments = $5, intro_checked = $6
+    WHERE id = $1 AND file_path = $2 AND file_mtime = $3 AND file_size IS $4 AND segments IS $7`,
+    [episode.id, episode.file_path, episode.file_mtime, episode.file_size ?? null, JSON.stringify(segments), INTRO_CHECK_VERSION, previous]);
 }
 
 /** Chapter markers worked out again from the stored chapters; leaves the intro check as it is. */
@@ -1536,10 +1577,9 @@ export async function saveChapterSegments(table: 'movies' | 'episodes', id: numb
   await exec(`UPDATE ${table} SET segments = $2 WHERE id = $1`, [id, JSON.stringify(segments)]);
 }
 
-export async function markIntroChecked(ids: number[]) {
-  for (const part of chunks(ids)) {
-    await exec(`UPDATE episodes SET intro_checked = ${INTRO_CHECK_VERSION} WHERE id IN (${placeholders(part.length)})`, part);
-  }
+export async function markIntroChecked(episode: EpisodeRevision) {
+  await exec(`UPDATE episodes SET intro_checked = $5 WHERE id = $1 AND file_path = $2 AND file_mtime = $3 AND file_size IS $4`,
+    [episode.id, episode.file_path, episode.file_mtime, episode.file_size ?? null, INTRO_CHECK_VERSION]);
 }
 
 export async function saveMovieExtras(tmdbId: number, x: MovieExtras) {
@@ -1617,6 +1657,14 @@ export async function listSubtitles(type: PlayableType, id: number) {
     'SELECT * FROM subtitles WHERE media_type = $1 AND media_id = $2 ORDER BY created_at DESC, id DESC',
     [type, id],
   );
+}
+
+export async function subtitleUsedByAnotherTitle(path: string, type: PlayableType, id: number): Promise<boolean> {
+  const [row] = await select<{ shared: number }[]>(
+    `SELECT EXISTS(SELECT 1 FROM subtitles WHERE lower(replace(file_path, char(92), '/')) = lower(replace($1, char(92), '/'))
+      AND NOT (media_type = $2 AND media_id = $3)) AS shared`, [path, type, id],
+  );
+  return !!row?.shared;
 }
 
 export async function registeredSubtitles(type: PlayableType, ids: number[]) {

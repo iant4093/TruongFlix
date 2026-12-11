@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { DatabaseZap, FilePen, HeartPulse, RefreshCw, Trash2 } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { runScan } from '../../services/scanner';
-import { clearLibrary } from '../../services/db';
+import { clearLibrary, rememberRemovedMediaFolders } from '../../services/db';
 import { connectShare, refreshShares } from '../../services/nas';
 import { FolderList } from '../common/SetupControls';
 import { Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, ToggleRow } from './ui';
@@ -15,17 +15,10 @@ import { Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, Page, Row, StatusTex
  * a minute, so removing the old location before adding the new one doesn't erase its history.
  */
 let removalScan: number | null = null;
-const removedRoots = new Set<string>();
 function scanAfterFolderChange(before: string[], after: string[]) {
   if (removalScan != null) window.clearTimeout(removalScan);
   removalScan = null;
-  for (const root of before) if (!after.includes(root)) removedRoots.add(root);
-  for (const root of after) removedRoots.delete(root);
-  const scan = () => {
-    removalScan = null;
-    void runScan({ quiet: true, removedRoots: [...removedRoots] });
-    removedRoots.clear();
-  };
+  const scan = () => { removalScan = null; void runScan({ quiet: true }); };
   if (after.some((d) => !before.includes(d))) scan();
   else removalScan = window.setTimeout(scan, 60_000);
 }
@@ -58,7 +51,13 @@ export default function LibraryPage() {
     <Page title="Movies & TV" description="Where your movies and shows live, and how TruongFlix keeps up with them.">
       <Group title="Movie & TV folders">
         <Block>
-          <FolderList value={settings.media_directories} onChange={(dirs) => void updateSettings({ media_directories: dirs }).then(() => scanAfterFolderChange(settings.media_directories, dirs))} />
+          <FolderList value={settings.media_directories} onChange={(dirs) => {
+            const before = settings.media_directories;
+            void rememberRemovedMediaFolders(before.filter((root) => !dirs.includes(root)))
+              .then(() => updateSettings({ media_directories: dirs }))
+              .then(() => scanAfterFolderChange(before, dirs))
+              .catch(() => toast('Couldn’t update the library folders.', 'error'));
+          }} />
         </Block>
       </Group>
 

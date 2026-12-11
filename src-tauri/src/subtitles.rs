@@ -2,6 +2,7 @@
 //! HTTP runs here (not in the webview) because the API requires an app User-Agent header.
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -290,8 +291,8 @@ pub async fn opensubtitles_download(
     if written.is_none() {
         let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("subtitles");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
-        let dest = dir.join(format!("{stem}.{lang}.os{file_id}.{ext}"));
+        let identity = Sha256::digest(video.as_os_str().as_encoded_bytes());
+        let dest = dir.join(format!("{identity:x}.{lang}.os{file_id}.{ext}"));
         std::fs::write(&dest, &bytes).map_err(|e| format!("Could not save subtitle: {e}"))?;
         written = Some(dest);
     }

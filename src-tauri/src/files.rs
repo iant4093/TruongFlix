@@ -304,28 +304,26 @@ fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
         tmp.as_file().set_times(std::fs::FileTimes::new().set_modified(modified))?;
     }
     tmp.as_file().sync_all()?;
+    let original = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|current| {
+        current.is_file() && current.len() == metadata.len() && current.modified().ok() == metadata.modified().ok()
+            && crate::scanner::filesystem_identity(path) == Some(identity)
+    });
+    if !original(from) {
+        return Err(std::io::Error::other("the source file changed during the copy"));
+    }
     drop(source);
+    // Keep the original at its normal path until the complete copy is published.
+    rename_exclusive(&tmp.into_temp_path(), to)?;
     let source_parent = from.parent().ok_or_else(|| std::io::Error::other("invalid source"))?;
     let staging = tempfile::Builder::new().prefix(".tfx-move-").tempdir_in(source_parent)?;
     let parked = staging.path().join("original");
     rename_exclusive(from, &parked)?;
-    let original = std::fs::symlink_metadata(&parked).is_ok_and(|current| {
-        current.is_file() && current.len() == metadata.len() && current.modified().ok() == metadata.modified().ok()
-            && crate::scanner::filesystem_identity(&parked) == Some(identity)
-    });
-    // The platform rename leaves the staging file in place on conflict, for Drop to clean up.
-    let tmp = tmp.into_temp_path();
-    let published = if original {
-        rename_exclusive(&tmp, to)
-    } else {
-        Err(std::io::Error::other("the source file changed during the copy"))
-    };
-    if let Err(error) = published {
+    if !original(&parked) {
         if rename_exclusive(&parked, from).is_err() {
             let _ = staging.keep();
-            return Err(std::io::Error::other(format!("{error}. The source was kept at {}", parked.display())));
+            return Err(std::io::Error::other(format!("The source changed. Its replacement was kept at {}", parked.display())));
         }
-        return Err(error);
+        return Err(std::io::Error::other("the source file changed before cleanup. Both files were kept"));
     }
     if let Err(error) = std::fs::remove_file(&parked) {
         let _ = staging.keep();

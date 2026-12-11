@@ -561,10 +561,14 @@ function Browse({
       const change = listChanges.current.get(item.key);
       return change ? { ...item, myList: change.added } : item;
     };
+    const rows = [...library.rows];
+    if (!rows.some((row) => row.title === 'My List') && [...listChanges.current.values()].some((change) => change.added)) {
+      rows.splice(rows[0]?.title === 'Continue Watching' ? 1 : 0, 0, { title: 'My List', items: [] });
+    }
     return {
       featured: library.featured && patch(library.featured),
       all: library.all.map(patch),
-      rows: library.rows.map((row) => {
+      rows: rows.map((row) => {
         if (row.title !== 'My List') return { ...row, items: row.items.map(patch) };
         const items = new Map(row.items.map((item) => [item.key, item]));
         for (const { item, added } of listChanges.current.values()) {

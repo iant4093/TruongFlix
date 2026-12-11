@@ -5,6 +5,7 @@
  */
 
 export type TogetherTitle = { type: 'movie' | 'episode'; id: number };
+export const PARTY_MEMBERSHIP_ENDED = 'You’re not in this watch party any more';
 export type TogetherAction = 'play' | 'pause' | 'seek' | 'rate' | 'title' | 'wait';
 export type TogetherEventKind = 'join' | 'leave' | 'play' | 'pause' | 'seek' | 'rate' | 'title' | 'wait' | 'buffering';
 

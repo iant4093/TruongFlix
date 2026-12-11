@@ -48,7 +48,7 @@ export default function TitlePage({
     setPcBusy(true);
     setPcError('');
     try {
-      await api('/remote/play', { body: { profile: who.id, key: who.key, type: t.type, id: t.id } });
+      await api('/remote/play', { timeout: 190_000, body: { profile: who.id, key: who.key, type: t.type, id: t.id } });
       now.refresh();
       openRemote();
     } catch (e) {

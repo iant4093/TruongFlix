@@ -199,7 +199,6 @@ export interface ScanOptions {
   /** Triggered by the folder watcher: no progress card unless something actually changed. */
   quiet?: boolean;
   changedPaths?: string[];
-  removedRoots?: string[];
 }
 
 let rescanQueued: ScanOptions | null = null;
@@ -218,8 +217,7 @@ export async function runScan(opts: ScanOptions = {}) {
       const changedPaths = rescanQueued
         ? rescanQueued.changedPaths && opts.changedPaths ? [...new Set([...rescanQueued.changedPaths, ...opts.changedPaths])] : undefined
         : opts.changedPaths;
-      const removedRoots = [...new Set([...(rescanQueued?.removedRoots ?? []), ...(opts.removedRoots ?? [])])];
-      rescanQueued = { quiet: true, changedPaths, removedRoots };
+      rescanQueued = { quiet: true, changedPaths };
     }
     return;
   }
@@ -229,10 +227,14 @@ export async function runScan(opts: ScanOptions = {}) {
 
   // Music has its own folders and needs no TMDB key; it scans alongside.
   void runMusicScan({ force: opts.force, quiet, changedPaths: opts.changedPaths });
-  if (!dirs.length && !opts.changedPaths && opts.removedRoots?.length) {
-    const removedRoots = opts.removedRoots;
+  if (!dirs.length && !opts.changedPaths) {
     setScan({ running: true, quiet, phase: 'diffing', message: 'Removing disconnected library folders…' });
     try {
+      const removedRoots = await db.pendingRemovedMediaFolders();
+      if (!removedRoots.length) {
+        setScan({ running: false, phase: 'done', message: 'Add a media folder before scanning.' });
+        return;
+      }
       const [index, protectedTorrentPaths] = await Promise.all([db.getFileIndex(), db.getTorrentProtectedPaths()]);
       const currentRoots = useLibraryStore.getState().settings.media_directories;
       const movies: string[] = [];
@@ -247,6 +249,7 @@ export async function runScan(opts: ScanOptions = {}) {
         await db.forgetFileIdentities([...movies, ...episodes]);
         await reload();
       }
+      await db.forgetRemovedMediaFolders(removedRoots);
       setScan({ running: false, phase: 'done', removed: movies.length + episodes.length, message: 'Library folders updated' });
     } catch (error) {
       setScan({ running: false, phase: 'error', message: String(error) });
@@ -265,6 +268,7 @@ export async function runScan(opts: ScanOptions = {}) {
 
   setScan({ running: true, quiet, phase: 'walking', current: 0, total: 0, added: 0, removed: 0, message: 'Scanning folders…' });
   try {
+    const removedRoots = !opts.changedPaths ? await db.pendingRemovedMediaFolders() : [];
     if (!opts.changedPaths) await reconnectOfflineShares(); // NAS folders that dropped off (without waking a sleeping NAS)
     const reachable = await invoke<boolean[]>('check_paths', { paths: dirs });
     const roots = dirs.filter((_, i) => reachable[i]);
@@ -417,6 +421,7 @@ export async function runScan(opts: ScanOptions = {}) {
     // Titles appear while matching (throttled), then one final reload — skipped when nothing changed.
     if (todo.length || removed || organized || back.length || moved.length) await reloads.flush();
     else reloads.cancel();
+    if (useLibraryStore.getState().settings.media_directories === settings.media_directories) await db.forgetRemovedMediaFolders(removedRoots);
 
     // IMDb ratings: refreshed daily, or right away when new titles arrived. Failures never fail the scan.
     let ratingsNote = '';

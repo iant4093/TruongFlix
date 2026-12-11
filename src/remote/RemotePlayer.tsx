@@ -40,7 +40,6 @@ type Panel = 'tracks' | 'speed' | 'chapters' | 'quality' | null;
 const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
 
 const REPORT_MS = 10_000;
-let playPreparation: Promise<unknown> = Promise.resolve();
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const SUB_SIZES: { id: RemoteSubStyle['size']; label: string }[] = [
   { id: 'small', label: 'S' },
@@ -124,6 +123,15 @@ export default function RemotePlayer({
   const mounted = useRef(true);
   const loadSeq = useRef(0);
   const loadBusy = useRef(0);
+  const playPreparation = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingPlay = useRef<{ operation: string; controller: AbortController } | null>(null);
+  const cancelPreparation = useCallback(() => {
+    const current = pendingPlay.current;
+    if (!current) return;
+    pendingPlay.current = null;
+    current.controller.abort();
+    void api('/play/cancel', { body: { operation: current.operation }, keepalive: true }).catch(() => {});
+  }, []);
   const handoff = useRef<Promise<void>>();
   const leaving = useRef(false);
   const choiceRef = useRef<{ aid: number | null; sid: number; subStyle: RemoteSubStyle } | null>(null);
@@ -198,6 +206,7 @@ export default function RemotePlayer({
   const loadStream = useCallback(
     async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string } = {}) => {
       const seq = ++loadSeq.current;
+      cancelPreparation();
       loadBusy.current = seq;
       setLoading(true);
       setError('');
@@ -211,14 +220,19 @@ export default function RemotePlayer({
           if (loadBusy.current === seq) loadBusy.current = 0;
         }
       }
-      const run = playPreparation.then(async () => {
+      const run = playPreparation.current.then(async () => {
         await handoff.current;
         if (!mounted.current || seq !== loadSeq.current) return null;
+        const operation = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+        const controller = new AbortController();
+        pendingPlay.current = { operation, controller };
         try {
           const s = await api<RemoteStream>('/play', {
             timeout: 190_000,
+            signal: controller.signal,
             body: {
               ...base,
+              operation,
               type: target.type,
               id: target.id,
               start: opts.start,
@@ -247,14 +261,16 @@ export default function RemotePlayer({
             setError(errorMessage(e));
           }
           return null;
+        } finally {
+          if (pendingPlay.current?.operation === operation) pendingPlay.current = null;
         }
       }).finally(() => {
         if (loadBusy.current === seq) loadBusy.current = 0;
       });
-      playPreparation = run.catch(() => {});
+      playPreparation.current = run.catch(() => {});
       return run;
     },
-    [attach, base.key, base.profile, target.id, target.type, offline?.id],
+    [attach, base.key, base.profile, cancelPreparation, target.id, target.type, offline?.id],
   );
 
   /**
@@ -402,6 +418,7 @@ export default function RemotePlayer({
     return () => {
       // Save the place, then release the stream (in that order: the PC checks the stream with the save).
       void retireRef.current();
+      cancelPreparation();
       mounted.current = false;
       loadSeq.current++;
       hls.current?.destroy();
@@ -411,7 +428,7 @@ export default function RemotePlayer({
         blobUrl.current = null;
       }
     };
-  }, []);
+  }, [cancelPreparation]);
 
   const report = useCallback(
     async (final = false) => {

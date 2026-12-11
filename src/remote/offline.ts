@@ -26,6 +26,7 @@ import {
 import { idbStore, type OfflineStore } from './offlineStore';
 import { errorMessage } from '../lib/errors';
 import { PROFILE_LOCKED } from './types';
+import { requireOfflineShell } from './offlineShell';
 
 const RETRIES = 5;
 const STATUS_POLL_MS = 2000;
@@ -483,6 +484,7 @@ export async function saveForOffline(
   requested: Partial<Quality>,
 ) {
   if (!who.profile.generation) throw new Error('Open this profile again on the PC connection before downloading.');
+  await requireOfflineShell();
   void navigator.storage?.persist?.().catch(() => false);
   const item = newItem({ profile: who.id, profileKey: who.key, generation: who.profile.generation, type: target.type, mediaId: target.id, title: target.title, subtitle: target.subtitle, itemKey: target.itemKey, requested });
   const existing = items.find((i) => i.id === item.id);

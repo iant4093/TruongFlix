@@ -551,7 +551,7 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
   const store = useLibraryStore.getState();
   if (canAutoPlay?.() && !opts.abortSignal?.aborted) {
     if (status.files.length > 0) {
-      await playTorrentByHash(status.info_hash);
+      await playTorrentByHash(status.info_hash, canAutoPlay);
     } else {
       autoPlayQueue.set(status.info_hash.toLowerCase(), canAutoPlay);
       store.toast(`Connecting to peers for “${cleanTitleStr}” — playback will start automatically…`, 'info');
@@ -854,7 +854,8 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
   store.toast(`Keeping “${libItem?.title ?? item.name}” in your library`, 'success');
 }
 
-export async function playTorrentByHash(infoHash: string) {
+export async function playTorrentByHash(infoHash: string, canPlay = deferPlayback()) {
+  if (!canPlay()) return;
   const hash = infoHash.toLowerCase();
   const store = useLibraryStore.getState();
   const t = store.torrents.find((x) => x.infoHash === hash);
@@ -888,6 +889,7 @@ export async function playTorrentByHash(infoHash: string) {
   // Fallback: stream directly by infoHash
   try {
     const url = await invoke<string>('torrent_stream_url', { infoHash: hash, fileIndex: null });
+    if (!canPlay()) return;
     return play({
       type: 'movie',
       id: t.movieId ?? -1,
@@ -896,7 +898,7 @@ export async function playTorrentByHash(infoHash: string) {
       label: t.name,
     });
   } catch (e) {
-    store.toast(errorMessage(e), 'error');
+    if (canPlay()) store.toast(errorMessage(e), 'error');
   }
 }
 
@@ -1429,7 +1431,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       if (autoPlay && live && live.files.length > 0) setTimeout(() => {
         if (autoPlayQueue.get(hash) !== autoPlay) return;
         autoPlayQueue.delete(hash);
-        if (autoPlay() && !removalsInProgress.has(hash)) void playTorrentByHash(hash);
+        if (!removalsInProgress.has(hash)) void playTorrentByHash(hash, autoPlay);
       }, 50);
     }
 

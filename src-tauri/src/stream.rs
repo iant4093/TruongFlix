@@ -463,9 +463,6 @@ static SHARED: OnceLock<Shared> = OnceLock::new();
 static ENCODER: Mutex<Option<&'static str>> = Mutex::new(None);
 /// The chosen encoder accepted `speed_opts` in its test encode.
 static ENCODER_FAST: AtomicBool = AtomicBool::new(false);
-static GPU_FILTER_BROKEN: AtomicBool = AtomicBool::new(false);
-/// Set when libmpv's FFmpeg lacks the zscale/tonemap filters, so HDR falls back to an untone-mapped copy.
-static FILTER_TONEMAP_BROKEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Convert {
@@ -1969,14 +1966,13 @@ fn run_encode(
     // (0xc0000005) when vf=gpu initializes inside vo=lavc without a swapchain, so use swscale there.
     let mut attempts = Vec::new();
     if opts.tone_map {
-        if cfg!(target_os = "macos") && !GPU_FILTER_BROKEN.load(Ordering::Relaxed) {
+        if cfg!(target_os = "macos") {
             attempts.push(Convert::Gpu);
         }
-        if !FILTER_TONEMAP_BROKEN.load(Ordering::Relaxed) {
-            attempts.push(Convert::Filters);
-        }
+        attempts.push(Convert::Filters);
+    } else {
+        attempts.push(Convert::Plain);
     }
-    attempts.push(Convert::Plain);
     // The muxer derives seg0.ts, seg1.ts, etc. from this playlist's stem.
     let m3u8 = dir.join("seg.m3u8");
     let mp4_part = dir.join(MP4_PART);
@@ -1992,15 +1988,7 @@ fn run_encode(
 
     for (attempt_idx, &mode) in attempts.iter().enumerate() {
         let use_gpu = mode == Convert::Gpu;
-        let retry = |broken: &AtomicBool| {
-            if attempt_idx + 1 < attempts.len() && mode != Convert::Plain {
-                broken.store(true, Ordering::Relaxed);
-                true
-            } else {
-                false
-            }
-        };
-        let broken = if use_gpu { &GPU_FILTER_BROKEN } else { &FILTER_TONEMAP_BROKEN };
+        let retry = attempt_idx + 1 < attempts.len();
         let _ = std::fs::remove_file(&m3u8);
         match output {
             Output::Hls(..) => {}
@@ -2087,7 +2075,7 @@ fn run_encode(
         let core = match Core::new(&options) {
             Ok(c) => c,
             Err(e) => {
-                if retry(broken) {
+                if retry {
                     continue;
                 }
                 *error.lock().unwrap() = Some(e);
@@ -2212,7 +2200,7 @@ fn run_encode(
             break;
         }
 
-        if (end_err || !video_ok) && retry(broken) {
+        if (end_err || !video_ok) && retry {
             for bad in all_playlist_segs(&m3u8) {
                 let _ = std::fs::remove_file(dir.join(format!("seg{bad}.ts")));
             }
@@ -2858,7 +2846,6 @@ mod tests {
         job.stop();
         assert!(job.error.lock().unwrap().is_none(), "{:?}", job.error.lock().unwrap());
         assert!(first.exists(), "no tone-mapped segment");
-        assert!(!FILTER_TONEMAP_BROKEN.load(Ordering::Relaxed), "the zscale/tonemap filters were not available");
     }
 
     /// `TRUONGFLIX_STREAM_TEST=video.mkv cargo test -- --ignored real_download_mp4 --nocapture`:
@@ -2904,9 +2891,6 @@ mod tests {
                 break;
             }
             at += size;
-        }
-        if opts.tone_map {
-            assert!(!FILTER_TONEMAP_BROKEN.load(Ordering::Relaxed), "fell back to a copy without tone-mapping");
         }
         let kbps = data.len() as f64 * 8.0 / 1000.0 / opts.length;
         println!("{name}: {} bytes ({kbps:.0} kbit/s) in {:?}: {boxes:?}", data.len(), t.elapsed());

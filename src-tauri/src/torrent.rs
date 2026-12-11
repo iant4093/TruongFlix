@@ -476,11 +476,14 @@ fn download_folder_identity(path: &Path) -> Option<String> {
 }
 
 fn deletion_identity(path: &Path) -> Option<String> {
-    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() {
         return None;
     }
     let (volume, file) = crate::scanner::filesystem_identity(path)?;
-    Some(format!("{volume:x}-{file:x}"))
+    let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let created = metadata.created().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_nanos()).unwrap_or(0);
+    Some(format!("{volume:x}-{file:x}-{}-{modified:x}-{created:x}", metadata.len()))
 }
 
 fn recorded_download_folder(records: &Path, hash: &str) -> Option<DownloadFolder> {
