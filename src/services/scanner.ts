@@ -423,18 +423,6 @@ export async function runScan(opts: ScanOptions = {}) {
     else reloads.cancel();
     if (useLibraryStore.getState().settings.media_directories === settings.media_directories) await db.forgetRemovedMediaFolders(removedRoots);
 
-    // IMDb ratings: refreshed daily, or right away when new titles arrived. Failures never fail the scan.
-    let ratingsNote = '';
-    if (networkFailures < 6 && useLibraryStore.getState().settings.imdb_enabled && (added > 0 || imdbSyncDue())) {
-      setScan({ phase: 'ratings', message: 'Updating IMDb ratings…' });
-      try {
-        await syncImdbRatings({ onProgress: (message) => useLibraryStore.getState().setScan({ message }) });
-      } catch (e) {
-        console.warn('[scan] IMDb sync failed', e);
-        ratingsNote = 'IMDb ratings unavailable';
-      }
-    }
-
     // The scan card itself turns into the summary, so no separate toast is needed.
     const summary =
       networkFailures >= 6
@@ -445,12 +433,14 @@ export async function runScan(opts: ScanOptions = {}) {
               `${removed} removed`,
               organized ? `${organized} organized into folders` : '',
               failures ? `${failures} failed` : '',
-              ratingsNote,
             ]
               .filter(Boolean)
               .join(' · ')
-          : ratingsNote || 'No changes found';
+          : 'No changes found';
     setScan({ running: false, phase: networkFailures >= 6 ? 'error' : 'done', added, removed, message: summary });
+    if (networkFailures < 6 && useLibraryStore.getState().settings.imdb_enabled && (added > 0 || imdbSyncDue())) {
+      void syncImdbRatings().catch((error) => console.warn('[scan] IMDb sync failed', error));
+    }
     if (offline.length && !quiet) toast(`Offline folder skipped: ${offline.join(', ')}`, 'error');
     void startBackgroundAnalysis(!quiet || !!opts.force);
     if (!opts.changedPaths) void refreshShares();

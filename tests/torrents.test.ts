@@ -106,7 +106,7 @@ describe('torrent playback and completion', () => {
     expect(invoke).not.toHaveBeenCalledWith('apply_moves', expect.anything());
     useLibraryStore.setState({ playerSession: null });
     await pollTorrents();
-    expect(invoke).toHaveBeenCalledWith('apply_moves', { moves: [{ from: movie.file_path, to: '/Permanent/Sintel/Sintel.mp4' }] });
+    expect(invoke).toHaveBeenCalledWith('apply_moves', { moves: [{ from: movie.file_path, to: '/Permanent/Sintel/Sintel.mp4' }], recoverable: true });
   });
 
   it('keeps persisted paths and retries a failed promotion after the torrent handle is gone', async () => {

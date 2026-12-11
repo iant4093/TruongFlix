@@ -1392,7 +1392,7 @@ export function installMocks() {
         case 'plugin:window|set_fullscreen':
           return null;
         case 'imdb_lookup':
-          return { ratings: {}, episodes: [], updated: 0 };
+          return { ratings: {}, episodes: [], updated: 0, fresh: true };
         case 'organize_loose_files':
           return { moved: [], errors: [] };
         case 'trash_media': {

@@ -1,8 +1,9 @@
 //! Starts installed games and measures play time, including games whose launcher exits after
 //! starting the real game process from the same folder.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -22,6 +23,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// A running process: its executable and when it started (ms since 1970), when Windows says.
 struct Running {
+    id: u32,
     image: PathBuf,
     started_ms: Option<u64>,
 }
@@ -52,7 +54,7 @@ fn running_processes() -> Vec<Running> {
                         } else {
                             None
                         };
-                        out.push(Running { image, started_ms });
+                        out.push(Running { id: entry.th32ProcessID, image, started_ms });
                     }
                     CloseHandle(handle);
                 }
@@ -99,12 +101,19 @@ fn earliest_in(processes: &[Running], dirs: &[PathBuf], now_ms: u64) -> Vec<Opti
         .collect()
 }
 
+fn has_launched_game(processes: &[Running], dir: &Path, started_ms: u64, previous: &HashSet<u32>) -> bool {
+    processes.iter().any(|process| {
+        super::guard::strictly_inside(&process.image, dir) && is_game_program(&process.image)
+            && process.started_ms.map_or_else(|| !previous.contains(&process.id), |time| time >= started_ms)
+    })
+}
+
 /// When a game started from each folder has been running (one look at the process list for all).
 pub fn running_since(dirs: &[PathBuf]) -> Vec<Option<u64>> {
     if dirs.is_empty() {
         return Vec::new();
     }
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     earliest_in(&running_processes(), dirs, now_ms)
 }
 
@@ -122,6 +131,10 @@ pub fn launch_and_wait(exe: &Path, install_dir: &Path) -> Result<Duration, Strin
     info.lpFile = file.as_ptr();
     info.lpDirectory = dir.as_ptr();
     info.nShow = SW_SHOWNORMAL;
+    let previous: HashSet<_> = running_processes().into_iter()
+        .filter(|process| super::guard::strictly_inside(&process.image, install_dir))
+        .map(|process| process.id).collect();
+    let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(format!("Couldn't start {}", exe.display()));
     }
@@ -133,12 +146,12 @@ pub fn launch_and_wait(exe: &Path, install_dir: &Path) -> Result<Duration, Strin
             CloseHandle(process);
         }
     }
-    // Launchers often exit right after starting the game; keep counting while anything from the
-    // game folder runs (checking a few times first, as the game may take a moment to appear).
+    // Launchers often exit after starting the game. Give it time to appear and exclude helpers
+    // and programs that were already running before this launch.
     let mut idle_checks = 0;
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        if is_running(install_dir) {
+        if has_launched_game(&running_processes(), install_dir, started_ms, &previous) {
             idle_checks = 0;
         } else {
             idle_checks += 1;
@@ -209,7 +222,7 @@ mod tests {
     }
 
     fn process(image: &str, started_ms: Option<u64>) -> Running {
-        Running { image: PathBuf::from(image), started_ms }
+        Running { id: 1, image: PathBuf::from(image), started_ms }
     }
 
     #[test]
@@ -237,6 +250,19 @@ mod tests {
         assert_eq!(earliest_in(&processes[..3], &dirs, 10_000), vec![None]);
         // A launcher counts even when its name has a skipped word.
         assert_eq!(earliest_in(&processes, &dirs, 10_000), vec![Some(7_000)]);
+    }
+
+    #[test]
+    fn only_new_game_programs_keep_a_launch_active() {
+        let dir = Path::new(r"C:\Games\Trees");
+        let stopped = [
+            process(r"C:\Games\Trees\Trees.exe", Some(3_000)),
+            process(r"C:\Games\Trees\CrashReporter.exe", Some(6_000)),
+            process(r"C:\Games\Trees\Launcher.exe", None),
+        ];
+        let previous = HashSet::from([1]);
+        assert!(!has_launched_game(&stopped, dir, 5_000, &previous));
+        assert!(has_launched_game(&[process(r"C:\Games\Trees\Bin\Trees.exe", Some(7_000))], dir, 5_000, &previous));
     }
 
     #[test]

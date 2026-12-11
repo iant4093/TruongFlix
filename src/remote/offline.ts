@@ -16,6 +16,7 @@ import {
   parseContentRange,
   progressKey,
   retryDelay,
+  sameDownloadWorker,
   sameProgress,
   spaceProblem,
   STORAGE_FULL,
@@ -260,7 +261,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           void deps.api(`/download/status?token=${encodeURIComponent(dl.token)}`).catch(() => {});
         }
       } catch (e) {
-        if (signal.aborted) throw abortError();
+        if (signal.aborted || isAbort(e)) throw abortError();
         request.abort();
         if (isQuotaError(e)) {
           hold();
@@ -286,7 +287,8 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     return save({ state: 'done', error: null, job: null });
   } catch (e) {
     if (isAbort(e)) {
-      hold(); // paused by the user: resumed later from the same conversion
+      if (item.job?.token === dl.token) hold();
+      else stop();
       throw e;
     }
     stop();
@@ -327,7 +329,7 @@ const getStore = () => (store ??= idbStore(indexedDB, undefined, (blocked) => {
 let items: OfflineItem[] = [];
 const LOCKED_WAIT = 'Waiting for this profile’s PIN: open it again to continue';
 const listeners = new Set<() => void>();
-let current: { id: string; ctrl: AbortController; finished: Promise<void> } | null = null;
+let current: { item: OfflineItem; ctrl: AbortController; finished: Promise<void> } | null = null;
 
 /** Whether a download is running right now (a reload would cut it off). */
 export const downloading = () => current != null;
@@ -376,7 +378,7 @@ const available = (i: OfflineItem) => !!libraryGeneration && i.generation === li
 export function selectOfflineLibrary(generation?: string) {
   if (libraryGeneration === generation) return;
   libraryGeneration = generation;
-  if (current && items.find((i) => i.id === current?.id)?.generation !== generation) current.ctrl.abort();
+  if (current && current.item.generation !== generation) current.ctrl.abort();
   pump();
 }
 
@@ -399,12 +401,10 @@ function pump() {
         return;
       }
       const ctrl = new AbortController();
-      const renew = () => void store.claimQueue(tab, Date.now() + LEASE_MS).then(
-        (claimed) => { if (!claimed) ctrl.abort(); },
-        () => ctrl.abort(),
-      );
+      const renew = () => void Promise.all([store.claimQueue(tab, Date.now() + LEASE_MS), checkActiveDownload()])
+        .then(([claimed]) => { if (!claimed) ctrl.abort(); }, () => ctrl.abort());
       heartbeat = window.setInterval(renew, LEASE_MS / 3);
-      current = { id: next.id, ctrl, finished: Promise.resolve() };
+      current = { item: next, ctrl, finished: Promise.resolve() };
       current.finished = runDownload(next, {
         store: owned,
         api,
@@ -420,11 +420,15 @@ function pump() {
       }).then(() => {}, async (error) => {
         if (!isAbort(error)) console.warn('[offline]', error);
         const latest = await owned.get(next.id).catch(() => undefined);
-        if (latest && items.some((i) => i.id === next.id)) {
+        if (latest && sameDownloadWorker(latest, next) && items.some((i) => i.id === next.id)) {
           const paused = { ...latest, state: 'paused' as const, error: null };
-          await owned.put(paused);
-          setItem(paused);
-        }
+          try {
+            await owned.put(paused);
+            setItem(paused);
+          } catch (error) {
+            if (!isAbort(error)) throw error;
+          }
+        } else setItem(latest ?? null, next.id);
       });
       await current.finished;
     } catch (error) {
@@ -443,6 +447,15 @@ function pump() {
   void run().catch((e) => console.warn('[offline]', e)).finally(() => {
     if (!current) claiming = false;
   });
+}
+
+async function checkActiveDownload() {
+  const run = current;
+  if (!run) return;
+  const saved = await getStore().get(run.item.id);
+  if (run !== current || sameDownloadWorker(saved, run.item)) return;
+  run.ctrl.abort();
+  setItem(saved ?? null, run.item.id);
 }
 
 async function refreshQueue() {
@@ -464,7 +477,10 @@ export async function initOffline() {
     await refreshQueue();
     if (typeof BroadcastChannel !== 'undefined') {
       notified = new BroadcastChannel('truongflix-offline-queue');
-      notified.onmessage = () => void refreshQueue();
+      notified.onmessage = () => {
+        if (current) void checkActiveDownload().catch((error) => console.warn('[offline]', error));
+        else void refreshQueue();
+      };
     }
     window.setInterval(() => void refreshQueue(), 5000);
   } catch (e) {
@@ -505,41 +521,30 @@ export async function saveForOffline(
 }
 
 export async function pauseDownload(id: string) {
-  if (current?.id === id) {
-    current.ctrl.abort();
-    await current.finished;
-    return;
-  }
-  const item = items.find((i) => i.id === id);
-  if (item?.state === 'queued') {
-    const paused = { ...item, state: 'paused' as const };
-    await getStore().put(paused);
-    setItem(paused);
-  }
+  const paused = await getStore().pause(id, owner());
+  if (!paused) return;
+  setItem(paused);
+  notified?.postMessage('changed');
+  if (current?.item.id === id) current.ctrl.abort();
 }
 
 export async function resumeDownload(id: string) {
   const item = await getStore().get(id);
-  if (!item || running(item) || item.state === 'done' || current?.id === id) return;
+  if (!item || running(item) || item.state === 'done') return;
   const queued = { ...item, state: 'queued' as const, error: null };
   await getStore().put(queued);
   setItem(queued);
+  notified?.postMessage('changed');
   pump();
 }
 
 export async function deleteDownload(id: string) {
   // A conversion kept for resuming isn't needed any more.
   const saved = await getStore().get(id);
-  if (saved && available(saved) && running(saved) && current?.id !== id) throw new Error('This video is downloading in another tab. Pause it there first.');
   const job = saved?.job;
   if (job) void api('/stop', { body: { token: job.token } }).catch(() => {});
-  if (current?.id === id) {
-    const run = current;
-    run.ctrl.abort();
-    setItem(null, id);
-    await run.finished;
-  }
   await getStore().remove(id);
+  if (current?.item.id === id) current.ctrl.abort();
   setItem(null, id);
   notified?.postMessage('changed');
 }

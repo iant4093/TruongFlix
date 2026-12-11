@@ -3,6 +3,7 @@
 
 use crate::scanner::{has_video_extension, is_hidden_name, is_library_video};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
@@ -204,6 +205,8 @@ pub async fn organize_loose_files(roots: Vec<String>) -> Result<OrganizeResult, 
 pub struct MoveResult {
     applied: Vec<FileMove>,
     errors: Vec<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    stamps: HashMap<String, String>,
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -254,8 +257,16 @@ fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Moves a file into place without replacing an existing destination.
 pub(crate) fn move_one(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_one_with_receipt(from, to, None)
+}
+
+fn move_one_with_receipt(from: &Path, to: &Path, receipt: Option<&Path>) -> std::io::Result<()> {
     if from == to {
         return Ok(());
+    }
+    let _claim = receipt.map(MoveClaim::acquire).transpose()?;
+    if let Some(receipt) = receipt {
+        if resume_copy(from, to, receipt)? { return Ok(()) }
     }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
@@ -276,7 +287,7 @@ pub(crate) fn move_one(from: &Path, to: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     match rename_exclusive(from, to) {
-        Err(e) if cross_device(&e) => copy_then_remove(from, to),
+        Err(e) if cross_device(&e) => copy_then_remove(from, to, receipt),
         other => other,
     }
 }
@@ -287,14 +298,145 @@ fn cross_device(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(17) if cfg!(windows)) || matches!(e.raw_os_error(), Some(18) if !cfg!(windows))
 }
 
+#[derive(Serialize, Deserialize, PartialEq)]
+struct FileStamp {
+    identity: String,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn from_open(file: &std::fs::File) -> std::io::Result<Self> {
+        let metadata = file.metadata()?;
+        let (volume, number) = crate::scanner::open_file_identity(file)
+            .ok_or_else(|| std::io::Error::other("could not identify the file"))?;
+        Ok(Self { identity: format!("{volume:x}-{number:x}"), size: metadata.len(), modified: metadata.modified().ok() })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+            && std::fs::File::open(path).and_then(|file| Self::from_open(&file)).is_ok_and(|current| current == *self)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CopyReceipt {
+    source: FileStamp,
+    copy: FileStamp,
+}
+
+static ACTIVE_MOVES: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+struct MoveClaim<'a>(&'a Path);
+
+impl<'a> MoveClaim<'a> {
+    fn acquire(receipt: &'a Path) -> std::io::Result<Self> {
+        if !ACTIVE_MOVES.lock().unwrap_or_else(|error| error.into_inner()).insert(receipt.to_path_buf()) {
+            return Err(std::io::Error::other("a move for this file is already in progress"));
+        }
+        Ok(Self(receipt))
+    }
+}
+
+impl Drop for MoveClaim<'_> {
+    fn drop(&mut self) {
+        ACTIVE_MOVES.lock().unwrap_or_else(|error| error.into_inner()).remove(self.0);
+    }
+}
+
+fn receipt_path(directory: &Path, from: &Path, to: &Path) -> PathBuf {
+    let mut hash = Sha256::new();
+    hash.update(from.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(to.as_os_str().as_encoded_bytes());
+    directory.join(format!("{:x}.json", hash.finalize()))
+}
+
+fn parked_copy_source(from: &Path, receipt: &Path) -> PathBuf {
+    from.with_file_name(format!(".tfx-move-{}", receipt.file_stem().unwrap().to_string_lossy()))
+}
+
+fn resume_copy(from: &Path, to: &Path, receipt: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::File::open(receipt) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let saved: CopyReceipt = serde_json::from_reader(file)?;
+    let parked = parked_copy_source(from, receipt);
+    if !saved.copy.matches(to) {
+        if saved.source.matches(&parked) {
+            rename_exclusive(&parked, from).map_err(|error| std::io::Error::other(format!(
+                "{error}. The verified source was kept at {}", parked.display()
+            )))?;
+        }
+        // A crash before publication can leave a receipt but no copy. The original is still safe
+        // and the copy can be attempted again. An occupied or changed destination is a conflict.
+        if to.try_exists()? || parked.try_exists()? || !saved.source.matches(from) {
+            return Err(std::io::Error::other("a saved move could not be verified. The files were kept"));
+        }
+        std::fs::remove_file(receipt)?;
+        return Ok(false);
+    }
+    if !parked.try_exists()? {
+        if !from.try_exists()? { return Ok(true) }
+        if !saved.source.matches(from) {
+            return Err(std::io::Error::other("the source changed after copying. Both files were kept"));
+        }
+        rename_exclusive(from, &parked)?;
+    }
+    if !saved.source.matches(&parked) {
+        let restored = rename_exclusive(&parked, from);
+        return Err(std::io::Error::other(if restored.is_ok() {
+            "the source changed during cleanup. Both files were kept".into()
+        } else {
+            format!("the changed source was kept at {}", parked.display())
+        }));
+    }
+    std::fs::remove_file(&parked)?;
+    Ok(true)
+}
+
+fn move_verified(from: &Path, to: &Path, stamp: &FileStamp) -> std::io::Result<()> {
+    if !stamp.matches(from) {
+        return Err(std::io::Error::other("the file changed after the rename. It was kept"));
+    }
+    let parent = from.parent().ok_or_else(|| std::io::Error::other("invalid undo path"))?;
+    let staging = tempfile::Builder::new().prefix(".tfx-undo-").tempdir_in(parent)?;
+    let parked = staging.path().join("original");
+    rename_exclusive(from, &parked)?;
+    let moved = if stamp.matches(&parked) {
+        move_one(&parked, to)
+    } else {
+        Err(std::io::Error::other("the file changed during undo"))
+    };
+    if let Err(error) = moved {
+        if rename_exclusive(&parked, from).is_err() {
+            let _ = staging.keep();
+            return Err(std::io::Error::other(format!("{error}. The file was kept at {}", parked.display())));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn record_move_stamp(result: &mut MoveResult, target: &Path) {
+    let stamp = std::fs::File::open(target).and_then(|file| FileStamp::from_open(&file));
+    if let Ok(stamp) = stamp {
+        if let Ok(json) = serde_json::to_string(&stamp) {
+            result.stamps.insert(s(target), json);
+        }
+    }
+}
+
 /// Copies under a temporary name, checks the size, puts it in place, then removes the original.
 /// Nothing is left half-copied at the destination, and the original stays if anything fails.
-fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_then_remove(from: &Path, to: &Path, receipt: Option<&Path>) -> std::io::Result<()> {
     let parent = to.parent().ok_or_else(|| std::io::Error::other("invalid destination"))?;
     let mut source = std::fs::File::open(from)?;
     let metadata = source.metadata()?;
-    let identity = crate::scanner::open_file_identity(&source)
-        .ok_or_else(|| std::io::Error::other("could not identify the source file"))?;
+    let original = FileStamp::from_open(&source)?;
     let mut tmp = tempfile::Builder::new().prefix(".tfx-copy-").tempfile_in(parent)?;
     if std::io::copy(&mut source, tmp.as_file_mut())? != metadata.len() {
         return Err(std::io::Error::other("the copy is incomplete"));
@@ -304,21 +446,32 @@ fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
         tmp.as_file().set_times(std::fs::FileTimes::new().set_modified(modified))?;
     }
     tmp.as_file().sync_all()?;
-    let original = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|current| {
-        current.is_file() && current.len() == metadata.len() && current.modified().ok() == metadata.modified().ok()
-            && crate::scanner::filesystem_identity(path) == Some(identity)
-    });
-    if !original(from) {
+    if !original.matches(from) {
         return Err(std::io::Error::other("the source file changed during the copy"));
     }
     drop(source);
+    if let Some(receipt) = receipt {
+        let parent = receipt.parent().unwrap();
+        std::fs::create_dir_all(parent)?;
+        let journal = tempfile::NamedTempFile::new_in(parent)?;
+        let copy = FileStamp::from_open(tmp.as_file())?;
+        serde_json::to_writer(journal.as_file(), &CopyReceipt { source: original, copy })?;
+        journal.as_file().sync_all()?;
+        journal.persist_noclobber(receipt)?;
+        if let Err(error) = rename_exclusive(&tmp.into_temp_path(), to) {
+            let _ = std::fs::remove_file(receipt);
+            return Err(error);
+        }
+        if resume_copy(from, to, receipt)? { return Ok(()) }
+        return Err(std::io::Error::other("the published copy could not be confirmed"));
+    }
     // Keep the original at its normal path until the complete copy is published.
     rename_exclusive(&tmp.into_temp_path(), to)?;
     let source_parent = from.parent().ok_or_else(|| std::io::Error::other("invalid source"))?;
     let staging = tempfile::Builder::new().prefix(".tfx-move-").tempdir_in(source_parent)?;
     let parked = staging.path().join("original");
     rename_exclusive(from, &parked)?;
-    if !original(&parked) {
+    if !original.matches(&parked) {
         if rename_exclusive(&parked, from).is_err() {
             let _ = staging.keep();
             return Err(std::io::Error::other(format!("The source changed. Its replacement was kept at {}", parked.display())));
@@ -358,7 +511,7 @@ fn prune_empty_dirs(start: &Path, roots: &[PathBuf]) {
     }
 }
 
-fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf]) -> MoveResult {
+fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf], receipts: Option<&Path>, expected: Option<&HashMap<String, String>>) -> MoveResult {
     let mut out = MoveResult::default();
     let mut touched_dirs = Vec::new();
     for FileMove { from, to } in moves {
@@ -366,7 +519,8 @@ fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf])
         if src == dest {
             continue;
         }
-        if !src.exists() {
+        let receipt = receipts.map(|directory| receipt_path(directory, src, dest));
+        if !src.exists() && !receipt.as_ref().is_some_and(|path| path.is_file()) {
             out.errors.push(format!("{from}: file not found"));
             continue;
         }
@@ -376,11 +530,20 @@ fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf])
         } else {
             Vec::new()
         };
-        if let Err(e) = move_one(src, dest) {
+        let moved = match expected {
+            Some(expected) => expected.get(from).and_then(|raw| serde_json::from_str::<FileStamp>(raw).ok())
+                .ok_or_else(|| std::io::Error::other("this rename has no saved file identity. It was kept"))
+                .and_then(|stamp| move_verified(src, dest, &stamp)),
+            None => move_one_with_receipt(src, dest, receipt.as_deref()),
+        };
+        if let Err(e) = moved {
             out.errors.push(format!("{from}: {e}"));
             continue;
         }
         out.applied.push(FileMove { from: from.clone(), to: to.clone() });
+        if with_sidecars {
+            record_move_stamp(&mut out, dest);
+        }
         if let Some(p) = src.parent() {
             touched_dirs.push(p.to_path_buf());
         }
@@ -398,7 +561,10 @@ fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf])
             };
             let side_dest = dest.with_file_name(format!("{new_stem}{suffix}"));
             match move_one(&side, &side_dest) {
-                Ok(()) => out.applied.push(FileMove { from: s(&side), to: s(&side_dest) }),
+                Ok(()) => {
+                    out.applied.push(FileMove { from: s(&side), to: s(&side_dest) });
+                    record_move_stamp(&mut out, &side_dest);
+                }
                 Err(error) => out.errors.push(format!("{}: {error}", side.display())),
             }
         }
@@ -431,18 +597,35 @@ fn checked_moves(moves: Vec<FileMove>, allowed: &[PathBuf]) -> (Vec<FileMove>, V
 /// Only files inside the library's folders (as recorded by the app) can be moved; `roots` only
 /// limits which emptied folders are cleaned up.
 #[tauri::command]
-pub async fn apply_moves(app: AppHandle, moves: Vec<FileMove>, with_sidecars: Option<bool>, roots: Option<Vec<String>>) -> Result<MoveResult, String> {
+pub async fn apply_moves(app: AppHandle, moves: Vec<FileMove>, with_sidecars: Option<bool>, roots: Option<Vec<String>>, recoverable: Option<bool>, expected: Option<HashMap<String, String>>) -> Result<MoveResult, String> {
     let managed = managed_roots(&app).await;
+    let receipts = if recoverable.unwrap_or(false) {
+        Some(app.path().app_data_dir().map_err(|error| error.to_string())?.join("file-move-receipts"))
+    } else { None };
     tauri::async_runtime::spawn_blocking(move || {
         let allowed = resolve_roots(&managed);
         let roots: Vec<PathBuf> = roots.unwrap_or_default().iter().map(|r| PathBuf::from(r.trim_end_matches(['/', '\\']))).collect();
         let (moves, rejected) = checked_moves(moves, &allowed);
-        let mut out = apply_moves_inner(&moves, with_sidecars.unwrap_or(false), &roots);
+        let mut out = apply_moves_inner(&moves, with_sidecars.unwrap_or(false), &roots, receipts.as_deref(), expected.as_ref());
         out.errors.extend(rejected);
         out
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn confirm_file_moves(app: AppHandle, moves: Vec<FileMove>) -> Result<(), String> {
+    let directory = app.path().app_data_dir().map_err(|error| error.to_string())?.join("file-move-receipts");
+    for movement in moves {
+        let path = receipt_path(&directory, Path::new(&movement.from), Path::new(&movement.to));
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,6 +1317,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retries_a_published_copy_after_source_cleanup_was_interrupted() {
+        let directory = tempfile::tempdir().unwrap();
+        let from = directory.path().join("source.mp4");
+        let to = directory.path().join("dest.mp4");
+        let receipt = receipt_path(directory.path(), &from, &to);
+        std::fs::write(&from, b"video").unwrap();
+        std::fs::write(&to, b"video").unwrap();
+        let stamp = |path| FileStamp::from_open(&std::fs::File::open(path).unwrap()).unwrap();
+        let saved = CopyReceipt { source: stamp(&from), copy: stamp(&to) };
+        serde_json::to_writer(std::fs::File::create(&receipt).unwrap(), &saved).unwrap();
+        let parked = parked_copy_source(&from, &receipt);
+        std::fs::rename(&from, &parked).unwrap();
+        assert!(resume_copy(&from, &to, &receipt).unwrap());
+        assert!(!parked.exists());
+        assert!(resume_copy(&from, &to, &receipt).unwrap());
+        std::fs::write(&from, b"replacement").unwrap();
+        assert!(resume_copy(&from, &to, &receipt).is_err());
+        assert_eq!(std::fs::read(from).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(to).unwrap(), b"video");
+    }
+
+    #[test]
     fn drive_roots_and_shares_count_as_full_paths() {
         assert_eq!(dir_path("E:"), PathBuf::from(format!("E:{}", std::path::MAIN_SEPARATOR)));
         assert_eq!(dir_path(r"\\nas\share"), PathBuf::from(format!(r"\\nas\share{}", std::path::MAIN_SEPARATOR)));
@@ -1238,7 +1443,7 @@ mod tests {
         touch(&root.join("Downloads Mess/.DS_Store"), 10);
         let dest = root.join("The Matrix (1999)/The Matrix (1999).mkv");
         let roots = vec![root.clone()];
-        let res = apply_moves_inner(&[FileMove { from: s(&video), to: s(&dest) }], true, &roots);
+        let res = apply_moves_inner(&[FileMove { from: s(&video), to: s(&dest) }], true, &roots, None, None);
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         assert!(dest.exists());
         assert!(root.join("The Matrix (1999)/The Matrix (1999).en.srt").exists());
@@ -1246,17 +1451,34 @@ mod tests {
 
         // Undo: exact reverse of what was applied.
         let reverse: Vec<FileMove> = res.applied.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect();
-        let undo = apply_moves_inner(&reverse, false, &roots);
+        let undo = apply_moves_inner(&reverse, false, &roots, None, Some(&res.stamps));
         assert!(undo.errors.is_empty(), "{:?}", undo.errors);
         assert!(video.exists() && root.join("Downloads Mess/the.matrix.1999.1080p.en.srt").exists());
         assert!(!root.join("The Matrix (1999)").exists());
 
         // Case-only rename works on case-insensitive filesystems too.
         let upper = root.join("Downloads Mess/The.Matrix.1999.1080p.mkv");
-        let res = apply_moves_inner(&[FileMove { from: s(&video), to: s(&upper) }], false, &roots);
+        let res = apply_moves_inner(&[FileMove { from: s(&video), to: s(&upper) }], false, &roots, None, None);
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         assert!(upper.exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_replacement_file_is_kept_when_undoing_a_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("original.mkv");
+        let to = temp.path().join("renamed.mkv");
+        fs::write(&from, b"original").unwrap();
+        let renamed = apply_moves_inner(&[FileMove { from: s(&from), to: s(&to) }], true, &[], None, None);
+        assert!(renamed.errors.is_empty());
+        fs::rename(&to, temp.path().join("saved.mkv")).unwrap();
+        fs::write(&to, b"replaced").unwrap();
+        let undo = apply_moves_inner(&[FileMove { from: s(&to), to: s(&from) }], false, &[], None, Some(&renamed.stamps));
+        assert!(undo.applied.is_empty());
+        assert_eq!(undo.errors.len(), 1);
+        assert_eq!(fs::read(&to).unwrap(), b"replaced");
+        assert!(!from.exists());
     }
 
     #[test]

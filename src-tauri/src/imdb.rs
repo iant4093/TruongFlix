@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 
 const BASE_URL: &str = "https://datasets.imdbws.com";
@@ -17,7 +17,9 @@ const EPISODES_FILE: &str = "title.episode.tsv.gz";
 /// Ratings change daily; the episode → show mapping only matters for newly aired episodes.
 const RATINGS_MAX_AGE: Duration = Duration::from_secs(20 * 3600);
 const EPISODES_MAX_AGE: Duration = Duration::from_secs(6 * 24 * 3600);
-static DATASET_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const RETRY_DELAY: Duration = Duration::from_secs(10 * 60);
+static RATINGS_DOWNLOAD: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+static EPISODES_DOWNLOAD: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
 
 #[derive(Clone, Serialize)]
 struct Progress {
@@ -38,6 +40,7 @@ async fn download(app: &AppHandle, name: &str, label: &str, dest: &Path) -> Resu
         .user_agent(concat!("TruongFlix v", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
     let mut res = client
@@ -47,8 +50,7 @@ async fn download(app: &AppHandle, name: &str, label: &str, dest: &Path) -> Resu
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("IMDb download failed: {e}"))?;
     let total = res.content_length().unwrap_or(0);
-    let part = dest.with_extension("part");
-    let mut file = File::create(&part).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(dest.parent().unwrap()).map_err(|e| e.to_string())?;
     let (mut done, mut last_pct) = (0u64, u64::MAX);
     while let Some(chunk) = res.chunk().await.map_err(|e| format!("IMDb download failed: {e}"))? {
         file.write_all(&chunk).map_err(|e| e.to_string())?;
@@ -60,39 +62,55 @@ async fn download(app: &AppHandle, name: &str, label: &str, dest: &Path) -> Resu
         }
     }
     file.flush().map_err(|e| e.to_string())?;
-    drop(file);
-    // Only a real gzip file replaces the cached one: a Wi-Fi sign-in page or an error page used to
-    // be saved as the dataset, which then gave no ratings at all for a day.
-    let mut magic = [0u8; 2];
-    let is_gzip = std::fs::File::open(&part).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok() && magic == [0x1f, 0x8b];
-    if !is_gzip {
-        let _ = std::fs::remove_file(&part);
-        return Err("IMDb download failed: the answer wasn’t the ratings file (a Wi-Fi sign-in page?)".into());
-    }
-    std::fs::rename(&part, dest).map_err(|e| e.to_string())
+    let dest = dest.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        // A captive portal or truncated gzip must never replace a usable cache.
+        let mut reader = open_tsv(file.path())?;
+        let mut header = String::new();
+        reader.read_line(&mut header).map_err(|e| e.to_string())?;
+        if !header.starts_with("tconst\t") || std::io::copy(&mut reader, &mut std::io::sink()).map_err(|e| e.to_string())? == 0 {
+            return Err("IMDb returned an invalid dataset".to_owned());
+        }
+        drop(reader);
+        file.persist(dest).map(|_| ()).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
-/// Returns a cached dataset, refreshing it when stale. Falls back to the stale copy when offline.
-async fn ensure_dataset(app: &AppHandle, name: &str, label: &str, max_age: Duration, force: bool) -> Result<PathBuf, String> {
+/// Cached title lookups can render immediately. Library refreshes wait for the latest data on a
+/// separate task, retaining the last good cache during outages.
+async fn ensure_dataset(app: &AppHandle, name: &'static str, label: &'static str, max_age: Duration, force: bool, wait_for_refresh: bool) -> Result<PathBuf, String> {
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("imdb");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
-    let fresh = || age(&path).is_some_and(|a| a < max_age);
-    if !force && fresh() {
+    if !force && age(&path).is_some_and(|a| a < max_age) {
         return Ok(path);
     }
-    // Browse and library sync can refresh the same dataset concurrently.
-    let _guard = DATASET_DOWNLOAD.lock().await;
-    if !force && fresh() {
+    let cached = path.try_exists().map_err(|error| error.to_string())?;
+    let state = if name == RATINGS_FILE { &RATINGS_DOWNLOAD } else { &EPISODES_DOWNLOAD };
+    let refresh = move |app: AppHandle, path: PathBuf, mut failed_at: tokio::sync::MutexGuard<'static, Option<Instant>>| async move {
+        if !force && age(&path).is_some_and(|a| a < max_age) {
+            return Ok(());
+        }
+        if !force && failed_at.is_some_and(|time| time.elapsed() < RETRY_DELAY) {
+            return Err("IMDb is temporarily unavailable".to_owned());
+        }
+        let result = download(&app, name, label, &path).await;
+        *failed_at = result.as_ref().err().map(|_| Instant::now());
+        result
+    };
+    if cached && !force && !wait_for_refresh {
+        if let Ok(guard) = state.try_lock() {
+            tauri::async_runtime::spawn(refresh(app.clone(), path.clone(), guard));
+        }
         return Ok(path);
     }
-    match download(app, name, label, &path).await {
+    match refresh(app.clone(), path.clone(), state.lock().await).await {
         Ok(()) => Ok(path),
-        Err(e) if path.exists() => {
-            eprintln!("[imdb] {e}; using cached {name}");
+        Err(error) if cached && !force => {
+            eprintln!("[imdb] {error}; using cached {name}");
             Ok(path)
         }
-        Err(e) => Err(e),
+        Err(error) => Err(error),
     }
 }
 
@@ -122,12 +140,14 @@ pub struct Lookup {
     episodes: Vec<Episode>,
     /// Unix seconds when the ratings file was published/downloaded.
     updated: u64,
+    fresh: bool,
 }
 
 /// tconst, parentTconst, seasonNumber, episodeNumber — keeps rows whose parent is a requested show.
-fn read_episodes(reader: impl BufRead, shows: &HashSet<String>) -> Vec<Episode> {
+fn read_episodes(reader: impl BufRead, shows: &HashSet<String>) -> std::io::Result<Vec<Episode>> {
     let mut out = Vec::new();
-    for line in reader.lines().skip(1).map_while(Result::ok) {
+    for line in reader.lines().skip(1) {
+        let line = line?;
         let mut cols = line.split('\t');
         let (Some(tconst), Some(parent), Some(season), Some(episode)) = (cols.next(), cols.next(), cols.next(), cols.next()) else {
             continue;
@@ -139,7 +159,7 @@ fn read_episodes(reader: impl BufRead, shows: &HashSet<String>) -> Vec<Episode> 
             out.push(Episode { tconst: tconst.to_owned(), parent: parent.to_owned(), season, episode });
         }
     }
-    out
+    Ok(out)
 }
 
 struct RatingsIndex {
@@ -194,18 +214,19 @@ fn ratings_index(path: &Path) -> std::io::Result<Arc<RatingsIndex>> {
 
 /// Looks up IMDb ratings for movies/shows (`title_ids`) and every episode of `show_ids`.
 #[tauri::command]
-pub async fn imdb_lookup(app: AppHandle, title_ids: Vec<String>, show_ids: Vec<String>, force: bool) -> Result<Lookup, String> {
-    let ratings_path = ensure_dataset(&app, RATINGS_FILE, "ratings", RATINGS_MAX_AGE, force).await?;
+pub async fn imdb_lookup(app: AppHandle, title_ids: Vec<String>, show_ids: Vec<String>, force: bool, wait_for_refresh: Option<bool>) -> Result<Lookup, String> {
+    let wait = wait_for_refresh.unwrap_or(false);
+    let ratings_path = ensure_dataset(&app, RATINGS_FILE, "ratings", RATINGS_MAX_AGE, force, wait).await?;
     let episodes_path = if show_ids.is_empty() {
         None
     } else {
-        Some(ensure_dataset(&app, EPISODES_FILE, "episode list", EPISODES_MAX_AGE, force).await?)
+        Some(ensure_dataset(&app, EPISODES_FILE, "episode list", EPISODES_MAX_AGE, force, wait).await?)
     };
     emit(&app, "Reading IMDb ratings…");
     tauri::async_runtime::spawn_blocking(move || {
         let shows: HashSet<String> = show_ids.into_iter().collect();
         let episodes = match &episodes_path {
-            Some(p) => read_episodes(open_tsv(p)?, &shows),
+            Some(p) => read_episodes(open_tsv(p)?, &shows).map_err(|error| error.to_string())?,
             None => Vec::new(),
         };
         let wanted: HashSet<&str> = title_ids.iter().map(String::as_str).chain(episodes.iter().map(|e| e.tconst.as_str())).collect();
@@ -215,7 +236,9 @@ pub async fn imdb_lookup(app: AppHandle, title_ids: Vec<String>, show_ids: Vec<S
             .duration_since(SystemTime::UNIX_EPOCH).ok()
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        Ok(Lookup { ratings, episodes, updated })
+        let fresh = age(&ratings_path).is_some_and(|a| a < RATINGS_MAX_AGE)
+            && episodes_path.as_ref().is_none_or(|path| age(path).is_some_and(|a| a < EPISODES_MAX_AGE));
+        Ok(Lookup { ratings, episodes, updated, fresh })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -233,7 +256,7 @@ mod tests {
             tt3\ttt0903747\t1\t1\n\
             tt4\ttt11280740\t\\N\t\\N\n";
         let shows: HashSet<String> = ["tt11280740".to_owned()].into();
-        let eps = read_episodes(episodes_tsv.as_bytes(), &shows);
+        let eps = read_episodes(episodes_tsv.as_bytes(), &shows).unwrap();
         assert_eq!(eps.iter().map(|e| (e.tconst.as_str(), e.season, e.episode)).collect::<Vec<_>>(), [("tt1", 1, 1), ("tt2", 1, 2)]);
 
         let ratings_tsv = "tconst\taverageRating\tnumVotes\ntt1\t8.6\t20000\ntt3\t9.0\t50000\ntt0133093\t8.7\t2100000\n";
@@ -260,7 +283,7 @@ mod tests {
         let t = std::time::Instant::now();
         // Severance (tt11280740), The Matrix (tt0133093)
         let shows: HashSet<String> = ["tt11280740".to_owned()].into();
-        let eps = read_episodes(open_tsv(&get(EPISODES_FILE)).unwrap(), &shows);
+        let eps = read_episodes(open_tsv(&get(EPISODES_FILE)).unwrap(), &shows).unwrap();
         let wanted: HashSet<&str> = eps.iter().map(|e| e.tconst.as_str()).chain(["tt0133093", "tt11280740"]).collect();
         let ratings = select_ratings(&ratings_index(&get(RATINGS_FILE)).unwrap().rows, &wanted);
         println!("{} Severance episodes, {} ratings in {:?}", eps.len(), ratings.len(), t.elapsed());

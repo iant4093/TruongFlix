@@ -2,7 +2,7 @@
  * Where saved titles live in the browser: IndexedDB, which (unlike service workers or OPFS) also
  * works on a plain-http home-network address. Bytes are stored as numbered Blob chunks.
  */
-import { sameProgress, type OfflineItem, type PendingProgress } from './offlineLogic';
+import { sameDownloadWorker, sameProgress, type OfflineItem, type PendingProgress } from './offlineLogic';
 
 export interface OfflineStore {
   /** A renewable queue lease shared by every tab on this origin. */
@@ -11,6 +11,7 @@ export interface OfflineStore {
   items(): Promise<OfflineItem[]>;
   get(id: string): Promise<OfflineItem | undefined>;
   put(item: OfflineItem): Promise<void>;
+  pause(id: string, revision: string): Promise<OfflineItem | undefined>;
   savePosition(item: OfflineItem, position: number): Promise<OfflineItem | undefined>;
   /** Stores chunk `index` and the updated item in one transaction, so they never disagree. */
   putChunk(item: OfflineItem, index: number, data: Blob): Promise<void>;
@@ -37,6 +38,11 @@ function withPosition(current: OfflineItem | undefined, expected: OfflineItem, p
   return current?.state === 'done' && current.createdAt === expected.createdAt && current.generation === expected.generation
     ? { ...current, position }
     : undefined;
+}
+
+function paused(current: OfflineItem | undefined, pauseRevision: string): OfflineItem | undefined {
+  if (current?.state !== 'queued' && current?.state !== 'preparing' && current?.state !== 'downloading') return;
+  return { ...current, state: 'paused', error: null, pauseRevision };
 }
 
 const done = <T>(req: IDBRequest<T>) =>
@@ -105,7 +111,7 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
       if (!owner) return fn(tx);
       const current = tx.objectStore(ITEMS).get(item.id);
       current.onsuccess = () => {
-        if ((current.result as OfflineItem | undefined)?.createdAt === item.createdAt) fn(tx);
+        if (sameDownloadWorker(current.result as OfflineItem | undefined, item)) fn(tx);
         else tx.abort();
       };
     });
@@ -149,6 +155,18 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
       return done((await db()).transaction(ITEMS).objectStore(ITEMS).get(id) as IDBRequest<OfflineItem | undefined>);
     },
     put: (item) => writeItem(item, [ITEMS], (tx) => tx.objectStore(ITEMS).put(item)),
+    async pause(id, revision) {
+      let update: OfflineItem | undefined;
+      await write([ITEMS], (tx) => {
+        const store = tx.objectStore(ITEMS);
+        const row = store.get(id);
+        row.onsuccess = () => {
+          update = paused(row.result as OfflineItem | undefined, revision);
+          if (update) store.put(update);
+        };
+      });
+      return update;
+    },
     async savePosition(expected, position) {
       let updated: OfflineItem | undefined;
       await write([ITEMS], (tx) => {
@@ -242,6 +260,11 @@ export function memoryStore(opts: { quotaBytes?: number } = {}): OfflineStore & 
     },
     async put(item) {
       items.set(item.id, copy(item));
+    },
+    async pause(id, revision) {
+      const update = paused(items.get(id), revision);
+      if (update) items.set(id, copy(update));
+      return update && copy(update);
     },
     async savePosition(expected, position) {
       const update = withPosition(items.get(expected.id), expected, position);

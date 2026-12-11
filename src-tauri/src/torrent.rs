@@ -286,6 +286,9 @@ impl TorrentFileDelete {
                         match tokio::fs::symlink_metadata(&path).await {
                             Err(e) if e.kind() == ErrorKind::NotFound => continue,
                             Ok(meta) if meta.is_file() && deletion_identity(&path).as_ref().is_some_and(|identity| identities.get(relative) == Some(identity)) => {}
+                            Ok(_) if identities.get(relative).is_some_and(|identity| identity.split('-').count() == 2) => {
+                                return Err("An older TruongFlix version started this cleanup. The remaining files were kept. Remove the transfer with the keep-files option, then review the files before deleting them.".into());
+                            }
                             _ => return Err(format!("File changed or could not be verified: '{}'", path.display())),
                         }
                     }

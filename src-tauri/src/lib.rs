@@ -361,6 +361,7 @@ pub fn run() {
             media::detect_intros,
             watcher::watch_folders,
             files::apply_moves,
+            files::confirm_file_moves,
             torrent::torrent_configure,
             torrent::torrent_start,
             torrent::torrent_inspect,

@@ -105,6 +105,7 @@ export function planRenames(onlyKey?: string): { plan: RenamePlanItem[]; skipped
 interface MoveResult {
   applied: FileMove[];
   errors: string[];
+  stamps?: Record<string, string>;
 }
 
 /** Renames files (with their subtitles/artwork), updates the library and records an undo batch. */
@@ -115,7 +116,7 @@ export async function applyRenames(plan: RenamePlanItem[], label: string) {
   if (res.applied.length) {
     // The undo record first: the files have already moved, so it must exist even if updating the
     // library fails (database busy).
-    await db.saveRenameBatch(label, res.applied, roots);
+    await db.saveRenameBatch(label, res.applied.map((move) => ({ ...move, stamp: res.stamps?.[move.to] })), roots);
     await db.updateFilePaths(res.applied);
   }
   await store.reload();
@@ -124,10 +125,11 @@ export async function applyRenames(plan: RenamePlanItem[], label: string) {
 
 /** Moves every file of a rename batch back to where it was. */
 export async function undoRename(batch: db.RenameBatch) {
-  const applied = JSON.parse(batch.moves) as FileMove[];
+  const applied = JSON.parse(batch.moves) as (FileMove & { stamp?: string })[];
   const roots = JSON.parse(batch.roots) as string[];
   const reverse = [...applied].reverse().map((m) => ({ from: m.to, to: m.from }));
-  const res = await invoke<MoveResult>('apply_moves', { moves: reverse, withSidecars: false, roots });
+  const expected = Object.fromEntries(applied.flatMap((move) => move.stamp ? [[move.to, move.stamp]] : []));
+  const res = await invoke<MoveResult>('apply_moves', { moves: reverse, withSidecars: false, roots, expected });
   if (res.applied.length) await db.updateFilePaths(res.applied);
   // Files that couldn't be moved back (an offline share, a file in use) keep an undo record, so
   // their original names aren't lost: the batch is only finished once everything is back.

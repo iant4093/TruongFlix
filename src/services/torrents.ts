@@ -808,8 +808,11 @@ export function planTorrentMoves(paths: string[], targetDir: string): FileMove[]
 
 /** Moves files, records only the moves that happened, and returns where each file now is. */
 async function moveTorrentFiles(moves: FileMove[]): Promise<{ paths: string[]; failed: string[] }> {
-  const res = await invoke<{ applied: FileMove[]; errors: string[] }>('apply_moves', { moves });
-  if (res.applied.length) await db.updateFilePaths(res.applied);
+  const res = await invoke<{ applied: FileMove[]; errors: string[] }>('apply_moves', { moves, recoverable: true });
+  if (res.applied.length) {
+    await db.updateFilePaths(res.applied);
+    void invoke('confirm_file_moves', { moves: res.applied }).catch((error) => console.warn('[torrents] file move receipt', error));
+  }
   const moved = new Map(res.applied.map((m) => [m.from, m.to]));
   return { paths: moves.map((m) => moved.get(m.from) ?? m.from), failed: res.errors };
 }

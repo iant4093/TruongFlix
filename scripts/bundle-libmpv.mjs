@@ -26,6 +26,45 @@ if (process.platform !== 'darwin') {
   process.exit(0);
 }
 
+const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8' });
+
+function versionOrder(version) {
+  const [major, minor = 0, patch = 0] = version.split('.').map(Number);
+  return major * 1_000_000 + minor * 1_000 + patch;
+}
+
+function minimumMacOSVersion(files, baseline) {
+  let minimum = baseline;
+  for (const file of files) {
+    const build = run('xcrun', ['vtool', '-arch', 'arm64', '-show-build', file]);
+    const version = build.match(/^\s*minos\s+([\d.]+)\s*$/m)?.[1]
+      ?? build.match(/LC_VERSION_MIN_MACOSX\s+cmdsize\s+\d+\s+version\s+([\d.]+)/)?.[1];
+    if (!version) throw new Error(`Could not read the macOS deployment target for ${file}`);
+    if (versionOrder(version) > versionOrder(minimum)) minimum = version;
+  }
+  return minimum;
+}
+
+if (process.argv[2] === '--verify-app') {
+  const contents = join(process.argv[3], 'Contents');
+  const plist = join(contents, 'Info.plist');
+  const declared = run('/usr/libexec/PlistBuddy', ['-c', 'Print :LSMinimumSystemVersion', plist]).trim();
+  const frameworks = join(contents, 'Frameworks');
+  const dylibs = readdirSync(frameworks).filter((name) => name.endsWith('.dylib'));
+  if (!dylibs.includes('libmpv.2.dylib')) throw new Error('The app is missing its bundled playback engine');
+  const programs = join(contents, 'MacOS');
+  const minimum = minimumMacOSVersion([
+    ...dylibs.map((name) => join(frameworks, name)),
+    ...readdirSync(programs).map((name) => join(programs, name)),
+  ], '15.0');
+  const runner = run('sw_vers', ['-productVersion']).trim();
+  if (versionOrder(declared) < versionOrder(minimum) || versionOrder(declared) > versionOrder(runner)) {
+    throw new Error(`The app declares macOS ${declared}, its binaries require ${minimum}, and the runner is ${runner}`);
+  }
+  console.log(`[bundle-libmpv] macOS ${declared} deployment target verified`);
+  process.exit(0);
+}
+
 /**
  * Windows: download shinchiro's self-contained libmpv build (one DLL with FFmpeg statically
  * linked) and extract libmpv-2.dll. tauri.windows.conf.json ships it next to the executable.
@@ -72,7 +111,6 @@ if (!source || !existsSync(source)) {
   process.exit(1);
 }
 
-const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8' });
 const isSystem = (p) => p.startsWith('/usr/lib/') || p.startsWith('/System/');
 
 /** Install name ("id") of a dylib, e.g. /opt/homebrew/opt/ffmpeg/lib/libavcodec.63.dylib */
@@ -159,8 +197,9 @@ for (const f of bundled) {
 
 // 5. Platform config consumed by `tauri build` (merged over tauri.conf.json on macOS).
 const frameworks = bundled.sort().map((f) => `./libmpv/${f}`);
-writeFileSync(confPath, JSON.stringify({ bundle: { macOS: { frameworks } } }, null, 2) + '\n');
+const minimumSystemVersion = minimumMacOSVersion([...libs.keys()], '15.0');
+writeFileSync(confPath, JSON.stringify({ bundle: { macOS: { frameworks, minimumSystemVersion } } }, null, 2) + '\n');
 
 const total = bundled.reduce((n, f) => n + statSync(join(outDir, f)).size, 0);
 console.log(`[bundle-libmpv] ${bundled.length} libraries (${(total / 1e6).toFixed(1)} MB) → src-tauri/libmpv/`);
-console.log(`[bundle-libmpv] wrote ${basename(confPath)}`);
+console.log(`[bundle-libmpv] wrote ${basename(confPath)} for macOS ${minimumSystemVersion} and later`);

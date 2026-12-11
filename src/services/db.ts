@@ -1324,22 +1324,15 @@ export async function updateFilePaths(moves: { from: string; to: string; mtime?:
   }
   const trows = await select<{ info_hash: string; file_paths: string }[]>('SELECT info_hash, file_paths FROM torrents');
   for (const tr of trows) {
+    let list: unknown;
     try {
-      const list = JSON.parse(tr.file_paths) as string[];
-      if (!Array.isArray(list)) continue;
-      let changed = false;
-      const next = list.map((p) => {
-        const mapped = moveMap.get(p);
-        if (mapped) {
-          changed = true;
-          return mapped;
-        }
-        return p;
-      });
-      if (changed) await exec('UPDATE torrents SET file_paths = $2 WHERE info_hash = $1', [tr.info_hash, JSON.stringify(next)]);
+      list = JSON.parse(tr.file_paths);
     } catch {
-      /* ignore malformed JSON */
+      continue;
     }
+    if (!Array.isArray(list) || !list.some((path) => moveMap.has(path))) continue;
+    const next = list.map((path) => moveMap.get(path) ?? path);
+    await exec('UPDATE torrents SET file_paths = $2 WHERE info_hash = $1', [tr.info_hash, JSON.stringify(next)]);
   }
 }
 
@@ -1642,7 +1635,7 @@ export interface RenameBatch {
   undone: number;
 }
 
-export async function saveRenameBatch(label: string, moves: { from: string; to: string }[], roots: string[]) {
+export async function saveRenameBatch(label: string, moves: { from: string; to: string; stamp?: string }[], roots: string[]) {
   await exec('INSERT INTO rename_batches (label, moves, roots) VALUES ($1, $2, $3)', [label, JSON.stringify(moves), JSON.stringify(roots)]);
 }
 
@@ -1743,12 +1736,15 @@ export async function setTitleImdbRating(table: 'movies' | 'tv_series', imdbId: 
   await exec(`UPDATE ${table} SET imdb_rating = $2, imdb_votes = $3 WHERE imdb_id = $1`, [imdbId, rating, votes]);
 }
 
-export async function setSeasonRatings(seriesId: number, ratings: Record<number, { rating: number; count: number }>) {
-  await exec('UPDATE tv_series SET imdb_season_ratings = $2 WHERE id = $1', [seriesId, JSON.stringify(ratings)]);
+export async function setSeasonRatings(seriesId: number, showImdbId: string, ratings: Record<number, { rating: number; count: number }>) {
+  await exec('UPDATE tv_series SET imdb_season_ratings = $3 WHERE id = $1 AND imdb_id = $2', [seriesId, showImdbId, JSON.stringify(ratings)]);
 }
 
-export async function setEpisodeImdb(id: number, imdbId: string | null, rating: number | null, votes: number | null) {
-  await exec('UPDATE episodes SET imdb_id = $2, imdb_rating = $3, imdb_votes = $4 WHERE id = $1', [id, imdbId, rating, votes]);
+export async function setEpisodeImdb(episode: EpisodeRow, showImdbId: string, imdbId: string | null, rating: number | null, votes: number | null) {
+  await exec(`UPDATE episodes SET imdb_id = $6, imdb_rating = $7, imdb_votes = $8
+    WHERE id = $1 AND series_id = $2 AND season_number = $3 AND episode_number = $4
+      AND EXISTS (SELECT 1 FROM tv_series WHERE id = $2 AND imdb_id = $5)`,
+    [episode.id, episode.series_id, episode.season_number, episode.episode_number, showImdbId, imdbId, rating, votes]);
 }
 
 // ---------------------------------------------------------------------------

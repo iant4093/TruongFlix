@@ -44,6 +44,8 @@ export interface OfflineItem {
   bytes: number;
   chunks: number;
   state: OfflineState;
+  /** Changes when any tab pauses this transfer, invalidating writes from its old worker. */
+  pauseRevision?: string;
   /** Conversion progress on the PC, 0–1. */
   prepare: number;
   error: string | null;
@@ -53,6 +55,11 @@ export interface OfflineItem {
   /** The PC's conversion for this download, kept while paused: resuming soon after (the phone
    * slept, Wi-Fi dropped) carries on from the saved bytes instead of converting from 0%. */
   job?: { token: string; url: string } | null;
+}
+
+export function sameDownloadWorker(current: OfflineItem | undefined, expected: OfflineItem): boolean {
+  return current?.createdAt === expected.createdAt && current.generation === expected.generation
+    && current.pauseRevision === expected.pauseRevision;
 }
 
 /** Progress from offline playback, sent to the PC when it can be reached. */

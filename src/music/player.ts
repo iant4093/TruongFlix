@@ -84,6 +84,8 @@ let counted = false;
 let countedTrack: number | null = null;
 let lastTick = 0;
 let retried = false;
+let playbackIntent = 0;
+let failedLoad = -1;
 let unlocked = false;
 let silentUrl: string | null = null;
 
@@ -146,8 +148,9 @@ function unlock() {
   for (const s of ensureSlots()) {
     if (s.el.src) continue;
     try {
-      s.el.src = silence();
-      void s.el.play().then(() => s.el.pause()).catch(() => {});
+      const unlocking = silence();
+      s.el.src = unlocking;
+      void s.el.play().then(() => { if (s.el.src === unlocking) s.el.pause(); }).catch(() => {});
     } catch {
       /* not supported (tests) */
     }
@@ -334,36 +337,38 @@ function onEnded() {
 }
 
 function onError() {
-  const { track, queue } = get();
-  if (!track) return;
+  const { track } = get();
+  const seq = loadSeq;
+  const intent = playbackIntent;
+  const stillCurrent = () => seq === loadSeq && intent === playbackIntent;
+  if (!track || failedLoad === seq) return;
   const el = activeSlot().el;
   if (!retried) {
     // The server may have restarted on another port: ask for a fresh URL once.
     retried = true;
     const at = el.currentTime || get().time;
-    const seq = loadSeq;
     void urlFor(track)
       .then((url) => {
-        if (seq !== loadSeq) return; // another song was picked meanwhile
+        if (!stillCurrent()) return;
         const slot = activeSlot();
         slot.url = url;
         slot.el.src = url;
         slot.el.currentTime = at;
         return slot.el.play();
       })
-      .catch(() => onError());
+      .catch(() => { if (stillCurrent()) onError(); });
     return;
   }
+  failedLoad = seq;
   set({ playing: false, loading: false, error: 'This song couldn’t be played' });
-  const n = Q.next(queue, false);
-  if (n && n.index !== queue.index) {
-    setTimeout(() => {
-      if (get().track?.id === track.id) {
-        set({ queue: n });
-        void load(Q.current(n), true);
-      }
-    }, 1500);
-  }
+  setTimeout(() => {
+    if (!stillCurrent() || !get().error) return;
+    const { queue } = get();
+    const next = Q.next(queue, false);
+    if (!next || next.index === queue.index) return;
+    set({ queue: next });
+    void load(Q.current(next), true);
+  }, 1500);
 }
 
 // ---------------------------------------------------------------------------
@@ -512,11 +517,13 @@ export function toggle() {
 }
 
 export function pause() {
+  playbackIntent++;
   activeSlot().el.pause();
   set({ playing: false });
 }
 
 export function resume() {
+  const intent = ++playbackIntent;
   unlock();
   const { track, queue } = get();
   const slot = activeSlot();
@@ -525,11 +532,12 @@ export function resume() {
     if (item) void load(item, true);
     return;
   }
-  if (!slot.key || slot.trackId !== track.id || !slot.el.src || slot.el.src === silentUrl) {
+  if (!slot.key || slot.trackId !== track.id || !slot.el.src || slot.el.src === silentUrl || failedLoad === loadSeq) {
     void load(Q.current(queue), true, get().time);
     return;
   }
-  void slot.el.play().catch(() => set({ playing: false }));
+  const seq = loadSeq;
+  void slot.el.play().catch(() => { if (seq === loadSeq && intent === playbackIntent) set({ playing: false }); });
 }
 
 export function next() {
