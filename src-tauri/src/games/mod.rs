@@ -158,6 +158,7 @@ fn root_holding(roots: &[String], path: &Path, protected: &Protected) -> Option<
 pub async fn games_pin_installer(app: AppHandle, info_hash: String) -> Result<String, String> {
     let hash = info_hash.to_ascii_lowercase();
     if let Some(dir) = store::pinned_installer_dir(&app, &hash).await? {
+        store::retain_installer_location(&app, &hash).await?;
         return Ok(dir);
     }
     let status = crate::torrent::completed_download_files(&hash).await?;
@@ -178,6 +179,7 @@ pub async fn games_pin_installer(app: AppHandle, info_hash: String) -> Result<St
         Ok::<_, String>((dir, name, digest))
     }).await??;
     store::pin_installer(&app, &hash, &dir, &name, &digest).await?;
+    store::retain_installer_location(&app, &hash).await?;
     Ok(dir)
 }
 

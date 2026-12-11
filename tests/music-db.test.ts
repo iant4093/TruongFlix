@@ -46,7 +46,7 @@ async function seed() {
 }
 
 beforeEach(async () => {
-  conn = memoryDb();
+  conn = memoryDb([1, 2]);
   vi.resetModules();
   mdb = await import('../src/services/musicdb');
 });

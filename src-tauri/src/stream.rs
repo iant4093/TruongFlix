@@ -387,6 +387,14 @@ struct Inner {
     login: LoginGuard,
     pending: HashMap<u64, PendingReply>,
     next_request: u64,
+    cover_grants: HashMap<String, CoverGrant>,
+}
+
+#[derive(Clone)]
+struct CoverGrant {
+    session: String,
+    profile: i64,
+    key: Option<String>,
 }
 
 struct PendingReply {
@@ -440,6 +448,7 @@ fn announce_ended(app: &AppHandle, ended: Vec<String>) {
         let removed = {
             let mut inner = server.inner.lock().unwrap();
             inner.pending.retain(|_, pending| !ended.contains(&pending.session));
+            inner.cover_grants.retain(|_, grant| !ended.contains(&grant.session));
             let tokens: Vec<_> = inner.streams.iter()
                 .filter(|(_, stream)| stream.owner.as_ref().is_some_and(|id| ended.contains(id)))
                 .map(|(token, _)| token.clone()).collect();
@@ -906,7 +915,7 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
         return MEDIA_RESPONSE.scope(true, serve_stream(&mut conn, &req, rest)).await;
     }
     if let Some(name) = req.path.strip_prefix("/music-art/") {
-        return serve_music_art(&mut conn, name, req.method == "HEAD").await;
+        return serve_music_art(&mut conn, name, peer.ip(), &req).await;
     }
     if !matches!(req.method.as_str(), "GET" | "HEAD" | "POST") {
         return respond(&mut conn, 405, "text/plain", "", b"Not allowed", false).await;
@@ -1088,7 +1097,16 @@ async fn serve_app_asset(conn: &mut TcpStream, req: &Request) -> std::io::Result
 
 /// Cached album art for the music library. Names are unguessable keyed hashes (see `music`), like
 /// stream tokens, so `<img>` tags can load them without the sign-in header.
-async fn serve_music_art(conn: &mut TcpStream, name: &str, head_only: bool) -> std::io::Result<()> {
+async fn serve_music_art(conn: &mut TcpStream, route: &str, ip: IpAddr, request: &Request) -> std::io::Result<()> {
+    let head_only = request.method == "HEAD";
+    if !head_only && request.method != "GET" {
+        return respond(conn, 405, "text/plain", "", b"Not allowed", false).await;
+    }
+    let private = route.strip_prefix("private/").and_then(|path| path.split_once('/'));
+    let effective_ip = if ip.is_loopback() {
+        remote_guard::forwarded_ip(ip, request.headers.get("x-forwarded-for").map(String::as_str)).unwrap_or(ip)
+    } else { ip };
+    let name = private.map_or(route, |(_, name)| name);
     let Some(dir) = crate::music::served_art_dir().filter(|_| crate::music::valid_art_name(name)) else {
         return respond(conn, 404, "text/plain", "", b"Not found", false).await;
     };
@@ -1098,10 +1116,64 @@ async fn serve_music_art(conn: &mut TcpStream, name: &str, head_only: bool) -> s
         Some("gif") => "image/gif",
         _ => "image/jpeg",
     };
+    let extra = if let Some((token, _)) = private {
+        let Ok(server) = shared() else { return respond(conn, 404, "text/plain", "", b"Not found", false).await };
+        let grant = {
+            let inner = server.inner.lock().unwrap();
+            inner.cover_grants.get(token).filter(|grant| inner.can_reply(&grant.session)
+                && inner.web_sessions.values().any(|session| session.id == grant.session && session.ip == effective_ip)).cloned()
+        };
+        let Some(grant) = grant else { return respond(conn, 404, "text/plain", "", b"Not found", false).await };
+        let mut query = HashMap::from([("profile".into(), grant.profile.to_string()), ("name".into(), name.into())]);
+        if let Some(key) = grant.key { query.insert("key".into(), key); }
+        let permission = Request { method: "GET".into(), path: "/api/music/private-cover-check".into(),
+            query, raw_query: String::new(), headers: HashMap::new(), body: Vec::new() };
+        let (status, _) = forward_api(&permission, &grant.session, "").await;
+        if status != 200 || !server.inner.lock().unwrap().can_reply(&grant.session) {
+            return respond(conn, 404, "text/plain", "", b"Not found", false).await;
+        }
+        "Cache-Control: private, no-store\r\n"
+    } else {
+        if !effective_ip.is_loopback() && !shared().is_ok_and(|server| server.inner.lock().unwrap().web_enabled) {
+            return respond(conn, 404, "text/plain", "", b"Not found", false).await;
+        }
+        match tokio::fs::symlink_metadata(crate::music::private_cover_marker(dir, name)).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return respond(conn, 404, "text/plain", "", b"Not found", false).await,
+        }
+        "Cache-Control: private, max-age=31536000, immutable\r\n"
+    };
     match tokio::fs::read(dir.join(name)).await {
-        Ok(bytes) => respond(conn, 200, mime, "Cache-Control: private, max-age=31536000, immutable\r\n", &bytes, head_only).await,
+        Ok(_) if private.is_some_and(|(token, _)| !shared().is_ok_and(|server| {
+            let inner = server.inner.lock().unwrap();
+            inner.cover_grants.get(token).is_some_and(|grant| inner.can_reply(&grant.session))
+        })) => respond(conn, 404, "text/plain", "", b"Not found", false).await,
+        Ok(bytes) => respond(conn, 200, mime, extra, &bytes, head_only).await,
         Err(_) => respond(conn, 404, "text/plain", "", b"Not found", false).await,
     }
+}
+
+#[tauri::command]
+pub fn music_revoke_private_cover_grants(profile: i64) {
+    if let Ok(server) = shared() {
+        server.inner.lock().unwrap().cover_grants.retain(|_, grant| grant.profile != profile);
+    }
+}
+
+#[tauri::command]
+pub fn music_private_cover_grant(session: String, profile: i64, key: Option<String>) -> Result<String, String> {
+    let server = shared()?;
+    let mut inner = server.inner.lock().unwrap();
+    if !inner.can_reply(&session) {
+        return Err("Browser sign-in ended.".into());
+    }
+    if let Some((token, _)) = inner.cover_grants.iter().find(|(_, grant)| grant.session == session && grant.profile == profile && grant.key == key) {
+        return Ok(token.clone());
+    }
+    inner.cover_grants.retain(|_, grant| grant.session != session || grant.profile != profile);
+    let token = random_token();
+    inner.cover_grants.insert(token.clone(), CoverGrant { session, profile, key });
+    Ok(token)
 }
 
 // ---------------------------------------------------------------------------

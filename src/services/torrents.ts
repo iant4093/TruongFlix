@@ -717,6 +717,10 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
     const records = await db.listTorrentRecords();
     const rec = records.find((r) => r.info_hash.toLowerCase() === hash);
     if (expiredBefore != null && (rec?.mode !== 'stream' || !rec.expires_at || !(Date.parse(rec.expires_at) <= expiredBefore))) return false;
+    if (__GAMES__ && rec?.purpose === 'game') {
+      if (deleteFilesAndLibraryRows && await (await import('../games/jobs')).deleteInstallerFromTransfer(hash)) return true;
+      if (!deleteFilesAndLibraryRows && rec.completed_at) await invoke('games_pin_installer', { infoHash: hash });
+    }
     // A stream's files are only a temporary cache: "Remove" used to leave gigabytes there for
     // good (nothing cleared them once the record was gone), so it goes with the stream.
     if (rec?.mode === 'stream') deleteFilesAndLibraryRows = true;

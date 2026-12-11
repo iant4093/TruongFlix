@@ -58,6 +58,7 @@ type SqlDb = {
  */
 export async function migrateGamesDb(database: SqlDb) {
   await database.execute(SCHEMA);
+  await database.execute('CREATE TABLE IF NOT EXISTS games_installer_locations (info_hash TEXT PRIMARY KEY, path TEXT NOT NULL)');
   const gameColumns = await database.select<{ name: string }[]>('PRAGMA table_info(games_library)');
   if (!gameColumns.some((c) => c.name === 'installer_file')) await database.execute('ALTER TABLE games_library ADD COLUMN installer_file TEXT');
   if (!gameColumns.some((c) => c.name === 'installer_digest')) await database.execute('ALTER TABLE games_library ADD COLUMN installer_digest TEXT');
@@ -81,6 +82,10 @@ export async function migrateGamesDb(database: SqlDb) {
     await database.execute('UPDATE games_play_sessions SET game_key = $1 WHERE game_key IS NULL AND title = $2', [gameKey(title), title]);
   }
   await coverLibraryTotals(database);
+}
+
+export async function clearInstallerLocation(hash: string) {
+  await (await db()).execute('DELETE FROM games_installer_locations WHERE info_hash = $1', [hash.toLowerCase()]);
 }
 
 /** Adds an estimated session for play time a library row has that its sessions don't. */

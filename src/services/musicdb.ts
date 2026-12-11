@@ -423,12 +423,13 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
   for (const p of state.plays ?? []) {
     await db.execute(
       `INSERT INTO music_plays (profile_id, track_id, played_at, seconds) SELECT $1, $2, $3, $4
-       WHERE NOT EXISTS (SELECT 1 FROM music_plays WHERE profile_id = $1 AND track_id = $2 AND played_at = $3)`,
+       WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)
+         AND NOT EXISTS (SELECT 1 FROM music_plays WHERE profile_id = $1 AND track_id = $2 AND played_at = $3)`,
       [p.profile_id, track.id, p.played_at, p.seconds],
     );
   }
   for (const fav of state.favourites ?? []) {
-    await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) VALUES ($1, $2, $3)', [fav.profile_id, track.id, fav.added_at]);
+    await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)', [fav.profile_id, track.id, fav.added_at]);
   }
   for (const { playlist_id, position } of state.playlists ?? []) {
     if (!(await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE id = $1', [playlist_id])).length) continue; // deleted meanwhile
@@ -440,7 +441,7 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
     await db.execute('INSERT INTO music_playlist_tracks (playlist_id, position, track_id) VALUES ($1, $2, $3)', [playlist_id, taken ? (last?.max ?? -1) + 1 : position, track.id]);
   }
   for (const pin of state.albumPins ?? []) {
-    await db.execute("INSERT OR IGNORE INTO music_pins (profile_id, kind, item_id, pinned_at) VALUES ($1, 'album', $2, $3)", [pin.profile_id, track.album_id, pin.pinned_at]);
+    await db.execute("INSERT OR IGNORE INTO music_pins (profile_id, kind, item_id, pinned_at) SELECT $1, 'album', $2, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)", [pin.profile_id, track.album_id, pin.pinned_at]);
   }
 }
 
@@ -716,9 +717,10 @@ async function trackExists(db: Database, id: number) {
 
 export async function recordPlay(profileId: number, trackId: number, now = Date.now()) {
   const db = await musicDb();
-  if (!(await trackExists(db, trackId))) return false;
-  await db.execute('INSERT INTO music_plays (profile_id, track_id, played_at) VALUES ($1, $2, $3)', [profileId, trackId, now]);
-  return true;
+  if (!Number.isInteger(trackId)) return false;
+  const result = await db.execute(`INSERT INTO music_plays (profile_id, track_id, played_at) SELECT $1, $2, $3
+    WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1) AND EXISTS (SELECT 1 FROM music_tracks WHERE id = $2)`, [profileId, trackId, now]);
+  return result.rowsAffected > 0;
 }
 
 /**
@@ -798,7 +800,7 @@ export async function setFavourite(profileId: number, trackId: number, value: bo
   const db = await musicDb();
   if (value) {
     if (!(await trackExists(db, trackId))) return false;
-    await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) VALUES ($1, $2, $3)', [profileId, trackId, now]);
+    await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)', [profileId, trackId, now]);
   } else {
     await db.execute('DELETE FROM music_favourites WHERE profile_id = $1 AND track_id = $2', [profileId, trackId]);
   }
@@ -872,6 +874,19 @@ const playlistLook = (r: Pick<PlaylistRow, 'description' | 'cover' | 'import_cov
   customCover: !!r.cover,
 });
 
+export async function privateCoverNames(): Promise<string[]> {
+  const db = await musicDb();
+  return (await db.select<{ name: string }[]>('SELECT cover AS name FROM music_playlists WHERE cover IS NOT NULL UNION SELECT import_cover FROM music_playlists WHERE import_cover IS NOT NULL'))
+    .map(({ name }) => name).filter(isArtName);
+}
+
+export async function ownsPlaylistCover(profile: number, name: string): Promise<boolean> {
+  if (!isArtName(name)) return false;
+  const db = await musicDb();
+  const [found] = await db.select<{ allowed: number }[]>('SELECT EXISTS(SELECT 1 FROM music_playlists WHERE profile_id = $1 AND COALESCE(cover, import_cover) = $2) AS allowed', [profile, name]);
+  return !!found?.allowed;
+}
+
 async function ownPlaylist(db: Database, profileId: number, id: number) {
   if (!Number.isInteger(id)) throw new PlaylistNotFound();
   const rows = await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE id = $1 AND profile_id = $2', [id, profileId]);
@@ -902,18 +917,17 @@ async function existingIds(db: Database, ids: number[]): Promise<number[]> {
 }
 
 async function writeEntries(db: Database, playlistId: number, ids: number[], from: number) {
-  for (const [n, batch] of chunks(ids, 250).entries()) {
-    const values = batch.map((_, i) => `($1, $${i * 2 + 2}, $${i * 2 + 3})`).join(', ');
-    const params: number[] = [playlistId];
-    batch.forEach((id, i) => params.push(from + n * 250 + i, id));
-    await db.execute(`INSERT INTO music_playlist_tracks (playlist_id, position, track_id) VALUES ${values}`, params);
-  }
+  if (ids.length) await db.execute(`INSERT INTO music_playlist_tracks (playlist_id, position, track_id)
+    SELECT $1, $2 + CAST(song.key AS INTEGER), song.value FROM json_each($3) song
+    WHERE EXISTS (SELECT 1 FROM music_playlists WHERE id = $1)`, [playlistId, from, JSON.stringify(ids)]);
 }
 
 export async function createPlaylist(profileId: number, name: unknown, trackIds: unknown = [], now = Date.now()): Promise<MusicPlaylist> {
   const db = await musicDb();
   const clean = cleanPlaylistName(name);
-  const result = await db.execute('INSERT INTO music_playlists (profile_id, name, created_at, updated_at) VALUES ($1, $2, $3, $3)', [profileId, clean, now]);
+  const result = await db.execute(`INSERT INTO music_playlists (profile_id, name, created_at, updated_at)
+    SELECT $1, $2, $3, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)`, [profileId, clean, now]);
+  if (!result.rowsAffected) throw new PlaylistNotFound();
   const id = Number(result.lastInsertId);
   const ids = await existingIds(db, cleanTrackIds(trackIds));
   await writeEntries(db, id, ids, 0);
@@ -1111,6 +1125,6 @@ export async function setPinned(profileId: number, kind: MusicPinKind, id: numbe
       ? await db.select<unknown[]>('SELECT 1 FROM music_tracks WHERE album_id = $1 LIMIT 1', [id])
       : await db.select<unknown[]>('SELECT 1 FROM music_playlists WHERE id = $1 AND profile_id = $2', [id, profileId]);
   if (!exists.length) return false;
-  await db.execute('INSERT OR IGNORE INTO music_pins (profile_id, kind, item_id, pinned_at) VALUES ($1, $2, $3, $4)', [profileId, kind, id, now]);
+  await db.execute('INSERT OR IGNORE INTO music_pins (profile_id, kind, item_id, pinned_at) SELECT $1, $2, $3, $4 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)', [profileId, kind, id, now]);
   return true;
 }

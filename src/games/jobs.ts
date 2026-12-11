@@ -379,6 +379,7 @@ async function removeInstaller(game: LibraryGame) {
   if (game.infoHash) await invoke('torrent_action', { infoHash: game.infoHash, action: 'delete_keep_files' });
   if (game.infoHash || game.installerDir) await invoke('games_delete_folder', { gameId: game.id });
   if (game.infoHash) await db.deleteTorrentRecord(game.infoHash);
+  if (game.infoHash) await lib.clearInstallerLocation(game.infoHash);
   await lib.updateGame(game.id, {
     installerDir: null,
     infoHash: null,
@@ -673,8 +674,16 @@ export async function removeGame(gameId: number, deleteDownload: boolean) {
 
 export async function deleteInstallerNow(gameId: number) {
   const game = gameById(gameId);
+  if (useGamesStore.getState().jobs[gameId]) throw new Error('Wait for the current game job to finish before deleting its installer.');
   if (game) await removeInstaller(game);
   await refresh();
+}
+
+export async function deleteInstallerFromTransfer(infoHash: string) {
+  const game = useGamesStore.getState().games.find((entry) => entry.infoHash === infoHash);
+  if (!game) return false;
+  await deleteInstallerNow(game.id);
+  return true;
 }
 
 export async function retryDownload(gameId: number) {

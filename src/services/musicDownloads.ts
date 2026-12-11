@@ -61,6 +61,7 @@ export function subscribePlaylistJobs(handle: (job: AlbumJob) => void) {
 }
 
 let started: Promise<void> | null = null;
+let shareRevision = Date.now() * 1000;
 
 /** Starts following Soulseek status and download progress (once). */
 export function initMusicDownloads(): Promise<void> {
@@ -84,6 +85,12 @@ export function initMusicDownloads(): Promise<void> {
     });
     const [status, jobs] = await Promise.all([invoke<SoulseekStatus>('slsk_status'), invoke<AlbumJob[]>('slsk_jobs')]);
     useMusicDownloads.setState((s) => ({ status, jobs: { ...Object.fromEntries(jobs.filter((j) => !j.group).map((j) => [j.id, j])), ...s.jobs } }));
+    useLibraryStore.subscribe(({ settings }, previous) => {
+      const before = previous.settings;
+      if (settings.soulseek_share === before.soulseek_share && settings.music_directories === before.music_directories) return;
+      void invoke('slsk_set_sharing', { shared: settings.soulseek_share ? settings.music_directories : [], revision: ++shareRevision })
+        .catch((error) => console.warn('[soulseek] sharing', error));
+    });
   })().catch((e) => {
     started = null;
     throw e;
@@ -169,6 +176,7 @@ export async function connectSoulseek(force = false): Promise<SoulseekStatus> {
           password: now.soulseek_password,
           port: now.soulseek_port,
           shared: now.soulseek_share ? now.music_directories : [],
+          shareRevision: ++shareRevision,
         });
         useMusicDownloads.setState({ status });
         return status;

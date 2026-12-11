@@ -453,9 +453,9 @@ export function getDb(): Promise<Database> {
     dbPromise = (async () => {
       const db = await Database.load(DB_URL);
       for (const stmt of SCHEMA) await db.execute(stmt);
+      await removeOrphanedMusic(db);
       await migrate(db);
       await retireWebChannels(db);
-      await removeOrphanedMusic(db);
       await migratePins(db);
       await migrateSecrets(db);
       await db.execute('PRAGMA foreign_keys = ON');

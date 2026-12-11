@@ -207,6 +207,7 @@ export interface RemoteStream {
 
 /** A file prepared on the PC for saving in the browser. */
 export interface RemoteDownload {
+  videoFormat?: string;
   token: string;
   mediaVersion?: string;
   sourceVersion?: string;

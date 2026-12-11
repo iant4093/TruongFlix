@@ -27,6 +27,7 @@ import { idbStore, type OfflineStore } from './offlineStore';
 import { errorMessage } from '../lib/errors';
 import { PROFILE_LOCKED } from './types';
 import { requireOfflineShell } from './offlineShell';
+import { browserVideoFormats } from './videoFormats';
 
 const RETRIES = 5;
 const STATUS_POLL_MS = 2000;
@@ -43,6 +44,7 @@ export interface EngineDeps {
   onChange: (item: OfflineItem) => void;
   signal: AbortSignal;
   chunkBytes?: number;
+  formats?: string[];
 }
 
 const abortError = () => new DOMException('Download paused', 'AbortError');
@@ -105,7 +107,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
       : await deps.api<RemoteDownload>('/download', {
           timeout: 190_000,
           signal,
-          body: { profile: item.profile, key: item.profileKey, type: item.type, id: item.mediaId, quality: item.requested, generation: item.generation, operation },
+          body: { profile: item.profile, key: item.profileKey, type: item.type, id: item.mediaId, quality: item.requested, generation: item.generation, operation, formats: deps.formats },
         });
   } catch (e) {
     if (!reused && (signal.aborted || !(e instanceof ApiStatusError) || e.status >= 500)) {
@@ -120,6 +122,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
   // `stop` ends the PC's side for good (done, failed); `hold` is for a pause that will be resumed: a
   // conversion is kept for the next try (a plain file costs the PC nothing to start again).
   const stop = () => void deps.api('/stop', { body: { token: dl.token } }).catch(() => {});
+  if (dl.videoFormat && deps.formats && !deps.formats.includes(dl.videoFormat)) {
+    stop();
+    return save({ state: 'failed', error: 'This browser cannot play the downloaded video format.' });
+  }
   const hold = () => (dl.mode === 'convert' ? undefined : stop());
   try {
     if (signal.aborted && !reused) stop();
@@ -410,6 +416,7 @@ function pump() {
         },
         signal: ctrl.signal,
         chunkBytes: CHUNK_BYTES,
+        formats: browserVideoFormats(),
       }).then(() => {}, async (error) => {
         if (!isAbort(error)) console.warn('[offline]', error);
         const latest = await owned.get(next.id).catch(() => undefined);

@@ -72,7 +72,7 @@ function fakeRust() {
 }
 
 beforeEach(() => {
-  conn = memoryDb();
+  conn = memoryDb([1, 2]);
   vi.resetModules();
   vi.mocked(invoke).mockReset();
   disk.clear();

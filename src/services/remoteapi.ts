@@ -41,6 +41,7 @@ import {
   releaseStream,
   resolveQuality,
   streamUrl,
+  videoFormat,
   type QualityChoices,
 } from './streaming';
 import { estimateBytes, isQualityLevel, isQualityRes, QUALITY_LEVELS, resLabel, type Quality } from '../lib/quality';
@@ -192,6 +193,19 @@ function parseQuality(v: unknown): Partial<Quality> | undefined {
   return { res: q.res, level: q.level };
 }
 
+const legacyFormats = ['mp4:h264', 'mp4:h264:aac', 'mp4:h264:mp3'];
+function parseFormats(value: unknown): string[] {
+  const formats = typeof value === 'string' ? value.split(',') : value;
+  if (!Array.isArray(formats)) return legacyFormats;
+  return formats.filter((format) => typeof format === 'string' && /^(mp4|webm):(h264|vp9|av1)(:(aac|mp3|opus|vorbis))?$/.test(format)).slice(0, 40);
+}
+
+function requireConversionSupport(formats: string[], options: { format: string }) {
+  if (options.format !== 'direct' && !formats.includes('mp4:h264:aac')) {
+    throw new ApiError(409, 'This browser cannot play the video format this PC can provide.');
+  }
+}
+
 function parseType(v: unknown): 'movie' | 'episode' {
   if (v === 'movie' || v === 'episode') return v;
   throw new ApiError(400, 'Unknown title type');
@@ -230,6 +244,7 @@ function samePermissions(before: Profile, after: Profile | undefined) {
 }
 
 function revokeProfile(profile: number) {
+  void invoke('music_revoke_private_cover_grants', { profile }).catch(() => {});
   for (const [token, s] of sessions) if (s.profile === profile) stopStream(token);
   for (const [session, pending] of preparingStreams) {
     for (const [kind, grant] of pending) if (grant.profile === profile) {
@@ -494,7 +509,9 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   });
   const cast = item.cast.filter((c) => !c.job);
   const crew = item.cast.filter((c) => c.job === 'Director' || c.job === 'Creator');
-  const parts = item.kind === 'movie' && item.collectionId ? items.filter((i) => i.kind === 'movie' && i.collectionId === item.collectionId) : [];
+  const candidates = useLibraryStore.getState().allItems.filter((candidate) => allowedForMaturity(candidate, profile.maturity));
+  const related = (candidate: MediaItem) => lite(candidate, { myList: false, watched: false });
+  const parts = item.kind === 'movie' && item.collectionId ? candidates.filter((i) => i.kind === 'movie' && i.collectionId === item.collectionId) : [];
   const ratings: Record<number, number> = {};
   for (const [season, r] of Object.entries(item.imdbSeasons ?? {})) if (r?.rating) ratings[Number(season)] = r.rating;
   return {
@@ -505,8 +522,8 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
     people: cast.slice(0, 16).map((c) => ({ name: c.name, role: c.character || null, photo: c.profile_path ?? null })),
     crew: crew.map((c) => ({ name: c.name, role: c.job ?? null, photo: c.profile_path ?? null })),
     seasonRatings: ratings,
-    similar: similarTo(item, items).map((i) => lite(i)),
-    collection: parts.length > 1 ? { name: item.collectionName ?? 'Collection', items: parts.sort((a, b) => (a.year ?? 0) - (b.year ?? 0)).map((i) => lite(i)) } : null,
+    similar: similarTo(item, candidates).map(related),
+    collection: parts.length > 1 ? { name: item.collectionName ?? 'Collection', items: parts.sort((a, b) => (a.year ?? 0) - (b.year ?? 0)).slice(0, 24).map(related) } : null,
   };
 }
 
@@ -526,6 +543,7 @@ interface PlayOptions {
   subStyle?: Partial<RemoteSubStyle>;
   quality?: Partial<Quality>;
   operation?: string;
+  formats: string[];
 }
 
 const TOO_MANY = 'Too many devices are watching or downloading right now. Stop on another device and try again.';
@@ -596,15 +614,17 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
   const defaultAid = defaultAudio?.id ?? null;
   const needsConversion = chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
-  const choices = qualityChoices(row, needsConversion);
+  const choices = qualityChoices(row, needsConversion, opts.formats);
   const quality = resolveQuality(opts.quality, choices);
   const plan = planStream(row, 'browser', {
+    formats: opts.formats,
     aid: chosenAid,
     defaultAid,
     sid: chosenSid,
     subStyle: mpvSubStyle,
     quality,
   });
+  requireConversionSupport(opts.formats, plan);
   if (chosenSid === registeredId && registered) {
     plan.sid = null;
     plan.subtitle_file = registered;
@@ -673,11 +693,12 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 }
 
 /** The quality choices for one title (for the download picker). */
-async function qualities(profile: Profile, type: 'movie' | 'episode', id: number): Promise<RemoteQualities> {
+async function qualities(profile: Profile, type: 'movie' | 'episode', id: number, formats: string[]): Promise<RemoteQualities> {
   const { movies, episodes, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
-  const choices = qualityChoices(row);
+  const hasSubtitles = Boolean(await db.getSelectedSubtitlePath(type, id)) || Boolean(parseMediaInfo(row.media_info)?.subs.some((track) => track.forced));
+  const choices = qualityChoices(row, hasSubtitles, formats);
   return { options: qualityOptions(row, choices), default: choices.default };
 }
 
@@ -685,7 +706,7 @@ async function qualities(profile: Profile, type: 'movie' | 'episode', id: number
  * Prepares a title for saving in the browser: the file itself when browsers play it as it is,
  * otherwise an MP4 the PC converts first. Same rating, limit and device checks as playback.
  */
-async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, operation: string | undefined, check: () => void, holdSource: HoldStreamSource): Promise<RemoteDownload> {
+async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, operation: string | undefined, formats: string[], check: () => void, holdSource: HoldStreamSource): Promise<RemoteDownload> {
   rateLimit(caller, 'download', 10, 60_000);
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
@@ -706,7 +727,20 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   }
   check();
 
-  const { options, quality } = planDownload(row, requested);
+  const style = subtitleOptions(useLibraryStore.getState().settings.subtitle_style);
+  const subtitlePath = await db.getSelectedSubtitlePath(type, id);
+  let subtitleId: number | null = null;
+  if (subtitlePath) {
+    const [exists] = await invoke<boolean[]>('check_paths', { paths: [subtitlePath] }).catch(() => []);
+    if (!exists) throw new ApiError(409, 'The selected subtitles are unavailable. Choose them again on the PC before downloading.');
+  } else if (parseMediaInfo(row.media_info)?.subs.some((track) => track.forced)) {
+    const tracks = (await probeStream(row.file_path).catch(() => null))?.subs ?? [];
+    subtitleId = tracks.find((track) => track.forced && (track.selected || track.default))?.id ?? tracks.find((track) => track.forced)?.id ?? null;
+    if (subtitleId == null) throw new ApiError(409, 'The PC couldn’t read the forced subtitles for this video.');
+  }
+  check();
+  const { options, quality } = planDownload(row, requested, formats, { sid: subtitleId, path: subtitlePath, style });
+  requireConversionSupport(formats, options);
   const token = await registerStream(row.file_path, options, caller.session);
   let path: string;
   try {
@@ -728,6 +762,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
     url: path,
     mode: convert ? 'convert' : 'file',
     mime: convert ? 'video/mp4' : mimeFor(row.file_path),
+    videoFormat: convert ? 'mp4:h264:aac' : videoFormat(row.file_path, parseMediaInfo(row.media_info)) ?? undefined,
     quality,
     itemKey,
     title: titleText,
@@ -1036,16 +1071,17 @@ export async function route(caller: Caller, method: string, path: string, query:
       sid: body.sid != null ? Number(body.sid) : undefined,
       subStyle: (body.subStyle as Partial<RemoteSubStyle> | undefined) ?? undefined,
       quality: parseQuality(body.quality),
+      formats: parseFormats(body.formats),
       operation,
     }, check, holdSource));
   }
   if (method === 'POST' && path === '/play/cancel') return cancelPreparation(caller, 'play', body.operation);
-  if (method === 'GET' && path === '/qualities') return qualities(p(), parseType(query.type), Number(query.id));
+  if (method === 'GET' && path === '/qualities') return qualities(p(), parseType(query.type), Number(query.id), parseFormats(query.formats));
   if (method === 'POST' && path === '/download') {
     await assertLibrary(body.generation);
     const profile = p();
     const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
-    return withStreamSlot(caller, profile, 'download', operation, (check, holdSource) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), operation, check, holdSource));
+    return withStreamSlot(caller, profile, 'download', operation, (check, holdSource) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), operation, parseFormats(body.formats), check, holdSource));
   }
   if (method === 'POST' && path === '/download/cancel') return cancelPreparation(caller, 'download', body.operation);
   if (method === 'GET' && path === '/download/status') {
@@ -1148,8 +1184,19 @@ export async function initRemoteApi() {
   });
 }
 
+let markedPrivateCovers: Promise<void> | null = null;
+
 /** Applies the browser-access setting to the media server (at launch and when it changes). */
 export async function applyRemoteAccess(requestedPort?: number) {
+  if (useLibraryStore.getState().settings.remote_access) {
+    markedPrivateCovers ??= import('./musicdb').then((music) => music.privateCoverNames())
+      .then((names) => names.length ? invoke<void>('music_mark_private_covers', { names }) : undefined)
+      .catch((error) => {
+        markedPrivateCovers = null;
+        throw error;
+      });
+    await markedPrivateCovers;
+  }
   const { settings, updateSettings } = useLibraryStore.getState();
   let code = settings.remote_code;
   if (settings.remote_access && !/^\d{6}$/.test(code)) {

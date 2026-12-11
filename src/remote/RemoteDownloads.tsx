@@ -7,6 +7,7 @@ import { errorMessage } from '../lib/errors';
 import { QUALITY_LEVELS, levelLabel, qualityLabel, type Quality } from '../lib/quality';
 import { api, qs } from './api';
 import { deleteDownload, pauseDownload, resumeDownload, saveForOffline, storageInfo, useOfflineItems, useOfflineStorageBlocked } from './offline';
+import { browserVideoFormats } from './videoFormats';
 import { downloadFraction, downloadId, statusText, type OfflineItem, type SpaceEstimate } from './offlineLogic';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { RemoteProfile, RemoteQualities } from './types';
@@ -34,7 +35,7 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api<RemoteQualities>(`/qualities${qs({ profile: who.id, key: who.key, type: target.type, id: target.id })}`)
+    api<RemoteQualities>(`/qualities${qs({ profile: who.id, key: who.key, type: target.type, id: target.id, formats: browserVideoFormats().join(',') })}`)
       .then((d) => {
         setData(d);
         const saved = savedQuality('download');

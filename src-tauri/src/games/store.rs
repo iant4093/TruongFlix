@@ -85,13 +85,25 @@ pub async fn setting(app: &AppHandle, key: &str) -> Result<Option<String>, Strin
 /// Where a torrent was saved, when it is still recorded.
 pub async fn torrent_save_path(app: &AppHandle, info_hash: &str) -> Result<Option<String>, String> {
     let mut db = connect(app, true).await?;
-    let value: Option<String> = sqlx::query_scalar("SELECT save_path FROM torrents WHERE lower(info_hash) = ?")
+    let value: Option<String> = sqlx::query_scalar("SELECT COALESCE(
+        (SELECT save_path FROM torrents WHERE info_hash = ?1),
+        (SELECT path FROM games_installer_locations WHERE info_hash = ?1)
+    )")
         .bind(info_hash.to_ascii_lowercase())
-        .fetch_optional(&mut db)
+        .fetch_one(&mut db)
         .await
         .map_err(|e| e.to_string())?;
     let _ = db.close().await;
     Ok(text(value))
+}
+
+pub async fn retain_installer_location(app: &AppHandle, hash: &str) -> Result<(), String> {
+    let mut db = connect(app, false).await?;
+    sqlx::query("INSERT INTO games_installer_locations (info_hash, path)
+        SELECT info_hash, save_path FROM torrents WHERE info_hash = ? AND purpose = 'game'
+        ON CONFLICT(info_hash) DO UPDATE SET path = excluded.path")
+        .bind(hash).execute(&mut db).await.map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 /// Recorded installation folders keep installer and uninstall cleanup scoped to the right files.

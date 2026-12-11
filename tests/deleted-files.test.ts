@@ -85,7 +85,7 @@ function fakeRust() {
 }
 
 beforeEach(async () => {
-  conn = memoryDb();
+  conn = memoryDb([1, 2]);
   vi.resetModules();
   disk.folders.clear();
   disk.songs.clear();

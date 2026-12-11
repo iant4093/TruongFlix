@@ -432,7 +432,32 @@ fn store_playlist_cover(dir: PathBuf, data: &[u8]) -> Result<String, String> {
     if image_ext(data, None).is_none() {
         return Err("Pick a JPEG, PNG, WebP or GIF picture".into());
     }
-    ArtCache::new(dir).store(data, None).ok_or_else(|| "Couldn’t save the picture".to_string())
+    let mut cache = ArtCache::new(dir.clone());
+    // Namespace playlist covers separately from an identical public album picture.
+    cache.key[0] ^= 0x80;
+    let name = cache.store(data, None).ok_or("Couldn’t save the picture")?;
+    mark_private_covers(&dir, &[name.clone()]).map_err(|error| error.to_string())?;
+    Ok(name)
+}
+
+pub(crate) fn private_cover_marker(dir: &Path, name: &str) -> PathBuf {
+    dir.join(".private").join(name)
+}
+
+fn mark_private_covers(dir: &Path, names: &[String]) -> std::io::Result<()> {
+    if names.is_empty() { return Ok(()) }
+    std::fs::create_dir_all(dir.join(".private"))?;
+    for name in names.iter().filter(|name| valid_art_name(name)) {
+        std::fs::OpenOptions::new().create(true).append(true).open(private_cover_marker(dir, name))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn music_mark_private_covers(app: AppHandle, names: Vec<String>) -> Result<(), String> {
+    let dir = art_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || mark_private_covers(&dir, &names))
+        .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
 }
 
 /// Artwork a playlist reader returned: a public https address (never this computer or the local

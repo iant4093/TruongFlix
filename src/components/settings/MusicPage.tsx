@@ -124,7 +124,7 @@ function SoulseekSettings() {
       setBusy(false);
     }
   };
-  // Changing sharing or the port applies at the next login; reconnect now when online.
+  // A changed listening port takes effect when the socket is opened again.
   const reconnectAfter = async (patch: Parameters<typeof updateSettings>[0]) => {
     await updateSettings(patch);
     if (useMusicDownloads.getState().status.state === 'online') await connectSoulseek(true).catch((e) => setError(errorMessage(e)));
@@ -175,7 +175,7 @@ function SoulseekSettings() {
         label="Share my music folders"
         description="Lets other Soulseek users download from your music folders, as the network expects. Off: you only download (some users may make you wait longer)."
         checked={settings.soulseek_share}
-        onChange={(soulseek_share) => void reconnectAfter({ soulseek_share })}
+        onChange={(soulseek_share) => void updateSettings({ soulseek_share })}
       />
       <Row label="Listening port" description="Other users connect to you here; TruongFlix opens it on your router by itself while you’re signed in. 0 turns listening off.">
         <NumberField value={settings.soulseek_port} min={0} max={65535} empty={2234} label="Soulseek listening port" className={`${INPUT} w-24 text-right tabular-nums`} onCommit={(soulseek_port) => void reconnectAfter({ soulseek_port })} />

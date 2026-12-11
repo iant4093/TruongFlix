@@ -32,6 +32,7 @@ import { QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quali
 import { savedQuality, saveQuality } from './qualityPref';
 import type { OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
+import { browserVideoFormats } from './videoFormats';
 import WatchTogether from './WatchTogether';
 import { setVideoOwnsMediaSession } from '../music/player';
 
@@ -233,6 +234,7 @@ export default function RemotePlayer({
             body: {
               ...base,
               operation,
+              formats: browserVideoFormats(),
               type: target.type,
               id: target.id,
               start: opts.start,

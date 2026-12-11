@@ -168,10 +168,10 @@ struct Login {
     username: String,
     password: String,
     port: u16,
-    shared: Vec<String>,
 }
 
 static LOGIN: Mutex<Option<Login>> = Mutex::new(None);
+static SHARED_FOLDERS: Mutex<(u64, Vec<String>)> = Mutex::new((0, Vec::new()));
 
 /// Bumped by every login and disconnect the user makes, so an automatic reconnect that finishes
 /// after one of those doesn't override it.
@@ -199,7 +199,7 @@ fn log_in(login: &Login) -> Result<(Client, bool), String> {
             server_address: server_address(),
             enable_listen: listen && login.port != 0,
             listen_port: login.port,
-            shared_directories: login.shared.clone(),
+            shared_directories: Vec::new(),
             accept_children: false,
             version: ClientVersion::default(),
         });
@@ -244,27 +244,45 @@ pub fn close_on_exit() {
 }
 
 /// Makes `client` the session and starts watching it.
-fn go_online(app: &AppHandle, client: Client) -> Status {
+fn go_online(app: &AppHandle, client: Client, generation: u64, login: Option<Login>) -> Result<Status, String> {
     let client = Arc::new(client);
-    *SESSION.lock().unwrap() = Some(client.clone());
+    {
+        let mut session = SESSION.lock().unwrap();
+        if GENERATION.load(Ordering::SeqCst) != generation {
+            return Err("Soulseek sign-in was replaced.".into());
+        }
+        if let Some(login) = login {
+            *LOGIN.lock().unwrap() = Some(login);
+        }
+        open_port(&client);
+        *session = Some(client.clone());
+    }
+    let (revision, shared) = SHARED_FOLDERS.lock().unwrap().clone();
+    let updating = client.clone();
+    std::thread::spawn(move || {
+        let _ = updating.set_shared_directories_at(shared, revision);
+    });
     let online = Status { state: "online", username: client.username().to_string(), message: String::new() };
     set_status(app, online.clone());
-    watch_session(app.clone(), client);
-    online
+    watch_session(app.clone(), client, generation);
+    Ok(online)
 }
 
 /// Logs in (replacing any session). `port` is where other users connect to us (0: don't listen;
 /// downloads then only work through the server's relayed connections). `shared` folders are
 /// offered to other users; empty shares nothing.
 #[tauri::command]
-pub async fn slsk_connect(app: AppHandle, username: String, password: String, port: u16, shared: Vec<String>) -> Result<Status, String> {
+pub async fn slsk_connect(app: AppHandle, username: String, password: String, port: u16, shared: Vec<String>, share_revision: u64) -> Result<Status, String> {
     if !valid_username(&username) {
         return Err("Soulseek usernames are 1–30 letters, digits or symbols, without spaces at either end.".into());
     }
     if password.is_empty() {
         return Err("Enter your Soulseek password.".into());
     }
-    let shared: Vec<String> = shared.into_iter().filter(|d| Path::new(d).is_dir()).collect();
+    {
+        let mut folders = SHARED_FOLDERS.lock().unwrap();
+        if share_revision >= folders.0 { *folders = (share_revision, shared); }
+    }
     if let Ok(dir) = tauri::Manager::path(&app).app_log_dir() {
         if std::fs::create_dir_all(&dir).is_ok() {
             *LOG_FILE.lock().unwrap() = Some(dir.join("soulseek.log"));
@@ -274,18 +292,21 @@ pub async fn slsk_connect(app: AppHandle, username: String, password: String, po
         matching::remember_dropped_in(dir.join("soulseek-dropped.json"));
         router::remember_in(dir);
     }
-    let login = Login { username: username.clone(), password, port, shared };
+    let login = Login { username: username.clone(), password, port };
     let handle = app.clone();
-    GENERATION.fetch_add(1, Ordering::SeqCst);
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn_blocking(move || {
-        SESSION.lock().unwrap().take();
+        if GENERATION.load(Ordering::SeqCst) != generation {
+            return Err("Soulseek sign-in was replaced.".into());
+        }
+        if let Some(previous) = SESSION.lock().unwrap().take() {
+            let _ = previous.set_shared_directories_at(Vec::new(), u64::MAX);
+        }
         set_status(&handle, Status { state: "connecting", username: username.clone(), message: String::new() });
         match log_in(&login) {
             Ok((client, _)) => {
-                note(format!("Logged in (listening on port {}, sharing {} folders)", client.listen_port().unwrap_or(0), login.shared.len()));
-                open_port(&client);
-                *LOGIN.lock().unwrap() = Some(login);
-                Ok(go_online(&handle, client))
+                note(format!("Logged in (listening on port {})", client.listen_port().unwrap_or(0)));
+                go_online(&handle, client, generation, Some(login))
             }
             Err(message) => {
                 note(format!("Login failed: {message}"));
@@ -298,9 +319,24 @@ pub async fn slsk_connect(app: AppHandle, username: String, password: String, po
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn slsk_set_sharing(shared: Vec<String>, revision: u64) -> Result<(), String> {
+    {
+        let mut folders = SHARED_FOLDERS.lock().unwrap();
+        if revision <= folders.0 { return Ok(()) }
+        *folders = (revision, shared.clone());
+    }
+    let session = SESSION.lock().unwrap().clone();
+    if let Some(session) = session {
+        tauri::async_runtime::spawn_blocking(move || session.set_shared_directories_at(shared, revision).map_err(|error| error.to_string()))
+            .await.map_err(|error| error.to_string())??;
+    }
+    Ok(())
+}
+
 /// Watches the session. When the server drops the connection, the app logs in again by itself
 /// (a few times, waiting longer each time); when the account logs in somewhere else, it stops.
-fn watch_session(app: AppHandle, client: Arc<Client>) {
+fn watch_session(app: AppHandle, client: Arc<Client>, generation: u64) {
     let mut told = false;
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -314,11 +350,20 @@ fn watch_session(app: AppHandle, client: Arc<Client>) {
             }
         }
         let current = SESSION.lock().unwrap().as_ref().is_some_and(|c| Arc::ptr_eq(c, &client));
-        if !current {
+        if !current || GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }
         let Some(loss) = client.session_loss() else { continue };
-        SESSION.lock().unwrap().take();
+        let previous = {
+            let mut session = SESSION.lock().unwrap();
+            if !session.as_ref().is_some_and(|current| Arc::ptr_eq(current, &client)) {
+                return;
+            }
+            session.take()
+        };
+        if let Some(previous) = previous {
+            let _ = previous.set_shared_directories_at(Vec::new(), u64::MAX);
+        }
         note(format!("Connection lost: {loss}"));
         let username = client.username().to_string();
         if matches!(loss, soulseek_rs::SessionLoss::Displaced) {
@@ -326,7 +371,6 @@ fn watch_session(app: AppHandle, client: Arc<Client>) {
             return;
         }
         let login = LOGIN.lock().unwrap().clone().filter(|l| l.username == username);
-        let generation = GENERATION.load(Ordering::SeqCst);
         // Someone signed in again (or out) since: theirs wins.
         let superseded = || GENERATION.load(Ordering::SeqCst) != generation || SESSION.lock().unwrap().is_some();
         if let Some(login) = login {
@@ -345,8 +389,7 @@ fn watch_session(app: AppHandle, client: Arc<Client>) {
                         }
                         note("Reconnected");
                         router::network_ok();
-                        open_port(&fresh);
-                        go_online(&app, fresh);
+                        let _ = go_online(&app, fresh, generation, None);
                         return;
                     }
                     Err(e) => {
@@ -379,8 +422,10 @@ fn watch_session(app: AppHandle, client: Arc<Client>) {
 #[tauri::command]
 pub fn slsk_disconnect(app: AppHandle) {
     GENERATION.fetch_add(1, Ordering::SeqCst);
+    if let Some(previous) = SESSION.lock().unwrap().take() {
+        let _ = previous.set_shared_directories_at(Vec::new(), u64::MAX);
+    }
     LOGIN.lock().unwrap().take();
-    SESSION.lock().unwrap().take();
     std::thread::spawn(router::close);
     // Signing out stops what's running too (each job holds its own handle to the session).
     if let Some(jobs) = JOBS.lock().unwrap().as_ref() {

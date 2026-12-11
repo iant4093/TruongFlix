@@ -48,7 +48,7 @@ const post = (path: string, body: Record<string, unknown>, caller = A) => remote
 const base = { file_size: 1, mtime: 1, album_artist: null, genre: null, track_no: null, track_total: null, disc_no: null, disc_total: null, year: null, duration: 180, sample_rate: null, bit_depth: null, bitrate: null, channels: 2, cover: null, lyrics_source: null, error: null };
 
 beforeEach(async () => {
-  conn = memoryDb();
+  conn = memoryDb([1, 2, 3]);
   vi.resetModules();
   streamCount = 0;
   mdb = await import('../src/services/musicdb');
@@ -125,6 +125,19 @@ describe('/api/music', () => {
     expect(((await get('/music/library', { profile: '1' })) as import('../src/music/types').MusicLibrary).playlists).toEqual([]);
   });
 
+  it('gives private playlist covers to the owning profile through its browser grant', async () => {
+    const picture = `${'a'.repeat(32)}.jpg`;
+    const playlist = await mdb.createPlaylist(1, 'Private');
+    await mdb.setPlaylistCover(1, playlist.id, picture);
+    vi.mocked(core.invoke).mockImplementation(async (cmd: string) => cmd === 'music_private_cover_grant' ? 'cover-grant' : null);
+    const library = await get('/music/library', { profile: '1' }) as import('../src/music/types').MusicLibrary;
+    expect(library.playlists[0].cover).toBe(`private/cover-grant/${picture}`);
+    await expect(get('/music/private-cover-check', { profile: '1', name: picture })).resolves.toEqual({ ok: true });
+    await expect(get('/music/private-cover-check', { profile: '2', name: picture }, B)).rejects.toMatchObject({ status: 404 });
+    await mdb.setPlaylistCover(1, playlist.id, null);
+    await expect(get('/music/private-cover-check', { profile: '1', name: picture })).rejects.toMatchObject({ status: 404 });
+  });
+
   it('sets a playlist’s description and cover, for this profile only', async () => {
     const p = (await post('/music/playlists/create', { profile: 1, name: 'Mix' })) as import('../src/music/types').MusicPlaylist;
     expect(p).toMatchObject({ description: '', cover: null, customCover: false });
@@ -132,10 +145,10 @@ describe('/api/music', () => {
     await expect(post('/music/playlists/description', { profile: 2, id: p.id, description: 'Mine' }, B)).rejects.toMatchObject({ status: 404 });
 
     const art = `${'c'.repeat(32)}.png`;
-    vi.mocked(core.invoke).mockImplementation(async (cmd: string) => (cmd === 'music_cover_store' ? art : null));
+    vi.mocked(core.invoke).mockImplementation(async (cmd: string) => (cmd === 'music_cover_store' ? art : cmd === 'music_private_cover_grant' ? 'cover-grant' : null));
     // The browser sends the picture's bytes as base64.
     const png = [0x89, 0x50, 0x4e, 0x47, 1, 2];
-    expect(await post('/music/playlists/cover', { profile: 1, id: p.id, image: btoa(String.fromCharCode(...png)) })).toEqual({ cover: art, customCover: true });
+    expect(await post('/music/playlists/cover', { profile: 1, id: p.id, image: btoa(String.fromCharCode(...png)) })).toEqual({ cover: `private/cover-grant/${art}`, customCover: true });
     expect(vi.mocked(core.invoke)).toHaveBeenCalledWith('music_cover_store', { data: png });
     // Another profile's playlist: refused before anything is saved.
     vi.mocked(core.invoke).mockClear();
@@ -144,12 +157,12 @@ describe('/api/music', () => {
     await expect(post('/music/playlists/cover', { profile: 1, id: p.id, image: 42 })).rejects.toMatchObject({ status: 400 });
     vi.mocked(core.invoke).mockImplementation(async (cmd: string) => {
       if (cmd === 'music_cover_store') throw 'Pick a JPEG, PNG, WebP or GIF picture';
-      return null;
+      return cmd === 'music_private_cover_grant' ? 'cover-grant' : null;
     });
     await expect(post('/music/playlists/cover', { profile: 1, id: p.id, image: btoa('<html>') })).rejects.toMatchObject({ status: 400 });
 
     let lib = (await get('/music/library', { profile: '1' })) as import('../src/music/types').MusicLibrary;
-    expect(lib.playlists[0]).toMatchObject({ description: 'Songs for the drive', cover: art, customCover: true });
+    expect(lib.playlists[0]).toMatchObject({ description: 'Songs for the drive', cover: `private/cover-grant/${art}`, customCover: true });
     expect(await post('/music/playlists/cover', { profile: 1, id: p.id, image: null })).toEqual({ cover: null, customCover: false });
     expect(await post('/music/playlists/description', { profile: 1, id: p.id, description: '' })).toEqual({ description: '' });
     lib = (await get('/music/library', { profile: '1' })) as import('../src/music/types').MusicLibrary;

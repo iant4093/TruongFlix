@@ -510,6 +510,7 @@ pub struct ClientContext {
     pub shares: Arc<Shares>,
     /// The directories the current share index was built from.
     pub shared_directories: Vec<String>,
+    share_revision: u64,
     /// Peer listen addresses learned from GetPeerAddress responses.
     peer_addresses: HashMap<String, (String, u32)>,
     /// Peer messages waiting for a control connection to that peer, and
@@ -846,6 +847,28 @@ impl Client {
     /// # Errors
     /// Returns [`SoulseekRs::NotConnected`] if the client is not connected.
     pub fn set_shared_directories(&self, dirs: Vec<String>) -> Result<()> {
+        let revision = self.context.read_safe()?.share_revision.saturating_add(1);
+        self.set_shared_directories_at(dirs, revision)
+    }
+
+    /// Applies a sharing revision, withdrawing the previous shares before a slow rescan.
+    pub fn set_shared_directories_at(&self, dirs: Vec<String>, revision: u64) -> Result<()> {
+        {
+            let mut ctx = self.context.write_safe()?;
+            if revision <= ctx.share_revision {
+                return Ok(());
+            }
+            ctx.share_revision = revision;
+            ctx.shares = Arc::new(Shares::empty());
+            ctx.shared_directories.clear();
+            ctx.uploads.clear();
+            ctx.pending_serves.clear();
+            ctx.brokered_uploads.clear();
+            ctx.upload_queue.clear();
+            for upload in ctx.active_uploads.values() {
+                upload.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         let roots: Vec<std::path::PathBuf> = dirs
             .iter()
             .filter(|dir| !dir.trim().is_empty())
@@ -866,6 +889,9 @@ impl Client {
         let file_count = shares.file_count();
         {
             let mut ctx = self.context.write_safe()?;
+            if ctx.share_revision != revision {
+                return Ok(());
+            }
             ctx.shares = Arc::new(shares);
             ctx.shared_directories = dirs;
         }

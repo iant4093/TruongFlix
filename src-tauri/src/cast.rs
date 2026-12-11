@@ -581,8 +581,13 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
 
     let mut media_session: Option<i64> = None;
     let (mut last_poll, mut last_ping) = (Instant::now(), Instant::now());
+    let mut last_status = Instant::now();
     let mut last_time = media.start;
     loop {
+        let status_deadline = if media_session.is_some() { 15 } else { 30 };
+        if last_status.elapsed() > Duration::from_secs(status_deadline) {
+            return fail(&app, "The Chromecast stopped reporting playback status".into());
+        }
         // Commands from the app.
         match rx.try_recv() {
             Ok(cmd) => {
@@ -622,8 +627,16 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                 }
                 match msg["type"].as_str() {
                     Some("MEDIA_STATUS") => {
-                        if let Some(st) = msg["status"].as_array().and_then(|s| s.first()) {
-                            media_session = st["mediaSessionId"].as_i64().or(media_session);
+                        if let Some(st) = msg["status"].as_array().and_then(|entries| entries.iter()
+                            .find(|st| st["mediaSessionId"].as_i64().is_some_and(|id| media_session.is_none_or(|current| current == id))))
+                        {
+                            if let Some(content) = st["media"]["contentId"].as_str().filter(|value| !value.is_empty()) {
+                                if content != media.url {
+                                    emit(&app, "idle", last_time, media.duration, Some("Another video started on the TV".into()));
+                                    return;
+                                }
+                            }
+                            media_session = st["mediaSessionId"].as_i64();
                             last_time = st["currentTime"].as_f64().unwrap_or(last_time);
                             let duration = st["media"]["duration"].as_f64().filter(|d| *d > 0.0).unwrap_or(media.duration);
                             let state = match st["playerState"].as_str() {
@@ -632,11 +645,13 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                                 Some("BUFFERING") | Some("LOADING") => "buffering",
                                 Some("IDLE") if st["idleReason"] == "FINISHED" => "ended",
                                 Some("IDLE") if st["idleReason"] == "ERROR" => "error",
-                                _ => "idle",
+                                Some("IDLE") => "idle",
+                                _ => continue,
                             };
+                            last_status = Instant::now();
                             let message = (state == "error").then(|| "The Chromecast couldn’t play this video".to_string());
                             emit(&app, state, last_time, duration, message);
-                            if state == "ended" || state == "error" {
+                            if matches!(state, "ended" | "error" | "idle") {
                                 return;
                             }
                         }
@@ -695,6 +710,12 @@ fn parse_hms(s: &str) -> f64 {
     }
 }
 
+fn owns_dlna_track(position: Option<&str>, expected: &str) -> bool {
+    position.and_then(|body| tag(body, "TrackURI"))
+        .filter(|url| !url.is_empty() && !url.eq_ignore_ascii_case("NOT_IMPLEMENTED"))
+        .is_none_or(|url| url == expected || url == xml_escape(expected))
+}
+
 async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: mpsc::Receiver<Command>) {
     let Some(av) = device.av_transport.clone() else { return emit(&app, "error", 0.0, 0.0, Some("This TV can’t be controlled".into())) };
     let didl = format!(
@@ -724,10 +745,21 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
 
     let started = Instant::now();
     let (mut played, mut sought, mut last_time) = (false, media.start <= 1.0, media.start);
+    let mut seeks = 0;
+    let mut seek_sent: Option<Instant> = None;
     let mut unanswered = 0u32;
     loop {
+        let position = soap(&av, "AVTransport", "GetPositionInfo", "<InstanceID>0</InstanceID>").await.ok();
+        if !owns_dlna_track(position.as_deref(), &media.url) {
+            return emit(&app, "idle", last_time, media.duration, Some("Another video started on the TV".into()));
+        }
         // Commands.
-        while let Ok(cmd) = rx.try_recv() {
+        loop {
+            let cmd = match rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => break,
+            };
             let res = match cmd {
                 Command::Play => soap(&av, "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>").await,
                 Command::Pause => soap(&av, "AVTransport", "Pause", "<InstanceID>0</InstanceID>").await,
@@ -747,12 +779,8 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                 emit(&app, if played { "paused" } else { "buffering" }, last_time, media.duration, Some(e));
             }
         }
-        if matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
-            return;
-        }
         // Status.
         let transport = soap(&av, "AVTransport", "GetTransportInfo", "<InstanceID>0</InstanceID>").await.ok();
-        let position = soap(&av, "AVTransport", "GetPositionInfo", "<InstanceID>0</InstanceID>").await.ok();
         let state = transport.as_deref().and_then(|x| tag(x, "CurrentTransportState")).unwrap_or("").to_string();
         // The TV turned off or left the network mid-film: it stops answering, which used to keep
         // the cast "playing" (and this loop running) until Stop was pressed.
@@ -764,20 +792,28 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
         } else {
             unanswered = 0;
         }
-        if let Some(p) = position.as_deref() {
-            last_time = tag(p, "RelTime").map(parse_hms).unwrap_or(last_time);
-        }
+        let current_time = position.as_deref().and_then(|p| tag(p, "RelTime")).map(parse_hms);
+        if !sought && current_time.is_some_and(|time| time >= media.start - 2.0) { sought = true; }
+        if sought { last_time = current_time.unwrap_or(last_time); }
         let duration = position.as_deref().and_then(|p| tag(p, "TrackDuration")).map(parse_hms).filter(|d| *d > 0.0).unwrap_or(media.duration);
         match state.as_str() {
             "PLAYING" => {
                 played = true;
                 if !sought {
-                    sought = true;
-                    let _ = soap(&av, "AVTransport", "Seek", &format!("<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{}</Target>", hms(media.start))).await;
+                    if seek_sent.is_none_or(|sent| sent.elapsed() >= Duration::from_secs(3)) {
+                        if seeks >= 2 {
+                            return emit(&app, "error", media.start, duration, Some("The TV couldn’t resume at the saved position".into()));
+                        }
+                        seeks += 1;
+                        seek_sent = Some(Instant::now());
+                        let _ = soap(&av, "AVTransport", "Seek", &format!("<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{}</Target>", hms(media.start))).await;
+                    }
+                    emit(&app, "buffering", media.start, duration, None);
+                } else {
+                    emit(&app, "playing", last_time, duration, None);
                 }
-                emit(&app, "playing", last_time, duration, None);
             }
-            "PAUSED_PLAYBACK" => emit(&app, "paused", last_time, duration, None),
+            "PAUSED_PLAYBACK" if sought => emit(&app, "paused", last_time, duration, None),
             "TRANSITIONING" => emit(&app, "buffering", last_time, duration, None),
             "STOPPED" | "NO_MEDIA_PRESENT" if played => {
                 let ended = duration > 0.0 && last_time >= duration - 30.0;
@@ -860,6 +896,7 @@ mod tests {
         std::thread::spawn(move || {
             let started = Instant::now();
             let mut playing_since: Option<Instant> = None;
+            let mut seeked = false;
             for conn in listener.incoming().flatten() {
                 let mut conn = conn;
                 let mut buf = vec![0u8; 16384];
@@ -873,8 +910,11 @@ mod tests {
                     if action == "Play" {
                         playing_since.get_or_insert(Instant::now());
                     }
+                    if action == "Seek" {
+                        seeked = true;
+                    }
                     let state = if playing_since.is_some() { "PLAYING" } else { "STOPPED" };
-                    let rel = playing_since.map(|t| t.elapsed().as_secs() + 600).unwrap_or(0);
+                    let rel = playing_since.map(|t| t.elapsed().as_secs() + if seeked { 600 } else { 0 }).unwrap_or(0);
                     let _ = started;
                     format!("<s:Envelope><s:Body><u:{action}Response><CurrentTransportState>{state}</CurrentTransportState><RelTime>0:{:02}:{:02}</RelTime><TrackDuration>0:20:00</TrackDuration></u:{action}Response></s:Body></s:Envelope>", rel / 60, rel % 60)
                 };

@@ -4,6 +4,7 @@ import * as mdb from './musicdb';
 import { lyricsFor, registerMusicStream, storeCover, StreamRing } from './music';
 import { fromBase64 } from '../music/api';
 import { releaseStream, streamUrl } from './streaming';
+import { invoke } from '@tauri-apps/api/core';
 
 /**
  * `/api/music/…` for the browser app. The profile has already been checked (and unlocked when it
@@ -41,9 +42,18 @@ const notFound = (e: unknown): never => {
 const CODECS = new Set(['mp3', 'flac', 'aac', 'alac', 'vorbis', 'opus', 'wav']);
 
 export async function musicRoute(caller: Caller, profile: Profile, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
+  const grant = () => invoke<string>('music_private_cover_grant', { session: caller.session, profile: profile.id, key: query.key ?? body.key ?? null });
   if (method === 'GET' && path === '/music/library') {
     rateLimit(caller, 'music-library', 30, 60_000);
-    return mdb.loadMusic(profile.id);
+    const library = await mdb.loadMusic(profile.id);
+    if (!library.playlists.some((playlist) => playlist.cover)) return library;
+    const token = await grant();
+    return { ...library, playlists: library.playlists.map((playlist) => playlist.cover
+      ? { ...playlist, cover: `private/${token}/${playlist.cover}` } : playlist) };
+  }
+  if (method === 'GET' && path === '/music/private-cover-check') {
+    if (!(await mdb.ownsPlaylistCover(profile.id, String(query.name ?? '')))) throw new ApiError(404, 'Playlist cover not found');
+    return { ok: true };
   }
   if (method === 'GET' && path === '/music/lyrics') {
     rateLimit(caller, 'music-lyrics', 60, 60_000);
@@ -117,7 +127,8 @@ export async function musicRoute(caller: Caller, profile: Profile, method: strin
           throw new ApiError(400, e instanceof Error ? e.message : String(e));
         });
       }
-      return await mdb.setPlaylistCover(profile.id, playlist, art).catch(notFound);
+      const result = await mdb.setPlaylistCover(profile.id, playlist, art).catch(notFound);
+      return result.cover ? { ...result, cover: `private/${await grant()}/${result.cover}` } : result;
     }
     case '/music/pin':
       rateLimit(caller, 'music-pin', 60, 60_000);

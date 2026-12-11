@@ -2,8 +2,13 @@
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
 /** A real in-memory SQLite database behind the `@tauri-apps/plugin-sql` interface (`$1` params). */
-export function memoryDb() {
+export function memoryDb(profiles: number[] = []) {
   const db = new DatabaseSync(':memory:');
+  if (profiles.length) {
+    db.exec('CREATE TABLE profiles (id INTEGER PRIMARY KEY)');
+    const insert = db.prepare('INSERT INTO profiles VALUES (?)');
+    for (const profile of profiles) insert.run(profile);
+  }
   const sql = (q: string) => q.replace(/\$(\d+)/g, '?$1');
   const values = (params: unknown[]) => params.map((v) => (typeof v === 'boolean' ? Number(v) : v ?? null)) as never[];
   return {
