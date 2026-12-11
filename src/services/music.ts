@@ -162,8 +162,8 @@ export function localApi(artDir: string, owner = useLibraryStore.getState().acti
     createPlaylist: (name, ids = []) => mdb.createPlaylist(profileId(), name, ids),
     renamePlaylist: (id, name) => mdb.renamePlaylist(profileId(), id, name),
     deletePlaylist: (id) => mdb.deletePlaylist(profileId(), id),
-    setPlaylistTracks: async (id, ids) => {
-      await mdb.setPlaylistTracks(profileId(), id, ids);
+    setPlaylistTracks: async (id, ids, expected) => {
+      await mdb.setPlaylistTracks(profileId(), id, ids, undefined, expected);
     },
     addToPlaylist: async (id, ids) => {
       await mdb.addToPlaylist(profileId(), id, ids);

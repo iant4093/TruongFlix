@@ -365,6 +365,15 @@ pub async fn check_paths(paths: Vec<String>) -> Vec<bool> {
     check_files(paths, || false, Path::exists).await
 }
 
+#[tauri::command]
+pub async fn check_path_status(paths: Vec<String>) -> Vec<Option<bool>> {
+    check_files(paths, || None, |path| match path.metadata() {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }).await
+}
+
 pub(crate) async fn check_directories(paths: Vec<String>) -> Vec<bool> {
     check_files(paths, || false, Path::is_dir).await
 }

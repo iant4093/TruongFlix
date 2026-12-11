@@ -1508,20 +1508,27 @@ export async function deleteWatchLogEntry(type: 'movie' | 'episode', id: number,
 // Media analysis, TMDB extras, collections, season cache, renames
 // ---------------------------------------------------------------------------
 
-export async function saveMediaInfo(table: 'movies' | 'episodes', id: number, mtime: number, info: MediaInfo, tech: TechInfo, segments: Segment[]) {
+type MediaRevision = Pick<EpisodeRow, 'id' | 'file_path' | 'file_mtime' | 'file_size'>;
+
+export async function saveMediaInfo(table: 'movies' | 'episodes', row: MediaRevision, info: MediaInfo, tech: TechInfo, segments: Segment[], previous: string | null) {
   await exec(
     `UPDATE ${table} SET media_info = $2, probed_mtime = $3, resolution = $4, video_codec = $5, hdr_format = $6,
-       audio_codec = $7, segments = $8, file_size = COALESCE($9, file_size), probe_error = NULL WHERE id = $1`,
-    [id, JSON.stringify(info), mtime, tech.resolution, tech.video_codec, tech.hdr_format, tech.audio_codec, JSON.stringify(segments), info.size ?? null],
+       audio_codec = $7, segments = $8, file_size = COALESCE($9, file_size), probe_error = NULL
+       WHERE id = $1 AND file_mtime = $3 AND file_path = $10 AND file_size IS $11 AND segments IS $12`,
+    [row.id, JSON.stringify(info), row.file_mtime, tech.resolution, tech.video_codec, tech.hdr_format, tech.audio_codec,
+      JSON.stringify(segments), info.size ?? null, row.file_path, row.file_size ?? null, previous],
   );
 }
 
-export async function markProbeFailed(table: 'movies' | 'episodes', id: number, mtime: number, error: string, size: number | null) {
-  await exec(`UPDATE ${table} SET probed_mtime = $2, probe_error = $3, media_info = NULL, file_size = COALESCE($4, file_size) WHERE id = $1`, [
-    id,
-    mtime,
+export async function markProbeFailed(table: 'movies' | 'episodes', row: MediaRevision, error: string, size: number | null) {
+  await exec(`UPDATE ${table} SET probed_mtime = $2, probe_error = $3, media_info = NULL, file_size = COALESCE($4, file_size)
+    WHERE id = $1 AND file_mtime = $2 AND file_path = $5 AND file_size IS $6`, [
+    row.id,
+    row.file_mtime,
     error,
     size,
+    row.file_path,
+    row.file_size ?? null,
   ]);
 }
 
@@ -1564,20 +1571,19 @@ export async function currentSegments(table: 'movies' | 'episodes', id: number):
   return rows.length ? rows[0].segments : undefined;
 }
 
-type EpisodeRevision = Pick<EpisodeRow, 'id' | 'file_path' | 'file_mtime' | 'file_size'>;
-
-export async function saveSegments(episode: EpisodeRevision, segments: Segment[], previous: string | null) {
+export async function saveSegments(episode: MediaRevision, segments: Segment[], previous: string | null) {
   await exec(`UPDATE episodes SET segments = $5, intro_checked = $6
     WHERE id = $1 AND file_path = $2 AND file_mtime = $3 AND file_size IS $4 AND segments IS $7`,
     [episode.id, episode.file_path, episode.file_mtime, episode.file_size ?? null, JSON.stringify(segments), INTRO_CHECK_VERSION, previous]);
 }
 
 /** Chapter markers worked out again from the stored chapters; leaves the intro check as it is. */
-export async function saveChapterSegments(table: 'movies' | 'episodes', id: number, segments: Segment[]) {
-  await exec(`UPDATE ${table} SET segments = $2 WHERE id = $1`, [id, JSON.stringify(segments)]);
+export async function saveChapterSegments(table: 'movies' | 'episodes', row: MediaRevision, segments: Segment[], previous: string | null) {
+  await exec(`UPDATE ${table} SET segments = $2 WHERE id = $1 AND file_path = $3 AND file_mtime = $4 AND file_size IS $5 AND segments IS $6`,
+    [row.id, JSON.stringify(segments), row.file_path, row.file_mtime, row.file_size ?? null, previous]);
 }
 
-export async function markIntroChecked(episode: EpisodeRevision) {
+export async function markIntroChecked(episode: MediaRevision) {
   await exec(`UPDATE episodes SET intro_checked = $5 WHERE id = $1 AND file_path = $2 AND file_mtime = $3 AND file_size IS $4`,
     [episode.id, episode.file_path, episode.file_mtime, episode.file_size ?? null, INTRO_CHECK_VERSION]);
 }

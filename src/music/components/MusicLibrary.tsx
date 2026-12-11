@@ -630,7 +630,7 @@ function PlaylistPage({ library, id, phone }: { library: Library; id: number; ph
   if (!playlist) return <p className="py-16 text-center text-white/50">This playlist was deleted.</p>;
   const tracks = playlist.trackIds.map((t) => byId.get(t)).filter((t): t is MusicTrack => !!t);
   const duration = tracks.reduce((s, t) => s + t.duration, 0);
-  const save = (ids: number[]) => void setPlaylistTracks(playlist.id, ids).catch((e) => musicToast(errorMessage(e)));
+  const save = (ids: number[]) => void setPlaylistTracks(playlist.id, ids, playlist.trackIds).catch((e) => musicToast(errorMessage(e)));
   const move = (from: number, to: number) => save(moveInList(playlist.trackIds, from, to));
   const rename = async () => {
     const name = await askName('Rename Playlist', playlist.name);

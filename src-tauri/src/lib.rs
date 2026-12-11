@@ -293,6 +293,7 @@ pub fn run() {
             nowplaying::media_session_clear,
             scanner::scan_media_folders,
             scanner::check_paths,
+            scanner::check_path_status,
             scanner::folder_ids,
             scanner::scan_file_identities,
             music::music_scan,

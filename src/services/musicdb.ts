@@ -1022,13 +1022,23 @@ function onePlaylistAtATime<T>(id: number, work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export function setPlaylistTracks(profileId: number, id: number, trackIds: unknown, now = Date.now()) {
-  return onePlaylistAtATime(id, () => rewritePlaylist(profileId, id, trackIds, now));
+export class PlaylistChanged extends Error {
+  constructor() {
+    super('This playlist changed on another device. Review the current order and try again.');
+  }
 }
 
-async function rewritePlaylist(profileId: number, id: number, trackIds: unknown, now: number) {
+export function setPlaylistTracks(profileId: number, id: number, trackIds: unknown, now = Date.now(), expected?: unknown) {
+  return onePlaylistAtATime(id, () => rewritePlaylist(profileId, id, trackIds, now, expected));
+}
+
+async function rewritePlaylist(profileId: number, id: number, trackIds: unknown, now: number, expected?: unknown) {
   const db = await musicDb();
   await ownPlaylist(db, profileId, id);
+  if (expected !== undefined) {
+    const current = await db.select<{ track_id: number }[]>('SELECT track_id FROM music_playlist_tracks WHERE playlist_id = $1 ORDER BY position', [id]);
+    if (!Array.isArray(expected) || current.length !== expected.length || current.some((row, i) => row.track_id !== expected[i])) throw new PlaylistChanged();
+  }
   const ids = await existingIds(db, cleanTrackIds(trackIds));
   // The new order is written after the old one before the old one goes, then moved into place: a
   // failure (or quitting) half-way leaves extra entries, never an emptied playlist.

@@ -166,7 +166,7 @@ export default function WatchTogether({
     const code = lastCode.current;
     if (document.hidden || !rejoinable.current || !code) return false;
     rejoinable.current = false;
-    void run(() => api<TogetherState>('/together/join', { body: { ...base(), code } }), true);
+    void run(() => api<TogetherState>('/together/join', { body: { ...base(), code, resume: true } }), true);
     return true;
   };
   useEffect(() => {

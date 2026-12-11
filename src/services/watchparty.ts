@@ -165,9 +165,11 @@ export class WatchParties {
   private mine(memberId: string, code: unknown, membership?: number) {
     this.sweep();
     const room = this.roomOf(memberId);
-    if (!room || (code != null && code !== '' && String(code).toUpperCase() !== room.code)) throw new ApiError(404, PARTY_MEMBERSHIP_ENDED);
+    if (!room) throw new ApiError(404, PARTY_MEMBERSHIP_ENDED);
     const m = room.members.get(memberId)!;
-    if (membership != null && m.membership !== membership) throw new ApiError(404, PARTY_MEMBERSHIP_ENDED);
+    if ((code != null && code !== '' && String(code).toUpperCase() !== room.code) || (membership != null && m.membership !== membership)) {
+      throw new ApiError(404, 'Another tab joined Watch Together.');
+    }
     m.lastSeen = this.now();
     return { room, m };
   }
@@ -205,13 +207,14 @@ export class WatchParties {
   }
 
   /** Joins by code. Refused when the joiner's profile can't watch the room's title. */
-  async join(code: string, info: MemberInfo, check = () => {}): Promise<TogetherState> {
+  async join(code: string, info: MemberInfo, check = () => {}, resume = false): Promise<TogetherState> {
     this.sweep();
     const room = this.rooms.get(String(code ?? '').trim().toUpperCase());
     if (!room) throw new ApiError(404, 'No watch party with that code');
     const title = room.title;
     const allowed = await this.allowed(info.profile, title);
     check();
+    if (resume && this.roomOf(info.id)) throw new ApiError(409, 'Another tab joined Watch Together.');
     if (this.rooms.get(room.code) !== room) throw new ApiError(404, 'That watch party just ended');
     if (room.title !== title) throw new ApiError(409, 'The watch party changed titles. Try joining again.');
     if (!allowed) throw new ApiError(403, 'Your profile can’t watch what this party is watching');
@@ -464,7 +467,7 @@ export async function togetherRoute(
     };
     try {
       return path === '/together/join'
-        ? await parties.join(String(body.code ?? query.code ?? ''), member, check)
+        ? await parties.join(String(body.code ?? query.code ?? ''), member, check, body.resume === true)
         : await parties.create(member, titleOf(body), {
             position: body.position != null ? Number(body.position) : undefined,
             playing: body.playing != null ? !!body.playing : undefined,

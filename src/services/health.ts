@@ -177,9 +177,9 @@ export async function findMissingSubtitles(files: HealthFile[], infos: Map<strin
     const rows = await registeredSubtitles(type, files.filter((file) => file.kind === type).map((file) => file.id)).catch(() => []);
     const candidates = rows.filter((row) => !want || !row.language || normalizeLang(row.language) === want);
     if (!candidates.length) continue;
-    const available = await invoke<boolean[]>('check_paths', { paths: candidates.map((row) => row.file_path) }).catch(() => []);
+    const available = await invoke<(boolean | null)[]>('check_path_status', { paths: candidates.map((row) => row.file_path) }).catch(() => []);
     candidates.forEach((row, index) => {
-      if (!available[index]) return;
+      if (available[index] === false) return;
       const key = `${type}/${row.media_id}`;
       const languages = stored.get(key);
       if (languages) languages.push(row.language);

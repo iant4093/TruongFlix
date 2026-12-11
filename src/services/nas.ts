@@ -10,16 +10,13 @@ const configuredFolders = () => {
   return [...new Set([...settings.media_directories, ...(settings.music_directories ?? [])])];
 };
 
-const reconnecting = new Map<string, { run: Promise<string>; wake: boolean }>();
+const reconnecting = new Map<string, Promise<string>>();
 function mountShare(share: ShareInfo, wake: boolean): Promise<string> {
-  const key = share.mount_point.replace(/\\/g, '/').toLowerCase();
+  const key = `${share.mount_point.replace(/\\/g, '/').toLowerCase()}:${wake}`;
   const pending = reconnecting.get(key);
-  if (pending) return pending.run.catch((error) => {
-    if (!wake || pending.wake) throw error;
-    return mountShare(share, true);
-  });
+  if (pending) return pending;
   const run = invoke<string>('connect_share', { share, wake }).finally(() => reconnecting.delete(key));
-  reconnecting.set(key, { run, wake });
+  reconnecting.set(key, run);
   return run;
 }
 

@@ -222,7 +222,9 @@ pub fn uninstall_target(dir: &Path, protected: &Protected) -> Result<(PathBuf, P
         .filter(|p| p.file_name().is_some_and(|n| is_uninstaller_name(&n.to_string_lossy())))
         .filter(|p| p.with_extension("dat").is_file())
         .collect();
-    found.sort();
+    if found.len() > 1 {
+        return Err("This folder has multiple uninstallers. Use Installed apps in Windows Settings to remove the game.".into());
+    }
     let uninstaller = found
         .pop()
         .ok_or_else(|| format!("No uninstaller was found in '{}'. Delete the folder yourself.", dir.display()))?;
@@ -567,6 +569,9 @@ mod tests {
         std::fs::write(game.join("uninstall-helper.exe"), b"").unwrap();
         let (real, uninstaller) = uninstall_target(&game, &none).unwrap();
         assert_eq!(uninstaller, real.join("unins000.exe"));
+        std::fs::write(game.join("unins001.exe"), b"").unwrap();
+        std::fs::write(game.join("unins001.dat"), b"").unwrap();
+        assert!(uninstall_target(&game, &none).is_err(), "must not choose between a game and an add-on");
         assert!(uninstall_target(&game, &Protected::new(vec![], vec![game.join("x")], vec![])).is_err());
         assert!(uninstall_target(Path::new(&known_folder(&FOLDERID_Windows)), &Protected::system()).is_err());
         assert!(uninstall_target(Path::new(r"C:\"), &Protected::system()).is_err());

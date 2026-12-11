@@ -1770,6 +1770,12 @@ impl TorrentManager {
                     if folder == cache_dir {
                         TorrentFileDelete::StreamCache(cache_dir)
                     } else {
+                        let errored = handle.with_state(|state| matches!(state, ManagedTorrentState::Error(_)));
+                        if let Some(session) = &session {
+                            if !handle.is_paused() && !errored {
+                                session.pause(handle).await.map_err(|error| format!("Could not pause torrent before deleting files: {error:#}"))?;
+                            }
+                        }
                         self.download_delete_plan(handle, &clean_hash, true)?
                     }
                 } else if cancelled_pending {
@@ -1850,6 +1856,9 @@ impl TorrentManager {
                 Ok(())
             }
             "resume" => {
+                if tokio::fs::try_exists(self.file_delete_path(&clean_hash)).await.map_err(|error| error.to_string())? {
+                    return Err("Finish the pending file cleanup or remove the transfer before resuming.".into());
+                }
                 if let (Some(session), Some(h)) = (session, handle) {
                     // A torrent stopped by an error (disk full, a share that dropped) starts again
                     // from its files: it used to stay at "Error" until removed and added again.

@@ -15,6 +15,7 @@ use libsqlite3_sys::{
 use std::ffi::{c_char, c_int, c_void, CStr};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, Connection, Row, SqliteConnection};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -42,6 +43,8 @@ const MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// Largest picture or stored preference a backup carries.
 const MAX_ITEM_BYTES: u64 = 20 * 1024 * 1024;
 const ART_FOLDER: &str = "music-art";
+const SUBTITLE_FOLDER: &str = "subtitles";
+const ORIGINAL_SUFFIX: &str = ".tfx-orig";
 
 /// Pictures in the music-art folder that can't be made again from the songs: a playlist's own
 /// cover and the artwork of the playlist it was imported from. The columns may not exist yet.
@@ -213,6 +216,7 @@ struct Extras {
     local: BTreeMap<String, String>,
     /// Where playlist covers are; `None` carries none.
     art_dir: Option<PathBuf>,
+    subtitle_dir: Option<PathBuf>,
     recovery_generation: Option<String>,
     /// Windows Credential Manager data encrypted for the current user, in a local recovery only.
     #[cfg(windows)]
@@ -403,6 +407,54 @@ async fn art_names(db: &mut SqliteConnection) -> Result<std::collections::BTreeS
     Ok(names)
 }
 
+fn caption_extension(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    matches!(ext.as_str(), "srt" | "ass" | "ssa" | "vtt" | "sub").then_some(ext)
+}
+
+fn caption_key(path: &str) -> String {
+    format!("{:x}", Sha256::digest(path.as_bytes()))
+}
+
+fn caption_original(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(ORIGINAL_SUFFIX);
+    PathBuf::from(name)
+}
+
+async fn save_captions(output: &mut SqliteConnection, database: &Path, subtitle_dir: &Path, recovery: bool) -> Result<(), String> {
+    let Ok(root) = fs::canonicalize(subtitle_dir) else { return Ok(()) };
+    if !has_column(output, "subtitles", "file_path").await.map_err(sql_error)? {
+        return Ok(());
+    }
+    let paths: Vec<String> = sqlx::query_scalar("SELECT DISTINCT file_path FROM subtitles")
+        .fetch_all(&mut *output).await.map_err(sql_error)?;
+    for path in paths {
+        let source = Path::new(&path);
+        if caption_extension(source).is_none() || !source.starts_with(subtitle_dir) {
+            continue;
+        }
+        let key = caption_key(&path);
+        for (file, name) in [(source.to_path_buf(), key.clone()), (caption_original(source), format!("{key}{ORIGINAL_SUFFIX}"))] {
+            let Ok(metadata) = fs::symlink_metadata(&file) else { continue };
+            if !metadata.is_file() || !fs::canonicalize(&file).is_ok_and(|resolved| resolved.starts_with(&root)) {
+                continue;
+            }
+            let mut data = Vec::new();
+            fs::File::open(&file).map_err(|error| error.to_string())?
+                .take(MAX_ITEM_BYTES + 1).read_to_end(&mut data).map_err(|error| error.to_string())?;
+            let size = data.len() as u64;
+            let used = fs::metadata(database).map_err(|error| error.to_string())?.len();
+            if size > MAX_ITEM_BYTES || (!recovery && used.saturating_add(size + size / 64 + 16 * 1024) > MAX_BYTES) {
+                return Err("This backup is too large to include all downloaded subtitles.".into());
+            }
+            sqlx::query("INSERT INTO backup_files (folder, name, data) VALUES (?, ?, ?)")
+                .bind(SUBTITLE_FOLDER).bind(name).bind(data).execute(&mut *output).await.map_err(sql_error)?;
+        }
+    }
+    Ok(())
+}
+
 async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<usize, String> {
     let recovery = extras.recovery_generation.is_some();
     let parent = destination.parent().ok_or("Choose a destination folder.")?;
@@ -487,6 +539,8 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
     if free_pages > 0 {
         sqlx::query("VACUUM").execute(&mut output).await.map_err(sql_error)?;
     }
+    let subtitles = extras.subtitle_dir.clone().or_else(|| source.parent().map(|parent| parent.join(SUBTITLE_FOLDER)));
+    if let Some(subtitles) = subtitles { save_captions(&mut output, temp.path(), &subtitles, recovery).await?; }
     let mut omitted = 0;
     if let Some(art_dir) = &extras.art_dir {
         for name in art_names(&mut output).await.map_err(sql_error)? {
@@ -804,7 +858,8 @@ pub async fn backup_export(
     } else {
         None
     };
-    let extras = Extras { secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)), ..Default::default() };
+    let subtitles = app.path().app_data_dir().map_err(|error| error.to_string())?.join(SUBTITLE_FOLDER);
+    let extras = Extras { secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)), subtitle_dir: Some(subtitles), ..Default::default() };
     snapshot(&dir.join(DB), &path, &extras).await
 }
 
@@ -1086,6 +1141,48 @@ async fn restore_art(db: &mut SqliteConnection, art_dir: &Path) -> Result<(), St
     Ok(())
 }
 
+async fn restore_captions(db: &mut SqliteConnection, directory: &Path) -> Result<(), String> {
+    if !has_table(db, "incoming", "backup_files").await.map_err(sql_error)?
+        || !has_column(db, "subtitles", "file_path").await.map_err(sql_error)?
+    {
+        return Ok(());
+    }
+    let names: HashSet<String> = sqlx::query_scalar::<_, String>("SELECT name FROM incoming.backup_files WHERE folder = ? AND length(data) <= ?")
+        .bind(SUBTITLE_FOLDER).bind(MAX_ITEM_BYTES as i64).fetch_all(&mut *db).await.map_err(sql_error)?.into_iter().collect();
+    if names.is_empty() { return Ok(()) }
+    let paths: Vec<String> = sqlx::query_scalar("SELECT DISTINCT file_path FROM main.subtitles")
+        .fetch_all(&mut *db).await.map_err(sql_error)?;
+    let mut output = None;
+    for path in paths {
+        let Some(ext) = caption_extension(Path::new(&path)) else { continue };
+        let key = caption_key(&path);
+        if !names.contains(&key) { continue; }
+        let mut files = Vec::new();
+        for name in [key.clone(), format!("{key}{ORIGINAL_SUFFIX}")] {
+            if !names.contains(&name) { continue; }
+            let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM incoming.backup_files WHERE folder = ? AND name = ? AND length(data) <= ?")
+                .bind(SUBTITLE_FOLDER).bind(name).bind(MAX_ITEM_BYTES as i64).fetch_one(&mut *db).await.map_err(sql_error)?;
+            files.push(data);
+        }
+        if output.is_none() {
+            fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+            output = Some(tempfile::Builder::new().prefix("restored-").tempdir_in(directory).map_err(|error| error.to_string())?.keep());
+        }
+        let dest = output.as_ref().unwrap();
+        let target = dest.join(format!("{key}.{ext}"));
+        for (index, data) in files.into_iter().enumerate() {
+            let file = if index == 0 { target.clone() } else { caption_original(&target) };
+            let mut temp = NamedTempFile::new_in(dest).map_err(|error| error.to_string())?;
+            temp.write_all(&data).map_err(|error| error.to_string())?;
+            temp.as_file().sync_all().map_err(|error| error.to_string())?;
+            temp.persist_noclobber(file).map_err(|error| error.to_string())?;
+        }
+        sqlx::query("UPDATE main.subtitles SET file_path = ? WHERE file_path = ?")
+            .bind(target.to_string_lossy().as_ref()).bind(path).execute(&mut *db).await.map_err(sql_error)?;
+    }
+    Ok(())
+}
+
 /// Songs whose cover isn't in this computer's cover folder are read again at the next scan
 /// (a cover is made when a song is read, and an unchanged song isn't read again).
 async fn rescan_missing_art(db: &mut SqliteConnection, art_dir: &Path) -> Result<(), sqlx::Error> {
@@ -1135,9 +1232,32 @@ async fn publish_recovery(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+async fn rebind_torrent_titles(db: &mut SqliteConnection) -> Result<(), sqlx::Error> {
+    if !has_column(db, "torrents", "movie_id").await? || !has_column(db, "torrents", "series_id").await? {
+        return Ok(());
+    }
+    sqlx::query("
+        UPDATE main.torrents SET
+          movie_id = CASE WHEN media_kind = 'movie' THEN (
+            SELECT m.id FROM json_each(CASE WHEN json_valid(torrents.file_paths) THEN torrents.file_paths ELSE '[]' END) p
+            JOIN main.movies m ON m.file_path = p.value
+            WHERE torrents.tmdb_id IS NULL OR m.tmdb_id = torrents.tmdb_id
+            LIMIT 1
+          ) END,
+          series_id = CASE WHEN media_kind = 'tv' THEN (
+            SELECT MIN(e.series_id) FROM json_each(CASE WHEN json_valid(torrents.file_paths) THEN torrents.file_paths ELSE '[]' END) p
+            JOIN main.episodes e ON e.file_path = p.value
+            JOIN main.tv_series s ON s.id = e.series_id
+            WHERE torrents.tmdb_id IS NULL OR s.tmdb_id = torrents.tmdb_id
+            HAVING COUNT(DISTINCT e.series_id) = 1
+          ) END
+    ").execute(db).await?;
+    Ok(())
+}
+
 /// Replaces the live data in one transaction and publishes the undo snapshot after commit.
 /// `local_secrets` holds the keychain settings that a password-free backup must preserve.
-async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art_dir: Option<&Path>) -> Result<Restored, String> {
+async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art_dir: Option<&Path>, subtitle_dir: Option<&Path>) -> Result<Restored, String> {
     publish_recovery(dir).await?;
     let mut source = connect(pending, true, true)
         .await
@@ -1196,6 +1316,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         secrets: Some(BTreeMap::new()),
         local: context.preferences,
         art_dir: art_dir.map(Path::to_path_buf),
+        subtitle_dir: subtitle_dir.map(Path::to_path_buf),
         recovery_generation: Some(previous_generation.clone()),
         #[cfg(windows)]
         recovery_credentials: previous_credentials,
@@ -1329,6 +1450,11 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         }
     }
     let songs_restored = tables.iter().zip(&plans).any(|(table, plan)| *table == "music_tracks" && plan.columns().is_some());
+    if tables.iter().zip(&plans).any(|(table, plan)| *table == "subtitles" && plan.columns().is_some()) {
+        let default = dir.join(SUBTITLE_FOLDER);
+        restore_captions(&mut tx, subtitle_dir.unwrap_or(&default)).await?;
+    }
+    rebind_torrent_titles(&mut tx).await.map_err(sql_error)?;
     if let Some(art_dir) = art_dir.filter(|_| songs_restored) {
         rescan_missing_art(&mut tx, art_dir).await.map_err(|error| format!("Could not restore music_tracks: {error}"))?;
     }
@@ -1376,7 +1502,8 @@ pub fn restore_at_startup(app: &AppHandle) {
             let local_secrets = crate::secrets::stored_keys()
                 .unwrap_or_else(|_| crate::secrets::KEYS.iter().map(|k| k.to_string()).collect());
             let art_dir = crate::music::art_dir(app);
-            let result = tauri::async_runtime::block_on(apply_restore(&dir, &claimed, &local_secrets, Some(&art_dir)));
+            let subtitles = app.path().app_data_dir().ok().map(|path| path.join(SUBTITLE_FOLDER));
+            let result = tauri::async_runtime::block_on(apply_restore(&dir, &claimed, &local_secrets, Some(&art_dir), subtitles.as_deref()));
             if result.is_ok() {
                 let _ = fs::remove_file(claimed);
             }

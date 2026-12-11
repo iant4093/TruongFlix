@@ -117,7 +117,7 @@ const sessions = new Map<
   { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
-type StreamReservation = { profile: number; operation?: string; releaseSource?: () => void };
+type StreamReservation = { profile: number; expires: number; operation?: string; releaseSource?: () => void };
 type HoldStreamSource = (path: string) => () => void;
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
 const cancelledOperations = new Map<string, Map<string, number>>();
@@ -136,14 +136,14 @@ async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' 
   const active = [...sessions.values()].filter((s) => s.kind !== 'offline').length;
   const preparing = [...preparingStreams.values()].reduce((count, jobs) => count + jobs.size, 0);
   if (active + preparing >= MAX_REMOTE_STREAMS) throw new ApiError(429, TOO_MANY);
-  const reservation: StreamReservation = { profile: profile.id, operation };
+  const reservation: StreamReservation = { profile: profile.id, expires: Date.now() + 180_000, operation };
   pending.set(kind, reservation);
   preparingStreams.set(caller.session, pending);
   const check = () => {
     if (!samePermissions(profile, useLibraryStore.getState().profiles.find((p) => p.id === profile.id))) {
       throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
     }
-    if (preparingStreams.get(caller.session)?.get(kind) !== reservation) throw new ApiError(409, 'This request ended. Try again.');
+    if (Date.now() >= reservation.expires || preparingStreams.get(caller.session)?.get(kind) !== reservation) throw new ApiError(409, 'This request ended. Try again.');
   };
   try {
     return await prepare(check, (path) => {
@@ -347,6 +347,14 @@ function stopStream(token: string) {
 export const DOWNLOAD_IDLE_MS = 30 * 60_000;
 
 export function sweepIdleStreams(now = Date.now()) {
+  for (const [session, pending] of preparingStreams) {
+    for (const [kind, grant] of pending) {
+      if (now < grant.expires) continue;
+      grant.releaseSource?.();
+      pending.delete(kind);
+    }
+    if (!pending.size) preparingStreams.delete(session);
+  }
   for (const [session, cancelled] of cancelledOperations) {
     for (const [operation, expires] of cancelled) if (now >= expires) cancelled.delete(operation);
     if (!cancelled.size) cancelledOperations.delete(session);

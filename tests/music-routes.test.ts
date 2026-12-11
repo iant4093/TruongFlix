@@ -114,7 +114,8 @@ describe('/api/music', () => {
     const p = (await post('/music/playlists/create', { profile: 1, name: 'Mix', trackIds: [ids['Plain MP3']] })) as import('../src/music/types').MusicPlaylist;
     expect(p).toMatchObject({ name: 'Mix', trackIds: [ids['Plain MP3']] });
     expect(await post('/music/playlists/add', { profile: 1, id: p.id, trackIds: [ids.Lossless] })).toEqual({ trackIds: [ids.Lossless] });
-    expect(await post('/music/playlists/tracks', { profile: 1, id: p.id, trackIds: [ids.Lossless, ids['Plain MP3']] })).toEqual({ trackIds: [ids.Lossless, ids['Plain MP3']] });
+    await expect(post('/music/playlists/tracks', { profile: 1, id: p.id, trackIds: [], expected: [ids['Plain MP3']] })).rejects.toMatchObject({ status: 409 });
+    expect(await post('/music/playlists/tracks', { profile: 1, id: p.id, trackIds: [ids.Lossless, ids['Plain MP3']], expected: [ids['Plain MP3'], ids.Lossless] })).toEqual({ trackIds: [ids.Lossless, ids['Plain MP3']] });
     await post('/music/playlists/rename', { profile: 1, id: p.id, name: 'Best' });
     await expect(post('/music/playlists/rename', { profile: 2, id: p.id, name: 'Mine now' }, B)).rejects.toMatchObject({ status: 404 });
     await expect(post('/music/playlists/delete', { profile: 2, id: p.id }, B)).rejects.toMatchObject({ status: 404 });

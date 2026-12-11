@@ -104,9 +104,15 @@ export async function deletePlaylist(id: number) {
   await api().deletePlaylist(id);
 }
 
-export async function setPlaylistTracks(id: number, trackIds: number[]) {
+export async function setPlaylistTracks(id: number, trackIds: number[], expected: number[]) {
+  const source = api();
   setPlaylists((list) => list.map((p) => (p.id === id ? touch(p, { trackIds }) : p)).sort((a, b) => b.updatedAt - a.updatedAt));
-  await api().setPlaylistTracks(id, trackIds);
+  try {
+    await source.setPlaylistTracks(id, trackIds, expected);
+  } catch (error) {
+    if (useMusicPlayer.getState().api === source) await loadMusicLibrary(true).catch(() => {});
+    throw error;
+  }
 }
 
 export async function addToPlaylist(id: number, trackIds: number[]) {

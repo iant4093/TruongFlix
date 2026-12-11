@@ -452,7 +452,7 @@ export async function runScan(opts: ScanOptions = {}) {
           : ratingsNote || 'No changes found';
     setScan({ running: false, phase: networkFailures >= 6 ? 'error' : 'done', added, removed, message: summary });
     if (offline.length && !quiet) toast(`Offline folder skipped: ${offline.join(', ')}`, 'error');
-    void startBackgroundAnalysis();
+    void startBackgroundAnalysis(!quiet || !!opts.force);
     if (!opts.changedPaths) void refreshShares();
   } catch (e) {
     console.error(e);
@@ -484,13 +484,6 @@ const techOf = (r: TechInfo): TechInfo => ({
   resolution: r.resolution, video_codec: r.video_codec, hdr_format: r.hdr_format, audio_codec: r.audio_codec,
 });
 const fileOf = (r: MovieRow | EpisodeRow): FileInfo => ({ file_path: r.file_path, raw_filename: r.raw_filename, file_mtime: r.file_mtime, file_size: r.file_size });
-
-async function refreshEpisodes(seriesId: number, tmdbId: number, ctx: ScanContext) {
-  for (const ep of await db.getEpisodesForSeries(seriesId)) {
-    const meta = await ctx.episodeMeta(tmdbId, ep.season_number, [ep.episode_number]);
-    await db.updateEpisodeMetadata(ep.id, meta);
-  }
-}
 
 /** Overwrites an item's metadata with a user-selected TMDB match (movie <-> TV conversions included). */
 /** `movieIds`: for a movie with several files, the copies to re-match (two different films matched
@@ -529,6 +522,12 @@ export async function applyFixMatch(item: MediaItem, result: SearchResult, movie
     if (result.kind === 'tv') {
       const meta = await tmdb.getSeriesDetails(result.id);
       const existing = await db.findSeriesIdByTmdb(result.id);
+      const episodes = await db.getEpisodesForSeries(item.id);
+      const updates = new Map<number, EpisodeMetadata>();
+      // Resolve the new show's episode metadata before changing the current match.
+      for (const episode of episodes) {
+        updates.set(episode.id, await ctx.episodeMeta(result.id, episode.season_number, [episode.episode_number]));
+      }
       let targetId = item.id;
       if (existing != null && existing !== item.id) {
         await db.moveEpisodes(item.id, existing);
@@ -540,7 +539,7 @@ export async function applyFixMatch(item: MediaItem, result: SearchResult, movie
       } else {
         await db.updateSeriesById(item.id, meta);
       }
-      await refreshEpisodes(targetId, result.id, ctx);
+      for (const [id, episode] of updates) await db.updateEpisodeMetadata(id, episode);
       newKey = `tv-${targetId}`;
     } else {
       const meta = await tmdb.getMovieDetails(result.id);

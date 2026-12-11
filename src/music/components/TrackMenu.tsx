@@ -158,7 +158,8 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
             onClick={run(async () => {
               const pl = playlists.find((p) => p.id === context.playlistId);
               if (!pl) return;
-              await setPlaylistTracks(pl.id, pl.trackIds.filter((_, i) => i !== context.position));
+              if (pl.trackIds[context.position!] !== tracks[0]?.id) throw new Error('This playlist changed. Open the song menu again to remove it.');
+              await setPlaylistTracks(pl.id, pl.trackIds.filter((_, i) => i !== context.position), pl.trackIds);
               musicToast('Removed from playlist');
             })}
           >

@@ -9,6 +9,9 @@ import { fetchCriticScores, OmdbError } from './omdb';
 import { runAutoSubtitles } from './autosubs';
 
 const PROBE_CHUNK = 6;
+const PROBE_RETRY_MS = 60_000;
+const PROBE_ERROR_RECHECK_MS = 30 * 60_000;
+const probeBackoff = new Map<string, { mtime: number; retry: number; failures: number }>();
 /** How much of each episode's audio is compared when looking for the intro (room for a recap and a cold open first). */
 const INTRO_WINDOW_SECONDS = 600;
 const SERIES_REFRESH_DAYS = 3;
@@ -59,7 +62,9 @@ async function reloadIfChanged(final = false) {
  *  3. check providers for ratings, trailers, collections, series status and the next episode
  * Each step only touches what's missing, so repeat runs are cheap.
  */
-export async function startBackgroundAnalysis() {
+let retryProbes = false;
+export async function startBackgroundAnalysis(retryFailedProbes = false) {
+  retryProbes ||= retryFailedProbes;
   if (running) {
     again = true;
     return;
@@ -68,7 +73,9 @@ export async function startBackgroundAnalysis() {
   try {
     do {
       again = false;
-      await probeFiles();
+      const retry = retryProbes;
+      retryProbes = false;
+      await probeFiles(retry);
       await refreshChapterMarkers();
       if (useLibraryStore.getState().settings.intro_detection) await detectIntros();
       if (useLibraryStore.getState().settings.subtitles_auto) await runAutoSubtitles();
@@ -89,12 +96,17 @@ export async function startBackgroundAnalysis() {
 
 type ProbeTarget = { table: 'movies' | 'episodes'; row: MovieRow | EpisodeRow };
 
-async function probeFiles() {
+async function probeFiles(retry: boolean) {
   const { movies, episodes } = useLibraryStore.getState();
   const incompletePaths = await db.getIncompleteTorrentPaths();
   // Changed files, plus files probed before the truncation check existed (skipping active downloads).
-  const stale = (r: MovieRow | EpisodeRow) =>
-    !incompletePaths.has(r.file_path) && (r.probed_mtime !== r.file_mtime || (!!r.media_info && !r.media_info.includes('"tail_ok"')));
+  const stale = (r: MovieRow | EpisodeRow) => {
+    if (incompletePaths.has(r.file_path)) return false;
+    const failure = probeBackoff.get(r.file_path);
+    if (!retry && failure?.mtime === r.file_mtime && failure.retry > Date.now()) return false;
+    return r.probed_mtime !== r.file_mtime || (!!r.media_info && !r.media_info.includes('"tail_ok"'))
+      || (!!r.probe_error && r.file_size !== 0);
+  };
   const targets: ProbeTarget[] = [
     ...movies.filter(stale).map((row) => ({ table: 'movies' as const, row })),
     ...episodes.filter(stale).map((row) => ({ table: 'episodes' as const, row })),
@@ -112,13 +124,22 @@ async function probeFiles() {
       const { table, row } = chunk[k];
       if (!info) continue; // missing (offline drive): try again later
       if (info.error) {
-        touched(await db.markProbeFailed(table, row.id, row.file_mtime, info.error, info.size ?? null));
+        const previous = probeBackoff.get(row.file_path);
+        const failures = previous?.mtime === row.file_mtime ? previous.failures + 1 : 1;
+        const confirmed = info.size === 0 || failures >= 2;
+        probeBackoff.set(row.file_path, { mtime: row.file_mtime, failures,
+          retry: Date.now() + (confirmed ? PROBE_ERROR_RECHECK_MS : PROBE_RETRY_MS),
+        });
+        if (!confirmed) continue;
+        touched(await db.markProbeFailed(table, row, info.error, info.size ?? null));
         continue;
       }
+      probeBackoff.delete(row.file_path);
       const now = await db.currentSegments(table, row.id).catch(() => undefined);
-      const existing = parseSegments(now === undefined ? row.segments : now);
+      if (now === undefined) continue;
+      const existing = parseSegments(now);
       const segments = mergeChapterSegments(existing, segmentsFromChapters(info));
-      touched(await db.saveMediaInfo(table, row.id, row.file_mtime, info, techFromInfo(info, row), segments));
+      touched(await db.saveMediaInfo(table, row, info, techFromInfo(info, row), segments, now));
     }
     if ((i / PROBE_CHUNK) % 5 === 4) await reloadIfChanged();
   }
@@ -146,7 +167,7 @@ async function refreshChapterMarkers() {
     if (now === undefined) return;
     const existing = parseSegments(now);
     const next = mergeChapterSegments(existing, fromChapters);
-    if (!sameSegments(existing, next)) touched(await db.saveChapterSegments(table, row.id, next));
+    if (!sameSegments(existing, next)) touched(await db.saveChapterSegments(table, row, next, now));
   };
   for (const row of movies) await refresh('movies', row);
   for (const row of episodes) await refresh('episodes', row);

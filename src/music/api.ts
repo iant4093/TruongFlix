@@ -23,7 +23,7 @@ export interface MusicApi {
   renamePlaylist(id: number, name: string): Promise<void>;
   deletePlaylist(id: number): Promise<void>;
   /** Replaces the playlist's songs (add, remove and reorder all go through this). */
-  setPlaylistTracks(id: number, trackIds: number[]): Promise<void>;
+  setPlaylistTracks(id: number, trackIds: number[], expected: number[]): Promise<void>;
   addToPlaylist(id: number, trackIds: number[]): Promise<void>;
   /** Sets the short description shown under the name ('' takes it off). Returns what was kept. */
   setPlaylistDescription(id: number, description: string): Promise<string>;
@@ -108,7 +108,7 @@ export function httpMusicApi(fetcher: Fetcher, who: { id: number; key?: string }
     createPlaylist: (name, trackIds = []) => post<MusicPlaylist>('/music/playlists/create', { name, trackIds }),
     renamePlaylist: (id, name) => post<unknown>('/music/playlists/rename', { id, name }).then(() => undefined),
     deletePlaylist: (id) => post<unknown>('/music/playlists/delete', { id }).then(() => undefined),
-    setPlaylistTracks: (id, trackIds) => post<unknown>('/music/playlists/tracks', { id, trackIds }).then(() => undefined),
+    setPlaylistTracks: (id, trackIds, expected) => post<unknown>('/music/playlists/tracks', { id, trackIds, expected }).then(() => undefined),
     addToPlaylist: (id, trackIds) => post<unknown>('/music/playlists/add', { id, trackIds }).then(() => undefined),
     setPlaylistDescription: (id, description) => post<{ description: string }>('/music/playlists/description', { id, description }).then((r) => r.description),
     setPlaylistCover: (id, image) => post<PlaylistCover>('/music/playlists/cover', { id, image: image ? toBase64(image) : null }),

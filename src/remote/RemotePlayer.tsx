@@ -256,6 +256,7 @@ export default function RemotePlayer({
           attach(s.url, Math.max(0, s.start - s.offset));
           return s;
         } catch (e) {
+          if (pendingPlay.current?.operation === operation) cancelPreparation();
           if (mounted.current && seq === loadSeq.current) {
             setLoading(false);
             setError(errorMessage(e));
@@ -407,10 +408,13 @@ export default function RemotePlayer({
   // Leaving by any route (the phone's Back button, closing the tab, swiping the app away) saves the
   // place first; only the player's own Back button used to.
   useEffect(() => {
-    const save = () => void reportRef.current(true);
+    const save = () => {
+      cancelPreparation();
+      void reportRef.current(true);
+    };
     window.addEventListener('pagehide', save);
     return () => window.removeEventListener('pagehide', save);
-  }, []);
+  }, [cancelPreparation]);
 
   // Release any active stream on unmount.
   useEffect(() => {

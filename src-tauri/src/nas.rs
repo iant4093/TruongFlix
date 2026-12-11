@@ -126,11 +126,26 @@ impl Drop for Connecting {
 #[tauri::command]
 pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Result<String, String> {
     let key = share.mount_point.replace('\\', "/").to_lowercase();
-    if !CONNECTING.lock().unwrap().insert(key.clone()) {
-        return Err("The network share is still trying to reconnect.".into());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(if wake { 155 } else { 25 });
+    let mac = share.mac.as_deref().and_then(mac_bytes);
+    let mut next_packet = tokio::time::Instant::now();
+    while !CONNECTING.lock().unwrap().insert(key.clone()) {
+        if !wake {
+            return Err("The network share is still trying to reconnect.".into());
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err("The network share did not reconnect in time.".into());
+        }
+        if now >= next_packet {
+            if let Some(mac) = mac {
+                send_magic_packet(mac).map_err(|e| format!("Couldn’t send Wake-on-LAN: {e}"))?;
+            }
+            next_packet = now + Duration::from_secs(5);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
     let claim = Connecting(key);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(if wake { 155 } else { 25 });
     let permit = tokio::time::timeout_at(deadline, CONNECT_SLOTS.acquire()).await
         .map_err(|_| "Timed out waiting to reconnect the network share.")?
         .map_err(|e| e.to_string())?;
