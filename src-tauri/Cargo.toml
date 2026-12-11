@@ -38,6 +38,7 @@ native-tls = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 # Music library: tags, embedded covers and lyrics from mp3/flac/m4a/ogg/opus/wav files.
 lofty = "0.25"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # Soulseek client for Browse → Music album downloads (MIT, no dependencies). Pinned: its major
 # version moves often.
 soulseek-rs-lib = "=20.0.0"
@@ -59,8 +60,9 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 adblock = { version = "=0.13.5", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "content-blocking"] }
 
-[target.'cfg(windows)'.dependencies]
 mdns-sd = "0.13"
+
+[target.'cfg(windows)'.dependencies]
 souvlaki = { version = "0.8", default-features = false }
 webview2-com = "=0.39.1"
 # Same version souvlaki uses, so it is only compiled once.
@@ -69,6 +71,7 @@ windows = { version = "0.44", features = ["Win32_Foundation", "Win32_Media_Audio
 # hidden game-installer automation.
 windows-sys = { version = "0.60", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",

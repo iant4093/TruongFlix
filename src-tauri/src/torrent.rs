@@ -67,6 +67,22 @@ fn default_peer_limit() -> usize {
     128
 }
 
+#[cfg(unix)]
+fn reserve_transfer_descriptors() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
+    }
+    let mut target = limit.rlim_max.min(16_384);
+    while target > limit.rlim_cur {
+        let raised = libc::rlimit { rlim_cur: target, rlim_max: limit.rlim_max };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            return;
+        }
+        target /= 2;
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TorrentEngineConfig {
     /// Listening TCP/uTP port (`0` = OS-assigned port).
@@ -323,36 +339,53 @@ impl TorrentFileDelete {
 const TORRENT_BYTES_MAX_ENTRIES: usize = 64;
 const TORRENT_BYTES_MAX_TOTAL: usize = 64 * 1024 * 1024;
 
+#[derive(Clone)]
+struct CachedTorrent {
+    bytes: Vec<u8>,
+    preview_peer: Option<(std::sync::Weak<Session>, std::time::Instant, SocketAddr)>,
+}
+
+impl CachedTorrent {
+    fn recent_peer(&self, session: &Arc<Session>) -> Option<SocketAddr> {
+        let (source, previewed, address) = self.preview_peer.as_ref()?;
+        (previewed.elapsed() < Duration::from_secs(120) && source.ptr_eq(&Arc::downgrade(session))).then_some(*address)
+    }
+}
+
 /// `.torrent` metadata by info hash, oldest dropped first once it holds too much. Losing an entry
 /// only means a magnet has to fetch its metadata again.
 #[derive(Default)]
 struct TorrentBytesCache {
-    entries: HashMap<String, Vec<u8>>,
+    entries: HashMap<String, CachedTorrent>,
     order: std::collections::VecDeque<String>,
     total: usize,
 }
 
 impl TorrentBytesCache {
     fn insert(&mut self, hash: String, bytes: Vec<u8>) {
+        self.insert_metadata(hash, CachedTorrent { bytes, preview_peer: None });
+    }
+
+    fn insert_metadata(&mut self, hash: String, metadata: CachedTorrent) {
         self.remove(&hash);
-        self.total += bytes.len();
+        self.total += metadata.bytes.len();
         self.order.push_back(hash.clone());
-        self.entries.insert(hash, bytes);
+        self.entries.insert(hash, metadata);
         while self.entries.len() > TORRENT_BYTES_MAX_ENTRIES || (self.total > TORRENT_BYTES_MAX_TOTAL && self.entries.len() > 1) {
             let Some(oldest) = self.order.pop_front() else { break };
             if let Some(old) = self.entries.remove(&oldest) {
-                self.total -= old.len();
+                self.total -= old.bytes.len();
             }
         }
     }
 
-    fn get(&self, hash: &str) -> Option<&Vec<u8>> {
+    fn get(&self, hash: &str) -> Option<&CachedTorrent> {
         self.entries.get(hash)
     }
 
     fn remove(&mut self, hash: &str) {
         if let Some(old) = self.entries.remove(hash) {
-            self.total -= old.len();
+            self.total -= old.bytes.len();
             self.order.retain(|h| h != hash);
         }
     }
@@ -801,6 +834,8 @@ fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
 
 impl TorrentManager {
     pub fn new(app_data_dir: PathBuf) -> Arc<Self> {
+        #[cfg(unix)]
+        reserve_transfer_descriptors();
         Arc::new(Self {
             app_data_dir,
             config: tokio::sync::RwLock::new(TorrentEngineConfig::default()),
@@ -819,9 +854,17 @@ impl TorrentManager {
         let weak = Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
             let mut last_network_check = tokio::time::Instant::now();
+            #[cfg(target_os = "macos")]
+            let mut download_activity = None;
             loop {
                 tokio::time::sleep(SETTINGS_RECHECK_INTERVAL).await;
                 let Some(mgr) = weak.upgrade() else { return };
+                #[cfg(target_os = "macos")]
+                if mgr.has_active_download().await {
+                    download_activity.get_or_insert_with(|| crate::background::nap::Activity::begin("Downloading torrents"));
+                } else {
+                    download_activity = None;
+                }
                 let network_check = last_network_check.elapsed() >= NETWORK_RECHECK_INTERVAL;
                 if network_check {
                     last_network_check = tokio::time::Instant::now();
@@ -1027,7 +1070,7 @@ impl TorrentManager {
                 .get(&info_hash)
                 .cloned()
             {
-                if let Ok(mut parsed) = parse_torrent_bytes_meta(&cached) {
+                if let Ok(mut parsed) = parse_torrent_bytes_meta(&cached.bytes) {
                     parsed.is_magnet = true;
                     if parsed.trackers.is_empty() {
                         parsed.trackers = magnet.trackers;
@@ -1143,10 +1186,13 @@ impl TorrentManager {
                 let bytes = list_res.torrent_bytes.to_vec();
                 let mut parsed = parse_torrent_bytes_meta(&bytes)?;
                 parsed.is_magnet = true;
+                let preview_peer = list_res.seen_peers.first()
+                    .filter(|_| !list_res.info.info().private)
+                    .map(|address| (Arc::downgrade(&session), std::time::Instant::now(), *address));
                 self.cached_torrent_bytes
                     .lock()
                     .unwrap()
-                    .insert(parsed.info_hash.clone(), bytes);
+                    .insert_metadata(parsed.info_hash.clone(), CachedTorrent { bytes, preview_peer });
                 Ok(parsed)
             }
             _ => Ok(fast),
@@ -1390,7 +1436,7 @@ impl TorrentManager {
                 .collect()
         });
 
-        let opts = AddTorrentOptions {
+        let mut opts = AddTorrentOptions {
             paused: req.paused,
             only_files: req.only_files.clone(),
             overwrite: true,
@@ -1408,9 +1454,12 @@ impl TorrentManager {
             .get(&info_hash)
             .cloned();
 
-        if let Some(bytes) = cached_bytes {
+        if let Some(cached) = cached_bytes {
+            if inspected.is_magnet && !req.paused && opts.initial_peers.is_none() {
+                opts.initial_peers = cached.recent_peer(&session).map(|address| vec![address]);
+            }
             let resp = session
-                .add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
+                .add_torrent(AddTorrent::from_bytes(cached.bytes), Some(opts))
                 .await
                 .map_err(|e| format!("Failed to add torrent: {e:#}"))?;
             let handle = resp
@@ -1555,6 +1604,32 @@ impl TorrentManager {
         self.list_torrents_with_revisions(None).await
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    async fn has_active_download(&self) -> bool {
+        if self.pending_magnets.lock().unwrap().values().any(|pending| pending.error.is_none() && !pending.paused) {
+            return true;
+        }
+        let session = self.session.lock().await.clone();
+        session.is_some_and(|session| session.with_torrents(|torrents| {
+            for (_, handle) in torrents {
+                if !handle.is_paused() && matches!(Self::activity_state(handle), "initializing" | "downloading") {
+                    return true;
+                }
+            }
+            false
+        }))
+    }
+
+    fn activity_state(handle: &ManagedTorrent) -> &'static str {
+        handle.with_state(|state| match state {
+            ManagedTorrentState::Initializing(_) => "initializing",
+            ManagedTorrentState::Paused(_) => "paused",
+            ManagedTorrentState::Live(live) if live.get_hns().is_some_and(|h| h.finished()) => "seeding",
+            ManagedTorrentState::Live(_) => "downloading",
+            _ => "error",
+        })
+    }
+
     pub async fn activity_states(&self) -> Vec<(&'static str, bool)> {
         let session = self.session.lock().await.clone();
         let (seen, mut states) = session.map(|session| {
@@ -1563,14 +1638,7 @@ impl TorrentManager {
                 let mut states = Vec::new();
                 for (_, handle) in iter {
                     seen.insert(handle.info_hash().as_string());
-                    let state = handle.with_state(|state| match state {
-                        ManagedTorrentState::Initializing(_) => "initializing",
-                        ManagedTorrentState::Paused(_) => "paused",
-                        ManagedTorrentState::Live(live) if live.get_hns().is_some_and(|h| h.finished()) => "seeding",
-                        ManagedTorrentState::Live(_) => "downloading",
-                        _ => "error",
-                    });
-                    states.push((state, handle.is_paused()));
+                    states.push((Self::activity_state(handle), handle.is_paused()));
                 }
                 (seen, states)
             })
@@ -1773,12 +1841,17 @@ impl TorrentManager {
                     if folder == cache_dir {
                         TorrentFileDelete::StreamCache(cache_dir)
                     } else {
-                        let errored = handle.with_state(|state| matches!(state, ManagedTorrentState::Error(_)));
-                        if let Some(session) = &session {
-                            if !handle.is_paused() && !errored {
-                                session.pause(handle).await.map_err(|error| format!("Could not pause torrent before deleting files: {error:#}"))?;
+                        let needs_pause = handle.with_state(|state| matches!(state, ManagedTorrentState::Initializing(_) | ManagedTorrentState::Live(_)));
+                        if let Some(session) = session.as_ref().filter(|_| needs_pause) {
+                            if let Err(error) = session.pause(handle).await {
+                                if !handle.is_paused() {
+                                    return Err(format!("Could not pause torrent before deleting files: {error:#}"));
+                                }
                             }
                         }
+                        tokio::time::timeout(Duration::from_secs(5), handle.prepare_file_removal()).await
+                            .map_err(|_| "The torrent is still preparing files. Try deleting it again shortly.")?
+                            .map_err(|error| format!("Could not stop torrent before deleting files: {error:#}"))?;
                         self.download_delete_plan(handle, &clean_hash, true)?
                     }
                 } else if cancelled_pending {
@@ -1825,8 +1898,8 @@ impl TorrentManager {
             return Ok(());
         }
 
+        let deletions = self.pending_file_deletes.lock().await;
         if matches!(action, "discard_pending_error" | "pause_pending") {
-            let _deletions = self.pending_file_deletes.lock().await;
             let pending = {
                 let mut magnets = self.pending_magnets.lock().unwrap();
                 if magnets.get(&clean_hash).is_some_and(|m| action == "pause_pending" || m.error.is_some()) {
@@ -1859,7 +1932,7 @@ impl TorrentManager {
                 Ok(())
             }
             "resume" => {
-                if tokio::fs::try_exists(self.file_delete_path(&clean_hash)).await.map_err(|error| error.to_string())? {
+                if deletions.contains_key(&clean_hash) || tokio::fs::try_exists(self.file_delete_path(&clean_hash)).await.map_err(|error| error.to_string())? {
                     return Err("Finish the pending file cleanup or remove the transfer before resuming.".into());
                 }
                 if let (Some(session), Some(h)) = (session, handle) {
@@ -1965,6 +2038,15 @@ impl TorrentManager {
             found.ok_or_else(|| "Torrent is not active or metadata has not resolved yet".to_string())?
         };
 
+        let deletions = self.pending_file_deletes.lock().await;
+        let hash = id20.as_string();
+        if deletions.contains_key(&hash) || tokio::fs::try_exists(self.file_delete_path(&hash)).await.map_err(|error| error.to_string())? {
+            return Err("Finish the pending file cleanup before streaming this torrent.".into());
+        }
+        let current = self.session.lock().await.as_ref().and_then(|s| s.get(TorrentIdOrHash::Hash(id20)));
+        if !current.is_some_and(|current| Arc::ptr_eq(&current, &handle)) {
+            return Err("This transfer was removed before playback started.".into());
+        }
         let chosen_idx = match file_index {
             Some(i) => i,
             None => handle
@@ -1994,6 +2076,7 @@ impl TorrentManager {
         if handle.is_paused() && !handle.stats().finished {
             let _ = session.unpause(&handle).await;
         }
+        drop(deletions);
 
         let (port, secret) = self.ensure_stream_server().await?;
         Ok(format!(
@@ -2661,6 +2744,40 @@ mod tests {
         assert_eq!(error, TORRENT_METADATA_TOO_LARGE);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn large_torrent_can_be_removed_during_initialization() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = TorrentManager::new(root.path().to_path_buf());
+        let settings = TorrentEngineConfig {
+            enable_dht: false, enable_upnp: false, enable_lsd: false, disable_trackers: true,
+            ..Default::default()
+        };
+        manager.configure(settings.clone()).await.unwrap();
+        let session = manager.start_session(&settings, true).await.unwrap();
+        *manager.session.lock().await = Some(session.clone());
+        let source = root.path().join("collection.torrent");
+        let mut metadata = String::from("d4:infod5:filesl");
+        for index in 0..300 {
+            metadata.push_str(&format!("d6:lengthi1e4:pathl7:{index:03}.mkvee"));
+        }
+        metadata.push_str("e4:name10:collection12:piece lengthi16384e6:pieces20:00000000000000000000ee");
+        std::fs::write(&source, metadata).unwrap();
+        let added = manager.add_torrent(AddTorrentReq {
+            source: source.to_string_lossy().into_owned(),
+            is_stream: false,
+            output_folder: None,
+            sub_folder: None,
+            only_files: None,
+            paused: true,
+            initial_peers: None,
+        }, None).await.unwrap();
+        assert_eq!(added.files.len(), 300);
+        manager.action(&added.info_hash, "delete_with_files", None).await.unwrap();
+        assert!(!Path::new(&added.output_folder).join("299.mkv").exists());
+        assert!(manager.list_torrents().await.is_empty());
+        session.stop().await;
+    }
+
     #[tokio::test]
     async fn cleanup_only_removes_empty_unselected_placeholders() {
         let root = tempfile::tempdir().unwrap();
@@ -2692,6 +2809,9 @@ mod tests {
             paused: false, error: None, task: tokio::spawn(std::future::pending()),
         });
         let desired = TorrentEngineConfig { peer_limit: 64, ..initial.clone() };
+        assert!(mgr.has_active_download().await);
+        mgr.pending_magnets.lock().unwrap().get_mut(&hash).unwrap().paused = true;
+        assert!(!mgr.has_active_download().await);
         mgr.configure(desired.clone()).await.unwrap();
         assert_eq!(mgr.applied_config.lock().unwrap().as_ref(), Some(&initial));
         let pending = mgr.pending_magnets.lock().unwrap().remove(&hash).unwrap();
@@ -2903,7 +3023,7 @@ mod tests {
                     output_folder: Some(movies_library.to_string_lossy().into_owned()),
                     sub_folder: Some("Sintel (2010)".into()),
                     only_files: None,
-                    paused: false,
+                    paused: true,
                     initial_peers: Some(vec![format!("127.0.0.1:{}", seeder_addr.port())]),
                 },
                 None,
@@ -2943,6 +3063,7 @@ mod tests {
         );
 
         let reported = mgr.list_torrents().await.pop().unwrap();
+        assert!(!mgr.has_active_download().await);
         let revisions = HashMap::from([(reported.info_hash.clone(), reported.file_revision.unwrap())]);
         let unchanged = mgr.list_torrents_with_revisions(Some(&revisions)).await.pop().unwrap();
         assert!(unchanged.finished);
@@ -2995,16 +3116,23 @@ mod tests {
         assert!(downloaded_file.is_file());
 
         // 6. A real cached stream can still be deleted without touching the saved download.
+        let session = mgr.ensure_session().await.unwrap();
+        let cached = CachedTorrent {
+            bytes: std::fs::read(&torrent_file).unwrap(),
+            preview_peer: Some((Arc::downgrade(&session), std::time::Instant::now(), seeder_addr)),
+        };
+        assert!(cached.recent_peer(&seeder_session).is_none());
+        mgr.cached_torrent_bytes.lock().unwrap().insert_metadata(added.info_hash.clone(), cached);
         let stream_added = mgr
             .add_torrent(
                 AddTorrentReq {
-                    source: torrent_file.to_str().unwrap().to_string(),
+                    source: format!("magnet:?xt=urn:btih:{}", added.info_hash),
                     is_stream: true,
                     output_folder: None,
                     sub_folder: None,
                     only_files: None,
                     paused: false,
-                    initial_peers: Some(vec![format!("127.0.0.1:{}", seeder_addr.port())]),
+                    initial_peers: None,
                 },
                 None,
             )
@@ -3023,7 +3151,7 @@ mod tests {
         }
         let cached_stream_file =
             PathBuf::from(&stream_added.output_folder).join("Sintel.2010.1080p.mp4");
-        assert!(cached_stream_file.is_file());
+        assert_eq!(std::fs::read(&cached_stream_file).unwrap(), payload);
         let stream_folder = Path::new(&stream_added.output_folder);
         mgr.action(&stream_added.info_hash, "delete_stream_cache", Some(stream_folder))
             .await

@@ -328,7 +328,7 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
 }
 
 /** Starts a title in the desktop app's player for a browser whose profile is the one open on the PC. */
-export async function startOnPc(caller: Caller, profile: Profile, target: PlayTarget) {
+export async function startOnPc(caller: Caller, profile: Profile, target: PlayTarget, check: () => void) {
   const store = useLibraryStore.getState();
   if (store.activeProfile?.id !== profile.id) {
     throw new ApiError(
@@ -339,7 +339,10 @@ export async function startOnPc(caller: Caller, profile: Profile, target: PlayTa
     );
   }
   if (store.playerPrompt === 'limit' || store.playerPrompt === 'bedtime') throw new ApiError(403, 'Playback is paused by this profile’s viewing limits.');
+  if (!(await play(target, check))) {
+    check();
+    throw new ApiError(409, `Couldn’t start this title on ${pcName(caller)}.`);
+  }
   noteController(caller);
-  if (!(await play(target))) throw new ApiError(409, `Couldn’t start this title on ${pcName(caller)}.`);
   return { ok: true };
 }

@@ -285,6 +285,13 @@ export function goneMusicPaths(
 }
 
 let scanning = false;
+let lastArtCleanup = 0;
+
+async function cleanMusicArt() {
+  if (Date.now() - lastArtCleanup < 3600_000) return;
+  await invoke('music_trim_art').catch((error) => console.warn('[music] cover cache', error));
+  lastArtCleanup = Date.now();
+}
 /** A scan asked for while one ran (a folder was just added, say): run once that one finishes. */
 type MusicScanOptions = { force?: boolean; quiet?: boolean; changedPaths?: string[] };
 let queued: MusicScanOptions | null = null;
@@ -327,7 +334,7 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
   useMusicScan.setState({ running: true });
   try {
     const index = await mdb.musicFileIndex();
-    if (!dirs.length && !index.size) return;
+    if (!dirs.length && !index.size) return await cleanMusicArt();
     const rematch = !!index.size && readMatchVersion() < MATCH_VERSION;
     if (rematch) affected = dirs;
     const reachable = affected.length ? await invoke<boolean[]>('check_paths', { paths: affected }) : [];
@@ -387,6 +394,7 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
       toast(`Music: ${[`${added} song${added === 1 ? '' : 's'} added`, updated ? `${updated} updated` : '', gone.length ? `${gone.length} removed` : ''].filter(Boolean).join(' · ')}`, 'success');
     }
     if (offline.length && !opts.quiet) toast(`Offline music folder skipped: ${offline.join(', ')}`, 'error');
+    await cleanMusicArt();
   } catch (e) {
     console.error('[music] scan failed', e);
     if (!opts.quiet) toast(`Music scan failed: ${String(e)}`, 'error');

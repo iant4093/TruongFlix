@@ -128,7 +128,10 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
     let key = share.mount_point.replace('\\', "/").to_lowercase();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(if wake { 155 } else { 25 });
     let mac = share.mac.as_deref().and_then(mac_bytes);
-    let mut next_packet = tokio::time::Instant::now();
+    if let (true, Some(mac)) = (wake, mac) {
+        send_magic_packet(mac).map_err(|e| format!("Couldn’t send Wake-on-LAN: {e}"))?;
+    }
+    let mut next_packet = tokio::time::Instant::now() + Duration::from_secs(5);
     while !CONNECTING.lock().unwrap().insert(key.clone()) {
         if !wake {
             return Err("The network share is still trying to reconnect.".into());
@@ -177,6 +180,7 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
                         if started.elapsed() > Duration::from_secs(120) {
                             return Err(format!("{} didn’t wake up within 2 minutes", share.host));
                         }
+                        std::thread::sleep(Duration::from_millis(500));
                     }
                 }
                 (true, None) => return Err(format!("{} is offline and its Wake-on-LAN address isn’t known yet", share.host)),

@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { memoryDb } from './sqlite';
 
 let conn = memoryDb();
-vi.mock('../src/services/db', () => ({ getDb: vi.fn(async () => conn) }));
+vi.mock('../src/services/db', async (original) => ({
+  ...await original<typeof import('../src/services/db')>(),
+  getDb: vi.fn(async () => conn),
+}));
 
 type Mdb = typeof import('../src/services/musicdb');
 let mdb: Mdb;

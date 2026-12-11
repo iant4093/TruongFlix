@@ -19,9 +19,10 @@ type Who = RemoteWho & { profile: RemoteProfile };
 export default function TitlePage({
   who,
   itemKey,
+  position,
   back,
   open,
-  play,
+  play: startPlayback,
   now,
   pad,
   openRemote,
@@ -30,9 +31,10 @@ export default function TitlePage({
 }: {
   who: Who;
   itemKey: string;
+  position?: { season: number | null; scrollTop: number };
   back: () => void;
   open: (key: string) => void;
-  play: (t: RemotePlayable) => void;
+  play: (t: RemotePlayable, season: number | null) => void;
   now: NowPlaying;
   pad: string;
   openRemote: () => void;
@@ -42,6 +44,7 @@ export default function TitlePage({
   const [data, setData] = useState<RemoteTitle | null>(null);
   const [error, setError] = useState('');
   const [season, setSeason] = useState<number | null>(null);
+  const play = (target: RemotePlayable) => startPlayback(target, season);
   const [pcBusy, setPcBusy] = useState(false);
   const [pcError, setPcError] = useState('');
   const playOnPc = async (t: RemotePlayable) => {
@@ -66,16 +69,16 @@ export default function TitlePage({
         if (controller.signal.aborted) return;
         setData(d);
         const current = d.episodes.find((e) => e.id === d.play?.id);
-        setSeason(current?.season ?? d.episodes[0]?.season ?? null);
+        const savedSeason = d.episodes.find((episode) => episode.season === position?.season)?.season;
+        setSeason(savedSeason ?? current?.season ?? d.episodes[0]?.season ?? null);
       })
       .catch((e) => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [who.id, who.key, itemKey]);
+  }, [who.id, who.key, itemKey, position]);
 
-  // A title always opens at its top (the page you came from may have been scrolled far down).
   useLayoutEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [itemKey, !!data]);
+    window.scrollTo({ top: data ? position?.scrollTop ?? 0 : 0, behavior: 'instant' });
+  }, [itemKey, !!data, position]);
 
   const seasons = useMemo(() => [...new Set((data?.episodes ?? []).map((e) => e.season))], [data]);
 
@@ -262,7 +265,7 @@ function Cast({ people, style }: { people: RemotePerson[]; style: React.CSSPrope
 }
 
 function EpisodeRow({
-  e,
+  e: episode,
   itemTitle,
   itemKey,
   who,
@@ -282,9 +285,12 @@ function EpisodeRow({
   playOnPc: (t: RemotePlayable) => Promise<void>;
   openDownloads: () => void;
 }) {
+  const [versionId, setVersionId] = useState(episode.id);
+  const selected = episode.versions?.find((copy) => copy.id === versionId);
+  const e = selected ? { ...episode, ...selected } : episode;
   const target: RemotePlayable = { type: 'episode', id: e.id, label: `S${e.season}:E${e.episode} · ${e.title}`, resume: -1 };
   return (
-    <div className="flex items-center">
+    <div className="flex flex-wrap items-center">
       <button onClick={() => play(target)} className="nf-press flex min-w-0 flex-1 gap-3 py-3 text-left">
         <div className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-md bg-white/10 sm:w-40">
           {e.still && <Img src={e.still} alt="" className="h-full w-full object-cover" />}
@@ -306,7 +312,7 @@ function EpisodeRow({
           {e.overview && <p className="mt-1 line-clamp-2 text-sm text-nf-secondary">{e.overview}</p>}
         </div>
       </button>
-      <DownloadButton compact who={who} target={{ type: 'episode', id: e.id, title: itemTitle, subtitle: target.label, itemKey }} onOpenDownloads={openDownloads} />
+      <DownloadButton key={e.id} compact who={who} target={{ type: 'episode', id: e.id, title: itemTitle, subtitle: target.label, itemKey }} onOpenDownloads={openDownloads} />
       <button
         onClick={() => void playOnPc(target)}
         disabled={busy}
@@ -316,6 +322,23 @@ function EpisodeRow({
       >
         <Monitor className="h-5 w-5" />
       </button>
+      {episode.versions && (
+        <label className="mb-3 flex w-full items-center gap-2 text-sm text-nf-secondary">
+          Version
+          <select
+            value={e.id}
+            onChange={(event) => setVersionId(Number(event.target.value))}
+            aria-label={`Episode ${e.episode} version`}
+            className="min-w-0 rounded bg-nf-raised px-2 py-2 text-white"
+          >
+            {episode.versions.map((copy, index) => (
+              <option key={copy.id} value={copy.id}>
+                {index + 1} · {copy.label}{copy.watched ? ' · Watched' : copy.progress > 0 ? ` · ${Math.round(copy.progress * 100)}%` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </div>
   );
 }

@@ -389,23 +389,24 @@ impl ManagedTorrent {
                                 .await
                                 .context("bug: concurrent init semaphore was closed")?;
 
+                            let _file_access = init.file_access.lock().await;
                             let check_result = init.check().await;
+                            let mut g = t.locked.write();
                             init.finish_check();
+                            if !matches!(&g.state, ManagedTorrentState::Initializing(current) if Arc::ptr_eq(current, &init)) {
+                                return Ok(());
+                            }
+                            let peer_rx = if start_paused && !g.paused {
+                                session.make_peer_rx_managed_torrent(&t, true)
+                            } else {
+                                peer_rx
+                            };
 
                             match check_result {
                                 Ok(paused) => {
-                                    let mut g = t.locked.write();
-                                    if let ManagedTorrentState::Initializing(_) = &g.state {
-                                    } else {
-                                        debug!(
-                                            "no need to start torrent anymore, as it switched state from initializing"
-                                        );
-                                        return Ok(());
-                                    }
-
                                     g.state = ManagedTorrentState::Paused(paused);
                                     t.state_change_notify.notify_waiters();
-                                    _start(&t, peer_rx, start_paused, session, Some(g), token)
+                                    _start(&t, peer_rx, g.paused, session, Some(g), token)
                                 }
                                 Err(err) => {
                                     if init.is_pause_requested() {
@@ -413,9 +414,12 @@ impl ManagedTorrent {
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
                                     }
+                                    if err.is::<crate::file_ops::InitialCheckPaused>() {
+                                        return _start(&t, peer_rx, false, session, Some(g), token);
+                                    }
 
                                     let result = anyhow::anyhow!("{:?}", err);
-                                    t.locked.write().state = ManagedTorrentState::Error(err);
+                                    g.state = ManagedTorrentState::Error(err);
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
                                 }
@@ -482,6 +486,31 @@ impl ManagedTorrent {
 
     pub fn is_paused(&self) -> bool {
         self.locked.read().paused
+    }
+
+    pub async fn prepare_file_removal(&self) -> anyhow::Result<()> {
+        let initializing = self.with_state(|state| match state {
+            ManagedTorrentState::Initializing(init) => Some(init.clone()),
+            _ => None,
+        });
+        let _file_access = match &initializing {
+            Some(init) => Some(init.file_access.lock().await),
+            None => None,
+        };
+        let mut guard = self.locked.write();
+        match &guard.state {
+            ManagedTorrentState::Error(_) => return Ok(()),
+            ManagedTorrentState::Initializing(init) if init.is_pause_requested() => {
+                drop(init.files.take()?);
+            }
+            ManagedTorrentState::Paused(_) => {}
+            _ => bail!("pause the transfer before removing files"),
+        }
+        guard.state = ManagedTorrentState::Error(anyhow::anyhow!(
+            "Transfer stopped for file cleanup. Retry removal if interrupted."
+        ));
+        self.state_change_notify.notify_waiters();
+        Ok(())
     }
 
     /// Pause the torrent if it's live.

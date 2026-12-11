@@ -79,7 +79,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
 
   let dl: RemoteDownload;
   // A conversion kept from before the pause, if the PC still has it (it lets one go after 30 idle minutes).
-  const kept = item.mode === 'convert' && item.bytes > 0 && item.job ? item.job : null;
+  const kept = item.mode === 'convert' ? item.job : null;
   const still = kept
     ? await deps.api<RemoteDownloadStatus>(`/download/status?token=${encodeURIComponent(kept.token)}`, { signal }).catch(() => null)
     : null;
@@ -127,7 +127,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     stop();
     return save({ state: 'failed', error: 'This browser cannot play the downloaded video format.' });
   }
-  const hold = () => (dl.mode === 'convert' ? undefined : stop());
+  const hold = async () => {
+    if (dl.mode !== 'convert') return stop();
+    await deps.api('/download/hold', { body: { token: dl.token }, timeout: 1500 }).catch(() => {});
+  };
   try {
     if (signal.aborted && !reused) stop();
     check();
@@ -187,7 +190,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           const gone = e instanceof ApiStatusError && e.status === 404;
           if ((e instanceof ApiStatusError && !gone) || ++misses > RETRIES || gone) {
             if (e instanceof ApiStatusError) stop();
-            else hold();
+            else await hold();
             return save({ state: 'paused', error: e instanceof ApiStatusError && !gone ? e.message : INTERRUPTED, ...(gone ? { job: null } : {}) });
           }
           await wait(retryDelay(misses));
@@ -261,14 +264,14 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           void deps.api(`/download/status?token=${encodeURIComponent(dl.token)}`).catch(() => {});
         }
       } catch (e) {
-        if (signal.aborted || isAbort(e)) throw abortError();
+        if (signal.aborted || (isAbort(e) && !request.signal.aborted)) throw abortError();
         request.abort();
         if (isQuotaError(e)) {
-          hold();
+          await hold();
           return save({ state: 'paused', error: STORAGE_FULL });
         }
         if (++attempts > RETRIES) {
-          hold();
+          await hold();
           return save({ state: 'paused', error: INTERRUPTED });
         }
         await wait(retryDelay(attempts));
@@ -280,14 +283,14 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     }
     if (item.total == null || item.bytes !== item.total || await store.contiguousSize(item.id, item.chunks) !== item.total) {
       await reset();
-      hold();
+      await hold();
       return save({ state: 'paused', error: 'Saved data was incomplete. Resume to download the video again.' });
     }
     stop();
     return save({ state: 'done', error: null, job: null });
   } catch (e) {
     if (isAbort(e)) {
-      if (item.job?.token === dl.token) hold();
+      if (item.job?.token === dl.token) await hold();
       else stop();
       throw e;
     }

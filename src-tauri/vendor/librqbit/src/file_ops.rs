@@ -19,6 +19,10 @@ use crate::{
     type_aliases::{BF, FileInfos, PeerHandle},
 };
 
+#[derive(Debug, thiserror::Error)]
+#[error("initial check paused")]
+pub(crate) struct InitialCheckPaused;
+
 pub fn update_hash_from_file<Sha1: ISha1>(
     file_id: usize,
     file_info: &FileInfo,
@@ -111,7 +115,7 @@ impl<'a> FileOps<'a> {
 
         for piece_info in self.torrent.lengths().iter_piece_infos() {
             if pause_requested.load(Ordering::Relaxed) {
-                bail!("initial check paused");
+                bail!(InitialCheckPaused);
             }
 
             piece_files.clear();

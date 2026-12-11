@@ -97,6 +97,19 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('browser API rules', () => {
+  it('offers both versions in one episode and resumes the most recently watched copy', async () => {
+    const series = { ...family, tmdb_id: 10, last_watched_at: '2026-01-02' };
+    const first = { ...family, series_id: series.id, season_number: 3, episode_number: 7, watched: 1, last_watched_at: '2026-01-01' };
+    const second = { ...first, id: 3, file_path: '/other.mkv', watched: 0, duration_seconds: 300, last_watched_at: '2026-01-02' };
+    vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [], series: [series], episodes: [first, second] } as never);
+    const title = await remote.route(A, 'GET', '/title', { profile: '1', item: 'tv-2' }, {});
+    expect(title).toMatchObject({
+      play: { id: 3, type: 'episode', resume: 60 },
+      episodes: [{ id: 3, progress: 0.2, versions: [{ id: 2, watched: true }, { id: 3, progress: 0.2 }] }],
+    });
+    expect(JSON.stringify(title)).not.toContain('other.mkv');
+  });
+
   it('lets kids profiles play only titles their rating allows', async () => {
     await expect(play(A, 2, 1)).rejects.toMatchObject({ status: 404 });
     await expect(play(A, 2, 2)).resolves.toMatchObject({ token: 'tok1' });
@@ -378,7 +391,7 @@ describe('phone as a remote for the PC', () => {
     await expect(playOnPc(1, 1)).rejects.toMatchObject({ status: 403 });
     expect(player.play).not.toHaveBeenCalled();
     await expect(playOnPc(2, 2)).resolves.toEqual({ ok: true });
-    expect(player.play).toHaveBeenCalledWith(expect.objectContaining({ type: 'movie', id: 2, filePath: '/Movies/Family.mp4' }));
+    expect(player.play).toHaveBeenCalledWith(expect.objectContaining({ type: 'movie', id: 2, filePath: '/Movies/Family.mp4' }), expect.any(Function));
     vi.mocked(limits.limitStatus).mockResolvedValue({ blocked: 'bedtime', remaining: null });
     await expect(playOnPc(2, 2, B)).rejects.toMatchObject({ status: 403, message: 'It’s bedtime' });
     expect(player.play).toHaveBeenCalledTimes(1);
@@ -485,6 +498,15 @@ describe('browser quality and downloads', () => {
     expect(vi.mocked(streaming.registerStream).mock.calls[0][1]).toMatchObject({ format: 'direct' });
     await expect(status(A, d.token)).resolves.toEqual({ state: 'ready', progress: 1, error: null });
     expect(streaming.downloadStatus).not.toHaveBeenCalled();
+  });
+
+  it('retains a paused conversion when another queued title starts', async () => {
+    const first = (await download(A)) as { token: string };
+    const hold = () => remote.route(A, 'POST', '/download/hold', {}, { token: first.token });
+    await expect(hold()).resolves.toEqual({ ok: true });
+    await download(A);
+    expect(streaming.releaseStream).not.toHaveBeenCalledWith(first.token);
+    await expect(status(A, first.token)).resolves.toMatchObject({ state: 'converting' });
   });
 
   it('counts downloads toward the device limit, one per browser, without ending its playback', async () => {

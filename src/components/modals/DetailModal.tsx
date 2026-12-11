@@ -39,6 +39,7 @@ import {
   resumeTorrent,
   setTorrentDeleteOnComplete,
   stopSeedingTorrent,
+  torrentForFile,
   torrentForItem,
   torrentStatusLabel,
 } from '../../services/torrents';
@@ -60,6 +61,7 @@ import {
   airDayLabel,
   continueWatching,
   epLabel,
+  episodeChoices,
   newEpisodeSoon,
   formatRemaining,
   formatRuntime,
@@ -79,6 +81,7 @@ export default function DetailModal() {
   const liveItem = useLibraryStore(selectItem(detailKey));
   const openDetail = useLibraryStore((s) => s.openDetail);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const seasonScroll = useRef(0);
   const lastItem = useRef<MediaItem | null>(null);
   if (liveItem) lastItem.current = liveItem;
   // Keep rendering the last item while the modal plays its exit animation.
@@ -98,7 +101,11 @@ export default function DetailModal() {
   }, [episode?.id]);
 
   useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    seasonScroll.current = 0;
+  }, [detailKey]);
+
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = episodeId == null ? seasonScroll.current : 0;
   }, [detailKey, episodeId]);
 
   useEffect(() => {
@@ -114,6 +121,9 @@ export default function DetailModal() {
   return (
     <Dialog
       backdropRef={scrollRef}
+      backdropProps={{ onScroll: (event) => {
+        if (episodeId == null) seasonScroll.current = event.currentTarget.scrollTop;
+      } }}
       onClose={() => openDetail(null)}
       onEscape={() => episodeId != null ? openEpisode(null) : openDetail(null)}
       active={!!detailKey && !!liveItem}
@@ -125,17 +135,19 @@ export default function DetailModal() {
       className="overflow-hidden"
     >
         <motion.div
-          key={episode ? `ep-${episode.id}` : item.key}
+          key={item.key}
+          hidden={!!episode}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.2 }}
         >
-          {episode ? (
-            <EpisodeDetail series={item} episode={episode} episodes={episodes} />
-          ) : (
-            <DetailContent item={item} season={season} onSeasonChange={setSeason} />
-          )}
+          <DetailContent item={item} season={season} onSeasonChange={setSeason} />
         </motion.div>
+        {episode && (
+          <motion.div key={episode.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }}>
+            <EpisodeDetail series={item} episode={episode} episodes={episodes} />
+          </motion.div>
+        )}
     </Dialog>
   );
 }
@@ -588,14 +600,22 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
   const openBrowseEntry = useLibraryStore((s) => s.openBrowseEntry);
   const canBrowse = useLibraryStore((s) => s.activeProfile?.maturity === 'all' && !s.profileGate);
   const imdbEnabled = useLibraryStore((s) => s.settings.imdb_enabled);
-  const seriesTorrent = useLibraryStore((s) => torrentForItem(item, s.torrents));
+  const torrents = useLibraryStore((s) => s.torrents);
+  const { episodes: choices, versions } = useMemo(() => episodeChoices(episodes), [episodes]);
+  const currentEpisodeId = useLibraryStore((s) => s.detailEpisodeId);
+  const [selectedVersions, setSelectedVersions] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (currentEpisodeId == null || !versions.size) return;
+    const current = episodes.find((entry) => entry.id === currentEpisodeId);
+    if (current) setSelectedVersions((previous) => ({ ...previous, [epLabel(current)]: current.id }));
+  }, [currentEpisodeId, episodes, versions]);
   const initialSeason = useMemo(() => {
     const t = playTargetFor(item, episodesBySeries);
     const ep = t ? episodes.find((e) => e.id === t.id) : null;
     return ep?.season_number ?? seasons.find((s) => s > 0) ?? seasons[0] ?? 1;
   }, [item.key]); // only re-derive when switching titles, not on every progress update
   const season = chosenSeason ?? initialSeason;
-  const list = episodes.filter((e) => e.season_number === season);
+  const list = choices.filter((e) => e.season_number === season);
   const tmdbList = useSeasonList(item.tmdbId, season);
   const owned = new Set(list.map((e) => e.episode_number));
   const missing = tmdbList.filter((e) => !owned.has(e.episode_number));
@@ -605,7 +625,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
   ].sort((a, b) => (a.kind === 'owned' ? a.ep.episode_number : a.info.episode_number) - (b.kind === 'owned' ? b.ep.episode_number : b.info.episode_number));
   const seasonName = (s: number) => (s === 0 ? 'Specials' : `Season ${s}`);
   const seasonOptions = seasons.map((s) => {
-    const n = episodes.filter((e) => e.season_number === s).length;
+    const n = choices.filter((e) => e.season_number === s).length;
     const avg = item.imdbSeasons[s]?.rating;
     const imdbHint = avg != null && imdbEnabled ? ` · ★ ${avg.toFixed(1)}` : '';
     return { value: s, label: seasonName(s), hint: n ? `${n} Episode${n === 1 ? '' : 's'}${imdbHint}` : 'Not in your library' };
@@ -673,11 +693,16 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
               </div>
             );
           }
-          const ep = row.ep;
+          const copies = versions.get(row.ep.id);
+          const selected = copies?.find((copy) => copy.id === selectedVersions[epLabel(row.ep)]);
+          const ep = selected ?? (copies && downloadBlockingPlayback(row.ep.file_path, torrents)
+            ? copies.find((copy) => !downloadBlockingPlayback(copy.file_path, torrents)) ?? row.ep
+            : row.ep);
           const dur = ep.duration_seconds || (ep.runtime ?? 0) * 60;
           const progress = !ep.watched && ep.progress_seconds > 0 && dur ? ep.progress_seconds / dur : ep.watched ? 1 : 0;
-          const dlProg = episodeFileProgress(ep, seriesTorrent);
-          const dlLocked = !!dlProg && !!seriesTorrent && !canStreamTorrent(seriesTorrent);
+          const torrent = torrentForFile(ep.file_path, torrents);
+          const dlProg = episodeFileProgress(ep, torrent);
+          const dlLocked = !!dlProg && !!torrent && !canStreamTorrent(torrent);
           const playAction = dlLocked ? `${epLabel(ep)} is downloading` : dlProg ? `Stream ${epLabel(ep)}` : `Play ${epLabel(ep)}`;
           return (
             <div
@@ -730,6 +755,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
                 <p className="line-clamp-2 text-sm leading-snug text-nf-secondary">{ep.overview || 'No description available.'}</p>
                 <div className="mt-1.5 flex items-center gap-2">
                   <TechBadges tech={ep} showCodec={false} showAudio={false} />
+                  {copies && <span className="text-xs text-nf-secondary">{copies.length} versions</span>}
                   {dlProg && (
                     <Badge tone="download">{formatDownloadingLabel(dlProg.pct)}</Badge>
                   )}
@@ -835,13 +861,15 @@ function WatchedMenu({ episodes, season, seasonLabel }: { episodes: EpisodeRow[]
     setOpen(false);
     // Clears where every episode was left (there's no undo): asked first when anything is in progress
     // or already watched.
-    const touched = list.filter((e) => e.watched || (e.progress_seconds ?? 0) > 0).length;
-    if (touched > 1) {
+    const touched = list.filter((e) => e.watched || (e.progress_seconds ?? 0) > 0);
+    if (touched.length > 1) {
+      const count = episodeChoices(watched ? list : touched).episodes.length;
+      const noun = count === 1 ? 'episode' : 'episodes';
       const ok = await useLibraryStore.getState().confirm({
         title: `Mark ${label.toLowerCase()} ${watched ? 'watched' : 'unwatched'}?`,
         message: watched
-          ? `${list.length} episodes are marked watched, and any place you stopped in them is cleared.`
-          : `Your progress in ${touched} episode${touched === 1 ? '' : 's'} is cleared. This can’t be undone.`,
+          ? `${count} ${noun} will be marked watched. This clears progress in every version.`
+          : `Your progress in all versions of ${count} ${noun} is cleared. This can’t be undone.`,
         confirmLabel: watched ? 'Mark watched' : 'Mark unwatched',
         danger: !watched,
       });

@@ -53,9 +53,10 @@ export default function BackupSettings({ restoreOnly = false }: { restoreOnly?: 
     const day = new Date().toLocaleDateString('sv-SE');
     const path = await save({ defaultPath: `TruongFlix ${day}.truongflix-backup`, filters });
     if (!path) return;
-    const omittedCovers = await exportBackup(path, withSecrets);
+    const omitted = await exportBackup(path, withSecrets);
     toast(withSecrets ? 'Backup saved, with passwords and keys. Keep it private.' : 'TruongFlix backup saved', 'success');
-    if (omittedCovers) toast(`${omittedCovers} playlist ${omittedCovers === 1 ? 'cover was' : 'covers were'} left out to fit the backup size limit.`, 'info');
+    if (omitted?.playlistCovers) toast(`${omitted.playlistCovers} playlist ${omitted.playlistCovers === 1 ? 'cover was' : 'covers were'} left out to fit the backup size limit.`, 'info');
+    if (omitted?.subtitleFiles) toast(`${omitted.subtitleFiles} subtitle ${omitted.subtitleFiles === 1 ? 'file was' : 'files were'} left out because of a read error or a size limit.`, 'info');
   });
 
   const selectBackup = (recoveryPath?: string) => run(async () => {

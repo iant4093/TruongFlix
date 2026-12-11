@@ -62,7 +62,7 @@ function videoSection(lib: RemoteLibrary, kind: 'movie' | 'tv') {
 type Who = { id: number; key?: string; profile: RemoteProfile };
 type Screen =
   | { name: 'home' }
-  | { name: 'title'; key: string }
+  | { name: 'title'; key: string; position?: { season: number | null; scrollTop: number } }
   | { name: 'downloads' }
   | { name: 'play'; target: RemotePlayable; offline?: OfflineItem; from?: Screen };
 
@@ -340,7 +340,10 @@ export default function RemoteApp() {
       screen={screen}
       cameBack={cameBack}
       open={(key) => setScreen({ name: 'title', key })}
-      play={(target) => setScreen({ name: 'play', target, from: screen })}
+      play={(target, season = null) => {
+        const from = screen.name === 'title' ? { ...screen, position: { season, scrollTop: window.scrollY } } : screen;
+        setScreen({ name: 'play', target, from });
+      }}
       back={() => setScreen({ name: 'home' })}
       switchProfile={() => choose(null)}
       openDownloads={() => setScreen({ name: 'downloads' })}
@@ -474,7 +477,7 @@ function Browse({
   screen: Screen;
   cameBack: boolean;
   open: (key: string) => void;
-  play: (t: RemotePlayable) => void;
+  play: (t: RemotePlayable, season?: number | null) => void;
   back: () => void;
   switchProfile: () => void;
   openDownloads: () => void;
@@ -636,7 +639,7 @@ function Browse({
   if (screen.name === 'title')
     return (
       <>
-        <TitlePage who={who} itemKey={screen.key} back={back} open={open} play={play} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList} />
+        <TitlePage who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList} />
         {remote}
       </>
     );

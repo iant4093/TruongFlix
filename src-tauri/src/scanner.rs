@@ -6,6 +6,34 @@ use tokio::sync::Semaphore;
 use std::time::UNIX_EPOCH;
 use walkdir::{DirEntry, WalkDir};
 
+/// Older libraries kept only one recovery record per path. Replace the primary key atomically,
+/// including checkpoints being replayed after an interrupted scan.
+#[tauri::command]
+pub async fn migrate_recovery_checkpoints(app: tauri::AppHandle, music: bool) -> Result<(), String> {
+    let mut conn = crate::backup::writable_library_db(&app).await?;
+    migrate_checkpoint_table(&mut conn, music).await.map_err(|error| error.to_string())
+}
+
+async fn migrate_checkpoint_table(conn: &mut sqlx::SqliteConnection, music: bool) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let (table, value) = if music { ("music_missing", "state") } else { ("missing_media", "snapshot") };
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let updated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'fingerprint' AND pk > 0")
+        .bind(table).fetch_one(&mut *tx).await?;
+    if updated == 0 {
+        sqlx::query(&format!("CREATE TABLE {table}_upgrade (
+            file_path TEXT NOT NULL, file_size INTEGER, removed_at INTEGER NOT NULL, {value} TEXT NOT NULL,
+            restore_path TEXT, restore_size INTEGER, restore_mtime INTEGER, fingerprint TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (file_path, fingerprint))")).execute(&mut *tx).await?;
+        sqlx::query(&format!("INSERT INTO {table}_upgrade SELECT file_path, file_size, removed_at, {value},
+            restore_path, restore_size, restore_mtime, COALESCE(fingerprint, '') FROM {table}"))
+            .execute(&mut *tx).await?;
+        sqlx::query(&format!("DROP TABLE {table}")).execute(&mut *tx).await?;
+        sqlx::query(&format!("ALTER TABLE {table}_upgrade RENAME TO {table}")).execute(&mut *tx).await?;
+    }
+    tx.commit().await
+}
+
 const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts"];
 const EXTRA_KEYWORDS: &[&str] = &["sample", "trailer", "featurette"];
 const EXTRA_MAX_BYTES: u64 = 60 * 1024 * 1024;
@@ -220,6 +248,27 @@ pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn checkpoint_upgrade_keeps_pending_restores_and_allows_replacements() {
+        use sqlx::Connection;
+        let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        for (table, column, music) in [("music_missing", "state", true), ("missing_media", "snapshot", false)] {
+            sqlx::query(&format!("CREATE TABLE {table} (file_path TEXT PRIMARY KEY, file_size INTEGER,
+                removed_at INTEGER, {column} TEXT, restore_path TEXT, restore_size INTEGER,
+                restore_mtime INTEGER, fingerprint TEXT)"))
+                .execute(&mut connection).await.unwrap();
+            sqlx::query(&format!("INSERT INTO {table} VALUES ('a',1,2,'old','b',1,3,'first')"))
+                .execute(&mut connection).await.unwrap();
+            migrate_checkpoint_table(&mut connection, music).await.unwrap();
+            migrate_checkpoint_table(&mut connection, music).await.unwrap();
+            sqlx::query(&format!("INSERT INTO {table} VALUES ('a',1,4,'new',NULL,NULL,NULL,'second')"))
+                .execute(&mut connection).await.unwrap();
+            let restored: String = sqlx::query_scalar(&format!("SELECT {column} FROM {table} WHERE restore_path='b'"))
+                .fetch_one(&mut connection).await.unwrap();
+            assert_eq!(restored, "old");
+        }
+    }
+
     #[test]
     fn empty_video_files_are_not_playable_library_entries() {
         assert!(!is_library_video(Path::new("episode.mkv"), 0));
@@ -323,7 +372,7 @@ fn mount_slots(path: &str) -> Option<Arc<Semaphore>> {
     Some(slots)
 }
 
-async fn check_files<T>(
+pub(crate) async fn check_files<T>(
     paths: Vec<String>,
     fallback: impl Fn() -> T,
     probe: impl Fn(&Path) -> T + Copy + Send + 'static,

@@ -292,9 +292,14 @@ html.player-mode {
   overflow: hidden;
 }
 html.player-mode #app-shell {
+  content-visibility: hidden;
+  contain-intrinsic-height: var(--library-height, 100vh);
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
+}
+html.player-mode [data-hover-card] {
+  display: none;
 }
 
 @layer components {

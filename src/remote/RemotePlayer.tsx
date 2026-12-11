@@ -28,6 +28,7 @@ import { api, ApiStatusError, AuthError } from './api';
 import { formatClock } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { isPlayerShortcut, playerControlTitles } from '../components/player/shortcuts';
+import { useIntroPrompt } from '../components/player/useIntroPrompt';
 import { QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { OfflineItem } from './offlineLogic';
@@ -594,7 +595,10 @@ export default function RemotePlayer({
 
   useEffect(() => {
     poke();
-  }, [poke]);
+    return () => {
+      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    };
+  }, [poke, paused]);
 
   const toggle = useCallback(() => {
     const el = video.current;
@@ -788,6 +792,11 @@ export default function RemotePlayer({
   const bufferedPct = duration > 0 ? Math.min(100, ((offset + bufferedEnd) / duration) * 100) : 0;
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
   const controlsShown = controls || paused || !!panel;
+  const showSkip = useIntroPrompt(
+    `${target.type}:${target.id}`,
+    activeSkip?.kind === 'intro' ? activeSkip.start : undefined,
+    controlsShown,
+  );
   const chromePointer = controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto';
 
   return (
@@ -884,7 +893,7 @@ export default function RemotePlayer({
       )}
 
       {/* Skip Intro / Skip Recap */}
-      {activeSkip && !ended && !error && (
+      {activeSkip && showSkip && !ended && !error && (
         <div className="absolute bottom-28 right-4 z-20 flex items-center gap-2 max-[539px]:bottom-[calc(9.75rem+env(safe-area-inset-bottom))] sm:right-8">
           <button
             onClick={skipActive}

@@ -1,9 +1,34 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { act, fireEvent, render } from '@testing-library/react';
 import { addLayer, initialLayers, layerCovered, layerFailed, layerShown } from '../src/music/coverLayers';
 import { Cover } from '../src/music/components/ui';
+import FullPlayer from '../src/music/components/FullPlayer';
+import type { MusicTrack } from '../src/music/types';
 import { useMusicPlayer } from '../src/music/player';
 import type { MusicApi } from '../src/music/api';
+
+it('shows the music loading bar only when a track takes time to load', () => {
+  const previous = useMusicPlayer.getState();
+  const track = { id: 1, title: 'First', duration: 90, art: null } as MusicTrack;
+  vi.useFakeTimers();
+  useMusicPlayer.setState({ track, full: true, loading: true });
+  const player = render(<FullPlayer />);
+  try {
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(player.queryByLabelText('Loading')).toBeNull();
+    act(() => useMusicPlayer.setState({ track: { ...track, id: 2, title: 'Next' } }));
+    act(() => { vi.advanceTimersByTime(300); });
+    expect(player.queryByLabelText('Loading')).toBeNull();
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(player.queryByLabelText('Loading')).toBeTruthy();
+    act(() => useMusicPlayer.setState({ loading: false }));
+    expect(player.queryByLabelText('Loading')).toBeNull();
+  } finally {
+    player.unmount();
+    useMusicPlayer.setState(previous, true);
+    vi.useRealTimers();
+  }
+});
 
 describe('cover layers', () => {
   it('keeps the old picture until the new one has loaded and faded in', () => {

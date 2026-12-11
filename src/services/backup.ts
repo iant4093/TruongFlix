@@ -30,7 +30,7 @@ export function carriedPrefs(storage: Pick<Storage, 'getItem'> = localStorage): 
 
 export async function exportBackup(path: string, includeSecrets: boolean) {
   await flushPlaylistImports();
-  return invoke<number>('backup_export', { path, includeSecrets, local: carriedPrefs() });
+  return invoke<{ subtitleFiles: number; playlistCovers: number }>('backup_export', { path, includeSecrets, local: carriedPrefs() });
 }
 
 export async function flushPlaylistImports() {

@@ -170,7 +170,14 @@ export default function App() {
   const videoOpen = useLibraryStore((s) => !!s.playerSession);
   // Before paint, so the library never shows for a frame under the player as it opens.
   useLayoutEffect(() => {
-    document.documentElement.classList.toggle('player-mode', playerActive);
+    if (!playerActive) return;
+    const shell = document.getElementById('app-shell');
+    if (shell) shell.style.setProperty('--library-height', `${shell.offsetHeight}px`);
+    document.documentElement.classList.add('player-mode');
+    return () => {
+      document.documentElement.classList.remove('player-mode');
+      shell?.style.removeProperty('--library-height');
+    };
   }, [playerActive]);
 
   // Live-apply player settings and keep the mini-player glued to its corner.

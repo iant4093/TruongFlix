@@ -171,7 +171,7 @@ export function buildHealthReport(
  */
 export async function findMissingSubtitles(files: HealthFile[], infos: Map<string, MediaInfo | null>, language: string): Promise<HealthFile[]> {
   const want = normalizeLang(language);
-  const sidecars = await invoke<string[][]>('sidecar_subtitle_languages', { videoPaths: files.map((f) => f.path) }).catch(() => files.map(() => []));
+  const sidecars = await invoke<(string[] | null)[]>('sidecar_subtitle_languages', { videoPaths: files.map((f) => f.path) }).catch(() => []);
   const stored = new Map<string, string[]>();
   for (const type of ['movie', 'episode'] as const) {
     const rows = await registeredSubtitles(type, files.filter((file) => file.kind === type).map((file) => file.id)).catch(() => []);
@@ -187,6 +187,7 @@ export async function findMissingSubtitles(files: HealthFile[], infos: Map<strin
     });
   }
   return files.filter((f, i) => {
+    if (sidecars[i] == null) return false;
     const embedded = (infos.get(f.path)?.subs ?? []).filter((s) => !s.forced).map((s) => normalizeLang(s.lang));
     const local = [...(sidecars[i] ?? []), ...(stored.get(`${f.kind}/${f.id}`) ?? [])];
     if (!want) return embedded.length === 0 && local.length === 0;

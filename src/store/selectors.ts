@@ -49,7 +49,7 @@ export function versionLabel(m: TechInfo & { file_size: number | null }): string
   return [res ?? 'Unknown quality', m.hdr_format, m.video_codec, formatSize(m.file_size)].filter(Boolean).join(' · ');
 }
 
-const qualityScore = (r: MovieRow) => resRank(r.resolution) * 10 + (r.hdr_format === 'Dolby Vision' ? 3 : r.hdr_format ? 2 : 0) + (r.file_size ?? 0) / 1e13;
+const qualityScore = (r: MovieRow | EpisodeRow) => resRank(r.resolution) * 10 + (r.hdr_format === 'Dolby Vision' ? 3 : r.hdr_format ? 2 : 0) + (r.file_size ?? 0) / 1e13;
 
 function movieToItem(m: MovieRow, all: MovieRow[] = [m]): MediaItem {
   const versions: MovieVersion[] = [...all]
@@ -104,6 +104,7 @@ function movieToItem(m: MovieRow, all: MovieRow[] = [m]): MediaItem {
 
 function seriesToItem(s: SeriesRow, eps: EpisodeRow[]): MediaItem {
   const seasons = new Set(eps.map((e) => e.season_number));
+  const { episodes } = episodeChoices(eps);
   return {
     key: `tv-${s.id}`,
     kind: 'tv',
@@ -121,7 +122,7 @@ function seriesToItem(s: SeriesRow, eps: EpisodeRow[]): MediaItem {
     logo: s.logo_path,
     runtime: null,
     seasonCount: seasons.size,
-    episodeCount: eps.length,
+    episodeCount: episodes.length,
     tech: bestTech(eps),
     myList: !!s.my_list,
     createdAt: s.created_at,
@@ -147,7 +148,7 @@ function seriesToItem(s: SeriesRow, eps: EpisodeRow[]): MediaItem {
     rawFilename: null,
     progressSeconds: 0,
     durationSeconds: 0,
-    watched: eps.length > 0 && eps.every((e) => !!e.watched),
+    watched: episodes.length > 0 && episodes.every((e) => !!e.watched),
   };
 }
 
@@ -199,8 +200,42 @@ export function groupEpisodes(episodes: EpisodeRow[]): Map<number, EpisodeRow[]>
 export const epLabel = (e: Pick<EpisodeRow, 'season_number' | 'episode_number'>) => `S${e.season_number}:E${e.episode_number}`;
 
 export function episodeVersions(episode: EpisodeRow, episodes: readonly EpisodeRow[]): EpisodeRow[] {
-  return episodes.filter((row) => row.series_id === episode.series_id
-    && row.season_number === episode.season_number && row.episode_number === episode.episode_number);
+  return episodes.filter((row) => sameEpisode(row, episode));
+}
+
+function preferredEpisode(a: EpisodeRow, b: EpisodeRow) {
+  const at = a.watch_changed_at ?? a.last_watched_at ?? '';
+  const bt = b.watch_changed_at ?? b.last_watched_at ?? '';
+  if (at !== bt) return bt > at ? b : a;
+  if (!!a.watched !== !!b.watched) return b.watched ? b : a;
+  if (!!a.progress_seconds !== !!b.progress_seconds) return b.progress_seconds ? b : a;
+  return qualityScore(b) > qualityScore(a) ? b : a;
+}
+
+export function episodeChoices(rows: EpisodeRow[]) {
+  const episodes: EpisodeRow[] = [];
+  const versions = new Map<number, EpisodeRow[]>();
+  for (let start = 0; start < rows.length;) {
+    let end = start + 1;
+    while (end < rows.length && sameEpisode(rows[start], rows[end])) end++;
+    if (end === start + 1) {
+      episodes.push(rows[start]);
+    } else {
+      const copies = rows.slice(start, end);
+      const preferred = copies.reduce(preferredEpisode);
+      episodes.push(preferred);
+      versions.set(preferred.id, copies);
+    }
+    start = end;
+  }
+  return { episodes, versions };
+}
+
+export function followingEpisode(current: EpisodeRow, rows: EpisodeRow[]) {
+  const { episodes } = episodeChoices(rows);
+  const index = episodes.findIndex((entry) => sameEpisode(entry, current));
+  if (index < 0) return undefined;
+  return episodes.find((entry, position) => position > index && entry.season_number > 0);
 }
 
 export function episodeTarget(e: EpisodeRow, series: { title: string }): PlayTarget {
@@ -217,7 +252,11 @@ export function episodeTarget(e: EpisodeRow, series: { title: string }): PlayTar
  * TV "Next Up": the in-progress episode, or — if the last-watched episode was completed —
  * the following episode (SxxE(xx+1), rolling over to S(xx+1)E01).
  */
-export function nextUpEpisode(eps: EpisodeRow[]): EpisodeRow | null {
+export function nextUpEpisode(rows: EpisodeRow[]): EpisodeRow | null {
+  return nextUpChoice(episodeChoices(rows).episodes);
+}
+
+function nextUpChoice(eps: EpisodeRow[]): EpisodeRow | null {
   const touched = eps.filter((e) => e.last_watched_at);
   if (!touched.length) return null;
   const follows = (a: EpisodeRow, b: EpisodeRow) =>
@@ -238,17 +277,16 @@ export function nextUpEpisode(eps: EpisodeRow[]): EpisodeRow | null {
       : last;
   if (!base) return null;
   if (!base.watched && base.progress_seconds > 0) return base;
-  const episodeKey = (e: EpisodeRow) => `${e.season_number}/${e.episode_number}`;
-  const watched = new Set(eps.filter((e) => e.watched).map(episodeKey));
-  return eps.find((e) => follows(e, base) && !watched.has(episodeKey(e))) ?? null;
+  return eps.find((e) => follows(e, base) && !e.watched) ?? null;
 }
 
 /** Two files of the same episode (different copies or qualities). */
-export const sameEpisode = (a: EpisodeRow, b: EpisodeRow) => a.season_number === b.season_number && a.episode_number === b.episode_number;
+export const sameEpisode = (a: EpisodeRow, b: EpisodeRow) => a.series_id === b.series_id && a.season_number === b.season_number && a.episode_number === b.episode_number;
 
 /** What "Play" on a series should start: Next Up, otherwise the first regular episode. */
-export function seriesPlayEpisode(eps: EpisodeRow[]): EpisodeRow | null {
-  return nextUpEpisode(eps) ?? eps.find((e) => e.season_number > 0 && !e.watched) ?? eps.find((e) => e.season_number > 0) ?? eps[0] ?? null;
+export function seriesPlayEpisode(rows: EpisodeRow[]): EpisodeRow | null {
+  const { episodes: eps } = episodeChoices(rows);
+  return nextUpChoice(eps) ?? eps.find((e) => e.season_number > 0 && !e.watched) ?? eps.find((e) => e.season_number > 0) ?? eps[0] ?? null;
 }
 
 export function playTargetFor(item: MediaItem, episodesBySeries: Map<number, EpisodeRow[]>): PlayTarget | null {
@@ -283,8 +321,7 @@ export function continueWatching(items: MediaItem[], episodesBySeries: Map<numbe
       });
     } else {
       if (!item.lastWatchedAt) continue;
-      const eps = episodesBySeries.get(item.id) ?? [];
-      const ep = nextUpEpisode(eps);
+      const ep = nextUpEpisode(episodesBySeries.get(item.id) ?? []);
       if (!ep) continue;
       const dur = ep.duration_seconds || (ep.runtime ?? 0) * 60;
       const prog = ep.watched ? 0 : ep.progress_seconds;

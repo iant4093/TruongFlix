@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { CastDevice, CastState, EpisodeRow, MovieRow, PlayTarget } from '../types/media';
-import { epLabel, episodeTarget, sameEpisode } from '../store/selectors';
+import { epLabel, episodeTarget, followingEpisode } from '../store/selectors';
 import { logWatchTime, recordProgress } from './db';
 import { closeBuiltin, startLimitWatch, stopPlayback } from './player';
 import { durationOf, planStream, registerStream, releaseStream, streamUrl, type StreamClient } from './streaming';
@@ -51,12 +51,12 @@ function describe(target: PlayTarget) {
   const row = rowFor(target) as EpisodeRow | undefined;
   const show = row ? allItems.find((i) => i.kind === 'tv' && i.id === row.series_id) : undefined;
   const list = row ? (episodesBySeries.get(row.series_id) ?? []) : [];
-  const n = row ? list.slice(list.findIndex((e) => e.id === row.id) + 1).find((e) => e.season_number > 0 && !sameEpisode(e, row)) : undefined;
+  const n = row ? followingEpisode(row, list) : undefined;
   return {
     title: show?.title ?? target.label,
     subtitle: row ? `${epLabel(row)} · ${row.title}` : null,
     image: resize(row?.still_path ?? show?.backdrop ?? null, 'w780'),
-    next: n && show ? { ...episodeTarget(n, show), startTime: 0 } : null,
+    next: n && show ? episodeTarget(n, show) : null,
   };
 }
 
@@ -214,7 +214,7 @@ export async function initCastEvents() {
     if (payload.state === 'paused') void saveProgress(true);
     if (payload.state === 'ended') {
       void recordProgress(cast.target.type, cast.target.id, cast.duration, cast.duration, castFor).then(() => useLibraryStore.getState().reload());
-      if (cast.next) void castTo(cast.device, cast.next, 0);
+      if (cast.next) void castTo(cast.device, cast.next);
     }
   });
 }

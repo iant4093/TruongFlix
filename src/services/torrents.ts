@@ -875,18 +875,24 @@ export async function playTorrentByHash(infoHash: string, canPlay = deferPlaybac
     return;
   }
 
-  if (t.movieId != null) {
+  const paths = new Set(t.filePaths);
+  if (paths.size) {
+    const movie = store.movies.find((row) => paths.has(row.file_path));
+    if (movie) return play({ type: 'movie', id: movie.id, filePath: movie.file_path, startTime: movie.watched ? 0 : movie.progress_seconds ?? 0, label: movie.title });
+  } else if (t.movieId != null) {
     const item = store.items.find((i) => i.kind === 'movie' && i.id === t.movieId);
     if (item) {
       const target = playTargetFor(item, store.episodesBySeries);
       if (target) return play(target);
     }
   }
-  if (t.seriesId != null) {
-    const item = store.items.find((i) => i.kind === 'tv' && i.id === t.seriesId);
-    const included = store.episodes.filter((e) => e.series_id === t.seriesId && t.filePaths.includes(e.file_path));
+  const matches = store.episodes.filter((episode) => paths.has(episode.file_path));
+  const seriesId = matches.find((episode) => episode.series_id === t.seriesId)?.series_id ?? matches[0]?.series_id;
+  if (seriesId != null) {
+    const item = store.items.find((i) => i.kind === 'tv' && i.id === seriesId);
+    const included = matches.filter((e) => e.series_id === seriesId);
     if (item) {
-      const target = playTargetFor(item, new Map([[t.seriesId, included]]));
+      const target = playTargetFor(item, new Map([[seriesId, included]]));
       if (target) return play(target);
     }
     const ep = included[0];
@@ -954,6 +960,7 @@ interface TorrentIndex {
   size: number;
   movieId: Map<number, number>;
   filePath: Map<string, number>;
+  transferPath: Map<string, number>;
   movieTmdb: Map<number, number>;
   seriesId: Map<number, number>;
   tvTmdb: Map<number, number>;
@@ -965,13 +972,14 @@ const torrentIndexes = new WeakMap<TorrentItem[], TorrentIndex>();
 function torrentIndex(torrents: TorrentItem[]): TorrentIndex {
   let idx = torrentIndexes.get(torrents);
   if (idx && idx.size === torrents.length) return idx;
-  idx = { size: torrents.length, movieId: new Map(), filePath: new Map(), movieTmdb: new Map(), seriesId: new Map(), tvTmdb: new Map() };
+  idx = { size: torrents.length, movieId: new Map(), filePath: new Map(), transferPath: new Map(), movieTmdb: new Map(), seriesId: new Map(), tvTmdb: new Map() };
   const put = <K,>(m: Map<K, number>, k: K, i: number) => {
     if (!m.has(k)) m.set(k, i);
   };
   torrents.forEach((t, i) => {
     if (t.movieId != null) put(idx!.movieId, t.movieId, i);
     for (const p of t.filePaths) put(idx!.filePath, p, i);
+    for (const file of t.files) put(idx!.transferPath, file.full_path, i);
     if (t.tmdbId != null && t.mediaKind === 'movie') put(idx!.movieTmdb, t.tmdbId, i);
     if (t.seriesId != null) put(idx!.seriesId, t.seriesId, i);
     if (t.tmdbId != null && t.mediaKind === 'tv') put(idx!.tvTmdb, t.tmdbId, i);
@@ -1003,15 +1011,6 @@ export function torrentForItem(item: MediaItem, torrents: TorrentItem[]): Torren
   return best === Infinity ? null : torrents[best];
 }
 
-export function torrentForEpisode(ep: EpisodeRow, torrents: TorrentItem[]): TorrentItem | null {
-  if (!torrents.length) return null;
-  return (
-    torrents.find((t) => t.filePaths.includes(ep.file_path) || t.files.some((f) => f.full_path === ep.file_path)) ??
-    torrents.find((t) => t.seriesId === ep.series_id && t.state === 'resolving') ??
-    null
-  );
-}
-
 /**
  * Only transfers the user chose to stream may play before they finish. A stream promoted with
  * "Keep" switches to download mode but stays streamable while its files are still in the stream cache.
@@ -1024,7 +1023,10 @@ export function canStreamTorrent(t: TorrentItem): boolean {
 }
 
 export function torrentForFile(filePath: string, torrents: TorrentItem[]): TorrentItem | null {
-  return torrents.find((t) => t.filePaths.includes(filePath) || t.files.some((f) => f.full_path === filePath)) ?? null;
+  if (!torrents.length) return null;
+  const { filePath: libraryPaths, transferPath } = torrentIndex(torrents);
+  const index = Math.min(libraryPaths.get(filePath) ?? Infinity, transferPath.get(filePath) ?? Infinity);
+  return torrents[index] ?? null;
 }
 
 /** The unfinished, non-streamable download still writing `filePath`, if any (a file it already completed may play). */

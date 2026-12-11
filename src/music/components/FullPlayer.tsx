@@ -117,6 +117,17 @@ export default function FullPlayer() {
   return <AnimatePresence>{full && track && <Sheet key="music-full" />}</AnimatePresence>;
 }
 
+function LoadingBar() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 500);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return visible ? (
+    <div className="pointer-events-none absolute left-1/2 top-[max(1.25rem,env(safe-area-inset-top))] h-1 w-16 -translate-x-1/2 animate-pulse rounded-full bg-white/50" aria-label="Loading" />
+  ) : null;
+}
+
 function Sheet() {
   const track = useMusicPlayer((s) => s.track)!;
   const playing = useMusicPlayer((s) => s.playing);
@@ -252,7 +263,7 @@ function Sheet() {
       role="dialog"
       aria-modal="true"
       aria-label="Now Playing"
-      className={`fixed inset-0 z-[200] overflow-hidden text-white ${playing ? '' : 'tfm-paused'}`}
+      className={`fixed inset-0 z-[200] isolate overflow-hidden bg-[#1c1c1e] text-white ${playing ? '' : 'tfm-paused'}`}
       initial={reduce ? { opacity: 0 } : { y: '100%' }}
       animate={reduce ? { opacity: 1 } : { y: 0 }}
       exit={reduce ? { opacity: 0 } : { y: '100%' }}
@@ -357,7 +368,7 @@ function Sheet() {
           </div>
         )}
         </LayoutGroup>
-        {loading && <div className="pointer-events-none absolute left-1/2 top-[max(1.25rem,env(safe-area-inset-top))] h-1 w-16 -translate-x-1/2 animate-pulse rounded-full bg-white/50" aria-label="Loading" />}
+        {loading && <LoadingBar key={track.id} />}
       </div>
     </motion.div>
   );

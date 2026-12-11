@@ -29,7 +29,7 @@ export default function DevicesPage() {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const toast = useLibraryStore((s) => s.toast);
-  const [info, setInfo] = useState<{ port: number; addresses: string[]; login_paused?: boolean } | null>(null);
+  const [info, setInfo] = useState<{ port: number; addresses: string[]; local_name?: string; login_paused?: boolean } | null>(null);
   const [error, setError] = useState('');
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [localHttp, setLocalHttp] = useState(false);
@@ -89,7 +89,8 @@ export default function DevicesPage() {
     };
   }, []);
 
-  const localUrl = info?.addresses[0] ? `http://${info.addresses[0]}:${info.port}` : null;
+  const localHost = info?.local_name || info?.addresses[0];
+  const localUrl = info && localHost ? `http://${localHost}:${info.port}` : null;
   const httpsUrl = tailscale?.state === 'Running' && tailscale.serving && tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
   const url = localHttp ? localUrl : httpsUrl;
 
@@ -134,6 +135,9 @@ export default function DevicesPage() {
                   <div className="text-xs uppercase tracking-widest text-nf-muted">Access code</div>
                   <div className="font-mono text-3xl tracking-[0.3em]">{settings.remote_code || '······'}</div>
                 </div>
+                {localHttp && info?.local_name && info.addresses[0] && (
+                  <p className="selectable text-sm text-nf-secondary">If the local name doesn’t work, try http://{info.addresses[0]}:{info.port}</p>
+                )}
                 {url && <p className="text-xs text-nf-muted">Scan the code with your phone’s camera, or type the address into a browser.</p>}
                 {localHttp && <p className="text-xs text-amber-200">On local HTTP, devices that can observe your network may see the access code and profile PINs.</p>}
                 <button type="button" className={BTN} onClick={() => setLocalHttp(!localHttp)}>

@@ -19,7 +19,7 @@ import {
 } from '../../services/player';
 import { button } from './ui';
 import { isPlayerShortcut } from '../player/shortcuts';
-import useIdle, { isCursorNudge, useHideFrameCursor } from '../../hooks/useIdle';
+import useIdle from '../../hooks/useIdle';
 import { useResizeSettling } from '../../services/resizeSettle';
 
 function box(node: HTMLDivElement | null) {
@@ -167,10 +167,6 @@ export default function LiveMultiview({ session }: { session: LivePlayerSession 
     else void switchPlayer(() => retryLiveMultiview(session));
   };
   const show = active || !!prompt;
-  useHideFrameCursor(!show);
-  const wakeOnMove = (event: { clientX: number; clientY: number }) => {
-    if (!isCursorNudge(event)) wake();
-  };
   // While the window settles into a new size the bars hide (they'd flash and jump with each
   // step); the video panes keep showing.
   const fade = `transition-opacity duration-300 ${show ? 'opacity-100' : 'pointer-events-none opacity-0'} ${settling ? 'invisible' : ''}`;
@@ -179,7 +175,7 @@ export default function LiveMultiview({ session }: { session: LivePlayerSession 
     <section
       className={`fixed inset-0 z-[110] overflow-hidden text-white ${show ? '' : 'cursor-none'}`}
       aria-label="Live TV multiview"
-      onMouseMove={wakeOnMove}
+      onMouseMove={wake}
       onClick={wake}
     >
       <div className="absolute inset-0 grid grid-cols-2">
@@ -218,8 +214,6 @@ export default function LiveMultiview({ session }: { session: LivePlayerSession 
           );
         })}
       </div>
-      {/* Wakes the controls on the first deliberate pointer movement. */}
-      {!show && <div className="absolute inset-0 z-30 cursor-none" onMouseMove={wakeOnMove} onMouseDown={wake} aria-hidden />}
       <header className={`absolute inset-x-0 top-0 z-20 flex items-center gap-4 bg-gradient-to-b from-black/90 to-transparent px-[4%] pb-8 pt-4 ${fade}`}>
         <button className={button} disabled={!!prompt} onClick={() => void closeBuiltin()} aria-label="Back to Live TV"><ArrowLeft className="h-5 w-5" /></button>
         <h1 className="flex-1 text-xl font-bold">Live TV multiview</h1>

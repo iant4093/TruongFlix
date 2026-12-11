@@ -459,6 +459,8 @@ export async function togetherRoute(
   if (method === 'POST' && (path === '/together/create' || path === '/together/join')) {
     rateLimit(caller, 'together-join', 10, 60_000);
     const member = memberFor(caller, profile());
+    const resume = path === '/together/join' && body.resume === true;
+    if (resume && pendingJoins.has(id)) throw new ApiError(409, 'Another Watch Together request is in progress.');
     const pending = { profile: member.profile.id };
     pendingJoins.set(id, pending);
     const check = () => {
@@ -467,7 +469,7 @@ export async function togetherRoute(
     };
     try {
       return path === '/together/join'
-        ? await parties.join(String(body.code ?? query.code ?? ''), member, check, body.resume === true)
+        ? await parties.join(String(body.code ?? query.code ?? ''), member, check, resume)
         : await parties.create(member, titleOf(body), {
             position: body.position != null ? Number(body.position) : undefined,
             playing: body.playing != null ? !!body.playing : undefined,

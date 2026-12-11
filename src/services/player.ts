@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { resizeSettle } from './resizeSettle';
-import { episodeTarget, sameEpisode, playTargetFor } from '../store/selectors';
+import { episodeTarget, followingEpisode, playTargetFor } from '../store/selectors';
 import { IS_MAC } from '../lib/platform';
 import type {
   AudioDevice,
@@ -90,7 +90,8 @@ function refuseUnfinishedDownload(target: PlayTarget): boolean {
 }
 
 /** Plays a movie/episode in the built-in player when available, otherwise in VLC. */
-export async function play(target: PlayTarget) {
+export async function play(target: PlayTarget, check?: () => void) {
+  check?.();
   if (refuseUnfinishedDownload(target)) return;
   const intent = ++playbackIntent;
   const profile = useLibraryStore.getState().activeProfile;
@@ -103,6 +104,7 @@ export async function play(target: PlayTarget) {
     return;
   }
   if (!(await ensureReachable(target.filePath)) || intent !== playbackIntent) return;
+  check?.();
   const { settings, toast } = useLibraryStore.getState();
   if (settings.player_engine !== 'vlc') {
     const status = await engineStatus();
@@ -112,10 +114,10 @@ export async function play(target: PlayTarget) {
       if (IS_MAC && mediaInfoFor(target)?.dv_profile === 5) {
         toast('This file is Dolby Vision profile 5 — colours may look off in the built-in player on macOS.', 'info');
       }
-      return playBuiltin(target, intent);
+      return playBuiltin(target, intent, check);
     }
   }
-  return playInVlc(target, intent);
+  return playInVlc(target, intent, check);
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +352,7 @@ async function resolvePlaybackSource(filePath: string): Promise<string> {
 }
 
 /** Launches external VLC, resuming from `startTime` seconds. */
-export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
+export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, check?: () => void) {
   const store = useLibraryStore.getState();
   if (refuseUnfinishedDownload(target)) return;
   const profileId = store.activeProfile?.id;
@@ -364,6 +366,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       store.toast(blockedMessage(profile, limit.blocked), 'error');
       return;
     }
+    check?.();
     pendingVlc = intent;
     await invoke('launch_vlc', {
       launchId: intent,
@@ -378,6 +381,12 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
       await closeVlcThrough(intent);
       return;
     }
+    try {
+      check?.();
+    } catch (error) {
+      await closeVlcThrough(intent);
+      throw error;
+    }
     void flushWatchTime();
     tick = null;
     playingFor = profileId;
@@ -390,6 +399,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent) {
     );
     return true;
   } catch (e) {
+    check?.();
     if (intent === playbackIntent) store.toast(errorMessage(e), 'error');
   } finally {
     if (pendingVlc === intent) pendingVlc = null;
@@ -462,9 +472,7 @@ function describe(target: PlayTarget): PlayerSession {
   const ep = episodes.find((e) => e.id === target.id);
   const series = ep ? items.find((i) => i.kind === 'tv' && i.id === ep.series_id) : undefined;
   const list = ep ? (episodesBySeries.get(ep.series_id) ?? []) : [];
-  const idx = ep ? list.findIndex((e) => e.id === ep.id) : -1;
-  // Another copy of the same episode (a 4K and a 1080p file) isn't the next one.
-  const nextEp = idx >= 0 && ep ? list.slice(idx + 1).find((e) => e.season_number > 0 && !sameEpisode(e, ep)) : undefined;
+  const nextEp = ep ? followingEpisode(ep, list) : undefined;
   const title = series?.title ?? target.label;
   return {
     target,
@@ -493,7 +501,8 @@ async function saveBuiltinProgress(finished = false) {
 }
 
 /** Opens (or switches the running player to) a movie/episode inside the TruongFlix window. */
-export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent) {
+export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent, check?: () => void) {
+  check?.();
   const store = useLibraryStore.getState();
   // "That's all for today" / bedtime stays up: the Next key (keyboard media key, phone remote)
   // used to clear it by starting the next episode.
@@ -518,6 +527,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
     await closeVlcThrough(intent - 1).catch(() => {});
     if (intent !== playbackIntent) return;
   }
+  check?.();
   playingFor = store.activeProfile?.id;
   const generation = ++openGeneration;
   const loadId = crypto.randomUUID();
@@ -546,8 +556,9 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
         ['audio-device', settings.audio_device || 'auto'],
         ...passthroughOptions(settings.audio_passthrough),
       ],
-    });
+    }, undefined, check);
     if (generation !== openGeneration) return;
+    check?.();
     void syncOutput(true);
     startOutputWatch();
     // Keep the video surface in sync with the UI (e.g. the next episode starting inside the mini-player).
@@ -560,8 +571,9 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent)
     // player, sleep timer and full screen, instead of leaving it playing with no controls.
     finishSession(false);
     await invoke('player_close').catch(() => {});
+    check?.();
     store.toast(`Built-in player couldn’t start: ${errorMessage(e)} Opening in VLC instead.`, 'error');
-    if (intent === playbackIntent) return playInVlc(target, intent);
+    if (intent === playbackIntent) return playInVlc(target, intent, check);
   }
 }
 
@@ -582,7 +594,7 @@ const SURFACE_FALLBACK_MS = 8000;
 
 /** Whether `state` shows that its file's video is on screen. */
 export function videoShowing(state: Pick<BuiltinPlayerState, 'loaded' | 'rendered' | 'time'>): boolean {
-  return state.loaded && (!!state.rendered || state.time > 1);
+  return state.loaded && (state.rendered ?? state.time > 1);
 }
 
 let openGeneration = 0;

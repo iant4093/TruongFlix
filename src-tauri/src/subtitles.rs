@@ -405,22 +405,29 @@ fn subtitle_index(dir: &Path) -> HashMap<String, Vec<LocalSubtitle>> {
 
 /// Languages of the subtitle files next to each video ("" when a file has no language tag).
 #[tauri::command]
-pub async fn sidecar_subtitle_languages(video_paths: Vec<String>) -> Vec<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut folders = HashMap::new();
-        video_paths
-            .into_iter()
-            .map(|p| {
-                let path = Path::new(&p);
-                let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else { return Vec::new() };
-                folders.entry(parent.to_path_buf()).or_insert_with(|| subtitle_index(parent))
-                    .get(&stem.to_string_lossy().to_lowercase()).into_iter().flatten()
-                    .map(|s| s.language.clone().unwrap_or_default()).collect()
-            })
-            .collect()
-    })
-    .await
-    .unwrap_or_default()
+pub async fn sidecar_subtitle_languages(video_paths: Vec<String>) -> Vec<Option<Vec<String>>> {
+    let mut folders = HashMap::<String, Vec<(usize, String)>>::new();
+    let mut result = vec![None; video_paths.len()];
+    for (index, video) in video_paths.iter().enumerate() {
+        let path = Path::new(video);
+        if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) {
+            folders.entry(parent.to_string_lossy().into_owned()).or_default()
+                .push((index, stem.to_string_lossy().to_lowercase()));
+        }
+    }
+    let (paths, groups): (Vec<_>, Vec<_>) = folders.into_iter().unzip();
+    let indexes = crate::scanner::check_files(paths, || None, |folder| {
+        std::fs::read_dir(folder).ok()?;
+        Some(subtitle_index(folder))
+    }).await;
+    for (group, entries) in groups.into_iter().zip(indexes) {
+        let Some(entries) = entries else { continue };
+        for (index, stem) in group {
+            result[index] = Some(entries.get(&stem).into_iter().flatten()
+                .map(|subtitle| subtitle.language.clone().unwrap_or_default()).collect());
+        }
+    }
+    result
 }
 
 /// Deletes a subtitle file TruongFlix downloaded. Refuses anything that isn't a subtitle file.

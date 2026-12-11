@@ -5,6 +5,7 @@ let conn = memoryDb();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null), convertFileSrc: (p: string) => `asset://${p}` }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
+  migrateRecoveryCheckpoints: vi.fn(),
   getDb: vi.fn(async () => conn),
   loadLibrary: vi.fn(async () => ({ movies: [], series: [], episodes: [] })),
   recordProgress: vi.fn(),

@@ -238,10 +238,15 @@ const SCHEMA = [
   // Movies and episodes whose files were deleted outside the app, with their match, progress and
   // My List (a Recently Deleted snapshot of the one file), so a file that comes back gets them back.
   `CREATE TABLE IF NOT EXISTS missing_media (
-    file_path TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
     file_size INTEGER,
     removed_at INTEGER NOT NULL,
-    snapshot TEXT NOT NULL
+    snapshot TEXT NOT NULL,
+    restore_path TEXT,
+    restore_size INTEGER,
+    restore_mtime INTEGER,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (file_path, fingerprint)
   )`,
   'CREATE TABLE IF NOT EXISTS local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS local_removed_media_folders (path TEXT PRIMARY KEY)',
@@ -340,6 +345,7 @@ async function migrate(db: Database) {
       if (!existing.has(name)) await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
   }
+  await migrateRecoveryCheckpoints(db, 'missing_media');
   await db.execute('CREATE INDEX IF NOT EXISTS idx_movies_imdb ON movies(imdb_id)');
   await db.execute(`UPDATE torrents SET pending_move = CASE WHEN mode = 'download' AND (
     CASE WHEN json_valid(pending_add) THEN json_extract(pending_add, '$.is_stream') = 1 ELSE 0 END
@@ -369,6 +375,13 @@ async function migrate(db: Database) {
        SELECT $1, 'tv', id, my_list, last_watched_at FROM tv_series WHERE my_list = 1 OR last_watched_at IS NOT NULL`,
       [id],
     );
+  }
+}
+
+export async function migrateRecoveryCheckpoints(db: Database, table: 'missing_media' | 'music_missing') {
+  const columns = await db.select<{ name: string; pk: number }[]>(`PRAGMA table_info(${table})`);
+  if (columns.some((column) => column.name === 'fingerprint' && column.pk === 0)) {
+    await invoke('migrate_recovery_checkpoints', { music: table === 'music_missing' });
   }
 }
 
@@ -917,7 +930,7 @@ function backfillFingerprints(files: ScannedFile[]) {
 }
 
 /** Reads saved filesystem identities and probes only new or changed files. */
-export async function observeFileIdentities(files: ScannedFile[]) {
+export async function observeFileIdentities(files: ScannedFile[], keepReplaced: ReadonlySet<string> = new Set()) {
   const before = new Map((await select<({ path: string } & FileIdentity)[]>(
     'SELECT path, mtime, size, identity, fingerprint FROM local_file_identity',
   )).map((row) => [row.path, row]));
@@ -934,10 +947,25 @@ export async function observeFileIdentities(files: ScannedFile[]) {
     }
   }
   const observations = await probeFileIdentities(changed);
+  const replaced = new Map<string, FileIdentity>();
+  for (const [path, file] of observations) {
+    current.set(path, file);
+    const old = before.get(path);
+    if (!old?.fingerprint || !keepReplaced.has(path) || file.fingerprint === old.fingerprint) continue;
+    observations.delete(path);
+    // Keep the old fingerprint until its metadata and personal state are safely checkpointed.
+    // A failed read is retried without replacing the last known identity with an empty value.
+    if (file.fingerprint) replaced.set(path, file);
+  }
+  await recordFileIdentities(observations);
+  backfillFingerprints(backfill);
+  return { before, current, replaced };
+}
+
+export async function recordFileIdentities(observations: ReadonlyMap<string, FileIdentity>) {
   for (const batch of chunks([...observations], 90)) {
     const params: unknown[] = [];
     const tuples = batch.map(([path, file]) => {
-      current.set(path, file);
       const tuple = `(${placeholders(5, params.length + 1)})`;
       params.push(path, file.mtime, file.size, file.identity, file.fingerprint ?? '');
       return tuple;
@@ -945,8 +973,6 @@ export async function observeFileIdentities(files: ScannedFile[]) {
     await exec(`INSERT INTO local_file_identity (path, mtime, size, identity, fingerprint) VALUES ${tuples.join(', ')}
       ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, identity = excluded.identity, fingerprint = excluded.fingerprint`, params);
   }
-  backfillFingerprints(backfill);
-  return { before, current };
 }
 
 export async function forgetFileIdentities(paths: string[]) {
@@ -2076,9 +2102,9 @@ const MISSING_KEEP_MS = 365 * 86400_000;
 async function saveMissing(path: string, size: number | null, mtime: number, snap: TrashSnapshot, now: number) {
   await exec(
     `INSERT INTO missing_media (file_path, file_size, removed_at, snapshot, fingerprint)
-     VALUES ($1, $2, $3, $4, (SELECT fingerprint FROM local_file_identity WHERE path = $1 AND size = $2 AND mtime = $5))
-     ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, snapshot = excluded.snapshot, fingerprint = excluded.fingerprint
-     WHERE missing_media.restore_path IS NULL OR missing_media.fingerprint IS NULL`,
+     VALUES ($1, $2, $3, $4, COALESCE((SELECT fingerprint FROM local_file_identity WHERE path = $1 AND size = $2 AND mtime = $5), ''))
+     ON CONFLICT(file_path, fingerprint) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, snapshot = excluded.snapshot
+     WHERE missing_media.restore_path IS NULL`,
     [path, size, now, JSON.stringify(snap), mtime],
   );
 }
@@ -2155,15 +2181,20 @@ export async function restoreMissingMedia(
     const fresh = retries.get(f.file_path)?.fingerprint;
     const fingerprint = retry ? fresh : f.fingerprint || fresh;
     if (!fingerprint && !indexed.has(f.file_path) && (retry || matcher.mightMatch(f))) deferred.add(f.file_path);
-    if (retry && fingerprint !== retry.fingerprint) continue;
+    if (retry && fingerprint !== retry.fingerprint) {
+      if (fingerprint) await exec('UPDATE missing_media SET restore_path = NULL, restore_size = NULL, restore_mtime = NULL WHERE file_path = $1 AND fingerprint = $2',
+        [retry.file_path, retry.fingerprint]);
+      continue;
+    }
     const hit = retry ?? (indexed.has(f.file_path) ? undefined : matcher.find({ ...f, fingerprint }));
     if (!hit) continue;
-    const [row] = await select<{ snapshot: string }[]>('SELECT snapshot FROM missing_media WHERE file_path = $1', [hit.file_path]);
+    const identity = [hit.file_path, hit.fingerprint];
+    const [row] = await select<{ snapshot: string }[]>('SELECT snapshot FROM missing_media WHERE file_path = $1 AND fingerprint = $2', identity);
     let snap: TrashSnapshot;
     try {
       snap = JSON.parse(row?.snapshot ?? '') as TrashSnapshot;
     } catch {
-      await exec('DELETE FROM missing_media WHERE file_path = $1', [hit.file_path]);
+      await exec('DELETE FROM missing_media WHERE file_path = $1 AND fingerprint = $2', identity);
       continue; // unreadable: the file is matched as a new one
     }
     // At its path now, as it is now (a changed date would have it matched again).
@@ -2171,14 +2202,14 @@ export async function restoreMissingMedia(
     snap = { ...snap, movies: snap.movies.map((m) => ({ ...m, ...now_ })), episodes: snap.episodes.map((e) => ({ ...e, ...now_ })) };
     if (snap.episodes.length && !snap.series) continue;
     if (!retry) {
-      await exec('UPDATE missing_media SET restore_path = $2, restore_size = $3, restore_mtime = $4 WHERE file_path = $1',
-        [hit.file_path, f.file_path, f.file_size, f.mtime]);
+      await exec('UPDATE missing_media SET restore_path = $3, restore_size = $4, restore_mtime = $5 WHERE file_path = $1 AND fingerprint = $2',
+        [...identity, f.file_path, f.file_size, f.mtime]);
     }
     await restoreSnapshot(snap, true);
     const type = snap.movies.length ? 'movie' : 'episode';
     const id = await mediaIdByPath(type === 'movie' ? 'movies' : 'episodes', f.file_path);
     if (id != null) {
-      await exec('DELETE FROM missing_media WHERE file_path = $1', [hit.file_path]);
+      await exec('DELETE FROM missing_media WHERE file_path = $1 AND fingerprint = $2', identity);
       restored.push({ path: f.file_path, type, id, mtime: f.mtime, size: f.file_size });
     }
   }

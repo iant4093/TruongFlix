@@ -10,7 +10,7 @@ import { getSeasonCache, listSavedBrowseTitles, setSavedBrowseTitle } from '../s
 import { browseSource, quickTorrent, searchTorrentReleases } from '../src/services/browse';
 import SourceBrowser from '../src/components/browse/SourceBrowser';
 import type { CatalogDetail, SavedBrowseTitle } from '../src/types/browse';
-import type { MediaItem, Profile } from '../src/types/media';
+import type { EpisodeRow, MediaItem, Profile } from '../src/types/media';
 import { cachedCriticScores } from '../src/services/omdb';
 vi.mock('../src/services/omdb', () => ({ cachedCriticScores: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -43,6 +43,49 @@ function LibraryGapFlow() {
   const view = useLibraryStore((state) => state.view);
   return view === 'browse' ? <Discover /> : <DetailModal />;
 }
+
+it('restores the season list scroll position after navigating an episode', async () => {
+  vi.mocked(getSeasonCache).mockResolvedValue([]);
+  const episode = { id: 42, series_id: librarySeries.id, title: 'Pilot', file_path: '/pilot.mkv', season_number: 1, episode_number: 1 } as EpisodeRow;
+  useLibraryStore.setState({
+    items: [librarySeries], detailKey: librarySeries.key,
+    episodes: [episode], episodesBySeries: new Map([[librarySeries.id, [episode]]]),
+  });
+  await act(async () => { render(<DetailModal />); });
+  const backdrop = screen.getByRole('dialog').parentElement!;
+  fireEvent.scroll(backdrop, { target: { scrollTop: 948 } });
+  fireEvent.click(screen.getByRole('button', { name: 'Episode details for Pilot' }));
+  expect(backdrop.scrollTop).toBe(0);
+  fireEvent.scroll(backdrop, { target: { scrollTop: 312 } });
+  fireEvent.keyDown(backdrop, { key: 'Escape' });
+  expect(backdrop.scrollTop).toBe(948);
+});
+
+it('shows one row per episode and switches files without losing the next episode', async () => {
+  vi.mocked(getSeasonCache).mockResolvedValue([]);
+  const first = { id: 42, series_id: librarySeries.id, title: 'Pilot', file_path: '/pilot.mkv', season_number: 1,
+    episode_number: 1, resolution: '4K', watched: 1, last_watched_at: '2026-01-01' } as EpisodeRow;
+  const second = { ...first, id: 43, file_path: '/other.mkv', watched: 0, progress_seconds: 60, last_watched_at: '2026-01-02' };
+  const next = { ...first, id: 44, episode_number: 2, title: 'Second', file_path: '/second.mkv' };
+  const episodes = [first, second, next];
+  useLibraryStore.setState({
+    items: [librarySeries], detailKey: librarySeries.key,
+    episodes, episodesBySeries: new Map([[librarySeries.id, episodes]]),
+  });
+  await act(async () => { render(<DetailModal />); });
+  expect(screen.getByText('2 versions')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Episode details for Pilot' }));
+  expect(screen.getByText('File: /other.mkv')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Episode version' }));
+  fireEvent.click(screen.getByRole('option', { name: /Watched/ }));
+  expect(screen.getByText('File: /pilot.mkv')).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: 'Episode details for Pilot' }));
+  expect(screen.getByText('File: /pilot.mkv')).toBeTruthy();
+  expect(screen.queryByText(/Previous/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Next.*S1:E2/ }));
+  expect(screen.getByText('File: /second.mkv')).toBeTruthy();
+});
 
 it('opens a missing episode, compares that exact release scope and reopens the saved selection', async () => {
   vi.stubGlobal('scrollTo', vi.fn());

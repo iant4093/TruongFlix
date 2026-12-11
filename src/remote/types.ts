@@ -80,6 +80,7 @@ export interface RemoteEpisode {
   runtime: number | null;
   progress: number;
   watched: boolean;
+  versions?: { id: number; label: string; progress: number; watched: boolean }[];
 }
 
 export interface RemoteTitle {

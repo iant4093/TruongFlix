@@ -56,6 +56,8 @@ describe('the page over the video at playback start', () => {
     const loadId = useLibraryStore.getState().playerSession!.loadId;
     handlers.get('player-state')!({ payload: state({ load_id: loadId, loaded: true }) });
     expect(surface()).toBe(false);
+    handlers.get('player-state')!({ payload: state({ load_id: loadId, loaded: true, rendered: false, time: 1270 }) });
+    expect(surface()).toBe(false);
     handlers.get('player-state')!({ payload: state({ load_id: 'an older file', loaded: true, rendered: true }) });
     expect(surface()).toBe(false);
     handlers.get('player-state')!({ payload: state({ load_id: loadId, loaded: true, rendered: true }) });

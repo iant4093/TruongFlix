@@ -10,6 +10,7 @@
         "minHeight": 600,
         "center": true,
         "theme": "Dark",
+        "backgroundColor": "#00000000",
         "transparent": true
       }
     ]

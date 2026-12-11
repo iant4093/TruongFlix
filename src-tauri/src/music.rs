@@ -14,9 +14,10 @@ use lofty::picture::{MimeType, PictureType};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
@@ -28,6 +29,9 @@ pub(crate) fn is_folder_cover(path: &Path) -> bool {
 }
 const MAX_LYRICS_BYTES: u64 = 256 * 1024;
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
+const ALBUM_COVER_BYTES: u64 = 256 * 1024;
+const ART_BUDGET: u64 = 512 * 1024 * 1024;
+static ART_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Serialize, Clone, Default, PartialEq)]
 pub struct MusicFile {
@@ -175,6 +179,36 @@ struct ArtCache {
     folders: HashMap<PathBuf, Option<String>>,
 }
 
+fn album_thumbnail(data: &[u8], extension: &str) -> Option<Vec<u8>> {
+    let format = image::ImageFormat::from_extension(extension)?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let source = reader.decode().ok()?;
+    let mut cover = source.thumbnail(768.min(source.width()), 768.min(source.height()));
+    for side in [768, 400, 240, 160] {
+        if cover.width().max(cover.height()) > side {
+            cover = cover.thumbnail(side, side);
+        }
+        let mut output = Cursor::new(Vec::new());
+        cover.write_to(&mut output, format).ok()?;
+        if output.get_ref().len() as u64 <= ALBUM_COVER_BYTES {
+            return Some(output.into_inner());
+        }
+    }
+    None
+}
+
+fn save_art(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(data)?;
+    file.persist(dir.join(name))?;
+    Ok(())
+}
+
 impl ArtCache {
     fn new(dir: PathBuf) -> Self {
         let key = art_key(&dir);
@@ -189,10 +223,13 @@ impl ArtCache {
         let name = keyed_name(&self.key, data, ext);
         let path = self.dir.join(&name);
         if !path.exists() {
-            std::fs::create_dir_all(&self.dir).ok()?;
-            let tmp = self.dir.join(format!("{name}.tmp"));
-            std::fs::write(&tmp, data).ok()?;
-            std::fs::rename(&tmp, &path).ok()?;
+            let thumbnail = if data.len() as u64 > ALBUM_COVER_BYTES {
+                Some(album_thumbnail(data, ext)?)
+            } else {
+                None
+            };
+            let _guard = ART_WRITES.lock().ok()?;
+            save_art(&self.dir, &name, thumbnail.as_deref().unwrap_or(data)).ok()?;
         }
         Some(name)
     }
@@ -416,6 +453,85 @@ pub fn music_art_dir(app: AppHandle) -> String {
     art_dir(&app).to_string_lossy().into_owned()
 }
 
+async fn art_references(db: &mut sqlx::SqliteConnection) -> Result<HashMap<String, bool>, sqlx::Error> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT name, MAX(protected) FROM (
+            SELECT art AS name, 0 AS protected FROM music_tracks
+            UNION ALL SELECT cover, 1 FROM music_playlists
+            UNION ALL SELECT import_cover, 1 FROM music_playlists
+            UNION ALL SELECT poster_path, 1 FROM trash WHERE kind IN ('song', 'album')
+            UNION ALL SELECT json_extract(song.value, '$.row.art'), 1
+              FROM trash, json_each(trash.snapshot, '$.songs') AS song WHERE trash.kind IN ('song', 'album')
+        ) WHERE name IS NOT NULL GROUP BY name"
+    ).fetch_all(db).await?;
+    Ok(rows.into_iter().collect())
+}
+
+fn trim_art(dir: &Path, references: &HashMap<String, bool>, budget: u64) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let mut unused = Vec::new();
+    let mut total = 0u64;
+    let key = art_key(dir);
+    let started = Instant::now();
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if !valid_art_name(&name) { continue; }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() { continue; }
+        total = total.saturating_add(meta.len());
+        let Some(protected) = references.get(&name) else {
+            if let Ok(modified) = meta.modified() {
+                unused.push((modified, name, meta.len()));
+            }
+            continue;
+        };
+        if *protected || !(ALBUM_COVER_BYTES + 1..=MAX_COVER_BYTES).contains(&meta.len())
+            || started.elapsed() > Duration::from_secs(2) || private_cover_marker(dir, &name).exists() {
+            continue;
+        }
+        let Some((_, extension)) = name.split_once('.') else { continue };
+        let Ok(data) = std::fs::read(entry.path()) else { continue };
+        if keyed_name(&key, &data, extension) != name { continue; }
+        if let Some(cover) = album_thumbnail(&data, extension) {
+            if save_art(dir, &name, &cover).is_ok() {
+                total -= meta.len() - cover.len() as u64;
+            }
+        }
+    }
+    unused.sort_unstable();
+    for (modified, name, size) in unused {
+        let age = now.duration_since(modified).unwrap_or_default();
+        if age < Duration::from_secs(3600) || (total <= budget && age < Duration::from_secs(7 * 86400)) {
+            break;
+        }
+        let _guard = ART_WRITES.lock().map_err(|_| std::io::Error::other("Artwork cache unavailable"))?;
+        let path = dir.join(&name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.modified().ok() == Some(modified))
+            && std::fs::remove_file(path).is_ok() {
+            total -= size;
+            let _ = std::fs::remove_file(private_cover_marker(dir, &name));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn music_trim_art(app: AppHandle) -> Result<(), String> {
+    let dir = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("music-art");
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Ok(());
+    }
+    let mut db = crate::backup::writable_library_db(&app).await?;
+    let references = art_references(&mut db).await.map_err(|error| error.to_string())?;
+    drop(db);
+    tauri::async_runtime::spawn_blocking(move || trim_art(&dir, &references, ART_BUDGET))
+        .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Playlist covers
 // ---------------------------------------------------------------------------
@@ -429,14 +545,14 @@ fn store_playlist_cover(dir: PathBuf, data: &[u8]) -> Result<String, String> {
     if data.len() > MAX_PLAYLIST_COVER_BYTES {
         return Err("This picture is too big".into());
     }
-    if image_ext(data, None).is_none() {
-        return Err("Pick a JPEG, PNG, WebP or GIF picture".into());
-    }
-    let mut cache = ArtCache::new(dir.clone());
+    let extension = image_ext(data, None).ok_or("Pick a JPEG, PNG, WebP or GIF picture")?;
+    let _guard = ART_WRITES.lock().map_err(|error| error.to_string())?;
+    let mut key = art_key(&dir);
     // Namespace playlist covers separately from an identical public album picture.
-    cache.key[0] ^= 0x80;
-    let name = cache.store(data, None).ok_or("Couldn’t save the picture")?;
+    key[0] ^= 0x80;
+    let name = keyed_name(&key, data, extension);
     mark_private_covers(&dir, &[name.clone()]).map_err(|error| error.to_string())?;
+    save_art(&dir, &name, data).map_err(|error| error.to_string())?;
     Ok(name)
 }
 
@@ -1210,6 +1326,46 @@ mod tests {
         .unwrap();
         assert_eq!(kugou_pick(&list, "Taylor Swift", "Anti-Hero", 200.6).unwrap()["id"], "3");
         assert!(kugou_pick(&list, "Taylor Swift", "Anti-Hero", 230.0).is_none());
+    }
+
+    #[tokio::test]
+    async fn music_art_reclaims_only_unreferenced_covers() {
+        use sqlx::Connection;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let cache = ArtCache::new(dir.to_owned());
+        let mut cover = Cursor::new(Vec::new());
+        image::RgbImage::new(1024, 1024).write_to(&mut cover, image::ImageFormat::Png).unwrap();
+        let mut original = cover.into_inner();
+        original.resize(ALBUM_COVER_BYTES as usize + 1, 0);
+        let name = cache.store(&original, None).unwrap();
+        assert!(fs::metadata(dir.join(&name)).unwrap().len() <= ALBUM_COVER_BYTES);
+        let private = store_playlist_cover(dir.to_owned(), &original).unwrap();
+        let unused = cache.store(b"GIF89a-unused", None).unwrap();
+        let recent = cache.store(b"GIF89a-recent", None).unwrap();
+        let trashed = cache.store(b"GIF89a-trash", None).unwrap();
+        fs::write(dir.join(&name), &original).unwrap();
+        for art in [&name, &private, &unused, &trashed] {
+            fs::File::options().write(true).open(dir.join(art)).unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        }
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE music_tracks(art TEXT);
+            CREATE TABLE music_playlists(cover TEXT, import_cover TEXT);
+            CREATE TABLE trash(kind TEXT, poster_path TEXT, snapshot TEXT);")
+            .execute(&mut db).await.unwrap();
+        sqlx::query("INSERT INTO music_tracks VALUES (?)").bind(&name).execute(&mut db).await.unwrap();
+        sqlx::query("INSERT INTO music_playlists VALUES (NULL, ?)").bind(&private).execute(&mut db).await.unwrap();
+        let snapshot = serde_json::json!({"songs": [{"row": {"art": trashed}}]}).to_string();
+        sqlx::query("INSERT INTO trash VALUES ('album', NULL, ?)").bind(snapshot).execute(&mut db).await.unwrap();
+        let refs = art_references(&mut db).await.unwrap();
+        trim_art(dir, &refs, 1).unwrap();
+        assert!(!dir.join(unused).exists());
+        assert!(dir.join(recent).is_file());
+        assert!(dir.join(trashed).is_file());
+        assert!(fs::metadata(dir.join(&name)).unwrap().len() <= ALBUM_COVER_BYTES);
+        assert_eq!(fs::read(dir.join(&private)).unwrap(), original);
+        assert!(private_cover_marker(dir, &private).is_file());
     }
 
     #[test]

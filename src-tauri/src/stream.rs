@@ -377,6 +377,7 @@ impl WebSession {
 
 #[derive(Default)]
 struct Inner {
+    advertisement: Option<BrowserAdvertisement>,
     port: u16,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     streams: HashMap<String, Stream>,
@@ -2544,6 +2545,7 @@ pub fn stream_release(token: String) {
 
 #[derive(Serialize)]
 pub struct ServerInfo {
+    local_name: Option<String>,
     port: u16,
     addresses: Vec<String>,
     web_enabled: bool,
@@ -2554,6 +2556,38 @@ pub struct ServerInfo {
 
 /// Serializes browser listener and HTTPS forwarding changes.
 static BROWSER_ACCESS_APPLY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct BrowserAdvertisement {
+    daemon: mdns_sd::ServiceDaemon,
+    service: String,
+    host: String,
+}
+
+impl BrowserAdvertisement {
+    fn start(port: u16) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let id = format!("{:x}", Sha256::digest(pc_name().as_bytes()));
+        let host = format!("truongflix-{}.local", &id[..6]);
+        let service = mdns_sd::ServiceInfo::new(
+            "_http._tcp.local.", &format!("TruongFlix {}", &id[..6]), &format!("{host}."),
+            "", port, &[("path", "/")][..],
+        ).ok()?.enable_addr_auto();
+        let name = service.get_fullname().to_string();
+        let daemon = mdns_sd::ServiceDaemon::new().ok()?;
+        if daemon.register(service).is_err() {
+            let _ = daemon.shutdown();
+            return None;
+        }
+        Some(Self { daemon, service: name, host })
+    }
+}
+
+impl Drop for BrowserAdvertisement {
+    fn drop(&mut self) {
+        let _ = self.daemon.unregister(&self.service);
+        let _ = self.daemon.shutdown();
+    }
+}
 
 /// Turns the browser app on/off (with its access code and port).
 #[tauri::command]
@@ -2579,22 +2613,31 @@ pub async fn remote_access_set(enabled: bool, code: String, port: u16) -> Result
     };
     announce_ended(&s.app, ended);
     if enabled {
+        let needs_registration = previous_port != Some(bound) || s.inner.lock().unwrap().advertisement.is_none();
+        if needs_registration {
+            s.inner.lock().unwrap().advertisement.take();
+            let advertisement = tauri::async_runtime::spawn_blocking(move || BrowserAdvertisement::start(bound)).await.ok().flatten();
+            s.inner.lock().unwrap().advertisement = advertisement;
+        }
         crate::tailscale::reconcile_browser_port(s.app.clone(), previous_port, bound).await;
+    } else {
+        s.inner.lock().unwrap().advertisement.take();
     }
+    let local_name = s.inner.lock().unwrap().advertisement.as_ref().map(|entry| entry.host.clone());
     let encoder = ENCODER.lock().unwrap().map(str::to_owned);
-    Ok(ServerInfo { port: bound, addresses: lan_addresses(), web_enabled: enabled, encoder, login_paused: paused })
+    Ok(ServerInfo { local_name, port: bound, addresses: lan_addresses(), web_enabled: enabled, encoder, login_paused: paused })
 }
 
 #[tauri::command]
 pub fn server_info() -> ServerInfo {
-    let (port, web, paused) = shared()
+    let (port, web, paused, local_name) = shared()
         .map(|s| {
             let i = s.inner.lock().unwrap();
-            (i.port, i.web_enabled, i.login.paused())
+            (i.port, i.web_enabled, i.login.paused(), i.advertisement.as_ref().map(|entry| entry.host.clone()))
         })
-        .unwrap_or((0, false, false));
+        .unwrap_or_default();
     let encoder = ENCODER.lock().unwrap().map(str::to_owned);
-    ServerInfo { port, addresses: lan_addresses(), web_enabled: web, encoder, login_paused: paused }
+    ServerInfo { local_name, port, addresses: lan_addresses(), web_enabled: web, encoder, login_paused: paused }
 }
 
 #[derive(Serialize)]

@@ -23,12 +23,6 @@ const RELOAD_INTERVAL_MS = 2000;
 // Per-scan caches: 50 episodes of one show hit the series endpoint once.
 // ---------------------------------------------------------------------------
 
-interface SeriesRef {
-  id: number;
-  tmdbId: number;
-  seasons?: number;
-}
-
 const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 function syntheticSeriesId(title: string): number {
@@ -53,7 +47,8 @@ function unmatchedSeries(title: string, year: number | null): SeriesMetadata {
 }
 
 class ScanContext {
-  private series = new Map<string, Promise<SeriesRef>>();
+  private series = new Map<string, Promise<SeriesMetadata>>();
+  private savedSeries = new Map<number, number>();
   private seasons = new Map<string, Promise<Map<number, EpisodeMetadata>>>();
   private movies = new Map<number, Promise<MovieMetadata>>();
 
@@ -67,20 +62,26 @@ class ScanContext {
     return p;
   }
 
-  seriesFor(title: string, year: number | null, folder: string | null, knownTmdbId?: number): Promise<SeriesRef> {
+  seriesDetails(title: string, year: number | null, knownTmdbId?: number): Promise<SeriesMetadata> {
     const key = knownTmdbId ? `id:${knownTmdbId}` : `q:${normKey(title)}|${year ?? ''}`;
     let p = this.series.get(key);
     if (!p) {
       p = (async () => {
         const tmdbId = knownTmdbId ?? (await tmdb.findSeries(title, year));
-        const meta = tmdbId ? await tmdb.getSeriesDetails(tmdbId, false) : unmatchedSeries(title, year);
-        const id = await db.upsertSeries(meta, folder, true);
-        return { id, tmdbId: meta.tmdb_id, seasons: meta.number_of_seasons };
+        return tmdbId ? tmdb.getSeriesDetails(tmdbId, false) : unmatchedSeries(title, year);
       })();
       this.series.set(key, p);
       p.catch(() => this.series.delete(key));
     }
     return p;
+  }
+
+  async saveSeries(meta: SeriesMetadata, folder: string | null) {
+    const saved = this.savedSeries.get(meta.tmdb_id);
+    if (saved != null) return saved;
+    const id = await db.upsertSeries(meta, folder, true);
+    this.savedSeries.set(meta.tmdb_id, id);
+    return id;
   }
 
   season(tvId: number, season: number) {
@@ -133,8 +134,8 @@ class ScanContext {
 // Ingestion
 // ---------------------------------------------------------------------------
 
-/** Matches one file and saves it; returns what it was saved as. */
-async function ingestFile(file: RawVideoFile, ctx: ScanContext, hint?: MatchHint): Promise<'movie' | 'tv'> {
+/** Resolves online metadata before entering the serial library write step. */
+async function prepareMatch(file: RawVideoFile, ctx: ScanContext, hint?: MatchHint): Promise<{ kind: 'movie' | 'tv'; save: () => Promise<void> }> {
   const parsed = parseVideoFile(file);
   const info: FileInfo = { file_path: file.file_path, raw_filename: file.filename, file_mtime: file.mtime, file_size: file.file_size };
   const kind = hint?.kind ?? parsed.kind;
@@ -143,18 +144,19 @@ async function ingestFile(file: RawVideoFile, ctx: ScanContext, hint?: MatchHint
   if (kind === 'movie') {
     const tmdbId = hint?.tmdbId ?? (await tmdb.findMovie(title, parsed.year));
     const meta = tmdbId ? await ctx.movieDetails(tmdbId) : unmatchedMovie(title, parsed.year);
-    await db.upsertMovie(info, meta, parsed.tech);
-    return 'movie';
+    return { kind: 'movie', save: async () => { await db.upsertMovie(info, meta, parsed.tech); } };
   }
 
   const season = parsed.kind === 'tv' ? parsed.season : guessSeasonEpisode(file).season;
   const episodes = parsed.kind === 'tv' ? parsed.episodes : [guessSeasonEpisode(file).episode];
   const folder = parsed.kind === 'tv' ? parsed.showFolder : null;
-  const series = await ctx.seriesFor(title, parsed.year, folder, hint?.tmdbId);
-  const found = parsed.kind === 'tv' && parsed.airDate ? await ctx.byAirDate(series.tmdbId, series.seasons ?? 1, parsed.airDate) : null;
-  const meta = found ? await ctx.episodeMeta(series.tmdbId, found.season, [found.episode]) : await ctx.episodeMeta(series.tmdbId, season, episodes);
-  await db.upsertEpisode(series.id, info, meta, parsed.tech);
-  return 'tv';
+  const series = await ctx.seriesDetails(title, parsed.year, hint?.tmdbId);
+  const found = parsed.kind === 'tv' && parsed.airDate ? await ctx.byAirDate(series.tmdb_id, series.number_of_seasons ?? 1, parsed.airDate) : null;
+  const meta = found ? await ctx.episodeMeta(series.tmdb_id, found.season, [found.episode]) : await ctx.episodeMeta(series.tmdb_id, season, episodes);
+  return {
+    kind: 'tv',
+    save: async () => { await db.upsertEpisode(await ctx.saveSeries(series, folder), info, meta, parsed.tech); },
+  };
 }
 
 /** A file that changed between movie and episode when matched again (moved, or read differently
@@ -202,8 +204,25 @@ export interface ScanOptions {
 }
 
 let rescanQueued: ScanOptions | null = null;
+let manualMatches = 0;
+let matchVersion = 0;
+let matchWrites: Promise<unknown> = Promise.resolve();
+
+function writeMatch<T>(operation: () => Promise<T>) {
+  const work = matchWrites.then(operation);
+  matchWrites = work.catch(() => {});
+  return work;
+}
+
+function queueScan(opts: ScanOptions) {
+  const changedPaths = rescanQueued
+    ? rescanQueued.changedPaths && opts.changedPaths ? [...new Set([...rescanQueued.changedPaths, ...opts.changedPaths])] : undefined
+    : opts.changedPaths;
+  rescanQueued = { quiet: rescanQueued?.quiet !== false && !!opts.quiet, force: rescanQueued?.force || opts.force, changedPaths };
+}
 
 function runQueuedScan() {
+  if (manualMatches || useLibraryStore.getState().scan.running) return;
   const next = rescanQueued;
   rescanQueued = null;
   if (next) void runScan(next);
@@ -212,13 +231,12 @@ function runQueuedScan() {
 /** Rust directory walk -> incremental SQLite diff -> parser -> TMDB -> SQLite. */
 export async function runScan(opts: ScanOptions = {}) {
   const store = useLibraryStore.getState();
+  if (manualMatches) {
+    queueScan(opts);
+    return;
+  }
   if (store.scan.running) {
-    if (opts.quiet) {
-      const changedPaths = rescanQueued
-        ? rescanQueued.changedPaths && opts.changedPaths ? [...new Set([...rescanQueued.changedPaths, ...opts.changedPaths])] : undefined
-        : opts.changedPaths;
-      rescanQueued = { quiet: true, changedPaths };
-    }
+    if (opts.quiet) queueScan(opts);
     return;
   }
   const { settings, setScan, toast, reload } = store;
@@ -298,6 +316,7 @@ export async function runScan(opts: ScanOptions = {}) {
     const [ids, known] = await Promise.all([folderIds(roots), knownFolders()]);
 
     setScan({ phase: 'diffing', message: `Found ${files.length} videos` });
+    const scanMatchVersion = matchVersion;
     const [index, hints, protectedTorrentPaths] = await Promise.all([
       db.getFileIndex(),
       db.getMatchHints(),
@@ -331,7 +350,24 @@ export async function runScan(opts: ScanOptions = {}) {
     );
     if (suspicious.length) console.warn('[scan] not removing titles from', suspicious);
     // Files moved or renamed since the last scan keep their entry (and watch history) at the new path.
-    const identities = await db.observeFileIdentities(files);
+    const eligible = new Set(judged);
+    const identities = await db.observeFileIdentities(files, eligible);
+    const replaced = [...identities.replaced.keys()];
+    if (replaced.length) {
+      const movies = replaced.filter((path) => index.get(path)?.type === 'movie');
+      const episodes = replaced.filter((path) => index.get(path)?.type === 'episode');
+      await writeMatch(async () => {
+        await db.rememberMissingMedia(movies, episodes);
+        await db.deleteMediaPaths(movies, episodes);
+        for (const path of replaced) {
+          index.delete(path);
+          hints.delete(path);
+        }
+        await db.recordFileIdentities(identities.replaced);
+      });
+      // Remove stale playback and maturity decisions while the replacement is being matched.
+      await reload();
+    }
     const byPath = new Map(files.map((file) => [file.file_path, file]));
     const moved = pairMoved(
       missing.map(([path, rec]) => ({ ...identities.before.get(path), path, size: rec.size })),
@@ -350,8 +386,8 @@ export async function runScan(opts: ScanOptions = {}) {
       if (relinked.has(path) || suspicious.some((r) => isUnder(path, r))) continue;
       (rec.type === 'movie' ? goneMovies : goneEpisodes).push(path);
     }
-    const removed = goneMovies.length + goneEpisodes.length;
-    if (removed) {
+    const removed = goneMovies.length + goneEpisodes.length + replaced.length;
+    if (goneMovies.length || goneEpisodes.length) {
       // Deleted outside the app: kept as they were, in case the files come back.
       await db.rememberMissingMedia(goneMovies, goneEpisodes);
       await db.deleteMediaPaths(goneMovies, goneEpisodes);
@@ -397,14 +433,17 @@ export async function runScan(opts: ScanOptions = {}) {
     const reloads = createReloadThrottle(Math.max(RELOAD_INTERVAL_MS, Math.min(15_000, store.items.length * 2)), reload);
     let kindChanged = false;
     await pool(todo, CONCURRENCY, async (file) => {
-      if (networkFailures >= 6) return; // TMDB unreachable — leave the rest for next scan.
+      if (networkFailures >= 6 || scanMatchVersion !== matchVersion || manualMatches) return;
       try {
         const was = rematch.get(file.file_path);
-        const savedAs = await ingestFile(file, ctx, was ? undefined : hints.get(file.file_path));
-        // Any file already in the library may now read as the other kind (moved, or a name the
-        // parser reads differently since an update: "Show - 2024-03-15" was a movie before).
-        const known = was ?? (index.get(file.file_path) ? { type: index.get(file.file_path)!.type, id: index.get(file.file_path)!.id } : null);
-        if (known && (savedAs === 'movie') !== (known.type === 'movie') && (await settleKind(file.file_path, known))) kindChanged = true;
+        const match = await prepareMatch(file, ctx, was ? undefined : hints.get(file.file_path));
+        await writeMatch(async () => {
+          if (scanMatchVersion !== matchVersion || manualMatches) return;
+          await match.save();
+          // A moved file may now read as the other kind. Move its personal state with it.
+          const known = was ?? index.get(file.file_path);
+          if (known && (match.kind === 'movie') !== (known.type === 'movie') && (await settleKind(file.file_path, known))) kindChanged = true;
+        });
         networkFailures = 0;
       } catch (e) {
         failures++;
@@ -416,6 +455,10 @@ export async function runScan(opts: ScanOptions = {}) {
         reloads.request();
       }
     });
+
+    if (todo.length && (scanMatchVersion !== matchVersion || manualMatches)) {
+      queueScan({ quiet: true, force: opts.force, changedPaths: opts.changedPaths });
+    }
 
     if (kindChanged) await db.pruneAfterDeletes();
     // Titles appear while matching (throttled), then one final reload — skipped when nothing changed.
@@ -479,43 +522,60 @@ const fileOf = (r: MovieRow | EpisodeRow): FileInfo => ({ file_path: r.file_path
 /** `movieIds`: for a movie with several files, the copies to re-match (two different films matched
  * as one title used to be re-matched together, and could never be told apart). */
 export async function applyFixMatch(item: MediaItem, result: SearchResult, movieIds?: number[]): Promise<string | null> {
-  const { movies, episodesBySeries, reload } = useLibraryStore.getState();
+  manualMatches++;
+  matchVersion++;
+  try {
+    return await writeMatch(() => saveFixMatch(item, result, movieIds));
+  } finally {
+    manualMatches--;
+    matchVersion++;
+    runQueuedScan();
+  }
+}
+
+async function saveFixMatch(item: MediaItem, result: SearchResult, movieIds?: number[]): Promise<string | null> {
+  const { reload } = useLibraryStore.getState();
   const ctx = new ScanContext();
   let newKey: string | null = null;
 
   if (item.kind === 'movie') {
+    const { movies } = await db.loadLibrary();
     const rows = movies.filter((m) => (movieIds ? movieIds.includes(m.id) : m.id === item.id || (item.tmdbId != null && m.tmdb_id === item.tmdbId)));
+    if (!rows.length) throw new Error('The library entry changed. Reopen its details to match it again.');
     if (result.kind === 'movie') {
       const meta = await tmdb.getMovieDetails(result.id);
       for (const r of rows) await db.updateMovieMetadata(r.id, meta);
       // Only some copies moved: they're a title of their own now (found after the reload).
       newKey = movieIds && movieIds.length < item.versions.length ? null : item.key;
     } else {
-      const series = await ctx.seriesFor(result.title, result.year, null, result.id);
-      for (const r of rows) {
-        const { season, episode } = guessSeasonEpisode(toRawFile(r.file_path, r.file_mtime));
-        const meta = await ctx.episodeMeta(series.tmdbId, season, [episode]);
-        await db.upsertEpisode(series.id, fileOf(r), meta, techOf(r));
+      const series = await ctx.seriesDetails(result.title, result.year, result.id);
+      const updates = await Promise.all(rows.map(async (row) => {
+        const { season, episode } = guessSeasonEpisode(toRawFile(row.file_path, row.file_mtime));
+        return { row, meta: await ctx.episodeMeta(series.tmdb_id, season, [episode]) };
+      }));
+      const seriesId = await ctx.saveSeries(series, null);
+      for (const { row: r, meta } of updates) {
+        await db.upsertEpisode(seriesId, fileOf(r), meta, techOf(r));
         // Progress and watched carry over to the episode; a movie on My List puts the show there.
         const epId = await db.mediaIdByPath('episodes', r.file_path);
         if (epId != null) {
           await db.copyProfileState({ type: 'movie', id: r.id }, { type: 'episode', id: epId });
           await db.copyVideoAnalysis({ type: 'movie', id: r.id }, { type: 'episode', id: epId });
         }
-        await db.copyProfileState({ type: 'movie', id: r.id }, { type: 'tv', id: series.id });
+        await db.copyProfileState({ type: 'movie', id: r.id }, { type: 'tv', id: seriesId });
         await db.deleteMovie(r.id);
       }
-      newKey = `tv-${series.id}`;
+      newKey = `tv-${seriesId}`;
     }
   } else {
-    const eps = episodesBySeries.get(item.id) ?? [];
+    const eps = await db.getEpisodesForSeries(item.id);
+    if (!eps.length) throw new Error('The library entry changed. Reopen its details to match it again.');
     if (result.kind === 'tv') {
       const meta = await tmdb.getSeriesDetails(result.id);
       const existing = await db.findSeriesIdByTmdb(result.id);
-      const episodes = await db.getEpisodesForSeries(item.id);
       const updates = new Map<number, EpisodeMetadata>();
       // Resolve the new show's episode metadata before changing the current match.
-      for (const episode of episodes) {
+      for (const episode of eps) {
         updates.set(episode.id, await ctx.episodeMeta(result.id, episode.season_number, [episode.episode_number]));
       }
       let targetId = item.id;

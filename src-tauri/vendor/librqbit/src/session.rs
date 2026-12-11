@@ -1664,10 +1664,11 @@ impl Session {
         .await
         {
             ReadMetainfoResult::Found {
+                source,
                 info,
                 info_bytes,
                 rx,
-                seen,
+                mut seen,
             } => {
                 trace!(?info, "received result from DHT");
                 let info = info.validate()?;
@@ -1679,7 +1680,8 @@ impl Session {
                     )?,
                     peer_rx: rx,
                     seen_peers: {
-                        let seen = seen.into_iter().collect_vec();
+                        seen.remove(&source);
+                        let seen = std::iter::once(source).chain(seen).collect_vec();
                         for peer in &seen {
                             trace!(?peer, "seen")
                         }

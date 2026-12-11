@@ -18,7 +18,7 @@ import type {
   RemoteTitle,
 } from '../remote/types';
 import * as db from './db';
-import { allowedForMaturity, buildItems, continueWatching, epLabel, episodeTarget, formatRemaining, genreBuckets, groupEpisodes, playTargetFor, sameEpisode } from '../store/selectors';
+import { allowedForMaturity, buildItems, continueWatching, epLabel, episodeChoices, episodeTarget, followingEpisode, formatRemaining, genreBuckets, groupEpisodes, playTargetFor, versionLabel } from '../store/selectors';
 import { daysUntil } from './airdates';
 import { blockedMessage, limitStatus } from './limits';
 import { verifyPin } from './pin';
@@ -115,14 +115,14 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
+  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
 type StreamReservation = { profile: number; expires: number; operation?: string; releaseSource?: () => void };
 type HoldStreamSource = (path: string) => () => void;
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
 const cancelledOperations = new Map<string, Map<string, number>>();
-const pendingLiveStarts = new Map<string, Profile>();
+const pendingPcStarts = new Map<string, Profile>();
 
 async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: () => void, holdSource: HoldStreamSource) => Promise<T>): Promise<T> {
   sweepIdleStreams();
@@ -181,7 +181,27 @@ function cancelPreparation(caller: Caller, kind: 'play' | 'download', operation:
 
 /** Ends this browser's earlier session of the same kind (one playback, one download, one offline viewing each). */
 function replaceOwn(caller: Caller, kind: SessionKind) {
-  for (const [token, s] of [...sessions]) if (s.session === caller.session && s.kind === kind) stopStream(token);
+  for (const [token, s] of sessions) if (s.session === caller.session && s.kind === kind && !s.heldBytes) stopStream(token);
+}
+
+async function holdDownload(caller: Caller, token: string) {
+  const session = ownedStream(token, caller);
+  if (session?.kind !== 'download' || !session.convert) throw new ApiError(404, 'This download ended.');
+  const status = await downloadStatus(token);
+  if (sessions.get(token) !== session || status.state === 'failed') return { ok: false };
+  const budget = 8 * 1024 ** 3;
+  const size = status.state === 'ready' ? status.size : budget;
+  if (!size || size > budget) return { ok: false };
+  let used = 0;
+  for (const [otherToken, other] of sessions) {
+    if (!other.heldBytes || other === session) continue;
+    if (other.session === caller.session) stopStream(otherToken);
+    else used += other.heldBytes;
+  }
+  if (used + size > budget) return { ok: false };
+  session.heldBytes = size;
+  session.lastSeen = Date.now();
+  return { ok: true };
 }
 
 function parseQuality(v: unknown): Partial<Quality> | undefined {
@@ -384,7 +404,7 @@ export function endRemoteSession(session: string) {
   for (const grant of preparingStreams.get(session)?.values() ?? []) grant.releaseSource?.();
   preparingStreams.delete(session);
   cancelledOperations.delete(session);
-  pendingLiveStarts.delete(session);
+  pendingPcStarts.delete(session);
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
   endMusicSession(session);
   endPartySession(session);
@@ -485,6 +505,15 @@ function playable(target: { type: 'movie' | 'episode'; id: number; startTime: nu
   return target ? { type: target.type, id: target.id, label: target.label, resume: target.startTime } : null;
 }
 
+function episodeProgress(episode: EpisodeRow) {
+  const duration = episode.duration_seconds || (episode.runtime ?? 0) * 60;
+  return {
+    id: episode.id,
+    progress: episode.watched ? 1 : duration && episode.progress_seconds ? episode.progress_seconds / duration : 0,
+    watched: !!episode.watched,
+  };
+}
+
 async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   const match = /^(movie|tv)-(\d+)$/.exec(itemKey);
   if (!match) throw new ApiError(404, 'Not found');
@@ -493,20 +522,17 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   const { items, bySeries } = await libraryFor(profile, { type, id });
   const item = items.find((i) => i.key === itemKey || (type === 'movie' && i.versions.some((v) => v.id === id)));
   if (!item) throw new ApiError(404, 'Not found');
-  const episodes: RemoteEpisode[] = (item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : []).map((e) => {
-    const dur = e.duration_seconds || (e.runtime ?? 0) * 60;
-    return {
-      id: e.id,
-      season: e.season_number,
-      episode: e.episode_number,
-      title: e.title,
-      overview: e.overview,
-      still: e.still_path,
-      runtime: e.runtime,
-      progress: e.watched ? 1 : dur && e.progress_seconds ? e.progress_seconds / dur : 0,
-      watched: !!e.watched,
-    };
-  });
+  const { episodes: choices, versions } = episodeChoices(item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : []);
+  const episodes: RemoteEpisode[] = choices.map((e) => ({
+    ...episodeProgress(e),
+    season: e.season_number,
+    episode: e.episode_number,
+    title: e.title,
+    overview: e.overview,
+    still: e.still_path,
+    runtime: e.runtime,
+    versions: versions.get(e.id)?.map((copy) => ({ ...episodeProgress(copy), label: versionLabel(copy) })),
+  }));
   const cast = item.cast.filter((c) => !c.job);
   const crew = item.cast.filter((c) => c.job === 'Director' || c.job === 'Creator');
   const candidates = useLibraryStore.getState().allItems.filter((candidate) => allowedForMaturity(candidate, profile.maturity));
@@ -562,8 +588,7 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
     itemKey = show?.key ?? null;
     subtitle = `${epLabel(e)} · ${e.title}`;
     const list = bySeries.get(e.series_id) ?? [];
-    // Another copy of the same episode (1080p and 4K) isn't the next one.
-    const n = list.slice(list.findIndex((x) => x.id === e.id) + 1).find((x) => x.season_number > 0 && !sameEpisode(x, e));
+    const n = followingEpisode(e, list);
     if (n) next = { type: 'episode', id: n.id, label: `${epLabel(n)} · ${n.title}`, resume: -1 };
   } else {
     const m = row as MovieRow;
@@ -778,6 +803,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
 async function downloadProgress(caller: Caller, token: unknown): Promise<RemoteDownloadStatus> {
   const s = ownedStream(token, caller);
   if (!s || s.kind !== 'download') throw new ApiError(404, 'This download ended. Start it again.');
+  delete s.heldBytes;
   s.lastSeen = Date.now();
   if (!s.convert) return { state: 'ready', progress: 1, error: null };
   const st = await downloadStatus(String(token)).catch(() => null);
@@ -936,8 +962,12 @@ async function unlock(caller: Caller, body: Record<string, unknown>) {
 }
 
 /** "Play on PC": the same rating, limit and download checks as browser playback, then the desktop player. */
-async function playOnPc(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number) {
+async function playOnPc(caller: Caller, authorize: () => Profile, type: 'movie' | 'episode', id: number) {
   rateLimit(caller, 'play', 6, 60_000);
+  return withPcStart(caller, authorize, (profile, check) => startLibraryOnPc(caller, profile, type, id, check));
+}
+
+async function startLibraryOnPc(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, check: () => void) {
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   const { movies, episodes, items } = await libraryFor(profile, { type, id });
@@ -951,7 +981,7 @@ async function playOnPc(caller: Caller, profile: Profile, type: 'movie' | 'episo
   } else {
     target = { type, id, filePath: row.file_path, startTime: row.watched ? 0 : row.progress_seconds, label: row.title };
   }
-  return startOnPc(caller, profile, target);
+  return startOnPc(caller, profile, target, check);
 }
 
 function liveChannel(playlist: LivePlaylist, channel: LiveChannel): RemoteLiveChannel {
@@ -1022,19 +1052,27 @@ async function live(profile: Profile, search = '', offset = 0, view?: string): P
   };
 }
 
-/** Plays a Live TV channel on the PC (M3U channels can't be played in a browser). */
-async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: string, channelId: string, eventId: string | undefined) {
+async function withPcStart<T>(caller: Caller, authorize: () => Profile, start: (profile: Profile, check: () => void) => Promise<T>): Promise<T> {
   const profile = authorize();
-  liveProfile(profile);
   const request = { ...profile };
-  pendingLiveStarts.set(caller.session, request);
+  pendingPcStarts.set(caller.session, request);
   const check = () => {
-    if (pendingLiveStarts.get(caller.session) !== request) throw new ApiError(409, 'This playback request ended.');
+    if (pendingPcStarts.get(caller.session) !== request) throw new ApiError(409, 'This playback request ended.');
     if (!samePermissions(profile, authorize())) throw new ApiError(403, 'This profile’s permissions changed.');
     const { activeProfile, profileGate } = useLibraryStore.getState();
     if (profileGate || activeProfile?.id !== profile.id) throw new ApiError(403, `Open ${profile.name}’s profile on the PC first.`);
   };
   try {
+    return await start(profile, check);
+  } finally {
+    if (pendingPcStarts.get(caller.session) === request) pendingPcStarts.delete(caller.session);
+  }
+}
+
+/** Plays a Live TV channel on the PC (M3U channels can't be played in a browser). */
+async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: string, channelId: string, eventId: string | undefined) {
+  return withPcStart(caller, authorize, async (profile, check) => {
+    liveProfile(profile);
     check();
     if (useLiveStore.getState().profileId !== profile.id || !useLiveStore.getState().ready) await initLive(profile.id);
     const match = findLiveChannel(playlistId, channelId);
@@ -1044,9 +1082,7 @@ async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: st
     noteController(caller);
     await playLive(match, event, undefined, undefined, check);
     return { ok: true };
-  } finally {
-    if (pendingLiveStarts.get(caller.session) === request) pendingLiveStarts.delete(caller.session);
-  }
+  });
 }
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
@@ -1084,6 +1120,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     return withStreamSlot(caller, profile, 'download', operation, (check, holdSource) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), operation, parseFormats(body.formats), check, holdSource));
   }
   if (method === 'POST' && path === '/download/cancel') return cancelPreparation(caller, 'download', body.operation);
+  if (method === 'POST' && path === '/download/hold') return holdDownload(caller, String(body.token));
   if (method === 'GET' && path === '/download/status') {
     rateLimit(caller, 'download-status', 120, 60_000);
     return downloadProgress(caller, query.token);
@@ -1132,7 +1169,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     rateLimit(caller, 'live-pc', 10, 60_000);
     return liveOnPc(caller, p, String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined);
   }
-  if (method === 'POST' && path === '/remote/play') return playOnPc(caller, p(), body.type === 'episode' ? 'episode' : 'movie', Number(body.id));
+  if (method === 'POST' && path === '/remote/play') return playOnPc(caller, p, body.type === 'episode' ? 'episode' : 'movie', Number(body.id));
   if (path.startsWith('/music/')) return musicRoute(caller, p(), method, path, query, body);
   if (path.startsWith('/together/')) {
     const res = await togetherRoute(caller, method, path, query, body, p);

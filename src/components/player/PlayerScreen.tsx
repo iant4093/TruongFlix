@@ -55,6 +55,7 @@ import { setSegments, subtitleUsedByAnotherTitle } from '../../services/db';
 import { cancelFrames, coarseToFine, extractFrames } from '../../services/frames';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isPlayerShortcut, playerControlTitles } from './shortcuts';
+import { useIntroPrompt } from './useIntroPrompt';
 import WatchTogetherButton from './WatchTogetherButton';
 import { usePictureDoubleClick } from './pictureDoubleClick';
 import { useResizeSettling } from '../../services/resizeSettle';
@@ -982,7 +983,6 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const remaining = duration ? Math.max(0, duration - time) : 0;
   const isHdr = state?.gamma === 'pq' || state?.gamma === 'hlg';
 
-  // Skip Intro / Skip Recap: shown while inside the segment (until its last second).
   const skippable: Segment | undefined = state?.loaded
     ? segments.find((x) => (x.kind === 'intro' || x.kind === 'recap') && time >= x.start && time < x.end - 1)
     : undefined;
@@ -1037,6 +1037,11 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     };
   }, [poke]);
   const controlsShown = visible || !!panel || !state?.loaded;
+  const showSkip = useIntroPrompt(
+    session.loadId ?? `${session.target.type}:${session.target.id}`,
+    skippable?.kind === 'intro' ? skippable.start : undefined,
+    controlsShown,
+  );
 
   // Netflix's "You're watching" screen after a few idle seconds paused.
   useEffect(() => {
@@ -1388,7 +1393,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
 
       {/* Skip Intro / Skip Recap */}
       <AnimatePresence>
-        {skippable && !showNext && !panel && !prompt && (
+        {skippable && showSkip && !showNext && !panel && !prompt && (
           <motion.button
             key={skippable.kind}
             type="button"

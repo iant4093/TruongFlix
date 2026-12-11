@@ -17,7 +17,7 @@ use crate::{
     bitv::BitV,
     bitv_factory::BitVFactory,
     chunk_tracker::{ChunkTracker, compute_selected_pieces},
-    file_ops::FileOps,
+    file_ops::{FileOps, InitialCheckPaused},
     type_aliases::{BF, FileStorage},
 };
 
@@ -32,6 +32,7 @@ pub struct TorrentStateInitializing {
     pub(crate) only_files: Option<Vec<usize>>,
     pub(crate) checked_bytes: AtomicU64,
     pause_requested: AtomicBool,
+    pub(super) file_access: tokio::sync::Mutex<()>,
     check_running: AtomicBool,
     previously_errored: bool,
 }
@@ -51,6 +52,7 @@ impl TorrentStateInitializing {
             files,
             checked_bytes: AtomicU64::new(0),
             pause_requested: AtomicBool::new(false),
+            file_access: tokio::sync::Mutex::new(()),
             check_running: AtomicBool::new(false),
             previously_errored,
         }
@@ -154,8 +156,11 @@ impl TorrentStateInitializing {
                     })
                     .enumerate()
                 {
+                    if self.is_pause_requested() {
+                        return None;
+                    }
                     if fo.check_piece(piece_id).is_err() {
-                        return true;
+                        return Some(true);
                     }
 
                     #[allow(clippy::cast_possible_truncation)]
@@ -166,9 +171,9 @@ impl TorrentStateInitializing {
                     self.checked_bytes.store(progress, Ordering::Relaxed);
                 }
 
-                false
+                Some(false)
             })
-            .await;
+            .await?;
 
         if is_broken {
             warn!(
@@ -187,6 +192,9 @@ impl TorrentStateInitializing {
     }
 
     pub async fn check(&self) -> anyhow::Result<TorrentStatePaused> {
+        if self.is_pause_requested() {
+            anyhow::bail!(InitialCheckPaused);
+        }
         let id: TorrentIdOrHash = self.shared.info_hash.into();
         let bitv_factory = self
             .shared
@@ -208,6 +216,9 @@ impl TorrentStateInitializing {
         };
 
         let have_pieces = self.validate_fastresume(&*bitv_factory, have_pieces).await;
+        if self.is_pause_requested() {
+            anyhow::bail!(InitialCheckPaused);
+        }
 
         let have_pieces = match have_pieces {
             Some(h) => h,
@@ -262,6 +273,9 @@ impl TorrentStateInitializing {
             .spawner
             .block_in_place_with_semaphore(|| {
                 for (idx, fi) in self.metadata.file_infos.iter().enumerate() {
+                    if self.is_pause_requested() {
+                        anyhow::bail!(InitialCheckPaused);
+                    }
                     if self
                         .only_files
                         .as_ref()

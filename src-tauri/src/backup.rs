@@ -422,40 +422,58 @@ fn caption_original(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-async fn save_captions(output: &mut SqliteConnection, database: &Path, subtitle_dir: &Path, recovery: bool) -> Result<(), String> {
-    let Ok(root) = fs::canonicalize(subtitle_dir) else { return Ok(()) };
+async fn save_captions(output: &mut SqliteConnection, database: &Path, subtitle_dir: &Path, recovery: bool) -> Result<usize, String> {
+    let root = fs::canonicalize(subtitle_dir).ok();
     if !has_column(output, "subtitles", "file_path").await.map_err(sql_error)? {
-        return Ok(());
+        return Ok(0);
     }
     let paths: Vec<String> = sqlx::query_scalar("SELECT DISTINCT file_path FROM subtitles")
         .fetch_all(&mut *output).await.map_err(sql_error)?;
+    let mut omitted = 0;
     for path in paths {
         let source = Path::new(&path);
         if caption_extension(source).is_none() || !source.starts_with(subtitle_dir) {
             continue;
         }
         let key = caption_key(&path);
-        for (file, name) in [(source.to_path_buf(), key.clone()), (caption_original(source), format!("{key}{ORIGINAL_SUFFIX}"))] {
-            let Ok(metadata) = fs::symlink_metadata(&file) else { continue };
-            if !metadata.is_file() || !fs::canonicalize(&file).is_ok_and(|resolved| resolved.starts_with(&root)) {
+        for (file, name, optional) in [(source.to_path_buf(), key.clone(), false), (caption_original(source), format!("{key}{ORIGINAL_SUFFIX}"), true)] {
+            let metadata = match fs::symlink_metadata(&file) {
+                Ok(metadata) => metadata,
+                Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => { omitted += 1; continue }
+            };
+            if !metadata.is_file() || metadata.len() > MAX_ITEM_BYTES
+                || !root.as_ref().is_some_and(|root| fs::canonicalize(&file).is_ok_and(|resolved| resolved.starts_with(root)))
+            {
+                omitted += 1;
                 continue;
             }
             let mut data = Vec::new();
-            fs::File::open(&file).map_err(|error| error.to_string())?
-                .take(MAX_ITEM_BYTES + 1).read_to_end(&mut data).map_err(|error| error.to_string())?;
+            if fs::File::open(&file).and_then(|file| file.take(MAX_ITEM_BYTES + 1).read_to_end(&mut data)).is_err() {
+                omitted += 1;
+                continue;
+            }
             let size = data.len() as u64;
             let used = fs::metadata(database).map_err(|error| error.to_string())?.len();
             if size > MAX_ITEM_BYTES || (!recovery && used.saturating_add(size + size / 64 + 16 * 1024) > MAX_BYTES) {
-                return Err("This backup is too large to include all downloaded subtitles.".into());
+                omitted += 1;
+                continue;
             }
             sqlx::query("INSERT INTO backup_files (folder, name, data) VALUES (?, ?, ?)")
                 .bind(SUBTITLE_FOLDER).bind(name).bind(data).execute(&mut *output).await.map_err(sql_error)?;
         }
     }
-    Ok(())
+    Ok(omitted)
 }
 
-async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<usize, String> {
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupOmissions {
+    subtitle_files: usize,
+    playlist_covers: usize,
+}
+
+async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<BackupOmissions, String> {
     let recovery = extras.recovery_generation.is_some();
     let parent = destination.parent().ok_or("Choose a destination folder.")?;
     let temp = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
@@ -540,8 +558,11 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         sqlx::query("VACUUM").execute(&mut output).await.map_err(sql_error)?;
     }
     let subtitles = extras.subtitle_dir.clone().or_else(|| source.parent().map(|parent| parent.join(SUBTITLE_FOLDER)));
-    if let Some(subtitles) = subtitles { save_captions(&mut output, temp.path(), &subtitles, recovery).await?; }
-    let mut omitted = 0;
+    let subtitle_files = match subtitles {
+        Some(subtitles) => save_captions(&mut output, temp.path(), &subtitles, recovery).await?,
+        None => 0,
+    };
+    let mut playlist_covers = 0;
     if let Some(art_dir) = &extras.art_dir {
         for name in art_names(&mut output).await.map_err(sql_error)? {
             let path = art_dir.join(&name);
@@ -555,7 +576,7 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
             let used = fs::metadata(temp.path()).map_err(|error| error.to_string())?.len();
             // Allow for overflow-page pointers and page splits when adding a BLOB.
             if !recovery && used.saturating_add(size + size / 64 + 16 * 1024) > MAX_BYTES {
-                omitted += 1;
+                playlist_covers += 1;
                 continue;
             }
             sqlx::query("INSERT INTO backup_files (folder, name, data) VALUES (?, ?, ?)")
@@ -574,7 +595,7 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         .map_err(|error| error.to_string())?;
     temp.persist(destination)
         .map_err(|error| error.to_string())?;
-    Ok(omitted)
+    Ok(BackupOmissions { subtitle_files, playlist_covers })
 }
 
 /// The window-storage preferences a backup carries (others, and oversized ones, are dropped).
@@ -838,7 +859,7 @@ pub async fn backup_export(
     path: PathBuf,
     include_secrets: Option<bool>,
     local: Option<BTreeMap<String, String>>,
-) -> Result<usize, String> {
+) -> Result<BackupOmissions, String> {
     main_window(&window)?;
     let _lock = state.operation.lock().await;
     if path.extension().and_then(|e| e.to_str()) != Some("truongflix-backup") {

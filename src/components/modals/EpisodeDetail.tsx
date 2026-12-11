@@ -21,11 +21,11 @@ import {
   formatDownloadingLabel,
   formatExpiryRemaining,
   keepStreamPermanently,
-  torrentForEpisode,
+  torrentForFile,
 } from '../../services/torrents';
 import type { EpisodeRow, MediaItem } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { epLabel, episodeTarget, formatRemaining } from '../../store/selectors';
+import { epLabel, episodeChoices, episodeTarget, formatRemaining, sameEpisode, versionLabel } from '../../store/selectors';
 import { play } from '../../services/player';
 import { setWatched } from '../../services/db';
 import { resize } from '../../services/tmdb';
@@ -33,6 +33,7 @@ import Artwork from '../common/Artwork';
 import BackdropFade from '../common/BackdropFade';
 import ProgressBar from '../common/ProgressBar';
 import IconButton from '../common/IconButton';
+import Dropdown from '../common/Dropdown';
 import { formatClock, formatPercent, formatSpeed } from '../../lib/format';
 import { errorMessage } from '../../lib/errors';
 import TechBadges from '../common/TechBadges';
@@ -67,7 +68,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
   const toast = useLibraryStore((s) => s.toast);
   const [logoFailed, setLogoFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const torrent = useLibraryStore((s) => torrentForEpisode(ep, s.torrents));
+  const torrent = useLibraryStore((s) => torrentForFile(ep.file_path, s.torrents));
   const [, setClockTick] = useState(0);
   useEffect(() => {
     if (!torrent?.expiresAt) return;
@@ -79,10 +80,12 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
   const dlLocked = dlProg && torrent && !canStreamTorrent(torrent) ? dlProg : null;
   const expiry = torrent?.mode === 'stream' ? formatExpiryRemaining(torrent.expiresAt, false) : null;
 
-  const idx = episodes.findIndex((e) => e.id === ep.id);
-  const prev = idx > 0 ? episodes[idx - 1] : null;
-  const next = idx >= 0 && idx < episodes.length - 1 ? episodes[idx + 1] : null;
-  const inSeason = episodes.filter((e) => e.season_number === ep.season_number).length;
+  const { episodes: list, versions } = episodeChoices(episodes);
+  const idx = list.findIndex((e) => sameEpisode(e, ep));
+  const copies = idx >= 0 ? versions.get(list[idx].id) : undefined;
+  const prev = idx > 0 ? list[idx - 1] : null;
+  const next = idx >= 0 ? list[idx + 1] : null;
+  const inSeason = list.filter((e) => e.season_number === ep.season_number).length;
 
   const duration = ep.duration_seconds || (ep.runtime ?? 0) * 60;
   const inProgress = !ep.watched && ep.progress_seconds > 0;
@@ -225,6 +228,23 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
             <MaturityRating rating={series.certification} size="md" />
             <TechBadges tech={ep} size="md" />
           </div>
+
+          {copies && (
+            <div className="flex items-center gap-3 text-sm">
+              <span className="text-nf-muted">Version</span>
+              <Dropdown
+                value={ep.id}
+                options={copies.map((copy, index) => ({
+                  value: copy.id,
+                  label: `${index + 1} · ${versionLabel(copy)}`,
+                  hint: copy.watched ? 'Watched' : copy.progress_seconds > 0 ? `Resume at ${formatClock(copy.progress_seconds)}` : undefined,
+                }))}
+                onChange={openEpisode}
+                ariaLabel="Episode version"
+                className="min-w-[260px] max-w-[80%]"
+              />
+            </div>
+          )}
 
           {inProgress && (
             <div className="flex items-center gap-3 text-sm text-nf-secondary">

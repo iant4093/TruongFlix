@@ -1,5 +1,5 @@
 import type Database from '@tauri-apps/plugin-sql';
-import { getDb, probeFileIdentities, sameRecoveryGeneration } from './db';
+import { getDb, migrateRecoveryCheckpoints, probeFileIdentities, sameRecoveryGeneration } from './db';
 import { missingFileMatcher } from '../lib/relink';
 import { assembleLibrary, PLAYLIST_DESCRIPTION_MAX } from '../music/library';
 import { albumFolder, albumKey, guessFromPath, nameKey, primaryArtist, resolveTags, settleAlbumArtist } from '../music/match';
@@ -88,10 +88,15 @@ export const MUSIC_SCHEMA = [
   // Songs whose files were deleted outside the app, with what each profile had of them (plays,
   // favourites, places in playlists, a pinned album), so a song that comes back gets them back.
   `CREATE TABLE IF NOT EXISTS music_missing (
-    file_path TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
     file_size INTEGER,
     removed_at INTEGER NOT NULL,
-    state TEXT NOT NULL                    -- JSON MissingSong
+    state TEXT NOT NULL,                    -- JSON MissingSong
+    restore_path TEXT,
+    restore_size INTEGER,
+    restore_mtime INTEGER,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (file_path, fingerprint)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_music_tracks_album ON music_tracks(album_id)`,
   `CREATE INDEX IF NOT EXISTS idx_music_plays ON music_plays(profile_id, track_id)`,
@@ -133,6 +138,7 @@ export function musicDb(): Promise<Database> {
         const existing = new Set((await db.select<{ name: string }[]>(`PRAGMA table_info(${table})`)).map((c) => c.name));
         for (const [name, type] of columns) if (!existing.has(name)) await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
       }
+      await migrateRecoveryCheckpoints(db, 'music_missing');
       await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_music_playlists_source_import ON music_playlists(profile_id, source_import_id)');
       return db;
     })();
@@ -386,9 +392,9 @@ async function rememberMissing(db: Database, tracks: (SongRef & { file_mtime: nu
   for (const t of tracks) {
     await db.execute(
       `INSERT INTO music_missing (file_path, file_size, removed_at, state, fingerprint)
-       VALUES ($1, $2, $3, $4, (SELECT fingerprint FROM local_file_identity WHERE path = $1 AND size = $2 AND mtime = $5))
-       ON CONFLICT(file_path) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, state = excluded.state, fingerprint = excluded.fingerprint
-       WHERE music_missing.restore_path IS NULL OR music_missing.fingerprint IS NULL`,
+       VALUES ($1, $2, $3, $4, COALESCE((SELECT fingerprint FROM local_file_identity WHERE path = $1 AND size = $2 AND mtime = $5), ''))
+       ON CONFLICT(file_path, fingerprint) DO UPDATE SET file_size = excluded.file_size, removed_at = excluded.removed_at, state = excluded.state
+       WHERE music_missing.restore_path IS NULL`,
       [t.file_path, t.file_size, now, JSON.stringify(states.get(t.id)), t.file_mtime],
     );
   }
@@ -466,8 +472,8 @@ export async function stageMissingMusic(added: MusicRecoveryFile[], now = Date.n
     if (!fingerprint && matcher.mightMatch(file)) deferred.add(file.file_path);
     const hit = matcher.find({ ...file, fingerprint });
     if (!hit) continue;
-    await db.execute('UPDATE music_missing SET restore_path = $2, restore_size = $3, restore_mtime = $4 WHERE file_path = $1 AND restore_path IS NULL',
-      [hit.file_path, file.file_path, file.file_size, file.mtime]);
+    await db.execute('UPDATE music_missing SET restore_path = $3, restore_size = $4, restore_mtime = $5 WHERE file_path = $1 AND fingerprint = $2 AND restore_path IS NULL',
+      [hit.file_path, hit.fingerprint, file.file_path, file.file_size, file.mtime]);
     reserved.add(file.file_path);
   }
   return deferred;
@@ -491,7 +497,12 @@ export async function restoreMissingMusic(seen: ReadonlySet<string>, now = Date.
   const generations = new Map<string | undefined, boolean>([[undefined, true]]);
   let restored = 0;
   for (const hit of pending) {
-    if (observations.get(hit.restore_path)?.fingerprint !== hit.fingerprint) continue;
+    const fingerprint = observations.get(hit.restore_path)?.fingerprint;
+    if (fingerprint !== hit.fingerprint) {
+      if (fingerprint) await db.execute('UPDATE music_missing SET restore_path = NULL, restore_size = NULL, restore_mtime = NULL WHERE file_path = $1 AND fingerprint = $2',
+        [hit.file_path, hit.fingerprint]);
+      continue;
+    }
     let state: Partial<MissingSong> = {};
     try {
       state = JSON.parse(hit.state) as MissingSong;
@@ -501,7 +512,7 @@ export async function restoreMissingMusic(seen: ReadonlySet<string>, now = Date.
     const generation = state.recoveryGeneration;
     if (!generations.has(generation)) generations.set(generation, await sameRecoveryGeneration(generation));
     if (generations.get(generation)) await applySongState(db, hit, state);
-    await db.execute('DELETE FROM music_missing WHERE file_path = $1', [hit.file_path]);
+    await db.execute('DELETE FROM music_missing WHERE file_path = $1 AND fingerprint = $2', [hit.file_path, hit.fingerprint]);
     restored++;
   }
   return restored;
@@ -580,8 +591,6 @@ export async function restoreMusicSnapshot(snap: MusicTrashSnapshot, only?: (pat
       const keys = Object.keys(cached);
       await db.execute(`INSERT OR IGNORE INTO music_lyrics_cache (${keys.join(', ')}) VALUES (${placeholders(keys.length)})`, Object.values(cached));
     }
-    // A scan that ran while the files were moving took them for deleted outside the app.
-    await db.execute('DELETE FROM music_missing WHERE file_path = $1', [row.file_path]);
     restored++;
   }
   return restored;

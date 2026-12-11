@@ -375,14 +375,14 @@ fn toggle_torrents(app: AppHandle) {
 /// macOS puts apps with no visible window to sleep (App Nap), which would slow torrents, the
 /// media server and Soulseek down while TruongFlix runs in the background.
 #[cfg(target_os = "macos")]
-mod nap {
+pub(crate) mod nap {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_foundation::NSString;
     use std::sync::Mutex;
 
-    struct Activity(Retained<AnyObject>);
+    pub(crate) struct Activity(Retained<AnyObject>);
     // Only ever handed back to NSProcessInfo, which is thread-safe.
     unsafe impl Send for Activity {}
 
@@ -391,20 +391,30 @@ mod nap {
     /// go to sleep.
     const OPTIONS: u64 = 0x00FF_FFFF & !(1 << 20);
 
+    impl Activity {
+        pub(crate) fn begin(reason: &str) -> Self {
+            let reason = NSString::from_str(reason);
+            unsafe {
+                let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+                let token: Retained<AnyObject> = msg_send![&*info, beginActivityWithOptions: OPTIONS, reason: &*reason];
+                Self(token)
+            }
+        }
+    }
+
+    impl Drop for Activity {
+        fn drop(&mut self) {
+            unsafe {
+                let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+                let _: () = msg_send![&*info, endActivity: &*self.0];
+            }
+        }
+    }
+
     pub fn prevent(on: bool) {
         let mut slot = ACTIVITY.lock().unwrap();
-        if on == slot.is_some() {
-            return;
-        }
-        unsafe {
-            let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
-            if on {
-                let reason = NSString::from_str("Running in the background");
-                let token: Retained<AnyObject> = msg_send![&*info, beginActivityWithOptions: OPTIONS, reason: &*reason];
-                *slot = Some(Activity(token));
-            } else if let Some(Activity(token)) = slot.take() {
-                let _: () = msg_send![&*info, endActivity: &*token];
-            }
+        if on != slot.is_some() {
+            *slot = on.then(|| Activity::begin("Running in the background"));
         }
     }
 }

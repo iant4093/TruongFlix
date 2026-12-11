@@ -5,12 +5,13 @@ import { useLibraryStore } from '../src/store/useLibraryStore';
 import { autoAdvance, closeBuiltin, dismissPrompt, retuneLive } from '../src/services/player';
 import type { BuiltinPlayerState, PlayerSession } from '../src/types/media';
 import { useLiveStore } from '../src/services/live';
+import { movie } from './fixtures';
 
 vi.mock('../src/services/player', () => ({
   autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(), noteUserActivity: vi.fn(),
   retuneLive: vi.fn(), stopForSleep: () => false,
 }));
-vi.mock('../src/services/frames', () => ({ cancelFrames: vi.fn(), extractFrames: vi.fn(), coarseToFine: () => [] }));
+vi.mock('../src/services/frames', () => ({ cancelFrames: vi.fn(), extractFrames: vi.fn(async () => {}), coarseToFine: () => [] }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false }) }));
 const session: PlayerSession = {
   loadId: 'one',
@@ -37,6 +38,24 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it('hides an ignored intro prompt and brings it back with the player controls', async () => {
+  useLibraryStore.setState({
+    playerMini: false,
+    movies: [{ ...movie, segments: JSON.stringify([{ kind: 'intro', start: 10, end: 90 }]) }],
+    playerState: { loaded: true, paused: false, time: 11, duration: 100 } as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  const intro = () => screen.queryByRole('button', { name: 'Skip Intro' });
+  expect(intro()).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(intro()).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(intro()).toBeNull();
+  fireEvent.mouseMove(screen.getByRole('button', { name: 'Pause (Space)' }));
+  expect(intro()).toBeTruthy();
 });
 
 it('cancels an ended movie’s delayed close when a live channel starts', async () => {

@@ -132,9 +132,11 @@ export default function WatchTogether({
   }, [target.type, target.id]);
 
   const joinIntent = useRef(0);
+  const manualJoin = useRef(false);
   const run = async (fn: () => Promise<TogetherState>, quiet = false) => {
     const intent = ++joinIntent.current;
     if (!quiet) {
+      manualJoin.current = true;
       setBusy(true);
       setError('');
     }
@@ -147,13 +149,17 @@ export default function WatchTogether({
     } catch (e) {
       if (intent === joinIntent.current && !quiet) setError(errorMessage(e));
     } finally {
-      if (intent === joinIntent.current) setBusy(false);
+      if (intent === joinIntent.current) {
+        manualJoin.current = false;
+        setBusy(false);
+      }
     }
   };
 
   // Leaving the player also invalidates requests that have not returned a membership yet.
   useEffect(() => () => {
     ++joinIntent.current;
+    manualJoin.current = false;
     void client.current?.leave();
   }, [who.id, who.key]);
 
@@ -164,7 +170,7 @@ export default function WatchTogether({
   const rejoinable = useRef(false);
   resumeRoom.current = () => {
     const code = lastCode.current;
-    if (document.hidden || !rejoinable.current || !code) return false;
+    if (document.hidden || manualJoin.current || !rejoinable.current || !code) return false;
     rejoinable.current = false;
     void run(() => api<TogetherState>('/together/join', { body: { ...base(), code, resume: true } }), true);
     return true;
