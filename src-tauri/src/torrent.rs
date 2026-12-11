@@ -215,11 +215,14 @@ struct PendingMagnet {
     task: tokio::task::JoinHandle<()>,
 }
 
+#[derive(Serialize, Deserialize)]
 enum TorrentFileDelete {
     StreamCache(PathBuf),
     Download {
         folder: PathBuf,
+        folder_identity: String,
         files: Vec<PathBuf>,
+        identities: HashMap<PathBuf, String>,
         empty_placeholders: Vec<PathBuf>,
     },
 }
@@ -243,7 +246,7 @@ impl TorrentFileDelete {
                     path.display()
                 )),
             },
-            Self::Download { folder, files, empty_placeholders } => {
+            Self::Download { folder, folder_identity, files, identities, empty_placeholders } => {
                 if files.is_empty() && empty_placeholders.is_empty() {
                     return Ok(());
                 }
@@ -253,10 +256,16 @@ impl TorrentFileDelete {
                         folder.display()
                     )
                 })?;
+                if download_folder_identity(&root).as_ref() != Some(folder_identity) {
+                    return Err("The download folder changed. Its files were kept.".into());
+                }
                 let mut dirs = HashSet::new();
                 for (relative, empty_only) in files.iter().map(|p| (p, false))
                     .chain(empty_placeholders.iter().map(|p| (p, true)))
                 {
+                    if relative.as_os_str().is_empty() || relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+                        return Err("The torrent contains an invalid file path.".into());
+                    }
                     let path = root.join(relative);
                     let parent = path.parent().unwrap_or(&root);
                     let real_parent = match tokio::fs::canonicalize(parent).await {
@@ -273,6 +282,13 @@ impl TorrentFileDelete {
                         }
                     };
                     let path = real_parent.join(relative.file_name().unwrap());
+                    if !empty_only {
+                        match tokio::fs::symlink_metadata(&path).await {
+                            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                            Ok(meta) if meta.is_file() && deletion_identity(&path).as_ref().is_some_and(|identity| identities.get(relative) == Some(identity)) => {}
+                            _ => return Err(format!("File changed or could not be verified: '{}'", path.display())),
+                        }
+                    }
                     if empty_only && !tokio::fs::symlink_metadata(&path).await
                         .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == 0)
                     {
@@ -456,6 +472,14 @@ fn download_folder_identity(path: &Path) -> Option<String> {
         return None;
     }
     let (volume, file) = crate::scanner::folder_identity(path)?;
+    Some(format!("{volume:x}-{file:x}"))
+}
+
+fn deletion_identity(path: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let (volume, file) = crate::scanner::filesystem_identity(path)?;
     Some(format!("{volume:x}-{file:x}"))
 }
 
@@ -1304,7 +1328,7 @@ impl TorrentManager {
         let id20 = Id20::from_str(&info_hash).map_err(|e| format!("Invalid info_hash: {e}"))?;
 
         let deletions = self.pending_file_deletes.lock().await;
-        if deletions.contains_key(&info_hash) {
+        if deletions.contains_key(&info_hash) || tokio::fs::try_exists(self.file_delete_path(&info_hash)).await.map_err(|error| error.to_string())? {
             return Err("Retry deleting this torrent's remaining files, or remove the transfer while keeping its files, before adding it again.".into());
         }
 
@@ -1659,7 +1683,27 @@ impl TorrentManager {
         }) {
             return Err("The torrent contains an invalid file path.".into());
         }
-        Ok(TorrentFileDelete::Download { folder, files, empty_placeholders })
+        let folder_identity = download_folder_identity(&folder).ok_or("Could not verify the download folder.")?;
+        let identities = files.iter().filter_map(|path| Some((path.clone(), deletion_identity(&folder.join(path))?))).collect();
+        Ok(TorrentFileDelete::Download { folder, folder_identity, files, identities, empty_placeholders })
+    }
+
+    fn file_delete_path(&self, hash: &str) -> PathBuf {
+        self.app_data_dir.join("torrent-file-deletes").join(format!("{hash}.json"))
+    }
+
+    async fn save_download_delete(&self, path: &Path, plan: &TorrentFileDelete) -> Result<(), String> {
+        let content = serde_json::to_vec(plan).map_err(|error| error.to_string())?;
+        let write = async {
+            tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+            let temporary = path.with_extension("tmp");
+            let mut file = tokio::fs::File::create(&temporary).await?;
+            file.write_all(&content).await?;
+            file.sync_all().await?;
+            drop(file);
+            tokio::fs::rename(temporary, path).await
+        };
+        write.await.map_err(|error| format!("Could not save the torrent cleanup plan: {error}"))
     }
 
     pub async fn action(
@@ -1676,6 +1720,21 @@ impl TorrentManager {
             "delete_keep_files" | "delete_with_files" | "delete_stream_cache" | "remove_transfer"
         ) {
             let mut deletions = self.pending_file_deletes.lock().await;
+            let saved_delete = self.file_delete_path(&clean_hash);
+            if action != "remove_transfer" && !deletions.contains_key(&clean_hash) {
+                match tokio::fs::read(&saved_delete).await {
+                    Ok(bytes) => {
+                        let plan = serde_json::from_slice::<TorrentFileDelete>(&bytes)
+                            .map_err(|error| format!("Could not load the torrent cleanup plan: {error}"))?;
+                        if !matches!(plan, TorrentFileDelete::Download { .. }) {
+                            return Err("Could not verify the saved download cleanup plan.".into());
+                        }
+                        deletions.insert(clean_hash.clone(), plan);
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("Could not load the torrent cleanup plan: {error}")),
+                }
+            }
             let cache_dir = self.stream_cache_root().await.join(&clean_hash);
             let cache_only = action == "delete_stream_cache" || stream_cache_path.is_some();
             let session = self.session.lock().await.clone();
@@ -1716,6 +1775,9 @@ impl TorrentManager {
                 } else {
                     return Err("This torrent is no longer active. Delete its downloaded files from the Library.".into());
                 };
+                if matches!(plan, TorrentFileDelete::Download { .. }) {
+                    self.save_download_delete(&saved_delete, &plan).await?;
+                }
                 deletions.insert(clean_hash.clone(), plan);
             }
 
@@ -1741,6 +1803,11 @@ impl TorrentManager {
             }
             // Automatic seeding cleanup must leave failed file deletions available to retry.
             if action != "delete_keep_files" {
+                match tokio::fs::remove_file(&saved_delete).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("Could not finish torrent cleanup: {error}")),
+                }
                 deletions.remove(&clean_hash);
             }
             return Ok(());
@@ -2588,7 +2655,9 @@ mod tests {
         std::fs::write(&retained, b"existing video").unwrap();
         TorrentFileDelete::Download {
             folder: root.path().to_path_buf(),
+            folder_identity: download_folder_identity(root.path()).unwrap(),
             files: Vec::new(),
+            identities: HashMap::new(),
             empty_placeholders: vec!["episode2.mkv".into(), "episode3.mkv".into()],
         }.remove().await.unwrap();
         assert!(!empty.exists());
@@ -2676,23 +2745,29 @@ mod tests {
         let mgr = TorrentManager::new(root.clone());
         let hash = "cab507494d02ebb1178b38f2e9d7be299c86b862";
         let file = root.join("video.mp4");
-        std::fs::create_dir(&file).unwrap();
-        mgr.pending_file_deletes.lock().await.insert(
-            hash.into(),
-            TorrentFileDelete::Download {
-                folder: root.clone(),
-                files: vec!["video.mp4".into()],
-                empty_placeholders: Vec::new(),
-            },
-        );
-
-        assert!(mgr.action(hash, "delete_with_files", None).await.is_err());
-        assert!(mgr.pending_file_deletes.lock().await.contains_key(hash));
-        std::fs::remove_dir(&file).unwrap();
+        let parked = root.join("parked.mp4");
         std::fs::write(&file, b"test").unwrap();
+        let relative = PathBuf::from("video.mp4");
+        let identity = deletion_identity(&file).unwrap();
+        let plan = TorrentFileDelete::Download {
+            folder: root.clone(),
+            folder_identity: download_folder_identity(&root).unwrap(),
+            files: vec![relative.clone()],
+            identities: HashMap::from([(relative, identity)]),
+            empty_placeholders: Vec::new(),
+        };
+        mgr.save_download_delete(&mgr.file_delete_path(hash), &plan).await.unwrap();
+        std::fs::rename(&file, &parked).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(mgr.action(hash, "delete_with_files", None).await.is_err());
+        drop(mgr);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&parked, &file).unwrap();
+        let mgr = TorrentManager::new(root.clone());
         mgr.action(hash, "delete_with_files", None).await.unwrap();
         assert!(!file.exists());
         assert!(!mgr.pending_file_deletes.lock().await.contains_key(hash));
+        assert!(!mgr.file_delete_path(hash).exists());
 
         std::fs::remove_dir_all(root).unwrap();
     }

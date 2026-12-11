@@ -203,9 +203,14 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
       const request = new AbortController();
       const cancel = () => request.abort();
       signal.addEventListener('abort', cancel, { once: true });
-      const deadline = setTimeout(cancel, RANGE_TIMEOUT_MS);
+      let deadline = setTimeout(cancel, RANGE_TIMEOUT_MS);
+      const receivedBytes = () => {
+        clearTimeout(deadline);
+        deadline = setTimeout(cancel, RANGE_TIMEOUT_MS);
+      };
       try {
         const res = await deps.fetch(dl.url, { headers: { Range: `bytes=${range.start}-${range.end}` }, signal: request.signal });
+        receivedBytes();
         const contentRange = res.headers.get('Content-Range');
         const validator = res.headers.get('ETag') ?? undefined;
         const changedSize = /^bytes\s+\*\/(\d+)$/i.exec(contentRange ?? '');
@@ -233,9 +238,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
             return save({ state: 'failed', error: late });
           }
         }
-        const data = await res.blob();
+        const length = got.end - got.start + 1;
+        const data = await readRange(res, length, receivedBytes);
         clearTimeout(deadline);
-        if (data.size !== got.end - got.start + 1) throw new Error('Short read');
+        if (data.size !== length) throw new Error('Short read');
         check();
         const next = { ...item, total: got.total, validator, bytes: item.bytes + data.size, chunks: item.chunks + 1 };
         await store.putChunk(next, item.chunks, data);
@@ -278,6 +284,27 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     }
     stop();
     return save({ state: 'failed', error: errorMessage(e), job: null });
+  }
+}
+
+async function readRange(response: Response, limit: number, onBytes: () => void): Promise<Blob> {
+  const reader = response.body?.getReader();
+  if (!reader) return response.blob();
+  const chunks: BlobPart[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value.byteLength) continue;
+      bytes += value.byteLength;
+      if (bytes > limit) throw new Error('Too many bytes for this range');
+      onBytes();
+      chunks.push(new Uint8Array(value));
+    }
+    return new Blob(chunks, { type: response.headers.get('Content-Type') ?? '' });
+  } finally {
+    reader.releaseLock();
   }
 }
 

@@ -74,11 +74,14 @@ export function StingerNote({ item }: { item: RemoteItem }) {
 }
 
 /** Adds or removes a title from My List on the PC; the icon morphs between + and ✓. */
-export function MyListButton({ who, item, round = false, onChange }: { who: RemoteWho; item: RemoteItem; round?: boolean; onChange?: (on: boolean) => void }) {
+export function MyListButton({ who, item, round = false, labelled = false, onChange }: { who: RemoteWho; item: RemoteItem; round?: boolean; labelled?: boolean; onChange?: (on: boolean) => void }) {
   const [on, setOn] = useState(!!item.myList);
+  const [busy, setBusy] = useState(false);
   useEffect(() => setOn(!!item.myList), [item.myList, item.key]);
   const toggle = async () => {
+    if (busy) return;
     const next = !on;
+    setBusy(true);
     setOn(next);
     try {
       await api('/mylist', { body: { profile: who.id, key: who.key, kind: item.kind, id: Number(item.key.split('-')[1]), value: next } });
@@ -86,6 +89,8 @@ export function MyListButton({ who, item, round = false, onChange }: { who: Remo
       onChange?.(next);
     } catch {
       setOn(!next);
+    } finally {
+      setBusy(false);
     }
   };
   const icon = (
@@ -96,14 +101,15 @@ export function MyListButton({ who, item, round = false, onChange }: { who: Remo
   );
   if (round)
     return (
-      <button type="button" onClick={() => void toggle()} aria-pressed={on} className="nf-press flex flex-col items-center gap-1 text-xs text-white/85">
+      <button type="button" disabled={busy} onClick={() => void toggle()} aria-pressed={on} className="nf-press flex flex-col items-center gap-1 text-xs text-white/85">
         {icon}
         My List
       </button>
     );
   return (
-    <button type="button" onClick={() => void toggle()} aria-pressed={on} aria-label={on ? 'Remove from My List' : 'Add to My List'} title={on ? 'Remove from My List' : 'Add to My List'} className="nf-press nf-circle-btn h-12 w-12 shrink-0">
+    <button type="button" disabled={busy} onClick={() => void toggle()} aria-pressed={on} aria-label={on ? 'Remove from My List' : 'Add to My List'} title={on ? 'Remove from My List' : 'Add to My List'} className={labelled ? 'nf-press nf-btn-info w-full justify-center py-3 text-lg sm:w-auto sm:px-6' : 'nf-press nf-circle-btn h-12 w-12 shrink-0'}>
       {icon}
+      {labelled && 'My List'}
     </button>
   );
 }

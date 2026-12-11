@@ -218,10 +218,12 @@ export default function RemoteApp() {
     };
     void check();
     const timer = window.setInterval(check, 15_000);
+    window.addEventListener('online', check);
     document.addEventListener('visibilitychange', check);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      window.removeEventListener('online', check);
       document.removeEventListener('visibilitychange', check);
     };
   }, [signedIn, who, offlineEntry, clearProfile, onAuthError]);
@@ -256,24 +258,43 @@ export default function RemoteApp() {
       setOfflineReady(true);
       return;
     }
-    let cancelled = false;
-    api<RemoteProfile[]>('/profiles', { timeout: 3500 }).then((profiles) => {
-      if (cancelled) return;
-      const profile = profiles.find((p) => p.id === saved.id);
-      if (!profile?.offlineAllowed || profile.locked || profile.maturity !== saved.profile.maturity || profile.generation !== saved.profile.generation) {
-        clearProfile();
-        setOfflineProblem('This profile has changed. Open it on your PC connection to view its downloads.');
+    const controller = new AbortController();
+    let checking = false;
+    let revoked = false;
+    const check = async () => {
+      if (checking || revoked || document.hidden) return;
+      checking = true;
+      try {
+        const profiles = await api<RemoteProfile[]>('/profiles', { signal: controller.signal, timeout: 3500 });
+        if (controller.signal.aborted) return;
+        const profile = profiles.find((p) => p.id === saved.id);
+        if (!profile?.offlineAllowed || profile.locked || profile.maturity !== saved.profile.maturity || profile.generation !== saved.profile.generation) {
+          revoked = true;
+          clearProfile();
+          setOfflineProblem('This profile has changed. Open it on your PC connection to view its downloads.');
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500)) {
+          revoked = true;
+          clearProfile();
+          setOfflineProblem('Sign in to your PC again to view these downloads.');
+        }
+      } finally {
+        checking = false;
+        if (!controller.signal.aborted) setOfflineReady(true);
       }
-    }).catch((error) => {
-      if (cancelled) return;
-      if (error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500)) {
-        clearProfile();
-        setOfflineProblem('Sign in to your PC again to view these downloads.');
-      }
-    }).finally(() => {
-      if (!cancelled) setOfflineReady(true);
-    });
-    return () => { cancelled = true; };
+    };
+    void check();
+    window.addEventListener('online', check);
+    document.addEventListener('visibilitychange', check);
+    const timer = window.setInterval(check, 30_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('online', check);
+      document.removeEventListener('visibilitychange', check);
+    };
   }, [clearProfile]);
 
   if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
@@ -533,12 +554,43 @@ function Browse({
   // My List may have changed): not on every screen change, which re-sent the whole library each
   // time a title was opened or closed.
   const fetchedAt = useRef<{ who: typeof who | null; at: number }>({ who: null, at: 0 });
+  const listChanges = useRef(new Map<string, { item: RemoteItem; added: boolean }>());
+  const applyListChanges = (library: RemoteLibrary) => {
+    if (!listChanges.current.size) return library;
+    const patch = (item: RemoteItem) => {
+      const change = listChanges.current.get(item.key);
+      return change ? { ...item, myList: change.added } : item;
+    };
+    return {
+      featured: library.featured && patch(library.featured),
+      all: library.all.map(patch),
+      rows: library.rows.map((row) => {
+        if (row.title !== 'My List') return { ...row, items: row.items.map(patch) };
+        const items = new Map(row.items.map((item) => [item.key, item]));
+        for (const { item, added } of listChanges.current.values()) {
+          if (added) items.set(item.key, patch(item));
+          else items.delete(item.key);
+        }
+        return { ...row, items: [...items.values()] };
+      }),
+    };
+  };
+  const updateList = (item: RemoteItem, added: boolean) => {
+    listChanges.current.set(item.key, { item, added });
+    setLib((current) => current && applyListChanges(current));
+  };
   useEffect(() => {
     const stale = fetchedAt.current.who !== who || (screen.name === 'home' && Date.now() - fetchedAt.current.at > 20_000);
     if (!stale) return;
+    const sent = new Map(listChanges.current);
     fetchedAt.current = { who, at: Date.now() };
     api<RemoteLibrary>(`/library${qs({ profile: who.id, key: who.key })}`)
-      .then(setLib)
+      .then((library) => {
+        for (const [key, change] of sent) {
+          if (listChanges.current.get(key) === change) listChanges.current.delete(key);
+        }
+        setLib(applyListChanges(library));
+      })
       .catch((e) => {
         fetchedAt.current.at = 0;
         onAuthError(e);
@@ -580,7 +632,7 @@ function Browse({
   if (screen.name === 'title')
     return (
       <>
-        <TitlePage who={who} itemKey={screen.key} back={back} open={open} play={play} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} />
+        <TitlePage who={who} itemKey={screen.key} back={back} open={open} play={play} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList} />
         {remote}
       </>
     );

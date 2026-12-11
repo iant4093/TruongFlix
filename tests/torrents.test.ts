@@ -10,7 +10,7 @@ import { movie, torrentRecord, torrentStatus } from './fixtures';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
 vi.mock('../src/services/enrich', () => ({ startBackgroundAnalysis: vi.fn() }));
-vi.mock('../src/services/player', () => ({ play: vi.fn() }));
+vi.mock('../src/services/player', () => ({ deferPlayback: () => () => true, play: vi.fn() }));
 
 let record: TorrentRecord;
 let live: TorrentStatus[];
@@ -100,6 +100,7 @@ describe('torrent playback and completion', () => {
 
   it('defers moving a promoted stream until playback ends', async () => {
     record.save_path = '/Permanent/Sintel';
+    record.pending_move = 1;
     useLibraryStore.setState({ playerSession: session });
     await pollTorrents();
     expect(invoke).not.toHaveBeenCalledWith('apply_moves', expect.anything());
@@ -110,6 +111,7 @@ describe('torrent playback and completion', () => {
 
   it('keeps persisted paths and retries a failed promotion after the torrent handle is gone', async () => {
     record.save_path = '/Permanent/Sintel';
+    record.pending_move = 1;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'torrent_list') return live as never;

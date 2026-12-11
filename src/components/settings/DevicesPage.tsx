@@ -34,6 +34,7 @@ export default function DevicesPage() {
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [localHttp, setLocalHttp] = useState(false);
   const [port, setPort] = useState(String(settings.remote_port || 8732));
+  const [savingPort, setSavingPort] = useState(false);
   const [encoder, setEncoder] = useState<string | null>(null);
   const [encoderErr, setEncoderErr] = useState('');
 
@@ -43,6 +44,29 @@ export default function DevicesPage() {
       setInfo(await applyRemoteAccess());
     } catch (e) {
       setError(errorMessage(e));
+    }
+  };
+  const savePort = async () => {
+    const previous = settings.remote_port || 8732;
+    const next = Number(port);
+    if (!Number.isInteger(next) || next < 1024 || next > 65535 || next === previous) {
+      setPort(String(previous));
+      return;
+    }
+    setSavingPort(true);
+    setError('');
+    let bound = false;
+    try {
+      const result = await applyRemoteAccess(next);
+      bound = true;
+      await updateSettings({ remote_port: next });
+      setInfo(result);
+    } catch (error) {
+      if (bound) await applyRemoteAccess(previous).catch(() => {});
+      setPort(String(previous));
+      setError(errorMessage(error));
+    } finally {
+      setSavingPort(false);
     }
   };
   useEffect(() => {
@@ -128,12 +152,9 @@ export default function DevicesPage() {
             <Row label="Port" description={error ? <StatusText tone="bad">{error}</StatusText> : 'Change it only if another app already uses this one.'}>
               <input
                 value={port}
+                disabled={savingPort}
                 onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
-                onBlur={() => {
-                  const n = Number(port);
-                  if (n >= 1024 && n <= 65535 && n !== settings.remote_port) void updateSettings({ remote_port: n });
-                  else setPort(String(settings.remote_port));
-                }}
+                onBlur={() => void savePort()}
                 className={`${INPUT} w-24 text-center font-mono`}
               />
             </Row>

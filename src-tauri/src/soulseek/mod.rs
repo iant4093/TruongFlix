@@ -1739,13 +1739,9 @@ fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Optio
     }
 }
 
-/// Tags a checked song and files it; returns the file. A song already there is kept as it is.
+/// Tags and files the checked copy the user selected.
 fn file_song(req: &SongRequest, path: &Path, ext: &str) -> Result<PathBuf, String> {
     let target = req.target(ext);
-    if target.exists() {
-        let _ = std::fs::remove_file(path);
-        return Ok(target);
-    }
     let cover = req
         .cover_path
         .as_deref()
@@ -1754,7 +1750,7 @@ fn file_song(req: &SongRequest, path: &Path, ext: &str) -> Result<PathBuf, Strin
     library::tag_song(path, req, cover.as_deref())?;
     let dir = target.parent().ok_or("No folder for the song")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn’t create {}: {e}", dir.display()))?;
-    library::move_into(path, &target)?;
+    let target = library::move_to_available(path, &target)?;
     // An album folder gets its cover beside the songs (unless it has one).
     if let Some(data) = cover.filter(|_| req.want.album.is_some()) {
         let ext = if data.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
@@ -1952,7 +1948,7 @@ fn run_folder(report: &Reporter, client: &Client, req: &FolderRequest, cancel: &
     report.set(|j| j.state = "checking".into());
     let base = Path::new(&req.destination).join("Soulseek");
     let name = library::safe_name(basename(&req.copy.folder));
-    let dir = std::iter::once(base.join(&name)).chain((2..).map(|n| base.join(format!("{name} ({n})")))).find(|p| !p.exists()).unwrap();
+    let dir = library::reserve_folder(&base, &name).map_err(Stop::Failed)?;
     let prefix = req.copy.folder.trim_end_matches(['\\', '/']);
     for (item, got) in items.iter().zip(got) {
         let Some((from, _)) = got else { continue };
@@ -1961,7 +1957,7 @@ fn run_folder(report: &Reporter, client: &Client, req: &FolderRequest, cancel: &
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Stop::Failed(format!("Couldn’t create {}: {e}", parent.display())))?;
         }
-        library::move_into(&from, &to).map_err(Stop::Failed)?;
+        library::move_to_available(&from, &to).map_err(Stop::Failed)?;
     }
     Ok(dir)
 }

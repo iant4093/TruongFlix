@@ -585,12 +585,23 @@ export function videoShowing(state: Pick<BuiltinPlayerState, 'loaded' | 'rendere
 
 let openGeneration = 0;
 let playbackIntent = Date.now();
+
+/** Binds deferred playback to the request and profile that started the work. */
+export function deferPlayback() {
+  const intent = ++playbackIntent;
+  const profile = useLibraryStore.getState().activeProfile;
+  return () => {
+    const current = useLibraryStore.getState();
+    return playbackIntent === intent && current.activeProfile === profile && !current.profileGate;
+  };
+}
 let openQueue: Promise<unknown> = Promise.resolve();
-function queueOpen(generation: number, args: Record<string, unknown>) {
+function queueOpen(generation: number, args: Record<string, unknown>, ready?: () => Promise<boolean>) {
   const next = openQueue
     .catch(() => {})
     .then(async () => {
       if (generation !== openGeneration) return;
+      if (ready && (!(await ready()) || generation !== openGeneration)) return;
       const waiting = !document.documentElement.classList.contains('player-surface');
       if (waiting && !useLibraryStore.getState().playerMini && document.getElementById('app-shell')) {
         // Paint the opaque player before mpv attaches its native surface. This also flushes
@@ -706,8 +717,6 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
   store.setPlayerChapters([]);
   store.setPlayerPrompt(null);
   try {
-    await cancelChecks().catch(() => {});
-    if (generation !== openGeneration || intent !== playbackIntent) return;
     const { settings } = store;
     await queueOpen(generation, {
       loadId,
@@ -726,6 +735,9 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
         ['af', audioFilterChain(settings, 2)],
         ...passthroughOptions(settings.audio_passthrough),
       ],
+    }, async () => {
+      await cancelChecks().catch(() => {});
+      return intent === playbackIntent;
     });
     if (generation !== openGeneration) return;
     startOutputWatch();

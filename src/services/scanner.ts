@@ -199,6 +199,7 @@ export interface ScanOptions {
   /** Triggered by the folder watcher: no progress card unless something actually changed. */
   quiet?: boolean;
   changedPaths?: string[];
+  removedRoots?: string[];
 }
 
 let rescanQueued: ScanOptions | null = null;
@@ -217,7 +218,8 @@ export async function runScan(opts: ScanOptions = {}) {
       const changedPaths = rescanQueued
         ? rescanQueued.changedPaths && opts.changedPaths ? [...new Set([...rescanQueued.changedPaths, ...opts.changedPaths])] : undefined
         : opts.changedPaths;
-      rescanQueued = { quiet: true, changedPaths };
+      const removedRoots = [...new Set([...(rescanQueued?.removedRoots ?? []), ...(opts.removedRoots ?? [])])];
+      rescanQueued = { quiet: true, changedPaths, removedRoots };
     }
     return;
   }
@@ -227,6 +229,32 @@ export async function runScan(opts: ScanOptions = {}) {
 
   // Music has its own folders and needs no TMDB key; it scans alongside.
   void runMusicScan({ force: opts.force, quiet, changedPaths: opts.changedPaths });
+  if (!dirs.length && !opts.changedPaths && opts.removedRoots?.length) {
+    const removedRoots = opts.removedRoots;
+    setScan({ running: true, quiet, phase: 'diffing', message: 'Removing disconnected library folders…' });
+    try {
+      const [index, protectedTorrentPaths] = await Promise.all([db.getFileIndex(), db.getTorrentProtectedPaths()]);
+      const currentRoots = useLibraryStore.getState().settings.media_directories;
+      const movies: string[] = [];
+      const episodes: string[] = [];
+      for (const [path, record] of index) {
+        if (!removedRoots.some((root) => isUnderAny(path, root)) || currentRoots.some((root) => isUnderAny(path, root)) || protectedTorrentPaths.has(path)) continue;
+        (record.type === 'movie' ? movies : episodes).push(path);
+      }
+      if (movies.length || episodes.length) {
+        await db.rememberMissingMedia(movies, episodes);
+        await db.deleteMediaPaths(movies, episodes);
+        await db.forgetFileIdentities([...movies, ...episodes]);
+        await reload();
+      }
+      setScan({ running: false, phase: 'done', removed: movies.length + episodes.length, message: 'Library folders updated' });
+    } catch (error) {
+      setScan({ running: false, phase: 'error', message: String(error) });
+    } finally {
+      runQueuedScan();
+    }
+    return;
+  }
   if (opts.changedPaths && !dirs.length) return;
   if (!dirs.length && settings.music_directories?.length) return;
 

@@ -38,7 +38,7 @@ it('defaults history retention to Never and reloads the saved choice', async () 
 
 it('keeps promoted cached files protected from scans until they move into the library', async () => {
   data.torrents = [
-    { mode: 'download', completed_at: '2026-10-01', save_path: '/Movies/Sintel', file_paths: '["/cache/Sintel.mp4"]' },
+    { mode: 'download', completed_at: '2026-10-01', pending_move: 1, save_path: '/Movies/Sintel', file_paths: '["/cache/Sintel.mp4"]' },
     { mode: 'download', completed_at: '2026-10-01', save_path: '/Movies/Other', file_paths: '["/Movies/Other/video.mp4"]' },
     { mode: 'download', completed_at: null, save_path: '/Movies/New', file_paths: '["/Movies/New/partial.mp4"]' },
     { mode: 'stream', completed_at: '2026-10-01', save_path: '/cache/stream', file_paths: '["/cache/stream/video.mp4"]' },

@@ -165,7 +165,7 @@ export default function TorrentsPage() {
     }
   };
 
-  const runTransferAction = async (t: TorrentItem, verb: string, run: () => Promise<void>) => {
+  const runTransferAction = async (t: TorrentItem, verb: string, run: () => Promise<unknown>) => {
     if (activeActions.current.has(t.infoHash)) return;
     activeActions.current.add(t.infoHash);
     setBusyTransfers(new Set(activeActions.current));

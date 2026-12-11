@@ -388,20 +388,42 @@ pub fn file_name(stem: &str, ext: &str) -> String {
 
 /// Moves (or copies, across drives) a finished file into place.
 pub fn move_into(from: &Path, to: &Path) -> Result<(), String> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    crate::files::move_one(from, to).map_err(|e| format!("Couldn’t file {}: {e}", to.display()))
+}
+
+/// Keeps the selected recording even when a different download used the same name.
+pub fn move_to_available(from: &Path, target: &Path) -> Result<PathBuf, String> {
+    let stem = target.file_stem().and_then(|name| name.to_str()).ok_or("No name for the song")?;
+    let ext = target.extension().and_then(|name| name.to_str()).unwrap_or("");
+    for attempt in 1..=100 {
+        let path = if attempt == 1 {
+            target.to_path_buf()
+        } else {
+            let suffix = format!(" ({attempt})");
+            let stem = bounded_name(stem, suffix.len() + ext.len() + 1);
+            target.with_file_name(format!("{stem}{suffix}.{ext}"))
+        };
+        match crate::files::move_one(from, &path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Couldn’t file {}: {e}", path.display())),
+        }
     }
-    // Across drives: copied beside the target first, so a copy cut short never looks like a song.
-    let mut part = to.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let copied = std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, to));
-    if let Err(e) = copied {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("Couldn’t file {}: {e}", to.display()));
+    Err(format!("No unused file name is available for {}.", target.display()))
+}
+
+pub fn reserve_folder(base: &Path, name: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(base).map_err(|e| format!("Couldn’t create {}: {e}", base.display()))?;
+    for attempt in 1..=100 {
+        let suffix = if attempt == 1 { String::new() } else { format!(" ({attempt})") };
+        let dir = base.join(format!("{}{suffix}", bounded_name(name, suffix.len())));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Couldn’t create {}: {e}", dir.display())),
+        }
     }
-    let _ = std::fs::remove_file(from);
-    Ok(())
+    Err(format!("No unused folder is available in {}.", base.display()))
 }
 
 #[cfg(test)]

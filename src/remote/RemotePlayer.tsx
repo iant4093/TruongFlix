@@ -119,7 +119,7 @@ export default function RemotePlayer({
   const speedRef = useRef(speed);
   speedRef.current = speed;
   const hideTimer = useRef<number | null>(null);
-  const watched = useRef({ last: 0, total: 0 });
+  const watched = useRef({ last: 0, total: 0, acknowledged: 0 });
   const lastTap = useRef<{ at: number; side: 'left' | 'right' } | null>(null);
   const mounted = useRef(true);
   const loadSeq = useRef(0);
@@ -234,6 +234,7 @@ export default function RemotePlayer({
             return null;
           }
           streamToken.current = s.token;
+          watched.current = { last: 0, total: 0, acknowledged: 0 };
           choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
           setStream(s);
           setOffset(s.offset);
@@ -348,6 +349,7 @@ export default function RemotePlayer({
     setStream(null);
     lastPos.current = null;
     positionChangedAt.current = null;
+    watched.current = { last: 0, total: 0, acknowledged: 0 };
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
     void loadStream({ start: target.resume >= 0 ? target.resume : undefined, prevToken: prev });
@@ -417,8 +419,9 @@ export default function RemotePlayer({
       const at = Date.now();
       const load = loadSeq.current;
       const token = streamToken.current;
-      const seconds = watched.current.total;
-      watched.current.total = 0;
+      const viewing = watched.current;
+      const totalWatched = viewing.total;
+      const seconds = totalWatched - viewing.acknowledged;
       // On the way out the video element may already be gone: the last known place is used then.
       const cur = video.current ? offset + video.current.currentTime : lastPos.current;
       if (cur == null) return;
@@ -443,7 +446,7 @@ export default function RemotePlayer({
       };
       let denied = false;
       const res = await api<{ blocked: string | null; token?: string }>('/progress', {
-        body: { ...base, type: target.type, id: target.id, time: cur, duration, watched: seconds, token, generation: offline || !token ? generation : undefined, mediaVersion, sourceVersion: offline?.sourceVersion, offline: !!offline, unchanged, positionAt },
+        body: { ...base, type: target.type, id: target.id, time: cur, duration, watched: seconds, totalWatched, token, generation: offline || !token ? generation : undefined, mediaVersion, sourceVersion: offline?.sourceVersion, offline: !!offline, unchanged, positionAt },
         keepalive: final,
       }).catch((error: unknown) => {
         denied = error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500 && error.status !== 429);
@@ -457,6 +460,7 @@ export default function RemotePlayer({
         void queueProgress({ generation, mediaVersion, sourceVersion: offline?.sourceVersion, profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, positionAt ?? at);
       }
       if (offline && res && !res.blocked && load === loadSeq.current) lastOfflineReport.current = { load, position: cur };
+      if (res) viewing.acknowledged = Math.max(viewing.acknowledged, totalWatched);
       if (res?.blocked) stopPlayback(res.blocked);
       else if (res?.token) {
         if (!final && mounted.current && !leaving.current && load === loadSeq.current && token === streamToken.current) streamToken.current = res.token;

@@ -310,6 +310,8 @@ ADDED_COLUMNS.torrents = [
   // pause, app start or network change, so a seed-ratio limit could never be reached).
   ['uploaded_total', 'INTEGER NOT NULL DEFAULT 0'],
   ['pending_add', 'TEXT'],
+  ['pending_move', 'INTEGER'],
+  ['deleting_files', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 // Today's entries removed from Viewing activity are hidden, not deleted: they still count toward
@@ -338,6 +340,11 @@ async function migrate(db: Database) {
     }
   }
   await db.execute('CREATE INDEX IF NOT EXISTS idx_movies_imdb ON movies(imdb_id)');
+  await db.execute(`UPDATE torrents SET pending_move = CASE WHEN mode = 'download' AND (
+    CASE WHEN json_valid(pending_add) THEN json_extract(pending_add, '$.is_stream') = 1 ELSE 0 END
+    OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(file_paths) THEN file_paths ELSE '[]' END)
+      WHERE instr(lower(replace(value, char(92), '/')), '/stream-cache/' || lower(info_hash) || '/') > 0))
+    THEN 1 ELSE 0 END WHERE pending_move IS NULL`);
 
   // First run with profiles: create the default profile and move existing watch state into it.
   const profiles = await db.select<{ n: number }[]>('SELECT COUNT(*) AS n FROM profiles');
@@ -1938,6 +1945,8 @@ export async function updateTorrentRecord(
     seeding_stopped: boolean;
     uploaded_total: number;
     pending_add: TorrentAddOptions | null;
+    pending_move: boolean;
+    deleting_files: boolean;
   }>,
   expectedMode?: TorrentMode,
 ) {
@@ -1949,7 +1958,7 @@ export async function updateTorrentRecord(
     const val =
       k === 'file_paths' || k === 'pending_add'
         ? json(v)
-        : k === 'delete_on_complete' || k === 'seeding_stopped'
+        : k === 'delete_on_complete' || k === 'seeding_stopped' || k === 'pending_move' || k === 'deleting_files'
           ? v
             ? 1
             : 0
@@ -1976,18 +1985,15 @@ export async function findMovieIdByPath(filePath: string): Promise<number | null
  * files don't exist on disk until pieces arrive).
  */
 export async function getTorrentProtectedPaths(): Promise<Set<string>> {
-  const rows = await select<{ mode: string; completed_at: string | null; save_path: string; file_paths: string }[]>(
-    'SELECT mode, completed_at, save_path, file_paths FROM torrents',
+  const rows = await select<{ mode: string; completed_at: string | null; pending_move: number; file_paths: string }[]>(
+    'SELECT mode, completed_at, pending_move, file_paths FROM torrents',
   );
   const out = new Set<string>();
   for (const r of rows) {
     try {
       const list = JSON.parse(r.file_paths) as string[];
       if (!Array.isArray(list)) continue;
-      const root = r.save_path.replace(/[\\/]+$/, '');
-      // Promoted streams can remain in cache until the current viewer finishes watching.
-      const pendingMove = list.some((p) => !p.startsWith(root + '/') && !p.startsWith(root + '\\'));
-      if (r.mode === 'stream' || r.completed_at == null || pendingMove) for (const p of list) out.add(p);
+      if (r.mode === 'stream' || r.completed_at == null || r.pending_move) for (const p of list) out.add(p);
     } catch {
       /* ignore */
     }

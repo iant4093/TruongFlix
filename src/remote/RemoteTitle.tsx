@@ -7,7 +7,7 @@ import { api, qs } from './api';
 import type { NowPlaying } from './RemoteControl';
 import { DownloadButton } from './RemoteDownloads';
 import { Img, MetaLine, MyListButton, Poster, StingerNote, type RemoteWho } from './RemoteBits';
-import type { RemoteEpisode, RemotePerson, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
+import type { RemoteEpisode, RemoteItem, RemotePerson, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
 
 type Who = RemoteWho & { profile: RemoteProfile };
 
@@ -26,6 +26,7 @@ export default function TitlePage({
   pad,
   openRemote,
   openDownloads,
+  onListChange,
 }: {
   who: Who;
   itemKey: string;
@@ -36,6 +37,7 @@ export default function TitlePage({
   pad: string;
   openRemote: () => void;
   openDownloads: () => void;
+  onListChange: (item: RemoteItem, added: boolean) => void;
 }) {
   const [data, setData] = useState<RemoteTitle | null>(null);
   const [error, setError] = useState('');
@@ -56,15 +58,18 @@ export default function TitlePage({
     }
   };
   useEffect(() => {
+    const controller = new AbortController();
     setData(null);
     setError('');
-    api<RemoteTitle>(`/title${qs({ profile: who.id, key: who.key, item: itemKey })}`)
+    api<RemoteTitle>(`/title${qs({ profile: who.id, key: who.key, item: itemKey })}`, { signal: controller.signal })
       .then((d) => {
+        if (controller.signal.aborted) return;
         setData(d);
         const current = d.episodes.find((e) => e.id === d.play?.id);
         setSeason(current?.season ?? d.episodes[0]?.season ?? null);
       })
-      .catch((e) => setError(errorMessage(e)));
+      .catch((e) => { if (!controller.signal.aborted) setError(errorMessage(e)); });
+    return () => controller.abort();
   }, [who.id, who.key, itemKey]);
 
   // A title always opens at its top (the page you came from may have been scrolled far down).
@@ -131,8 +136,8 @@ export default function TitlePage({
                 <Monitor className="h-6 w-6" />
                 {pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}
               </button>
-              <div className="flex items-center justify-center gap-3">
-                <MyListButton who={who} item={item} />
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <MyListButton who={who} item={item} labelled onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
                   <DownloadButton who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, itemKey: item.key }} onOpenDownloads={openDownloads} />
                 )}

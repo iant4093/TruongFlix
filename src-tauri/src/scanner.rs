@@ -323,6 +323,11 @@ pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
 }
 
 #[cfg(unix)]
+pub(crate) fn open_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
+    Some(unix_file_identity(&file.metadata().ok()?))
+}
+
+#[cfg(unix)]
 fn unix_file_identity(metadata: &std::fs::Metadata) -> (u64, u128) {
     use std::os::unix::fs::MetadataExt;
     (metadata.dev(), metadata.ino() as u128)
@@ -342,6 +347,11 @@ pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
 }
 
 #[cfg(windows)]
+pub(crate) fn open_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
+    windows_file_identity(file)
+}
+
+#[cfg(windows)]
 fn windows_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
@@ -356,6 +366,11 @@ fn windows_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
 
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn filesystem_identity(_path: &Path) -> Option<(u64, u128)> {
+    None
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn open_file_identity(_file: &std::fs::File) -> Option<(u64, u128)> {
     None
 }
 

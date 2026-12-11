@@ -230,8 +230,15 @@ fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
 fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-    let from: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
-    let to: Vec<u16> = to.as_os_str().encode_wide().chain([0]).collect();
+    fn extended(path: &Path) -> std::io::Result<Vec<u16>> {
+        let parent = path.parent().ok_or_else(|| std::io::Error::other("invalid move path"))?;
+        let name = path.file_name().ok_or_else(|| std::io::Error::other("invalid move name"))?;
+        // Canonicalizing just the parent gives local and UNC paths extended-length syntax while
+        // preserving the spelling of the final component for case-only renames.
+        Ok(std::fs::canonicalize(parent)?.join(name).as_os_str().encode_wide().chain([0]).collect())
+    }
+    let from = extended(from)?;
+    let to = extended(to)?;
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
         Ok(())
     } else {
@@ -286,6 +293,8 @@ fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
     let parent = to.parent().ok_or_else(|| std::io::Error::other("invalid destination"))?;
     let mut source = std::fs::File::open(from)?;
     let metadata = source.metadata()?;
+    let identity = crate::scanner::open_file_identity(&source)
+        .ok_or_else(|| std::io::Error::other("could not identify the source file"))?;
     let mut tmp = tempfile::Builder::new().prefix(".tfx-copy-").tempfile_in(parent)?;
     if std::io::copy(&mut source, tmp.as_file_mut())? != metadata.len() {
         return Err(std::io::Error::other("the copy is incomplete"));
@@ -295,11 +304,34 @@ fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
         tmp.as_file().set_times(std::fs::FileTimes::new().set_modified(modified))?;
     }
     tmp.as_file().sync_all()?;
+    drop(source);
+    let source_parent = from.parent().ok_or_else(|| std::io::Error::other("invalid source"))?;
+    let staging = tempfile::Builder::new().prefix(".tfx-move-").tempdir_in(source_parent)?;
+    let parked = staging.path().join("original");
+    rename_exclusive(from, &parked)?;
+    let original = std::fs::symlink_metadata(&parked).is_ok_and(|current| {
+        current.is_file() && current.len() == metadata.len() && current.modified().ok() == metadata.modified().ok()
+            && crate::scanner::filesystem_identity(&parked) == Some(identity)
+    });
     // The platform rename leaves the staging file in place on conflict, for Drop to clean up.
     let tmp = tmp.into_temp_path();
-    rename_exclusive(&tmp, to)?;
-    drop(source);
-    std::fs::remove_file(from)
+    let published = if original {
+        rename_exclusive(&tmp, to)
+    } else {
+        Err(std::io::Error::other("the source file changed during the copy"))
+    };
+    if let Err(error) = published {
+        if rename_exclusive(&parked, from).is_err() {
+            let _ = staging.keep();
+            return Err(std::io::Error::other(format!("{error}. The source was kept at {}", parked.display())));
+        }
+        return Err(error);
+    }
+    if let Err(error) = std::fs::remove_file(&parked) {
+        let _ = staging.keep();
+        return Err(std::io::Error::other(format!("{error}. The source was kept at {}", parked.display())));
+    }
+    Ok(())
 }
 
 /// Removes now-empty folders (ignoring OS junk files), walking up but never removing a root.

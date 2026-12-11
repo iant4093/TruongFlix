@@ -24,6 +24,7 @@ import { blockedMessage, limitStatus } from './limits';
 import { verifyPin } from './pin';
 import { parseMediaInfo, parseSegments } from './mediainfo';
 import { playLive, subtitleOptions } from './player';
+import { holdMediaSource } from './mediaUse';
 import { PROFILE_LOCKED } from '../remote/types';
 import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLimit, startOnPc, type Caller } from './remotecontrol';
 import { eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
@@ -113,15 +114,16 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number }
+  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; operation?: string; lastTime?: number; totalWatched?: number; releaseSource?: () => void }
 >();
 
-type StreamReservation = { profile: number; operation?: string };
+type StreamReservation = { profile: number; operation?: string; releaseSource?: () => void };
+type HoldStreamSource = (path: string) => () => void;
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
 const cancelledDownloads = new Map<string, Map<string, number>>();
 const pendingLiveStarts = new Map<string, Profile>();
 
-async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: () => void) => Promise<T>): Promise<T> {
+async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: () => void, holdSource: HoldStreamSource) => Promise<T>): Promise<T> {
   sweepIdleStreams();
   if (operation && cancelledDownloads.get(caller.session)?.has(operation)) throw new ApiError(409, 'This download was paused.');
   const pending = preparingStreams.get(caller.session) ?? new Map();
@@ -140,7 +142,16 @@ async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' 
     if (preparingStreams.get(caller.session)?.get(kind) !== reservation) throw new ApiError(409, 'This request ended. Try again.');
   };
   try {
-    return await prepare(check);
+    return await prepare(check, (path) => {
+      check();
+      const release = holdMediaSource(path);
+      if (!release) throw new ApiError(409, 'This video is being moved or removed. Try again from the library.');
+      reservation.releaseSource = release;
+      return release;
+    });
+  } catch (error) {
+    reservation.releaseSource?.();
+    throw error;
   } finally {
     if (pending.get(kind) === reservation) pending.delete(kind);
     if (!pending.size && preparingStreams.get(caller.session) === pending) preparingStreams.delete(caller.session);
@@ -315,6 +326,7 @@ function ownedStream(token: unknown, caller: Caller) {
 }
 
 function stopStream(token: string) {
+  sessions.get(token)?.releaseSource?.();
   sessions.delete(token);
   releaseStream(token);
 }
@@ -522,7 +534,7 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
   return { title: titleText, subtitle, next, stinger, itemKey };
 }
 
-async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, opts: PlayOptions, check: () => void): Promise<RemoteStream> {
+async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, opts: PlayOptions, check: () => void, holdSource: HoldStreamSource): Promise<RemoteStream> {
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   const { movies, episodes, bySeries, items } = await libraryFor(profile, { type, id });
@@ -531,6 +543,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
   const { settings, torrents } = useLibraryStore.getState();
   if (downloadBlockingPlayback(row.file_path, torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
+  const releaseSource = holdSource(row.file_path);
   if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
   check();
   const probe = await probeStream(row.file_path).catch(() => null);
@@ -590,7 +603,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     releaseStream(token);
     throw e;
   }
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', mediaVersion: version });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', mediaVersion: version, releaseSource });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
@@ -651,7 +664,7 @@ async function qualities(profile: Profile, type: 'movie' | 'episode', id: number
  * Prepares a title for saving in the browser: the file itself when browsers play it as it is,
  * otherwise an MP4 the PC converts first. Same rating, limit and device checks as playback.
  */
-async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, operation: string | undefined, check: () => void): Promise<RemoteDownload> {
+async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, operation: string | undefined, check: () => void, holdSource: HoldStreamSource): Promise<RemoteDownload> {
   rateLimit(caller, 'download', 10, 60_000);
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
@@ -661,6 +674,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
   if (downloadBlockingPlayback(row.file_path, useLibraryStore.getState().torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
+  const releaseSource = holdSource(row.file_path);
   if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
   const media = await mediaIdentity(type, id);
   if (!media || !allowsMedia(profile, media) || media.file_path !== row.file_path) throw new ApiError(404, 'Not found');
@@ -683,7 +697,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
     throw e;
   }
   const convert = options.format !== 'direct';
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'download', convert, operation });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'download', convert, operation, releaseSource });
   const duration = durationOf(row);
   const { title: titleText, subtitle, stinger, itemKey } = describe(row, type, items, bySeries);
   return {
@@ -750,7 +764,7 @@ async function offlineStart(caller: Caller, profile: Profile, type: 'movie' | 'e
   return { token: offlineGrant(caller, profile, type, id, String(version)) };
 }
 
-async function progress(caller: Caller, profile: Profile, body: { type: 'movie' | 'episode'; id: number; time: number; duration: number; watched?: number; token?: string; at?: number; generation?: string; mediaVersion?: string; sourceVersion?: string; offline?: boolean; unchanged?: boolean; positionAt?: number }) {
+async function progress(caller: Caller, profile: Profile, body: { type: 'movie' | 'episode'; id: number; time: number; duration: number; watched?: number; totalWatched?: number; token?: string; at?: number; generation?: string; mediaVersion?: string; sourceVersion?: string; offline?: boolean; unchanged?: boolean; positionAt?: number }) {
   const localPlayback = body.offline === true && body.at == null;
   let stream = ownedStream(body.token, caller);
   if (!stream || body.at != null || body.generation != null || localPlayback) await assertLibrary(body.generation);
@@ -798,11 +812,18 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   if (stream && sameTitle) {
     const now = Date.now();
     const cap = Math.min((now - stream.lastProgress) / 1000 + 5, 120);
-    // Credited from what the browser says it watched, or from how far the video actually moved,
-    // whichever is more: a browser reporting nothing no longer gets unlimited screen time.
+    // Only new viewing time counts. Cumulative reports recover a dropped request and allow
+    // retries without crediting the same interval twice.
     const reported = Math.max(0, Number(body.watched) || 0);
     const moved = stream.lastTime != null ? Math.abs(time - stream.lastTime) : 0;
-    watched = Math.min(body.watched == null ? moved : reported, cap);
+    const total = Number(body.totalWatched);
+    if (Number.isFinite(total) && total >= 0) {
+      const previous = stream.totalWatched ?? (renewed ? Math.max(0, total - reported) : 0);
+      watched = Math.min(Math.max(0, total - previous), cap);
+      stream.totalWatched = Math.max(total, previous);
+    } else {
+      watched = Math.min(body.watched == null ? moved : reported, cap);
+    }
     stream.lastTime = time;
     stream.lastProgress = now;
     stream.lastSeen = now;
@@ -982,20 +1003,20 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
     const profile = p();
-    return withStreamSlot(caller, profile, 'play', undefined, (check) => play(caller, profile, body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
+    return withStreamSlot(caller, profile, 'play', undefined, (check, holdSource) => play(caller, profile, body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
       start: body.start != null ? Number(body.start) : undefined,
       aid: body.aid != null ? Number(body.aid) : undefined,
       sid: body.sid != null ? Number(body.sid) : undefined,
       subStyle: (body.subStyle as Partial<RemoteSubStyle> | undefined) ?? undefined,
       quality: parseQuality(body.quality),
-    }, check));
+    }, check, holdSource));
   }
   if (method === 'GET' && path === '/qualities') return qualities(p(), parseType(query.type), Number(query.id));
   if (method === 'POST' && path === '/download') {
     await assertLibrary(body.generation);
     const profile = p();
     const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
-    return withStreamSlot(caller, profile, 'download', operation, (check) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), operation, check));
+    return withStreamSlot(caller, profile, 'download', operation, (check, holdSource) => download(caller, profile, parseType(body.type), Number(body.id), parseQuality(body.quality), operation, check, holdSource));
   }
   if (method === 'POST' && path === '/download/cancel') return cancelDownload(caller, body.operation);
   if (method === 'GET' && path === '/download/status') {
@@ -1099,7 +1120,7 @@ export async function initRemoteApi() {
 }
 
 /** Applies the browser-access setting to the media server (at launch and when it changes). */
-export async function applyRemoteAccess() {
+export async function applyRemoteAccess(requestedPort?: number) {
   const { settings, updateSettings } = useLibraryStore.getState();
   let code = settings.remote_code;
   if (settings.remote_access && !/^\d{6}$/.test(code)) {
@@ -1109,6 +1130,6 @@ export async function applyRemoteAccess() {
   return invoke<{ port: number; addresses: string[]; web_enabled: boolean; encoder?: string | null; login_paused?: boolean }>('remote_access_set', {
     enabled: settings.remote_access,
     code,
-    port: settings.remote_port || 8732,
+    port: requestedPort ?? (settings.remote_port || 8732),
   });
 }

@@ -919,6 +919,10 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
         Err(_) => return respond(&mut conn, 503, "text/plain", "", b"Starting", false).await,
     };
     if !s.inner.lock().unwrap().web_enabled {
+        if req.path.starts_with("/api/") {
+            let status = if req.path == "/api/login" { 403 } else { 401 };
+            return respond_json(&mut conn, status, r#"{"error":"Browser access is turned off."}"#).await;
+        }
         return respond(&mut conn, 403, "text/html; charset=utf-8", "", OFF_PAGE.as_bytes(), false).await;
     }
     if !req.path.starts_with("/api/") {

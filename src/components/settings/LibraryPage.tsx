@@ -15,11 +15,19 @@ import { Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, Page, Row, StatusTex
  * a minute, so removing the old location before adding the new one doesn't erase its history.
  */
 let removalScan: number | null = null;
+const removedRoots = new Set<string>();
 function scanAfterFolderChange(before: string[], after: string[]) {
   if (removalScan != null) window.clearTimeout(removalScan);
   removalScan = null;
-  if (after.some((d) => !before.includes(d))) void runScan({ quiet: true });
-  else removalScan = window.setTimeout(() => void runScan({ quiet: true }), 60_000);
+  for (const root of before) if (!after.includes(root)) removedRoots.add(root);
+  for (const root of after) removedRoots.delete(root);
+  const scan = () => {
+    removalScan = null;
+    void runScan({ quiet: true, removedRoots: [...removedRoots] });
+    removedRoots.clear();
+  };
+  if (after.some((d) => !before.includes(d))) scan();
+  else removalScan = window.setTimeout(scan, 60_000);
 }
 import { closeSettingsAnd } from './nav';
 import Spinner from '../common/Spinner';

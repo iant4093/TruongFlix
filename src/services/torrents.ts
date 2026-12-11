@@ -24,9 +24,10 @@ import * as db from './db';
 import type { EpisodeMetadata, FileInfo, MovieMetadata, SeriesMetadata } from './db';
 import { startBackgroundAnalysis } from './enrich';
 import { cleanTitle, extractTech, guessSeasonEpisode, parseVideoFile, toRawFile } from './parser';
-import { play } from './player';
+import { deferPlayback, play } from './player';
 import * as tmdb from './tmdb';
 import { basename } from '../lib/path';
+import { claimMediaRemoval, isMediaSourceInUse } from './mediaUse';
 import type { SearchResult } from './tmdb';
 import { errorMessage } from '../lib/errors';
 
@@ -434,7 +435,7 @@ export interface InitiateTorrentOptions {
   music?: boolean;
 }
 
-const autoPlayQueue = new Set<string>();
+const autoPlayQueue = new Map<string, () => boolean>();
 
 /** Downloads an album (or any songs) into a music folder, in a folder named after the torrent. */
 async function initiateMusicTorrent(opts: InitiateTorrentOptions): Promise<TorrentStatus> {
@@ -476,6 +477,7 @@ async function initiateMusicTorrent(opts: InitiateTorrentOptions): Promise<Torre
 }
 
 export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<TorrentStatus> {
+  const canAutoPlay = opts.playImmediately && opts.mode === 'stream' ? deferPlayback() : null;
   await syncTorrentEngineConfig();
   if (opts.abortSignal?.aborted) throw new DOMException('Canceled', 'AbortError');
 
@@ -547,11 +549,11 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
   scheduleAdaptivePoll();
 
   const store = useLibraryStore.getState();
-  if (opts.playImmediately && opts.mode === 'stream' && !opts.abortSignal?.aborted) {
+  if (canAutoPlay?.() && !opts.abortSignal?.aborted) {
     if (status.files.length > 0) {
       await playTorrentByHash(status.info_hash);
     } else {
-      autoPlayQueue.add(status.info_hash.toLowerCase());
+      autoPlayQueue.set(status.info_hash.toLowerCase(), canAutoPlay);
       store.toast(`Connecting to peers for “${cleanTitleStr}” — playback will start automatically…`, 'info');
     }
   } else {
@@ -603,6 +605,7 @@ async function restartMagnet(record: TorrentRecord) {
 }
 
 async function pauseTransfer(infoHash: string, item?: TorrentItem, record?: TorrentRecord) {
+  autoPlayQueue.delete(infoHash.toLowerCase());
   if (item?.state === 'resolving') {
     const add = record && requestedAdd(record);
     if (add) await db.updateTorrentRecord(infoHash, { pending_add: { ...add, paused: true } });
@@ -645,6 +648,7 @@ export async function stopSeedingTorrent(infoHash: string) {
 
 /** Completed HTTP streams still need their torrent handle for subsequent byte-range requests. */
 function isPlayingTorrent(paths: string[]): boolean {
+  if (isMediaSourceInUse(paths)) return true;
   const store = useLibraryStore.getState();
   const targets = [store.playerSession?.target, store.cast?.target];
   if (targets.some((t) => t && t.type !== 'live' && paths.includes(t.filePath))) return true;
@@ -695,25 +699,34 @@ export function isActiveDownload(t: TorrentItem): boolean {
 }
 
 const removalsInProgress = new Set<string>();
-const failedFileRemovals = new Set<string>();
+const promotionsInProgress = new Set<string>();
 
-export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows: boolean) {
+export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows: boolean, expiredBefore?: number) {
   const hash = infoHash.toLowerCase();
+  if (promotionsInProgress.has(hash)) {
+    if (expiredBefore != null) return false;
+    throw new Error('Wait for Keep in Library to finish saving this transfer.');
+  }
   if (removalsInProgress.has(hash)) throw new Error('This torrent is already being removed.');
   removalsInProgress.add(hash);
+  let releaseMedia: (() => void) | undefined;
 
   try {
     // Let any existing reconciliation finish before modifying the same library paths.
     await pollInFlight?.catch(() => {});
     const records = await db.listTorrentRecords();
     const rec = records.find((r) => r.info_hash.toLowerCase() === hash);
+    if (expiredBefore != null && (rec?.mode !== 'stream' || !rec.expires_at || !(Date.parse(rec.expires_at) <= expiredBefore))) return false;
     // A stream's files are only a temporary cache: "Remove" used to leave gigabytes there for
     // good (nothing cleared them once the record was gone), so it goes with the stream.
     if (rec?.mode === 'stream') deleteFilesAndLibraryRows = true;
     const paths: string[] = rec && deleteFilesAndLibraryRows ? JSON.parse(rec.file_paths) : [];
-    if (deleteFilesAndLibraryRows && isPlayingTorrent(paths)) {
+    if (deleteFilesAndLibraryRows && !isPlayingTorrent(paths)) releaseMedia = claimMediaRemoval(paths) ?? undefined;
+    if (deleteFilesAndLibraryRows && !releaseMedia) {
+      if (expiredBefore != null) return false;
       throw new Error('Stop playback before deleting this torrent’s files.');
     }
+    if (deleteFilesAndLibraryRows && rec?.mode === 'download') await db.updateTorrentRecord(hash, { deleting_files: true });
 
     await invoke('torrent_action', {
       infoHash: hash,
@@ -724,18 +737,16 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
     if (paths.length) await db.deleteMediaPaths(paths, paths);
     await db.deleteTorrentRecord(hash);
     await pollInFlight?.catch(() => {});
-    failedFileRemovals.delete(hash);
     autoPlayQueue.delete(hash);
     const store = useLibraryStore.getState();
     store.setTorrents(store.torrents.filter((t) => t.infoHash !== hash));
-  } catch (e) {
-    if (deleteFilesAndLibraryRows) failedFileRemovals.add(hash);
-    throw e;
   } finally {
+    releaseMedia?.();
     removalsInProgress.delete(hash);
   }
 
   await Promise.allSettled([pollTorrents(), useLibraryStore.getState().reload()]);
+  return true;
 }
 
 let bulkTransfers: Promise<void> = Promise.resolve();
@@ -823,37 +834,24 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
   );
   const targetDir = joinPath(destRoot, subName);
 
-  if (item.finished && !isPlayingTorrent(item.filePaths)) {
-    // Release open file handles in session first, then move completed files to permanent library folder.
-    if (item.inSession) {
-      await invoke('torrent_action', { infoHash: hash, action: 'delete_keep_files' }).catch(() => {});
-    }
-    const moves = planTorrentMoves(item.filePaths, targetDir);
-    const result = moves.length ? await moveTorrentFiles(moves) : { paths: [], failed: [] };
-    // Kept either way (no expiry), with each file where it really is: any file that didn't move is
-    // moved again on a later check, never deleted with the stream cache.
+  if (removalsInProgress.has(hash) || promotionsInProgress.has(hash) || item.mode !== 'stream') return;
+  promotionsInProgress.add(hash);
+  try {
+    await pollInFlight?.catch(() => {});
     await db.updateTorrentRecord(hash, {
       mode: 'download',
       cache_hours: null,
       expires_at: null,
       save_path: targetDir,
-      file_paths: result.paths,
-      seeding_stopped: true,
-    });
-    if (result.failed.length) store.toast(`Some files couldn’t be moved yet; TruongFlix will try again. ${result.failed[0]}`, 'error');
-  } else {
-    // Remove expiry immediately; polling moves the files once complete and no longer playing.
-    await db.updateTorrentRecord(hash, {
-      mode: 'download',
-      cache_hours: null,
-      expires_at: null,
-      save_path: targetDir,
-    });
+      pending_move: true,
+    }, 'stream');
+  } finally {
+    promotionsInProgress.delete(hash);
   }
 
   await pollTorrents();
   await store.reload();
-  store.toast(`Saved “${libItem?.title ?? item.name}” permanently to your library`, 'success');
+  store.toast(`Keeping “${libItem?.title ?? item.name}” in your library`, 'success');
 }
 
 export async function playTorrentByHash(infoHash: string) {
@@ -1312,15 +1310,17 @@ export function pollTorrents(): Promise<TorrentItem[]> {
 
       // A promoted stream moves on a later poll if it is still being watched at completion.
       // Use persisted paths so a failed move can also be retried after its handle was removed.
-      if (!isGame && completedAt && rec.mode === 'download' && savePath && filePaths.some((p) => !isUnder(p, savePath)) && !isPlayingTorrent(filePaths)) {
+      const releaseMove = !isGame && completedAt && rec.pending_move && savePath && !isPlayingTorrent(filePaths)
+        ? claimMediaRemoval(filePaths) : null;
+      if (releaseMove) {
         try {
-          await invoke('torrent_action', { infoHash: hash, action: 'delete_keep_files' });
           const pending = filePaths.filter((p) => !isUnder(p, savePath));
           // Planned from the files still to move: the ones already moved live elsewhere, and mixing
           // them in made the shared folder something like C:\Users and sent files to odd places.
           // The planner keeps season folders.
           const plan = planTorrentMoves(pending, savePath);
-          const { paths } = await moveTorrentFiles(plan);
+          if (plan.length) await invoke('torrent_action', { infoHash: hash, action: 'delete_keep_files' });
+          const { paths } = plan.length ? await moveTorrentFiles(plan) : { paths: [] };
           const now = new Map(pending.map((p, i) => [p, paths[i]]));
           const before = filePaths;
           filePaths = filePaths.map((p) => now.get(p) ?? p);
@@ -1328,9 +1328,11 @@ export function pollTorrents(): Promise<TorrentItem[]> {
           // Only when something moved: a move that keeps failing used to reload the whole
           // library on every check (every few seconds).
           if (filePaths.some((p, i) => p !== before[i])) needsLibraryReload = true;
-          await db.updateTorrentRecord(hash, { file_paths: filePaths, seeding_stopped: true });
+          await db.updateTorrentRecord(hash, { file_paths: filePaths, pending_move: filePaths.some((path) => !isUnder(path, savePath)), seeding_stopped: true });
         } catch (e) {
           console.warn('[torrents] post-complete move failed; will retry', e);
+        } finally {
+          releaseMove();
         }
       }
 
@@ -1363,7 +1365,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       const historyDays = settings.torrent_history_days;
       const historyExpired = historyDays > 0 && completedAt != null && Date.now() - Date.parse(completedAt) >= historyDays * 864e5;
       const filesInLibrary = filePaths.every((p) => isUnder(p, savePath));
-      if (rec.mode === 'download' && !failedFileRemovals.has(hash) && historyExpired && filesInLibrary && (!live || (live.finished && seedingStopped)) && !isPlayingTorrent(filePaths)) {
+      if (rec.mode === 'download' && !rec.deleting_files && historyExpired && filesInLibrary && (!live || (live.finished && seedingStopped)) && !isPlayingTorrent(filePaths)) {
         await db.deleteTorrentRecord(hash);
         continue;
       }
@@ -1423,10 +1425,12 @@ export function pollTorrents(): Promise<TorrentItem[]> {
           && !!rec.pending_add && !!requestedAdd(rec)?.paused,
       });
 
-      if (autoPlayQueue.has(hash) && live && live.files.length > 0) {
+      const autoPlay = autoPlayQueue.get(hash);
+      if (autoPlay && live && live.files.length > 0) setTimeout(() => {
+        if (autoPlayQueue.get(hash) !== autoPlay) return;
         autoPlayQueue.delete(hash);
-        setTimeout(() => void playTorrentByHash(hash), 50);
-      }
+        if (autoPlay() && !removalsInProgress.has(hash)) void playTorrentByHash(hash);
+      }, 50);
     }
 
     const pausedMagnets = merged.filter((item) => item.pendingPaused).length;
@@ -1489,8 +1493,7 @@ export async function reapExpiredStreams() {
 
     if (removalsInProgress.has(r.info_hash.toLowerCase())) continue;
     try {
-      await removeTorrent(r.info_hash, true);
-      store.toast(`Stream cache expired & cleared: “${r.name}”`, 'info');
+      if (await removeTorrent(r.info_hash, true, now)) store.toast(`Stream cache expired & cleared: “${r.name}”`, 'info');
     } catch (e) {
       console.warn('[torrents] stream cache cleanup failed; will retry', e);
     }
