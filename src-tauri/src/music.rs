@@ -1229,7 +1229,8 @@ mod tests {
         let partial = walk(&roots, &HashMap::new(), true, &mut art, &pending);
         assert_eq!(partial.changed.len(), 1);
         assert!(partial.changed[0].file_path.ends_with("one.wav"));
-        assert_eq!(partial.unreadable, vec![root.join("lib/A/two.wav").to_string_lossy().into_owned()]);
+        assert_eq!(partial.unreadable.len(), 1);
+        assert_eq!(Path::new(&partial.unreadable[0]), root.join("lib/A/two.wav"));
         let scan = walk(&roots, &HashMap::new(), false, &mut art, &HashSet::new());
         assert_eq!(scan.seen.len(), 2);
         assert_eq!(scan.changed.len(), 2);
