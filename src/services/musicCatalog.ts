@@ -127,7 +127,7 @@ const norm = (s: string) =>
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/\(.*?\)|\[.*?\]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
     .trim();
 
 /** Keys an album by its title and artist, the way the library and the catalogue can both name it. */

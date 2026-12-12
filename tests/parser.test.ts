@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseVideoFile, toRawFile } from '../src/services/parser';
+import { parseVideoFile, seriesTitleKey, syntheticSeriesId, toRawFile } from '../src/services/parser';
 
 const parse = (path: string) => parseVideoFile(toRawFile(path, 0));
 const ep = (path: string) => {
@@ -8,6 +8,13 @@ const ep = (path: string) => {
 };
 
 describe('episode names', () => {
+  it('keeps unrelated non-Latin shows separate during lookup and offline import', () => {
+    const names = ['進撃の巨人', '鬼滅の刃', '三体', '오징어 게임'];
+    expect(new Set(names.map(seriesTitleKey)).size).toBe(names.length);
+    expect(new Set(names.map(syntheticSeriesId)).size).toBe(names.length);
+    expect(syntheticSeriesId('오징어 게임')).toBe(syntheticSeriesId('오징어.게임'.normalize('NFD')));
+    expect(syntheticSeriesId('Lost')).toBe(syntheticSeriesId('LOST'));
+  });
   it.each([
     ['/TV/Severance/Season 1/Severance - S01E01.mkv', { show: 'Severance', s: 1, e: [1] }],
     ['/TV/Severance/Season 1/Severance - S01E01.avi', { show: 'Severance', s: 1, e: [1] }],

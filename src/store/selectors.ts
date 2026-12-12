@@ -155,8 +155,9 @@ function seriesToItem(s: SeriesRow, eps: EpisodeRow[]): MediaItem {
 /** One movie card from every file sharing its TMDB id (or a single unmatched file). The card shows
  * the copy watched most recently (a copy finished months ago used to win over the one in progress,
  * dropping the film from Continue Watching), otherwise the highest quality. */
-export function buildMovieItem(rows: MovieRow[]): MediaItem {
+export function buildMovieItem(rows: MovieRow[], blocked?: ReadonlySet<string>): MediaItem {
   const better = (a: MovieRow, b: MovieRow) => {
+    if (blocked?.has(a.file_path) !== blocked?.has(b.file_path)) return !blocked?.has(b.file_path);
     const [x, y] = [a.last_watched_at ?? '', b.last_watched_at ?? ''];
     if (x !== y) return y > x;
     return qualityScore(b) > qualityScore(a);
@@ -167,7 +168,7 @@ export function buildMovieItem(rows: MovieRow[]): MediaItem {
 export const buildSeriesItem = seriesToItem;
 
 /** Builds unified items. Duplicate movie files sharing a TMDB id collapse into one card. */
-export function buildItems(movies: MovieRow[], series: SeriesRow[], episodesBySeries: Map<number, EpisodeRow[]>): MediaItem[] {
+export function buildItems(movies: MovieRow[], series: SeriesRow[], episodesBySeries: Map<number, EpisodeRow[]>, blocked?: ReadonlySet<string>): MediaItem[] {
   const groups = new Map<number, MovieRow[]>();
   const singles: MovieRow[] = [];
   for (const m of movies) {
@@ -179,7 +180,7 @@ export function buildItems(movies: MovieRow[], series: SeriesRow[], episodesBySe
     }
   }
   const items = [
-    ...[...groups.values()].map((rows) => buildMovieItem(rows)),
+    ...[...groups.values()].map((rows) => buildMovieItem(rows, blocked)),
     ...singles.map((m) => movieToItem(m)),
   ];
   for (const s of series) items.push(seriesToItem(s, episodesBySeries.get(s.id) ?? []));

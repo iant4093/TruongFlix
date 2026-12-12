@@ -1,6 +1,17 @@
 import { filenameParse } from '@ctrl/video-filename-parser';
 import type { RawVideoFile, TechInfo } from '../types/media';
 
+export function seriesTitleKey(title: string): string {
+  const text = title.toLowerCase().normalize('NFC');
+  return text.replace(/[^\p{L}\p{N}\p{M}]/gu, '') || text.trim();
+}
+
+export function syntheticSeriesId(title: string): number {
+  let hash = 0;
+  for (const character of seriesTitleKey(title)) hash = (hash * 31 + character.codePointAt(0)!) | 0;
+  return -((Math.abs(hash) % 1_000_000_000) + 1);
+}
+
 export interface ParsedMovieFile {
   kind: 'movie';
   title: string;
@@ -257,7 +268,7 @@ function parseEpisode(file: RawVideoFile): ParsedEpisodeFile | null {
   // A show named with a number ("24", "1923") is fine as the folder above a season folder.
   const numericShow = (t: string) => inSeasonFolder && /^\d{2,4}$/.test(t.trim());
   const folderTitleOk = (!isGenericEpisodeTitle(folderInfo.title) || numericShow(folderInfo.title)) && seasonFromFolder(folderInfo.title) === null;
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const norm = seriesTitleKey;
   // "1923.S01E01": the parser library takes the title for a year.
   if (!title && year != null && folderTitleOk && norm(folderInfo.title) === String(year)) {
     title = folderInfo.title;

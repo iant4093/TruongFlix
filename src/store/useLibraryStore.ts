@@ -123,6 +123,7 @@ interface LibraryState {
   playback: PlaybackState;
   torrents: TorrentItem[];
   blockedDownloads: ReadonlySet<string>;
+  incompleteFiles: ReadonlySet<string>;
   addTorrentModal: { open: boolean; initialSource?: string; catalogMatch?: SearchResult } | null;
   pendingTorrentLink: string | null;
   toasts: Toast[];
@@ -296,6 +297,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   playback: { active: false, type: null, id: null, time: 0, length: 0 },
   torrents: [],
   blockedDownloads: new Set(),
+  incompleteFiles: new Set(),
   addTorrentModal: null,
   pendingTorrentLink: null,
   toasts: [],
@@ -349,7 +351,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const [{ movies, series, episodes }, collections] = await Promise.all([db.loadLibrary(profileId), db.listCollections()]);
     if (request !== libraryRequest || profileId !== get().activeProfile?.id) return;
     const episodesBySeries = groupEpisodes(episodes);
-    const all = buildItems(movies, series, episodesBySeries);
+    const all = buildItems(movies, series, episodesBySeries, get().blockedDownloads);
     const maturity = get().activeProfile?.maturity ?? 'all';
     const items = all.filter((i) => allowedForMaturity(i, maturity));
     set((s) => ({
@@ -498,7 +500,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       next[at] = row;
       const group = row.tmdb_id == null ? [row] : next.filter((m) => m.tmdb_id === row.tmdb_id);
       const groupIds = new Set(group.map((m) => m.id));
-      const item = buildMovieItem(group);
+      const item = buildMovieItem(group, get().blockedDownloads);
       const matches = (i: MediaItem) => i.kind === 'movie' && groupIds.has(i.id);
       set({ movies: next, allItems: replace(allItems, matches, item), items: replace(items, matches, item) });
     } else {

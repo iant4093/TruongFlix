@@ -296,6 +296,7 @@ pub fn run() {
             scanner::scan_media_folders,
             scanner::check_paths,
             scanner::check_path_status,
+            scanner::completed_file_stats,
             scanner::folder_ids,
             scanner::scan_file_identities,
             scanner::migrate_recovery_checkpoints,

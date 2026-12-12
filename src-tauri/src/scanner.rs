@@ -561,6 +561,15 @@ pub async fn check_paths(paths: Vec<String>) -> Vec<bool> {
 }
 
 #[tauri::command]
+pub async fn completed_file_stats(paths: Vec<String>) -> Vec<Option<(u64, u64)>> {
+    check_files(paths, || None, |path| {
+        let metadata = path.metadata().ok()?;
+        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        metadata.is_file().then_some((metadata.len(), modified.as_secs()))
+    }).await
+}
+
+#[tauri::command]
 pub async fn check_path_status(paths: Vec<String>) -> Vec<Option<bool>> {
     check_files(paths, || None, |path| match path.metadata() {
         Ok(_) => Some(true),

@@ -438,7 +438,7 @@ export default function RemotePlayer({
   }, [cancelPreparation]);
 
   const report = useCallback(
-    async (final = false) => {
+    async (final = false, advancing = false) => {
       if (!stream || !duration || (!final && (leaving.current || loadBusy.current))) return;
       const at = Date.now();
       const load = loadSeq.current;
@@ -447,8 +447,10 @@ export default function RemotePlayer({
       const totalWatched = viewing.total;
       const seconds = totalWatched - viewing.acknowledged;
       // On the way out the video element may already be gone: the last known place is used then.
-      const cur = video.current ? offset + video.current.currentTime : lastPos.current;
-      if (cur == null) return;
+      const position = video.current ? offset + video.current.currentTime : lastPos.current;
+      if (position == null) return;
+      const inCredits = advancing && stream.segments.some((segment) => segment.kind === 'credits' && position >= segment.start);
+      const cur = inCredits ? duration : position;
       const mediaVersion = offline?.mediaVersion ?? stream.mediaVersion;
       const generation = who.profile.generation;
       const last = lastOfflineReport.current;
@@ -498,11 +500,11 @@ export default function RemotePlayer({
   // never fired: progress went unsaved and the PC closed the stream as idle after two minutes.)
   const reportRef = useRef(report);
   reportRef.current = report;
-  const retire = useCallback(() => {
+  const retire = useCallback((advancing = false) => {
     if (leaving.current) return Promise.resolve();
     leaving.current = true;
     const token = streamToken.current;
-    const saved = reportRef.current(true);
+    const saved = reportRef.current(true, advancing);
     streamToken.current = null;
     return saved.finally(() => {
       if (token) void api('/stop', { body: { token }, keepalive: true }).catch(() => {});
@@ -643,7 +645,7 @@ export default function RemotePlayer({
 
   const playNext = useCallback(() => {
     if (!stream?.next || leaving.current) return;
-    handoff.current = retire();
+    handoff.current = retire(true);
     onPlay(stream.next);
   }, [onPlay, retire, stream?.next]);
 

@@ -82,7 +82,7 @@ beforeEach(async () => {
   limits = await import('../src/services/limits');
   core = await import('@tauri-apps/api/core');
   const { useLibraryStore } = await import('../src/store/useLibraryStore');
-  useLibraryStore.setState({ profiles: [adult, kid, locked] as never, torrents: [], blockedDownloads: new Set() });
+  useLibraryStore.setState({ profiles: [adult, kid, locked] as never, torrents: [], blockedDownloads: new Set(), incompleteFiles: new Set() });
   vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [rated, family], series: [], episodes: [] } as never);
   // One-row lookups used by /progress.
   vi.mocked(db.getDb).mockResolvedValue({
@@ -97,6 +97,21 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('browser API rules', () => {
+  it('opens the complete movie even when a higher quality version is still arriving', async () => {
+    const ready = { ...family, tmdb_id: 42, resolution: 'HD' };
+    const incoming = { ...ready, id: 3, resolution: '4K', file_path: '/cache/incoming.mkv' };
+    vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [incoming, ready], series: [], episodes: [] } as never);
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState({ incompleteFiles: new Set([incoming.file_path]) });
+    const title = await remote.route(A, 'GET', '/title', { profile: '1', item: 'movie-3' }, {});
+    expect(title).toMatchObject({ play: { type: 'movie', id: ready.id } });
+    await expect(play(A, 1, incoming.id)).rejects.toMatchObject({ status: 409 });
+    await expect(remote.route(A, 'POST', '/download', {}, {
+      profile: 1, type: 'movie', id: incoming.id, generation,
+    })).rejects.toMatchObject({ status: 409 });
+    expect(streaming.registerStream).not.toHaveBeenCalled();
+  });
+
   it('offers both versions in one episode and resumes the most recently watched copy', async () => {
     const series = { ...family, tmdb_id: 10, last_watched_at: '2026-01-02' };
     const first = { ...family, series_id: series.id, season_number: 3, episode_number: 7, watched: 1, last_watched_at: '2026-01-01' };
@@ -109,7 +124,7 @@ describe('browser API rules', () => {
     });
     expect(JSON.stringify(title)).not.toContain('other.mkv');
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
-    useLibraryStore.setState({ blockedDownloads: new Set([second.file_path]) });
+    useLibraryStore.setState({ incompleteFiles: new Set([second.file_path]) });
     const fallback = await remote.route(A, 'GET', '/title', { profile: '1', item: 'tv-2' }, {});
     expect(fallback).toMatchObject({ play: { id: first.id }, episodes: [{ id: first.id, versions: [{ id: first.id }, { id: second.id }] }] });
   });

@@ -1,4 +1,4 @@
-import { parseVideoFile, toRawFile } from './parser';
+import { parseVideoFile, seriesTitleKey, toRawFile } from './parser';
 
 import type { BrowseTarget } from '../types/browse';
 export type Target = BrowseTarget;
@@ -6,7 +6,7 @@ export type Release = {
   id: string; imdbId: string; title: string; seeders: number | null;
   metadataReady: boolean; files: { index: number; path: string; video: boolean }[];
 };
-const norm = (s: string) => s.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
+const norm = (s: string) => seriesTitleKey(s.normalize('NFKD').replace(/[\u0300-\u036f]/g, ''));
 export const advertisedQuality = (s: string) => {
   const name = s.replace(/_/g, '.');
   if (/\b(?:1080i|720p|576p|480p|8k|4320p)\b/i.test(name)) return 'other';

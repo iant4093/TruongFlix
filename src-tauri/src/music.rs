@@ -384,7 +384,15 @@ fn read_music_file(path: &Path, size: u64, mtime: i64, art: &mut ArtCache) -> Mu
     out
 }
 
-fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut ArtCache) -> MusicScan {
+pub(crate) fn audio_path_key(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut ArtCache, unfinished: &HashSet<PathBuf>) -> MusicScan {
     let mut seen_set = HashSet::new();
     let mut seen = Vec::new();
     let mut changed = Vec::new();
@@ -405,10 +413,17 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
             if entry.file_name().to_string_lossy().starts_with("._") {
                 continue;
             }
+            if !unfinished.is_empty() && unfinished.contains(&audio_path_key(entry.path())) {
+                unreadable.push(entry.path().to_string_lossy().into_owned());
+                continue;
+            }
             let Ok(meta) = entry.metadata() else {
                 unreadable.push(entry.path().to_string_lossy().into_owned());
                 continue;
             };
+            if meta.len() == 0 {
+                continue;
+            }
             let path = entry.path().to_string_lossy().into_owned();
             if !seen_set.insert(path.clone()) {
                 continue;
@@ -439,9 +454,13 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
 #[tauri::command]
 pub async fn music_scan(app: AppHandle, paths: Vec<String>, known: HashMap<String, i64>, force: bool) -> Result<MusicScan, String> {
     let dir = art_dir(&app);
+    let unfinished = match crate::torrent::running_manager() {
+        Some(manager) => manager.unfinished_audio_paths().await,
+        None => HashSet::new(),
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let mut art = ArtCache::new(dir);
-        walk(&paths, &known, force, &mut art)
+        walk(&paths, &known, force, &mut art, &unfinished)
     })
     .await
     .map_err(|e| e.to_string())
@@ -1200,12 +1219,18 @@ mod tests {
         fs::write(root.join("lib/A/Cover.PNG"), PNG).unwrap();
         fs::write(root.join("lib/A/notes.txt"), "x").unwrap();
         fs::write(root.join("lib/A/._one.wav"), "junk").unwrap();
+        fs::write(root.join("lib/A/placeholder.mp3"), []).unwrap();
         fs::create_dir_all(root.join("lib/.hidden")).unwrap();
         fs::write(root.join("lib/.hidden/three.wav"), wav_bytes()).unwrap();
 
         let mut art = ArtCache::new(root.join("art"));
         let roots = vec![root.join("lib").to_string_lossy().into_owned()];
-        let scan = walk(&roots, &HashMap::new(), false, &mut art);
+        let pending = HashSet::from([audio_path_key(&root.join("lib/A/two.wav"))]);
+        let partial = walk(&roots, &HashMap::new(), true, &mut art, &pending);
+        assert_eq!(partial.changed.len(), 1);
+        assert!(partial.changed[0].file_path.ends_with("one.wav"));
+        assert_eq!(partial.unreadable, vec![root.join("lib/A/two.wav").to_string_lossy().into_owned()]);
+        let scan = walk(&roots, &HashMap::new(), false, &mut art, &HashSet::new());
         assert_eq!(scan.seen.len(), 2);
         assert_eq!(scan.changed.len(), 2);
         let one = scan.changed.iter().find(|f| f.file_path.ends_with("one.wav")).unwrap();
@@ -1213,10 +1238,10 @@ mod tests {
         assert!(one.cover.as_deref().is_some_and(valid_art_name), "folder cover used");
 
         let known: HashMap<String, i64> = scan.changed.iter().map(|f| (f.file_path.clone(), f.mtime)).collect();
-        let again = walk(&roots, &known, false, &mut art);
+        let again = walk(&roots, &known, false, &mut art, &HashSet::new());
         assert_eq!(again.seen.len(), 2);
         assert!(again.changed.is_empty(), "unchanged files are skipped");
-        assert_eq!(walk(&roots, &known, true, &mut art).changed.len(), 2);
+        assert_eq!(walk(&roots, &known, true, &mut art, &HashSet::new()).changed.len(), 2);
         fs::remove_dir_all(&root).unwrap();
     }
 

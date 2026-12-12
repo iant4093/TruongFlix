@@ -14,6 +14,11 @@ const pack = release('Example.Show.2024.S01.COMPLETE.1080p.WEB-DL', [1, 2, 3].ma
 
 describe('explicit episode requests', () => {
   it('accepts an exact episode', () => expect(check(episode, ep).ok).toBe(true));
+  it('checks the show title when both names use non-Latin scripts', () => {
+    const file = release('東京物語.S01E03.1080p', ['東京物語.S01E03.1080p.mkv']);
+    expect(check({ ...episode, title: '東京物語' }, file).ok).toBe(true);
+    expect(check({ ...episode, title: '大阪物語' }, file).reason).toBe('show-identity-mismatch');
+  });
   it.each([
     ['wrong season', ep.title.replace('S01E03', 'S02E03'), ['Example.Show.2024.S02E03.1080p.mkv']],
     ['wrong episode', ep.title.replace('E03', 'E04'), ['Example.Show.2024.S01E04.1080p.mkv']],

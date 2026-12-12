@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { appDataDir } from '@tauri-apps/api/path';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrent as getDeepLinkCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -23,7 +24,7 @@ import type {
 import * as db from './db';
 import type { EpisodeMetadata, FileInfo, MovieMetadata, SeriesMetadata } from './db';
 import { startBackgroundAnalysis } from './enrich';
-import { cleanTitle, extractTech, guessSeasonEpisode, parseVideoFile, toRawFile } from './parser';
+import { cleanTitle, extractTech, guessSeasonEpisode, parseVideoFile, syntheticSeriesId, toRawFile } from './parser';
 import { deferPlayback, play } from './player';
 import * as tmdb from './tmdb';
 import { basename } from '../lib/path';
@@ -32,14 +33,6 @@ import type { SearchResult } from './tmdb';
 import { errorMessage } from '../lib/errors';
 
 const SEASON_PACK_RE = /\bS(\d{1,2})\b(?![ ._-]?E\d)|\bSeason[ ._-]*(\d{1,2})\b|\bComplete[ ._-]*(?:Series|Season|Collection)\b/i;
-
-const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-function syntheticSeriesId(title: string): number {
-  let h = 0;
-  for (const ch of normKey(title)) h = (h * 31 + ch.charCodeAt(0)) | 0;
-  return -((Math.abs(h) % 1_000_000_000) + 1);
-}
 
 function sanitizeSubfolder(raw: string): string {
   const cleaned = raw
@@ -436,6 +429,7 @@ export interface InitiateTorrentOptions {
 }
 
 const autoPlayQueue = new Map<string, () => boolean>();
+const ingestingTransfers = new Set<string>();
 
 /** Downloads an album (or any songs) into a music folder, in a folder named after the torrent. */
 async function initiateMusicTorrent(opts: InitiateTorrentOptions): Promise<TorrentStatus> {
@@ -510,21 +504,11 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
   }
   const status = await invoke<TorrentStatus>('torrent_add', { req: add });
 
-  const includedVideos = status.files.filter((f) => f.included && f.is_video);
-  const ingested = await ingestTorrentFilesIntoLibrary({
-    name: status.name || opts.name,
-    outputFolder: status.output_folder,
-    videoFiles: includedVideos,
-    kind,
-    tmdbId: opts.match?.id ?? null,
-    fallbackTitle: cleanTitleStr,
-    fallbackYear: year,
-  });
-
   const hours = opts.mode === 'stream' ? Math.max(1, opts.cacheHours || 72) : null;
   const expiresAt = hours != null ? new Date(Date.now() + hours * 3600_000).toISOString() : null;
 
-  await db.upsertTorrentRecord({
+  const videos = status.files.filter((file) => file.included && file.is_video);
+  const transfer: db.UpsertTorrentInput = {
     info_hash: status.info_hash,
     name: status.name || opts.name,
     source: opts.source,
@@ -534,16 +518,51 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
     cache_hours: hours,
     expires_at: expiresAt,
     media_kind: kind,
-    tmdb_id: ingested.resolvedTmdbId,
-    series_id: ingested.seriesId,
-    movie_id: ingested.movieId,
-    file_paths: ingested.filePaths,
+    tmdb_id: opts.match?.id ?? null,
+    series_id: null,
+    movie_id: null,
+    file_paths: [],
     total_bytes: status.total_bytes,
     completed_at: status.finished ? new Date().toISOString() : null,
     seeding_stopped: false,
     pending_add: status.state === 'resolving' ? add : null,
-  });
+  };
+  ingestingTransfers.add(status.info_hash);
+  try {
+    if (!existingMode) {
+      try {
+        await db.upsertTorrentRecord({
+          ...transfer,
+          file_paths: videos.map((file) => file.full_path),
+          pending_ingest: true,
+          completed_at: null,
+        }, true);
+      } catch (error) {
+        await invoke('torrent_action', { infoHash: status.info_hash, action: 'pause_pending' }).catch(() => {});
+        throw error;
+      }
+    }
+    const ingested = await ingestTorrentFilesIntoLibrary({
+      name: transfer.name,
+      outputFolder: status.output_folder,
+      videoFiles: videos,
+      kind,
+      tmdbId: transfer.tmdb_id,
+      fallbackTitle: cleanTitleStr,
+      fallbackYear: year,
+    });
+    await db.upsertTorrentRecord({
+      ...transfer,
+      tmdb_id: ingested.resolvedTmdbId,
+      series_id: ingested.seriesId,
+      movie_id: ingested.movieId,
+      file_paths: ingested.filePaths,
+    });
+  } finally {
+    ingestingTransfers.delete(status.info_hash);
+  }
 
+  await pollInFlight?.catch(() => {});
   await pollTorrents();
   await useLibraryStore.getState().reload();
   scheduleAdaptivePoll();
@@ -958,6 +977,7 @@ export async function registerOsHandler(): Promise<OsHandlerStatus> {
 
 interface TorrentIndex {
   blocked: Set<string>;
+  incomplete: Set<string>;
   size: number;
   movieId: Map<number, number>;
   filePath: Map<string, number>;
@@ -973,7 +993,7 @@ const torrentIndexes = new WeakMap<TorrentItem[], TorrentIndex>();
 function torrentIndex(torrents: TorrentItem[]): TorrentIndex {
   let idx = torrentIndexes.get(torrents);
   if (idx && idx.size === torrents.length) return idx;
-  idx = { size: torrents.length, blocked: new Set(), movieId: new Map(), filePath: new Map(), transferPath: new Map(), movieTmdb: new Map(), seriesId: new Map(), tvTmdb: new Map() };
+  idx = { size: torrents.length, blocked: new Set(), incomplete: new Set(), movieId: new Map(), filePath: new Map(), transferPath: new Map(), movieTmdb: new Map(), seriesId: new Map(), tvTmdb: new Map() };
   const put = <K,>(m: Map<K, number>, k: K, i: number) => {
     if (!m.has(k)) m.set(k, i);
   };
@@ -983,6 +1003,7 @@ function torrentIndex(torrents: TorrentItem[]): TorrentIndex {
     const indexFile = (path: string, complete: boolean) => {
       if (idx!.transferPath.has(path)) return;
       idx!.transferPath.set(path, i);
+      if (!t.finished && !complete) idx!.incomplete.add(path);
       if (blocked && !complete) idx!.blocked.add(path);
     };
     for (const file of t.files) {
@@ -1047,10 +1068,10 @@ export function downloadBlockingPlayback(filePath: string, torrents: TorrentItem
 
 export function publishTorrents(torrents: TorrentItem[]) {
   const store = useLibraryStore.getState();
-  const blocked = torrentIndex(torrents).blocked;
+  const { blocked, incomplete } = torrentIndex(torrents);
   const previous = store.blockedDownloads;
   const unchanged = previous.size === blocked.size && [...blocked].every((path) => previous.has(path));
-  useLibraryStore.setState({ torrents, blockedDownloads: unchanged ? previous : blocked });
+  useLibraryStore.setState({ torrents, blockedDownloads: unchanged ? previous : blocked, incompleteFiles: incomplete });
 }
 
 export function stillDownloadingMessage(title: string): string {
@@ -1201,10 +1222,10 @@ async function reconcileMagnetFilesIfNeeded(rec: TorrentRecord, live: TorrentSta
   const livePaths = liveVideoFiles.map((f) => f.full_path);
   const same =
     storedPaths.length === livePaths.length && storedPaths.every((p) => livePaths.includes(p));
-  if (same) return storedPaths;
+  if (same && !rec.pending_ingest) return storedPaths;
 
   // Replace placeholder rows from magnet resolution with actual video files!
-  const obsoletePaths = storedPaths.filter((p) => !livePaths.includes(p));
+  const obsoletePaths = rec.pending_ingest ? [] : storedPaths.filter((p) => !livePaths.includes(p));
   if (obsoletePaths.length) {
     await db.deleteMediaPaths(obsoletePaths, obsoletePaths);
   }
@@ -1223,6 +1244,7 @@ async function reconcileMagnetFilesIfNeeded(rec: TorrentRecord, live: TorrentSta
     name: live.name || rec.name,
     file_paths: ingested.filePaths,
     total_bytes: live.total_bytes,
+    pending_ingest: false,
     movie_id: ingested.movieId,
     series_id: ingested.seriesId,
   });
@@ -1286,7 +1308,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
 
     for (const rec of records) {
       const hash = rec.info_hash.toLowerCase();
-      if (removalsInProgress.has(hash)) {
+      if (removalsInProgress.has(hash) || ingestingTransfers.has(hash)) {
         const previous = useLibraryStore.getState().torrents.find((t) => t.infoHash === hash);
         if (previous) merged.push(previous);
         continue;
@@ -1296,7 +1318,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       if (rec.pending_add && live?.files.length) await db.updateTorrentRecord(hash, { pending_add: null });
 
       const isGame = rec.purpose === 'game';
-      if (live && live.files.length > 0 && !isGame) {
+      if (live && live.files.length > 0 && !isGame && rec.source) {
         filePaths = await reconcileMagnetFilesIfNeeded(rec, live, filePaths);
       }
 
@@ -1464,9 +1486,14 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       trayPausedMagnets = pausedMagnets;
       void invoke('background_paused_magnets', { count: pausedMagnets }).catch(() => {});
     }
-    const current = useLibraryStore.getState().torrents;
+    const { torrents: current, blockedDownloads, allItems } = useLibraryStore.getState();
     const next = reconcileTorrentList(current, merged);
     if (next !== current) publishTorrents(next);
+    const blocked = useLibraryStore.getState().blockedDownloads;
+    if (blocked !== blockedDownloads && allItems.some((item) =>
+      item.kind === 'movie' && item.versions.length > 1 &&
+      item.versions.some((version) => blocked.has(version.filePath) !== blockedDownloads.has(version.filePath))
+    )) needsLibraryReload = true;
     merged = next;
     if (needsLibraryReload) await useLibraryStore.getState().reload();
     if (triggerProbe) void startBackgroundAnalysis();
@@ -1592,6 +1619,47 @@ function countUpload(hash: string, engineBytes: number, stored: number): number 
 
 let initialized = false;
 
+export async function recoverTorrentSession() {
+  const records = await db.listTorrentRecords();
+  const onlyIfSaved = records.every((r) => r.completed_at && r.seeding_stopped);
+  await invoke('torrent_start', { onlyIfSaved });
+  const live = await invoke<TorrentStatus[]>('torrent_list');
+  const managed = new Set(live.map((item) => item.info_hash));
+  const known = new Set(records.map((record) => record.info_hash));
+  for (const item of live) {
+    if (known.has(item.info_hash) || !item.files.length || ingestingTransfers.has(item.info_hash) || removalsInProgress.has(item.info_hash)) continue;
+    const cache = joinPath(joinPath(await appDataDir(), 'stream-cache'), item.info_hash);
+    const stream = cache === item.output_folder;
+    const hours = stream ? Math.max(1, useLibraryStore.getState().settings.torrent_stream_cache_hours || 72) : null;
+    if (!item.paused && !item.error) {
+      await invoke('torrent_action', { infoHash: item.info_hash, action: 'pause' });
+    }
+    await db.upsertTorrentRecord({
+      info_hash: item.info_hash,
+      name: item.name,
+      source: '',
+      mode: stream ? 'stream' : 'download',
+      save_path: item.output_folder,
+      delete_on_complete: true,
+      cache_hours: hours,
+      expires_at: hours ? new Date(Date.now() + hours * 3600_000).toISOString() : null,
+      media_kind: null,
+      tmdb_id: null,
+      series_id: null,
+      movie_id: null,
+      file_paths: item.files.filter((file) => file.included && file.is_video).map((file) => file.full_path),
+      total_bytes: item.total_bytes,
+    }, true);
+  }
+  for (const record of records) {
+    const add = requestedAdd(record);
+    if (!managed.has(record.info_hash) && add && !add.paused && !record.completed_at
+      && (!record.expires_at || Date.parse(record.expires_at) > Date.now())) {
+      await restartMagnet(record).catch((e) => console.warn('[torrents] magnet recovery failed', e));
+    }
+  }
+}
+
 export async function initTorrentService() {
   if (initialized) return;
   initialized = true;
@@ -1601,19 +1669,7 @@ export async function initTorrentService() {
     // Torrents from the last run that still have work (downloading, or seeding) come back now,
     // before anything expired is cleared (removing one needs the engine running, or it would be
     // restored later and download again unseen).
-    const records = await db.listTorrentRecords().catch(() => [] as TorrentRecord[]);
-    if (records.some((r) => !(r.completed_at && r.seeding_stopped))) {
-      await invoke('torrent_start').catch((e) => console.warn('[torrents] start failed', e));
-      const live = await invoke<TorrentStatus[]>('torrent_list');
-      const managed = new Set(live.map((item) => item.info_hash));
-      for (const record of records) {
-        const add = requestedAdd(record);
-        if (!managed.has(record.info_hash) && add && !add.paused && !record.completed_at
-          && (!record.expires_at || Date.parse(record.expires_at) > Date.now())) {
-          await restartMagnet(record).catch((e) => console.warn('[torrents] magnet recovery failed', e));
-        }
-      }
-    }
+    await recoverTorrentSession().catch((e) => console.warn('[torrents] start failed', e));
     await reapExpiredStreams();
     await pollTorrents();
   } catch (e) {

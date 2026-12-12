@@ -9,7 +9,7 @@ import { durationOf, planStream, registerStream, releaseStream, streamUrl, type 
 import { resize } from './tmdb';
 import { ensureReachable } from './nas';
 import { blockedMessage, limitStatus } from './limits';
-import { downloadBlockingPlayback, stillDownloadingMessage } from './torrents';
+import { stillDownloadingMessage } from './torrents';
 import { errorMessage } from '../lib/errors';
 import { watchMeta } from './watchMeta';
 
@@ -31,6 +31,7 @@ window.setInterval(() => {
 }, KEEPALIVE_MS);
 let triedCompat = false;
 let lastSaved = 0;
+let castPosition: { time: number; at: number } | null = null;
 let lastTick: { time: number; at: number } | null = null;
 
 export async function discoverDevices(): Promise<CastDevice[]> {
@@ -43,7 +44,7 @@ function rowFor(target: PlayTarget): MovieRow | EpisodeRow | undefined {
 }
 
 function describe(target: PlayTarget) {
-  const { allItems, episodesBySeries, blockedDownloads } = useLibraryStore.getState();
+  const { allItems, episodesBySeries, incompleteFiles } = useLibraryStore.getState();
   if (target.type === 'movie') {
     const item = allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === target.id));
     return { title: item?.title ?? target.label, subtitle: item?.year ? String(item.year) : null, image: resize(item?.backdrop ?? item?.poster ?? null, 'w780'), next: null };
@@ -51,7 +52,7 @@ function describe(target: PlayTarget) {
   const row = rowFor(target) as EpisodeRow | undefined;
   const show = row ? allItems.find((i) => i.kind === 'tv' && i.id === row.series_id) : undefined;
   const list = row ? (episodesBySeries.get(row.series_id) ?? []) : [];
-  const n = row ? followingEpisode(row, list, blockedDownloads) : undefined;
+  const n = row ? followingEpisode(row, list, incompleteFiles) : undefined;
   return {
     title: show?.title ?? target.label,
     subtitle: row ? `${epLabel(row)} · ${row.title}` : null,
@@ -70,7 +71,7 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   const limit = await limitStatus(store.activeProfile);
   if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
   if (limit.blocked) return store.toast(blockedMessage(store.activeProfile!, limit.blocked), 'error');
-  if (downloadBlockingPlayback(target.filePath, store.torrents)) return store.toast(stillDownloadingMessage(target.label), 'info');
+  if (store.incompleteFiles.has(target.filePath)) return store.toast(stillDownloadingMessage(target.label), 'info');
   if (!(await ensureReachable(target.filePath)) || castId !== intent) return;
   const row = rowFor(target);
   if (!row) return store.toast('That file isn’t in the library anymore', 'error');
@@ -80,6 +81,8 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
   activeCastId = castId;
   castFor = store.activeProfile?.id;
+  castPosition = null;
+  lastSaved = 0;
   // The daily limit and bedtime are checked while it plays on the TV too, not only when it starts.
   startLimitWatch();
   releaseCastStream();
@@ -156,12 +159,14 @@ export async function stopCasting() {
 
 async function saveProgress(force = false) {
   const cast = useLibraryStore.getState().cast;
-  if (!cast || !cast.duration) return;
-  if (!force && Date.now() - lastSaved < 10_000) return;
-  lastSaved = Date.now();
+  if (!cast || !cast.duration || cast.state === 'ended') return;
   const absolute = cast.offset + cast.time;
+  const now = Date.now();
+  if (castPosition?.time !== absolute) castPosition = { time: absolute, at: now };
+  if (!force && now - lastSaved < 10_000) return;
+  lastSaved = now;
   const profile = castFor;
-  const at = Date.now();
+  const at = castPosition.at;
   const outcome = await recordProgress(cast.target.type, cast.target.id, absolute, cast.duration, profile, at).catch(() => 'ignored');
   const store = useLibraryStore.getState();
   if (outcome !== 'ignored' && store.activeProfile?.id === profile) store.patchProgress(cast.target.type, cast.target.id, absolute, cast.duration, undefined, at);

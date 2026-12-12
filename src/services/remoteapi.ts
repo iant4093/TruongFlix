@@ -297,7 +297,7 @@ function profileFor(caller: Caller, id: unknown, unlock: unknown, missingStatus 
 async function libraryFor(profile: Profile, scope?: db.LibraryScope) {
   const { movies, series, episodes } = await db.loadLibrary(profile.id, scope);
   const bySeries = groupEpisodes(episodes);
-  const items = buildItems(movies, series, bySeries).filter((i) => allowedForMaturity(i, profile.maturity));
+  const items = buildItems(movies, series, bySeries, useLibraryStore.getState().incompleteFiles).filter((i) => allowedForMaturity(i, profile.maturity));
   return { movies, episodes, bySeries, items };
 }
 
@@ -465,7 +465,7 @@ function similarTo(item: MediaItem, items: MediaItem[]): MediaItem[] {
 async function library(profile: Profile): Promise<RemoteLibrary> {
   const { items, bySeries } = await libraryFor(profile);
   const newest = [...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const cw = continueWatching(items, bySeries, useLibraryStore.getState().blockedDownloads).map((e) =>
+  const cw = continueWatching(items, bySeries, useLibraryStore.getState().incompleteFiles).map((e) =>
     lite(e.item, {
       progress: e.progress,
       hint: [e.episode ? epLabel(e.episode) : '', e.target.startTime > 0 ? formatRemaining(e.remainingSeconds) : 'Next Up'].filter(Boolean).join(' · '),
@@ -522,7 +522,7 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   const { items, bySeries } = await libraryFor(profile, { type, id });
   const item = items.find((i) => i.key === itemKey || (type === 'movie' && i.versions.some((v) => v.id === id)));
   if (!item) throw new ApiError(404, 'Not found');
-  const blocked = useLibraryStore.getState().blockedDownloads;
+  const blocked = useLibraryStore.getState().incompleteFiles;
   const { episodes: choices, versions } = episodeChoices(item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : [], blocked);
   const episodes: RemoteEpisode[] = choices.map((e) => ({
     ...episodeProgress(e),
@@ -589,7 +589,7 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
     itemKey = show?.key ?? null;
     subtitle = `${epLabel(e)} · ${e.title}`;
     const list = bySeries.get(e.series_id) ?? [];
-    const n = followingEpisode(e, list, useLibraryStore.getState().blockedDownloads);
+    const n = followingEpisode(e, list, useLibraryStore.getState().incompleteFiles);
     if (n) next = { type: 'episode', id: n.id, label: `${epLabel(n)} · ${n.title}`, resume: -1 };
   } else {
     const m = row as MovieRow;
@@ -606,8 +606,8 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
 
-  const { settings, torrents } = useLibraryStore.getState();
-  if (downloadBlockingPlayback(row.file_path, torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
+  const { settings, incompleteFiles } = useLibraryStore.getState();
+  if (incompleteFiles.has(row.file_path)) throw new ApiError(409, stillDownloadingMessage(row.title));
   const releaseSource = holdSource(row.file_path);
   if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
   check();
@@ -741,7 +741,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   const { movies, episodes, bySeries, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
-  if (downloadBlockingPlayback(row.file_path, useLibraryStore.getState().torrents)) throw new ApiError(409, stillDownloadingMessage(row.title));
+  if (useLibraryStore.getState().incompleteFiles.has(row.file_path)) throw new ApiError(409, stillDownloadingMessage(row.title));
   const releaseSource = holdSource(row.file_path);
   if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
   const media = await mediaIdentity(type, id);

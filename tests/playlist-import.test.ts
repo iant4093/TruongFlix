@@ -404,6 +404,19 @@ it('Stop stops a song that’s still being matched: it isn’t downloaded after 
   expect(song().state).toBe('waiting');
 });
 
+it('distinguishes non-Latin titles during store matching, library lookup and downloading', async () => {
+  const song = { title: '夜空', artists: ['星野'], lengthMs: 200000, lengthTrusted: true, explicit: false };
+  expect(pickStoreSong(song, [row('朝日', '星野', 200000), row('夜空', '星野', 200000)])?.title).toBe('夜空');
+  const tracks = ['朝日', '夜空'].map((title, id) => ({ id, title, artist: '星野', albumArtist: '星野' } as MusicTrack));
+  expect(inLibrary(song, null, tracks)?.id).toBe(1);
+  const requests = songBackend((request) => songJob(request, {}));
+  const songs = [plainSong('朝日', '星野'), plainSong('夜空', '星野')];
+  const id = addImport({ source: 'list', id: 'l', name: 'L', owner: null, cover: null, total: null, songs }, 'any');
+  await startImport(id);
+  await vi.waitFor(() => expect(requests.map((r) => r.title).sort()).toEqual(['夜空', '朝日']));
+  for (const request of requests) expect(request.artists).toEqual(['星野']);
+});
+
 it('a song listed twice is downloaded once', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

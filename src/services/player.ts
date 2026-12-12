@@ -304,6 +304,16 @@ let playingFor: number | undefined;
 let vlcSession: { intent: number; profileId?: number } | null = null;
 let pendingVlc: number | null = null;
 
+const positions = new WeakMap<object, { time: number; at: number }>();
+
+function positionChangedAt(session: object, time: number) {
+  const previous = positions.get(session);
+  if (previous?.time === time) return previous.at;
+  const at = Date.now();
+  positions.set(session, { time, at });
+  return at;
+}
+
 async function flushWatchTime() {
   const seconds = pendingSeconds;
   const current = tick;
@@ -494,7 +504,7 @@ async function saveBuiltinProgress(finished = false) {
   const { type, id } = playerSession.target;
   const time = playerState.eof || finished ? playerState.duration : playerState.time;
   const profile = playingFor;
-  const at = Date.now();
+  const at = positionChangedAt(playerSession, time);
   const outcome = await recordProgress(type, id, time, playerState.duration, profile, at).catch(() => 'ignored');
   if (outcome !== 'ignored' && profile === useLibraryStore.getState().activeProfile?.id) patchProgress(type, id, time, playerState.duration, undefined, at);
 }
@@ -1335,7 +1345,7 @@ export async function initPlayerEvents() {
         void flushWatchTime();
       }
       try {
-        const at = Date.now();
+        const at = positionChangedAt(session, payload.time);
         const outcome = await recordProgress(payload.media_type, payload.media_id, payload.time, payload.length, session.profileId, at);
         if (outcome !== 'ignored' && vlcSession === session && session.profileId === useLibraryStore.getState().activeProfile?.id) {
           store.patchProgress(payload.media_type, payload.media_id, payload.time, payload.length, undefined, at);
@@ -1354,7 +1364,8 @@ export async function initPlayerEvents() {
       tick = null;
       playingFor = undefined;
       try {
-        await recordProgress(payload.media_type, payload.media_id, payload.final_time, payload.length, session.profileId);
+        const at = positionChangedAt(session, payload.final_time);
+        await recordProgress(payload.media_type, payload.media_id, payload.final_time, payload.length, session.profileId, at);
       } catch (e) {
         console.warn('[player] final save failed', e);
       }
@@ -1378,6 +1389,7 @@ export async function initPlayerEvents() {
         countLiveTime(playingLive(payload) || playingLive(useLiveStore.getState().multiviewState));
         return;
       }
+      if (payload.loaded) positionChangedAt(store.playerSession, payload.eof ? payload.duration : payload.time);
       if (payload.loaded && !payload.paused) countWatchTime(store.playerSession.target.type, store.playerSession.target.id, payload.time, payload.speed);
       // Persist the resume point every few seconds (and right away at the end).
       if (payload.loaded && payload.duration > 0 && (payload.eof || Date.now() - lastSave > 5000)) {

@@ -573,6 +573,7 @@ export interface TorrentRecord {
   created_at: string;
   uploaded_total?: number;
   pending_add?: string | null;
+  pending_ingest?: number;
   pending_move?: number;
   deleting_files?: number;
 }

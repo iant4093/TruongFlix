@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import Database from '@tauri-apps/plugin-sql';
 import { hashPin, isPlainPin, storedPin } from './pin';
+import { seriesTitleKey, syntheticSeriesId } from './parser';
 import { parseTvMode } from '../lib/tvMode';
 import { missingFileMatcher } from '../lib/relink';
 import type { SavedBrowseTitle } from '../types/browse';
@@ -316,6 +317,7 @@ ADDED_COLUMNS.torrents = [
   // pause, app start or network change, so a seed-ratio limit could never be reached).
   ['uploaded_total', 'INTEGER NOT NULL DEFAULT 0'],
   ['pending_add', 'TEXT'],
+  ['pending_ingest', 'INTEGER NOT NULL DEFAULT 0'],
   ['pending_move', 'INTEGER'],
   ['deleting_files', 'INTEGER NOT NULL DEFAULT 0'],
 ];
@@ -930,7 +932,11 @@ function backfillFingerprints(files: ScannedFile[]) {
 }
 
 /** Reads saved filesystem identities and probes only new or changed files. */
-export async function observeFileIdentities(files: ScannedFile[], keepReplaced: ReadonlySet<string> = new Set()) {
+export async function observeFileIdentities(
+  files: ScannedFile[],
+  keepReplaced: ReadonlySet<string> = new Set(),
+  completedDownloads?: ReadonlyMap<string, number>,
+) {
   const before = new Map((await select<({ path: string } & FileIdentity)[]>(
     'SELECT path, mtime, size, identity, fingerprint FROM local_file_identity',
   )).map((row) => [row.path, row]));
@@ -952,6 +958,9 @@ export async function observeFileIdentities(files: ScannedFile[], keepReplaced: 
     current.set(path, file);
     const old = before.get(path);
     if (!old?.fingerprint || !keepReplaced.has(path) || file.fingerprint === old.fingerprint) continue;
+    // Older scans fingerprinted preallocated files while the download was still filling them.
+    const completed = completedDownloads?.get(path);
+    if (file.fingerprint && completed != null && old.mtime < file.mtime && file.mtime <= completed && old.identity === file.identity) continue;
     observations.delete(path);
     // Keep the old fingerprint until its metadata and personal state are safely checkpointed.
     // A failed read is retried without replacing the last known identity with an empty value.
@@ -1134,6 +1143,19 @@ export interface SeriesMetadata {
 
 /** Inserts or refreshes a series by TMDB id and returns its local row id. */
 export async function upsertSeries(meta: SeriesMetadata, folderPath: string | null, deferSchedule = false): Promise<number> {
+  let tmdbId = meta.tmdb_id;
+  if (tmdbId < 0) {
+    const legacyId = syntheticSeriesId(meta.title.toLowerCase().replace(/[^a-z0-9]/g, ''));
+    if (legacyId !== tmdbId) {
+      const candidates = await select<{ tmdb_id: number; title: string }[]>(
+        'SELECT tmdb_id, title FROM tv_series WHERE tmdb_id IN ($1, $2)', [tmdbId, legacyId],
+      );
+      if (candidates.length === 1 && candidates[0].tmdb_id === legacyId &&
+          seriesTitleKey(candidates[0].title) === seriesTitleKey(meta.title)) {
+        tmdbId = legacyId;
+      }
+    }
+  }
   await exec(
     `INSERT INTO tv_series (tmdb_id, folder_path, title, year, overview, vote_average, genres, cast_crew,
        poster_path, backdrop_path, logo_path, number_of_seasons, imdb_id,
@@ -1156,13 +1178,13 @@ export async function upsertSeries(meta: SeriesMetadata, folderPath: string | nu
        backdrop_path = excluded.backdrop_path, logo_path = excluded.logo_path,
        number_of_seasons = excluded.number_of_seasons`,
     [
-      meta.tmdb_id, folderPath, meta.title, meta.year, meta.overview, meta.vote_average, json(meta.genres),
+      tmdbId, folderPath, meta.title, meta.year, meta.overview, meta.vote_average, json(meta.genres),
       json(meta.cast_crew), meta.poster_path, meta.backdrop_path, meta.logo_path, meta.number_of_seasons,
       meta.imdb_id, meta.extras?.certification ?? null, meta.extras?.trailer_key ?? null,
       meta.extras?.tmdb_status ?? null, json(meta.extras?.next_episode ?? null), deferSchedule ? 1 : 0,
     ],
   );
-  const rows = await select<{ id: number }[]>('SELECT id FROM tv_series WHERE tmdb_id = $1', [meta.tmdb_id]);
+  const rows = await select<{ id: number }[]>('SELECT id FROM tv_series WHERE tmdb_id = $1', [tmdbId]);
   return rows[0].id;
 }
 
@@ -1907,6 +1929,7 @@ export interface UpsertTorrentInput {
   seeding_stopped?: boolean;
   purpose?: TorrentPurpose;
   pending_add?: TorrentAddOptions | null;
+  pending_ingest?: boolean;
 }
 
 export async function listTorrentRecords(): Promise<TorrentRecord[]> {
@@ -1918,12 +1941,12 @@ export async function torrentMode(infoHash: string) {
   return record?.mode;
 }
 
-export async function upsertTorrentRecord(t: UpsertTorrentInput) {
+export async function upsertTorrentRecord(t: UpsertTorrentInput, insertOnly = false) {
   const result = await exec(
     `INSERT INTO torrents (
        info_hash, name, source, mode, save_path, delete_on_complete, cache_hours, expires_at,
-       media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose, pending_add
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+       media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose, pending_add, pending_ingest
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
      ON CONFLICT(info_hash) DO UPDATE SET
        name = excluded.name,
        purpose = excluded.purpose,
@@ -1939,10 +1962,11 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
        movie_id = COALESCE(excluded.movie_id, torrents.movie_id),
        file_paths = excluded.file_paths,
        pending_add = excluded.pending_add,
+       pending_ingest = excluded.pending_ingest,
        total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE torrents.total_bytes END,
        completed_at = COALESCE(excluded.completed_at, torrents.completed_at),
        seeding_stopped = MAX(torrents.seeding_stopped, excluded.seeding_stopped)
-     WHERE torrents.mode = excluded.mode`,
+     WHERE torrents.mode = excluded.mode AND $20 = 0`,
     [
       t.info_hash.toLowerCase(),
       t.name,
@@ -1962,12 +1986,30 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput) {
       t.seeding_stopped ? 1 : 0,
       t.purpose ?? 'media',
       json(t.pending_add),
+      t.pending_ingest ? 1 : 0,
+      insertOnly ? 1 : 0,
     ],
   );
-  if (result.rowsAffected === 0) {
+  if (!insertOnly && result.rowsAffected === 0) {
     throw new Error(t.mode === 'stream'
       ? 'This torrent is already in your downloads. Play it from Downloads or your library.'
       : 'This torrent is already a stream. Use Keep in Library in Torrents to save it permanently.');
+  }
+  if (result.rowsAffected && t.completed_at && t.file_paths.length) await refreshCompletedFiles(t.file_paths);
+}
+
+async function refreshCompletedFiles(paths: string[]) {
+  if (!paths.length) return;
+  const stats = await invoke<([number, number] | null)[]>('completed_file_stats', { paths });
+  const finished = paths.flatMap((path, index) => {
+    const stat = stats[index];
+    return stat && stat[0] > 0 ? [{ path, size: stat[0], mtime: stat[1] }] : [];
+  });
+  if (!finished.length) return;
+  const data = JSON.stringify(finished);
+  for (const table of ['movies', 'episodes']) {
+    await exec(`UPDATE ${table} SET file_mtime = value->>'mtime' FROM json_each($1)
+      WHERE file_path = value->>'path' AND file_size = value->>'size' AND file_mtime <> value->>'mtime'`, [data]);
   }
 }
 
@@ -1990,6 +2032,7 @@ export async function updateTorrentRecord(
     seeding_stopped: boolean;
     uploaded_total: number;
     pending_add: TorrentAddOptions | null;
+    pending_ingest: boolean;
     pending_move: boolean;
     deleting_files: boolean;
   }>,
@@ -2003,7 +2046,7 @@ export async function updateTorrentRecord(
     const val =
       k === 'file_paths' || k === 'pending_add'
         ? json(v)
-        : k === 'delete_on_complete' || k === 'seeding_stopped' || k === 'pending_move' || k === 'deleting_files'
+        : k === 'delete_on_complete' || k === 'seeding_stopped' || k === 'pending_move' || k === 'deleting_files' || k === 'pending_ingest'
           ? v
             ? 1
             : 0
@@ -2012,6 +2055,16 @@ export async function updateTorrentRecord(
     sets.push(`${k} = $${params.length}`);
   }
   const modeGuard = expectedMode ? ` AND mode = $${params.push(expectedMode)}` : '';
+  if (patch.completed_at) {
+    const paths = await select<{ path: string }[]>(`SELECT value AS path FROM torrents, json_each(torrents.file_paths)
+      WHERE info_hash = $1 AND completed_at IS NULL AND json_valid(file_paths) AND ($2 IS NULL OR mode = $2)`,
+      [infoHash.toLowerCase(), expectedMode ?? null]);
+    await refreshCompletedFiles(paths.map(({ path }) => path));
+    await exec(`DELETE FROM local_file_identity WHERE path IN (
+      SELECT value FROM torrents, json_each(torrents.file_paths)
+      WHERE info_hash = $1 AND completed_at IS NULL AND json_valid(file_paths) AND ($2 IS NULL OR mode = $2)
+    )`, [infoHash.toLowerCase(), expectedMode ?? null]);
+  }
   await exec(`UPDATE torrents SET ${sets.join(', ')} WHERE info_hash = $1${modeGuard}`, params);
 }
 
@@ -2030,20 +2083,30 @@ export async function findMovieIdByPath(filePath: string): Promise<number | null
  * files don't exist on disk until pieces arrive).
  */
 export async function getTorrentProtectedPaths(): Promise<Set<string>> {
+  return (await getTorrentScanPaths()).protectedPaths;
+}
+
+export async function getTorrentScanPaths() {
   const rows = await select<{ mode: string; completed_at: string | null; pending_move: number; file_paths: string }[]>(
     'SELECT mode, completed_at, pending_move, file_paths FROM torrents',
   );
-  const out = new Set<string>();
+  const protectedPaths = new Set<string>();
+  const completedDownloads = new Map<string, number>();
   for (const r of rows) {
     try {
       const list = JSON.parse(r.file_paths) as string[];
       if (!Array.isArray(list)) continue;
-      if (r.mode === 'stream' || r.completed_at == null || r.pending_move) for (const p of list) out.add(p);
+      if (r.mode === 'stream' || r.completed_at == null || r.pending_move) {
+        for (const path of list) protectedPaths.add(path);
+      } else {
+        const completed = Math.floor(Date.parse(r.completed_at) / 1000);
+        for (const path of list) completedDownloads.set(path, completed);
+      }
     } catch {
       /* ignore */
     }
   }
-  return out;
+  return { protectedPaths, completedDownloads };
 }
 
 /** File paths belonging to torrents whose download hasn't reached 100% yet (skip `media_probe`). */

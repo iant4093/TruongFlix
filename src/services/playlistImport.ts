@@ -284,14 +284,14 @@ export const norm = (s: string) =>
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
     .trim();
 
 /** A title's own name: no "(feat. …)", "[From …]", " - 2014 Remaster". */
 export function coreTitle(title: string) {
   const cut = title.search(/\s[-–—]\s|[([]|\s(?:feat|ft)\.?\s/i);
   const core = cut > 0 ? title.slice(0, cut) : title;
-  return norm(core) || norm(title);
+  return norm(core) || norm(title) || title.normalize('NFC').trim();
 }
 
 /** "KAROL G, Judeline & rusowsky" → each artist on their own. */

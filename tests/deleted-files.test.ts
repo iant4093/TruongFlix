@@ -66,6 +66,11 @@ function fakeRust() {
       }
       case 'scan_media_folders':
         return { files: [...disk.videos.values()].filter((f) => paths.some((r) => under(f.file_path, r))), unreadable: [] };
+      case 'completed_file_stats':
+        return paths.map((path) => {
+          const file = disk.videos.get(path);
+          return file ? [file.file_size, file.mtime] : null;
+        });
       case 'scan_file_identities':
         return paths.map((path) => {
           const track = disk.songs.get(path);
@@ -318,6 +323,21 @@ describe('music', () => {
 });
 
 describe('movies and TV', () => {
+  it('keeps unmatched shows from older libraries without merging different titles', async () => {
+    const db = await import('../src/services/db');
+    const { syntheticSeriesId } = await import('../src/services/parser');
+    const connection = await db.getDb();
+    await connection.execute("INSERT INTO tv_series (tmdb_id, title) VALUES (-1, '三体')");
+    const save = (title: string) => db.upsertSeries({
+      title, tmdb_id: syntheticSeriesId(title), year: null, overview: null, vote_average: null,
+      genres: [], cast_crew: [], poster_path: null, backdrop_path: null, logo_path: null,
+      number_of_seasons: 1, imdb_id: null,
+    }, null);
+    expect(await save('三体')).toBe(1);
+    expect(await save('鬼滅の刃')).not.toBe(1);
+    expect(await save('三体')).toBe(1);
+  });
+
   const ROOT = 'D:\\Videos';
   const moviePath = `${ROOT}\\Inception (2010)\\Inception.mkv`;
   const episodePaths = [1, 2].map((n) => `${ROOT}\\Severance\\Season 1\\Severance S01E0${n}.mkv`);
@@ -440,6 +460,48 @@ describe('movies and TV', () => {
     await scanner.runScan({ quiet: true });
     expect((await rows()).movies).toHaveLength(27);
     expect((await rows()).episodes).toHaveLength(2);
+  });
+
+  it.each(['active', 'previously completed'])('keeps the match and history of a %s torrent after its last pieces arrive', async (stage) => {
+    const { scanner, conn_ } = await setup();
+    const db = await import('../src/services/db');
+    const tmdb = await import('../src/services/tmdb');
+    const details = vi.spyOn(tmdb, 'getMovieDetails').mockImplementation(async (id) => ({
+      tmdb_id: id, title: 'Inception', year: 2010, original_title: null, tagline: null, overview: null, runtime: null,
+      vote_average: null, genres: [], cast_crew: [], poster_path: null, backdrop_path: null, logo_path: null, imdb_id: null,
+    }));
+    const match = vi.spyOn(tmdb, 'findMovie').mockResolvedValue(null);
+    try {
+      await conn_.execute("INSERT INTO torrents (info_hash, name, source, mode, save_path, file_paths, movie_id) VALUES ('abc', 'Inception', 'magnet:', 'download', $1, $2, 1)", [ROOT, JSON.stringify([moviePath])]);
+      const completed = new Date(10000).toISOString();
+      if (stage === 'active') {
+        disk.fingerprints.set(moviePath, 'partial');
+        disk.videos.set(moviePath, { ...video(moviePath), mtime: 8 });
+        await scanner.runScan({ quiet: true });
+        expect(details).not.toHaveBeenCalled();
+        expect(await conn_.select('SELECT mtime FROM local_file_identity WHERE path = $1', [moviePath])).toEqual([{ mtime: 7 }]);
+        disk.videos.set(moviePath, { ...video(moviePath), mtime: 9 });
+        await db.updateTorrentRecord('abc', { completed_at: completed });
+        expect(await conn_.select('SELECT file_mtime FROM movies WHERE id = 1')).toEqual([{ file_mtime: 9 }]);
+        expect(await conn_.select('SELECT mtime FROM local_file_identity WHERE path = $1', [moviePath])).toEqual([]);
+      } else {
+        await conn_.execute('UPDATE torrents SET completed_at = $1', [completed]);
+      }
+      disk.fingerprints.set(moviePath, 'finished');
+      disk.videos.set(moviePath, { ...video(moviePath), mtime: 9 });
+      await scanner.runScan({ quiet: true });
+      expect(await conn_.select('SELECT id, tmdb_id, file_mtime FROM movies WHERE file_path = $1', [moviePath])).toEqual([{ id: 1, tmdb_id: 27205, file_mtime: 9 }]);
+      expect(await conn_.select("SELECT progress_seconds FROM profile_state WHERE media_type = 'movie'")).toEqual([{ progress_seconds: 8800 }]);
+      expect(match).not.toHaveBeenCalled();
+      disk.fingerprints.set(moviePath, 'unrelated');
+      disk.videos.set(moviePath, { ...video(moviePath), mtime: 11 });
+      await scanner.runScan({ quiet: true });
+      expect(match).toHaveBeenCalled();
+      expect(await conn_.select("SELECT * FROM profile_state WHERE media_type = 'movie'")).toEqual([]);
+    } finally {
+      details.mockRestore();
+      match.mockRestore();
+    }
   });
 
   it('puts back files that come back as they were: match, progress and My List', async () => {

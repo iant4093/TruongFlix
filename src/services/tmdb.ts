@@ -231,7 +231,7 @@ const norm = (s: string) =>
     .toLowerCase()
     .normalize('NFKD')
     .replace(/&/g, 'and')
-    .replace(/[^a-z0-9]/g, '');
+    .replace(/[^\p{L}\p{N}]/gu, '');
 
 /** Highest-voted English PNG logo (the Netflix-style "ClearLogo"). */
 function pickLogo(logos: TmdbImage[] | undefined): string | null {

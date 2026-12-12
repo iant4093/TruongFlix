@@ -11,7 +11,7 @@ import { createReloadThrottle } from './libraryReload';
 import { runMusicScan } from './music';
 import { folderIds, heldRoots, knownFolders, rememberFolderIds } from './libraryRoots';
 import { imdbSyncDue, syncImdbRatings } from './imdb';
-import { guessSeasonEpisode, parseVideoFile, toRawFile } from './parser';
+import { guessSeasonEpisode, parseVideoFile, seriesTitleKey, syntheticSeriesId, toRawFile } from './parser';
 import * as tmdb from './tmdb';
 import type { SearchResult } from './tmdb';
 import { pairMoved } from '../lib/relink';
@@ -22,14 +22,6 @@ const RELOAD_INTERVAL_MS = 2000;
 // ---------------------------------------------------------------------------
 // Per-scan caches: 50 episodes of one show hit the series endpoint once.
 // ---------------------------------------------------------------------------
-
-const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-function syntheticSeriesId(title: string): number {
-  let h = 0;
-  for (const ch of normKey(title)) h = (h * 31 + ch.charCodeAt(0)) | 0;
-  return -((Math.abs(h) % 1_000_000_000) + 1);
-}
 
 function unmatchedMovie(title: string, year: number | null): MovieMetadata {
   return {
@@ -63,7 +55,7 @@ class ScanContext {
   }
 
   seriesDetails(title: string, year: number | null, knownTmdbId?: number): Promise<SeriesMetadata> {
-    const key = knownTmdbId ? `id:${knownTmdbId}` : `q:${normKey(title)}|${year ?? ''}`;
+    const key = knownTmdbId ? `id:${knownTmdbId}` : `q:${seriesTitleKey(title)}|${year ?? ''}`;
     let p = this.series.get(key);
     if (!p) {
       p = (async () => {
@@ -310,18 +302,18 @@ export async function runScan(opts: ScanOptions = {}) {
     const musicDirs = settings.music_directories ?? [];
     const inMusic = (path: string) => musicDirs.some((m) => isUnderAny(path, m));
     const walk = roots.length ? await invoke<{ files: RawVideoFile[]; unreadable: string[] }>('scan_media_folders', { paths: roots }) : { files: [], unreadable: [] };
-    const files = walk.files.filter((f) => !inMusic(f.file_path));
     if (walk.unreadable.length) console.warn('[scan] could not read', walk.unreadable.slice(0, 20));
     // Which folder each media folder is, to tell deleted files from a swapped or unmounted disk.
     const [ids, known] = await Promise.all([folderIds(roots), knownFolders()]);
 
-    setScan({ phase: 'diffing', message: `Found ${files.length} videos` });
     const scanMatchVersion = matchVersion;
-    const [index, hints, protectedTorrentPaths] = await Promise.all([
+    const [index, hints, { protectedPaths: protectedTorrentPaths, completedDownloads }] = await Promise.all([
       db.getFileIndex(),
       db.getMatchHints(),
-      db.getTorrentProtectedPaths(),
+      db.getTorrentScanPaths(),
     ]);
+    const files = walk.files.filter((f) => !inMusic(f.file_path) && !protectedTorrentPaths.has(f.file_path));
+    setScan({ phase: 'diffing', message: `Found ${files.length} videos` });
     const onDisk = new Set(files.map((f) => f.file_path));
 
     // Prune rows whose files vanished — but never for roots that are merely offline, nor for
@@ -351,7 +343,7 @@ export async function runScan(opts: ScanOptions = {}) {
     if (suspicious.length) console.warn('[scan] not removing titles from', suspicious);
     // Files moved or renamed since the last scan keep their entry (and watch history) at the new path.
     const eligible = new Set(judged);
-    const identities = await db.observeFileIdentities(files, eligible);
+    const identities = await db.observeFileIdentities(files, eligible, completedDownloads);
     const replaced = [...identities.replaced.keys()];
     if (replaced.length) {
       const movies = replaced.filter((path) => index.get(path)?.type === 'movie');

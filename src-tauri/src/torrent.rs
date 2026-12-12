@@ -1651,6 +1651,28 @@ impl TorrentManager {
         states
     }
 
+    pub(crate) async fn unfinished_audio_paths(&self) -> HashSet<PathBuf> {
+        let Some(session) = self.session.lock().await.clone() else { return HashSet::new() };
+        session.with_torrents(|torrents| {
+            let mut partial = HashSet::new();
+            for (_, handle) in torrents {
+                let _ = handle.with_metadata(|meta| {
+                    let mut progress = None;
+                    for (index, file) in meta.file_infos.iter().enumerate() {
+                        if file.attrs.padding || !crate::music::has_audio_extension(&file.relative_filename) {
+                            continue;
+                        }
+                        let bytes = progress.get_or_insert_with(|| handle.stats().file_progress);
+                        if bytes.get(index).copied().unwrap_or_default() < file.len {
+                            partial.insert(crate::music::audio_path_key(&handle.output_folder().join(&file.relative_filename)));
+                        }
+                    }
+                });
+            }
+            partial
+        })
+    }
+
     /// Unselected files may contain boundary pieces even though they were never downloaded in full.
     pub(crate) async fn unselected_video_lengths(&self) -> Vec<(PathBuf, u64)> {
         let Some(session) = self.session.lock().await.clone() else { return Vec::new() };
@@ -1940,8 +1962,13 @@ impl TorrentManager {
                     // from its files: it used to stay at "Error" until removed and added again.
                     let errored = h.with_state(|s| matches!(s, librqbit::ManagedTorrentState::Error(_)));
                     if h.is_paused() || errored {
+                        if errored && !tokio::fs::metadata(h.output_folder()).await.is_ok_and(|meta| meta.is_dir()) {
+                            return Err("Reconnect the download folder before resuming this torrent.".into());
+                        }
                         session.unpause(&h).await.map_err(|e| format!("{e:#}"))?;
                     }
+                } else {
+                    return Err("The saved transfer is unavailable. Reconnect its drive and restart TruongFlix or add it again.".into());
                 }
                 Ok(())
             }
@@ -2550,8 +2577,21 @@ pub async fn torrent_configure(
 /// finished ones seed). It used to start only when something new was added or streamed, so after
 /// a restart downloads sat at "Paused" with no way to resume them.
 #[tauri::command]
-pub async fn torrent_start(app: AppHandle) -> Result<Option<u16>, String> {
+pub async fn torrent_start(app: AppHandle, only_if_saved: Option<bool>) -> Result<Option<u16>, String> {
     let mgr = global_manager(&app)?;
+    if only_if_saved == Some(true) {
+        let path = mgr.app_data_dir.join("torrent-session/session.json");
+        match tokio::fs::read(path).await {
+            Ok(bytes) => {
+                let db: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                if !db["torrents"].as_object().is_some_and(|entries| !entries.is_empty()) {
+                    return Ok(None);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
     let session = mgr.ensure_session().await?;
     Ok(session.listen_addr().map(|a| a.port()))
 }
@@ -2742,6 +2782,52 @@ mod tests {
         let mgr = TorrentManager::new(root.path().to_path_buf());
         let error = mgr.inspect_source(path.to_str().unwrap()).await.unwrap_err();
         assert_eq!(error, TORRENT_METADATA_TOO_LARGE);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnected_transfer_can_resume_with_original_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = TorrentManager::new(root.path().to_path_buf());
+        let settings = TorrentEngineConfig {
+            enable_dht: false, enable_upnp: false, enable_lsd: false, disable_trackers: true,
+            ..Default::default()
+        };
+        manager.configure(settings.clone()).await.unwrap();
+        let session = manager.start_session(&settings, true).await.unwrap();
+        *manager.session.lock().await = Some(session.clone());
+        let source = root.path().join("collection.torrent");
+        let mut metadata = String::from("d4:infod5:filesl");
+        for index in 0..2 {
+            metadata.push_str(&format!("d6:lengthi1e4:pathl7:{index:03}.mkvee"));
+        }
+        metadata.push_str("e4:name10:collection12:piece lengthi16384e6:pieces20:00000000000000000000ee");
+        std::fs::write(&source, metadata).unwrap();
+        let added = manager.add_torrent(AddTorrentReq {
+            source: source.to_string_lossy().into_owned(),
+            is_stream: false,
+            output_folder: None, sub_folder: None, only_files: Some(vec![1]),
+            paused: true, initial_peers: None,
+        }, None).await.unwrap();
+        session.stop().await;
+        *manager.session.lock().await = None;
+        drop(session);
+        let offline = root.path().join("offline");
+        std::fs::rename(&added.output_folder, &offline).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        let restored = manager.start_session(&settings, true).await.unwrap();
+        *manager.session.lock().await = Some(restored.clone());
+        let failed = manager.list_torrents().await.pop().unwrap();
+        assert_eq!(failed.state, "error");
+        assert!(manager.action(&added.info_hash, "resume", None).await.is_err());
+        assert!(!Path::new(&added.output_folder).exists());
+        std::fs::rename(&offline, &added.output_folder).unwrap();
+        manager.action(&added.info_hash, "resume", None).await.unwrap();
+        let resumed = manager.list_torrents().await.pop().unwrap();
+        assert!(resumed.error.is_none());
+        assert_eq!(resumed.output_folder, added.output_folder);
+        assert!(!resumed.paused);
+        assert!(!resumed.files[0].included && resumed.files[1].included);
+        restored.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import * as db from '../src/services/db';
+import { initiateTorrent, recoverTorrentSession } from '../src/services/torrents';
 import { play } from '../src/services/player';
 import { canStreamTorrent, isMusicFolder, isMusicTorrent, pauseAllTorrents, playTorrentByHash, pollTorrents, reapExpiredStreams, removeTorrent, resolvePlayablePathOrStream, resumeAllTorrents } from '../src/services/torrents';
 import { useLibraryStore } from '../src/store/useLibraryStore';
@@ -8,6 +9,7 @@ import type { PlayerSession, TorrentRecord, TorrentStatus } from '../src/types/m
 import { movie, torrentRecord, torrentStatus } from './fixtures';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/path', () => ({ appDataDir: async () => '/app' }));
 vi.mock('../src/services/db');
 vi.mock('../src/services/enrich', () => ({ startBackgroundAnalysis: vi.fn() }));
 vi.mock('../src/services/player', () => ({ deferPlayback: () => () => true, play: vi.fn() }));
@@ -34,6 +36,41 @@ beforeEach(() => {
 });
 
 describe('torrent playback and completion', () => {
+  it('persists a new transfer before attempting library writes that could be interrupted', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'torrent_inspect') return { info_hash: record.info_hash } as never;
+      if (cmd === 'torrent_add') return live[0] as never;
+      return undefined as never;
+    });
+    vi.mocked(db.upsertMovie).mockRejectedValueOnce(new Error('Interrupted'));
+    await expect(initiateTorrent({
+      name: 'Sintel', source: record.source, destinationRoot: '/Movies', mode: 'download', cacheHours: 0,
+      match: null, fallbackKind: 'movie', fallbackTitle: 'Sintel', fallbackYear: null, deleteOnComplete: true,
+    })).rejects.toThrow('Interrupted');
+    expect(db.upsertTorrentRecord).toHaveBeenCalledWith(expect.objectContaining({
+      info_hash: record.info_hash, delete_on_complete: true, file_paths: [movie.file_path], pending_ingest: true,
+    }), true);
+  });
+
+  it('recovers untracked native downloads and streams even when no transfer rows survived', async () => {
+    vi.mocked(db.listTorrentRecords).mockResolvedValueOnce([]);
+    live.push(torrentStatus({ info_hash: 'abc456', output_folder: '/app/stream-cache/abc456' }));
+    await recoverTorrentSession();
+    expect(invoke).toHaveBeenCalledWith('torrent_start', { onlyIfSaved: true });
+    expect(db.upsertTorrentRecord).toHaveBeenCalledWith(expect.objectContaining({
+      info_hash: 'abc123', mode: 'download', media_kind: null, expires_at: null,
+    }), true);
+    expect(db.upsertTorrentRecord).toHaveBeenCalledWith(expect.objectContaining({
+      info_hash: 'abc456', mode: 'stream', expires_at: expect.any(String),
+    }), true);
+  });
+
+  it('finishes interrupted ingestion even when the transfer already protects those exact paths', async () => {
+    record.pending_ingest = 1;
+    await pollTorrents();
+    expect(db.upsertMovie).toHaveBeenCalledTimes(1);
+    expect(record.pending_ingest).toBe(0);
+  });
   it('pauses resolving magnets durably and resumes them without a native handle', async () => {
     record.file_paths = '[]';
     live = [torrentStatus({ state: 'resolving', finished: false, files: [] })];
@@ -201,6 +238,9 @@ describe('streaming only user-chosen streams', () => {
     setup();
     const [item] = await pollTorrents();
     expect(canStreamTorrent(item)).toBe(expected);
+    const { incompleteFiles, blockedDownloads } = useLibraryStore.getState();
+    expect(incompleteFiles.has(movie.file_path)).toBe(!item.finished);
+    expect(blockedDownloads.has(movie.file_path)).toBe(!item.finished && !expected);
   });
 
   it('refuses to stream an unfinished download from its transfer', async () => {

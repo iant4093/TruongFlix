@@ -28,6 +28,7 @@ it('preserves each destination when a duplicate torrent is added in a different 
       total_bytes: 100,
     };
     await upsertTorrentRecord(download);
+    await upsertTorrentRecord({ ...download, file_paths: [], save_path: '/other' }, true);
     await expect(upsertTorrentRecord({
       ...download,
       mode: 'stream',

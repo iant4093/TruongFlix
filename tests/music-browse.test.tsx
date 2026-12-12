@@ -79,6 +79,15 @@ it('clean and explicit releases of the same album appear once, as the explicit o
   expect(list.map((a) => a.id)).toEqual(['explicit', 'other']);
 });
 
+it('keeps distinct albums and artists written in non-Latin scripts', () => {
+  const albums = [
+    album('a', { title: '春', artist: '青空' }),
+    album('b', { title: '夏', artist: '青空' }),
+    album('c', { title: '春', artist: '月光' }),
+  ];
+  expect(uniqueAlbums(albums)).toEqual(albums);
+});
+
 it('genres show only when enough charting music fills them', () => {
   const pool = [
     ...Array.from({ length: 6 }, (_, i) => album(`h${i}`, { genres: ['Hip-Hop/Rap'] })),

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { BuiltinPlayerState, PlayTarget } from '../src/types/media';
 import { movie } from './fixtures';
+import { recordProgress } from '../src/services/db';
 
 const handlers = new Map<string, (e: { payload: unknown }) => void>();
 const fullscreenCalls: boolean[] = [];
@@ -23,7 +24,7 @@ vi.mock('../src/services/limits', () => ({
   startLimitWatch: vi.fn(),
 }));
 
-const { disposePlayerEvents, initPlayerEvents, openCurrentInVlc, playBuiltin, playInVlc, toggleFullscreen, videoShowing } = await import('../src/services/player');
+const { closeBuiltin, disposePlayerEvents, initPlayerEvents, openCurrentInVlc, playBuiltin, playInVlc, toggleFullscreen, videoShowing } = await import('../src/services/player');
 const { createResizeSettle, resizeSettle, SETTLE_FIRST_RESIZE_MS, SETTLE_MAX_MS, SETTLE_QUIET_MS } = await import('../src/services/resizeSettle');
 
 const target: PlayTarget = { type: 'movie', id: movie.id, filePath: movie.file_path, startTime: 0, label: 'Sintel' };
@@ -77,6 +78,62 @@ describe('the page over the video at playback start', () => {
     expect(videoShowing({ loaded: true, rendered: false, time: 0 })).toBe(false);
     expect(videoShowing({ loaded: true, rendered: true, time: 0 })).toBe(true);
     expect(videoShowing({ loaded: true, time: 3 })).toBe(true);
+  });
+
+  it('dates a paused position by its last seek even if another device finishes before close', async () => {
+    vi.useFakeTimers();
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    useLibraryStore.setState({ reload: vi.fn(async () => {}) });
+    await playBuiltin(target);
+    const paused = (time: number) => handlers.get('player-state')!({ payload: state({ loaded: true, paused: true, time, duration: 300 }) });
+    paused(60);
+    vi.setSystemTime(Date.now() + 500);
+    const seekTime = Date.now();
+    paused(90);
+    vi.setSystemTime(seekTime + 60000);
+    paused(90);
+    await closeBuiltin();
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 90, 300, undefined, seekTime);
+  });
+
+  it('keeps the original position timestamp across repeated VLC polls and exit', async () => {
+    vi.useFakeTimers();
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    useLibraryStore.setState({ reload: vi.fn(async () => {}) });
+    await playInVlc(target);
+    const launch = vi.mocked(invoke).mock.calls.find(([command]) => command === 'launch_vlc')?.[1] as { launchId: number };
+    const payload = { launch_id: launch.launchId, media_type: 'movie', media_id: movie.id, time: 60, length: 300, paused: true };
+    const at = Date.now();
+    await handlers.get('vlc-progress')!({ payload });
+    vi.setSystemTime(at + 60000);
+    await handlers.get('vlc-progress')!({ payload });
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 60, 300, undefined, at);
+    await handlers.get('vlc-exited')!({ payload: { ...payload, final_time: 60 } });
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 60, 300, undefined, at);
+  });
+
+  it('does not date a paused TV position by the time the cast was stopped', async () => {
+    const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
+    await initCastEvents();
+    vi.useFakeTimers();
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    useLibraryStore.setState({ movies: [{ ...movie, duration_seconds: 300 }], reload: vi.fn(async () => {}) });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'stream_register') return 'cast-token';
+      if (command === 'stream_url') return { offset: 0, url: '/video.mp4' };
+    });
+    await castTo({ id: 'tv', name: 'TV', kind: 'dlna', host: 'tv.local', port: 80, model: null, av_transport: null, rendering: null }, target);
+    const launch = vi.mocked(invoke).mock.calls.find(([command]) => command === 'cast_start')?.[1] as { castId: number };
+    const paused = (time: number) => handlers.get('cast-status')!({ payload: { cast_id: launch.castId, state: 'paused', time } });
+    paused(60);
+    vi.setSystemTime(Date.now() + 500);
+    const at = Date.now();
+    paused(90);
+    vi.setSystemTime(at + 60000);
+    paused(90);
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 90, 300, undefined, at);
+    await stopCasting();
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 90, 300, undefined, at);
   });
 
   it('cancels a VLC handoff when the profile changes while the built-in player closes', async () => {

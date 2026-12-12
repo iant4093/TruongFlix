@@ -1335,16 +1335,23 @@ impl Session {
 
         let _permit = self.spawner.semaphore().acquire_owned().await?;
 
-        let (managed_torrent, metadata) = {
+        let (id, managed_torrent, metadata) = {
             let mut g = self.db.write();
             if let Some((id, handle)) = g.torrents.iter().find_map(|(eid, t)| {
-                if t.info_hash() == info_hash || *eid == id {
+                if t.info_hash() == info_hash {
                     Some((*eid, t.clone()))
                 } else {
                     None
                 }
             }) {
                 return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+            }
+            let mut id = id;
+            while g.torrents.contains_key(&id) {
+                if opts.preferred_id.is_some() {
+                    bail!("saved torrent ID already in use");
+                }
+                id = id.checked_add(1).context("torrent IDs exhausted")?;
             }
 
             let span = debug_span!(parent: self.rs(), "torrent", id);
@@ -1377,18 +1384,23 @@ impl Session {
                 sequential: std::sync::atomic::AtomicBool::new(opts.sequential.unwrap_or(true)),
             });
 
-            let initializing = Arc::new(TorrentStateInitializing::new(
-                minfo.clone(),
-                metadata.clone(),
-                only_files.clone(),
-                self.spawner
-                    .block_in_place(|| minfo.storage_factory.create_and_init(&minfo, &metadata))?,
-                false,
-            ));
+            let storage = self.spawner.block_in_place(|| {
+                if opts.preferred_id.is_some() && !minfo.options.output_folder.is_dir() {
+                    bail!("Reconnect the download folder and retry: {}", minfo.options.output_folder.display());
+                }
+                minfo.storage_factory.create_and_init(&minfo, &metadata)
+            });
+            let state = match storage {
+                Ok(storage) => ManagedTorrentState::Initializing(Arc::new(TorrentStateInitializing::new(
+                    minfo.clone(), metadata.clone(), only_files.clone(), storage, false,
+                ))),
+                Err(error) if opts.preferred_id.is_some() => ManagedTorrentState::Error(error),
+                Err(error) => return Err(error),
+            };
             let handle = Arc::new(ManagedTorrent {
                 locked: RwLock::new(ManagedTorrentLocked {
                     paused: opts.paused,
-                    state: ManagedTorrentState::Initializing(initializing),
+                    state,
                     only_files,
                 }),
                 state_change_notify: Notify::new(),
@@ -1397,8 +1409,12 @@ impl Session {
             });
 
             g.add_torrent(handle.clone(), id);
-            (handle, metadata)
+            (id, handle, metadata)
         };
+
+        if managed_torrent.with_state(|state| matches!(state, ManagedTorrentState::Error(_))) {
+            return Ok(AddTorrentResponse::Added(id, managed_torrent));
+        }
 
         if let Some(p) = self.persistence.as_ref()
             && let Err(e) = p.store(id, &managed_torrent).await
