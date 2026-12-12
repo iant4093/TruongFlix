@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { BuiltinPlayerState, PlayTarget } from '../src/types/media';
 import { movie } from './fixtures';
-import { recordProgress } from '../src/services/db';
+import { logWatchTime, recordProgress } from '../src/services/db';
 
 const handlers = new Map<string, (e: { payload: unknown }) => void>();
 const fullscreenCalls: boolean[] = [];
@@ -78,6 +78,21 @@ describe('the page over the video at playback start', () => {
     expect(videoShowing({ loaded: true, rendered: false, time: 0 })).toBe(false);
     expect(videoShowing({ loaded: true, rendered: true, time: 0 })).toBe(true);
     expect(videoShowing({ loaded: true, time: 3 })).toBe(true);
+  });
+
+  it.each([0.5, 2])('counts real viewing seconds at %s× speed without changing the resume point', async (speed) => {
+    vi.useFakeTimers();
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    vi.mocked(logWatchTime).mockResolvedValue(undefined);
+    useLibraryStore.setState({ reload: vi.fn(async () => {}) });
+    await playBuiltin(target);
+    const playAt = (time: number) => handlers.get('player-state')!({ payload: state({ loaded: true, time, speed, duration: 300 }) });
+    playAt(60);
+    vi.setSystemTime(Date.now() + 6000);
+    playAt(60 + 6 * speed);
+    await closeBuiltin();
+    expect(logWatchTime).toHaveBeenCalledWith('movie', movie.id, 6, expect.anything(), undefined);
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 60 + 6 * speed, 300, undefined, expect.any(Number));
   });
 
   it('dates a paused position by its last seek even if another device finishes before close', async () => {

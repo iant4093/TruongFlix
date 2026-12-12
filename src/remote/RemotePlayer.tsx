@@ -95,7 +95,7 @@ export default function RemotePlayer({
   /** Where playback last was (seconds into the title), for saving after the video element is gone. */
   const lastPos = useRef<number | null>(null);
   const positionChangedAt = useRef<number | null>(null);
-  const lastOfflineReport = useRef<{ load: number; position: number } | null>(null);
+  const acknowledgedPosition = useRef<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [time, setTime] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
@@ -406,6 +406,7 @@ export default function RemotePlayer({
     setStream(null);
     lastPos.current = null;
     positionChangedAt.current = null;
+    acknowledgedPosition.current = null;
     watched.current = { last: 0, total: 0, acknowledged: 0 };
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
@@ -488,9 +489,15 @@ export default function RemotePlayer({
       const cur = inCredits ? duration : position;
       const mediaVersion = offline?.mediaVersion ?? stream.mediaVersion;
       const generation = who.profile.generation;
-      const last = lastOfflineReport.current;
-      const unchanged = !!offline && (positionChangedAt.current == null || (last?.load === load && Math.abs(last.position - cur) < 1));
-      const positionAt = offline ? positionChangedAt.current ?? undefined : undefined;
+      // A failed final stream report is replayed without its session. The host can no
+      // longer recognize a paused heartbeat, so never queue an acknowledged position
+      // or stamp it with the time the tab was closed.
+      const last = acknowledgedPosition.current;
+      const unchanged = !inCredits && ((last != null && Math.abs(last - cur) < 1)
+        || (positionChangedAt.current == null && (offline != null || Math.abs(stream.start - cur) < 1)));
+      const observedAt = inCredits || lastPos.current == null || Math.abs(lastPos.current - cur) >= 1
+        ? at : positionChangedAt.current ?? at;
+      const positionAt = offline ? observedAt : undefined;
       if (offline) void savePosition(offline, cur).catch(() => {});
       const stopPlayback = (message: string) => {
         if (final || !mounted.current || leaving.current || load !== loadSeq.current || token !== streamToken.current) return;
@@ -515,9 +522,9 @@ export default function RemotePlayer({
       });
       // Saved copies keep their place for the PC until it can be reached again.
       if ((offline || final) && !unchanged && !res && !denied && generation && mediaVersion) {
-        void queueProgress({ generation, mediaVersion, sourceVersion: offline?.sourceVersion, profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, positionAt ?? at);
+        void queueProgress({ generation, mediaVersion, sourceVersion: offline?.sourceVersion, profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, observedAt);
       }
-      if (offline && res && !res.blocked && load === loadSeq.current) lastOfflineReport.current = { load, position: cur };
+      if (res && !res.blocked && load === loadSeq.current) acknowledgedPosition.current = cur;
       if (res) viewing.acknowledged = Math.max(viewing.acknowledged, totalWatched);
       if (res?.blocked) stopPlayback(res.blocked);
       else if (res?.token) {
@@ -864,7 +871,8 @@ export default function RemotePlayer({
           const dt = t - watched.current.last;
           if (dt > 0 && dt < 2.5 && !el.paused && !el.seeking) watched.current.total += dt / el.playbackRate;
           watched.current.last = t;
-          if (lastPos.current != null && Math.abs(lastPos.current - offset - t) > 0.001) positionChangedAt.current = Date.now();
+          const previous = lastPos.current ?? stream?.start;
+          if (previous != null && Math.abs(previous - offset - t) > 0.001) positionChangedAt.current = Date.now();
           lastPos.current = offset + t;
           setTime(t);
           if (el.buffered.length) setBufferedEnd(el.buffered.end(el.buffered.length - 1));

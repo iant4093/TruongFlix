@@ -2,10 +2,11 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import RemotePlayer from '../src/remote/RemotePlayer';
 import { api } from '../src/remote/api';
+import { queueProgress } from '../src/remote/offline';
 
-vi.mock('../src/remote/api', () => ({ api: vi.fn() }));
+vi.mock('../src/remote/api', async (original) => ({ ...await original<typeof import('../src/remote/api')>(), api: vi.fn() }));
 vi.mock('../src/remote/WatchTogether', () => ({ default: () => null }));
-vi.mock('../src/remote/offline', () => ({}));
+vi.mock('../src/remote/offline', () => ({ queueProgress: vi.fn() }));
 vi.mock('../src/music/player', () => ({ setVideoOwnsMediaSession: vi.fn() }));
 
 beforeEach(() => {
@@ -74,6 +75,40 @@ it('keeps autoplay denial recoverable but closes a broken native stream exactly 
   fireEvent.click(screen.getByText('Back'));
   expect(onExit).toHaveBeenCalledOnce();
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['/play', '/progress', '/stop']);
+});
+
+it.each([true, false])('does not date a paused browser position by the time Wi-Fi is lost (saved: %s)', async (saved) => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  let online = saved;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/play') return {
+      token: 'movie', url: '/movie.mp4', offset: 0, duration: 1200, title: 'Movie', start: 0,
+      mediaVersion: 'version', chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+    };
+    if (!online) throw new Error('Connection lost');
+    return {};
+  });
+  const { container, unmount } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false, generation: 'library' } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  const video = container.querySelector('video')!;
+  fireEvent.timeUpdate(video);
+  video.currentTime = 75;
+  const positionAt = Date.now();
+  fireEvent.timeUpdate(video);
+  fireEvent.pause(video);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  online = false;
+  // Another device can finish the film in the meantime.
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  unmount();
+  await vi.advanceTimersByTimeAsync(1);
+  if (saved) expect(queueProgress).not.toHaveBeenCalled();
+  else expect(queueProgress).toHaveBeenCalledWith(expect.objectContaining({ time: 75 }), positionAt);
 });
 
 it('reloads a failed HLS playlist before giving up and releasing the stream', async () => {

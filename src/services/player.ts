@@ -286,9 +286,10 @@ let pendingSeconds = 0;
 function countWatchTime(type: PlayableType, id: number, time: number, speed = 1) {
   const now = Date.now();
   if (tick && tick.type === type && tick.id === id) {
-    const dt = time - tick.time;
+    // Resume points use video time. Daily limits and viewing history use time spent watching.
+    const elapsed = (time - tick.time) / (speed > 0 ? speed : 1);
     const wall = (now - tick.wall) / 1000;
-    if (dt > 0 && dt <= wall * Math.max(speed, 1) + 2 && dt < 60) pendingSeconds += dt;
+    if (elapsed > 0 && elapsed <= wall + 2 && elapsed < 60) pendingSeconds += elapsed;
   } else {
     void flushWatchTime();
   }
