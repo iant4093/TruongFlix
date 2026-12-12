@@ -64,13 +64,47 @@ it('keeps each profile’s latest watch state when a duplicate movie or episode 
     await db.recordProgress('episode', 1, 99, 100, 2, 1000);
     await db.recordProgress('episode', 2, 45, 100, 2, 2000);
     await db.recordProgress('movie', 1, 51, 100, 1, 1000);
+    // The second version was added after this profile saved the first to My List.
+    await conn.execute("INSERT INTO profile_state (profile_id,media_type,media_id,my_list) VALUES(2,'movie',1,1)");
+    await db.recordProgress('movie', 2, 64, 100, 2, 2000);
     await db.deleteMediaPaths([], ['/cache']);
     await db.removeLibraryRows([1], []);
     expect(await conn.select("SELECT profile_id, media_type, media_id, watched, progress_seconds FROM profile_state WHERE media_type != 'tv' ORDER BY profile_id,media_type")).toEqual([
       { profile_id: 1, media_type: 'episode', media_id: 2, watched: 1, progress_seconds: 0 },
       { profile_id: 1, media_type: 'movie', media_id: 2, watched: 0, progress_seconds: 51 },
       { profile_id: 2, media_type: 'episode', media_id: 2, watched: 0, progress_seconds: 45 },
+      { profile_id: 2, media_type: 'movie', media_id: 2, watched: 0, progress_seconds: 64 },
     ]);
+    expect((await db.loadLibrary(2)).movies[0].my_list).toBe(1);
+  } finally {
+    sqlite.raw.close();
+  }
+});
+
+it('updates a long show together and rolls back a failed season change', async () => {
+  vi.resetModules();
+  const sqlite = memoryDb();
+  try {
+    const { default: Database } = await import('@tauri-apps/plugin-sql');
+    vi.mocked(Database.load).mockResolvedValue(sqlite as never);
+    const db = await import('../src/services/db');
+    const conn = await db.getDb();
+    db.setActiveProfile(1);
+    await conn.execute("INSERT INTO tv_series (id, tmdb_id, title) VALUES (1, 1, 'Show')");
+    await conn.execute(`WITH RECURSIVE eps(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM eps WHERE n < 1200)
+      INSERT INTO episodes (id, series_id, file_path, raw_filename, file_mtime, season_number, episode_number, title)
+      SELECT n,1,'/Show/' || n,'e',1,1,n,'Episode' FROM eps`);
+    const ids = Array.from({length: 1200}, (_, i) => i + 1);
+    const count = () => conn.select("SELECT COUNT(*) AS n FROM profile_state WHERE profile_id=1 AND media_type='episode' AND watched=1");
+    await db.setEpisodesWatched(ids, true);
+    expect(await count()).toEqual([{ n: 1200 }]);
+    expect(await conn.select("SELECT media_id FROM profile_state WHERE media_type='tv' AND last_watched_at IS NOT NULL")).toEqual([{ media_id: 1 }]);
+    sqlite.raw.exec("CREATE TRIGGER interrupt BEFORE UPDATE ON profile_state WHEN OLD.media_id=601 BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+    await expect(db.setEpisodesWatched(ids, false)).rejects.toThrow('interrupted');
+    expect(await count()).toEqual([{ n: 1200 }]);
+    sqlite.raw.exec("DROP TRIGGER interrupt");
+    await db.setEpisodesWatched(ids, false);
+    expect(await count()).toEqual([{ n: 0 }]);
   } finally {
     sqlite.raw.close();
   }

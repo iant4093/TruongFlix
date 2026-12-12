@@ -180,7 +180,7 @@ fn organize_root(root: &Path, out: &mut OrganizeResult) {
             out.errors.push(format!("{}: {e}", s(&video)));
             continue;
         }
-        if let Err(e) = std::fs::rename(&video, &dest) {
+        if let Err(e) = rename_exclusive(&video, &dest) {
             out.errors.push(format!("{}: {e}", s(&video)));
             if created {
                 let _ = std::fs::remove_dir(&target_dir);
@@ -190,7 +190,7 @@ fn organize_root(root: &Path, out: &mut OrganizeResult) {
         out.moved.push(FileMove { from: s(&video), to: s(&dest) });
         for side in sidecars.get(&video).into_iter().flatten() {
             let side_dest = target_dir.join(side.file_name().unwrap());
-            if !side_dest.exists() && std::fs::rename(side, &side_dest).is_ok() {
+            if rename_exclusive(side, &side_dest).is_ok() {
                 out.moved.push(FileMove { from: s(side), to: s(&side_dest) });
             }
         }
@@ -1153,7 +1153,9 @@ fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[Pa
     for (index, FileMove { from, to }) in items.iter().enumerate() {
         let (original, trashed) = (Path::new(from), Path::new(to));
         let receipt_path = entry.join(format!(".restored-{index}.json"));
-        if !trashed.exists() {
+        // Only a definite missing path can be skipped. The caller purges the entry
+        // after a successful restore, so a transient I/O error must leave it retryable.
+        if !trashed.try_exists().map_err(|e| format!("Couldn’t check “{to}”: {e}"))? {
             if let Some(current) = restore_identity(original) {
                 let receipt = std::fs::File::open(&receipt_path).ok()
                     .and_then(|file| serde_json::from_reader::<_, RestoreReceipt>(file).ok());
@@ -1163,7 +1165,7 @@ fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[Pa
             }
             continue;
         }
-        if original.exists() {
+        if original.try_exists().map_err(|e| format!("Couldn’t check “{from}”: {e}"))? {
             conflicts.push(from.clone());
             continue;
         }
@@ -1180,7 +1182,13 @@ fn restore_trash_inner(entry_dir: &str, items: &[FileMove], allowed: Option<&[Pa
             };
             save().map_err(|e| format!("Couldn’t save restore progress: {e}"))?;
         }
-        std::fs::rename(trashed, original).map_err(|e| format!("Couldn’t restore “{from}”: {e}"))?;
+        if let Err(error) = rename_exclusive(trashed, original) {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                conflicts.push(from.clone());
+                continue;
+            }
+            return Err(format!("Couldn’t restore “{from}”: {error}"));
+        }
         restored_items.push(from.clone());
         verified_items.push(from.clone());
     }
@@ -1517,6 +1525,33 @@ mod tests {
         assert_eq!(undo.errors.len(), 1);
         assert_eq!(fs::read(&to).unwrap(), b"replaced");
         assert!(!from.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_preserves_a_destination_link_and_keeps_unreadable_items_retryable() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("restore-interrupted");
+        let video = root.join("Film.mkv");
+        touch(&video, 10);
+        let entry = trash_paths(&[video.clone()], &root, true).unwrap();
+        let stored = Path::new(&entry.items[0].to);
+        symlink(root.join("offline"), &video).unwrap();
+        let result = restore_trash_inner(&entry.entry_dir, &entry.items, None).unwrap();
+        assert_eq!(result.conflicts, [s(&video)]);
+        assert!(video.is_symlink() && stored.exists());
+        fs::remove_file(&video).unwrap();
+
+        // A broken intermediate path makes metadata fail with NotADirectory, not NotFound.
+        let slot = stored.parent().unwrap();
+        let parked = slot.with_extension("saved");
+        fs::rename(slot, &parked).unwrap();
+        touch(slot, 1);
+        assert!(restore_trash_inner(&entry.entry_dir, &entry.items, None).is_err());
+        fs::remove_file(slot).unwrap();
+        fs::rename(parked, slot).unwrap();
+        assert_eq!(restore_trash_inner(&entry.entry_dir, &entry.items, None).unwrap().restored, 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

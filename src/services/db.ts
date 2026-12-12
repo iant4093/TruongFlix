@@ -1260,6 +1260,12 @@ async function removeCopies(table: 'movies' | 'episodes', column: 'file_path' | 
   const type = table === 'movies' ? 'movie' : 'episode';
   const same = table === 'movies' ? 'dest.tmdb_id = src.tmdb_id'
     : 'dest.series_id = src.series_id AND dest.season_number = src.season_number AND dest.episode_number = src.episode_number';
+  // A version added after "My List" was set can have newer progress but no list flag.
+  // Preserve membership independently of which copy has the newest viewing decision.
+  const newer = `COALESCE(excluded.watch_changed_at, excluded.last_watched_at, '') >
+                 COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '')`;
+  const watchFields = ['progress_seconds', 'duration_seconds', 'watched', 'last_watched_at', 'watch_changed_at']
+    .map((key) => `${key} = CASE WHEN ${newer} THEN excluded.${key} ELSE profile_state.${key} END`).join(', ');
   for (const batch of chunks<string | number>(keys)) {
     const params = placeholders(batch.length);
     await exec(
@@ -1269,11 +1275,8 @@ async function removeCopies(table: 'movies' | 'episodes', column: 'file_path' | 
        JOIN profile_state ps ON ps.media_type = '${type}' AND ps.media_id = src.id
        WHERE src.${column} IN (${params}) AND dest.${column} NOT IN (${params})
        ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
-         progress_seconds = excluded.progress_seconds, duration_seconds = excluded.duration_seconds,
-         watched = excluded.watched, last_watched_at = excluded.last_watched_at, watch_changed_at = excluded.watch_changed_at,
-         my_list = MAX(profile_state.my_list, excluded.my_list)
-       WHERE COALESCE(excluded.watch_changed_at, excluded.last_watched_at, '') >
-             COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '')`, batch,
+         ${watchFields}, my_list = MAX(profile_state.my_list, excluded.my_list)
+       WHERE ${newer} OR excluded.my_list > profile_state.my_list`, batch,
     );
     await exec(`DELETE FROM ${table} WHERE ${column} IN (${params})`, batch);
   }
@@ -1600,16 +1603,31 @@ export async function setSegments(table: 'movies' | 'episodes', id: number, segm
 export async function setEpisodesWatched(ids: number[], watched: boolean) {
   const profile = activeProfile;
   const changedAt = watchTimestamp(Date.now());
-  let appliedId: number | undefined;
-  for (const id of ids) {
-    const applied = await upsertState('episode', id, {
-      watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? changedAt : null, watch_changed_at: changedAt,
-    }, profile, 'manual');
-    if (applied) appliedId = id;
-  }
-  if (watched && appliedId !== undefined) {
-    const series = await seriesOf(appliedId);
-    if (series != null) await upsertState('tv', series, { last_watched_at: changedAt, watch_changed_at: changedAt }, profile, 'manual');
+  if (!ids.length) return;
+  // One SQLite statement for the whole selection, including shows beyond the bind limit.
+  // An interrupted write must not clear the resume points for just half a season.
+  const selection = JSON.stringify(ids);
+  const result = await exec(
+    `INSERT INTO profile_state (profile_id, media_type, media_id, watched, progress_seconds, last_watched_at, watch_changed_at)
+     SELECT $1, 'episode', id, $2, 0, CASE WHEN $2 = 1 THEN $3 END, $3
+     FROM episodes WHERE id IN (SELECT value FROM json_each($4))
+     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
+       watched = excluded.watched, progress_seconds = 0, last_watched_at = excluded.last_watched_at,
+       watch_changed_at = excluded.watch_changed_at
+     WHERE COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '') <= excluded.watch_changed_at`,
+    [profile, watched ? 1 : 0, changedAt, selection],
+  );
+  if (watched && result.rowsAffected) {
+    await exec(
+      `INSERT INTO profile_state (profile_id, media_type, media_id, last_watched_at, watch_changed_at)
+       SELECT DISTINCT $1, 'tv', e.series_id, $2, $2 FROM episodes e
+       JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'episode' AND ps.media_id = e.id
+       WHERE e.id IN (SELECT value FROM json_each($3)) AND ps.watch_changed_at = $2 AND ps.watched = 1
+       ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
+         last_watched_at = excluded.last_watched_at, watch_changed_at = excluded.watch_changed_at
+       WHERE COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '') <= excluded.watch_changed_at`,
+      [profile, changedAt, selection],
+    );
   }
 }
 
