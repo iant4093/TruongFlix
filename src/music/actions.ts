@@ -116,8 +116,16 @@ export async function setPlaylistTracks(id: number, trackIds: number[], expected
 }
 
 export async function addToPlaylist(id: number, trackIds: number[]) {
+  const host = api();
+  const before = useMusicPlayer.getState().library?.playlists.find((p) => p.id === id)?.trackIds;
+  await host.addToPlaylist(id, trackIds);
+  if (useMusicPlayer.getState().api !== host) return;
+  // A library refresh or a second edit may already include this addition.
+  if (useMusicPlayer.getState().library?.playlists.find((p) => p.id === id)?.trackIds !== before) {
+    await loadMusicLibrary(true);
+    return;
+  }
   setPlaylists((list) => list.map((p) => (p.id === id ? touch(p, { trackIds: [...p.trackIds, ...trackIds] }) : p)).sort((a, b) => b.updatedAt - a.updatedAt));
-  await api().addToPlaylist(id, trackIds);
 }
 
 function setPins(update: (pins: MusicPin[]) => MusicPin[]) {

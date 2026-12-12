@@ -85,6 +85,8 @@ let countedTrack: number | null = null;
 let lastTick = 0;
 let retried = false;
 let playbackIntent = 0;
+// A stream request may still be waiting for a NAS when the user starts a video.
+let pausedByRequest = false;
 let failedLoad = -1;
 let unlocked = false;
 let silentUrl: string | null = null;
@@ -259,6 +261,9 @@ function maybePreload() {
 
 async function load(item: Q.QueueItem | null, autoplay: boolean, startAt = 0) {
   const seq = ++loadSeq;
+  const intent = playbackIntent;
+  const current = () => seq === loadSeq && intent === playbackIntent;
+  pausedByRequest = !autoplay;
   const track = item ? get().byId.get(item.id) ?? null : null;
   const prev = activeSlot();
   reportListened();
@@ -284,7 +289,7 @@ async function load(item: Q.QueueItem | null, autoplay: boolean, startAt = 0) {
     const el = spare.el;
     if (startAt) el.currentTime = startAt;
     else if (el.currentTime) el.currentTime = 0;
-    if (autoplay) await el.play().catch((e) => seq === loadSeq && set({ playing: false, loading: false, error: e?.name === 'NotAllowedError' ? null : 'This song couldn’t be played' }));
+    if (autoplay) await el.play().catch((e) => current() && set({ playing: false, loading: false, error: e?.name === 'NotAllowedError' ? null : 'This song couldn’t be played' }));
     else set({ loading: false });
     return;
   }
@@ -297,21 +302,22 @@ async function load(item: Q.QueueItem | null, autoplay: boolean, startAt = 0) {
   try {
     url = await urlFor(track);
   } catch (e) {
-    if (seq === loadSeq) set({ loading: false, playing: false, error: e instanceof Error ? e.message : String(e) });
+    if (current()) set({ loading: false, playing: false, error: e instanceof Error ? e.message : String(e) });
     return;
   }
-  if (seq !== loadSeq) return;
+  if (!current()) return;
   const slot = activeSlot();
   slot.key = item.key;
   slot.trackId = track.id;
   slot.url = url;
   slot.el.src = url;
   if (startAt) slot.el.currentTime = startAt;
-  if (autoplay) await slot.el.play().catch((e) => seq === loadSeq && set({ playing: false, loading: false, error: e?.name === 'NotAllowedError' ? null : 'This song couldn’t be played' }));
+  if (autoplay) await slot.el.play().catch((e) => current() && set({ playing: false, loading: false, error: e?.name === 'NotAllowedError' ? null : 'This song couldn’t be played' }));
   else set({ loading: false });
 }
 
 function onEnded() {
+  if (pausedByRequest) return;
   const { queue } = get();
   const n = Q.next(queue, true);
   if (!n) {
@@ -337,6 +343,7 @@ function onEnded() {
 }
 
 function onError() {
+  if (pausedByRequest) return;
   const { track } = get();
   const seq = loadSeq;
   const intent = playbackIntent;
@@ -518,12 +525,14 @@ export function toggle() {
 
 export function pause() {
   playbackIntent++;
-  activeSlot().el.pause();
-  set({ playing: false });
+  pausedByRequest = true;
+  slots?.[active].el.pause();
+  set({ playing: false, loading: false });
 }
 
 export function resume() {
   const intent = ++playbackIntent;
+  pausedByRequest = false;
   unlock();
   const { track, queue } = get();
   const slot = activeSlot();
@@ -532,7 +541,7 @@ export function resume() {
     if (item) void load(item, true);
     return;
   }
-  if (!slot.key || slot.trackId !== track.id || !slot.el.src || slot.el.src === silentUrl || failedLoad === loadSeq) {
+  if (!slot.key || slot.trackId !== track.id || !slot.el.src || slot.el.error || slot.el.src === silentUrl || failedLoad === loadSeq) {
     void load(Q.current(queue), true, get().time);
     return;
   }

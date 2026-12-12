@@ -147,10 +147,11 @@ export function retain(q: QueueState, exists: (id: number) => boolean): QueueSta
   const playing = q.items[q.index];
   const items = q.items.filter((i) => i === playing || exists(i.id));
   if (items.length === q.items.length) return q;
+  const retained = q.unshuffled ? new Set(items) : null;
   return {
     ...q,
     items,
     index: playing ? items.indexOf(playing) : -1,
-    unshuffled: q.unshuffled ? q.unshuffled.filter((i) => items.includes(i)) : null,
+    unshuffled: q.unshuffled && retained ? q.unshuffled.filter((i) => retained.has(i)) : null,
   };
 }

@@ -93,6 +93,14 @@ describe('music queue', () => {
     expect(ids(Q.setShuffle(q, false))).toEqual([1, 2, 3, 4]);
   });
 
+  it('preserves only the playing copy of a removed song across shuffle and a library refresh', () => {
+    const q = Q.playList(Q.EMPTY_QUEUE, [1, 2, 3, 2, 1], 3, true, seq(0.5));
+    const refreshed = Q.retain(q, (id) => id !== 2);
+    const original = Q.setShuffle(refreshed, false);
+    expect(ids(original)).toEqual([1, 3, 2, 1]);
+    expect(Q.current(original)).toBe(Q.current(q));
+  });
+
   it('drops songs that left the library', () => {
     let q = Q.playList(Q.EMPTY_QUEUE, [1, 2, 3], 1);
     q = Q.retain(q, (id) => id !== 1 && id !== 2);

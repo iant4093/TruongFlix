@@ -35,6 +35,7 @@ const id = (v: unknown) => {
 
 const notFound = (e: unknown): never => {
   if (e instanceof mdb.PlaylistNotFound) throw new ApiError(404, 'Playlist not found');
+  if (e instanceof mdb.PlaylistFull) throw new ApiError(400, e.message);
   if (e instanceof mdb.PlaylistChanged) throw new ApiError(409, e.message);
   throw e;
 };
@@ -96,7 +97,7 @@ export async function musicRoute(caller: Caller, profile: Profile, method: strin
       return { ok: true };
     case '/music/playlists/create':
       rateLimit(caller, 'music-playlist', 30, 60_000);
-      return mdb.createPlaylist(profile.id, body.name, body.trackIds);
+      return mdb.createPlaylist(profile.id, body.name, body.trackIds).catch(notFound);
     case '/music/playlists/rename':
       await mdb.renamePlaylist(profile.id, id(body.id), body.name).catch(notFound);
       return { ok: true };

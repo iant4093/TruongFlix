@@ -224,7 +224,7 @@ export async function initDesktopMusic() {
       if (wasOpen && s.activeProfile) void loadMusicLibrary(true);
     }
     // Starting a video pauses the music.
-    if (s.playerSession && !prev.playerSession && useMusicPlayer.getState().playing) pause();
+    if ((s.playerSession && !prev.playerSession) || (s.playback.active && !prev.playback.active)) pause();
   });
 }
 

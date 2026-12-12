@@ -843,10 +843,18 @@ export function cleanPlaylistDescription(text: unknown): string {
 /** A cached cover name as the Rust side makes them (32 hex digits and an image extension). */
 export const isArtName = (name: unknown): name is string => typeof name === 'string' && /^[0-9a-f]{32}\.(jpg|png|webp|gif)$/.test(name);
 
-/** Whole-number ids only, capped. */
+export class PlaylistFull extends Error {
+  constructor() {
+    super('This would exceed the 10,000 song playlist limit. Select fewer songs or remove some first.');
+  }
+}
+
+/** Reject oversized edits before saving any part of the requested order. */
 export function cleanTrackIds(ids: unknown): number[] {
   if (!Array.isArray(ids)) return [];
-  return ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, PLAYLIST_TRACKS_MAX);
+  const valid = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (valid.length > PLAYLIST_TRACKS_MAX) throw new PlaylistFull();
+  return valid;
 }
 
 export async function listPlaylists(profileId: number): Promise<MusicPlaylist[]> {
@@ -934,11 +942,11 @@ async function writeEntries(db: Database, playlistId: number, ids: number[], fro
 export async function createPlaylist(profileId: number, name: unknown, trackIds: unknown = [], now = Date.now()): Promise<MusicPlaylist> {
   const db = await musicDb();
   const clean = cleanPlaylistName(name);
+  const ids = await existingIds(db, cleanTrackIds(trackIds));
   const result = await db.execute(`INSERT INTO music_playlists (profile_id, name, created_at, updated_at)
     SELECT $1, $2, $3, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)`, [profileId, clean, now]);
   if (!result.rowsAffected) throw new PlaylistNotFound();
   const id = Number(result.lastInsertId);
-  const ids = await existingIds(db, cleanTrackIds(trackIds));
   await writeEntries(db, id, ids, 0);
   return { id, name: clean, trackIds: ids, updatedAt: now, description: '', cover: null, customCover: false };
 }
@@ -1087,13 +1095,15 @@ async function appendToPlaylist(profileId: number, id: number, trackIds: unknown
   const db = await musicDb();
   await ownPlaylist(db, profileId, id);
   const [{ n, last }] = await db.select<{ n: number; last: number | null }[]>('SELECT COUNT(*) AS n, MAX(position) AS last FROM music_playlist_tracks WHERE playlist_id = $1', [id]);
-  let ids = await existingIds(db, cleanTrackIds(trackIds));
+  const requested = cleanTrackIds(trackIds);
+  let ids = await existingIds(db, requested);
   if (skipExisting) {
     const existing = new Set((await db.select<{ track_id: number }[]>('SELECT track_id FROM music_playlist_tracks WHERE playlist_id = $1', [id])).map((row) => row.track_id));
     ids = [...new Set(ids)].filter((track) => !existing.has(track));
-    if (ids.length > PLAYLIST_TRACKS_MAX - n) throw new Error('This playlist is full. Remove a track before retrying.');
+  } else if (ids.length !== requested.length) {
+    throw new PlaylistChanged();
   }
-  ids = ids.slice(0, Math.max(0, PLAYLIST_TRACKS_MAX - n));
+  if (ids.length > PLAYLIST_TRACKS_MAX - n) throw new PlaylistFull();
   if (!ids.length) return ids;
   await writeEntries(db, id, ids, (last ?? -1) + 1);
   await db.execute('UPDATE music_playlists SET updated_at = $2 WHERE id = $1', [id, now]);

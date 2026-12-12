@@ -160,6 +160,17 @@ describe('playlists', () => {
     expect(rows).toEqual([]);
   });
 
+  it('rejects oversized playlist edits in full without truncating the order', async () => {
+    const t = await seed();
+    const ids = Array(mdb.PLAYLIST_TRACKS_MAX - 1).fill(t.Song.id);
+    const p = await mdb.createPlaylist(1, 'Long list', ids);
+    const extra = [t.Intro.id, t.Other.id];
+    await expect(mdb.addToPlaylist(1, p.id, extra)).rejects.toBeInstanceOf(mdb.PlaylistFull);
+    await expect(mdb.setPlaylistTracks(1, p.id, [...ids, ...extra])).rejects.toBeInstanceOf(mdb.PlaylistFull);
+    await expect(mdb.createPlaylist(1, 'Too long', [...ids, ...extra])).rejects.toBeInstanceOf(mdb.PlaylistFull);
+    expect(await mdb.listPlaylists(1)).toEqual([p]);
+  });
+
   it('belong to one profile', async () => {
     await seed();
     const p = await mdb.createPlaylist(1, 'Mine');
