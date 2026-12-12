@@ -717,6 +717,12 @@ export function isActiveDownload(t: TorrentItem): boolean {
     && (t.state === 'resolving' || t.state === 'initializing' || t.state === 'downloading');
 }
 
+/** Removing the transfer also removes playback protection for every unfinished file. */
+export function needsDownloadProtection(item: TorrentItem) {
+  return item.mode === 'download' && item.purpose !== 'game' && item.inSession && !item.finished
+    && !item.deletingFiles && (item.files.length > 0 || item.state === 'downloading' || item.state === 'initializing');
+}
+
 const removalsInProgress = new Set<string>();
 const promotionsInProgress = new Set<string>();
 
@@ -743,6 +749,14 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
     // A stream's files are only a temporary cache: "Remove" used to leave gigabytes there for
     // good (nothing cleared them once the record was gone), so it goes with the stream.
     if (rec?.mode === 'stream') deleteFilesAndLibraryRows = true;
+    const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === hash);
+    if (!deleteFilesAndLibraryRows && item && needsDownloadProtection(item)) {
+      throw new Error('Pause this download to keep it for later, or use Delete + Files to cancel it.');
+    }
+    // Clearing a stale transfer or unresolved magnet must also retire its placeholder rows.
+    const abandoned = !deleteFilesAndLibraryRows && rec?.mode === 'download' && rec.purpose !== 'game' && !rec.completed_at
+      ? parseFilePaths(rec.file_paths).filter((path) => !item?.files.some((f) => f.full_path === path && f.size > 0 && f.downloaded_bytes >= f.size))
+      : [];
     const paths: string[] = rec && deleteFilesAndLibraryRows ? JSON.parse(rec.file_paths) : [];
     if (deleteFilesAndLibraryRows && !isPlayingTorrent(paths)) releaseMedia = claimMediaRemoval(paths) ?? undefined;
     if (deleteFilesAndLibraryRows && !releaseMedia) {
@@ -758,6 +772,7 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
     });
 
     if (paths.length) await db.deleteMediaPaths(paths, paths);
+    if (abandoned.length) await db.deleteMediaPaths(abandoned, abandoned);
     await db.deleteTorrentRecord(hash);
     await pollInFlight?.catch(() => {});
     autoPlayQueue.delete(hash);
@@ -1441,6 +1456,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
         purpose: isGame ? 'game' : 'media',
         savePath,
         deleteOnComplete: rec.delete_on_complete === 1,
+        deletingFiles: !!rec.deleting_files,
         cacheHours: rec.cache_hours,
         expiresAt,
         mediaKind: rec.media_kind,

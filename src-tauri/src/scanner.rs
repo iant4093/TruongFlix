@@ -243,10 +243,11 @@ fn folder_name(path: Option<&Path>) -> String {
 /// app must not take their videos for deleted (a network share dropping out mid-scan used to erase
 /// the watch history of everything it hadn't reached yet).
 fn walk_root(root: &str, seen: &mut HashSet<String>, out: &mut Vec<RawVideoFile>, unreadable: &mut Vec<String>) {
+    let mut markers = crate::torrent::markers::ScanMarkers::default();
     let walker = WalkDir::new(root)
         .follow_links(true)
         .into_iter()
-        .filter_entry(|e| !is_hidden_or_system(e));
+        .filter_entry(|e| markers.visible(e));
 
     for entry in walker {
         let entry = match entry {
@@ -295,6 +296,11 @@ fn walk_root(root: &str, seen: &mut HashSet<String>, out: &mut Vec<RawVideoFile>
             mtime,
         });
     }
+    out.retain(|f| {
+        if !markers.blocked(Path::new(&f.file_path)) { return true; }
+        unreadable.push(f.file_path.clone());
+        false
+    });
 }
 
 #[derive(Serialize)]
@@ -309,8 +315,8 @@ pub struct ScanResult {
 #[tauri::command]
 pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String> {
     let partial = match crate::torrent::running_manager() {
-        Some(torrents) => torrents.unselected_video_lengths().await,
-        None => Vec::new(),
+        Some(torrents) => torrents.unfinished_paths(false).await,
+        None => HashSet::new(),
     };
     tauri::async_runtime::spawn_blocking(move || {
         let mut seen = HashSet::new();
@@ -320,12 +326,11 @@ pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String
             walk_root(root, &mut seen, &mut files, &mut unreadable);
         }
         if !partial.is_empty() {
-            let key = |path: &str| {
-                if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_string() }
-            };
-            let lengths: std::collections::HashMap<_, _> = partial.into_iter()
-                .map(|(path, size)| (key(&path.to_string_lossy()), size)).collect();
-            files.retain(|file| lengths.get(&key(&file.file_path)).is_none_or(|size| file.file_size == *size));
+            files.retain(|file| {
+                if !partial.contains(&crate::music::audio_path_key(Path::new(&file.file_path))) { return true; }
+                unreadable.push(file.file_path.clone());
+                false
+            });
         }
         ScanResult { files, unreadable }
     })

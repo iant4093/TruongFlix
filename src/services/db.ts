@@ -252,6 +252,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS local_removed_media_folders (path TEXT PRIMARY KEY)',
   'CREATE TABLE IF NOT EXISTS local_file_identity (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, identity TEXT)',
+  `CREATE INDEX IF NOT EXISTS idx_state_media ON profile_state(media_type, media_id)`,
   `CREATE INDEX IF NOT EXISTS idx_movies_tmdb ON movies(tmdb_id)`,
   `CREATE INDEX IF NOT EXISTS idx_episodes_series ON episodes(series_id, season_number, episode_number)`,
 ];
@@ -260,6 +261,7 @@ const SCHEMA = [
 const ADDED_COLUMNS: Record<string, [string, string][]> = {
   browse_saved: [['season_number', 'INTEGER'], ['episode_number', 'INTEGER']],
   movies: [
+    ['awaiting_download', 'INTEGER NOT NULL DEFAULT 0'],
     ['imdb_id', 'TEXT'], // NULL = not looked up yet, '' = TMDB has no IMDb id
     ['imdb_rating', 'REAL'],
     ['imdb_votes', 'INTEGER'],
@@ -296,6 +298,7 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
     ['enriched_at', 'DATETIME'],
   ],
   episodes: [
+    ['awaiting_download', 'INTEGER NOT NULL DEFAULT 0'],
     ['imdb_id', 'TEXT'],
     ['imdb_rating', 'REAL'],
     ['imdb_votes', 'INTEGER'],
@@ -841,28 +844,29 @@ const mediaDuration = (json: string | null, cache?: Map<string, number | null>) 
 export type LibraryScope = { type: 'movie' | 'tv' | 'episode'; id: number };
 
 export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
-  const movieFilter = scope ? 'WHERE m.id = $2 OR m.tmdb_id = (SELECT tmdb_id FROM movies WHERE id = $2)' : '';
+  const movieFilter = scope ? 'AND (m.id = $2 OR m.tmdb_id = (SELECT tmdb_id FROM movies WHERE id = $2))' : '';
   const seriesId = scope?.type === 'episode' ? '(SELECT series_id FROM episodes WHERE id = $2)' : '$2';
-  const seriesFilter = scope ? `WHERE s.id = ${seriesId}` : '';
-  const episodeFilter = scope ? `WHERE e.series_id = ${seriesId}` : '';
+  const seriesFilter = scope ? `AND s.id = ${seriesId}` : '';
+  const episodeFilter = scope ? `AND e.series_id = ${seriesId}` : '';
   const params = scope ? [p, scope.id] : [p];
   const [movies, series, episodes] = await Promise.all([
     !scope || scope.type === 'movie' ? select<(MovieRow & StateCols)[]>(
       `SELECT m.*, ${STATE_SELECT} FROM movies m
        LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'movie' AND ps.media_id = m.id
-       ${movieFilter}`,
+       WHERE m.awaiting_download = 0 ${movieFilter}`,
       params,
     ) : [],
     scope?.type !== 'movie' ? select<(SeriesRow & StateCols)[]>(
       `SELECT s.*, ${STATE_SELECT} FROM tv_series s
        LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'tv' AND ps.media_id = s.id
-       ${seriesFilter}`,
+       WHERE (NOT EXISTS (SELECT 1 FROM episodes WHERE series_id = s.id AND awaiting_download = 1)
+         OR EXISTS (SELECT 1 FROM episodes WHERE series_id = s.id AND awaiting_download = 0)) ${seriesFilter}`,
       params,
     ) : [],
     scope?.type !== 'movie' ? select<(EpisodeRow & StateCols)[]>(
       `SELECT e.*, ${STATE_SELECT} FROM episodes e
        LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'episode' AND ps.media_id = e.id
-       ${episodeFilter} ORDER BY e.series_id, e.season_number, e.episode_number`,
+       WHERE e.awaiting_download = 0 ${episodeFilter} ORDER BY e.series_id, e.season_number, e.episode_number`,
       params,
     ) : [],
   ]);
@@ -879,6 +883,7 @@ export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
 export interface IndexedFile {
   type: 'movie' | 'episode';
   id: number;
+  awaitingDownload?: boolean;
   mtime: number;
   size: number;
 }
@@ -991,13 +996,22 @@ export async function forgetFileIdentities(paths: string[]) {
 /** file_path -> existing row, used for incremental diffing. */
 export async function getFileIndex(): Promise<Map<string, IndexedFile>> {
   const [movies, episodes] = await Promise.all([
-    select<{ id: number; file_path: string; file_mtime: number; file_size: number | null }[]>('SELECT id, file_path, file_mtime, file_size FROM movies'),
-    select<{ id: number; file_path: string; file_mtime: number; file_size: number | null }[]>('SELECT id, file_path, file_mtime, file_size FROM episodes'),
+    select<{ id: number; file_path: string; file_mtime: number; file_size: number | null; awaiting_download: number }[]>('SELECT id, file_path, file_mtime, file_size, awaiting_download FROM movies'),
+    select<{ id: number; file_path: string; file_mtime: number; file_size: number | null; awaiting_download: number }[]>('SELECT id, file_path, file_mtime, file_size, awaiting_download FROM episodes'),
   ]);
   const map = new Map<string, IndexedFile>();
-  for (const m of movies) map.set(m.file_path, { type: 'movie', id: m.id, mtime: m.file_mtime, size: m.file_size ?? 0 });
-  for (const e of episodes) map.set(e.file_path, { type: 'episode', id: e.id, mtime: e.file_mtime, size: e.file_size ?? 0 });
+  for (const m of movies) map.set(m.file_path, { type: 'movie', id: m.id, mtime: m.file_mtime, size: m.file_size ?? 0, ...(m.awaiting_download ? { awaitingDownload: true } : {}) });
+  for (const e of episodes) map.set(e.file_path, { type: 'episode', id: e.id, mtime: e.file_mtime, size: e.file_size ?? 0, ...(e.awaiting_download ? { awaitingDownload: true } : {}) });
   return map;
+}
+
+/** Restore keeps watch state, but waits for a scan to see the finished file on this computer. */
+export async function releaseRestoredDownloads(paths: string[]) {
+  for (const batch of chunks(paths)) {
+    for (const table of ['movies', 'episodes']) {
+      await exec(`UPDATE ${table} SET awaiting_download = 0 WHERE awaiting_download = 1 AND file_path IN (${placeholders(batch.length)})`, batch);
+    }
+  }
 }
 
 export interface MatchHint {
@@ -1075,6 +1089,7 @@ export async function upsertMovie(file: FileInfo, meta: MovieMetadata, tech: Tec
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
        CASE WHEN $23 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END, $27)
      ON CONFLICT(file_path) DO UPDATE SET
+       awaiting_download = 0,
        file_size = excluded.file_size, certification = excluded.certification,
        collection_id = excluded.collection_id, collection_name = excluded.collection_name,
        trailer_key = excluded.trailer_key, enriched_at = excluded.enriched_at, stinger = excluded.stinger,
@@ -1205,6 +1220,7 @@ export async function upsertEpisode(seriesId: number, file: FileInfo, meta: Epis
        episode_number, title, overview, still_path, air_date, runtime, resolution, video_codec, hdr_format, audio_codec, file_size)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
      ON CONFLICT(file_path) DO UPDATE SET
+       awaiting_download = 0,
        series_id = excluded.series_id, tmdb_episode_id = excluded.tmdb_episode_id,
        raw_filename = excluded.raw_filename, file_mtime = excluded.file_mtime,
        season_number = excluded.season_number, episode_number = excluded.episode_number,
@@ -1237,9 +1253,35 @@ export async function deleteByPaths(table: 'movies' | 'episodes', paths: string[
   }
 }
 
+/** A profile may have watched only the copy that is leaving (including an expired stream).
+ * Transfer the latest viewing decision as a unit. Mixing MAX(watched) with MAX(progress)
+ * would mark a newer rewatch finished. Kind changes during Fix Match use deleteByPaths directly. */
+async function removeCopies(table: 'movies' | 'episodes', column: 'file_path' | 'id', keys: string[] | number[]) {
+  const type = table === 'movies' ? 'movie' : 'episode';
+  const same = table === 'movies' ? 'dest.tmdb_id = src.tmdb_id'
+    : 'dest.series_id = src.series_id AND dest.season_number = src.season_number AND dest.episode_number = src.episode_number';
+  for (const batch of chunks<string | number>(keys)) {
+    const params = placeholders(batch.length);
+    await exec(
+      `INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds, watched, my_list, last_watched_at, watch_changed_at)
+       SELECT ps.profile_id, ps.media_type, dest.id, ps.progress_seconds, ps.duration_seconds, ps.watched, ps.my_list, ps.last_watched_at, ps.watch_changed_at
+       FROM ${table} src JOIN ${table} dest ON ${same}
+       JOIN profile_state ps ON ps.media_type = '${type}' AND ps.media_id = src.id
+       WHERE src.${column} IN (${params}) AND dest.${column} NOT IN (${params})
+       ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
+         progress_seconds = excluded.progress_seconds, duration_seconds = excluded.duration_seconds,
+         watched = excluded.watched, last_watched_at = excluded.last_watched_at, watch_changed_at = excluded.watch_changed_at,
+         my_list = MAX(profile_state.my_list, excluded.my_list)
+       WHERE COALESCE(excluded.watch_changed_at, excluded.last_watched_at, '') >
+             COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '')`, batch,
+    );
+    await exec(`DELETE FROM ${table} WHERE ${column} IN (${params})`, batch);
+  }
+}
+
 export async function deleteMediaPaths(moviePaths: string[], episodePaths: string[]) {
-  await deleteByPaths('movies', moviePaths);
-  await deleteByPaths('episodes', episodePaths);
+  await removeCopies('movies', 'file_path', moviePaths);
+  await removeCopies('episodes', 'file_path', episodePaths);
   await pruneEmptySeries();
   await pruneOrphanSubtitles();
   await pruneOrphanState();
@@ -1820,8 +1862,8 @@ interface ProfileStateRow {
 }
 
 export async function removeLibraryRows(movieIds: number[], episodeIds: number[]) {
-  for (const ids of chunks(movieIds)) await exec(`DELETE FROM movies WHERE id IN (${placeholders(ids.length)})`, ids);
-  for (const ids of chunks(episodeIds)) await exec(`DELETE FROM episodes WHERE id IN (${placeholders(ids.length)})`, ids);
+  await removeCopies('movies', 'id', movieIds);
+  await removeCopies('episodes', 'id', episodeIds);
   await pruneEmptySeries();
   await pruneOrphanSubtitles();
   await pruneOrphanState();

@@ -940,3 +940,25 @@ async fn game_play_stats_come_back_from_a_backup_made_before_sessions_noted_the_
         "1,4,'trees','Trees',NULL,'2026-11-01T10:00:00.000Z',3600,0,NULL,NULL"
     );
 }
+
+#[tokio::test]
+async fn portable_backups_flag_incomplete_files_without_exporting_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = fixture(dir.path()).await;
+    sqlx::raw_sql(r#"
+        ALTER TABLE movies ADD COLUMN awaiting_download INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE episodes ADD COLUMN awaiting_download INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE torrents ADD COLUMN completed_at TEXT;
+        INSERT INTO episodes(id,file_path) VALUES (2,'/nas/Episode.mkv');
+        INSERT INTO torrents(file_paths,completed_at) VALUES
+          ('["/old/Movies/Favorites/Film.mkv"]', NULL), ('["/nas/Episode.mkv"]','2026-12-10');
+    "#).execute(&mut db).await.unwrap();
+    db.close().await.unwrap();
+    let backup = dir.path().join("saved.truongflix-backup");
+    snapshot(&dir.path().join(DB), &backup, &no_extras()).await.unwrap();
+    let mut copy = connect(&backup, true, false).await.unwrap();
+    let flags: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT awaiting_download FROM movies), (SELECT awaiting_download FROM episodes), (SELECT count(*) FROM torrents)"
+    ).fetch_one(&mut copy).await.unwrap();
+    assert_eq!(flags, (1, 0, 0));
+}

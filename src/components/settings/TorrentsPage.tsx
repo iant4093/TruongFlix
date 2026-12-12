@@ -23,6 +23,7 @@ import {
   formatExpiryRemaining,
   isActiveDownload,
   keepStreamPermanently,
+  needsDownloadProtection,
   pauseAllTorrents,
   pauseTorrent,
   playTorrentByHash,
@@ -273,6 +274,7 @@ export default function TorrentsPage() {
           filtered.map((t) => {
             const badgeStyle = badgeStyles[t.error ? 'error' : t.state];
             const busy = busyTransfers.has(t.infoHash);
+            const needsFiles = needsDownloadProtection(t);
             const expiry = t.mode === 'stream' ? formatExpiryRemaining(t.expiresAt, false) : null;
             const revealTarget = t.filePaths[0] || t.savePath;
 
@@ -434,7 +436,7 @@ export default function TorrentsPage() {
                   <div className="ml-auto flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || needsFiles}
                       onClick={async () => {
                         // A stream's cached video goes with it (it was only ever temporary).
                         if (
@@ -450,7 +452,7 @@ export default function TorrentsPage() {
                         void runTransferAction(t, 'remove', () => removeTorrent(t.infoHash, false));
                       }}
                       className="nf-btn-ghost h-8 px-2.5 py-0 text-xs"
-                      title={t.mode === 'stream' ? 'Remove this stream and its cached video' : 'Remove transfer entry from this list without deleting files'}
+                      title={needsFiles ? 'Pause to keep this download, or use Delete + Files to cancel it' : t.mode === 'stream' ? 'Remove this stream and its cached video' : 'Remove transfer entry from this list without deleting files'}
                     >
                       Remove
                     </button>

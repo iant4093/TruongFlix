@@ -2,6 +2,8 @@
 //! byte-range streaming for `libmpv` / VLC / Cast, live rate limits, magnet & `.torrent` inspection,
 //! and OS handler registration for `magnet:` + `.torrent`).
 
+pub(crate) mod markers;
+
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::{DhtPersistenceConfig, Id20};
 use librqbit::limits::LimitsConfig;
@@ -410,6 +412,7 @@ pub struct TorrentManager {
     cached_torrent_bytes: Mutex<TorrentBytesCache>,
     pending_magnets: Mutex<HashMap<String, PendingMagnet>>,
     pending_file_deletes: tokio::sync::Mutex<HashMap<String, TorrentFileDelete>>,
+    download_markers: tokio::sync::Mutex<HashMap<String, bool>>,
     stream_server: tokio::sync::OnceCell<(u16, String)>,
     /// Whether the current session was started IPv4-only because IPv6 was unreachable.
     ipv4_only: AtomicBool,
@@ -844,6 +847,7 @@ impl TorrentManager {
             cached_torrent_bytes: Mutex::new(TorrentBytesCache::default()),
             pending_magnets: Mutex::new(HashMap::new()),
             pending_file_deletes: tokio::sync::Mutex::new(HashMap::new()),
+            download_markers: Default::default(),
             stream_server: tokio::sync::OnceCell::new(),
             ipv4_only: AtomicBool::new(false),
         })
@@ -1410,7 +1414,9 @@ impl TorrentManager {
             if !req.paused && existing.is_paused() && !existing.stats().finished {
                 let _ = session.unpause(&existing).await;
             }
-            return Ok(Self::status_from_handle(&existing, listen_port));
+            let status = Self::status_from_handle(&existing, listen_port);
+            self.update_marker(&session, &existing, &status).await;
+            return Ok(status);
         }
 
         let target_dir = if req.is_stream {
@@ -1465,7 +1471,9 @@ impl TorrentManager {
             let handle = resp
                 .into_handle()
                 .ok_or_else(|| "Unexpected list-only response when adding torrent".to_string())?;
-            return Ok(Self::status_from_handle(&handle, listen_port));
+            let status = Self::status_from_handle(&handle, listen_port);
+            self.update_marker(&session, &handle, &status).await;
+            return Ok(status);
         }
 
         // Unresolved magnet link: check if already resolving in background
@@ -1536,6 +1544,7 @@ impl TorrentManager {
                             &handle,
                             session_clone.listen_addr().map(|a| a.port()),
                         );
+                        mgr_clone.update_marker(&session_clone, &handle, &st).await;
                         if let Some(app_h) = app.as_ref() {
                             let _ = app_h.emit("torrent-metadata-ready", &st);
                         }
@@ -1651,7 +1660,7 @@ impl TorrentManager {
         states
     }
 
-    pub(crate) async fn unfinished_audio_paths(&self) -> HashSet<PathBuf> {
+    pub(crate) async fn unfinished_paths(&self, audio: bool) -> HashSet<PathBuf> {
         let Some(session) = self.session.lock().await.clone() else { return HashSet::new() };
         session.with_torrents(|torrents| {
             let mut partial = HashSet::new();
@@ -1659,7 +1668,9 @@ impl TorrentManager {
                 let _ = handle.with_metadata(|meta| {
                     let mut progress = None;
                     for (index, file) in meta.file_infos.iter().enumerate() {
-                        if file.attrs.padding || !crate::music::has_audio_extension(&file.relative_filename) {
+                        let media = if audio { crate::music::has_audio_extension(&file.relative_filename) }
+                            else { crate::scanner::has_video_extension(&file.relative_filename) };
+                        if file.attrs.padding || !media {
                             continue;
                         }
                         let bytes = progress.get_or_insert_with(|| handle.stats().file_progress);
@@ -1673,23 +1684,21 @@ impl TorrentManager {
         })
     }
 
-    /// Unselected files may contain boundary pieces even though they were never downloaded in full.
-    pub(crate) async fn unselected_video_lengths(&self) -> Vec<(PathBuf, u64)> {
-        let Some(session) = self.session.lock().await.clone() else { return Vec::new() };
-        session.with_torrents(|torrents| {
-            let mut files = Vec::new();
-            for (_, handle) in torrents {
-                let Some(selected) = handle.only_files() else { continue };
-                let selected: HashSet<_> = selected.into_iter().collect();
-                let _ = handle.with_metadata(|meta| {
-                    files.extend(meta.file_infos.iter().enumerate()
-                        .filter(|(index, file)| !selected.contains(index) && !file.attrs.padding
-                            && crate::scanner::has_video_extension(&file.relative_filename))
-                        .map(|(_, file)| (handle.output_folder().join(&file.relative_filename), file.len)));
-                });
-            }
-            files
-        })
+    // On restart an older session may not have a marker yet. Only access disk on state changes.
+    async fn update_marker(&self, session: &Session, handle: &ManagedTorrent, status: &TorrentStatus) {
+        let mut markers = self.download_markers.lock().await;
+        if markers.get(&status.info_hash) == Some(&status.finished) {
+            return;
+        }
+        // A poll can have read the old handle just before cleanup took the marker lock.
+        // Never recreate its active marker after the handle has been removed or replaced.
+        if !session.get(TorrentIdOrHash::Hash(handle.info_hash())).is_some_and(|current| std::ptr::eq(current.as_ref(), handle)) {
+            return;
+        }
+        match markers::publish(&self.app_data_dir, handle, !status.finished, false).await {
+            Ok(()) => { markers.insert(status.info_hash.clone(), status.finished); }
+            Err(error) => eprintln!("[torrents] could not update download marker: {error}"),
+        }
     }
 
     async fn list_torrents_with_revisions(&self, known: Option<&HashMap<String, TorrentFileRevision>>) -> Vec<TorrentStatus> {
@@ -1702,13 +1711,11 @@ impl TorrentManager {
             .and_then(|s| s.listen_addr().map(|a| a.port()));
 
         if let Some(session) = existing_session {
-            let live_list = session.with_torrents(|iter| {
-                iter.map(|(_, handle)| {
-                    let revision = known.and_then(|known| known.get(&handle.info_hash().as_string()));
-                    Self::status_with_file_revision(handle, listen_port, revision)
-                }).collect::<Vec<_>>()
-            });
-            for st in live_list {
+            let handles = session.with_torrents(|iter| iter.map(|(_, handle)| handle.clone()).collect::<Vec<_>>());
+            for handle in handles {
+                let revision = known.and_then(|known| known.get(&handle.info_hash().as_string()));
+                let st = Self::status_with_file_revision(&handle, listen_port, revision);
+                self.update_marker(&session, &handle, &st).await;
                 seen.insert(st.info_hash.clone());
                 out.push(st);
             }
@@ -1855,6 +1862,7 @@ impl TorrentManager {
                 return Err("This torrent is outside the configured stream cache. Its files were kept.".into());
             }
             let delete_files = matches!(action, "delete_with_files" | "delete_stream_cache");
+            let mut markers = self.download_markers.lock().await;
             if delete_files && !deletions.contains_key(&clean_hash) {
                 let plan = if cache_only {
                     TorrentFileDelete::StreamCache(cache_dir)
@@ -1871,6 +1879,8 @@ impl TorrentManager {
                                 }
                             }
                         }
+                        markers::publish(&self.app_data_dir, handle, false, true).await
+                            .map_err(|error| format!("Could not record the incomplete files: {error}"))?;
                         tokio::time::timeout(Duration::from_secs(5), handle.prepare_file_removal()).await
                             .map_err(|_| "The torrent is still preparing files. Try deleting it again shortly.")?
                             .map_err(|error| format!("Could not stop torrent before deleting files: {error:#}"))?;
@@ -1892,7 +1902,12 @@ impl TorrentManager {
                 handle.as_ref().and_then(|handle| self.download_delete_plan(handle, &clean_hash, false).ok())
             }).flatten();
 
-            if let (Some(session), Some(_)) = (session, handle) {
+            if let (Some(session), Some(handle)) = (session, handle) {
+                if !delete_files && !cache_only && markers.get(&clean_hash) != Some(&true) {
+                    markers::publish(&self.app_data_dir, &handle, false, false).await
+                        .map_err(|error| format!("Could not record the incomplete files: {error}"))?;
+                }
+                markers.remove(&clean_hash);
                 session
                     .delete(TorrentIdOrHash::Hash(id20), false)
                     .await

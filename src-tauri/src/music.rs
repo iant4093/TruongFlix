@@ -6,7 +6,6 @@
 //! (the key is random per install), so the media server can serve them to the browser app without
 //! making the names guessable.
 
-use crate::scanner::is_hidden_or_system;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFile};
 use lofty::prelude::*;
@@ -397,8 +396,9 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
     let mut seen = Vec::new();
     let mut changed = Vec::new();
     let mut unreadable = Vec::new();
+    let mut markers = crate::torrent::markers::ScanMarkers::default();
     for root in roots {
-        let walker = WalkDir::new(root).follow_links(true).into_iter().filter_entry(|e| !is_hidden_or_system(e));
+        let walker = WalkDir::new(root).follow_links(true).into_iter().filter_entry(|e| markers.visible(e));
         for entry in walker {
             let entry = match entry {
                 Ok(e) => e,
@@ -446,6 +446,13 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
             seen.push(path);
         }
     }
+    seen.retain(|path| {
+        if !markers.blocked(Path::new(path)) { return true; }
+        unreadable.push(path.clone());
+        seen_set.remove(path);
+        false
+    });
+    changed.retain(|file| seen_set.contains(&file.file_path));
     MusicScan { seen, changed, unreadable }
 }
 
@@ -455,7 +462,7 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
 pub async fn music_scan(app: AppHandle, paths: Vec<String>, known: HashMap<String, i64>, force: bool) -> Result<MusicScan, String> {
     let dir = art_dir(&app);
     let unfinished = match crate::torrent::running_manager() {
-        Some(manager) => manager.unfinished_audio_paths().await,
+        Some(manager) => manager.unfinished_paths(true).await,
         None => HashSet::new(),
     };
     tauri::async_runtime::spawn_blocking(move || {

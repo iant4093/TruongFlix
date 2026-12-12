@@ -386,6 +386,21 @@ describe('movies and TV', () => {
     return { scanner, rows, conn_ };
   }
 
+  it('hides restored partial titles and recovers their progress on the first complete scan', async () => {
+    const { scanner, conn_ } = await setup();
+    const db = await import('../src/services/db');
+    await conn_.execute('UPDATE movies SET awaiting_download = 1 WHERE file_path = $1', [moviePath]);
+    await conn_.execute('UPDATE episodes SET awaiting_download = 1');
+    const pending = await db.loadLibrary(1);
+    expect(pending.movies.some((movie) => movie.file_path === moviePath)).toBe(false);
+    expect(pending.episodes).toHaveLength(0);
+    expect(pending.series).toHaveLength(0);
+    await scanner.runScan({ quiet: true });
+    const ready = await db.loadLibrary(1);
+    expect(ready.movies.find((movie) => movie.file_path === moviePath)?.watched).toBe(1);
+    expect(ready.episodes).toHaveLength(2);
+  });
+
   it('drops deleted movies and episodes, then an empty show', async () => {
     const { scanner, rows } = await setup();
     disk.videos.delete(moviePath);

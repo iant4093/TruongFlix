@@ -46,3 +46,32 @@ it('keeps queued progress in viewing order across devices and episodes', async (
     sqlite.raw.close();
   }
 });
+
+it('keeps each profile’s latest watch state when a duplicate movie or episode disappears', async () => {
+  vi.resetModules();
+  const sqlite = memoryDb();
+  try {
+    const { default: Database } = await import('@tauri-apps/plugin-sql');
+    vi.mocked(Database.load).mockResolvedValue(sqlite as never);
+    const db = await import('../src/services/db');
+    const conn = await db.getDb();
+    await conn.execute("INSERT INTO tv_series (id, tmdb_id, title) VALUES (1, 1, 'Show')");
+    await conn.execute(`INSERT INTO episodes (id, series_id, file_path, raw_filename, file_mtime, season_number, episode_number, title)
+      VALUES (1,1,'/cache','a',1,1,1,'One'), (2,1,'/ready','b',1,1,1,'One'), (3,1,'/next','c',1,1,2,'Two')`);
+    await conn.execute(`INSERT INTO movies (id, tmdb_id, file_path, raw_filename, file_mtime, title)
+      VALUES (1,42,'/hd','hd',1,'Movie'), (2,42,'/4k','4k',1,'Movie')`);
+    await db.recordProgress('episode', 1, 99, 100, 1, 1000);
+    await db.recordProgress('episode', 1, 99, 100, 2, 1000);
+    await db.recordProgress('episode', 2, 45, 100, 2, 2000);
+    await db.recordProgress('movie', 1, 51, 100, 1, 1000);
+    await db.deleteMediaPaths([], ['/cache']);
+    await db.removeLibraryRows([1], []);
+    expect(await conn.select("SELECT profile_id, media_type, media_id, watched, progress_seconds FROM profile_state WHERE media_type != 'tv' ORDER BY profile_id,media_type")).toEqual([
+      { profile_id: 1, media_type: 'episode', media_id: 2, watched: 1, progress_seconds: 0 },
+      { profile_id: 1, media_type: 'movie', media_id: 2, watched: 0, progress_seconds: 51 },
+      { profile_id: 2, media_type: 'episode', media_id: 2, watched: 0, progress_seconds: 45 },
+    ]);
+  } finally {
+    sqlite.raw.close();
+  }
+});

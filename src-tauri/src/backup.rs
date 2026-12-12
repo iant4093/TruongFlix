@@ -493,6 +493,7 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
     ] {
         sqlx::query(&pragma).execute(&mut output).await.map_err(sql_error)?;
     }
+    mark_transfer_paths(&mut output, true).await.map_err(sql_error)?;
     for table in &manifest().tables.local {
         if has_table(&mut output, "main", table).await.map_err(sql_error)? {
             sqlx::query(&format!("DELETE FROM \"{table}\"")).execute(&mut output).await.map_err(sql_error)?;
@@ -1253,6 +1254,25 @@ async fn publish_recovery(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Transfer sessions stay local. Keep the title and each profile's progress in the snapshot, but
+// hide an incomplete copy until a scan sees it ready, or a local transfer takes responsibility.
+async fn mark_transfer_paths(db: &mut SqliteConnection, exporting: bool) -> Result<(), sqlx::Error> {
+    if !has_column(db, "torrents", "file_paths").await? || !has_column(db, "torrents", "completed_at").await? {
+        return Ok(());
+    }
+    let (value, filter) = if exporting { (1, "WHERE t.completed_at IS NULL") } else { (0, "") };
+    for table in ["movies", "episodes"] {
+        if has_column(db, table, "awaiting_download").await? {
+            sqlx::query(&format!(
+                "UPDATE main.{table} SET awaiting_download = {value} WHERE file_path IN (
+                    SELECT p.value FROM main.torrents t, json_each(CASE WHEN json_valid(t.file_paths) THEN t.file_paths ELSE '[]' END) p {filter}
+                )"
+            )).execute(&mut *db).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn rebind_torrent_titles(db: &mut SqliteConnection) -> Result<(), sqlx::Error> {
     if !has_column(db, "torrents", "movie_id").await? || !has_column(db, "torrents", "series_id").await? {
         return Ok(());
@@ -1476,6 +1496,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         restore_captions(&mut tx, subtitle_dir.unwrap_or(&default)).await?;
     }
     rebind_torrent_titles(&mut tx).await.map_err(sql_error)?;
+    mark_transfer_paths(&mut tx, false).await.map_err(sql_error)?;
     if let Some(art_dir) = art_dir.filter(|_| songs_restored) {
         rescan_missing_art(&mut tx, art_dir).await.map_err(|error| format!("Could not restore music_tracks: {error}"))?;
     }

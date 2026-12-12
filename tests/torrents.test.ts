@@ -327,3 +327,21 @@ describe('music torrents', () => {
     expect(isMusicFolder('D:\\Musicals', settings)).toBe(false);
   });
 });
+
+it('keeps partial downloads protected when asked to remove the transfer without its files', async () => {
+  live[0] = { ...live[0], state: 'downloading', finished: false, progress_pct: 42, progress_bytes: 110100,
+    files: [{ ...live[0].files[0], downloaded_bytes: 110100 }] };
+  await pollTorrents();
+  await expect(removeTorrent(record.info_hash, false)).rejects.toThrow('Pause this download');
+  expect(db.deleteTorrentRecord).not.toHaveBeenCalled();
+  expect(useLibraryStore.getState().incompleteFiles.has(movie.file_path)).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('torrent_action', expect.objectContaining({ action: 'remove_transfer' }));
+});
+
+it('clears a stale placeholder without requesting file deletion', async () => {
+  live = [];
+  await pollTorrents();
+  await removeTorrent(record.info_hash, false);
+  expect(db.deleteMediaPaths).toHaveBeenCalledWith([movie.file_path], [movie.file_path]);
+  expect(invoke).toHaveBeenCalledWith('torrent_action', { infoHash: record.info_hash, action: 'remove_transfer' });
+});

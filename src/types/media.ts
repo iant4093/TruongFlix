@@ -617,6 +617,7 @@ export interface TorrentItem {
   inSession: boolean;
   /** A paused metadata request that can be resumed without an existing engine handle. */
   pendingPaused?: boolean;
+  deletingFiles?: boolean;
 }
 
 export interface OsHandlerStatus {

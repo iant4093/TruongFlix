@@ -315,6 +315,8 @@ export async function runScan(opts: ScanOptions = {}) {
     const files = walk.files.filter((f) => !inMusic(f.file_path) && !protectedTorrentPaths.has(f.file_path));
     setScan({ phase: 'diffing', message: `Found ${files.length} videos` });
     const onDisk = new Set(files.map((f) => f.file_path));
+    const available = files.filter((f) => index.get(f.file_path)?.awaitingDownload).map((f) => f.file_path);
+    if (available.length) await db.releaseRestoredDownloads(available);
 
     // Prune rows whose files vanished — but never for roots that are merely offline, nor for
     // stream-cached / still-downloading torrent files.
@@ -454,7 +456,7 @@ export async function runScan(opts: ScanOptions = {}) {
 
     if (kindChanged) await db.pruneAfterDeletes();
     // Titles appear while matching (throttled), then one final reload — skipped when nothing changed.
-    if (todo.length || removed || organized || back.length || moved.length) await reloads.flush();
+    if (todo.length || removed || organized || back.length || moved.length || available.length) await reloads.flush();
     else reloads.cancel();
     if (useLibraryStore.getState().settings.media_directories === settings.media_directories) await db.forgetRemovedMediaFolders(removedRoots);
 
