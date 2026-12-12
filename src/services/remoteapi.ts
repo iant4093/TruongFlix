@@ -1080,8 +1080,10 @@ async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: st
     if (!match) throw new ApiError(404, 'This channel is no longer in your sources');
     const event = eventId ? (await todaysEvents()).events.find((e) => e.id === eventId) : undefined;
     check();
+    const started = await playLive(match, event, undefined, undefined, check);
+    check();
+    if (!started) throw new ApiError(409, 'Couldn’t confirm that this channel started. Check playback on the PC.');
     noteController(caller);
-    await playLive(match, event, undefined, undefined, check);
     return { ok: true };
   });
 }

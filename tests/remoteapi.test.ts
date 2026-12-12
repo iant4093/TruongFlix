@@ -40,7 +40,7 @@ vi.mock('../src/services/player', () => ({
   noteUserActivity: vi.fn(),
   play: vi.fn(async () => true),
   playBuiltin: vi.fn(async () => {}),
-  playLive: vi.fn(async () => {}),
+  playLive: vi.fn(async () => true),
   playerCommand: vi.fn(async () => {}),
   playerSet: vi.fn(async () => {}),
   seekLive: vi.fn(async () => {}),
@@ -451,6 +451,8 @@ describe('browser Live TV', () => {
     await expect(remote.route(A, 'POST', '/live/pc', {}, selection)).resolves.toEqual({ ok: true });
     const { playLive } = await import('../src/services/player');
     expect(playLive).toHaveBeenCalledWith(expect.objectContaining({ channel: sources[0].channels[0] }), undefined, undefined, undefined, expect.any(Function));
+    vi.mocked(playLive).mockResolvedValueOnce(false);
+    await expect(remote.route(A, 'POST', '/live/pc', {}, selection)).rejects.toMatchObject({ status: 409 });
     expect(live.channels.map((c) => c.name)).toEqual(['ABC']);
   });
 });

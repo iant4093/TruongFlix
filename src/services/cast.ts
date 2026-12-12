@@ -4,7 +4,7 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import type { CastDevice, CastState, EpisodeRow, MovieRow, PlayTarget } from '../types/media';
 import { epLabel, episodeTarget, followingEpisode } from '../store/selectors';
 import { logWatchTime, recordProgress } from './db';
-import { closeBuiltin, startLimitWatch, stopPlayback } from './player';
+import { closeBuiltin, currentPlaybackIntent, startLimitWatch, stopPlayback } from './player';
 import { durationOf, planStream, registerStream, releaseStream, streamUrl, type StreamClient } from './streaming';
 import { resize } from './tmdb';
 import { ensureReachable } from './nas';
@@ -12,10 +12,12 @@ import { blockedMessage, limitStatus } from './limits';
 import { stillDownloadingMessage } from './torrents';
 import { errorMessage } from '../lib/errors';
 import { watchMeta } from './watchMeta';
+import { holdMediaSource } from './mediaUse';
 
 export type { CastDevice, CastState } from '../types/media';
 
 let token: string | null = null;
+let releaseSource: (() => void) | null = null;
 let intent = 0;
 let activeCastId: number | null = null;
 let commands = Promise.resolve();
@@ -23,6 +25,8 @@ let commands = Promise.resolve();
 function releaseCastStream() {
   if (token) releaseStream(token);
   token = null;
+  releaseSource?.();
+  releaseSource = null;
 }
 // A TV paused for a while asks the PC for nothing; this keeps its stream from expiring meanwhile.
 const KEEPALIVE_MS = 5 * 60_000;
@@ -61,24 +65,45 @@ function describe(target: PlayTarget) {
   };
 }
 
-/** Starts casting `target` from `start` seconds (stops local playback first). */
 /** The profile that started the cast: switching profiles on the PC doesn't move its progress. */
 let castFor: number | undefined;
 
-export async function castTo(device: CastDevice, target: PlayTarget, start = target.startTime, client?: StreamClient) {
+/** Only a deliberate handoff to the TV should close a local player. A retry, seek or
+ * automatic next episode belongs to the existing cast, even if another movie is open. */
+export function castTo(device: CastDevice, target: PlayTarget, start = target.startTime) {
+  return startCast(device, target, start, true);
+}
+
+async function startCast(device: CastDevice, target: PlayTarget, start: number, handoff: boolean, client?: StreamClient) {
   const castId = ++intent;
   const store = useLibraryStore.getState();
+  let localIntent = currentPlaybackIntent();
+  const superseded = () => castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id
+    || (handoff && localIntent !== currentPlaybackIntent());
   const limit = await limitStatus(store.activeProfile);
-  if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
+  if (superseded()) return;
   if (limit.blocked) return store.toast(blockedMessage(store.activeProfile!, limit.blocked), 'error');
   if (store.incompleteFiles.has(target.filePath)) return store.toast(stillDownloadingMessage(target.label), 'info');
-  if (!(await ensureReachable(target.filePath)) || castId !== intent) return;
+  if (!(await ensureReachable(target.filePath)) || superseded()) return;
   const row = rowFor(target);
   if (!row) return store.toast('That file isn’t in the library anymore', 'error');
-  if (store.playerSession) await closeBuiltin();
-  if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
-  if (!client) await stopPlayback().catch(() => {});
-  if (castId !== intent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
+  if (handoff) {
+    // Both stops advance the local intent synchronously. A later Play while they finish wins.
+    if (store.playerSession) {
+      const closing = closeBuiltin();
+      localIntent = currentPlaybackIntent();
+      await closing;
+      if (superseded()) return;
+    }
+    const stopping = stopPlayback();
+    localIntent = currentPlaybackIntent();
+    await stopping.catch(() => {});
+    if (superseded()) return;
+  }
+  if (rowFor(target)?.file_path !== row.file_path || row.file_path !== target.filePath)
+    return store.toast('The file moved. Open the title again to cast it.', 'error');
+  const release = holdMediaSource(row.file_path);
+  if (!release) return store.toast('This file is being moved. Try casting again in a moment.', 'info');
   activeCastId = castId;
   castFor = store.activeProfile?.id;
   castPosition = null;
@@ -86,6 +111,7 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   // The daily limit and bedtime are checked while it plays on the TV too, not only when it starts.
   startLimitWatch();
   releaseCastStream();
+  releaseSource = release;
   lastTick = null;
   if (!client) triedCompat = false;
 
@@ -96,18 +122,18 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   store.setCast({ device, target, ...info, state: 'connecting', time: start, duration, offset: 0, message: null, converting: plan.format !== 'direct' });
   try {
     const prepared = await registerStream(row.file_path, plan);
-    if (castId !== intent) {
+    if (castId !== activeCastId) {
       releaseStream(prepared);
       return;
     }
     token = prepared;
     const url = await streamUrl(prepared, plan.format === 'direct' ? 0 : start, device.host);
-    if (castId !== intent) return;
+    if (castId !== activeCastId) return;
     const contentType = plan.format === 'hls' ? 'application/x-mpegurl' : plan.format === 'ts' ? 'video/mp2t' : mimeFor(row.file_path);
     const seekable = plan.format !== 'ts';
-    useLibraryStore.getState().patchCast({ offset: url.offset });
+    useLibraryStore.getState().patchCast({ offset: url.offset, time: Math.max(0, start - url.offset) });
     commands = commands.catch(() => {}).then(async () => {
-      if (castId !== intent) return;
+      if (castId !== activeCastId) return;
       await invoke('cast_start', {
         castId,
         device,
@@ -116,7 +142,7 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
     });
     await commands;
   } catch (e) {
-    if (castId !== intent) return;
+    if (castId !== activeCastId) return;
     activeCastId = null;
     releaseCastStream();
     useLibraryStore.getState().patchCast({ state: 'error', message: errorMessage(e) });
@@ -141,7 +167,7 @@ export async function castSeek(time: number) {
     void invoke('cast_control', { action: 'seek', value: t });
     return;
   }
-  await castTo(cast.device, cast.target, t, 'dlna-compat');
+  await startCast(cast.device, cast.target, t, false, 'dlna-compat');
 }
 
 export async function stopCasting() {
@@ -159,7 +185,7 @@ export async function stopCasting() {
 
 async function saveProgress(force = false) {
   const cast = useLibraryStore.getState().cast;
-  if (!cast || !cast.duration || cast.state === 'ended') return;
+  if (!cast || !cast.duration || (cast.state !== 'playing' && cast.state !== 'paused')) return;
   const absolute = cast.offset + cast.time;
   const now = Date.now();
   if (castPosition?.time !== absolute) castPosition = { time: absolute, at: now };
@@ -198,7 +224,7 @@ export async function initCastEvents() {
     if (payload.state === 'error' && cast.device.kind === 'dlna' && !cast.converting && !triedCompat) {
       triedCompat = true;
       store.toast(`${cast.device.name} couldn’t play the original file. Converting it for the TV…`, 'info');
-      void castTo(cast.device, cast.target, cast.time || cast.target.startTime, 'dlna-compat');
+      void startCast(cast.device, cast.target, cast.time || cast.target.startTime, false, 'dlna-compat');
       return;
     }
     store.patchCast({ state: payload.state, time: payload.time, message: payload.message ?? null });
@@ -219,7 +245,7 @@ export async function initCastEvents() {
     if (payload.state === 'paused') void saveProgress(true);
     if (payload.state === 'ended') {
       void recordProgress(cast.target.type, cast.target.id, cast.duration, cast.duration, castFor).then(() => useLibraryStore.getState().reload());
-      if (cast.next) void castTo(cast.device, cast.next);
+      if (cast.next) void startCast(cast.device, cast.next, cast.next.startTime, false);
     }
   });
 }

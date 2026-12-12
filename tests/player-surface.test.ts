@@ -136,6 +136,49 @@ describe('the page over the video at playback start', () => {
     expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 90, 300, undefined, at);
   });
 
+  it('keeps desktop playback open and preserves the resume point when a TV retries with conversion', async () => {
+    const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
+    const { isMediaSourceInUse } = await import('../src/services/mediaUse');
+    await initCastEvents();
+    useLibraryStore.setState({ movies: [{ ...movie, duration_seconds: 300 }], reload: vi.fn(async () => {}) });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'stream_register') return 'retry-token';
+      if (command === 'stream_url') return { offset: (args as { start: number }).start, url: '/video' };
+    });
+    await castTo({ id: 'tv', name: 'TV', kind: 'dlna', host: 'tv.local', port: 80, model: null, av_transport: null, rendering: null }, target, 170);
+    expect(isMediaSourceInUse([target.filePath])).toBe(true);
+    const launch = vi.mocked(invoke).mock.calls.find(([command]) => command === 'cast_start')?.[1] as { castId: number };
+    await playBuiltin({ ...target, id: 2, filePath: '/another.mkv' });
+    const local = useLibraryStore.getState().playerSession;
+    expect(local?.target.id).toBe(2);
+    vi.mocked(recordProgress).mockClear();
+    handlers.get('cast-status')!({ payload: { cast_id: launch.castId, state: 'error', time: 0 } });
+    await vi.waitFor(() => expect(useLibraryStore.getState().cast?.offset).toBe(170));
+    expect(useLibraryStore.getState().cast?.time).toBe(0);
+    expect(useLibraryStore.getState().playerSession).toBe(local);
+    await stopCasting();
+    expect(isMediaSourceInUse([target.filePath])).toBe(false);
+    expect(recordProgress).not.toHaveBeenCalled();
+    await closeBuiltin();
+  });
+
+  it('does not interrupt a newer desktop movie while the cast checks availability', async () => {
+    const { castTo } = await import('../src/services/cast');
+    const { limitStatus } = await import('../src/services/limits');
+    await playBuiltin(target);
+    let resume!: () => void;
+    vi.mocked(limitStatus).mockImplementationOnce(() => new Promise((resolve) => {
+      resume = () => resolve({ blocked: null, remaining: null });
+    }));
+    const casting = castTo({ id: 'tv', name: 'TV', kind: 'dlna', host: 'tv.local', port: 80, model: null, av_transport: null, rendering: null }, target);
+    await playBuiltin({ ...target, id: 2, filePath: '/another.mkv' });
+    resume();
+    await casting;
+    expect(useLibraryStore.getState().playerSession?.target.id).toBe(2);
+    expect(invoke).not.toHaveBeenCalledWith('cast_start', expect.anything());
+    await closeBuiltin();
+  });
+
   it('cancels a VLC handoff when the profile changes while the built-in player closes', async () => {
     useLibraryStore.setState({ reload: vi.fn(async () => {}) });
     await playBuiltin(target);

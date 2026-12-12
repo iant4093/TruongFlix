@@ -689,6 +689,28 @@ function playingLive(state: BuiltinPlayerState | LiveMultiviewState | null) {
   return !!state?.loaded && !state.paused && !state.buffering && !('eof' in state ? state.eof : state.failed);
 }
 
+/** A successful player_open only queues the URL. Wait for this channel before handing the
+ * phone the controls. Slow channels can still finish loading on the desktop after the timeout. */
+function confirmLiveStart(loadId: string) {
+  return new Promise<boolean>((resolve) => {
+    const finish = (started: boolean) => {
+      clearTimeout(timer);
+      unsubscribe();
+      unsubscribeLive();
+      resolve(started);
+    };
+    const inspect = () => {
+      const { playerSession, playerState, playerPrompt } = useLibraryStore.getState();
+      if (playerSession?.loadId !== loadId || playerPrompt || useLiveStore.getState().playbackError) finish(false);
+      else if (playerState?.load_id === loadId && playingLive(playerState)) finish(true);
+    };
+    const unsubscribe = useLibraryStore.subscribe(inspect);
+    const unsubscribeLive = useLiveStore.subscribe(inspect);
+    const timer = setTimeout(() => finish(false), 15_000);
+    inspect();
+  });
+}
+
 /** Live sessions share the native renderer without library resume points or episode policy. */
 export async function playLive(match: ChannelMatch, event?: SportsEvent, channels?: ChannelMatch[], second?: LiveFeed, check?: () => void) {
   check?.();
@@ -777,6 +799,7 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
     startOutputWatch();
     void syncOutput(true);
     if (!multiview) await invoke('player_layout', { rect: useLibraryStore.getState().playerMini ? miniRect() : null });
+    if (check) return await confirmLiveStart(loadId) && generation === openGeneration && intent === playbackIntent;
   } catch (error) {
     if (generation === openGeneration) {
       if (denied) {
@@ -813,11 +836,11 @@ export async function playLiveMultiview(feeds: LiveFeed[]) {
   await playLive(first, feeds[0].event, undefined, { match: second, event: feeds[1].event });
 }
 
-export function watchLivePane(session: LivePlayerSession, index: number) {
+export async function watchLivePane(session: LivePlayerSession, index: number) {
   const pane = livePanes(session)[index];
   const match = pane && findLiveChannel(pane.playlistId, pane.id);
   if (!match) return useLibraryStore.getState().toast('This channel is no longer in your playlists.', 'info');
-  return playLive(match, pane.event);
+  await playLive(match, pane.event);
 }
 
 export async function retryLiveMultiview(session: LivePlayerSession) {

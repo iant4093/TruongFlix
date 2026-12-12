@@ -245,6 +245,19 @@ it('preserves a movie resume point while its close saves in the background', asy
   expect(invoke).toHaveBeenCalledWith('player_close');
 });
 
+it.each(['ready', 'failed', 'closed', 'timeout'])('confirms only the requested remote live tune (%s)', async (scenario) => {
+  await initPlayerEvents();
+  const opening = playLive(match, undefined, undefined, undefined, () => {});
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('player_layout', expect.anything()));
+  const load_id = useLibraryStore.getState().playerSession!.loadId;
+  handlers.get('player-state')!({ payload: { ...state, load_id: 'previous' } });
+  if (scenario === 'ready') handlers.get('player-state')!({ payload: { ...state, load_id } });
+  if (scenario === 'failed') handlers.get('player-error')!({ payload: { load_id, message: 'Failed' } });
+  if (scenario === 'closed') await closeBuiltin();
+  if (scenario === 'timeout') await vi.advanceTimersByTimeAsync(15_000);
+  expect(await opening).toBe(scenario === 'ready');
+});
+
 it('keeps a live session open after stream failure so retry remains available', async () => {
   await initPlayerEvents();
   await playLive(match);
