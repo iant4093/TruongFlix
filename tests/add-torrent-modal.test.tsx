@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import AddTorrentModal from '../src/components/torrents/AddTorrentModal';
 import { initiateTorrent, inspectTorrent, inspectTorrentFilesLive } from '../src/services/torrents';
 import { useLibraryStore } from '../src/store/useLibraryStore';
+import { torrentItem } from './fixtures';
 import type { InspectTorrentRes } from '../src/types/media';
 
 vi.mock('../src/services/torrents', async (importOriginal) => ({
@@ -87,4 +88,19 @@ it('requires a selected file and submits the current selection only once', async
   expect(initiateTorrent).toHaveBeenCalledTimes(1);
   expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ source: first, onlyFiles: [5] }));
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled).toBe(true);
+});
+
+it('keeps existing files selected when adding another episode from the same pack', async () => {
+  vi.mocked(inspectTorrent).mockResolvedValueOnce(metadata('Season', [0, 1, 2]));
+  vi.mocked(initiateTorrent).mockImplementationOnce(() => new Promise(() => {}));
+  useLibraryStore.setState({ torrents: [torrentItem({ infoHash: 'Season' })] });
+  render(<AddTorrentModal />);
+  const firstFile = await screen.findByRole<HTMLInputElement>('checkbox', { name: /Season-0/ });
+  expect(firstFile.checked).toBe(true);
+  expect(firstFile.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: /Season-2/ }));
+  const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Start download' });
+  await waitFor(() => expect(start.disabled).toBe(false));
+  fireEvent.click(start);
+  expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ onlyFiles: [0, 1] }));
 });

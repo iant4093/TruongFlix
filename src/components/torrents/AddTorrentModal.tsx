@@ -114,6 +114,10 @@ export default function AddTorrentModal() {
   const trimmedSource = source.trim();
   const catalogMatch = trimmedSource === modal?.initialSource?.trim() ? modal?.catalogMatch : undefined;
   const inspected = inspection?.revision === revision ? inspection.result : null;
+  const active = useLibraryStore((s) => mode === 'download' && inspected
+    ? s.torrents.find((t) => t.infoHash === inspected.info_hash && t.mode === 'download' && t.inSession && t.purpose === 'media')
+    : undefined);
+  const retained = new Set(active?.files.filter((file) => file.included).map((file) => file.index));
 
   useEffect(() => {
     setInspecting(false);
@@ -342,7 +346,7 @@ export default function AddTorrentModal() {
     });
   };
 
-  const noSelectedFiles = !!inspected?.metadata_ready && selectedFiles.size === 0;
+  const noSelectedFiles = !!inspected?.metadata_ready && selectedFiles.size === 0 && !retained.size;
   const canSubmit = !!inspected && reviewedRevision === revision && !noSelectedFiles && !submitting;
 
   const submit = async (playImmediately: boolean) => {
@@ -354,9 +358,9 @@ export default function AddTorrentModal() {
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      const allSelected = inspected.files.length > 0 && selectedFiles.size === inspected.files.length;
-      const onlyFiles =
-        inspected.metadata_ready && !allSelected ? [...selectedFiles].sort((a, b) => a - b) : undefined;
+      const selected = new Set([...selectedFiles, ...retained]);
+      const onlyFiles = inspected.metadata_ready && (active || selected.size !== inspected.files.length)
+        ? [...selected].sort((a, b) => a - b) : undefined;
 
       await initiateTorrent({
         source: trimmedSource,
@@ -824,6 +828,9 @@ export default function AddTorrentModal() {
                 )}
               </div>
 
+              {retained.size > 0 && (
+                <p className="mt-2 text-xs text-nf-secondary">Already included files will stay in this download. Select any additional files below.</p>
+              )}
               {inspected.metadata_ready && inspected.files.length > 0 ? (
                 <div className="mt-2.5 max-h-36 space-y-1 overflow-y-auto pr-1">
                   {inspected.files.map((f) => (
@@ -834,7 +841,8 @@ export default function AddTorrentModal() {
                       <span className="flex min-w-0 items-center gap-2">
                         <input
                           type="checkbox"
-                          checked={selectedFiles.has(f.index)}
+                          checked={retained.has(f.index) || selectedFiles.has(f.index)}
+                          disabled={retained.has(f.index)}
                           onChange={() => toggleFile(f.index)}
                           className="accent-nf-red"
                         />

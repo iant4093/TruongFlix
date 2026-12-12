@@ -443,7 +443,7 @@ async function initiateMusicTorrent(opts: InitiateTorrentOptions): Promise<Torre
     paused: false,
     initial_peers: null,
   };
-  const status = await invoke<TorrentStatus>('torrent_add', { req: add });
+  const status = await invoke<TorrentStatus>('torrent_add', { req: { ...add, extend_selection: !add.is_stream } });
   await db.upsertTorrentRecord({
     info_hash: status.info_hash,
     name: status.name || opts.name,
@@ -502,7 +502,7 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
   if (existingMode === 'stream' && !add.is_stream) {
     throw new Error('This torrent is already a stream. Use Keep in Library in Torrents to save it permanently.');
   }
-  const status = await invoke<TorrentStatus>('torrent_add', { req: add });
+  const status = await invoke<TorrentStatus>('torrent_add', { req: { ...add, extend_selection: !add.is_stream } });
 
   const hours = opts.mode === 'stream' ? Math.max(1, opts.cacheHours || 72) : null;
   const expiresAt = hours != null ? new Date(Date.now() + hours * 3600_000).toISOString() : null;

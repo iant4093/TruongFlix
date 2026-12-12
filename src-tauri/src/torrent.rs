@@ -166,6 +166,9 @@ pub struct AddTorrentReq {
     pub output_folder: Option<String>,
     pub sub_folder: Option<String>,
     pub only_files: Option<Vec<usize>>,
+    /// Add another selection to a media download without dropping unfinished episodes.
+    #[serde(default)]
+    pub extend_selection: bool,
     #[serde(default)]
     pub paused: bool,
     pub initial_peers: Option<Vec<String>>,
@@ -1407,9 +1410,25 @@ impl TorrentManager {
         };
         if let Some(existing) = session.get(TorrentIdOrHash::Hash(id20)) {
             check_mode(existing.output_folder())?;
-            if let Some(only) = &req.only_files {
-                let set: HashSet<usize> = only.iter().copied().collect();
-                let _ = session.update_only_files(&existing, &set).await;
+            let current = existing.only_files().map(|files| files.into_iter().collect::<HashSet<_>>());
+            let requested = if req.extend_selection {
+                // None on the handle means every file is already included. Only expand a subset
+                // to all when the caller has actually inspected the file list.
+                current.as_ref().map(|selected| {
+                    let mut next = selected.clone();
+                    if let Some(only) = &req.only_files {
+                        next.extend(only);
+                    } else if inspected.metadata_ready {
+                        next.extend(inspected.files.iter().map(|file| file.index));
+                    }
+                    next
+                })
+            } else {
+                req.only_files.as_ref().map(|only| only.iter().copied().collect())
+            };
+            if let Some(set) = requested.filter(|set| Some(set) != current.as_ref()) {
+                session.update_only_files(&existing, &set).await
+                    .map_err(|e| format!("Could not add the selected files. Wait for file checking to finish and retry: {e:#}"))?;
             }
             if !req.paused && existing.is_paused() && !existing.stats().finished {
                 let _ = session.unpause(&existing).await;
@@ -2800,6 +2819,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn adding_episodes_preserves_selection_and_all_files_expands_a_subset() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = TorrentManager::new(root.path().to_path_buf());
+        manager.configure(TorrentEngineConfig {
+            enable_dht: false, enable_upnp: false, enable_lsd: false, disable_trackers: true,
+            ..Default::default()
+        }).await.unwrap();
+        let source = root.path().join("season.torrent");
+        let mut metadata = String::from("d4:infod5:filesl");
+        for index in 0..3 {
+            metadata.push_str(&format!("d6:lengthi1e4:pathl7:{index:03}.mkvee"));
+        }
+        metadata.push_str("e4:name10:collection12:piece lengthi16384e6:pieces20:00000000000000000000ee");
+        std::fs::write(&source, metadata).unwrap();
+        let request = |only_files| AddTorrentReq {
+            source: source.to_string_lossy().into_owned(), is_stream: false, extend_selection: true,
+            output_folder: None, sub_folder: None, only_files, paused: true, initial_peers: None,
+        };
+        let first = manager.add_torrent(request(Some(vec![1])), None).await.unwrap();
+        let session = manager.ensure_session().await.unwrap();
+        let handle = session.get(TorrentIdOrHash::Hash(first.info_hash.parse().unwrap())).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), handle.wait_until_initialized()).await.unwrap().unwrap();
+        let more = manager.add_torrent(request(Some(vec![2])), None).await.unwrap();
+        assert_eq!(more.files.iter().filter(|f| f.included).map(|f| f.index).collect::<Vec<_>>(), vec![1, 2]);
+        let all = manager.add_torrent(request(None), None).await.unwrap();
+        assert_eq!(all.files.iter().filter(|f| f.included).count(), 3);
+        session.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn disconnected_transfer_can_resume_with_original_selection() {
         let root = tempfile::tempdir().unwrap();
         let manager = TorrentManager::new(root.path().to_path_buf());
@@ -2818,6 +2867,7 @@ mod tests {
         metadata.push_str("e4:name10:collection12:piece lengthi16384e6:pieces20:00000000000000000000ee");
         std::fs::write(&source, metadata).unwrap();
         let added = manager.add_torrent(AddTorrentReq {
+            extend_selection: false,
             source: source.to_string_lossy().into_owned(),
             is_stream: false,
             output_folder: None, sub_folder: None, only_files: Some(vec![1]),
@@ -2864,6 +2914,7 @@ mod tests {
         metadata.push_str("e4:name10:collection12:piece lengthi16384e6:pieces20:00000000000000000000ee");
         std::fs::write(&source, metadata).unwrap();
         let added = manager.add_torrent(AddTorrentReq {
+            extend_selection: false,
             source: source.to_string_lossy().into_owned(),
             is_stream: false,
             output_folder: None,
@@ -3119,6 +3170,7 @@ mod tests {
         let added = mgr
             .add_torrent(
                 AddTorrentReq {
+                    extend_selection: false,
                     source: torrent_file.to_str().unwrap().to_string(),
                     is_stream: false,
                     output_folder: Some(movies_library.to_string_lossy().into_owned()),
@@ -3178,6 +3230,7 @@ mod tests {
         assert_eq!(std::fs::read(&downloaded_file).unwrap(), payload);
 
         assert!(mgr.add_torrent(AddTorrentReq {
+            extend_selection: false,
             source: torrent_file.to_str().unwrap().to_string(),
             is_stream: true,
             output_folder: None,
@@ -3227,6 +3280,7 @@ mod tests {
         let stream_added = mgr
             .add_torrent(
                 AddTorrentReq {
+                    extend_selection: false,
                     source: format!("magnet:?xt=urn:btih:{}", added.info_hash),
                     is_stream: true,
                     output_folder: None,
