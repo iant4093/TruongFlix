@@ -8,6 +8,7 @@ import { IS_MAC, IS_WINDOWS } from '../lib/platform';
 import { errorMessage } from '../lib/errors';
 import { isMusicSnapshot, restoreMusicSnapshot } from './musicdb';
 import { rootFor, underRoot } from './libraryRoots';
+import { claimMediaRemoval } from './mediaUse';
 import { loadMusicLibrary } from '../music/actions';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -26,11 +27,37 @@ export function revealInFileManager(path: string) {
 // Organize loose files
 // ---------------------------------------------------------------------------
 
+/** Keep desktop playback and active browser/cast readers on the same source until they stop. */
+export function claimLibraryMove(paths: string[]) {
+  const { playback, playerSession, cast, movies, episodes } = useLibraryStore.getState();
+  const vlc = playback.active
+    ? (playback.type === 'movie' ? movies : episodes).find((row) => row.id === playback.id)
+    : null;
+  if (vlc && paths.includes(vlc.file_path)) return null;
+  for (const target of [playerSession?.target, cast?.target]) {
+    if (target && target.type !== 'live' && paths.includes(target.filePath)) return null;
+  }
+  return claimMediaRemoval(paths);
+}
+
 /** Puts loose videos into their own folders and re-points the library at the new paths. */
 export async function organizeLooseFiles(roots: string[]): Promise<{ moved: number; errors: string[] }> {
-  const res = await invoke<{ moved: FileMove[]; errors: string[] }>('organize_loose_files', { roots });
-  if (res.moved.length) await db.updateFilePaths(res.moved);
-  return { moved: res.moved.filter((m) => VIDEO_RE.test(m.to)).length, errors: res.errors };
+  const { movies, episodes, torrents } = useLibraryStore.getState();
+  const folders = new Set(roots.map((path) => path.replace(/[\/]+$/, '').toLowerCase()));
+  const loose = (path: string) => folders.has(path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))).toLowerCase());
+  // A rescan can run while a loose file is being watched or downloaded. Defer organizing
+  // until a later scan so that the reader's next range still opens the same file.
+  const deferred = { moved: 0, errors: [] };
+  if (torrents.some((t) => t.inSession && t.filePaths.some(loose))) return deferred;
+  const release = claimLibraryMove([...movies, ...episodes].map((row) => row.file_path).filter(loose));
+  if (!release) return deferred;
+  try {
+    const res = await invoke<{ moved: FileMove[]; errors: string[] }>('organize_loose_files', { roots });
+    if (res.moved.length) await db.updateFilePaths(res.moved);
+    return { moved: res.moved.filter((m) => VIDEO_RE.test(m.to)).length, errors: res.errors };
+  } finally {
+    release();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +175,11 @@ export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
     groups.set(root, [...(groups.get(root) ?? []), r]);
   }
 
+  const release = claimLibraryMove(regularRows.map((row) => row.file_path));
+  if (!release) {
+    store.toast('Stop playback or downloads using the selected files before deleting them.', 'error');
+    return false;
+  }
   try {
     for (const torrent of transientTorrents) {
       await removeTorrent(torrent.infoHash, true);
@@ -197,6 +229,7 @@ export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
     store.toast(`Could not delete “${label}”: ${errorMessage(e)}`, 'error');
     return false;
   } finally {
+    release();
     await store.reload();
   }
   store.toast(groups.size

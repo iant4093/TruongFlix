@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { FileMove } from '../types/media';
 import * as db from './db';
-import { rootFor } from './files';
+import { claimLibraryMove, rootFor } from './files';
 
 export interface RenamePlanItem {
   from: string;
@@ -60,12 +60,17 @@ export function planRenames(onlyKey?: string): { plan: RenamePlanItem[]; skipped
     plan.push(item);
   };
 
-  const byTmdb = new Map<number, typeof movies>();
-  for (const m of movies) if (m.tmdb_id) byTmdb.set(m.tmdb_id, [...(byTmdb.get(m.tmdb_id) ?? []), m]);
+  const movieKeys = new Map<number, string>();
+  for (const item of allItems) {
+    if (item.kind === 'movie') for (const version of item.versions) movieKeys.set(version.id, item.key);
+  }
+  const shows = new Map(series.map((show) => [show.id, show]));
+  const counts = new Map<number, number>();
+  for (const m of movies) if (m.tmdb_id) counts.set(m.tmdb_id, (counts.get(m.tmdb_id) ?? 0) + 1);
 
   for (const m of movies) {
-    const item = allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === m.id));
-    if (!item || (onlyKey && item.key !== onlyKey)) continue;
+    const itemKey = movieKeys.get(m.id);
+    if (!itemKey || (onlyKey && itemKey !== onlyKey)) continue;
     if (!m.tmdb_id) {
       if (onlyKey) skipped.push(`${m.title}: not matched with TMDB`);
       continue;
@@ -74,13 +79,12 @@ export function planRenames(onlyKey?: string): { plan: RenamePlanItem[]; skipped
     if (!root) continue;
     const s = sep(m.file_path);
     const base = safeName(m.year ? `${m.title} (${m.year})` : m.title);
-    const versions = byTmdb.get(m.tmdb_id) ?? [m];
-    const suffix = versions.length > 1 ? ` - ${qualityTag(m.resolution)}` : '';
-    add({ from: m.file_path, to: [root, base, `${base}${suffix}${extOf(m.file_path)}`].join(s), kind: 'movie', label: base + suffix, itemKey: item.key });
+    const suffix = (counts.get(m.tmdb_id) ?? 0) > 1 ? ` - ${qualityTag(m.resolution)}` : '';
+    add({ from: m.file_path, to: [root, base, `${base}${suffix}${extOf(m.file_path)}`].join(s), kind: 'movie', label: base + suffix, itemKey });
   }
 
   for (const e of episodes) {
-    const show = series.find((x) => x.id === e.series_id);
+    const show = shows.get(e.series_id);
     if (!show || (onlyKey && onlyKey !== `tv-${show.id}`)) continue;
     if (show.tmdb_id <= 0) {
       if (onlyKey) skipped.push(`${show.title}: not matched with TMDB`);
@@ -112,15 +116,22 @@ interface MoveResult {
 export async function applyRenames(plan: RenamePlanItem[], label: string) {
   const store = useLibraryStore.getState();
   const roots = store.settings.media_directories;
-  const res = await invoke<MoveResult>('apply_moves', { moves: plan.map(({ from, to }) => ({ from, to })), withSidecars: true, roots });
-  if (res.applied.length) {
-    // The undo record first: the files have already moved, so it must exist even if updating the
-    // library fails (database busy).
-    await db.saveRenameBatch(label, res.applied.map((move) => ({ ...move, stamp: res.stamps?.[move.to] })), roots);
-    await db.updateFilePaths(res.applied);
+  const release = claimLibraryMove(plan.map((move) => move.from));
+  if (!release) throw new Error('Stop playback or downloads using the selected files before renaming them.');
+  try {
+    const res = await invoke<MoveResult>('apply_moves', { moves: plan.map(({ from, to }) => ({ from, to })), withSidecars: true, roots });
+    if (res.applied.length) {
+      // The undo record first: the files have already moved, so it must exist even if updating the
+      // library fails (database busy).
+      await db.saveRenameBatch(label, res.applied.map((move) => ({ ...move, stamp: res.stamps?.[move.to] })), roots);
+      await db.updateFilePaths(res.applied);
+    }
+    await store.reload();
+    const destinations = new Set(plan.map((move) => move.to));
+    return { renamed: res.applied.filter((m) => destinations.has(m.to)).length, errors: res.errors };
+  } finally {
+    release();
   }
-  await store.reload();
-  return { renamed: res.applied.filter((m) => plan.some((p) => p.to === m.to)).length, errors: res.errors };
 }
 
 /** Moves every file of a rename batch back to where it was. */
@@ -128,18 +139,24 @@ export async function undoRename(batch: db.RenameBatch) {
   const applied = JSON.parse(batch.moves) as (FileMove & { stamp?: string })[];
   const roots = JSON.parse(batch.roots) as string[];
   const reverse = [...applied].reverse().map((m) => ({ from: m.to, to: m.from }));
-  const expected = Object.fromEntries(applied.flatMap((move) => move.stamp ? [[move.to, move.stamp]] : []));
-  const res = await invoke<MoveResult>('apply_moves', { moves: reverse, withSidecars: false, roots, expected });
-  if (res.applied.length) await db.updateFilePaths(res.applied);
-  // Files that couldn't be moved back (an offline share, a file in use) keep an undo record, so
-  // their original names aren't lost: the batch is only finished once everything is back.
-  const back = new Set(res.applied.map((m) => `${m.from}\n${m.to}`));
-  const left = applied.filter((m) => !back.has(`${m.to}\n${m.from}`));
-  if (!left.length) await db.markRenameUndone(batch.id);
-  else if (res.applied.length) {
-    await db.saveRenameBatch(batch.label ?? 'Rename', left, roots);
-    await db.markRenameUndone(batch.id);
+  const release = claimLibraryMove(reverse.map((move) => move.from));
+  if (!release) throw new Error('Stop playback or downloads using the selected files before renaming them.');
+  try {
+    const expected = Object.fromEntries(applied.flatMap((move) => move.stamp ? [[move.to, move.stamp]] : []));
+    const res = await invoke<MoveResult>('apply_moves', { moves: reverse, withSidecars: false, roots, expected });
+    if (res.applied.length) await db.updateFilePaths(res.applied);
+    // Files that couldn't be moved back (an offline share, a file in use) keep an undo record, so
+    // their original names aren't lost: the batch is only finished once everything is back.
+    const back = new Set(res.applied.map((m) => `${m.from}\n${m.to}`));
+    const left = applied.filter((m) => !back.has(`${m.to}\n${m.from}`));
+    if (!left.length) await db.markRenameUndone(batch.id);
+    else if (res.applied.length) {
+      await db.saveRenameBatch(batch.label ?? 'Rename', left, roots);
+      await db.markRenameUndone(batch.id);
+    }
+    await useLibraryStore.getState().reload();
+    return res;
+  } finally {
+    release();
   }
-  await useLibraryStore.getState().reload();
-  return res;
 }

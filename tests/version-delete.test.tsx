@@ -103,3 +103,24 @@ it('leaves the native recovery entry available when removing the library rows fa
   expect(invoke).not.toHaveBeenCalledWith('apply_moves', expect.anything());
   expect(invoke).not.toHaveBeenCalledWith('purge_trash', expect.anything());
 });
+
+it('protects a browser source even when playback starts during confirmation', async () => {
+  const { holdMediaSource } = await import('../src/services/mediaUse');
+  const { applyRenames, undoRename } = await import('../src/services/rename');
+  const { organizeLooseFiles } = await import('../src/services/files');
+  let release: (() => void) | null = null;
+  useLibraryStore.setState({ confirm: async () => {
+    release = holdMediaSource(hd.file_path);
+    return true;
+  } });
+  const move = { from: hd.file_path, to: '/Movies/Renamed.mp4' };
+  try {
+    expect(await deleteMedia({ kind: 'movie', item, versionId: hd.id })).toBe(false);
+    await expect(applyRenames([{ ...move, kind: 'movie', label: 'Movie', itemKey: item.key }], 'Rename')).rejects.toThrow(/Stop playback/);
+    await expect(undoRename({ moves: JSON.stringify([{ from: move.to, to: move.from }]), roots: '[]' } as db.RenameBatch)).rejects.toThrow(/Stop playback/);
+    await organizeLooseFiles(['/Movies/Sintel']);
+    expect(invoke).not.toHaveBeenCalled();
+  } finally {
+    (release as (() => void) | null)?.();
+  }
+});

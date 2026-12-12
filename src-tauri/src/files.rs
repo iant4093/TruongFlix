@@ -82,6 +82,30 @@ fn is_sidecar(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn artwork_stem(name: &str) -> bool {
+    matches!(name, "poster" | "cover" | "folder" | "fanart" | "backdrop" | "logo" | "banner" | "thumb" | "landscape" | "clearlogo")
+}
+
+fn is_artwork(path: &Path) -> bool {
+    path.extension().is_some_and(|e| matches!(e.to_string_lossy().to_ascii_lowercase().as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"))
+}
+
+// A prefix alone is too weak for photos: "Home.mkv" does not own "Home vacation.jpg".
+fn extra_owner<'a>(name: &'a str, image: bool, known: impl Fn(&str) -> bool) -> Option<&'a str> {
+    if known(name) {
+        return Some(name);
+    }
+    // Walk filename boundaries from the right instead of checking every video in the folder.
+    for (index, _) in name.rmatch_indices(['.', '-', '_', ' ']) {
+        let stem = &name[..index];
+        if known(stem) && (!image || artwork_stem(name[index + 1..].trim_start_matches(['.', '-', '_', ' ']))) {
+            return Some(stem);
+        }
+    }
+    None
+}
+
 fn visible_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<PathBuf> = entries
@@ -98,29 +122,23 @@ fn visible_files(dir: &Path) -> Vec<PathBuf> {
 /// matching name prefix, so `Alien.Covenant.en.srt` goes with `Alien.Covenant.mkv`, not `Alien.mkv`.
 fn sidecars_by_video(dir: &Path, deleting: Option<&HashSet<&PathBuf>>) -> HashMap<PathBuf, Vec<PathBuf>> {
     let files = visible_files(dir);
-    let videos: Vec<(PathBuf, String)> = files
-        .iter()
-        .filter(|p| has_video_extension(p))
-        .filter_map(|p| Some((p.clone(), p.file_stem()?.to_string_lossy().to_lowercase())))
-        .collect();
+    let mut videos = HashMap::<String, Vec<&PathBuf>>::new();
+    for video in files.iter().filter(|p| has_video_extension(p)) {
+        if let Some(stem) = video.file_stem() {
+            videos.entry(stem.to_string_lossy().to_lowercase()).or_default().push(video);
+        }
+    }
     let mut map: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for f in files.iter().filter(|p| is_sidecar(p)) {
-        let name = f.file_name().unwrap().to_string_lossy().to_lowercase();
-        let owner = videos
-            .iter()
-            .filter(|(_, stem)| {
-                name.strip_prefix(stem.as_str())
-                    .is_some_and(|rest| rest.starts_with(['.', '-', '_', ' ']))
-            })
-            .max_by_key(|(_, stem)| stem.len());
-        if let Some((video, stem)) = owner {
-            // Copies with the same stem can share a subtitle. Keep it for any retained copy.
-            let shared_with_retained = deleting.is_some_and(|wanted| {
-                videos.iter().any(|(sibling, other_stem)| other_stem == stem && !wanted.contains(sibling))
-            });
-            if !shared_with_retained {
-                map.entry(video.clone()).or_default().push(f.clone());
-            }
+        let name = f.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        let Some(owner) = extra_owner(&name, is_artwork(f), |stem| videos.contains_key(stem)) else { continue };
+        let copies = &videos[owner];
+        // Keep shared subtitles for a retained copy.
+        if deleting.is_some_and(|wanted| copies.iter().any(|path| !wanted.contains(path))) {
+            continue;
+        }
+        if let Some(&video) = copies.last() {
+            map.entry(video.clone()).or_default().push(f.clone());
         }
     }
     map
@@ -514,6 +532,7 @@ fn prune_empty_dirs(start: &Path, roots: &[PathBuf]) {
 fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf], receipts: Option<&Path>, expected: Option<&HashMap<String, String>>) -> MoveResult {
     let mut out = MoveResult::default();
     let mut touched_dirs = Vec::new();
+    let mut extras = HashMap::new();
     for FileMove { from, to } in moves {
         let (src, dest) = (Path::new(from), Path::new(to));
         if src == dest {
@@ -526,7 +545,9 @@ fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf],
         }
         // Collect sidecars before the video moves (they're matched by its old name).
         let sidecars = if with_sidecars {
-            src.parent().and_then(|p| sidecars_by_video(p, None).remove(src)).unwrap_or_default()
+            src.parent().and_then(|p| {
+                extras.entry(p.to_path_buf()).or_insert_with(|| sidecars_by_video(p, None)).remove(src)
+            }).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -661,8 +682,8 @@ const TITLE_EXTRAS: &[&str] = &["sup", "smi", "tbn", "sfv", "md5", "gif", "bmp",
 /// artwork, .nfo, samples and trailers, Thumbs.db). Anything else (other videos, documents,
 /// photos, archives, music) means the folder isn't the title's to take: only counting videos
 /// used to send a downloads folder's other files to the trash (and on to deletion 30 days later).
-fn owned_folder(dir: &Path, wanted: &HashSet<&PathBuf>) -> bool {
-    WalkDir::new(dir).into_iter().filter_entry(|entry| entry.file_name() != "@eaDir").all(|entry| {
+fn owned_folder(dir: &Path, wanted: &HashSet<&PathBuf>, stems: &HashMap<&Path, HashSet<String>>) -> bool {
+    WalkDir::new(dir).into_iter().all(|entry| {
         let Ok(e) = entry else { return false }; // unreadable: don't take it
         if e.file_name() == TRASH_DIR || e.file_type().is_symlink() {
             return false;
@@ -671,17 +692,25 @@ fn owned_folder(dir: &Path, wanted: &HashSet<&PathBuf>) -> bool {
             return true;
         }
         let p = e.path();
-        if wanted.contains(&p.to_path_buf()) || is_sidecar(p) {
+        if wanted.contains(&p.to_path_buf()) {
             return true;
         }
         let name = e.file_name().to_string_lossy().to_ascii_lowercase();
         let ext = p.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        matches!(name.as_str(), "thumbs.db" | "desktop.ini" | ".ds_store")
-            || name.starts_with("._")
-            || TITLE_EXTRAS.contains(&ext.as_str())
-            // A sample or trailer the library skips for being small (a bigger video, even one the
-            // library skips as bonus material, may be a title of its own: a "Shorts" folder).
-            || (has_video_extension(p) && file_size(p) < 60 * 1024 * 1024 && !is_video(p))
+        if matches!(name.as_str(), "thumbs.db" | "desktop.ini" | ".ds_store") {
+            return true;
+        }
+        let Some(parent) = p.parent() else { return false };
+        if is_sidecar(p) || TITLE_EXTRAS.contains(&ext.as_str()) {
+            let Some(videos) = stems.get(parent) else { return false };
+            let stem = p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+            let image = is_artwork(p);
+            return (image && artwork_stem(&stem)) || extra_owner(&stem, image, |s| videos.contains(s)).is_some();
+        }
+        // Only treat a small bonus clip as an extra inside the title's own sample folder.
+        has_video_extension(p) && file_size(p) < 60 * 1024 * 1024 && !is_video(p)
+            && parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("sample") || n.eq_ignore_ascii_case("samples"))
+            && parent.parent().is_some_and(|dir| stems.contains_key(dir))
     })
 }
 
@@ -690,8 +719,17 @@ fn owned_folder(dir: &Path, wanted: &HashSet<&PathBuf>) -> bool {
 /// otherwise just the video files plus their sidecars.
 fn plan_trash(videos: &[PathBuf], root: &Path, files_only: bool, protected: &[PathBuf]) -> Vec<PathBuf> {
     let wanted: HashSet<&PathBuf> = videos.iter().collect();
-    plan_trash_with(videos, root, files_only, protected, |dir| owned_folder(dir, &wanted), |video| {
-        video.parent().and_then(|parent| sidecars_by_video(parent, Some(&wanted)).remove(video)).unwrap_or_default()
+    let mut stems = HashMap::<&Path, HashSet<String>>::new();
+    for video in videos {
+        if let (Some(parent), Some(stem)) = (video.parent(), video.file_stem()) {
+            stems.entry(parent).or_default().insert(stem.to_string_lossy().to_lowercase());
+        }
+    }
+    let mut extras = HashMap::new();
+    plan_trash_with(videos, root, files_only, protected, |dir| owned_folder(dir, &wanted, &stems), |video| {
+        video.parent().and_then(|parent| {
+            extras.entry(parent.to_path_buf()).or_insert_with(|| sidecars_by_video(parent, Some(&wanted))).remove(video)
+        }).unwrap_or_default()
     })
 }
 
@@ -703,7 +741,7 @@ fn plan_trash_with(
     files_only: bool,
     protected: &[PathBuf],
     owned: impl Fn(&Path) -> bool,
-    sidecars: impl Fn(&PathBuf) -> Vec<PathBuf>,
+    mut sidecars: impl FnMut(&PathBuf) -> Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let mut owned_cache: HashMap<PathBuf, bool> = HashMap::new();
     let mut targets = Vec::new();
@@ -1479,6 +1517,24 @@ mod tests {
         assert_eq!(undo.errors.len(), 1);
         assert_eq!(fs::read(&to).unwrap(), b"replaced");
         assert!(!from.exists());
+    }
+
+    #[test]
+    fn trash_keeps_personal_photos_inside_and_beside_title_folders() {
+        let root = temp_root("trash-photos");
+        let film = root.join("Downloads/Home/Home.mkv");
+        let sibling = root.join("Downloads/Photos/IMG_0123.jpg");
+        let beside = root.join("Downloads/Home/Home vacation.jpg");
+        let poster = root.join("Downloads/Home/Home-poster.jpg");
+        for path in [&film, &sibling, &poster] {
+            touch(path, 10);
+        }
+        assert_eq!(plan_trash(&[film.clone()], &root, false, &[]), [root.join("Downloads/Home")]);
+        touch(&beside, 10);
+        trash_paths(&[film.clone()], &root, false).unwrap();
+        assert!(sibling.exists() && beside.exists());
+        assert!(!film.exists() && !poster.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
