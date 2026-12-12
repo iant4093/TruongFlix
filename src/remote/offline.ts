@@ -493,7 +493,7 @@ export async function initOffline() {
   // the front (a locked phone stops them).
   const carryOn = () => {
     void flushProgress();
-    for (const i of items) if (i.state === 'paused' && i.error === INTERRUPTED) void resumeDownload(i.id);
+    for (const i of items) if (i.state === 'paused' && i.error === INTERRUPTED) void resumeDownload(i.id, i);
   };
   window.addEventListener('online', carryOn);
   document.addEventListener('visibilitychange', () => {
@@ -531,11 +531,13 @@ export async function pauseDownload(id: string) {
   if (current?.item.id === id) current.ctrl.abort();
 }
 
-export async function resumeDownload(id: string) {
-  const item = await getStore().get(id);
-  if (!item || running(item) || item.state === 'done') return;
-  const queued = { ...item, state: 'queued' as const, error: null };
-  await getStore().put(queued);
+export async function resumeDownload(id: string, interrupted?: OfflineItem) {
+  const queued = await getStore().update(id, (item) => {
+    if (item.state !== 'paused' && item.state !== 'failed') return;
+    if (interrupted && (!sameDownloadWorker(item, interrupted) || item.error !== INTERRUPTED)) return;
+    return { ...item, state: 'queued', error: null };
+  });
+  if (!queued) return;
   setItem(queued);
   notified?.postMessage('changed');
   pump();
@@ -587,16 +589,25 @@ export async function rekeyProgress(profile: number, profileKey: string | undefi
     await getStore().putPending(updated).catch(() => {});
   }
   // Downloads for this profile use the new unlock too; the ones waiting for it carry on.
-  let woke = false;
-  for (const item of items) {
+  const store = getStore();
+  let changed = false;
+  for (const item of await store.items().catch(() => [] as OfflineItem[])) {
     if (item.generation !== generation || item.profile !== profile || item.state === 'done' || item.profileKey === profileKey) continue;
-    const waiting = item.state === 'paused' && item.error === LOCKED_WAIT;
-    const next = { ...item, profileKey, ...(waiting ? { state: 'queued' as const, error: null } : {}) };
-    await getStore().put(next).catch(() => {});
-    setItem(next);
-    woke ||= waiting;
+    const next = await store.update(item.id, (saved) => {
+      if (!sameDownloadWorker(saved, item) || saved.state === 'done') return;
+      const waiting = saved.state === 'paused' && saved.error === LOCKED_WAIT;
+      return { ...saved, profileKey, ...(waiting ? { state: 'queued' as const, error: null } : {}) };
+    }).catch(() => undefined);
+    if (next) {
+      setItem(next);
+      changed = true;
+    }
   }
-  if (woke) pump();
+  if (changed) {
+    notified?.postMessage('changed');
+    if (current) await checkActiveDownload();
+    pump();
+  }
 }
 
 /**

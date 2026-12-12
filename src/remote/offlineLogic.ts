@@ -59,7 +59,7 @@ export interface OfflineItem {
 
 export function sameDownloadWorker(current: OfflineItem | undefined, expected: OfflineItem): boolean {
   return current?.createdAt === expected.createdAt && current.generation === expected.generation
-    && current.pauseRevision === expected.pauseRevision;
+    && current.pauseRevision === expected.pauseRevision && current.profileKey === expected.profileKey;
 }
 
 /** Progress from offline playback, sent to the PC when it can be reached. */

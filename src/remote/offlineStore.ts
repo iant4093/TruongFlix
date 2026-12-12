@@ -11,6 +11,8 @@ export interface OfflineStore {
   items(): Promise<OfflineItem[]>;
   get(id: string): Promise<OfflineItem | undefined>;
   put(item: OfflineItem): Promise<void>;
+  /** Apply a control only to the latest saved row, without a gap between reading and writing. */
+  update(id: string, change: (current: OfflineItem) => OfflineItem | undefined): Promise<OfflineItem | undefined>;
   pause(id: string, revision: string): Promise<OfflineItem | undefined>;
   savePosition(item: OfflineItem, position: number): Promise<OfflineItem | undefined>;
   /** Stores chunk `index` and the updated item in one transaction, so they never disagree. */
@@ -155,29 +157,23 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
       return done((await db()).transaction(ITEMS).objectStore(ITEMS).get(id) as IDBRequest<OfflineItem | undefined>);
     },
     put: (item) => writeItem(item, [ITEMS], (tx) => tx.objectStore(ITEMS).put(item)),
-    async pause(id, revision) {
-      let update: OfflineItem | undefined;
+    async update(id, change) {
+      let updated: OfflineItem | undefined;
       await write([ITEMS], (tx) => {
         const store = tx.objectStore(ITEMS);
         const row = store.get(id);
         row.onsuccess = () => {
-          update = paused(row.result as OfflineItem | undefined, revision);
-          if (update) store.put(update);
-        };
-      });
-      return update;
-    },
-    async savePosition(expected, position) {
-      let updated: OfflineItem | undefined;
-      await write([ITEMS], (tx) => {
-        const store = tx.objectStore(ITEMS);
-        const row = store.get(expected.id);
-        row.onsuccess = () => {
-          updated = withPosition(row.result as OfflineItem | undefined, expected, position);
+          if (row.result) updated = change(row.result as OfflineItem);
           if (updated) store.put(updated);
         };
       });
       return updated;
+    },
+    pause(id, revision) {
+      return this.update(id, (current) => paused(current, revision));
+    },
+    savePosition(expected, position) {
+      return this.update(expected.id, (current) => withPosition(current, expected, position));
     },
     putChunk: (item, index, data) =>
       writeItem(item, [ITEMS, CHUNKS], (tx) => {
@@ -261,15 +257,17 @@ export function memoryStore(opts: { quotaBytes?: number } = {}): OfflineStore & 
     async put(item) {
       items.set(item.id, copy(item));
     },
-    async pause(id, revision) {
-      const update = paused(items.get(id), revision);
-      if (update) items.set(id, copy(update));
-      return update && copy(update);
+    async update(id, change) {
+      const current = items.get(id);
+      const updated = current && change(copy(current));
+      if (updated) items.set(id, copy(updated));
+      return updated;
     },
-    async savePosition(expected, position) {
-      const update = withPosition(items.get(expected.id), expected, position);
-      if (update) items.set(expected.id, copy(update));
-      return update && copy(update);
+    pause(id, revision) {
+      return this.update(id, (current) => paused(current, revision));
+    },
+    savePosition(expected, position) {
+      return this.update(expected.id, (current) => withPosition(current, expected, position));
     },
     async putChunk(item, index, data) {
       if (opts.quotaBytes != null && stored() + data.size > opts.quotaBytes) throw new DOMException('Quota exceeded', 'QuotaExceededError');

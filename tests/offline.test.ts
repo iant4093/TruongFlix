@@ -359,3 +359,47 @@ describe('progress saved offline', () => {
     }
   });
 });
+
+describe('browser queue controls across tabs', () => {
+  it('unlocks downloads without restoring removed entries or reverting completed and paused copies', async () => {
+    const { rekeyProgress } = await import('../src/remote/offline');
+    const store = memoryStore();
+    _resetOffline(store);
+    try {
+      const original = item({ state: 'queued', profileKey: 'old' });
+      const completed = { ...original, id: 'completed' };
+      const paused = { ...original, id: 'paused' };
+      const locked = { ...original, id: 'locked', state: 'paused' as const, error: 'Waiting for this profile’s PIN: open it again to continue' };
+      const stale = [original, completed, paused, locked];
+      vi.spyOn(store, 'items').mockResolvedValueOnce(stale);
+      await store.put({ ...completed, state: 'done', bytes: 100, chunks: 1 });
+      await store.put(paused);
+      await store.pause(paused.id, 'other-tab');
+      await store.put(locked);
+      await rekeyProgress(1, 'new');
+      expect(await store.get(original.id)).toBeUndefined();
+      expect(await store.get(completed.id)).toMatchObject({ state: 'done', bytes: 100, chunks: 1 });
+      expect(await store.get(paused.id)).toMatchObject({ state: 'paused', pauseRevision: 'other-tab' });
+      expect(await store.get(locked.id)).toMatchObject({ state: 'queued', profileKey: 'new', error: null });
+    } finally {
+      _resetOffline(null);
+    }
+  });
+
+  it('reconnection respects a manual pause in another tab', async () => {
+    const { resumeDownload } = await import('../src/remote/offline');
+    const store = memoryStore();
+    _resetOffline(store);
+    try {
+      const interrupted = item({ state: 'paused', error: INTERRUPTED });
+      await store.put({ ...interrupted, state: 'downloading', error: null });
+      await store.pause(interrupted.id, 'paused');
+      await resumeDownload(interrupted.id, interrupted);
+      expect(await store.get(interrupted.id)).toMatchObject({ state: 'paused', error: null });
+      await resumeDownload(interrupted.id);
+      expect(await store.get(interrupted.id)).toMatchObject({ state: 'queued' });
+    } finally {
+      _resetOffline(null);
+    }
+  });
+});

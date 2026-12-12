@@ -145,18 +145,43 @@ export default function RemotePlayer({
   const absolute = offset + time;
   const duration = stream?.duration || 0;
 
+  const attached = useRef<number | null>(null);
+  const detach = useCallback(() => {
+    if (attached.current == null) return;
+    attached.current = null;
+    pendingSeek.current = null;
+    const previous = hls.current;
+    hls.current = null;
+    previous?.destroy();
+    const el = video.current;
+    if (el?.hasAttribute('src')) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+  }, []);
+
+  const playbackFailed = useCallback(() => {
+    if (!mounted.current || leaving.current || attached.current !== loadSeq.current) return;
+    void retireRef.current();
+    setLoading(false);
+    setPaused(true);
+    setError('Playback failed. Try again.');
+  }, []);
+
   /** Points `<video>` at a stream URL (native HLS on Apple WebKit; hls.js elsewhere). */
   const attach = useCallback((url: string, startAt: number) => {
     const el = video.current;
     if (!el) return;
-    hls.current?.destroy();
-    hls.current = null;
+    const seq = loadSeq.current;
+    attached.current = seq;
     setBufferedEnd(0);
 
     const isHls = url.includes('.m3u8');
     const canNative = el.canPlayType('application/vnd.apple.mpegurl') !== '';
     if (isHls && !(PREFER_NATIVE_HLS && canNative) && Hls.isSupported()) {
       pendingSeek.current = null;
+      let manifestReady = false;
       let recoveredNet = false;
       let recoveredMedia = false;
       const h = new Hls({
@@ -175,17 +200,20 @@ export default function RemotePlayer({
           },
         },
       });
-      h.loadSource(url);
-      h.attachMedia(el);
+      hls.current = h;
       h.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (hls.current !== h) return;
+        manifestReady = true;
         el.playbackRate = speedRef.current;
-        void el.play().catch(() => setPaused(true));
+        void el.play().catch(() => { if (hls.current === h) setPaused(true); });
       });
       h.on(Hls.Events.ERROR, (_, d) => {
-        if (!d.fatal) return;
+        if (!d.fatal || hls.current !== h) return;
         if (d.type === Hls.ErrorTypes.NETWORK_ERROR && !recoveredNet) {
           recoveredNet = true;
-          h.startLoad();
+          // startLoad only resumes segments after the playlist has been parsed.
+          if (manifestReady) h.startLoad();
+          else h.loadSource(url);
           return;
         }
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
@@ -193,23 +221,32 @@ export default function RemotePlayer({
           h.recoverMediaError();
           return;
         }
-        setError('Playback failed. Try again.');
+        playbackFailed();
       });
-      hls.current = h;
+      h.loadSource(url);
+      if (hls.current === h) h.attachMedia(el);
       return;
     }
 
     pendingSeek.current = startAt > 0.5 ? startAt : null;
     el.src = isHls && startAt > 0.5 ? `${url}#t=${Math.floor(startAt)}` : url;
     el.playbackRate = speedRef.current;
-    void el.play().catch(() => setPaused(true));
-  }, []);
+    void el.play().catch((reason) => {
+      if (attached.current !== seq) return;
+      if (reason?.name === 'NotSupportedError') playbackFailed();
+      else setPaused(true); // Autoplay denial can be resolved with a tap.
+    });
+  }, [playbackFailed]);
 
   const loadStream = useCallback(
     async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string } = {}) => {
       const seq = ++loadSeq.current;
       cancelPreparation();
       loadBusy.current = seq;
+      // The same video element survives episode and quality changes. Stop any buffered
+      // playback before waiting for the replacement stream, even if preparation fails.
+      detach();
+      setPaused(true);
       setLoading(true);
       setError('');
       setEnded(false);
@@ -274,7 +311,7 @@ export default function RemotePlayer({
       playPreparation.current = run.catch(() => {});
       return run;
     },
-    [attach, base.key, base.profile, cancelPreparation, target.id, target.type, offline?.id],
+    [attach, base.key, base.profile, cancelPreparation, detach, target.id, target.type, offline?.id],
   );
 
   /**
@@ -413,7 +450,7 @@ export default function RemotePlayer({
   useEffect(() => {
     const save = () => {
       cancelPreparation();
-      void reportRef.current(true);
+      if (!leaving.current) void reportRef.current(true);
     };
     window.addEventListener('pagehide', save);
     return () => window.removeEventListener('pagehide', save);
@@ -428,8 +465,6 @@ export default function RemotePlayer({
       cancelPreparation();
       mounted.current = false;
       loadSeq.current++;
-      hls.current?.destroy();
-      hls.current = null;
       if (blobUrl.current) {
         URL.revokeObjectURL(blobUrl.current);
         blobUrl.current = null;
@@ -439,7 +474,7 @@ export default function RemotePlayer({
 
   const report = useCallback(
     async (final = false, advancing = false) => {
-      if (!stream || !duration || (!final && (leaving.current || loadBusy.current))) return;
+      if (attached.current == null || !stream || !duration || (!final && (leaving.current || loadBusy.current))) return;
       const at = Date.now();
       const load = loadSeq.current;
       const token = streamToken.current;
@@ -462,12 +497,9 @@ export default function RemotePlayer({
         leaving.current = true;
         streamToken.current = null;
         if (token) void api('/stop', { body: { token }, keepalive: true }).catch(() => {});
-        hls.current?.destroy();
-        hls.current = null;
-        const el = video.current;
-        el?.pause();
-        el?.removeAttribute('src');
-        el?.load();
+        detach();
+        setPaused(true);
+        setLoading(false);
         setError(message);
       };
       let denied = false;
@@ -493,7 +525,7 @@ export default function RemotePlayer({
         else if (res.token !== streamToken.current) void api('/stop', { body: { token: res.token }, keepalive: true }).catch(() => {});
       }
     },
-    [stream, offset, duration, target.type, target.id, offline, base.profile, base.key, who.profile.generation],
+    [stream, offset, duration, detach, target.type, target.id, offline, base.profile, base.key, who.profile.generation],
   );
 
   // One steady timer for the whole playback. (It used to be restarted with every time update, so it
@@ -505,11 +537,12 @@ export default function RemotePlayer({
     leaving.current = true;
     const token = streamToken.current;
     const saved = reportRef.current(true, advancing);
+    detach();
     streamToken.current = null;
     return saved.finally(() => {
       if (token) void api('/stop', { body: { token }, keepalive: true }).catch(() => {});
     });
-  }, []);
+  }, [detach]);
   const retireRef = useRef(retire);
   useEffect(() => {
     const t = window.setInterval(() => { if (!leaving.current) void reportRef.current(); }, REPORT_MS);
@@ -518,7 +551,6 @@ export default function RemotePlayer({
 
   const exit = useCallback(() => {
     void retire();
-    hls.current?.destroy();
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     onExit();
   }, [retire, onExit]);
@@ -557,7 +589,7 @@ export default function RemotePlayer({
           }
         : prev,
     );
-    const cur = offset + (video.current?.currentTime ?? time);
+    const cur = attached.current != null && video.current ? offset + video.current.currentTime : absolute;
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
     await loadStream({
@@ -576,7 +608,7 @@ export default function RemotePlayer({
     saveQuality(q);
     if (!loadBusy.current && stream.quality.res === q.res && (q.res === 'original' || stream.quality.level === q.level)) return;
     const choice = choiceRef.current ?? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle };
-    const cur = offset + (video.current?.currentTime ?? time);
+    const cur = attached.current != null && video.current ? offset + video.current.currentTime : absolute;
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
     await loadStream({ start: cur, aid: choice.aid ?? undefined, sid: choice.sid, subStyle: choice.subStyle, prevToken: prev });
@@ -807,7 +839,14 @@ export default function RemotePlayer({
         ref={video}
         playsInline
         className="h-full w-full"
+        onError={(e) => {
+          // hls.js owns recovery for its media element. Native HLS and direct files
+          // report terminal failures through the video element itself.
+          const failure = e.currentTarget.error;
+          if (!hls.current && failure && failure.code !== 1) playbackFailed();
+        }}
         onLoadedMetadata={(e) => {
+          if (attached.current !== loadSeq.current) return;
           const el = e.currentTarget;
           el.playbackRate = speedRef.current;
           // Saved copies of files the PC hadn't measured: take the length from the video itself.
@@ -819,6 +858,7 @@ export default function RemotePlayer({
           }
         }}
         onTimeUpdate={(e) => {
+          if (attached.current !== loadSeq.current) return;
           const el = e.currentTarget;
           const t = el.currentTime;
           const dt = t - watched.current.last;
@@ -838,19 +878,22 @@ export default function RemotePlayer({
           setMuted(e.currentTarget.muted);
         }}
         onPlaying={() => {
+          if (attached.current !== loadSeq.current) return;
           setLoading(false);
           setPaused(false);
           setError('');
         }}
-        onCanPlay={() => setLoading(false)}
-        onSeeking={() => setLoading(true)}
-        onSeeked={() => setLoading(false)}
+        onCanPlay={() => { if (attached.current != null) setLoading(false); }}
+        onSeeking={() => { if (attached.current != null) setLoading(true); }}
+        onSeeked={() => { if (attached.current != null) setLoading(false); }}
         onPause={() => {
+          if (attached.current !== loadSeq.current) return;
           setPaused(true);
           void report();
         }}
-        onWaiting={() => setLoading(true)}
+        onWaiting={() => { if (attached.current != null) setLoading(true); }}
         onEnded={() => {
+          if (attached.current !== loadSeq.current) return;
           setEnded(true);
           setLoading(false);
           void report(true);
