@@ -212,7 +212,7 @@ function preferredEpisode(a: EpisodeRow, b: EpisodeRow) {
   return qualityScore(b) > qualityScore(a) ? b : a;
 }
 
-export function episodeChoices(rows: EpisodeRow[]) {
+export function episodeChoices(rows: EpisodeRow[], blocked?: ReadonlySet<string>) {
   const episodes: EpisodeRow[] = [];
   const versions = new Map<number, EpisodeRow[]>();
   for (let start = 0; start < rows.length;) {
@@ -222,7 +222,8 @@ export function episodeChoices(rows: EpisodeRow[]) {
       episodes.push(rows[start]);
     } else {
       const copies = rows.slice(start, end);
-      const preferred = copies.reduce(preferredEpisode);
+      const ready = blocked?.size ? copies.filter((copy) => !blocked.has(copy.file_path)) : copies;
+      const preferred = (ready.length ? ready : copies).reduce(preferredEpisode);
       episodes.push(preferred);
       versions.set(preferred.id, copies);
     }
@@ -231,8 +232,8 @@ export function episodeChoices(rows: EpisodeRow[]) {
   return { episodes, versions };
 }
 
-export function followingEpisode(current: EpisodeRow, rows: EpisodeRow[]) {
-  const { episodes } = episodeChoices(rows);
+export function followingEpisode(current: EpisodeRow, rows: EpisodeRow[], blocked?: ReadonlySet<string>) {
+  const { episodes } = episodeChoices(rows, blocked);
   const index = episodes.findIndex((entry) => sameEpisode(entry, current));
   if (index < 0) return undefined;
   return episodes.find((entry, position) => position > index && entry.season_number > 0);
@@ -252,8 +253,8 @@ export function episodeTarget(e: EpisodeRow, series: { title: string }): PlayTar
  * TV "Next Up": the in-progress episode, or — if the last-watched episode was completed —
  * the following episode (SxxE(xx+1), rolling over to S(xx+1)E01).
  */
-export function nextUpEpisode(rows: EpisodeRow[]): EpisodeRow | null {
-  return nextUpChoice(episodeChoices(rows).episodes);
+export function nextUpEpisode(rows: EpisodeRow[], blocked?: ReadonlySet<string>): EpisodeRow | null {
+  return nextUpChoice(episodeChoices(rows, blocked).episodes);
 }
 
 function nextUpChoice(eps: EpisodeRow[]): EpisodeRow | null {
@@ -284,12 +285,12 @@ function nextUpChoice(eps: EpisodeRow[]): EpisodeRow | null {
 export const sameEpisode = (a: EpisodeRow, b: EpisodeRow) => a.series_id === b.series_id && a.season_number === b.season_number && a.episode_number === b.episode_number;
 
 /** What "Play" on a series should start: Next Up, otherwise the first regular episode. */
-export function seriesPlayEpisode(rows: EpisodeRow[]): EpisodeRow | null {
-  const { episodes: eps } = episodeChoices(rows);
+export function seriesPlayEpisode(rows: EpisodeRow[], blocked?: ReadonlySet<string>): EpisodeRow | null {
+  const { episodes: eps } = episodeChoices(rows, blocked);
   return nextUpChoice(eps) ?? eps.find((e) => e.season_number > 0 && !e.watched) ?? eps.find((e) => e.season_number > 0) ?? eps[0] ?? null;
 }
 
-export function playTargetFor(item: MediaItem, episodesBySeries: Map<number, EpisodeRow[]>): PlayTarget | null {
+export function playTargetFor(item: MediaItem, episodesBySeries: Map<number, EpisodeRow[]>, blocked?: ReadonlySet<string>): PlayTarget | null {
   if (item.kind === 'movie') {
     if (!item.filePath) return null;
     return {
@@ -300,11 +301,11 @@ export function playTargetFor(item: MediaItem, episodesBySeries: Map<number, Epi
       label: item.title,
     };
   }
-  const ep = seriesPlayEpisode(episodesBySeries.get(item.id) ?? []);
+  const ep = seriesPlayEpisode(episodesBySeries.get(item.id) ?? [], blocked);
   return ep ? episodeTarget(ep, item) : null;
 }
 
-export function continueWatching(items: MediaItem[], episodesBySeries: Map<number, EpisodeRow[]>): ContinueEntry[] {
+export function continueWatching(items: MediaItem[], episodesBySeries: Map<number, EpisodeRow[]>, blocked?: ReadonlySet<string>): ContinueEntry[] {
   const out: ContinueEntry[] = [];
   for (const item of items) {
     if (item.kind === 'movie') {
@@ -321,7 +322,7 @@ export function continueWatching(items: MediaItem[], episodesBySeries: Map<numbe
       });
     } else {
       if (!item.lastWatchedAt) continue;
-      const ep = nextUpEpisode(episodesBySeries.get(item.id) ?? []);
+      const ep = nextUpEpisode(episodesBySeries.get(item.id) ?? [], blocked);
       if (!ep) continue;
       const dur = ep.duration_seconds || (ep.runtime ?? 0) * 60;
       const prog = ep.watched ? 0 : ep.progress_seconds;

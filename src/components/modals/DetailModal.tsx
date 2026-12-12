@@ -165,6 +165,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
   const episodesBySeries = useLibraryStore((s) => s.episodesBySeries);
   const [logoFailed, setLogoFailed] = useState(false);
+  const blocked = useLibraryStore((s) => s.blockedDownloads);
 
   const episodes = item.kind === 'tv' ? (episodesBySeries.get(item.id) ?? []) : [];
   // Version picker (movies with several files, e.g. 1080p and 4K).
@@ -173,11 +174,11 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
   const versionRow = useLibraryStore((s) => (item.kind === 'movie' ? s.movies.find((m) => m.id === versionId) : undefined));
   const target: PlayTarget | null = versionRow
     ? { type: 'movie', id: versionRow.id, filePath: versionRow.file_path, startTime: versionRow.watched ? 0 : versionRow.progress_seconds, label: item.title }
-    : playTargetFor(item, episodesBySeries);
+    : playTargetFor(item, episodesBySeries, blocked);
   const mediaInfo = versionRow ? parseMediaInfo(versionRow.media_info) : item.mediaInfo;
   const resumeEntry = useMemo(
-    () => continueWatching([item], episodesBySeries)[0] ?? null,
-    [item, episodesBySeries],
+    () => continueWatching([item], episodesBySeries, blocked)[0] ?? null,
+    [item, episodesBySeries, blocked],
   );
 
   const cast = item.cast.filter((c) => !c.job);
@@ -601,7 +602,8 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
   const canBrowse = useLibraryStore((s) => s.activeProfile?.maturity === 'all' && !s.profileGate);
   const imdbEnabled = useLibraryStore((s) => s.settings.imdb_enabled);
   const torrents = useLibraryStore((s) => s.torrents);
-  const { episodes: choices, versions } = useMemo(() => episodeChoices(episodes), [episodes]);
+  const blocked = useLibraryStore((s) => s.blockedDownloads);
+  const { episodes: choices, versions } = useMemo(() => episodeChoices(episodes, blocked), [episodes, blocked]);
   const currentEpisodeId = useLibraryStore((s) => s.detailEpisodeId);
   const [selectedVersions, setSelectedVersions] = useState<Record<string, number>>({});
   useEffect(() => {
@@ -610,7 +612,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
     if (current) setSelectedVersions((previous) => ({ ...previous, [epLabel(current)]: current.id }));
   }, [currentEpisodeId, episodes, versions]);
   const initialSeason = useMemo(() => {
-    const t = playTargetFor(item, episodesBySeries);
+    const t = playTargetFor(item, episodesBySeries, blocked);
     const ep = t ? episodes.find((e) => e.id === t.id) : null;
     return ep?.season_number ?? seasons.find((s) => s > 0) ?? seasons[0] ?? 1;
   }, [item.key]); // only re-derive when switching titles, not on every progress update
@@ -695,9 +697,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
           }
           const copies = versions.get(row.ep.id);
           const selected = copies?.find((copy) => copy.id === selectedVersions[epLabel(row.ep)]);
-          const ep = selected ?? (copies && downloadBlockingPlayback(row.ep.file_path, torrents)
-            ? copies.find((copy) => !downloadBlockingPlayback(copy.file_path, torrents)) ?? row.ep
-            : row.ep);
+          const ep = selected ?? row.ep;
           const dur = ep.duration_seconds || (ep.runtime ?? 0) * 60;
           const progress = !ep.watched && ep.progress_seconds > 0 && dur ? ep.progress_seconds / dur : ep.watched ? 1 : 0;
           const torrent = torrentForFile(ep.file_path, torrents);

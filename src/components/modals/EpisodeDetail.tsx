@@ -80,7 +80,8 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
   const dlLocked = dlProg && torrent && !canStreamTorrent(torrent) ? dlProg : null;
   const expiry = torrent?.mode === 'stream' ? formatExpiryRemaining(torrent.expiresAt, false) : null;
 
-  const { episodes: list, versions } = episodeChoices(episodes);
+  const blocked = useLibraryStore((s) => s.blockedDownloads);
+  const { episodes: list, versions } = episodeChoices(episodes, blocked);
   const idx = list.findIndex((e) => sameEpisode(e, ep));
   const copies = idx >= 0 ? versions.get(list[idx].id) : undefined;
   const prev = idx > 0 ? list[idx - 1] : null;

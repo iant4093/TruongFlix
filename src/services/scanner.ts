@@ -572,24 +572,13 @@ async function saveFixMatch(item: MediaItem, result: SearchResult, movieIds?: nu
     if (!eps.length) throw new Error('The library entry changed. Reopen its details to match it again.');
     if (result.kind === 'tv') {
       const meta = await tmdb.getSeriesDetails(result.id);
-      const existing = await db.findSeriesIdByTmdb(result.id);
-      const updates = new Map<number, EpisodeMetadata>();
+      const updates = [];
       // Resolve the new show's episode metadata before changing the current match.
       for (const episode of eps) {
-        updates.set(episode.id, await ctx.episodeMeta(result.id, episode.season_number, [episode.episode_number]));
+        const details = await ctx.episodeMeta(result.id, episode.season_number, [episode.episode_number]);
+        updates.push({ ...details, id: episode.id });
       }
-      let targetId = item.id;
-      if (existing != null && existing !== item.id) {
-        await db.moveEpisodes(item.id, existing);
-        // The show's own My List and last-watched go with its episodes.
-        await db.copyProfileState({ type: 'tv', id: item.id }, { type: 'tv', id: existing });
-        await db.deleteSeries(item.id);
-        await db.upsertSeries(meta, null);
-        targetId = existing;
-      } else {
-        await db.updateSeriesById(item.id, meta);
-      }
-      for (const [id, episode] of updates) await db.updateEpisodeMetadata(id, episode);
+      const targetId = await db.rematchSeries(item.id, item.tmdbId, meta, updates);
       newKey = `tv-${targetId}`;
     } else {
       const meta = await tmdb.getMovieDetails(result.id);

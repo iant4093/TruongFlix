@@ -234,6 +234,26 @@ describe('streaming only user-chosen streams', () => {
     await expect(resolvePlayablePathOrStream(movie.file_path)).resolves.toBe(movie.file_path);
     expect(invoke).not.toHaveBeenCalledWith('torrent_stream_url', expect.anything());
   });
+
+  it('uses the playable copy for Play, Next and Continue Watching until the upgrade finishes', async () => {
+    const { continueWatching, episodeChoices, followingEpisode, playTargetFor } = await import('../src/store/selectors');
+    const previous = { id: 10, series_id: 9, season_number: 1, episode_number: 1, file_path: '/Shows/1.mp4', watched: 1, last_watched_at: '2026-01-01' };
+    const ready = { ...previous, id: 11, episode_number: 2, file_path: '/Shows/2.mp4', watched: 0, last_watched_at: null, resolution: 'HD' };
+    const upgrade = { ...ready, id: 12, file_path: movie.file_path, resolution: '4K' };
+    const rows = [previous, ready, upgrade] as import('../src/types/media').EpisodeRow[];
+    const grouped = new Map([[9, rows]]);
+    const series = { kind: 'tv', id: 9, lastWatchedAt: previous.last_watched_at } as import('../src/types/media').MediaItem;
+    live = [downloading()];
+    await pollTorrents();
+    const { blockedDownloads } = useLibraryStore.getState();
+    expect(playTargetFor(series, grouped, blockedDownloads)?.id).toBe(ready.id);
+    expect(followingEpisode(rows[0], rows, blockedDownloads)?.id).toBe(ready.id);
+    expect(continueWatching([series], grouped, blockedDownloads)[0].episode?.id).toBe(ready.id);
+    expect(episodeChoices(rows, blockedDownloads).versions.get(ready.id)).toEqual([ready, upgrade]);
+    live = [{ ...live[0], files: live[0].files.map((file) => ({ ...file, downloaded_bytes: file.size })) }];
+    await pollTorrents();
+    expect(playTargetFor(series, grouped, useLibraryStore.getState().blockedDownloads)?.id).toBe(upgrade.id);
+  });
 });
 
 describe('playing a selected season transfer', () => {

@@ -6,6 +6,95 @@ use tokio::sync::Semaphore;
 use std::time::UNIX_EPOCH;
 use walkdir::{DirEntry, WalkDir};
 
+#[tauri::command]
+pub async fn rematch_series(
+    app: tauri::AppHandle,
+    series_id: i64,
+    prior_tmdb_id: Option<i64>,
+    series: serde_json::Value,
+    episodes: Vec<serde_json::Value>,
+) -> Result<i64, String> {
+    let mut conn = crate::backup::writable_library_db(&app).await?;
+    apply_series_match(&mut conn, series_id, prior_tmdb_id, series, episodes).await.map_err(|error| error.to_string())
+}
+
+async fn apply_series_match(
+    conn: &mut sqlx::SqliteConnection,
+    series_id: i64,
+    prior_tmdb_id: Option<i64>,
+    series: serde_json::Value,
+    episodes: Vec<serde_json::Value>,
+) -> Result<i64, sqlx::Error> {
+    use sqlx::Connection;
+    let changed = || sqlx::Error::Protocol("The library entry changed. Reopen its details to match it again.".into());
+    let tmdb_id = series["tmdb_id"].as_i64().filter(|id| *id > 0).ok_or_else(changed)?;
+    let count = episodes.len() as i64;
+    let episodes = serde_json::Value::Array(episodes).to_string();
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let current: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM episodes e JOIN tv_series s ON e.series_id=s.id
+         WHERE s.id=? AND (CASE WHEN s.tmdb_id>0 THEN s.tmdb_id END) IS ?",
+    ).bind(series_id).bind(prior_tmdb_id).fetch_one(&mut *tx).await?;
+    if count == 0 || current != count {
+        return Err(changed());
+    }
+    let target: i64 = sqlx::query_scalar("SELECT id FROM tv_series WHERE tmdb_id=?")
+        .bind(tmdb_id).fetch_optional(&mut *tx).await?.unwrap_or(series_id);
+    let updated = sqlx::query(
+        "UPDATE episodes SET series_id=?1, tmdb_episode_id=value->>'tmdb_episode_id',
+            title=value->>'title', overview=value->>'overview', still_path=value->>'still_path',
+            air_date=value->>'air_date', runtime=value->>'runtime',
+            imdb_id=NULL, imdb_rating=NULL, imdb_votes=NULL,
+            subs_auto_at=NULL, subs_auto_result=NULL, subs_auto_language=NULL
+         FROM json_each(?2)
+         WHERE episodes.series_id=?3 AND episodes.id=value->>'id'
+           AND season_number=value->>'season_number' AND episode_number=value->>'episode_number'",
+    ).bind(target).bind(episodes).bind(series_id).execute(&mut *tx).await?;
+    if updated.rows_affected() != count as u64 {
+        return Err(changed());
+    }
+    sqlx::query(
+        "UPDATE tv_series SET tmdb_id=?1, title=?2->>'title', year=?2->>'year',
+            overview=?2->>'overview', vote_average=?2->>'vote_average', genres=?2->>'genres',
+            cast_crew=?2->>'cast_crew', poster_path=?2->>'poster_path', backdrop_path=?2->>'backdrop_path',
+            logo_path=?2->>'logo_path', number_of_seasons=?2->>'number_of_seasons',
+            imdb_id=?2->>'imdb_id',
+            imdb_rating=CASE WHEN ?4 AND imdb_id IS (?2->>'imdb_id') THEN imdb_rating END,
+            imdb_votes=CASE WHEN ?4 AND imdb_id IS (?2->>'imdb_id') THEN imdb_votes END,
+            imdb_season_ratings=CASE WHEN ?4 AND imdb_id IS (?2->>'imdb_id') THEN imdb_season_ratings END,
+            rt_score=CASE WHEN imdb_id IS (?2->>'imdb_id') THEN rt_score END,
+            metacritic=CASE WHEN imdb_id IS (?2->>'imdb_id') THEN metacritic END,
+            omdb_at=CASE WHEN imdb_id IS (?2->>'imdb_id') THEN omdb_at END,
+            certification=COALESCE(?2->>'$.extras.certification', CASE WHEN ?4 THEN certification END),
+            trailer_key=COALESCE(?2->>'$.extras.trailer_key', CASE WHEN ?4 THEN trailer_key END),
+            tmdb_status=COALESCE(?2->>'$.extras.tmdb_status', CASE WHEN ?4 THEN tmdb_status END),
+            next_episode=CASE WHEN ?4 AND (?2->>'$.extras.certification') IS NULL THEN next_episode ELSE ?2->>'$.extras.next_episode' END,
+            enriched_at=CASE WHEN (?2->>'$.extras.certification') IS NOT NULL THEN CURRENT_TIMESTAMP WHEN ?4 THEN enriched_at END
+         WHERE id=?3",
+    ).bind(tmdb_id).bind(series.to_string()).bind(target).bind(target != series_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE torrents SET series_id=?, tmdb_id=? WHERE series_id=?")
+        .bind(target).bind(tmdb_id).bind(series_id).execute(&mut *tx).await?;
+    if target != series_id {
+        sqlx::query(
+            "INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds,
+                                        watched, my_list, last_watched_at, watch_changed_at)
+             SELECT profile_id, 'tv', ?, progress_seconds, duration_seconds, watched, my_list, last_watched_at, watch_changed_at
+             FROM profile_state WHERE media_type='tv' AND media_id=?
+             ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
+                progress_seconds=MAX(profile_state.progress_seconds, excluded.progress_seconds),
+                duration_seconds=MAX(profile_state.duration_seconds, excluded.duration_seconds),
+                watched=MAX(profile_state.watched, excluded.watched), my_list=MAX(profile_state.my_list, excluded.my_list),
+                last_watched_at=NULLIF(MAX(COALESCE(profile_state.last_watched_at,''), COALESCE(excluded.last_watched_at,'')), ''),
+                watch_changed_at=NULLIF(MAX(COALESCE(profile_state.watch_changed_at,''), COALESCE(excluded.watch_changed_at,'')), '')",
+        ).bind(target).bind(series_id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM profile_state WHERE media_type='tv' AND media_id=?")
+            .bind(series_id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM tv_series WHERE id=?").bind(series_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(target)
+}
+
 /// Older libraries kept only one recovery record per path. Replace the primary key atomically,
 /// including checkpoints being replayed after an interrupted scan.
 #[tauri::command]
@@ -247,6 +336,63 @@ pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn series_match_rolls_back_failed_merges_and_rejects_stale_episodes() {
+        use serde_json::json;
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE tv_series(id INTEGER PRIMARY KEY, tmdb_id INTEGER UNIQUE, title, year, overview, vote_average,
+                genres, cast_crew, poster_path, backdrop_path, logo_path, number_of_seasons, imdb_id, imdb_rating,
+                imdb_votes, imdb_season_ratings, rt_score, metacritic, omdb_at, certification, trailer_key, tmdb_status,
+                next_episode, enriched_at);
+             CREATE TABLE episodes(id INTEGER PRIMARY KEY, series_id, season_number, episode_number, tmdb_episode_id,
+                title, overview, still_path, air_date, runtime, imdb_id, imdb_rating, imdb_votes,
+                subs_auto_at, subs_auto_result, subs_auto_language);
+             CREATE TABLE profile_state(profile_id, media_type, media_id, progress_seconds, duration_seconds, watched,
+                my_list, last_watched_at, watch_changed_at, PRIMARY KEY(profile_id, media_type, media_id));
+             CREATE TABLE torrents(series_id, tmdb_id);
+             INSERT INTO tv_series(id, tmdb_id, title) VALUES(1, 10, 'Old'), (2, 20, 'Other');
+             INSERT INTO episodes(id, series_id, season_number, episode_number, title)
+                VALUES(3, 1, 1, 1, 'Pilot'), (4, 1, 1, 2, 'Old episode'), (5, 2, 1, 3, 'Existing');
+             INSERT INTO torrents VALUES(1, 10);
+             INSERT INTO profile_state VALUES(1, 'tv', 1, 0, 0, 0, 1, '2025', NULL), (1, 'tv', 2, 0, 0, 0, 0, '2026', NULL);
+             CREATE TRIGGER interrupt BEFORE DELETE ON tv_series BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        ).execute(&mut db).await.unwrap();
+        let series = json!({"tmdb_id": 20, "title": "Correct", "genres": ["Drama"]});
+        let episodes = vec![
+            json!({"id":3, "season_number":1, "episode_number":1, "title":"First"}),
+            json!({"id":4, "season_number":1, "episode_number":2, "title":"Second"}),
+        ];
+        let error = apply_series_match(&mut db, 1, Some(10), series.clone(), episodes.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("interrupted"), "{error}");
+        let original: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT s.title, e.title, t.tmdb_id, p.my_list FROM tv_series s, episodes e, torrents t, profile_state p
+             WHERE s.id=2 AND e.id=3 AND e.series_id=1 AND p.media_id=1",
+        ).fetch_one(&mut db).await.unwrap();
+        assert_eq!(original, ("Other".into(), "Pilot".into(), 10, 1));
+        sqlx::query("DROP TRIGGER interrupt").execute(&mut db).await.unwrap();
+        let mut stale = episodes.clone();
+        stale[1]["id"] = json!(9);
+        assert!(apply_series_match(&mut db, 1, Some(10), series.clone(), stale).await.is_err());
+        assert_eq!(apply_series_match(&mut db, 1, Some(10), series, episodes).await.unwrap(), 2);
+        let merged: (String, String, i64, String, String) = sqlx::query_as(
+            "SELECT s.title, s.genres, p.my_list, p.last_watched_at, (SELECT group_concat(title) FROM
+                (SELECT title FROM episodes WHERE series_id=2 ORDER BY id))
+             FROM tv_series s JOIN profile_state p ON p.media_id=s.id JOIN torrents t ON t.series_id=s.id AND t.tmdb_id=s.tmdb_id",
+        ).fetch_one(&mut db).await.unwrap();
+        assert_eq!(merged, ("Correct".into(), r#"["Drama"]"#.into(), 1, "2026".into(), "First,Second,Existing".into()));
+        let new_series = json!({"tmdb_id":30,"title":"In place","extras":{"certification":"TV-G"}});
+        let new_episodes = (1..=3).map(|number| json!({
+            "id":number + 2, "season_number":1, "episode_number":number, "title":format!("Episode {number}")
+        })).collect();
+        assert_eq!(apply_series_match(&mut db, 2, Some(20), new_series, new_episodes).await.unwrap(), 2);
+        let updated: (i64, String, String) = sqlx::query_as(
+            "SELECT s.tmdb_id, s.certification, e.title FROM tv_series s JOIN episodes e ON s.id=e.series_id WHERE e.id=5",
+        ).fetch_one(&mut db).await.unwrap();
+        assert_eq!(updated, (30, "TV-G".into(), "Episode 3".into()));
+    }
 
     #[tokio::test]
     async fn checkpoint_upgrade_keeps_pending_restores_and_allows_replacements() {

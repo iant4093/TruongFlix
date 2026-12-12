@@ -82,7 +82,7 @@ beforeEach(async () => {
   limits = await import('../src/services/limits');
   core = await import('@tauri-apps/api/core');
   const { useLibraryStore } = await import('../src/store/useLibraryStore');
-  useLibraryStore.setState({ profiles: [adult, kid, locked] as never, torrents: [] });
+  useLibraryStore.setState({ profiles: [adult, kid, locked] as never, torrents: [], blockedDownloads: new Set() });
   vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [rated, family], series: [], episodes: [] } as never);
   // One-row lookups used by /progress.
   vi.mocked(db.getDb).mockResolvedValue({
@@ -108,6 +108,10 @@ describe('browser API rules', () => {
       episodes: [{ id: 3, progress: 0.2, versions: [{ id: 2, watched: true }, { id: 3, progress: 0.2 }] }],
     });
     expect(JSON.stringify(title)).not.toContain('other.mkv');
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState({ blockedDownloads: new Set([second.file_path]) });
+    const fallback = await remote.route(A, 'GET', '/title', { profile: '1', item: 'tv-2' }, {});
+    expect(fallback).toMatchObject({ play: { id: first.id }, episodes: [{ id: first.id, versions: [{ id: first.id }, { id: second.id }] }] });
   });
 
   it('lets kids profiles play only titles their rating allows', async () => {

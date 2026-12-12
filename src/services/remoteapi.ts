@@ -465,7 +465,7 @@ function similarTo(item: MediaItem, items: MediaItem[]): MediaItem[] {
 async function library(profile: Profile): Promise<RemoteLibrary> {
   const { items, bySeries } = await libraryFor(profile);
   const newest = [...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const cw = continueWatching(items, bySeries).map((e) =>
+  const cw = continueWatching(items, bySeries, useLibraryStore.getState().blockedDownloads).map((e) =>
     lite(e.item, {
       progress: e.progress,
       hint: [e.episode ? epLabel(e.episode) : '', e.target.startTime > 0 ? formatRemaining(e.remainingSeconds) : 'Next Up'].filter(Boolean).join(' · '),
@@ -522,7 +522,8 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   const { items, bySeries } = await libraryFor(profile, { type, id });
   const item = items.find((i) => i.key === itemKey || (type === 'movie' && i.versions.some((v) => v.id === id)));
   if (!item) throw new ApiError(404, 'Not found');
-  const { episodes: choices, versions } = episodeChoices(item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : []);
+  const blocked = useLibraryStore.getState().blockedDownloads;
+  const { episodes: choices, versions } = episodeChoices(item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : [], blocked);
   const episodes: RemoteEpisode[] = choices.map((e) => ({
     ...episodeProgress(e),
     season: e.season_number,
@@ -543,7 +544,7 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   return {
     item: lite(item),
     cast: cast.slice(0, 6).map((c) => c.name),
-    play: playable(playTargetFor(item, bySeries)),
+    play: playable(playTargetFor(item, bySeries, blocked)),
     episodes,
     people: cast.slice(0, 16).map((c) => ({ name: c.name, role: c.character || null, photo: c.profile_path ?? null })),
     crew: crew.map((c) => ({ name: c.name, role: c.job ?? null, photo: c.profile_path ?? null })),
@@ -588,7 +589,7 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
     itemKey = show?.key ?? null;
     subtitle = `${epLabel(e)} · ${e.title}`;
     const list = bySeries.get(e.series_id) ?? [];
-    const n = followingEpisode(e, list);
+    const n = followingEpisode(e, list, useLibraryStore.getState().blockedDownloads);
     if (n) next = { type: 'episode', id: n.id, label: `${epLabel(n)} · ${n.title}`, resume: -1 };
   } else {
     const m = row as MovieRow;

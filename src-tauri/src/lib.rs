@@ -299,6 +299,7 @@ pub fn run() {
             scanner::folder_ids,
             scanner::scan_file_identities,
             scanner::migrate_recovery_checkpoints,
+            scanner::rematch_series,
             music::music_scan,
             music::music_art_dir,
             music::music_lyrics_fetch,

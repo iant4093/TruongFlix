@@ -1293,44 +1293,13 @@ export async function deleteSeries(id: number) {
   await pruneOrphanSubtitles();
 }
 
-export async function moveEpisodes(fromSeriesId: number, toSeriesId: number) {
-  await exec('UPDATE episodes SET series_id = $1 WHERE series_id = $2', [toSeriesId, fromSeriesId]);
-}
-
-export async function updateSeriesById(id: number, meta: SeriesMetadata) {
-  await exec(
-    `UPDATE tv_series SET tmdb_id=$1, title=$2, year=$3, overview=$4, vote_average=$5, genres=$6, cast_crew=$7,
-       poster_path=$8, backdrop_path=$9, logo_path=$10, number_of_seasons=$11,
-       imdb_id=$13, imdb_rating=NULL, imdb_votes=NULL, imdb_season_ratings=NULL,
-       certification=$14, trailer_key=$15, tmdb_status=$16, next_episode=$17,
-       rt_score=CASE WHEN imdb_id IS $13 THEN rt_score END,
-       metacritic=CASE WHEN imdb_id IS $13 THEN metacritic END,
-       omdb_at=CASE WHEN imdb_id IS $13 THEN omdb_at END,
-       enriched_at=CASE WHEN $14 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END WHERE id=$12`,
-    [
-      meta.tmdb_id, meta.title, meta.year, meta.overview, meta.vote_average, json(meta.genres),
-      json(meta.cast_crew), meta.poster_path, meta.backdrop_path, meta.logo_path, meta.number_of_seasons, id,
-      meta.imdb_id, meta.extras?.certification ?? null, meta.extras?.trailer_key ?? null,
-      meta.extras?.tmdb_status ?? null, json(meta.extras?.next_episode ?? null),
-    ],
-  );
+export function rematchSeries(seriesId: number, priorTmdbId: number | null, series: SeriesMetadata, episodes: (EpisodeMetadata & { id: number })[]) {
+  return invoke<number>('rematch_series', { seriesId, priorTmdbId, series, episodes });
 }
 
 export async function findSeriesIdByTmdb(tmdbId: number): Promise<number | null> {
   const rows = await select<{ id: number }[]>('SELECT id FROM tv_series WHERE tmdb_id = $1', [tmdbId]);
   return rows[0]?.id ?? null;
-}
-
-export async function updateEpisodeMetadata(id: number, meta: EpisodeMetadata) {
-  await exec(
-    `UPDATE episodes SET tmdb_episode_id=$1, season_number=$2, episode_number=$3, title=$4, overview=$5,
-       still_path=$6, air_date=$7, runtime=$8, imdb_id=NULL, imdb_rating=NULL, imdb_votes=NULL,
-       subs_auto_at=NULL, subs_auto_result=NULL, subs_auto_language=NULL WHERE id=$9`,
-    [
-      meta.tmdb_episode_id, meta.season_number, meta.episode_number, meta.title, meta.overview, meta.still_path,
-      meta.air_date, meta.runtime, id,
-    ],
-  );
 }
 
 export async function getEpisodesForSeries(seriesId: number) {

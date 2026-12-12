@@ -81,6 +81,7 @@ pub type UpdateFn = unsafe extern "C" fn(ctx: *mut c_void);
 pub struct Api {
     _lib: Library,
     pub path: PathBuf,
+    pub client_api_version: unsafe extern "C" fn() -> std::ffi::c_ulong,
     pub error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     pub free: unsafe extern "C" fn(*mut c_void),
     pub create: unsafe extern "C" fn() -> *mut Handle,
@@ -150,6 +151,7 @@ fn load() -> Result<Api, String> {
         };
         unsafe {
             return Ok(Api {
+                client_api_version: sym!(lib, "mpv_client_api_version"),
                 error_string: sym!(lib, "mpv_error_string"),
                 free: sym!(lib, "mpv_free"),
                 create: sym!(lib, "mpv_create"),

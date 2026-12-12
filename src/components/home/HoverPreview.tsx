@@ -35,7 +35,7 @@ function useStills(item: MediaItem, available: boolean) {
   const enabled = useLibraryStore((s) => s.settings.hover_stills);
   // A string so the selector result is stable between renders.
   const source = useLibraryStore((s) => {
-    const target = playTargetFor(item, s.episodesBySeries);
+    const target = playTargetFor(item, s.episodesBySeries, s.blockedDownloads);
     if (!target) return '';
     const row = target.type === 'movie' ? s.movies.find((m) => m.id === target.id) : s.episodes.find((e) => e.id === target.id);
     if (!row) return '';
@@ -87,7 +87,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
   const item = liveItem ?? hover.item;
   const torrent = useItemTorrent(item);
   const blockingDownload = useLibraryStore((s) => {
-    const target = playTargetFor(item, s.episodesBySeries);
+    const target = playTargetFor(item, s.episodesBySeries, s.blockedDownloads);
     return target ? downloadBlockingPlayback(target.filePath, s.torrents) : null;
   });
   const isDownloading = Boolean(torrent && !torrent.finished);

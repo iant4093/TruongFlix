@@ -9,7 +9,8 @@ import { playItem } from '../../services/player';
 export default function HeroBillboard({ item }: { item: MediaItem }) {
   const openDetail = useLibraryStore((s) => s.openDetail);
   const episodesBySeries = useLibraryStore((s) => s.episodesBySeries);
-  const target = playTargetFor(item, episodesBySeries);
+  const blocked = useLibraryStore((s) => s.blockedDownloads);
+  const target = playTargetFor(item, episodesBySeries, blocked);
   const enabled = useLibraryStore((s) => s.settings.trailers_autoplay);
   const playing = useBannerVisibility();
   const trailer = useBannerTrailer(item, enabled, playing);

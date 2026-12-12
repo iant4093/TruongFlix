@@ -78,7 +78,8 @@ function FeaturedSlide({ item, blocked, multiple, rotating, move, onSelect }: {
     seasonCount: detail?.seasons.length ?? 0,
     certification: detail?.certification ?? null,
   };
-  const target = owned ? playTargetFor(owned, episodesBySeries) : null;
+  const blockedDownloads = useLibraryStore((s) => s.blockedDownloads);
+  const target = owned ? playTargetFor(owned, episodesBySeries, blockedDownloads) : null;
 
   useEffect(() => {
     if (owned || !tmdbKey) return;

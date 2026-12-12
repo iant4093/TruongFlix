@@ -54,7 +54,7 @@ const ICON = 'h-4 w-4 shrink-0';
 /** Library titles: play, details, My List, fix match, show the file. */
 function titleItems(item: MediaItem): ContextItem[] {
   const s = useLibraryStore.getState();
-  const target = playTargetFor(item, s.episodesBySeries);
+  const target = playTargetFor(item, s.episodesBySeries, s.blockedDownloads);
   return [
     { label: 'Play', icon: <Play className={`${ICON} fill-current`} strokeWidth={0} />, onSelect: () => playItem(item), disabled: !target },
     { label: 'More info', icon: <Info className={ICON} />, onSelect: () => s.openDetail(item.key) },

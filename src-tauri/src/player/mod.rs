@@ -22,6 +22,7 @@ pub struct EngineStatus {
     available: bool,
     reason: Option<String>,
     mpv_version: Option<String>,
+    embedded_gpu_next: bool,
     ffmpeg_version: Option<String>,
     library: Option<String>,
 }
@@ -191,7 +192,7 @@ fn detach_on_main(app: &AppHandle, handle: usize) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn probe() -> EngineStatus {
-    let fail = |reason: String| EngineStatus { available: false, reason: Some(reason), mpv_version: None, ffmpeg_version: None, library: None };
+    let fail = |reason: String| EngineStatus { available: false, reason: Some(reason), mpv_version: None, embedded_gpu_next: false, ffmpeg_version: None, library: None };
     if let Some(reason) = unavailable_reason() {
         return fail(reason);
     }
@@ -212,6 +213,7 @@ fn probe() -> EngineStatus {
             available: ok,
             reason: (!ok).then(|| "libmpv failed to start".into()),
             mpv_version: api.get_property(h, "mpv-version"),
+            embedded_gpu_next: (api.client_api_version)() >= (2 << 16) + 7,
             ffmpeg_version: api.get_property(h, "ffmpeg-version"),
             library: Some(api.path.display().to_string()),
         };
@@ -230,6 +232,7 @@ pub async fn player_status() -> EngineStatus {
         available: false,
         reason: Some(e.to_string()),
         mpv_version: None,
+        embedded_gpu_next: false,
         ffmpeg_version: None,
         library: None,
     });
@@ -258,7 +261,7 @@ fn create_core(api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: O
             ("sub-font", "Segoe UI Semibold"),
         ]
     } else {
-        &[("vo", "libmpv"), ("sub-font", "Helvetica Neue")]
+        &[("vo", "libmpv"), ("sub-font", "Helvetica Neue"), ("cscale", "bilinear")]
     };
     let options: &[(&str, &str)] = &[
         ("hwdec", "auto-safe"),

@@ -3,7 +3,7 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import { epLabel, episodeVersions, versionLabel } from '../store/selectors';
 import type { EpisodeRow, FileMove, MediaItem, TorrentItem, TrashRow, TrashSnapshot } from '../types/media';
 import * as db from './db';
-import { removeTorrent } from './torrents';
+import { publishTorrents, removeTorrent } from './torrents';
 import { IS_MAC, IS_WINDOWS } from '../lib/platform';
 import { errorMessage } from '../lib/errors';
 import { isMusicSnapshot, restoreMusicSnapshot } from './musicdb';
@@ -165,7 +165,7 @@ export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
     }
     if (completedTorrents.length) {
       const current = useLibraryStore.getState();
-      current.setTorrents(current.torrents.filter((t) => !completedTorrents.some((completed) => completed.infoHash === t.infoHash)));
+      publishTorrents(current.torrents.filter((t) => !completedTorrents.some((completed) => completed.infoHash === t.infoHash)));
     }
 
     for (const [root, rows] of groups) {

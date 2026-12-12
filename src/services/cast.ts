@@ -43,7 +43,7 @@ function rowFor(target: PlayTarget): MovieRow | EpisodeRow | undefined {
 }
 
 function describe(target: PlayTarget) {
-  const { allItems, episodesBySeries } = useLibraryStore.getState();
+  const { allItems, episodesBySeries, blockedDownloads } = useLibraryStore.getState();
   if (target.type === 'movie') {
     const item = allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === target.id));
     return { title: item?.title ?? target.label, subtitle: item?.year ? String(item.year) : null, image: resize(item?.backdrop ?? item?.poster ?? null, 'w780'), next: null };
@@ -51,7 +51,7 @@ function describe(target: PlayTarget) {
   const row = rowFor(target) as EpisodeRow | undefined;
   const show = row ? allItems.find((i) => i.kind === 'tv' && i.id === row.series_id) : undefined;
   const list = row ? (episodesBySeries.get(row.series_id) ?? []) : [];
-  const n = row ? followingEpisode(row, list) : undefined;
+  const n = row ? followingEpisode(row, list, blockedDownloads) : undefined;
   return {
     title: show?.title ?? target.label,
     subtitle: row ? `${epLabel(row)} · ${row.title}` : null,

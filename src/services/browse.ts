@@ -203,7 +203,7 @@ export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mo
   if (movie) {
     await play({ type: 'movie', id: movie.id, filePath: movie.file_path, startTime: movie.watched ? 0 : movie.progress_seconds, label: movie.title });
   } else {
-    const ep = seriesPlayEpisode(episodes);
+    const ep = seriesPlayEpisode(episodes, current.blockedDownloads);
     if (ep) await play(episodeTarget(ep, { title: series!.title }));
   }
   return true;

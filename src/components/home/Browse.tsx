@@ -106,6 +106,7 @@ function DownloadingRow({ items }: { items: MediaItem[] }) {
 export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movies'> }) {
   const allItems = useLibraryStore((s) => s.items);
   const episodesBySeries = useLibraryStore((s) => s.episodesBySeries);
+  const blocked = useLibraryStore((s) => s.blockedDownloads);
   const imdbEnabled = useLibraryStore((s) => s.settings.imdb_enabled);
   const collections = useLibraryStore((s) => s.collections);
 
@@ -123,9 +124,9 @@ export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movi
   const continueRow = useMemo(
     (): { title: string; entries: RowEntry[]; top10?: MediaItem[] } => ({
       title: 'Continue Watching for You',
-      entries: continueWatching(items, episodesBySeries).map((entry) => ({ item: entry.item, entry })),
+      entries: continueWatching(items, episodesBySeries, blocked).map((entry) => ({ item: entry.item, entry })),
     }),
-    [items, episodesBySeries],
+    [items, episodesBySeries, blocked],
   );
 
   const catalogRows = useMemo(() => {

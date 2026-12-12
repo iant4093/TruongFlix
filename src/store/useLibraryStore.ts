@@ -122,6 +122,7 @@ interface LibraryState {
   scan: ScanState;
   playback: PlaybackState;
   torrents: TorrentItem[];
+  blockedDownloads: ReadonlySet<string>;
   addTorrentModal: { open: boolean; initialSource?: string; catalogMatch?: SearchResult } | null;
   pendingTorrentLink: string | null;
   toasts: Toast[];
@@ -156,7 +157,6 @@ interface LibraryState {
   setHover: (h: HoverState | null) => void;
   setScan: (patch: Partial<ScanState>) => void;
   setPlayback: (patch: Partial<PlaybackState>) => void;
-  setTorrents: (t: TorrentItem[]) => void;
   openAddTorrent: (initialSource?: string, catalogMatch?: SearchResult) => void;
   openAddTorrentFromSettings: () => void;
   closeAddTorrent: () => void;
@@ -295,6 +295,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   scan: EMPTY_SCAN,
   playback: { active: false, type: null, id: null, time: 0, length: 0 },
   torrents: [],
+  blockedDownloads: new Set(),
   addTorrentModal: null,
   pendingTorrentLink: null,
   toasts: [],
@@ -451,7 +452,6 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   setHover: (hover) => set({ hover }),
   setScan: (patch) => set((s) => ({ scan: { ...s.scan, ...patch } })),
   setPlayback: (patch) => set((s) => ({ playback: { ...s.playback, ...patch } })),
-  setTorrents: (torrents) => set({ torrents }),
   openAddTorrent: (initialSource, catalogMatch) => {
     if (get().profileGate) {
       if (initialSource) set({ pendingTorrentLink: initialSource });

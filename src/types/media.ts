@@ -638,6 +638,7 @@ export interface EngineStatus {
   available: boolean;
   reason: string | null;
   mpv_version: string | null;
+  embedded_gpu_next?: boolean;
   ffmpeg_version: string | null;
   library: string | null;
 }

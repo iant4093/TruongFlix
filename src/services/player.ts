@@ -110,8 +110,7 @@ export async function play(target: PlayTarget, check?: () => void) {
     const status = await engineStatus();
     if (intent !== playbackIntent) return;
     if (status.available) {
-      // mpv's embedded renderer on macOS doesn't reshape Dolby Vision profile 5 (no HDR10 base layer).
-      if (IS_MAC && mediaInfoFor(target)?.dv_profile === 5) {
+      if (IS_MAC && !status.embedded_gpu_next && mediaInfoFor(target)?.dv_profile === 5) {
         toast('This file is Dolby Vision profile 5 — colours may look off in the built-in player on macOS.', 'info');
       }
       return playBuiltin(target, intent, check);
@@ -407,8 +406,8 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, c
 }
 
 export function playItem(item: MediaItem) {
-  const { episodesBySeries, toast } = useLibraryStore.getState();
-  const target = playTargetFor(item, episodesBySeries);
+  const { episodesBySeries, toast, blockedDownloads } = useLibraryStore.getState();
+  const target = playTargetFor(item, episodesBySeries, blockedDownloads);
   if (!target) return toast(`No playable file found for “${item.title}”`, 'error');
   return play(target);
 }
@@ -455,7 +454,7 @@ async function closeVlcThrough(through: number) {
 
 /** Titles, artwork and the "next episode" for the player chrome. */
 function describe(target: PlayTarget): PlayerSession {
-  const { items, episodes, episodesBySeries } = useLibraryStore.getState();
+  const { items, episodes, episodesBySeries, blockedDownloads } = useLibraryStore.getState();
   if (target.type === 'movie') {
     const item = items.find((i) => i.kind === 'movie' && (i.id === target.id || i.versions.some((v) => v.id === target.id))) ?? null;
     return {
@@ -472,7 +471,7 @@ function describe(target: PlayTarget): PlayerSession {
   const ep = episodes.find((e) => e.id === target.id);
   const series = ep ? items.find((i) => i.kind === 'tv' && i.id === ep.series_id) : undefined;
   const list = ep ? (episodesBySeries.get(ep.series_id) ?? []) : [];
-  const nextEp = ep ? followingEpisode(ep, list) : undefined;
+  const nextEp = ep ? followingEpisode(ep, list, blockedDownloads) : undefined;
   const title = series?.title ?? target.label;
   return {
     target,

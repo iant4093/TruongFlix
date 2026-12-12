@@ -80,6 +80,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   // Which feed titles are already in the library, looked up by TMDB id (not a search per card).
   const ownedByTmdb = useMemo(() => new Map(items.filter((i) => i.tmdbId != null).map((i) => [`${i.kind}:${i.tmdbId}`, i])), [items]);
   const episodes = useLibraryStore((s) => s.episodesBySeries);
+  const blocked = useLibraryStore((s) => s.blockedDownloads);
   const browseEntry = useLibraryStore((s) => s.browseEntry);
   // Coming back to Browse returns to the same list, search and view.
   const [list, setList] = useSectionState<CatalogList>('list', 'trending');
@@ -222,7 +223,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
           {visibleFeed && data.map((item) => {
             const owned = ownedByTmdb.get(`${item.kind}:${item.id}`);
             const selection = savedOnly ? item.selection : undefined;
-            const target = savedOnly && owned && !selection ? playTargetFor(owned, episodes) : null;
+            const target = savedOnly && owned && !selection ? playTargetFor(owned, episodes, blocked) : null;
             const releaseDate = savedOnly ? upcomingDate(item.releaseDate) : null;
             const inLibrary = !!owned && (!selection || !!episodes.get(owned.id)?.some((entry) => entry.season_number === selection.season && entry.episode_number === selection.episode));
             return <CatalogCard key={titleKey(item)} item={item} selection={selection} owned={owned} inLibrary={inLibrary}

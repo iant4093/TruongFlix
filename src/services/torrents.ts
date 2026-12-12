@@ -743,7 +743,7 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
     await pollInFlight?.catch(() => {});
     autoPlayQueue.delete(hash);
     const store = useLibraryStore.getState();
-    store.setTorrents(store.torrents.filter((t) => t.infoHash !== hash));
+    publishTorrents(store.torrents.filter((t) => t.infoHash !== hash));
   } finally {
     releaseMedia?.();
     removalsInProgress.delete(hash);
@@ -892,7 +892,7 @@ export async function playTorrentByHash(infoHash: string, canPlay = deferPlaybac
     const item = store.items.find((i) => i.kind === 'tv' && i.id === seriesId);
     const included = matches.filter((e) => e.series_id === seriesId);
     if (item) {
-      const target = playTargetFor(item, new Map([[seriesId, included]]));
+      const target = playTargetFor(item, new Map([[seriesId, included]]), store.blockedDownloads);
       if (target) return play(target);
     }
     const ep = included[0];
@@ -957,6 +957,7 @@ export async function registerOsHandler(): Promise<OsHandlerStatus> {
 // ---------------------------------------------------------------------------
 
 interface TorrentIndex {
+  blocked: Set<string>;
   size: number;
   movieId: Map<number, number>;
   filePath: Map<string, number>;
@@ -972,14 +973,25 @@ const torrentIndexes = new WeakMap<TorrentItem[], TorrentIndex>();
 function torrentIndex(torrents: TorrentItem[]): TorrentIndex {
   let idx = torrentIndexes.get(torrents);
   if (idx && idx.size === torrents.length) return idx;
-  idx = { size: torrents.length, movieId: new Map(), filePath: new Map(), transferPath: new Map(), movieTmdb: new Map(), seriesId: new Map(), tvTmdb: new Map() };
+  idx = { size: torrents.length, blocked: new Set(), movieId: new Map(), filePath: new Map(), transferPath: new Map(), movieTmdb: new Map(), seriesId: new Map(), tvTmdb: new Map() };
   const put = <K,>(m: Map<K, number>, k: K, i: number) => {
     if (!m.has(k)) m.set(k, i);
   };
   torrents.forEach((t, i) => {
     if (t.movieId != null) put(idx!.movieId, t.movieId, i);
-    for (const p of t.filePaths) put(idx!.filePath, p, i);
-    for (const file of t.files) put(idx!.transferPath, file.full_path, i);
+    const blocked = !t.finished && !canStreamTorrent(t);
+    const indexFile = (path: string, complete: boolean) => {
+      if (idx!.transferPath.has(path)) return;
+      idx!.transferPath.set(path, i);
+      if (blocked && !complete) idx!.blocked.add(path);
+    };
+    for (const file of t.files) {
+      indexFile(file.full_path, file.size > 0 && file.downloaded_bytes >= file.size);
+    }
+    for (const path of t.filePaths) {
+      put(idx!.filePath, path, i);
+      indexFile(path, false);
+    }
     if (t.tmdbId != null && t.mediaKind === 'movie') put(idx!.movieTmdb, t.tmdbId, i);
     if (t.seriesId != null) put(idx!.seriesId, t.seriesId, i);
     if (t.tmdbId != null && t.mediaKind === 'tv') put(idx!.tvTmdb, t.tmdbId, i);
@@ -1024,18 +1036,21 @@ export function canStreamTorrent(t: TorrentItem): boolean {
 
 export function torrentForFile(filePath: string, torrents: TorrentItem[]): TorrentItem | null {
   if (!torrents.length) return null;
-  const { filePath: libraryPaths, transferPath } = torrentIndex(torrents);
-  const index = Math.min(libraryPaths.get(filePath) ?? Infinity, transferPath.get(filePath) ?? Infinity);
-  return torrents[index] ?? null;
+  const index = torrentIndex(torrents).transferPath.get(filePath);
+  return index == null ? null : torrents[index];
 }
 
 /** The unfinished, non-streamable download still writing `filePath`, if any (a file it already completed may play). */
 export function downloadBlockingPlayback(filePath: string, torrents: TorrentItem[]): TorrentItem | null {
-  const t = torrentForFile(filePath, torrents);
-  if (!t || t.finished || canStreamTorrent(t)) return null;
-  const f = t.files.find((x) => x.full_path === filePath);
-  if (f && f.size > 0 && f.downloaded_bytes >= f.size) return null;
-  return t;
+  return torrentIndex(torrents).blocked.has(filePath) ? torrentForFile(filePath, torrents) : null;
+}
+
+export function publishTorrents(torrents: TorrentItem[]) {
+  const store = useLibraryStore.getState();
+  const blocked = torrentIndex(torrents).blocked;
+  const previous = store.blockedDownloads;
+  const unchanged = previous.size === blocked.size && [...blocked].every((path) => previous.has(path));
+  useLibraryStore.setState({ torrents, blockedDownloads: unchanged ? previous : blocked });
 }
 
 export function stillDownloadingMessage(title: string): string {
@@ -1451,7 +1466,7 @@ export function pollTorrents(): Promise<TorrentItem[]> {
     }
     const current = useLibraryStore.getState().torrents;
     const next = reconcileTorrentList(current, merged);
-    if (next !== current) useLibraryStore.getState().setTorrents(next);
+    if (next !== current) publishTorrents(next);
     merged = next;
     if (needsLibraryReload) await useLibraryStore.getState().reload();
     if (triggerProbe) void startBackgroundAnalysis();

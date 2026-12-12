@@ -73,13 +73,29 @@ jobs:
 
       - run: npm ci
 
-      - name: Install libmpv (macOS)
+      - name: Build libmpv with the embedded gpu-next renderer (macOS)
         if: runner.os == 'macOS'
-        run: brew install mpv
+        run: |
+          brew install mpv meson ninja pkgconf
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 --recurse-submodules --branch v7.387.0 https://github.com/haasn/libplacebo.git placebo
+          test "$(git -C placebo rev-parse HEAD)" = 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+          meson setup pb placebo --prefix="$RUNNER_TEMP/local" -Dbuildtype=release \
+            -Ddemos=false -Dvulkan=disabled -Dopengl=enabled -Dshaderc=disabled -Dglslang=disabled
+          meson install -C pb
+          revision=37d7b139af0a00027b46b2435fa7d108014c820f
+          curl --retry 3 -fsSL "https://codeload.github.com/mpv-player/mpv/tar.gz/$revision" -o mpv.tar.gz
+          echo "e87fc3330a26a46752575b3604937f95d82892ed71afe18ac9d094093ab4a79e  mpv.tar.gz" | shasum -a 256 -c -
+          tar -xzf mpv.tar.gz
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/local/lib/pkgconfig:$(brew --prefix ffmpeg)/lib/pkgconfig"
+          meson setup player "mpv-$revision" -Dbuildtype=release -Dlibmpv=true \
+            -Dcplayer=false -Dplain-gl=enabled -Dmacos-cocoa-cb=disabled
+          meson compile -C player
+          echo "BUNDLED_MPV=$RUNNER_TEMP/player/libmpv.2.dylib" >> "$GITHUB_ENV"
 
       - name: Bundle player engine
         shell: bash
-        run: node scripts/bundle-libmpv.mjs
+        run: node scripts/bundle-libmpv.mjs ${BUNDLED_MPV:+"$BUNDLED_MPV"}
 
       - name: Bundle trailer helpers
         # Sidecars must exist before tauri-build validates the bundle configuration.
