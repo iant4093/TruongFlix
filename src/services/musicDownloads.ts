@@ -309,9 +309,11 @@ export async function downloadAlbum(release: CatalogRelease, quality: MusicQuali
   const destination = downloadFolder();
   if (!destination) throw new Error('Add a music folder in Settings → Music first.');
   if (!release.tracks.length) throw new Error('The store doesn’t list this album’s songs.');
-  await connectSoulseek();
-  // The cover is fetched once (and cached) so it can be embedded in every file.
-  const coverPath = release.cover ? await invoke<string>('live_artwork', { url: release.cover }).catch(() => null) : null;
+  // Cover retrieval and login are independent. Neither needs to delay the other.
+  const [, coverPath] = await Promise.all([
+    connectSoulseek(),
+    release.cover ? invoke<string>('live_artwork', { url: release.cover }).catch(() => null) : null,
+  ]);
   const id = crypto.randomUUID();
   const job = await invoke<AlbumJob>('slsk_download_album', {
     request: {
@@ -335,7 +337,8 @@ export async function downloadAlbum(release: CatalogRelease, quality: MusicQuali
       coverPath,
     },
   });
-  useMusicDownloads.setState((s) => ({ jobs: { ...s.jobs, [job.id]: job } }));
+  // A progress event can arrive before the command response.
+  useMusicDownloads.setState(s => s.jobs[job.id] ? s : { jobs: { ...s.jobs, [job.id]: job } });
   return job;
 }
 
@@ -345,7 +348,8 @@ export async function downloadSharedFolder(folder: SharedFolder): Promise<AlbumJ
   if (!destination) throw new Error('Add a music folder in Settings → Music first.');
   await connectSoulseek();
   const job = await invoke<AlbumJob>('slsk_download_folder', { request: { id: crypto.randomUUID(), copy: copyOf(folder), destination } });
-  useMusicDownloads.setState((s) => ({ jobs: { ...s.jobs, [job.id]: job } }));
+  // A progress event can arrive before the command response.
+  useMusicDownloads.setState(s => s.jobs[job.id] ? s : { jobs: { ...s.jobs, [job.id]: job } });
   return job;
 }
 

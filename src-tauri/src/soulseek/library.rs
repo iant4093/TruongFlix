@@ -4,8 +4,8 @@
 //! embedded and saved beside them; and the files are named and filed by the app, never by the
 //! names other people gave them: `Album Artist/Album (Year)/01 - Title.flac`.
 
-use super::matching::{WantSong, WantTrack};
-use lofty::config::WriteOptions;
+use super::matching::{duration_tolerance, WantSong, WantTrack};
+use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
@@ -176,7 +176,10 @@ impl SongRequest {
 
 /// Reads an audio file by what's in it, not its name (an .ogg file can hold Opus or Vorbis).
 fn open_audio(path: &Path) -> Result<lofty::file::TaggedFile, lofty::error::FileParseError> {
-    lofty::probe::Probe::open(path)?.guess_file_type()?.read()
+    // Neither verification nor retagging needs a peer's embedded artwork.
+    // A release with a large cover in every track otherwise reads it twice.
+    let options = ParseOptions::new().read_cover_art(false);
+    lofty::probe::Probe::open(path)?.options(options).guess_file_type()?.read()
 }
 
 /// Writes `tag` as the file's only tag: every other kind it had (an old ID3v1 or APE tag on an
@@ -262,7 +265,7 @@ pub fn verify(path: &Path, ext: &str, size: u64, length_ms: Option<u32>) -> Resu
     }
     if let Some(ms) = length_ms {
         let want = ms as f64 / 1000.0;
-        if (secs - want).abs() > (want * 0.03).max(7.0) {
+        if (secs - want).abs() > duration_tolerance(ms) {
             return Err(format!("{name} is {secs:.0}s long, but the track is {want:.0}s"));
         }
     }

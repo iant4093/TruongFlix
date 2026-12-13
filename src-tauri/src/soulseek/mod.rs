@@ -1,7 +1,7 @@
 //! Soulseek, for downloading albums from Browse → Music.
 //!
 //! One session, logged in with the user's own Soulseek account (from Settings). An album download
-//! searches the network for "artist album" and the album alone at once, keeps only folders that
+//! first searches the network for "artist album", then the album alone as needed. It keeps folders that
 //! hold every track of the album's tracklist in an allowed audio format (`matching`), and
 //! downloads the best one: a file that fails is asked for again, and songs one person can't send
 //! come from the next copy in the same format. Each file is checked, retagged, and the album is
@@ -22,7 +22,7 @@ use library::{AlbumRequest, AlbumSongsRequest, PickedCopy, SongRequest};
 use matching::{basename, extension, Candidate, Offer, PartialCandidate, WantSong, WantTrack};
 use serde::{Deserialize, Serialize};
 use soulseek_rs::{Client, ClientSettings, ClientVersion, DownloadStatus, PeerAddress};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -440,14 +440,14 @@ pub fn slsk_disconnect(app: AppHandle) {
 // Album jobs
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
     pub user: String,
     pub format: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
     pub id: String,
@@ -494,8 +494,15 @@ impl Reporter<'_> {
         let snapshot = {
             let mut jobs = JOBS.lock().unwrap();
             let Some(running) = jobs.get_or_insert_with(HashMap::new).get_mut(self.id) else { return };
-            change(&mut running.job);
-            running.job.clone()
+            let mut next = running.job.clone();
+            change(&mut next);
+            // Long album queues would emit every unchanged track twice
+            // a second, waking the playlist store even when nothing moved.
+            if next == running.job {
+                return;
+            }
+            running.job = next.clone();
+            next
         };
         if let Some(app) = self.app {
             let _ = app.emit("slsk-job", snapshot);
@@ -622,6 +629,7 @@ fn spawn_jobs(
         let _ = app.emit("slsk-job", job.clone());
     }
     let ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
+    let progress = app.clone();
     std::thread::Builder::new()
         .name("slsk-album".into())
         .spawn(move || {
@@ -639,7 +647,18 @@ fn spawn_jobs(
                 finish(report, Err(Stop::Failed("Something went wrong reading a downloaded file".into())));
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            // Registration and the first UI event precede thread creation.
+            // Release every job in the batch if the system is out of workers.
+            let message = format!("Couldn’t start the download worker: {e}");
+            for job in &jobs {
+                finish(&Reporter { app: Some(&progress), id: &job.id }, Err(Stop::Failed(message.clone())));
+                if job.group.is_some() {
+                    slsk_dismiss(job.id.clone());
+                }
+            }
+            message
+        })?;
     Ok(jobs)
 }
 
@@ -897,24 +916,67 @@ fn search_gap() -> Duration {
     Duration::from_secs_f64(people / NEW_PEERS_PER_SECOND).clamp(SEARCH_GAP, SEARCH_GAP_MAX)
 }
 
-/// Waits for this search's turn to be sent (see `search_gap`): it books the next free slot, then
-/// waits outside the lock (so a cancelled job stops waiting). False when cancelled meanwhile.
-fn search_turn(cancel: Option<&AtomicBool>) -> bool {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let slot = {
-        let mut last = LAST.lock().unwrap();
-        let now = Instant::now();
-        let slot = last.map(|at| (at + search_gap()).max(now)).unwrap_or(now);
-        *last = Some(slot);
-        slot
-    };
-    while Instant::now() < slot {
-        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+/// Book a place in line, not a future send time. Cancelled requests and
+/// requests sharing someone else's search must leave no gaps. Recheck the
+/// spacing at dispatch so waking from sleep never releases a burst.
+#[derive(Default)]
+struct SearchPacer {
+    next: u64,
+    waiting: VecDeque<u64>,
+    sent: Option<Instant>,
+}
+
+impl SearchPacer {
+    fn join(&mut self) -> u64 {
+        self.next += 1;
+        self.waiting.push_back(self.next);
+        self.next
+    }
+
+    fn leave(&mut self, ticket: u64) {
+        self.waiting.retain(|t| *t != ticket);
+    }
+
+    fn ready(&mut self, ticket: u64, now: Instant, gap: Duration) -> bool {
+        if self.waiting.front() != Some(&ticket) || self.sent.is_some_and(|sent| now.duration_since(sent) < gap) {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(100).min(slot - Instant::now()));
+        self.waiting.pop_front();
+        self.sent = Some(now);
+        true
     }
-    true
+}
+
+static PACER: std::sync::LazyLock<Mutex<SearchPacer>> = std::sync::LazyLock::new(Default::default);
+
+fn send_search(client: &Client, query: &str, key: &str, cancel: Option<&AtomicBool>) -> Result<(), String> {
+    let ticket = PACER.lock().unwrap().join();
+    loop {
+        let cancelled = cancel.is_some_and(|c| c.load(Ordering::SeqCst));
+        if cancelled || client.session_loss().is_some() {
+            PACER.lock().unwrap().leave(ticket);
+            return Err(if cancelled { CANCELLED } else { LOST_SESSION }.into());
+        }
+        {
+            let mut queries = QUERIES.lock().unwrap();
+            let shared = queries.as_mut().unwrap().get_mut(key).unwrap();
+            if shared.sent {
+                PACER.lock().unwrap().leave(ticket);
+                return Ok(());
+            }
+            if PACER.lock().unwrap().ready(ticket, Instant::now(), search_gap()) {
+                // Duration::ZERO only queues the search. Publish 'sent' under
+                // the same lock so concurrent subscribers join immediately.
+                client.search(query, Duration::ZERO).map_err(|e| {
+                    note(format!("Search “{query}” couldn’t be sent: {e}"));
+                    format!("Soulseek search failed: {e}")
+                })?;
+                shared.sent = true;
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 impl<'a> Searching<'a> {
@@ -944,21 +1006,7 @@ impl<'a> Searching<'a> {
             };
             self.queries.push(query.clone());
             if !sent {
-                if !search_turn(self.cancel) {
-                    return Err(CANCELLED.into());
-                }
-                // Another job may have sent it while this one waited for its turn.
-                let already = QUERIES.lock().unwrap().as_ref().and_then(|m| m.get(&key)).is_some_and(|s| s.sent);
-                if !already {
-                    // Sends the search and returns at once; results collect in the background.
-                    self.client.search(&query, Duration::ZERO).map_err(|e| {
-                        note(format!("Search “{query}” couldn’t be sent: {e}"));
-                        format!("Soulseek search failed: {e}")
-                    })?;
-                    if let Some(shared) = QUERIES.lock().unwrap().as_mut().and_then(|m| m.get_mut(&key)) {
-                        shared.sent = true;
-                    }
-                }
+                send_search(self.client, &query, &key, self.cancel)?;
             }
         }
         Ok(())
@@ -986,24 +1034,23 @@ impl<'a> Searching<'a> {
 
 impl Drop for Searching<'_> {
     fn drop(&mut self) {
+        // Do not clone thousands of remote file names and attribute maps
+        // again just to log counts when closing a search.
         let mut most = 0;
         let mut counts = Vec::new();
         for query in &self.queries {
-            let results = self.client.get_search_results(query);
-            counts.push((query.clone(), results.len()));
-            let files: usize = results.iter().map(|r| r.files.len()).sum();
-            let audio = results.iter().flat_map(|r| r.files.iter()).filter(|f| matching::AUDIO.contains(&extension(&f.name).as_str())).count();
-            most = most.max(results.len());
-            note(format!("Search “{query}”: {} people answered, {files} files ({audio} audio) in {:.0}s", results.len(), self.started.elapsed().as_secs_f64()));
+            let people = self.client.get_search_results_count(query);
+            counts.push((query.clone(), people));
+            most = most.max(people);
+            note(format!("Search “{query}”: {people} people answered in {:.0}s", self.started.elapsed().as_secs_f64()));
         }
         // Words the server drops are learned from searches for the same thing (not when cancelled
         // early, when "no answers" means nothing).
-        if !self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) && self.started.elapsed() >= SONG_SEARCH_MIN {
+        if !self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) && self.client.session_loss().is_none() && self.started.elapsed() >= SONG_SEARCH_MIN {
             matching::learn_from(&counts);
+            // Recent searches set the pace of the next ones (it eases back as answers get fewer).
+            let _ = ANSWERED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |before| Some(most.max(before * 2 / 3)));
         }
-        // Recent searches set the pace of the next ones (it eases back as answers get fewer).
-        let before = ANSWERED.load(Ordering::Relaxed);
-        ANSWERED.store(most.max(before * 2 / 3), Ordering::Relaxed);
         let mut map = QUERIES.lock().unwrap();
         let map = map.get_or_insert_with(HashMap::new);
         for query in &self.queries {
@@ -1031,6 +1078,7 @@ fn blocked_phrase(client: &Client, text: &str) -> Option<String> {
 
 /// What `Searching::add` fails with when its job was cancelled while waiting for its turn.
 const CANCELLED: &str = "cancelled";
+const LOST_SESSION: &str = "The connection to Soulseek dropped";
 
 fn search_error(e: String) -> Stop {
     if e == CANCELLED { Stop::Cancelled } else { Stop::Failed(e) }
@@ -1048,15 +1096,40 @@ fn wait(total: Duration, cancel: &AtomicBool) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Searches Soulseek (every query at once) until there are enough complete copies to choose
-/// from, or the search has run its course.
+#[derive(Debug, PartialEq)]
+enum AlbumStep {
+    Wait,
+    Broaden,
+    Finish,
+}
+
+/// An artist + album search often has all we need. Avoid spending another
+/// globally paced search on the album alone when the first one succeeds.
+fn album_step(elapsed: Duration, enough_ready: bool, any: bool, fallback: bool) -> AlbumStep {
+    if elapsed < SEARCH_MIN {
+        AlbumStep::Wait
+    } else if enough_ready {
+        AlbumStep::Finish
+    } else if fallback {
+        AlbumStep::Broaden
+    } else if (elapsed >= SEARCH_TIME && any) || elapsed >= SEARCH_MAX {
+        AlbumStep::Finish
+    } else {
+        AlbumStep::Wait
+    }
+}
+
+/// Search until there are enough complete copies or we run out of time.
 fn find_copies(client: &Client, req: &AlbumRequest, wants: &[WantTrack], cancel: &AtomicBool) -> Result<Vec<Candidate>, Stop> {
     if let Some(phrase) = blocked_phrase(client, &format!("{} {}", req.album_artist, req.album)) {
         return Err(Stop::Failed(format!("Soulseek blocks searches for “{phrase}”, so this album can’t be found there.")));
     }
     let queries = matching::queries(&req.album_artist, &req.album);
-    let search = Searching::start(client, queries.clone(), Some(cancel)).map_err(search_error)?;
-    let started = Instant::now();
+    if queries.is_empty() {
+        return Err(Stop::Failed("This album’s name has nothing to search for.".into()));
+    }
+    let mut search = Searching::start(client, queries[..1].to_vec(), Some(cancel)).map_err(search_error)?;
+    let mut started = Instant::now();
     let (mut seen, mut offers, mut candidates) = (usize::MAX, Vec::new(), Vec::new());
     loop {
         wait(Duration::from_secs(1), cancel)?;
@@ -1070,13 +1143,15 @@ fn find_copies(client: &Client, req: &AlbumRequest, wants: &[WantTrack], cancel:
             offers = search.offers();
             candidates = matching::rank(wants, &req.album, &offers, req.quality);
         }
-        let t = started.elapsed();
-        let free = candidates.iter().filter(|c| c.files.first().is_some_and(|f| f.free_slot)).count();
-        // Answers keep arriving for a while, and the late ones are often the better copies; but
-        // a few ready-to-send copies are plenty.
-        let enough = (t >= SEARCH_MIN && free >= 3) || (t >= SEARCH_TIME && !candidates.is_empty()) || t >= SEARCH_MAX;
-        if !enough {
-            continue;
+        let free = candidates.iter().filter(|c| c.files.first().is_some_and(|f| f.free_slot)).map(|c| &c.user).collect::<HashSet<_>>();
+        match album_step(started.elapsed(), free.len() >= 3, !candidates.is_empty(), search.queries.len() < queries.len()) {
+            AlbumStep::Wait => continue,
+            AlbumStep::Broaden => {
+                search.add(queries[1..].to_vec()).map_err(search_error)?;
+                started = Instant::now();
+                continue;
+            }
+            AlbumStep::Finish => {}
         }
         if !candidates.is_empty() {
             return Ok(std::mem::take(&mut candidates));
@@ -1413,7 +1488,12 @@ fn find_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &Ato
     if queries.is_empty() {
         return Err(miss("no-match", "This song’s title has nothing to search for.".into()));
     }
-    let mut search = Searching::start(client, queries, Some(cancel)).map_err(search_error)?;
+    let search_failure = |e: String| if e == LOST_SESSION || client.session_loss().is_some() && e != CANCELLED {
+        miss("connection", e)
+    } else {
+        search_error(e)
+    };
+    let mut search = Searching::start(client, queries, Some(cancel)).map_err(search_failure)?;
     let started = Instant::now();
     let mut backups = fallback.into_iter().peekable();
     // Each search gets its own time to be answered: the clock restarts when a backup goes out.
@@ -1434,12 +1514,12 @@ fn find_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &Ato
         let quiet = last_sent.elapsed();
         if found.is_empty() && quiet >= SONG_FALLBACK_AFTER {
             if let Some(query) = backups.next() {
-                search.add(vec![query]).map_err(search_error)?;
+                search.add(vec![query]).map_err(search_failure)?;
                 last_sent = Instant::now();
                 continue;
             }
         }
-        let free = found.iter().filter(|o| o.free_slot).count();
+        let free = found.iter().filter(|o| o.free_slot).map(|o| &o.user).collect::<HashSet<_>>().len();
         let exhausted = backups.peek().is_none() && quiet >= SONG_SEARCH_TIME;
         // Two ready-to-send copies are plenty to start: the next ones are tried if the first stalls.
         let enough = (t >= SONG_SEARCH_MIN && free >= 2) || (quiet >= SONG_SEARCH_TIME && !found.is_empty()) || exhausted || t >= SONG_SEARCH_LIMIT;
@@ -1518,6 +1598,20 @@ fn load_of(user: &str) -> usize {
     LOAD.lock().unwrap().as_ref().and_then(|m| m.get(user).copied()).unwrap_or(0)
 }
 
+/// Prefer independent sources. Multiple directories on one peer share an
+/// upload queue and a connection, so keep their other copies as fallbacks.
+fn prioritize_senders(found: &mut [Offer]) {
+    let mut first = HashMap::new();
+    for o in found.iter() {
+        first.entry(o.user.clone()).or_insert_with(|| o.path.clone());
+    }
+    // Snapshot mutable peer state once per offer, never in a sort comparator.
+    found.sort_by_cached_key(|o| (
+        known(&CANT_REACH_US, &o.user), load_of(&o.user) >= 2, kept_us_queued(&o.user),
+        first[&o.user] != o.path, !known(&SENT_US, &o.user),
+    ));
+}
+
 fn run_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &AtomicBool, staging: &Path) -> Result<PathBuf, Stop> {
     // A file the user picked is taken as it is (its length isn't held against it).
     let (candidates, length) = match &req.copy {
@@ -1529,7 +1623,7 @@ fn run_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &Atom
             let mut found = find_song(report, client, req, cancel)?;
             // People who've already sent us songs come first; people who can't connect back to us,
             // people already sending us two or more, and people who just kept us queued, come last.
-            found.sort_by_key(|o| (known(&CANT_REACH_US, &o.user), load_of(&o.user) >= 2, kept_us_queued(&o.user), !known(&SENT_US, &o.user)));
+            prioritize_senders(&mut found);
             (found, matching::trusted_length(&req.want))
         }
     };
@@ -1542,6 +1636,10 @@ fn run_song(report: &Reporter, client: &Client, req: &SongRequest, cancel: &Atom
         Err(Stop::Failed(e)) if client.session_loss().is_none() => {
             report.set(|j| j.code = Some("download".into()));
             Err(Stop::Failed(format!("No copy of this song could be downloaded. Last problem: {e}")))
+        }
+        Err(Stop::Failed(e)) => {
+            report.set(|j| j.code = Some("connection".into()));
+            Err(Stop::Failed(e))
         }
         Err(e) => Err(e),
     }
@@ -1598,7 +1696,12 @@ fn race_step(waiting: usize, asked: usize, total: usize, since_ask: Duration) ->
     }
 }
 
-struct Racer {
+fn has_payload(status: &DownloadStatus) -> bool {
+    matches!(status, DownloadStatus::InProgress { bytes_downloaded, .. } if *bytes_downloaded > 0)
+}
+
+struct Racer<'a> {
+    claim: Option<FileClaim<'a>>,
     item: Item,
     status: Receiver<DownloadStatus>,
     last: DownloadStatus,
@@ -1611,18 +1714,22 @@ struct Racer {
 /// Asks for the song from `offers`, a few at a time, and keeps whoever starts sending first (the
 /// others are cancelled); returns the checked file and whose copy it is. Copies that are queued
 /// keep their place while more are asked.
-fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Option<u32>, dir: &Path, cancel: &AtomicBool) -> Result<(PathBuf, Offer), Stop> {
+fn race_song<'a>(report: &Reporter, client: &'a Client, offers: &[Offer], length: Option<u32>, dir: &Path, cancel: &AtomicBool) -> Result<(PathBuf, Offer), Stop> {
     let mut racers: Vec<Racer> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let mut asked = 0usize;
-    let ask = |asked: &mut usize, racers: &mut Vec<Racer>, problems: &mut Vec<String>| {
+    let ask = |asked: &mut usize, racers: &mut Vec<Racer<'a>>, problems: &mut Vec<String>| {
         let upto = (*asked + SONG_RACE).min(offers.len());
         for (index, offer) in offers.iter().enumerate().take(upto).skip(*asked) {
+            let Some(claim) = FileClaim::take(client, offer) else {
+                problems.push(COPY_IN_USE.into());
+                continue;
+            };
             let item = Item { index, offer: offer.clone(), length_ms: length };
             match request_file(client, &item, dir, false) {
                 Ok((status, path)) => {
                     note(format!("Asked {} for {}", offer.user, basename(&offer.path)));
-                    racers.push(Racer { busy: Some(Busy::new(&offer.user)), item, status, last: DownloadStatus::Queued, path, out: false });
+                    racers.push(Racer { claim: Some(claim), busy: Some(Busy::new(&offer.user)), item, status, last: DownloadStatus::Queued, path, out: false });
                 }
                 Err(e) => problems.push(e),
             }
@@ -1635,11 +1742,10 @@ fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Optio
             if Some(i) != keep && !r.out {
                 r.out = true;
                 r.busy = None;
-                let _ = client.cancel_download(&r.item.offer.user, &r.item.offer.path);
+                r.claim = None;
             }
         }
     };
-    let forget = |racers: &[Racer]| forget_downloads(client, racers.iter().map(|r| &r.item.offer));
     let queued = |racers: &[Racer]| -> Vec<String> { racers.iter().filter(|r| !r.out).map(|r| r.item.offer.user.clone()).collect() };
     let mut last_ask = Instant::now();
     let mut winner: Option<usize> = None;
@@ -1648,8 +1754,6 @@ fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Optio
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     loop {
         if cancel.load(Ordering::SeqCst) {
-            cancel_rest(&mut racers, None);
-            forget(&racers);
             return Err(Stop::Cancelled);
         }
         if client.session_loss().is_some() {
@@ -1680,15 +1784,14 @@ fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Optio
                         note(format!("Got {name} from {user}"));
                         remember(&SENT_US, &user);
                         let found = (r.path.clone(), r.item.offer.clone());
-                        cancel_rest(&mut racers, Some(i));
-                        forget(&racers);
                         return Ok(found);
                     }
                     Err(e) => e,
                 },
                 DownloadStatus::InProgress { .. } => {
-                    if winner.is_none() {
-                        // The first to start sending is kept; the others are let go.
+                    // The handshake emits InProgress with zero bytes. Keep
+                    // alternatives until the peer actually sends payload.
+                    if winner.is_none() && has_payload(&r.last) {
                         winner = Some(i);
                         note(format!("{user} started sending {name}"));
                         last_progress = Instant::now();
@@ -1709,6 +1812,7 @@ fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Optio
             note(problem.clone());
             racers[i].out = true;
             racers[i].busy = None;
+            racers[i].claim = None;
             problems.push(problem);
             if winner == Some(i) {
                 winner = None;
@@ -1759,8 +1863,6 @@ fn race_song(report: &Reporter, client: &Client, offers: &[Offer], length: Optio
                             note(format!("{} kept it queued; giving up on this song for now", waiting.join(", ")));
                             problems.push(format!("{} kept it queued", waiting.join(", ")));
                         }
-                        cancel_rest(&mut racers, None);
-                        forget(&racers);
                         return Err(Stop::Failed(problems.pop().unwrap_or_else(|| "Nobody could send it".into())));
                     }
                 }
@@ -1822,7 +1924,7 @@ const ALBUM_SONGS_PATIENCE: Patience = Patience { queue: SONG_QUEUE_PATIENCE, st
 fn album_song_wants(req: &AlbumSongsRequest) -> Vec<WantTrack> {
     req.songs
         .iter()
-        .map(|s| WantTrack { title: s.want.title.clone(), position: s.track.unwrap_or(0), disc: s.disc.unwrap_or(1), length_ms: s.want.length_ms })
+        .map(|s| WantTrack { title: s.want.title.clone(), position: s.track.unwrap_or(0), disc: s.disc.unwrap_or(1), length_ms: matching::trusted_length(&s.want) })
         .collect()
 }
 
@@ -1832,7 +1934,7 @@ fn album_song_wants(req: &AlbumSongsRequest) -> Vec<WantTrack> {
 fn album_song_sources(wants: &[WantTrack], album: &str, offers: &[Offer], quality: matching::Quality) -> Vec<PartialCandidate> {
     let mut found = matching::rank_some(wants, album, offers, quality, ALBUM_SONGS_MIN.min(wants.len()));
     // `rank_some` puts the most songs and the best copy first: the sort keeps that order otherwise.
-    found.sort_by_key(|c| (known(&CANT_REACH_US, &c.user), kept_us_queued(&c.user), std::cmp::Reverse(c.count()), load_of(&c.user) >= 2, !known(&SENT_US, &c.user)));
+    found.sort_by_cached_key(|c| (known(&CANT_REACH_US, &c.user), kept_us_queued(&c.user), std::cmp::Reverse(c.count()), load_of(&c.user) >= 2, !known(&SENT_US, &c.user)));
     found
 }
 
@@ -1847,8 +1949,8 @@ fn find_album_songs(client: &Client, req: &AlbumSongsRequest, wants: &[WantTrack
     if queries.is_empty() {
         return Err(Stop::Failed("This album’s name has nothing to search for.".into()));
     }
-    let search = Searching::start(client, queries.clone(), Some(cancel)).map_err(search_error)?;
-    let started = Instant::now();
+    let mut search = Searching::start(client, queries[..1].to_vec(), Some(cancel)).map_err(search_error)?;
+    let mut started = Instant::now();
     let (mut seen, mut found) = (usize::MAX, Vec::new());
     loop {
         wait(Duration::from_secs(1), cancel)?;
@@ -1860,10 +1962,16 @@ fn find_album_songs(client: &Client, req: &AlbumSongsRequest, wants: &[WantTrack
             seen = answers;
             found = album_song_sources(wants, &album, &search.offers(), req.quality);
         }
-        let t = started.elapsed();
-        let whole = found.iter().any(|c| c.count() == wants.len() && c.files.iter().flatten().any(|f| f.free_slot));
-        if !((t >= SEARCH_MIN && whole) || (t >= SEARCH_TIME && !found.is_empty()) || t >= SEARCH_MAX) {
-            continue;
+        let whole = found.iter().any(|c| c.count() == wants.len() && c.files.iter().flatten().any(|f| f.free_slot)
+            && !known(&CANT_REACH_US, &c.user) && !kept_us_queued(&c.user));
+        match album_step(started.elapsed(), whole, !found.is_empty(), search.queries.len() < queries.len()) {
+            AlbumStep::Wait => continue,
+            AlbumStep::Broaden => {
+                search.add(queries[1..].to_vec()).map_err(search_error)?;
+                started = Instant::now();
+                continue;
+            }
+            AlbumStep::Finish => {}
         }
         if found.is_empty() {
             return Err(Stop::Failed(format!("No copy of the album on Soulseek has these songs (searched for “{}”)", queries[0])));
@@ -2015,6 +2123,7 @@ struct Item {
 }
 
 struct Transfer<'a> {
+    _claim: FileClaim<'a>,
     item: &'a Item,
     status: Receiver<DownloadStatus>,
     last: DownloadStatus,
@@ -2034,8 +2143,7 @@ fn request_file(client: &Client, item: &Item, dir: &Path, again: bool) -> Result
     std::fs::create_dir_all(&target).map_err(|_| "Couldn’t create the download folder".to_string())?;
     let path = target.join(basename(&item.offer.path));
     let _ = std::fs::remove_file(&path);
-    // Only our own failed request is cleared before asking again (another job may be fetching the
-    // same file from the same person right now).
+    // The caller keeps its exclusive claim across retries.
     if again {
         let _ = client.remove_download(&item.offer.user, &item.offer.path);
     }
@@ -2057,11 +2165,33 @@ struct Patience {
 
 const ALBUM_PATIENCE: Patience = Patience { queue: QUEUE_PATIENCE, stall: STALL_PATIENCE };
 
-/// Drops finished requests from the library's download list (it otherwise keeps every one it has
-/// ever made, and scans them all).
-fn forget_downloads<'a>(client: &Client, files: impl Iterator<Item = &'a Offer>) {
-    for offer in files {
-        let _ = client.remove_download(&offer.user, &offer.path);
+/// The client cancels/removes by peer and path, even for requests with
+/// different destinations. An album and a playlist can ask for the same
+/// remote file concurrently. Only its owner may retry, cancel or forget it.
+type FileKey = (usize, String, String);
+static CLAIMS: std::sync::LazyLock<Mutex<HashSet<FileKey>>> = std::sync::LazyLock::new(Default::default);
+const COPY_IN_USE: &str = "Another download is already using this copy.";
+
+struct FileClaim<'a> {
+    client: &'a Client,
+    key: FileKey,
+}
+
+impl<'a> FileClaim<'a> {
+    fn take(client: &'a Client, offer: &Offer) -> Option<Self> {
+        let key = (client as *const Client as usize, offer.user.clone(), offer.path.clone());
+        CLAIMS.lock().unwrap().insert(key.clone()).then(|| Self { client, key })
+    }
+}
+
+impl Drop for FileClaim<'_> {
+    fn drop(&mut self) {
+        let (_, user, path) = &self.key;
+        // Terminal transfers ignore cancellation. Still release their store
+        // entries on every exit, including a panic or loss of the session.
+        let _ = self.client.cancel_download(user, path);
+        let _ = self.client.remove_download(user, path);
+        CLAIMS.lock().unwrap().remove(&self.key);
     }
 }
 
@@ -2088,28 +2218,23 @@ fn fetch(
 ) -> Result<(), Stop> {
     let _busy = Busy::new(user);
     let mut transfers: Vec<Transfer> = Vec::new();
-    let cancel_live = |transfers: &[Transfer]| {
-        for t in transfers.iter().filter(|t| !t.done && t.dead.is_none()) {
-            let _ = client.cancel_download(&t.item.offer.user, &t.item.offer.path);
-        }
-    };
+    let mut in_use = false;
     for item in items {
-        match request_file(client, item, dir, false) {
-            Ok((status, path)) => {
-                note(format!("Asked {user} for {}", basename(&item.offer.path)));
-                transfers.push(Transfer { item, status, last: DownloadStatus::Queued, path, tries: 1, done: false, dead: None, started: false, bytes: 0 })
-            }
-            Err(e) => {
-                cancel_live(&transfers);
-                return Err(Stop::Failed(e));
-            }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Stop::Cancelled);
         }
+        let Some(claim) = FileClaim::take(client, &item.offer) else {
+            in_use = true;
+            continue;
+        };
+        let (status, path) = request_file(client, item, dir, false).map_err(Stop::Failed)?;
+        note(format!("Asked {user} for {}", basename(&item.offer.path)));
+        transfers.push(Transfer { _claim: claim, item, status, last: DownloadStatus::Queued, path, tries: 1, done: false, dead: None, started: false, bytes: 0 });
     }
     let mut last_progress = Instant::now();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let outcome = loop {
         if cancel.load(Ordering::SeqCst) {
-            cancel_live(&transfers);
             break Err(Stop::Cancelled);
         }
         if client.session_loss().is_some() {
@@ -2203,7 +2328,6 @@ fn fetch(
             patience.stall
         };
         if last_progress.elapsed() > patience {
-            cancel_live(&transfers);
             let why = if waiting { "kept the files queued" } else { "stopped sending" };
             note(format!("{user} {why} for {}s; trying another copy", patience.as_secs()));
             break Err(Stop::Failed(format!("{user} {why} for too long")));
@@ -2223,8 +2347,10 @@ fn fetch(
         }
         std::thread::sleep(Duration::from_millis(250));
     };
-    forget_downloads(client, transfers.iter().map(|t| &t.item.offer));
     outcome?;
+    if in_use {
+        return Err(Stop::Failed(COPY_IN_USE.into()));
+    }
     if let Some(problem) = transfers.iter().find_map(|t| t.dead.clone()) {
         return Err(Stop::Failed(problem));
     }
@@ -2321,6 +2447,75 @@ mod tests {
             WantTrack { title: "One".into(), position: 1, disc: 1, length_ms: Some(200_000) },
             WantTrack { title: "Two".into(), position: 2, disc: 1, length_ms: Some(180_000) },
         ]
+    }
+
+    #[test]
+    fn cancelled_and_shared_searches_release_their_turn_without_bursting_on_wake() {
+        let mut queue = SearchPacer::default();
+        let now = Instant::now();
+        let first = queue.join();
+        assert!(queue.ready(first, now, SEARCH_GAP));
+        let cancelled = queue.join();
+        let shared = queue.join();
+        let next = queue.join();
+        let later = queue.join();
+        queue.leave(cancelled);
+        queue.leave(shared);
+        assert!(!queue.ready(next, now, SEARCH_GAP));
+        assert!(!queue.ready(later, now + SEARCH_GAP, SEARCH_GAP));
+        assert!(queue.ready(next, now + SEARCH_GAP, SEARCH_GAP));
+        let last = queue.join();
+        let wake = now + Duration::from_secs(600);
+        assert!(queue.ready(later, wake, SEARCH_GAP_MAX));
+        assert!(!queue.ready(last, wake, SEARCH_GAP_MAX));
+        assert!(queue.ready(last, wake + SEARCH_GAP_MAX, SEARCH_GAP_MAX));
+    }
+
+    #[test]
+    fn skip_album_fallback_only_when_ready_copies_are_available() {
+        assert_eq!(album_step(SEARCH_MIN, true, true, true), AlbumStep::Finish);
+        assert_eq!(album_step(SEARCH_MIN, false, true, true), AlbumStep::Broaden);
+        assert_eq!(album_step(SEARCH_MIN, false, false, true), AlbumStep::Broaden);
+        assert_eq!(album_step(SEARCH_MIN, false, true, false), AlbumStep::Wait);
+        assert_eq!(album_step(SEARCH_TIME, false, true, false), AlbumStep::Finish);
+        assert_eq!(album_step(SEARCH_MAX, false, false, false), AlbumStep::Finish);
+    }
+
+    #[test]
+    fn song_race_waits_for_payload_and_prefers_independent_queues() {
+        let progress = |bytes| DownloadStatus::InProgress { bytes_downloaded: bytes, total_bytes: 900000, speed_bytes_per_sec: 0.0 };
+        assert!(!has_payload(&progress(0)));
+        assert!(has_payload(&progress(131072)));
+        let mut found = [offer("peer_a", "best", 180), offer("peer_a", "alternate", 180), offer("peer_b", "second", 180), offer("peer_c", "third", 180)];
+        prioritize_senders(&mut found);
+        assert_eq!(found.map(|o| o.path), ["best", "second", "third", "alternate"]);
+    }
+
+    #[test]
+    fn an_album_and_playlist_cannot_cancel_each_others_transfer() {
+        let client = Client::new("listener", "pw");
+        let another_session = Client::new("listener", "pw");
+        let file = offer("peer_a", "recording.flac", 180);
+        let album = FileClaim::take(&client, &file).unwrap();
+        assert!(FileClaim::take(&client, &file).is_none());
+        assert!(FileClaim::take(&client, &offer("peer_b", &file.path, 180)).is_some());
+        assert!(FileClaim::take(&another_session, &file).is_some());
+        drop(album);
+        assert!(FileClaim::take(&client, &file).is_some());
+    }
+
+    #[test]
+    fn grouped_songs_use_the_same_duration_rules_as_singles() {
+        let req: AlbumSongsRequest = serde_json::from_value(serde_json::json!({
+            "id":"batch","album":"Mix","albumArtist":"Test","quality":"lossless","destination":".",
+            "songs":[
+                {"id":"mix","title":"Song [Mixed]","artists":["Test"],"artist":"Test","quality":"lossless","destination":".","lengthMs":60000},
+                {"id":"other","title":"Song","artists":["Test"],"artist":"Test","quality":"lossless","destination":".","lengthMs":180000}
+            ]
+        })).unwrap();
+        let wants = album_song_wants(&req);
+        assert_eq!(wants[0].length_ms, None);
+        assert_eq!(wants[1].length_ms, Some(180000));
     }
 
     #[test]

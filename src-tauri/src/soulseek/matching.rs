@@ -81,6 +81,12 @@ pub fn trusted_length(want: &WantSong) -> Option<u32> {
     }
 }
 
+/// Shared with the final audio check so an obviously wrong recording is
+/// skipped before transferring it.
+pub(super) fn duration_tolerance(ms: u32) -> f64 {
+    (ms as f64 / 1000.0 * 0.03).max(7.0)
+}
+
 fn parent(path: &str) -> &str {
     path.rfind(['\\', '/']).map(|i| &path[..i]).unwrap_or("")
 }
@@ -219,9 +225,9 @@ pub fn unmask(text: &str) -> String {
 /// A file name or path with its masked words spelt out ("Sh_t", "P***y": "*" can't be in a Windows
 /// file name, so "_" stands in). Only a mask that fits a known word letter for letter is read;
 /// anything else ("Rich_Amiri_Ghetto") is left as it is.
-fn unmask_name(text: &str) -> String {
+fn unmask_name(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains(['*', '_']) {
-        return text.to_string();
+        return text.into();
     }
     let mut out = String::with_capacity(text.len());
     let mut word = String::new();
@@ -231,8 +237,8 @@ fn unmask_name(text: &str) -> String {
         let inner = chars.first().is_some_and(|c| c.is_alphanumeric()) && chars.iter().any(masked);
         let found = inner.then(|| {
             MASKED.iter().find(|candidate| {
-                let c: Vec<char> = candidate.chars().collect();
-                c.len() == chars.len() && c.iter().zip(&chars).all(|(a, b)| masked(b) || a == b)
+                // Every entry in MASKED is ASCII.
+                candidate.len() == chars.len() && candidate.chars().zip(&chars).all(|(a, b)| masked(b) || a == *b)
             })
         });
         match found.flatten() {
@@ -250,7 +256,7 @@ fn unmask_name(text: &str) -> String {
         }
     }
     flush(&mut word, &mut out);
-    out
+    out.into()
 }
 
 /// Every word of a text (for file names and paths).
@@ -343,14 +349,18 @@ fn leading_number(name: &str) -> Option<(Option<u32>, u32)> {
 struct TrackInfo<'a> {
     track: &'a WantTrack,
     title: Vec<String>,
+    versions: Vec<String>,
+    naming: Vec<String>,
     re_recorded: bool,
 }
 
 impl<'a> TrackInfo<'a> {
-    fn new(track: &'a WantTrack) -> Self {
+    fn new(track: &'a WantTrack, album_rerecorded: bool) -> Self {
         let named = unmask(&track.title);
-        let title = words(&named);
-        TrackInfo { re_recorded: re_recorded(&all_words(&named)), track, title }
+        let (core, versions, naming) = song_parts(&named);
+        let re_recorded = album_rerecorded || re_recorded(&all_words(&named));
+        let title = if re_recorded { core } else { words(&named) };
+        TrackInfo { re_recorded, track, title, versions, naming }
     }
 }
 
@@ -365,11 +375,11 @@ struct FileInfo {
 }
 
 impl FileInfo {
-    fn new(offer: &Offer) -> Self {
+    fn new(offer: &Offer, folder_rerecorded: bool) -> Self {
         let stem = stem_of(&offer.path);
-        let name = all_words(stem);
+        let name = all_words(&unmask_name(stem));
         FileInfo {
-            re_recorded: re_recorded(&name),
+            re_recorded: folder_rerecorded || re_recorded(&name),
             name,
             brackets: bracket_words(stem),
             number: leading_number(stem),
@@ -384,19 +394,38 @@ impl FileInfo {
 /// album, with no whole tracklist to check the folder against): the title must be in the name,
 /// and the length closer.
 fn pair_score(track: &TrackInfo, file: &FileInfo, multi_disc: bool, album: &[String], strict: bool) -> f64 {
+    // A reprise can share the title and length of the song on another disc.
+    if multi_disc && file.folder_disc.is_some_and(|disc| disc != track.track.disc) {
+        return 0.0;
+    }
     // A clearly different length is never the same recording.
     let length_gap = match (track.track.length_ms, file.duration) {
-        (Some(ms), Some(s)) => Some((ms as f64 / 1000.0 - s as f64).abs()),
+        (Some(ms), Some(s)) => {
+            let gap = (ms as f64 / 1000.0 - s as f64).abs();
+            // Search results only report whole seconds.
+            let limit = if strict { 7.0 } else { (duration_tolerance(ms) + 1.0).min(12.0) };
+            if gap > limit {
+                return 0.0;
+            }
+            Some(gap)
+        }
         _ => None,
     };
-    if length_gap.is_some_and(|gap| gap > if strict { 7.0 } else { 12.0 }) {
-        return 0.0;
-    }
-    // "(Instrumental)", "(Live)": not this track, unless its own title (or the album) says so.
-    if file.brackets.iter().any(|w| is_version(w) && !track.title.contains(w) && !album.contains(w)) || file.re_recorded != track.re_recorded {
-        return 0.0;
-    }
     let title = &track.title;
+    // A remix or live take can have the same length and track number. Require
+    // its name, and check suffixes even when the filename omits brackets.
+    if track.versions.iter().chain(&track.naming).any(|w| !file.name.contains(w) && !album.contains(w))
+        || file.re_recorded != track.re_recorded
+    {
+        return 0.0;
+    }
+    let unexpected = |w: &String| is_version(w) && !track.versions.contains(w) && !album.contains(w);
+    let suffix = title.last().and_then(|last| file.name.iter().position(|w| w == last));
+    if file.brackets.iter().any(unexpected)
+        || suffix.is_some_and(|i| file.name[i + 1..].iter().any(|w| unexpected(w) && !title.contains(w)))
+    {
+        return 0.0;
+    }
     let title_hit = if title.is_empty() {
         0.0
     } else {
@@ -407,7 +436,9 @@ fn pair_score(track: &TrackInfo, file: &FileInfo, multi_disc: bool, album: &[Str
     });
     let length_hit = length_gap.map(|gap| if gap <= 3.0 { 1.0 } else if gap <= 7.0 { 0.5 } else { 0.0 });
     let title_ok = title_hit >= 0.99 || (title.len() >= 3 && title_hit >= 0.75);
-    let number_ok = number_hit && length_hit.unwrap_or(0.0) >= 0.5;
+    // Number and length can rescue an anonymous rip, never an unrelated title.
+    let number_ok = number_hit && length_hit.unwrap_or(0.0) >= 0.5
+        && file.name.iter().all(|word| word == "track" || word.chars().all(|c| c.is_ascii_digit()));
     if !title_ok && (strict || !number_ok) {
         return 0.0;
     }
@@ -448,12 +479,12 @@ fn assign(tracks: &[TrackInfo], files: &[FileInfo], album: &[String]) -> Option<
 
 /// How many of the tracks a folder's files play (in its most common audio format).
 pub fn coverage(tracks: &[WantTrack], files: &[Offer]) -> usize {
-    let infos: Vec<TrackInfo> = tracks.iter().map(TrackInfo::new).collect();
+    let infos: Vec<TrackInfo> = tracks.iter().map(|track| TrackInfo::new(track, false)).collect();
     let mut by_ext: HashMap<String, Vec<FileInfo>> = HashMap::new();
     for f in files {
         let ext = extension(&f.path);
         if AUDIO.contains(&ext.as_str()) {
-            by_ext.entry(ext).or_default().push(FileInfo::new(f));
+            by_ext.entry(ext).or_default().push(FileInfo::new(f, false));
         }
     }
     by_ext.values().map(|group| pairs(&infos, group, &[], false).0.iter().flatten().count()).max().unwrap_or(0)
@@ -497,11 +528,12 @@ pub fn rank(tracks: &[WantTrack], album: &str, offers: &[Offer], quality: Qualit
     let groups = folders(offers, quality);
     let album_words = words(album);
     let all_album_words = all_words(album);
-    let track_infos: Vec<TrackInfo> = tracks.iter().map(TrackInfo::new).collect();
+    let album_rerecorded = re_recorded(&all_album_words);
+    let track_infos: Vec<TrackInfo> = tracks.iter().map(|track| TrackInfo::new(track, album_rerecorded)).collect();
     let mut out = Vec::new();
     for ((user, folder, ext), mut files) in groups {
         // A folder of hundreds of songs is a dump, not this album.
-        if files.len() > tracks.len() * 2 + 4 {
+        if files.len() < tracks.len() || files.len() > tracks.len() * 2 + 4 {
             continue;
         }
         // "OK Computer (Instrumentals)", "… Live at …": another album, unless this one's name says so.
@@ -510,7 +542,8 @@ pub fn rank(tracks: &[WantTrack], album: &str, offers: &[Offer], quality: Qualit
             continue;
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        let infos: Vec<FileInfo> = files.iter().map(|f| FileInfo::new(f)).collect();
+        let folder_rerecorded = re_recorded(&folder_words);
+        let infos: Vec<FileInfo> = files.iter().map(|f| FileInfo::new(f, folder_rerecorded)).collect();
         let Some((chosen, fit)) = assign(&track_infos, &infos, &all_album_words) else { continue };
         let sample = files[chosen[0]];
         let mut score = fit * 40.0 + copy_score(&ext, sample);
@@ -562,10 +595,11 @@ pub fn rank_some(tracks: &[WantTrack], album: &str, offers: &[Offer], quality: Q
     }
     let album_words = words(album);
     let all_album_words = all_words(album);
-    let track_infos: Vec<TrackInfo> = tracks.iter().map(TrackInfo::new).collect();
+    let album_rerecorded = re_recorded(&all_album_words);
+    let track_infos: Vec<TrackInfo> = tracks.iter().map(|track| TrackInfo::new(track, album_rerecorded)).collect();
     let mut out = Vec::new();
     for ((user, folder, ext), mut files) in folders(offers, quality) {
-        if files.len() > ALBUM_FOLDER_MAX.max(tracks.len() * 2 + 4) {
+        if files.len() < min || files.len() > ALBUM_FOLDER_MAX.max(tracks.len() * 2 + 4) {
             continue;
         }
         // "EVOL (Instrumentals)", "… Live at …": another album, unless this one's name says so.
@@ -574,7 +608,8 @@ pub fn rank_some(tracks: &[WantTrack], album: &str, offers: &[Offer], quality: Q
             continue;
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        let infos: Vec<FileInfo> = files.iter().map(|f| FileInfo::new(f)).collect();
+        let folder_rerecorded = re_recorded(&folder_words);
+        let infos: Vec<FileInfo> = files.iter().map(|f| FileInfo::new(f, folder_rerecorded)).collect();
         let (chosen, fit) = pairs(&track_infos, &infos, &all_album_words, true);
         let count = chosen.iter().flatten().count();
         let Some(&first) = chosen.iter().flatten().next() else { continue };
@@ -678,15 +713,14 @@ fn song_parts(title: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     if own.is_empty() {
         own = words(&title.replace(['(', ')', '[', ']'], " "));
     }
-    let extra = all_words(extras);
+    let extra: Vec<String> = extras.split(['(', '[', ')', ']']).flat_map(|part| part.split(" - "))
+        .flat_map(words).collect();
     let versions: Vec<String> = VERSIONS.iter().filter(|v| extra.iter().any(|w| w == *v)).map(|v| v.to_string()).collect();
     // Only a version needs its own words to match ("Live at Wembley": "wembley").
     let naming = if versions.is_empty() {
         Vec::new()
     } else {
-        extra
-            .into_iter()
-            .take_while(|w| !matches!(w.as_str(), "feat" | "ft" | "featuring"))
+        extra.into_iter()
             .filter(|w| w.chars().count() > 2 && !w.chars().all(|c| c.is_ascii_digit()) && !is_version(w) && !NOT_A_VERSION.contains(&w.as_str()) && !own.contains(w))
             .collect()
     };
@@ -712,6 +746,8 @@ fn artist_words(artist: &str) -> Vec<String> {
 /// Everything compared about a wanted song, worked out once for all the files checked.
 pub struct SongMatcher {
     title: Vec<String>,
+    needed: Vec<String>,
+    printed: Vec<String>,
     versions: Vec<String>,
     naming: Vec<String>,
     artists: Vec<Vec<String>>,
@@ -733,11 +769,18 @@ impl SongMatcher {
             .map(|a| clean(a).chars().filter(|c| c.is_alphanumeric()).collect::<String>())
             .filter(|a| a.chars().count() >= 3)
             .collect();
+        let printed = all_words(&named);
         SongMatcher {
-            re_recorded: re_recorded(&all_words(&named)),
+            re_recorded: re_recorded(&printed) || want.album.as_deref().is_some_and(|album| re_recorded(&all_words(album))),
+            printed,
             artists: want.artists.iter().map(|a| artist_words(a)).filter(|w| !w.is_empty()).collect(),
             album: want.album.as_deref().map(|a| words(a.split(['(', '[']).next().unwrap_or(a))).unwrap_or_default(),
             length_ms: trusted_length(want),
+            needed: if title.iter().any(|w| w != "and") {
+                title.iter().filter(|w| *w != "and").cloned().collect()
+            } else {
+                title.clone()
+            },
             title,
             versions,
             naming,
@@ -746,57 +789,65 @@ impl SongMatcher {
     }
 
     pub fn matches(&self, offer: &Offer) -> bool {
-        self.fit(offer).is_some()
+        AUDIO.contains(&extension(&offer.path).as_str()) && self.fit(offer).is_some()
     }
 
     /// How closely a file fits the song, or None when it isn't the song.
     fn fit(&self, offer: &Offer) -> Option<f64> {
-        if !AUDIO.contains(&extension(&offer.path).as_str()) || offer.size < 300_000 || self.title.is_empty() {
+        if offer.size < 300_000 || self.title.is_empty() {
+            return None;
+        }
+        // Most album results are other tracks. Reject them before normalizing
+        // the full remote path or inspecting artist and edition details.
+        let gap = match (self.length_ms, offer.duration) {
+            (Some(ms), Some(s)) => Some((ms as f64 / 1000.0 - s as f64).abs()),
+            _ => None,
+        };
+        if gap.is_some_and(|g| g > 6.0) {
             return None;
         }
         let stem = stem_of(&offer.path);
         let name = all_words(&unmask_name(stem));
-        let path = all_words(&unmask_name(&offer.path));
         let title = &self.title;
-        // "and" (often a title's "&") is left out of many file names ("MADONNA RIHANNA").
-        let needed: Vec<&String> = if title.iter().any(|w| w != "and") { title.iter().filter(|w| *w != "and").collect() } else { title.iter().collect() };
-        let found = needed.iter().filter(|w| name.contains(w)).count();
-        if found < needed.len() && !(needed.len() >= 4 && found + 1 >= needed.len()) {
+        // Match each word at most once and in order, allowing an omitted "&".
+        let mut remaining = name.as_slice();
+        let mut found = 0;
+        for word in &self.needed {
+            if let Some(i) = remaining.iter().position(|w| w == word) {
+                found += 1;
+                remaining = &remaining[i + 1..];
+            }
+        }
+        if found < self.needed.len() && !(self.needed.len() >= 4 && found + 1 == self.needed.len() && gap.is_some_and(|g| g <= 2.0)) {
             return None;
         }
+        let folders = all_words(&unmask_name(parent(&offer.path)));
+        let in_path = |w: &String| name.contains(w) || folders.contains(w);
         // The version asked for, by name ("Chromatics Remix", not any remix).
-        if self.versions.iter().chain(self.naming.iter()).any(|v| !path.contains(v)) {
+        if self.versions.iter().chain(self.naming.iter()).any(|v| !in_path(v)) {
             return None;
         }
         // A live take, a remix or a karaoke track is another recording, in the folder (unless the
         // word is the song's, its artist's or its album's: Little Mix, "Live Forever")…
         let ours = |v: &str| self.versions.iter().chain(title.iter()).chain(self.album.iter()).chain(self.artists.iter().flatten()).any(|x| x == v);
-        if VERSIONS.iter().any(|v| path.iter().any(|w| w == v) && !ours(v)) {
+        if folders.iter().chain(&name).any(|w| is_version(w) && !ours(w)) {
             return None;
         }
         // …or in the file's own brackets, whatever the title ("Live Forever (Live)").
-        if bracket_words(stem).iter().any(|w| is_version(w) && !self.versions.contains(w)) || re_recorded(&name) != self.re_recorded {
+        if bracket_words(stem).iter().any(|w| is_version(w) && !self.versions.contains(w)) || (re_recorded(&name) || re_recorded(&folders)) != self.re_recorded {
             return None;
         }
         let artist_ok = self.artists.is_empty()
-            || self.artists.iter().any(|a| a.iter().all(|w| path.contains(w)))
+            || self.artists.iter().any(|a| a.iter().all(in_path))
             || (!self.squashed.is_empty() && {
                 let squashed: String = clean(&offer.path).chars().filter(|c| c.is_alphanumeric()).collect();
                 self.squashed.iter().any(|a| squashed.contains(a.as_str()))
             });
-        let gap = match (self.length_ms, offer.duration) {
-            (Some(ms), Some(s)) => Some((ms as f64 / 1000.0 - s as f64).abs()),
-            _ => None,
-        };
         // A folder named for the album (not the file: a title track's file names the album too, and
         // an album that's only the title's words says nothing about whose file it is).
-        let folders = all_words(&unmask_name(parent(&offer.path)));
         let album_says_more = self.album.iter().any(|w| !title.contains(w));
         let album_ok = !self.album.is_empty() && album_says_more && self.album.iter().all(|w| folders.contains(w)) && gap.is_some_and(|g| g <= 2.0);
         if !artist_ok && !album_ok {
-            return None;
-        }
-        if gap.is_some_and(|g| g > 6.0) {
             return None;
         }
         let mut score = match gap {
@@ -805,12 +856,21 @@ impl SongMatcher {
             Some(_) => 2.0,
             None => 4.0,
         };
-        if found == needed.len() {
+        if found == self.needed.len() {
             score += 4.0;
         }
         // Words in the name that are neither the title, an artist nor a track number: likely another
         // edition or a mislabelled file.
         let known = |w: &String| title.contains(w) || self.artists.iter().any(|a| a.contains(w)) || w.chars().all(|c| c.is_ascii_digit()) || matches!(w.as_str(), "feat" | "ft" | "featuring" | "the" | "and" | "x");
+        // With no duration to disambiguate, a short title cannot merely be
+        // part of another song ("Hello" vs "Hello Again", "3" vs "3 - Hello").
+        if gap.is_none() && self.needed.len() <= 2 && name.iter()
+            .take_while(|w| !matches!(w.as_str(), "feat" | "ft" | "featuring"))
+            .any(|w| !known(w) && !self.album.contains(w) && !self.printed.contains(w)
+                && !NOT_A_VERSION.contains(&w.as_str()) && !matches!(w.as_str(), "taylors" | "recorded" | "re"))
+        {
+            return None;
+        }
         score -= name.iter().filter(|w| !known(w)).count().min(8) as f64;
         if !self.album.is_empty() && self.album.iter().all(|w| folders.contains(w)) {
             score += 6.0;
@@ -831,9 +891,12 @@ pub fn rank_song(want: &WantSong, offers: &[Offer], quality: Quality) -> Vec<Off
     let matcher = SongMatcher::new(want);
     let mut scored: Vec<(f64, &Offer)> = offers
         .iter()
-        .filter(|o| format_allowed(&extension(&o.path), o, quality))
         .filter_map(|o| {
-            Some((matcher.fit(o)? + copy_score(&extension(&o.path), o), o))
+            let ext = extension(&o.path);
+            if !format_allowed(&ext, o, quality) {
+                return None;
+            }
+            Some((matcher.fit(o)? + copy_score(&ext, o), o))
         })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.user.cmp(&b.1.user)));
@@ -1453,5 +1516,57 @@ mod tests {
         assert_eq!(queries("Various Artists", "Grand Theft Auto VI: The Album"), ["grand theft auto vi the album"]);
         assert_eq!(queries("SZA", "SOS - EP"), ["sza sos"]);
         assert_eq!(words("Song (feat. Someone)"), ["song"]);
+    }
+
+    #[test]
+    fn single_tracks_require_a_distinct_title_and_recording() {
+        let matches = |title: &str, file: &str| song_matches(&song(title, "The Band", None), &offer("a", &format!("The Band/{file}.flac"), None, None));
+        assert!(!matches("Hello", "01 - Hello Again"));
+        assert!(!matches("Go Go", "Go"));
+        assert!(!matches("3", "3 - Hello"));
+        assert!(matches("Ride (Into The Sun)", "01 - Ride (Into The Sun)"));
+        assert!(matches("3", "03 - 3"));
+        assert!(matches("Hello", "The Band - Hello (feat. Guest)"));
+        assert!(!matches("Hello", "Album (Taylor's Version)/Hello"));
+        assert!(matches("Hello (Taylor's Version)", "Album (Taylor's Version)/Hello"));
+        assert!(matches("Go Go", "01 - Go Go"));
+        assert!(!matches("Hello (feat. Guest) - Aster Remix", "Hello (Moss Remix)"));
+    }
+
+    #[test]
+    fn different_recordings_cannot_fill_an_album_by_track_number_and_time() {
+        let originals = vec![track("Hello", 1, 195)];
+        for file in ["01 - Goodbye", "01 - Hello - Live", "01 - Hello Remix", "01 - Hello (Instrumental)"] {
+            let offers = [offer("a", &format!("The Band/Album/{file}.flac"), Some(195), None)];
+            assert!(rank(&originals, "Album", &offers, Quality::Any).is_empty(), "{file}");
+            assert!(rank_some(&originals, "Album", &offers, Quality::Any, 1).is_empty(), "{file}");
+        }
+        // The downloaded file would fail verification even allowing for rounding.
+        let too_long = [offer("a", "The Band/Album/01 Hello.flac", Some(205), None)];
+        assert!(rank(&originals, "Album", &too_long, Quality::Any).is_empty());
+        let rerecorded = [offer("a", "The Band/Album (Taylor's Version)/01 Hello.flac", Some(195), None)];
+        let studio = [offer("a", "The Band/Album/01 Hello.flac", Some(195), None)];
+        assert!(rank(&originals, "Album", &rerecorded, Quality::Any).is_empty());
+        assert!(rank(&originals, "Album (Taylor's Version)", &studio, Quality::Any).is_empty());
+        assert_eq!(rank(&originals, "Album (Taylor's Version)", &rerecorded, Quality::Any).len(), 1);
+        let remix = vec![track("Hello (Aster Remix)", 1, 195)];
+        for file in ["01 Hello", "01 Hello (Moss Remix)"] {
+            let offers = [offer("a", &format!("The Band/Album/{file}.flac"), Some(195), None)];
+            assert!(rank(&remix, "Album", &offers, Quality::Any).is_empty(), "{file}");
+        }
+        let good = [offer("a", "The Band/Album/01 Hello - Aster Remix.flac", Some(195), None)];
+        assert_eq!(rank(&remix, "Album", &good, Quality::Any).len(), 1);
+    }
+
+    #[test]
+    fn two_files_on_disc_one_cannot_fill_an_absent_second_disc() {
+        let tracks = [track("Song", 1, 180), WantTrack { disc: 2, ..track("Song", 1, 180) }];
+        let offers = [
+            offer("a", "Box Set/CD1/01 Song.flac", Some(180), None),
+            offer("a", "Box Set/CD1/09 Song.flac", Some(180), None),
+        ];
+        assert!(rank(&tracks, "Box Set", &offers, Quality::Any).is_empty());
+        assert!(rank_some(&tracks, "Box Set", &offers, Quality::Any, 2).is_empty());
+        assert_eq!(coverage(&tracks, &offers), 1);
     }
 }
