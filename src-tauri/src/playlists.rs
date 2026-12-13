@@ -304,6 +304,8 @@ pub fn youtube(id: &str, html: &str) -> Result<Playlist, String> {
 async fn youtube_rest(client: &reqwest::Client, html: &str, playlist: &mut Playlist) {
     let Some(data) = json_after(html, "var ytInitialData = ") else { return };
     let mut token = youtube_next(&data);
+    // A failed continuation or page limit still leaves a usable, incomplete list.
+    playlist.partial = token.is_some();
     let version = html
         .split("\"INNERTUBE_CLIENT_VERSION\":\"")
         .nth(1)
@@ -339,6 +341,7 @@ async fn youtube_rest(client: &reqwest::Client, html: &str, playlist: &mut Playl
         }
         playlist.songs.extend(more);
         token = youtube_next(actions);
+        playlist.partial = token.is_some();
     }
 }
 
@@ -382,6 +385,7 @@ async fn read_page(client: &reqwest::Client, url: &str) -> Result<String, String
     let response = client
         .get(url)
         .header("Accept", "text/html")
+        .header("Cache-Control", "no-cache")
         .header("Accept-Language", "en-US,en;q=0.8")
         .send()
         .await

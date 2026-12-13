@@ -45,6 +45,8 @@ export interface ReadPlaylist {
   /** The page held only the first part of the playlist (Apple Music stops at 300 songs). */
   partial?: boolean;
   songs: PlaylistSong[];
+  /** Preserve the Apple storefront without retaining tracking parameters from a shared URL. */
+  country?: string;
 }
 
 /** The store's own details for a song: what it's tagged and searched with. */
@@ -91,6 +93,8 @@ export interface ImportSong extends PlaylistSong {
   batch?: string | null;
   /** Searched for on its own, not with its album (the album's copies didn't give it). */
   solo?: boolean;
+  /** Added by a check and still waiting for its first download. */
+  syncPending?: boolean;
 }
 
 export interface PlaylistImport {
@@ -99,6 +103,12 @@ export interface PlaylistImport {
   source: ImportSource;
   /** The streaming service's id for the playlist (made up for pasted lists). */
   sourceId?: string;
+  country?: string;
+  syncHours?: number;
+  lastCheck?: number;
+  lastAdded?: number;
+  checkError?: string;
+  checking?: boolean;
   name: string;
   owner: string | null;
   cover: string | null;
@@ -148,6 +158,7 @@ function loadSaved(saved: Partial<ImportsState> | null): ImportsState {
     // Nothing is in flight after a restart: those songs wait to be started again.
     imports[id] = {
       ...p,
+      checking: false,
       running: false,
       finishing: false,
       finalizationPending: p.finalizationPending ?? p.finishing,
@@ -203,6 +214,8 @@ export function initPlaylistImports() {
       }
       if (dirty.size) saving ??= setTimeout(saveImports, SAVE_EVERY);
     });
+    // One due playlist per tick, including after launch or wake from sleep.
+    window.setInterval(() => void checkDuePlaylists(), 60_000);
     window.addEventListener('beforeunload', () => { void flushImports().catch(() => {}); });
     for (const entry of Object.values(usePlaylistImports.getState().imports)) {
       if (entry.profileId != null && needsPlaylistFinalization(entry)) void finish(entry.id);
@@ -348,7 +361,9 @@ export async function readPlaylist(input: string, onProgress?: (done: number, to
     // A long playlist is read by scrolling its page, which reports how far it has got.
     const stop = onProgress ? await listen<number>('playlist-read-progress', ({ payload }) => onProgress(payload, 0)) : null;
     try {
-      return await invoke<ReadPlaylist>('music_playlist', { link });
+      const result = await invoke<ReadPlaylist>('music_playlist', { link });
+      if (result.source === 'apple') result.country = new URL(link).pathname.split('/').filter(Boolean)[0]?.toLowerCase();
+      return result;
     } finally {
       stop?.();
     }
@@ -527,25 +542,36 @@ const sameArtist = (a: string, b: string) => {
   return !!x && !!y && (x === y || ` ${y} `.includes(` ${x} `) || ` ${x} `.includes(` ${y} `));
 };
 
+// Preserve version names when stripping credits and remaster dates. An
+// acoustic performance or a named remix isn't interchangeable with the original.
+function recordingVersion(title: string) {
+  const extra = title.split(/\s[-–—]\s|[()[\]]/).slice(1).map(norm);
+  return extra.filter(part => /\b(live|remix(?:ed)?|mix|instrumentals?|karaoke|acapella|cappella|acoustic|demo|covers?|sped|slowed|nightcore|reverb|8d|unplugged|remake|tribute|bootleg|mashup|rework|vip|extended|orchestral|piano|rerecorded|re recorded|taylor s version)\b/.test(part)
+    && !/^(?:feat|ft|featuring|from)\b/.test(part)).join(' ');
+}
+
+const recordingKey = (title: string) => coreTitle(title) + '\n' + recordingVersion(title);
+
 /** The store song a playlist song is, from search results: same title, an artist in common, same length. */
 export function pickStoreSong(song: Pick<ImportSong, 'title' | 'artists' | 'lengthMs' | 'lengthTrusted' | 'explicit'>, rows: Json[]): StoreSong | null {
   const want = coreTitle(song.title);
+  const version = recordingVersion(song.title);
   let best: { score: number; found: StoreSong } | null = null;
   for (const r of rows) {
     const found = storeSongFrom(r);
-    if (!found) continue;
+    if (!found || recordingVersion(found.title) !== version) continue;
     const have = coreTitle(found.title);
-    if (have !== want && !(want.length > 6 && (have.startsWith(want) || want.startsWith(have)))) continue;
+    if (have !== want) continue;
     const artistHit = !song.artists.length || song.artists.some((a) => sameArtist(a, found.artist));
-    if (!artistHit && song.lengthTrusted) continue;
-    let score = have === want ? 10 : 5;
-    if (artistHit) score += 10;
+    if (!artistHit) continue;
+    let score = 20;
     if (song.lengthMs && found.lengthMs) {
       const gap = Math.abs(song.lengthMs - found.lengthMs) / 1000;
       if (gap > (song.lengthTrusted ? 5 : 45)) continue;
       score += gap <= 2 ? 6 : gap <= 5 ? 3 : 0;
-    } else if (!artistHit) continue;
-    if (/karaoke|tribute|made famous|in the style of/i.test(`${found.artist} ${found.album ?? ''}`)) score -= 20;
+    }
+    if (/karaoke|tribute|made famous|in the style of/i.test(`${found.artist} ${found.album ?? ''}`)
+      && !/karaoke|tribute|made famous|in the style of/i.test([song.title, ...song.artists].join(' '))) continue;
     // A video album's copy of a song is filed better under the album itself.
     if (isVideoAlbum(found.album)) score -= 3;
     if (song.explicit === (r.trackExplicitness === 'explicit')) score += 1;
@@ -592,7 +618,7 @@ function tracksTitled(tracks: MusicTrack[]) {
   if (!index) {
     index = new Map();
     for (const t of tracks) {
-      const key = coreTitle(t.title);
+      const key = recordingKey(t.title);
       const list = index.get(key);
       if (list) list.push(t);
       else index.set(key, [t]);
@@ -603,12 +629,16 @@ function tracksTitled(tracks: MusicTrack[]) {
 }
 
 /** The library song this is, when it's already there (`skip`: songs whose files were deleted). */
-export function inLibrary(song: Pick<ImportSong, 'title' | 'artists'>, store: StoreSong | null, tracks: MusicTrack[], skip?: ReadonlySet<number>): MusicTrack | null {
-  const titles = new Set([coreTitle(song.title), store ? coreTitle(store.title) : ''].filter(Boolean));
+type LibraryQuery = Pick<ImportSong, 'title' | 'artists'> & Partial<Pick<ImportSong, 'lengthMs' | 'lengthTrusted'>>;
+export function inLibrary(song: LibraryQuery, store: StoreSong | null, tracks: MusicTrack[], skip?: ReadonlySet<number>): MusicTrack | null {
+  const titles = new Set([recordingKey(song.title), store ? recordingKey(store.title) : ''].filter(Boolean));
   const artists = [...song.artists, ...(store ? [store.artist] : [])];
+  const length = store?.lengthMs ?? (song.lengthTrusted ? song.lengthMs : null);
   const index = tracksTitled(tracks);
   for (const title of titles) {
-    const found = index.get(title)?.find((t) => !skip?.has(t.id) && (!artists.length || artists.some((a) => sameArtist(a, t.artist) || sameArtist(a, t.albumArtist))));
+    const found = index.get(title)?.find((t) => !skip?.has(t.id)
+      && (!length || !t.duration || Math.abs(length / 1000 - t.duration) <= Math.max(7, length * 0.00003))
+      && (!artists.length || artists.some((a) => sameArtist(a, t.artist) || sameArtist(a, t.albumArtist))));
     if (found) return found;
   }
   return null;
@@ -621,7 +651,7 @@ const deletedSongs = new Set<number>();
  * The library song this is, when it's there and its file wasn't deleted. A deleted one is passed
  * over (and the library rescanned, so it drops out) rather than counted as owned.
  */
-export async function ownedSong(song: Pick<ImportSong, 'title' | 'artists'>, store: StoreSong | null, tracks: MusicTrack[]): Promise<MusicTrack | null> {
+export async function ownedSong(song: LibraryQuery, store: StoreSong | null, tracks: MusicTrack[]): Promise<MusicTrack | null> {
   for (let tries = 0; tries < 5; tries++) {
     const found = inLibrary(song, store, tracks, deletedSongs);
     if (!found) return null;
@@ -633,7 +663,7 @@ export async function ownedSong(song: Pick<ImportSong, 'title' | 'artists'>, sto
 }
 
 /** The same song twice in one playlist (by its store details when it has them). */
-const songIdentity = (s: Pick<ImportSong, 'title' | 'artists' | 'store'>) => `${coreTitle(s.store?.title ?? s.title)}\n${norm(s.store?.artist ?? s.artists[0] ?? '')}`;
+const songIdentity = (s: Pick<ImportSong, 'title' | 'artists' | 'store'>) => `${recordingKey(s.store?.title ?? s.title)}\n${norm(s.store?.artist ?? s.artists[0] ?? '')}`;
 
 /** The album a song is fetched with, and who it's by, as the store (else the playlist) names
  *  them. None for a song with no album, or a video album's. */
@@ -709,12 +739,8 @@ function patchSong(id: string, key: string, change: Partial<ImportSong>) {
 
 const getImport = (id: string) => usePlaylistImports.getState().imports[id];
 
-/** Adds a read playlist as an import (not started yet); returns its id. */
-export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
-  const profileId = useLibraryStore.getState().activeProfile?.id;
-  if (profileId == null) throw new Error('Pick a profile before importing a playlist.');
-  const id = crypto.randomUUID();
-  const songs: ImportSong[] = read.songs.map((s, i) => {
+function importSongs(read: ReadPlaylist): ImportSong[] {
+  return read.songs.map((s, i) => {
     const video = read.source === 'youtube' ? songFromVideo(s.title, s.artists[0] ?? null) : null;
     return {
       ...s,
@@ -730,8 +756,16 @@ export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
       trackId: null,
     };
   });
+}
+
+/** Adds a read playlist as an import (not started yet); returns its id. */
+export function addImport(read: ReadPlaylist, quality: MusicQuality): string {
+  const profileId = useLibraryStore.getState().activeProfile?.id;
+  if (profileId == null) throw new Error('Pick a profile before importing a playlist.');
+  const id = crypto.randomUUID();
+  const songs = importSongs(read);
   usePlaylistImports.setState((st) => ({
-    imports: { ...st.imports, [id]: { id, profileId, source: read.source, sourceId: read.id, name: read.name, owner: read.owner, cover: read.cover, total: read.total, partial: read.partial, songs, quality, running: false, playlistId: null, finishing: false } },
+    imports: { ...st.imports, [id]: { id, profileId, source: read.source, sourceId: read.id, country: read.country, name: read.name, owner: read.owner, cover: read.cover, total: read.total, partial: read.partial, songs, quality, running: false, playlistId: null, finishing: false } },
     order: [id, ...st.order],
   }));
   return id;
@@ -888,10 +922,131 @@ export function profileCanManageImport(entry: PlaylistImport, profile: Profile |
   return entry.profileId != null ? entry.profileId === profile.id : entry.playlistId == null && profile.maturity === 'all';
 }
 
+// Keep checks separate from “Download the other songs”. An update must never
+// restart a stopped import or retry older failures as a side effect.
+const syncOnly = new Set<string>();
+const canStart = (p: PlaylistImport, s: ImportSong) => s.state === 'waiting' && (!syncOnly.has(p.id) || s.syncPending);
+const hasPending = (p: PlaylistImport) => p.songs.some(s => s.syncPending && s.state === 'waiting');
+
+export function playlistLink(p: Pick<PlaylistImport, 'source' | 'sourceId' | 'country'>): string | null {
+  const id = p.sourceId ?? '';
+  if (p.source === 'spotify' && /^[a-zA-Z0-9]{22}$/.test(id)) return `https://open.spotify.com/playlist/${id}`;
+  if (p.source === 'youtube' && /^(?!RD)[\w-]{10,64}$/.test(id)) return `https://www.youtube.com/playlist?list=${id}`;
+  if (p.source === 'apple' && /^pl\.[\w-]{8,64}$/.test(id)) {
+    const country = p.country && /^[a-z]{2}$/.test(p.country) ? p.country : chartCountry();
+    return `https://music.apple.com/${country}/playlist/${id}`;
+  }
+  return null;
+}
+
+function canCheck(p: PlaylistImport) {
+  const { activeProfile, profileGate } = useLibraryStore.getState();
+  return !profileGate && activeProfile?.maturity === 'all' && activeProfile.id === p.profileId;
+}
+
+export async function setPlaylistSchedule(id: string, hours: number) {
+  const p = getImport(id);
+  if (!p || !canCheck(p) || !playlistLink(p) || ![0, 1, 6, 24].includes(hours)) return;
+  // Re-importing the same link shouldn't create two background downloads.
+  if (hours) {
+    for (const other of Object.values(usePlaylistImports.getState().imports)) {
+      if (other.id !== id && other.profileId === p.profileId && other.syncHours && other.source === p.source && other.sourceId === p.sourceId) {
+        patchImport(other.id, () => ({ syncHours: 0 }));
+      }
+    }
+  }
+  patchImport(id, () => ({ syncHours: hours }));
+  await flushImports();
+}
+
+function unseenSongs(p: PlaylistImport, fresh: ReadPlaylist) {
+  const known = new Set<string>();
+  const remember = (s: ImportSong) => {
+    // Use the original credit, not the store match (which can change later).
+    const title = norm(s.title) || s.title.trim();
+    const artist = splitArtists(s.artists[0] ?? '')[0] ?? '';
+    const key = title + '\n' + (norm(artist) || artist);
+    const seen = known.has(key) || !!s.appleId && known.has('apple:' + s.appleId);
+    known.add(key);
+    if (s.appleId) known.add('apple:' + s.appleId);
+    return !seen;
+  };
+  p.songs.forEach(remember);
+  let index = p.songs.reduce((max, song) => Math.max(max, Number(song.key) || 0), -1);
+  return importSongs(fresh).filter(remember).map(s => ({ ...s, key: String(++index), syncPending: true }));
+}
+
+const busyImport = (p: PlaylistImport) => p.running || p.finishing || p.checking || p.songs.some(s => isBusy(s.state));
+
+/** Read the public playlist again, preserving local edits, order and all download history. */
+export async function checkPlaylist(id: string, automatic = false) {
+  const p = getImport(id);
+  const link = p && playlistLink(p);
+  if (!p || !link || !canCheck(p) || busyImport(p)) return;
+  const valid = () => {
+    const current = getImport(id);
+    return current?.checking && !current.running && !current.finishing && current.songs === p.songs && canCheck(current)
+      && (!automatic || (current.syncHours && !disconnectedByUser()));
+  };
+  patchImport(id, () => ({ checking: true }));
+  try {
+    if (!downloadFolder()) throw new Error('Add a music folder in Settings → Music first.');
+    if (p.playlistId != null && await mdb.playlistOwner(p.playlistId) !== p.profileId) {
+      if (valid()) patchImport(id, () => ({ syncHours: 0, checkError: 'The local playlist was removed. Import the link again to create a new playlist.' }));
+      return;
+    }
+    if (!valid()) return;
+    const fresh = await readPlaylist(link);
+    if (!valid()) return;
+    if (fresh.source !== p.source || fresh.id !== p.sourceId) throw new Error('The link returned a different playlist.');
+    const additions = unseenSongs(p, fresh);
+    const songs = [...p.songs, ...additions];
+    const download = additions.length > 0 || hasPending(p);
+    if (download) {
+      await loadMusicLibrary();
+      if (!valid()) return;
+      if (!useMusicPlayer.getState().library) throw new Error('Music isn’t ready. Try checking again.');
+      await ready();
+      if (!valid()) return;
+    }
+    patchImport(id, () => ({
+      songs, total: fresh.total, partial: fresh.partial || (fresh.total != null && fresh.total > fresh.songs.length),
+      lastCheck: Date.now(), lastAdded: additions.length, checkError: undefined,
+    }));
+    await flushImports();
+    const current = getImport(id);
+    if (!download || !current || current.songs !== songs || !canCheck(current) || (automatic && (!current.syncHours || disconnectedByUser()))) return;
+    syncOnly.add(id);
+    patchImport(id, () => ({ running: true }));
+    await startWaiting(id);
+  } catch (e) {
+    if (getImport(id)?.checking && canCheck(p)) {
+      patchImport(id, () => ({ lastCheck: Date.now(), checkError: e instanceof Error ? e.message : String(e) }));
+    }
+  } finally {
+    patchImport(id, () => ({ checking: false }));
+  }
+}
+
+export async function checkDuePlaylists() {
+  if (disconnectedByUser() || !downloadFolder() || !useMusicPlayer.getState().api) return;
+  const all = Object.values(usePlaylistImports.getState().imports);
+  if (all.some(p => p.running || p.checking || p.finishing)) return;
+  const now = Date.now();
+  const due = all.filter(p => {
+    if (!p.syncHours || !canCheck(p) || !playlistLink(p) || busyImport(p)) return false;
+    const interval = p.checkError ? 30 * 60_000 : p.syncHours * 3600_000;
+    return !p.lastCheck || now - p.lastCheck >= interval || (!p.checkError && hasPending(p));
+  });
+  const next = due.sort((a, b) => (a.lastCheck ?? 0) - (b.lastCheck ?? 0))[0];
+  if (next) await checkPlaylist(next.id, true);
+}
+
 /** Starts (or resumes) downloading an import's songs. */
 export async function startImport(id: string) {
   const entry = getImport(id);
   if (!entry || !profileCanManageImport(entry, useLibraryStore.getState().activeProfile)) throw new Error('Switch to the profile that owns this import.');
+  if (entry.checking) return;
   if (await importProfile(id, true) == null) throw new Error('Pick a profile before resuming the import.');
   await ready();
   const p = getImport(id);
@@ -901,8 +1056,14 @@ export async function startImport(id: string) {
     running: true,
     songs: x.songs.map((s) => (s.state === 'failed' || s.state === 'cancelled' ? { ...s, state: 'waiting', message: '', tries: 0, retryAt: undefined, solo: false } : s.state === 'waiting' ? { ...s, solo: false } : s)),
   }));
+  await startWaiting(id);
+}
+
+async function startWaiting(id: string) {
+  const p = getImport(id);
+  if (!p?.running) return;
   // Apple Music songs are looked up together, by their store ids.
-  const ids = p.songs.filter((s) => s.appleId && !s.store).map((s) => s.appleId!);
+  const ids = p.songs.filter((s) => canStart(p, s) && s.appleId && !s.store).map((s) => s.appleId!);
   if (ids.length) {
     const found = await lookupApple(ids);
     patchImport(id, (x) => ({ songs: x.songs.map((s) => (s.appleId && found.has(s.appleId) ? { ...s, store: found.get(s.appleId)! } : s)) }));
@@ -923,7 +1084,8 @@ function cancelImport(id: string) {
   clearTimeout(wakeups.get(id));
   wakeups.delete(id);
   wakeAt.delete(id);
-  patchImport(id, () => ({ running: false }));
+  syncOnly.delete(id);
+  patchImport(id, () => ({ running: false, songs: p.songs.map(s => s.syncPending ? { ...s, syncPending: false } : s) }));
   for (const s of p.songs) {
     // (Cancelling one song of an album download cancels the whole download.)
     if (s.jobId && isBusy(s.state)) void invoke('slsk_cancel', { id: s.jobId }).catch(() => {});
@@ -994,14 +1156,15 @@ async function pump(id: string) {
   const searching = units(p.songs.filter((s) => s.state === 'matching' || s.state === 'searching'));
   const room = Math.min(ACTIVE - busy, SEARCHING - searching);
   const now = Date.now();
-  const waiting = p.songs.filter((s) => s.state === 'waiting');
+  const waiting = p.songs.filter((s) => canStart(p, s));
   const next = albumGroups(waiting.filter((s) => !s.retryAt || s.retryAt <= now)).slice(0, Math.max(0, room));
   const later = waiting.filter((s) => s.retryAt && s.retryAt > now);
   // Songs waiting to be searched again start once their wait is over.
   if (later.length) wakeUp(id, Math.min(...later.map((s) => s.retryAt!)) + 50);
   if (!next.length) {
     if (!busy && !later.length) {
-      patchImport(id, () => ({ running: false }));
+      syncOnly.delete(id);
+      patchImport(id, () => ({ running: false, songs: p.songs.map(s => s.syncPending ? { ...s, syncPending: false } : s) }));
       void finish(id);
     }
     return;
@@ -1069,6 +1232,15 @@ async function startSong(id: string, key: string, copy?: { user: string } & Shar
 async function prepareSong(id: string, key: string, stopped: () => boolean, tries: number | undefined, claim: () => void): Promise<ImportSong | null> {
   let song = getImport(id)?.songs.find((s) => s.key === key);
   if (!song) return null;
+  if (!song.store && song.artists.length && song.lengthTrusted) {
+    // Avoid a network lookup for a track already in the local library.
+    const local = await ownedSong(song, null, useMusicPlayer.getState().library?.tracks ?? []);
+    if (stopped()) return null;
+    if (local) {
+      patchSong(id, key, { state: 'owned', trackId: local.id, message: '', batch: null });
+      return null;
+    }
+  }
   if (!song.store || isVideoAlbum(song.store.album)) {
     const store = (await searchStore(song)) ?? song.store;
     if (stopped()) return null;

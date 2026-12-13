@@ -17,6 +17,7 @@ vi.mock('../src/services/music', async () => {
 });
 vi.mock('../src/services/musicdb', () => ({
   musicFileIndex: async () => scan.files,
+  playlistOwner: async () => 1,
   listPlaylists: async (profile: number) => profile === 1 ? (useMusicPlayer.getState().library?.playlists ?? []) : [],
   playlistMadeByImport: async () => null,
   createImportPlaylist: vi.fn(async (_profile: number, _id: string, _name: string, trackIds: number[]) => ({ id: 77, trackIds })),
@@ -32,6 +33,10 @@ import type { MusicTrack } from '../src/music/types';
 import { useMusicDownloads } from '../src/services/musicDownloads';
 import {
   addImport,
+  checkDuePlaylists,
+  checkPlaylist,
+  playlistLink,
+  setPlaylistSchedule,
   coreTitle,
   inLibrary,
   parseSongList,
@@ -756,4 +761,90 @@ it('appends the recovered song even if a previously imported track was removed',
   emit('slsk-job', songJob(requests[0], { state: 'done', path: 'C:/Music/Damage.flac' }));
   await vi.waitFor(() => expect(appendImportedTracks).toHaveBeenCalledWith(1, 77, [13]));
   expect(setPlaylistTracks).not.toHaveBeenCalled();
+});
+
+
+const linked = {
+  id: '37i9dQZF1DXcBWIGoYBM5M', source: 'spotify' as const, name: 'Mix', owner: null, cover: null, total: null,
+  songs: [plainSong('Old song', 'Artist'), plainSong('Missing', 'Artist')],
+};
+
+it('checks only opted-in playlists on the active profile and discards results after a switch', async () => {
+  songBackend(() => {});
+  vi.mocked(invoke).mockClear();
+  const id = addImport(linked, 'any');
+  const entry = () => usePlaylistImports.getState().imports[id];
+  await checkDuePlaylists();
+  expect(invoke).not.toHaveBeenCalled();
+  await setPlaylistSchedule(id, 6);
+  useLibraryStore.setState({ profileGate: 'select' });
+  await checkDuePlaylists();
+  expect(invoke).not.toHaveBeenCalled();
+  useLibraryStore.setState({ profileGate: null });
+  vi.mocked(invoke).mockImplementationOnce(async () => {
+    useLibraryStore.setState({ activeProfile: { id: 2, name: 'Other', maturity: 'all' } as never });
+    return { ...linked, songs: [plainSong('New', 'Other')] };
+  });
+  await checkDuePlaylists();
+  expect(entry().songs).toHaveLength(2);
+  expect(entry().checking).toBe(false);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await checkPlaylist(id);
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it('checks the link again, queues only additions, and appends to the existing playlist without replaying old failures', async () => {
+  const downloads = songBackend(request => songJob(request, {}));
+  const id = addImport(linked, 'any');
+  const entry = () => usePlaylistImports.getState().imports[id];
+  usePlaylistImports.setState({ imports: { [id]: { ...entry(), playlistId: 77,
+    songs: [{ ...entry().songs[0], state: 'done', inPlaylist: true, trackId: 12 }, { ...entry().songs[1], state: 'failed' }] } } });
+  useMusicPlayer.setState(s => ({ library: { ...s.library!, playlists: [{ id: 77, name: 'Local name', trackIds: [99], updatedAt: 0 }] } }));
+  const updated = { ...linked, songs: [plainSong('NEW', 'Artist'), plainSong('Old Song', 'Artist'), plainSong('New', 'Artist')] };
+  vi.mocked(invoke).mockResolvedValueOnce(updated);
+  await setPlaylistSchedule(id, 1);
+  await Promise.all([checkDuePlaylists(), checkPlaylist(id)]);
+  await vi.waitFor(() => expect(downloads).toHaveLength(1));
+  expect(downloads[0].title).toBe('NEW');
+  expect(entry().songs.map(s => s.key)).toEqual(['0', '1', '2']);
+  expect(entry().songs[1].state).toBe('failed');
+  scan.files.set('C:/Music/New.flac', { id: 13, mtime: 0, size: 1 });
+  emit('slsk-job', songJob(downloads[0], { state: 'done', path: 'C:/Music/New.flac' }));
+  await vi.waitFor(() => expect(appendImportedTracks).toHaveBeenCalledWith(1, 77, [13]));
+  await checkDuePlaylists();
+  const checks = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'music_playlist');
+  expect(checks()).toHaveLength(1);
+  vi.mocked(invoke).mockResolvedValueOnce(updated);
+  await checkPlaylist(id);
+  expect(checks()).toHaveLength(2);
+  expect(entry().lastAdded).toBe(0);
+  expect(downloads).toHaveLength(1);
+});
+
+it('does not auto-check copied tracks or pasted files and preserves the Apple storefront', () => {
+  expect(playlistLink({ source: 'spotify', sourceId: 'spotify-songs-123456789' })).toBeNull();
+  expect(playlistLink({ source: 'list', sourceId: 'list-a' })).toBeNull();
+  expect(playlistLink({ source: 'youtube', sourceId: 'PLabcdefghijk' })).toBe('https://www.youtube.com/playlist?list=PLabcdefghijk');
+  expect(playlistLink({ source: 'apple', country: 'gb', sourceId: 'pl.u-12345678' })).toBe('https://music.apple.com/gb/playlist/pl.u-12345678');
+});
+
+it('keeps originals, performances and named remixes distinct at each matching stage', async () => {
+  const original = { ...plainSong('Song', 'Artist'), lengthMs: 190000, lengthTrusted: true };
+  const remix = { ...original, title: 'Song (First Remix)' };
+  expect(pickStoreSong(original, [row('Song (Live)', 'Artist', 190000)])).toBeNull();
+  expect(pickStoreSong(remix, [row('Song (Second Remix)', 'Artist', 190000)])).toBeNull();
+  expect(inLibrary(remix, null, [{ title: 'Song', artist: 'Artist' } as MusicTrack])).toBeNull();
+  const downloads = songBackend(request => songJob(request, {}));
+  const id = addImport({ ...linked, songs: [original, remix] }, 'any');
+  await startImport(id);
+  await vi.waitFor(() => expect(downloads).toHaveLength(2));
+  stopImport(id);
+});
+
+it('does not retag a longer title, cover or unrelated video match as the requested song', () => {
+  const song = { ...plainSong('Housewife', 'Tate McRae'), lengthTrusted: false, lengthMs: 208000 };
+  expect(pickStoreSong(song, [row('Housewife Again', 'Tate McRae', 208000)])).toBeNull();
+  expect(pickStoreSong(song, [row('Housewife', 'Other Artist', 208000)])).toBeNull();
+  expect(pickStoreSong(song, [row('Housewife', 'Tate McRae Karaoke', 208000)])).toBeNull();
+  expect(inLibrary({ ...song, lengthTrusted: true }, null, [{ title: song.title, artist: 'Tate McRae', duration: 128 } as MusicTrack])).toBeNull();
 });

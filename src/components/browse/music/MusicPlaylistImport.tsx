@@ -7,6 +7,9 @@ import { errorMessage } from '../../../lib/errors';
 import {
   SOURCE_NAMES,
   addImport,
+  checkPlaylist,
+  playlistLink,
+  setPlaylistSchedule,
   coreTitle,
   importCounts,
   initPlaylistImports,
@@ -36,6 +39,13 @@ const QUALITIES: { value: MusicQuality; label: string }[] = [
   { value: 'lossless', label: 'Lossless (FLAC)' },
   { value: 'mp3', label: 'MP3 (256–320 kbps)' },
   { value: 'any', label: 'Best available' },
+];
+
+const CHECKS = [
+  { value: 0, label: 'Manual only' },
+  { value: 1, label: 'Hourly' },
+  { value: 6, label: 'Every 6 hours' },
+  { value: 24, label: 'Daily' },
 ];
 
 const clock = (ms: number | null) => {
@@ -178,7 +188,8 @@ function ImportRow({ playlist, onOpen }: { playlist: PlaylistImport; onOpen: () 
             {SOURCE_NAMES[playlist.source]} · {c.done + c.owned} of {c.total} songs in your library{c.failed ? ` · ${c.failed} not found` : ''}
           </span>
         </span>
-        {playlist.running && <Loader2 className="h-4 w-4 animate-spin text-white/60" />}
+        {!!playlist.syncHours && <span className="text-xs text-white/60">Auto-check on</span>}
+        {(playlist.running || playlist.checking) && <Loader2 className="h-4 w-4 animate-spin text-white/60" />}
       </button>
     </li>
   );
@@ -220,7 +231,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
   };
   const progress = c.total ? (c.done + c.owned) / c.total : 0;
   const capped = playlist.partial
-    ? 'Only the first part of this playlist could be read. Import the link again to get the rest; songs already here are skipped.'
+    ? 'Only part of this playlist was visible. Check again to look for missing songs.'
     : playlist.total != null && playlist.total > c.total ? `The page listed ${c.total} of its ${playlist.total} songs.` : '';
 
   return (
@@ -256,7 +267,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
               </button>
             ) : (
               left > 0 && (
-                <button className="nf-btn-red px-6" onClick={start}>
+                <button className="nf-btn-red px-6" disabled={playlist.checking} onClick={start}>
                   <ListMusic className="h-4 w-4" />
                   {c.done || c.failed ? `Download the other ${left}` : `Download ${left} ${left === 1 ? 'song' : 'songs'}`}
                 </button>
@@ -309,6 +320,31 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
           )}
         </div>
       </div>
+
+      {playlistLink(playlist) && (
+        <section aria-label="Playlist updates" className="mt-7 flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+          <div className="min-w-56 flex-1">
+            <h4 className="font-semibold">Playlist updates</h4>
+            <p className="mt-1 text-sm text-white/60">
+              Checks download new songs from {SOURCE_NAMES[playlist.source]} and keep your local tracks.
+              Automatic checks run while the app is open on this profile.
+            </p>
+            <p role="status" className={`mt-1 text-xs ${playlist.checkError ? 'text-red-300' : 'text-white/55'}`}>
+              {playlist.checking ? 'Checking for new songs…' : playlist.checkError || (playlist.lastCheck
+                ? `Checked ${new Date(playlist.lastCheck).toLocaleString()} · ${playlist.lastAdded ? `${playlist.lastAdded} new song${playlist.lastAdded === 1 ? '' : 's'}` : 'No new songs'}`
+                : '')}
+            </p>
+          </div>
+          <Dropdown options={CHECKS} value={playlist.syncHours ?? 0} ariaLabel="Check for new songs" onChange={hours => {
+            setError('');
+            void setPlaylistSchedule(playlist.id, hours).catch(e => setError(errorMessage(e)));
+          }} />
+          <button type="button" className="nf-btn-ghost" disabled={!ready || playlist.checking || playlist.running || playlist.finishing || !!c.busy}
+            onClick={() => void checkPlaylist(playlist.id)}>
+            <RotateCw className={`h-4 w-4 ${playlist.checking ? 'animate-spin' : ''}`} /> Check now
+          </button>
+        </section>
+      )}
 
       <div className="mb-3 mt-8 flex items-center justify-between gap-3">
         <SegmentedControl
