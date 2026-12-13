@@ -295,8 +295,16 @@ const MP4_PART: &str = "download.part.mp4";
 const MP4_READY: &str = "download.mp4";
 const MP4_DISK_FLOOR: u64 = 1024 * 1024 * 1024;
 const MP4_DISK_ERROR: &str = "The PC doesn’t have enough free disk space to convert this download. Try a lower quality or free up space.";
-const CAST_DISK_FLOOR: u64 = 256 * 1024 * 1024;
+const STREAM_DISK_FLOOR: u64 = 256 * 1024 * 1024;
 const CAST_DISK_ERROR: &str = "Casting stopped because the PC is low on disk space. Free up space and try again.";
+const STREAM_DISK_ERROR: &str = "Streaming stopped because the PC is low on disk space. Free up space and try again.";
+
+// Streaming jobs share the cache volume. A bounded window still adds up to
+// hundreds of MB per viewer, especially when multiple people watch in 4K.
+fn stream_space_error(casting: bool, free: u64) -> Option<&'static str> {
+    (free < STREAM_DISK_FLOOR).then_some(if casting { CAST_DISK_ERROR } else { STREAM_DISK_ERROR })
+}
+
 static MP4_RESERVATIONS: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
 
 struct Mp4Reservation {
@@ -481,7 +489,7 @@ static ENCODER_FAST: AtomicBool = AtomicBool::new(false);
 enum Convert {
     /// mpv's GPU renderer tone-maps (macOS).
     Gpu,
-    /// FFmpeg's zscale + tonemap filters tone-map on the CPU (Windows, or when the GPU path fails).
+    /// FFmpeg's software filters tone-map on the CPU (Windows, or when the GPU path fails).
     Filters,
     /// Copy colours as they are: HDR looks washed out, but it plays.
     Plain,
@@ -497,6 +505,12 @@ fn video_filter(mode: Convert, w: u32, h: u32) -> String {
     let size = |sep: &str| if w > 0 { format!("{sep}w={w}:h={h}") } else { String::new() };
     match mode {
         Convert::Gpu => format!("gpu{},format=yuv420p", if w > 0 { format!("=w={w}:h={h}") } else { String::new() }),
+        // The Mac bundle uses FFmpeg 9 without zscale. Perceptual mapping
+        // compresses HDR highlights instead of clipping them at SDR white.
+        Convert::Filters if cfg!(target_os = "macos") => format!(
+            "lavfi=[scale={}flags=bilinear:intent=perceptual:out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p]",
+            if w > 0 { format!("{}:", size("")) } else { String::new() }
+        ),
         Convert::Filters => format!(
             "lavfi=[zscale={}t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]",
             if w > 0 { format!("{}:f=bilinear:", size("")) } else { String::new() }
@@ -773,6 +787,21 @@ fn cors() -> &'static str {
     if MEDIA_RESPONSE.try_with(|m| *m).unwrap_or(false) { CORS } else { "" }
 }
 
+// A disconnected or suspended device can stop reading without closing its
+// socket. Release the connection permit and response buffers after an idle
+// interval, while allowing arbitrarily long downloads that keep making progress.
+async fn write_response<W: tokio::io::AsyncWrite + Unpin>(conn: &mut W, mut bytes: &[u8], idle: Duration) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let written = tokio::time::timeout(idle, conn.write(bytes)).await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Client stopped reading"))??;
+        if written == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
+
 async fn respond(conn: &mut TcpStream, status: u16, content_type: &str, extra: &str, body: &[u8], head_only: bool) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
@@ -794,9 +823,9 @@ async fn respond(conn: &mut TcpStream, status: u16, content_type: &str, extra: &
         body.len(),
         cors(),
     );
-    conn.write_all(header.as_bytes()).await?;
+    write_response(conn, header.as_bytes(), STALLED_STREAM).await?;
     if !head_only {
-        conn.write_all(body).await?;
+        write_response(conn, body, STALLED_STREAM).await?;
     }
     conn.flush().await
 }
@@ -1417,10 +1446,9 @@ async fn send_segment(conn: &mut TcpStream, path: &Path, head_only: bool) -> std
         "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {len}\r\n{}{SECURITY_HEADERS}Cache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n",
         cors(),
     );
-    conn.write_all(header.as_bytes()).await?;
+    write_response(conn, header.as_bytes(), STALLED_STREAM).await?;
     if !head_only {
-        let mut limited = (&mut file).take(len);
-        tokio::io::copy_buf(&mut tokio::io::BufReader::with_capacity(128 * 1024, &mut limited), conn).await?;
+        send_file_bytes(conn, &mut file, len, STALLED_STREAM).await?;
     }
     conn.flush().await
 }
@@ -1459,12 +1487,16 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nETag: {etag}\r\n{content_range}{CORS}{DLNA_HEADERS}Connection: close\r\n\r\n"
     );
-    conn.write_all(header.as_bytes()).await?;
+    write_response(conn, header.as_bytes(), STALLED_STREAM).await?;
     if head_only || len == 0 {
         return conn.flush().await;
     }
     file.seek(std::io::SeekFrom::Start(start)).await?;
-    let mut remaining = len;
+    send_file_bytes(conn, &mut file, len, PAUSED_CLIENT).await?;
+    conn.flush().await
+}
+
+async fn send_file_bytes(conn: &mut TcpStream, file: &mut tokio::fs::File, mut remaining: u64, idle: Duration) -> std::io::Result<()> {
     let mut buf = vec![0u8; 256 * 1024];
     while remaining > 0 {
         let want = remaining.min(buf.len() as u64) as usize;
@@ -1472,10 +1504,10 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
         if n == 0 {
             break;
         }
-        conn.write_all(&buf[..n]).await?;
+        write_response(conn, &buf[..n], idle).await?;
         remaining -= n as u64;
     }
-    conn.flush().await
+    Ok(())
 }
 
 fn file_version(metadata: &std::fs::Metadata) -> String {
@@ -1498,7 +1530,7 @@ async fn serve_cast_segments(conn: &mut TcpStream, job: &Job, head_only: bool) -
     let requested = job.requested.as_ref().expect("cast jobs track demand");
     let mut segment = requested.load(Ordering::Acquire).saturating_sub(BUFFER_BEHIND_SEGS);
     let header = format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\n{CORS}{DLNA_HEADERS}Connection: close\r\n\r\n");
-    conn.write_all(header.as_bytes()).await?;
+    write_response(conn, header.as_bytes(), STALLED_STREAM).await?;
     if head_only {
         return conn.flush().await;
     }
@@ -1539,7 +1571,7 @@ async fn serve_cast_segments(conn: &mut TcpStream, job: &Job, head_only: bool) -
             Err(e) => return Err(e),
         }
     }
-    conn.write_all(b"0\r\n\r\n").await?;
+    write_response(conn, b"0\r\n\r\n", STALLED_STREAM).await?;
     conn.flush().await
 }
 
@@ -2043,9 +2075,9 @@ fn run_encode(
         }
     } else { None };
     let casting = opts.format == "ts";
-    let enough_cast_space = || crate::disk::available(&dir).is_ok_and(|free| free >= CAST_DISK_FLOOR);
-    if casting && !enough_cast_space() {
-        *error.lock().unwrap() = Some(CAST_DISK_ERROR.into());
+    let check_space = || stream_space_error(casting, crate::disk::available(&dir).unwrap_or(0));
+    if let Some(message) = matches!(output, Output::Hls(..)).then(check_space).flatten() {
+        *error.lock().unwrap() = Some(message.into());
         return;
     }
     let enc = match pick_encoder() {
@@ -2200,13 +2232,13 @@ fn run_encode(
                 let _ = core.api.command(core.h, &["stop"]);
                 break;
             }
-            if casting && last_space_check.elapsed() >= Duration::from_millis(500) {
+            if hls.is_some() && !encoding_paused && last_space_check.elapsed() >= Duration::from_millis(500) {
                 last_space_check = Instant::now();
-                if !enough_cast_space() {
+                if let Some(message) = check_space() {
                     let _ = core.api.command(core.h, &["stop"]);
                     drop(core);
                     let _ = std::fs::remove_dir_all(&dir);
-                    *error.lock().unwrap() = Some(CAST_DISK_ERROR.into());
+                    *error.lock().unwrap() = Some(message.into());
                     return;
                 }
             }
@@ -2719,6 +2751,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_and_cast_conversions_preserve_cache_free_space() {
+        assert_eq!(stream_space_error(false, STREAM_DISK_FLOOR - 1), Some(STREAM_DISK_ERROR));
+        assert_eq!(stream_space_error(true, 0), Some(CAST_DISK_ERROR));
+        assert_eq!(stream_space_error(false, STREAM_DISK_FLOOR), None);
+    }
+
+    #[tokio::test]
+    async fn stalled_readers_release_the_response_and_slow_readers_get_every_byte() {
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let error = write_response(&mut writer, b"ab", Duration::from_millis(10)).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(reader.read_u8().await.unwrap(), b'a');
+        let mut bytes = [0; 4];
+        let (sent, read) = tokio::join!(
+            write_response(&mut writer, b"cdef", Duration::from_secs(2)),
+            reader.read_exact(&mut bytes)
+        );
+        sent.unwrap();
+        read.unwrap();
+        assert_eq!(bytes, *b"cdef");
+    }
+
+    #[test]
     fn retries_only_retired_stream_directories() {
         let cache = tempfile::tempdir().unwrap();
         for name in ["streams", "streams-old-1234abcd", "streams-old-6789def0", "streams-old-unrelated"] {
@@ -3102,9 +3157,15 @@ mod tests {
         assert_eq!(video_filter(Convert::Plain, 1280, 720), "scale=1280:720:flags=bilinear,format=yuv420p");
         assert_eq!(video_filter(Convert::Plain, 0, 0), "format=yuv420p");
         let hdr = video_filter(Convert::Filters, 1920, 1080);
-        assert!(hdr.starts_with("lavfi=[zscale=w=1920:h=1080:f=bilinear:t=linear:npl=100,format=gbrpf32le"), "{hdr}");
-        assert!(hdr.ends_with("zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"), "{hdr}");
-        assert!(video_filter(Convert::Filters, 0, 0).starts_with("lavfi=[zscale=t=linear:npl=100,"));
+        if cfg!(target_os = "macos") {
+            assert!(hdr.starts_with("lavfi=[scale=w=1920:h=1080:flags=bilinear:intent=perceptual:"), "{hdr}");
+            assert!(hdr.contains("out_transfer=bt709:out_color_matrix=bt709"), "{hdr}");
+            assert!(video_filter(Convert::Filters, 0, 0).starts_with("lavfi=[scale=flags="));
+        } else {
+            assert!(hdr.starts_with("lavfi=[zscale=w=1920:h=1080:f=bilinear:t=linear:npl=100,format=gbrpf32le"), "{hdr}");
+            assert!(hdr.ends_with("zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"), "{hdr}");
+            assert!(video_filter(Convert::Filters, 0, 0).starts_with("lavfi=[zscale=t=linear:npl=100,"));
+        }
         assert_eq!(speed_opts("h264_nvenc"), ",preset=p2");
         assert_eq!(speed_opts("libx264"), "");
     }

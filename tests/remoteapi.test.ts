@@ -549,6 +549,20 @@ describe('browser quality and downloads', () => {
     expect(streaming.releaseStream).not.toHaveBeenCalledWith(d.token);
   });
 
+  it('reclaims a finished conversion without waiting for the paused browser to poll again', async () => {
+    const paused = await download(A) as { token: string };
+    await remote.route(A, 'POST', '/download/hold', {}, { token: paused.token });
+    for (let i = 1; i < remote.MAX_REMOTE_CONVERSIONS; i++) await download({ session: 'active' + i, device: 'x' });
+    vi.mocked(streaming.downloadStatus).mockImplementation(async token => token === paused.token
+      ? { state: 'ready', progress: 1, size: 1000, error: null }
+      : { state: 'converting', progress: 0.25, size: 0, error: null });
+    const results = await Promise.allSettled([download(B), download({ session: 'race', device: 'x' })]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(r => r.status === 'rejected')).toMatchObject([{ reason: { status: 429 } }]);
+    expect(streaming.releaseStream).not.toHaveBeenCalledWith(paused.token);
+    await expect(status(A, paused.token)).resolves.toMatchObject({ state: 'ready' });
+  });
+
   it('shares conversion slots across downloads and HLS while allowing direct playback', async () => {
     const playing = (await play(A)) as { token: string };
     const first = (await download(A)) as { token: string };

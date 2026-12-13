@@ -170,3 +170,21 @@ it('bounds the 4K buffer and reloads a failed HLS playlist before releasing the 
   expect(screen.getByText('Playback failed. Try again.')).toBeTruthy();
   await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/stop', expect.objectContaining({ body: { token: 'hls' } })));
 });
+
+it('keeps the requested resume point when changing quality before the first frame loads', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token: 'playing', url: '/movie.mp4', offset: 0, duration: 1200, title: 'Movie', start: 540,
+    chapters: [], audioTracks: [], subTracks: [], quality: { res: 'original', level: 'high' },
+    qualities: [{ res: 'original', label: 'Original' }, { res: '720', label: '720p' }], segments: [],
+  } : {});
+  render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 540 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Quality' }));
+  fireEvent.click(await screen.findByText('720p'));
+  await vi.waitFor(() => expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')).toHaveLength(2));
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')[1][1]?.body).toMatchObject({ start: 540 });
+});

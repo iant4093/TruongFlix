@@ -116,7 +116,7 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
+  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
 type CheckStream = (claim?: 'conversion' | 'started') => void;
@@ -125,6 +125,32 @@ type HoldStreamSource = (path: string) => () => void;
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
 const cancelledOperations = new Map<string, Map<string, number>>();
 const pendingPcStarts = new Map<string, Profile>();
+
+function conversionCount() {
+  let count = 0;
+  for (const s of sessions.values()) if (s.convert && !s.conversionDone) count++;
+  for (const jobs of preparingStreams.values()) for (const job of jobs.values()) if (job.convert) count++;
+  return count;
+}
+
+// A browser can go offline while the PC finishes its MP4. Recheck only
+// under pressure, without extending the browser's lease or resuming a hold.
+// Concurrent starts share the checks and still claim their slots atomically.
+async function refreshConversions() {
+  if (conversionCount() < MAX_REMOTE_CONVERSIONS) return;
+  const checks: Promise<void>[] = [];
+  for (const [token, s] of sessions) {
+    if (s.kind !== 'download' || !s.convert || s.conversionDone) continue;
+    s.conversionCheck ??= downloadStatus(token).then(status => {
+      if (status.state !== 'converting') s.conversionDone = true;
+    }).catch(error => {
+      // The native server expires idle files before the browser lease ends.
+      if (String(error) === 'Unknown stream' && sessions.get(token) === s) stopStream(token);
+    }).finally(() => { delete s.conversionCheck; });
+    checks.push(s.conversionCheck);
+  }
+  await Promise.all(checks);
+}
 
 async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: CheckStream, holdSource: HoldStreamSource) => Promise<T>): Promise<T> {
   sweepIdleStreams();
@@ -153,10 +179,7 @@ async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' 
     // Claim before the first native call so racing starts cannot oversubscribe
     // the encoder. Failed or cancelled starts release the reservation as usual.
     if (claim === 'conversion' && !reservation.convert) {
-      let conversions = 0;
-      for (const session of sessions.values()) if (session.convert && !session.conversionDone) conversions++;
-      for (const jobs of preparingStreams.values()) for (const job of jobs.values()) if (job.convert) conversions++;
-      if (conversions >= MAX_REMOTE_CONVERSIONS) throw new ApiError(429, 'This PC is already converting four videos. Try a compatible original file or wait for a conversion to finish.');
+      if (conversionCount() >= MAX_REMOTE_CONVERSIONS) throw new ApiError(429, 'This PC is already converting four videos. Try a compatible original file or wait for a conversion to finish.');
       reservation.convert = true;
     }
   };
@@ -686,6 +709,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   if (!media || !allowsMedia(profile, media) || media.file_path !== row.file_path) throw new ApiError(404, 'Not found');
   const version = await mediaVersion(media);
   const convert = plan.format !== 'direct';
+  if (convert) await refreshConversions();
   check(convert ? 'conversion' : undefined);
   const token = await registerStream(row.file_path, plan, caller.session);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
@@ -795,6 +819,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   check();
   const { options, quality } = planDownload(row, requested, formats, { sid: subtitleId, path: subtitlePath, style });
   requireConversionSupport(formats, options);
+  if (options.format !== 'direct') await refreshConversions();
   check(options.format !== 'direct' ? 'conversion' : undefined);
   const token = await registerStream(row.file_path, options, caller.session);
   let path: string;

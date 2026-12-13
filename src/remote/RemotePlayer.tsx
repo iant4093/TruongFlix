@@ -101,6 +101,9 @@ export default function RemotePlayer({
   const hls = useRef<Hls | null>(null);
   const streamToken = useRef<string | null>(null);
   const pendingSeek = useRef<number | null>(null);
+  // Native media and hls.js both report zero while waiting for the first
+  // frame at the requested position. Keep the target across rapid switches.
+  const initialPosition = useRef<number | null>(null);
 
   const [stream, setStream] = useState<RemoteStream | null>(null);
   /** Where playback last was (seconds into the title), for saving after the video element is gone. */
@@ -163,6 +166,7 @@ export default function RemotePlayer({
     if (attached.current == null) return;
     attached.current = null;
     pendingSeek.current = null;
+    initialPosition.current = null;
     const previous = hls.current;
     hls.current = null;
     previous?.destroy();
@@ -189,6 +193,7 @@ export default function RemotePlayer({
     const url = source.url;
     const seq = loadSeq.current;
     attached.current = seq;
+    initialPosition.current = startAt > 0.5 ? startAt : null;
     setPreview(null);
     setBufferedEnd(0);
 
@@ -498,6 +503,7 @@ export default function RemotePlayer({
       const totalWatched = viewing.total;
       const seconds = totalWatched - viewing.acknowledged;
       // On the way out the video element may already be gone: the last known place is used then.
+      if (initialPosition.current != null && !video.current?.currentTime) return;
       const position = video.current ? offset + video.current.currentTime : lastPos.current;
       if (position == null) return;
       const inCredits = advancing && stream.segments.some((segment) => segment.kind === 'credits' && position >= segment.start);
@@ -583,6 +589,8 @@ export default function RemotePlayer({
       if (!el || !stream) return;
       const clamped = Math.max(0, Math.min(Math.max(0, duration - 0.5), t));
       setEnded(false);
+      initialPosition.current = null;
+      if (pendingSeek.current != null) pendingSeek.current = Math.max(0, clamped - offset);
       setTime(clamped - offset);
       el.currentTime = Math.max(0, clamped - offset);
     },
@@ -605,6 +613,12 @@ export default function RemotePlayer({
     return () => slider.removeEventListener('change', commit);
   }, []);
 
+  const switchPosition = () => {
+    const el = video.current;
+    if (attached.current == null || !el) return absolute;
+    return offset + (el.currentTime || initialPosition.current || 0);
+  };
+
   const changeTracks = async (next: { aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle> }) => {
     const baseChoice = choiceRef.current ?? (stream ? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle } : null);
     if (!stream || !baseChoice) return;
@@ -624,7 +638,7 @@ export default function RemotePlayer({
           }
         : prev,
     );
-    const cur = attached.current != null && video.current ? offset + video.current.currentTime : absolute;
+    const cur = switchPosition();
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
     await loadStream({
@@ -643,7 +657,7 @@ export default function RemotePlayer({
     saveQuality(q);
     if (!loadBusy.current && stream.quality.res === q.res && (q.res === 'original' || stream.quality.level === q.level)) return;
     const choice = choiceRef.current ?? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle };
-    const cur = attached.current != null && video.current ? offset + video.current.currentTime : absolute;
+    const cur = switchPosition();
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
     await loadStream({ start: cur, aid: choice.aid ?? undefined, sid: choice.sid, subStyle: choice.subStyle, prevToken: prev });
@@ -897,6 +911,8 @@ export default function RemotePlayer({
           if (attached.current !== loadSeq.current) return;
           const el = e.currentTarget;
           const t = el.currentTime;
+          if (initialPosition.current != null && !t) return;
+          initialPosition.current = null;
           const dt = t - watched.current.last;
           if (dt > 0 && dt < 2.5 && !el.paused && !el.seeking) watched.current.total += dt / el.playbackRate;
           watched.current.last = t;
