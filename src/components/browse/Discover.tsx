@@ -127,7 +127,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   const sentinel = useRef<HTMLDivElement>(null);
   const canDiscover = !!settings.tmdb_api_key;
   const feed = useCatalogFeed(kind, list, collection ? '' : query, settings.tmdb_api_key, profileId, !collection && !home,
-    !searching && Object.keys(filters).length ? filters : undefined);
+    view === 'explore' && Object.keys(filters).length ? filters : undefined);
   const discovery = useDiscovery(kind, home && canDiscover, savedTitles ?? (savedError ? EMPTY : null));
   const picks = discovery.rows[0]?.items ?? [];
   const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -250,14 +250,14 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
         {ratings ? <p className="text-sm text-white/60">Open a title to change or remove your rating.</p> : savedOnly ? <p className="text-sm text-white/55">Movies and TV shows saved from Browse.</p> : kindControl}
         <SearchField className="ml-auto min-w-[220px]" inputClassName="w-60 scroll-mt-24" ariaLabel="Search titles to browse" value={query} onChange={setQuery} placeholder={ratings ? 'Search your ratings' : savedOnly ? 'Search saved titles' : kind === 'movie' ? 'Search movies' : 'Search TV shows'} />
       </div>}
-      {view === 'explore' && !searching && canDiscover && <ExploreFilters kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList} />}
+      {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList} />}
       {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
       {firstLoad
         ? <SkeletonStatus label="Loading titles…">{home ? <div className="-mx-[4.348%]"><RowSkeleton perPage={perPage} shape="portrait" /></div> : <PosterGridSkeleton count={14} className={GRID} />}</SkeletonStatus>
         : home && visibleFeed ? (
           <div className="-mx-[4.348%]">
             {discovery.rows.map(row => (
-              <Slider key={kind + row.title + row.items[0].id} title={row.title} count={row.items.length} perPage={perPage}
+              <Slider memoryKey={['browse', profileId, kind, row.title].join(':')} key={kind + row.title + row.items[0].id} title={row.title} count={row.items.length} perPage={perPage}
                 itemKey={i => titleKey(row.items[i])} renderItem={i => {
                   const item = row.items[i];
                   const owned = ownedByTmdb.get(titleKey(item));
@@ -285,9 +285,11 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
       {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
       {visibleFeed && !loading && !stale && !error && !data.length && <div className="py-20 text-center text-white/50">
         {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
-        {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : 'No titles found.'}
+        {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : feed.manual && feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
       </div>}
-      {!home && !collection && <div ref={sentinel} aria-hidden="true" className="h-1" />}
+      {!home && !collection && (feed.manual ? (
+        !loading && !error && feed.page < feed.pages && <button className="nf-btn-ghost mx-auto my-6 flex" onClick={feed.loadMore}>Search more titles</button>
+      ) : <div ref={sentinel} aria-hidden="true" className="h-1" />)}
     </section>
     {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialEpisode={selected.episode} autoRun={selected.autoRun} suspended={sourceOpen}
       save={{ isSaved: (selection) => isSaved(selected.item, selection), pending: savedTitles === null || saving, onToggle: (item, selection) => void toggleSave(item, selection) }}

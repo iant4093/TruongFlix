@@ -105,3 +105,17 @@ it('keeps the last cached first page visible if refreshing it fails', async () =
   expect(screen.getByText(/Showing cached titles/)).toBeTruthy();
   expect(getCatalog).toHaveBeenCalledTimes(2);
 });
+
+it('keeps Explore filters during search and allows paging past a filtered-out page', async () => {
+  vi.mocked(getCatalog).mockImplementation(async (_kind, _list, page, query) =>
+    ({ items: query && page === 1 ? [] : [title(page ?? 1)], pages: 2 }));
+  render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Original language' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'French' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Paris' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Search more titles' }));
+  await screen.findByRole('button', { name: 'View Title 2' });
+  expect(getCatalog).toHaveBeenLastCalledWith('movie', expect.any(String), 2, 'Paris', { language: 'fr' });
+  expect(screen.queryByRole('button', { name: 'Search more titles' })).toBeNull();
+});

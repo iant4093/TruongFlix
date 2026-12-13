@@ -766,6 +766,7 @@ export function getCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
   const pending = pendingCatalogDetails.get(key);
   if (pending) return pending;
 
+  // Only catalog fields may enter this shared cache. Saved titles can carry a private episode selection.
   const result = loadCatalogDetail(item).then((detail) => {
     catalogDetails.set(key, { detail, fetchedAt: Date.now() });
     if (catalogDetails.size > 60) catalogDetails.delete(catalogDetails.keys().next().value!);
@@ -779,7 +780,7 @@ async function loadCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
   if (item.kind === 'movie') {
     const d = await request<TmdbMovie>(`/movie/${item.id}`, { append_to_response: 'credits,images,release_dates,keywords', include_image_language: 'en,null' });
     const cast = castFrom(d.credits);
-    return { ...item, votes: d.vote_count ?? item.votes, popularity: d.popularity ?? item.popularity,
+    return { id: item.id, kind: item.kind, votes: d.vote_count ?? item.votes, popularity: d.popularity ?? item.popularity,
       people: cast.map((c) => c.name), keywords: (d.keywords?.keywords ?? []).map((k) => k.name),
       title: d.title, year: yearOf(d.release_date), overview: d.overview ?? '',
       poster: img(d.poster_path, 'w500'), backdrop: img(d.backdrop_path, 'w1280'), voteAverage: d.vote_average ?? item.voteAverage,
@@ -789,7 +790,7 @@ async function loadCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
   }
   const d = await request<TmdbTv>(`/tv/${item.id}`, { append_to_response: 'external_ids,content_ratings,credits,images,keywords', include_image_language: 'en,null' });
   const cast = castFrom(d.credits, d.created_by);
-  return { ...item, votes: d.vote_count ?? item.votes, popularity: d.popularity ?? item.popularity,
+  return { id: item.id, kind: item.kind, votes: d.vote_count ?? item.votes, popularity: d.popularity ?? item.popularity,
     people: cast.map((c) => c.name), keywords: (d.keywords?.results ?? []).map((k) => k.name),
     title: d.name, year: yearOf(d.first_air_date), overview: d.overview ?? '',
     poster: img(d.poster_path, 'w500'), backdrop: img(d.backdrop_path, 'w1280'), voteAverage: d.vote_average ?? item.voteAverage,

@@ -6,6 +6,7 @@ import { FullScreenOverlay, OverlayCloseButton } from '../common/Dialog';
 import SearchField from '../common/SearchField';
 import { deleteWatchLogEntry, listWatchLog } from '../../services/db';
 import { formatDuration } from '../../lib/format';
+import { invalidateDiscovery } from '../../hooks/useDiscovery';
 import ProfileAvatar from '../common/ProfileAvatar';
 
 const PAGE = 100;
@@ -27,14 +28,19 @@ export default function HistoryModal() {
   const [limit, setLimit] = useState(PAGE);
 
   useEffect(() => {
-    void listWatchLog().then(setLog);
+    let active = true;
+    setLog([]);
+    if (profile) void listWatchLog(profile.id).then(rows => {
+      if (active) setLog(rows);
+    });
+    return () => { active = false; };
   }, [profile?.id]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const rows = q ? log.filter((r) => `${r.title} ${r.series_title}`.toLowerCase().includes(q)) : log;
-    return [...rows].sort((a, b) => b.day.localeCompare(a.day));
-  }, [log, query]);
+    return rows.filter(r => r.profile_id === profile?.id).sort((a, b) => b.day.localeCompare(a.day));
+  }, [log, query, profile?.id]);
   const total = filtered.reduce((n, r) => n + r.seconds, 0);
 
   const open = (r: WatchLogRow) => {
@@ -46,8 +52,10 @@ export default function HistoryModal() {
   };
 
   const remove = async (r: WatchLogRow) => {
-    await deleteWatchLogEntry(r.media_type, r.media_id, r.day);
-    setLog((l) => l.filter((x) => !(x.media_type === r.media_type && x.media_id === r.media_id && x.day === r.day)));
+    if (!profile || profile.id !== r.profile_id) return;
+    await deleteWatchLogEntry(r.media_type, r.media_id, r.day, profile.id);
+    invalidateDiscovery(profile);
+    setLog((l) => l.filter((x) => !(x.profile_id === r.profile_id && x.media_type === r.media_type && x.media_id === r.media_id && x.day === r.day)));
   };
 
   return (

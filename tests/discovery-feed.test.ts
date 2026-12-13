@@ -44,3 +44,21 @@ it('drops results when a profile switches before a request completes', async () 
   await discover(1, 'movie', [], () => active, show);
   expect(show).not.toHaveBeenCalled();
 });
+
+it('includes recent shows alongside strong ratings and publishes a warm cache once without saved episode data', async () => {
+  const tv = { ...film, kind: 'tv' as const };
+  const favorites = [3, 4, 5, 6].map(id => ({ item: { ...tv, id }, weight: 2, reason: 'loved' }));
+  const recent = { item: tv, reason: 'watched', weight: 1, watched: true, season: 2, lastWatchedDay: '2026-12-01' };
+  const legacy = { ...tv, lastSeason: 3, selection: { season: 1, episode: 2 } };
+  vi.mocked(db.readDiscoveryCache).mockImplementation(async key => ({
+    time: Date.now(), items: key.endsWith('detail:2') ? [legacy] : [{ ...tv, id: 99 }],
+  }));
+  const show = vi.fn();
+  await discover(1, 'tv', [...favorites, recent], () => true, show);
+  expect(show).toHaveBeenCalledTimes(1);
+  const rows: Pool[] = show.mock.calls[0][0];
+  const item = rows.find(p => p.source === 'returning')?.items[0];
+  expect(item?.id).toBe(2);
+  expect(item).not.toHaveProperty('selection');
+  expect(tmdb.getCatalogDetail).not.toHaveBeenCalled();
+});

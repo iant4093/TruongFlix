@@ -4,7 +4,7 @@ import { fitTaste, type Example } from './model';
 
 type Kind = SearchResult['kind'];
 export const keyOf = (item: SearchResult) => item.kind + ':' + item.id;
-export interface Seed extends Example { watched?: boolean; season?: number; reason: string }
+export interface Seed extends Example { watched?: boolean; season?: number; lastWatchedDay?: string; reason: string }
 export interface Shelf { title: string; items: SearchResult[]; reasons?: Record<number, string> }
 export interface Pool extends Shelf { source: 'trending' | 'new' | 'top' | 'related' | 'genre' | 'person' | 'popular' | 'limited' | 'upcoming' | 'returning' }
 export interface RankInput {
@@ -15,6 +15,20 @@ export interface RankInput {
   suppressed?: number[];
   seeds: Seed[];
   pools: Pool[];
+}
+
+// A save or a rating may have come from an offline card with just a title
+// and artwork. Keep the information already recorded with the viewing.
+function enrich(previous: SearchResult | undefined, item: SearchResult): SearchResult {
+  if (!previous) return item;
+  return {
+    ...item, overview: item.overview || previous.overview,
+    genres: item.genres?.length ? item.genres : previous.genres,
+    keywords: item.keywords?.length ? item.keywords : previous.keywords,
+    people: item.people?.length ? item.people : previous.people,
+    language: item.language || previous.language,
+    poster: item.poster ?? previous.poster, backdrop: item.backdrop ?? previous.backdrop,
+  };
 }
 
 export function taste(kind: Kind, history: HistorySignal[], feedback: FeedbackSignal[], saved: SearchResult[], now = Date.now()) {
@@ -37,21 +51,40 @@ export function taste(kind: Kind, history: HistorySignal[], feedback: FeedbackSi
     const extra = prev && prev.weight > 0 && weight > 0 ? 0.12 * Math.min(prev.weight, weight) : 0;
     seeds.set(key, {
       item: prev?.item ?? item, watched: true, reason: 'watched',
+      lastWatchedDay: prev?.lastWatchedDay && prev.lastWatchedDay > h.day ? prev.lastWatchedDay : h.day,
       weight: Math.min(1.6, best + extra), season: Math.max(prev?.season ?? 0, h.season ?? 0),
     });
   }
   for (const item of saved) {
     const key = keyOf(item);
     const old = seeds.get(key);
-    if (!old || old.weight < 0.4) seeds.set(key, { ...old, item: old?.item ?? item, weight: 0.4, reason: 'saved' });
+    if (!old || old.weight < 0.4) seeds.set(key, { ...old, item: enrich(old?.item, item), weight: 0.4, reason: 'saved' });
   }
   for (const { item, value } of feedback) {
     const key = keyOf(item);
     const weight = { love: 2, like: 1.3, dislike: -1.5, hide: -0.65 }[value];
-    seeds.set(key, { ...seeds.get(key), item, weight, reason: value === 'love' ? 'loved' : 'liked' });
+    const old = seeds.get(key);
+    seeds.set(key, { ...old, item: enrich(old?.item, item), weight, reason: value === 'love' ? 'loved' : 'liked' });
   }
-  return [...seeds.values()].map(s => ({ ...s, weight: s.weight * (s.item.kind === kind ? 1 : 0.45) }))
+  const sorted = [...seeds.values()].map(s => ({ ...s, weight: s.weight * (s.item.kind === kind ? 1 : 0.45) }))
     .sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
+  if (sorted.length <= 256) return sorted;
+
+  // The hook trains on the first 256 and keeps the rest for exclusions.
+  // A long list of dislikes or a large movie history must not displace
+  // every TV favorite, particularly recently watched shows with new seasons.
+  const local = sorted.filter(s => s.item.kind === kind);
+  const selected = new Set([
+    ...local.filter(s => s.weight > 0).slice(0, 64),
+    ...local.filter(s => s.weight < 0).slice(0, 32),
+    ...local.filter(s => s.weight > 0 && s.item.id > 0 && s.lastWatchedDay)
+      .sort((a, b) => b.lastWatchedDay!.localeCompare(a.lastWatchedDay!)).slice(0, 8),
+  ]);
+  for (const seed of sorted) {
+    if (selected.size >= 256) break;
+    selected.add(seed);
+  }
+  return [...sorted.filter(s => selected.has(s)), ...sorted.filter(s => !selected.has(s))];
 }
 
 export function preferences(seeds: Seed[], field: 'genres' | 'people') {
@@ -134,6 +167,7 @@ export function rank({ kind, name, seeds, pools, today, owned, suppressed }: Ran
   if (positive) {
     const counts = new Map<string, number>();
     const diverse = available.filter(i => {
+      if (genreScore(i.genres) < 0) return false;
       const genre = i.genres?.[0] ?? '';
       counts.set(genre, (counts.get(genre) ?? 0) + 1);
       return !genre || counts.get(genre)! <= 4;
@@ -146,6 +180,6 @@ export function rank({ kind, name, seeds, pools, today, owned, suppressed }: Ran
   take('Hidden Gems', available.filter(i => i.voteAverage >= 7 && (i.votes ?? 0) >= 40 && (i.votes ?? 0) < 1500));
   if (favorites.size) take('Something Different', available.filter(i => i.genres?.length && !i.genres.some(g => favorites.has(g))));
   for (const pool of pools) if (['top', 'popular', 'upcoming'].includes(pool.source)) poolRow(pool);
-  if (!rows.length) take('Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), ranked, 18, 1);
+  if (!rows.length) take('Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), ranked.filter(i => !seen(i)), 18, 1);
   return rows;
 }

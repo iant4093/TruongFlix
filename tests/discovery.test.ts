@@ -71,3 +71,41 @@ it('uses the correct TV discovery filters and returns poster metadata without pe
   expect(Object.fromEntries(url.searchParams)).toMatchObject({ first_air_date_year: '2021', with_original_language: 'fr', 'vote_average.gte': '7', with_genres: '10765', with_type: '2', page: '2' });
   expect(page.items).toMatchObject([{ id: 4, title: 'Show', genres: ['Sci-Fi & Fantasy'], language: 'fr' }]);
 });
+
+it('keeps current-format favorites and recent shows in large mixed histories without dropping exclusions', () => {
+  const negatives = Array.from({ length: 300 }, (_, i) => ({ item: item(i + 10), value: 'dislike' as const }));
+  const mixed = taste('movie', [watched], negatives, [], now);
+  expect(mixed).toHaveLength(301);
+  expect(mixed.slice(0, 256).some(s => s.item.id === 1)).toBe(true);
+  const movies = Array.from({ length: 300 }, (_, i) => ({ ...watched, tmdbId: i + 10 }));
+  const series = { ...item(2), kind: 'tv' as const };
+  const seed = taste('tv', movies, [], [series], now);
+  expect(seed.slice(0, 256).some(s => s.item.kind === 'tv' && s.item.id === 2)).toBe(true);
+
+  const shows = Array.from({ length: 300 }, (_, i) => ({ item: { ...series, id: i + 10 }, value: 'love' as const }));
+  const recent = { ...watched, kind: 'tv' as const, season: 3 };
+  const older = { ...recent, day: '2025-06-01', season: 1 };
+  const picks = taste('tv', [older, recent], shows, [], now);
+  expect(picks.slice(0, 256).find(s => s.item.id === 1)).toMatchObject({ lastWatchedDay: today, season: 3 });
+});
+
+it('preserves known genres, cast and themes when a sparse rating replaces a watch signal', () => {
+  const original = { ...watched, keywords: ['espionage'], people: ['Actor'], overview: 'A missing detective.' };
+  const rated = { ...item(1), genres: [], overview: '' };
+  const [seed] = taste('movie', [original], [{ item: rated, value: 'love' }], [], now);
+  expect(seed.item).toMatchObject({ genres: ['Mystery'], keywords: ['espionage'], people: ['Actor'], overview: original.overview });
+  expect(seed.reason).toBe('loved');
+});
+
+it('does not force a disliked genre into Top Picks just to vary the first row', () => {
+  const feedback = [{ item: item(88, 'Horror'), value: 'dislike' as const }];
+  const seeds = taste('movie', [watched], feedback, [], now);
+  const items = Array.from({ length: 20 }, (_, i) => item(i + 10, i < 15 ? 'Mystery' : 'Horror'));
+  const [top] = rank({ ...profile, seeds, pools: [{ ...pool, items }] });
+  expect(top.items).toHaveLength(12);
+  expect(top.items.every(i => i.genres?.includes('Mystery'))).toBe(true);
+});
+
+it('keeps owned titles out of a sparse offline fallback', () => {
+  expect(rank({ ...profile, owned: ['movie:8'], seeds: [], pools: [{ ...pool, items: [item(8)] }] })).toEqual([]);
+});

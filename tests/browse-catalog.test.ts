@@ -42,3 +42,12 @@ it('loads cast, crew, artwork and full movie information for the catalog dialog'
   expect(result.backdrop).toContain('/w1280/backdrop.jpg');
   expect(new URL(fetcher.mock.calls[0][0]).searchParams.get('append_to_response')).toContain('credits');
 });
+
+it('does not carry one profile’s saved episode through a shared catalog detail', async () => {
+  const { getCatalogDetail } = await import('../src/services/tmdb');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 51, name: 'A show' }))));
+  const show = { kind: 'tv' as const, id: 51, title: 'A show', overview: '', year: null, poster: null, backdrop: null, voteAverage: 0 };
+  const saved = { ...show, selection: { season: 2, episode: 5 } };
+  await getCatalogDetail(saved);
+  expect(await getCatalogDetail(show)).not.toHaveProperty('selection');
+});

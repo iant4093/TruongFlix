@@ -3,10 +3,11 @@ import { EyeOff, Heart, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { titleFeedback, setRecommendationFeedback } from '../../services/db';
 import { keyOf } from '../../services/discovery/rank';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { tasteChanged } from '../../hooks/useDiscovery';
+import { invalidateDiscovery } from '../../hooks/useDiscovery';
 import type { Feedback } from '../../types/recommendations';
 import type { SearchResult } from '../../services/tmdb';
 
+const writes = new Map<string, Promise<unknown>>();
 const choices = [
   ['love', Heart, 'Love'], ['like', ThumbsUp, 'Like'], ['dislike', ThumbsDown, 'Dislike'], ['hide', EyeOff, 'Not interested'],
 ] as const;
@@ -21,23 +22,27 @@ function Rating({ profileId, item }: { profileId: number; item: SearchResult }) 
   const [value, setValue] = useState<Feedback | null>();
   const [busy, setBusy] = useState(false);
   const { kind, id } = item;
+  const key = profileId + ':' + keyOf(item);
   useEffect(() => {
     let alive = true;
-    void Promise.resolve(titleFeedback(profileId, kind, id)).then(rating => {
+    void Promise.resolve(writes.get(key)).catch(() => {}).then(() => titleFeedback(profileId, kind, id)).then(rating => {
       if (alive) setValue(rating ?? null);
     }).catch(() => { if (alive) setValue(null); });
     return () => { alive = false; };
-  }, [profileId, kind, id]);
+  }, [profileId, kind, id, key]);
   async function rate(choice: Feedback) {
-    if (busy || profileId !== useLibraryStore.getState().activeProfile?.id) return;
+    const profile = useLibraryStore.getState().activeProfile;
+    if (busy || !profile || profileId !== profile.id || writes.has(key)) return;
     setBusy(true);
     const next = value === choice ? null : choice;
     try {
-      await setRecommendationFeedback(profileId, item, next);
+      const write = setRecommendationFeedback(profileId, item, next);
+      writes.set(key, write);
+      await write;
       setValue(next);
-      window.dispatchEvent(new Event(tasteChanged));
+      invalidateDiscovery(profile);
     } catch { useLibraryStore.getState().toast('Could not save your rating. Try again.', 'error'); }
-    finally { setBusy(false); }
+    finally { writes.delete(key); setBusy(false); }
   }
   return <div role="group" aria-label="Personalize recommendations" className="flex flex-wrap items-center gap-2">
     {choices.map(([choice, Icon, label]) => (

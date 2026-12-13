@@ -1606,26 +1606,39 @@ export async function logWatchTime(
 // Aggregate repeated days before copying snapshots into the webview. The newest
 // day's metadata wins, and the ranker caps the contribution of an entire show.
 export async function recommendationHistory(profileId: number): Promise<HistorySignal[]> {
-  const rows = await select<(WatchLogRow & { recommendation?: string; discovery_tags?: string })[]>(`
-    SELECT media_type, media_id, MAX(day) AS day, SUM(seconds - excluded_seconds) AS seconds,
-      title, series_title, genres, season_number, episode_number, poster, recommendation, discovery_tags
-    FROM watch_log WHERE profile_id = $1 AND hidden = 0
-    GROUP BY media_type, media_id, json_extract(recommendation, '$.tmdbId')
-    ORDER BY day DESC, media_type, media_id`, [profileId]);
-  return rows.map((r) => {
+  // Send plot, cast and tags once per series across the native bridge.
+  // Both aggregates use SQLite's single MAX rule for the newest snapshot.
+  const rows = await select<(WatchLogRow & { recommendation?: string; discovery_tags?: string; views?: string })[]>(`
+    SELECT w.media_type, w.title, w.series_title, w.genres, w.poster, w.recommendation, w.discovery_tags, grouped.views
+    FROM watch_log w JOIN (
+      SELECT newest, MAX(day) AS latest,
+        json_group_array(json_array(day, seconds, duration, season_number, episode_number)) AS views
+      FROM (
+        SELECT rowid AS newest, media_type, media_id, MAX(day) AS day, SUM(seconds - excluded_seconds) AS seconds,
+          season_number, episode_number, json_extract(recommendation, '$.tmdbId') AS tmdb_id,
+          json_extract(recommendation, '$.duration') AS duration
+        FROM watch_log WHERE profile_id = $1 AND hidden = 0
+        GROUP BY media_type, media_id, tmdb_id
+      )
+      GROUP BY media_type, tmdb_id, CASE WHEN media_type = 'movie' OR tmdb_id IS NULL THEN media_id END
+    ) grouped ON w.rowid = grouped.newest
+    ORDER BY w.day DESC, w.media_type, w.media_id`, [profileId]);
+  return rows.flatMap((r): HistorySignal[] => {
     const meta = parseObject<{ tmdbId?: number; year?: number; genres?: string; people?: string[]; overview?: string; duration?: number }>(r.recommendation);
     const tags = parseObject<{ keywords?: string[]; language?: string }>(r.discovery_tags);
     const tv = r.media_type === 'episode';
     const genres = parseList(meta.genres);
-    return {
-      kind: tv ? 'tv' : 'movie', tmdbId: meta.tmdbId ?? null, day: r.day,
+    const snapshot = {
+      kind: tv ? 'tv' as const : 'movie' as const, tmdbId: meta.tmdbId ?? null,
       title: (tv ? r.series_title : r.title) || '', year: meta.year, overview: meta.overview || '',
       keywords: tags.keywords, language: tags.language,
-      seconds: r.seconds, duration: meta.duration ?? null, season: r.season_number, episode: r.episode_number,
       genres: genres.length ? genres : parseList(r.genres ?? undefined), poster: r.poster,
       people: Array.isArray(meta.people) ? meta.people.filter((name) => typeof name === 'string' && !!name) : [],
     };
-  });
+    const views: [string, number, number | null, number | null, number | null][] = r.views
+      ? JSON.parse(r.views) : [[r.day, r.seconds, meta.duration ?? null, r.season_number, r.episode_number]];
+    return views.map(([day, seconds, duration, season, episode]) => ({ ...snapshot, day, seconds, duration, season, episode }));
+  }).sort((a, b) => b.day.localeCompare(a.day));
 }
 
 export async function enrichDiscoveryHistory(profile: number, item: SearchResult) {
@@ -1676,16 +1689,16 @@ export async function writeDiscoveryCache(key: string, items: SearchResult[]) {
 }
 
 export async function listWatchLog(profileId = activeProfile) {
-  return select<WatchLogRow[]>(`SELECT profile_id, media_type, media_id, day, seconds, title, series_id, series_title, genres,
+  return select<WatchLogRow[]>(`SELECT profile_id, media_type, media_id, day, seconds - excluded_seconds AS seconds, title, series_id, series_title, genres,
     season_number, episode_number, poster FROM watch_log WHERE profile_id = $1 AND hidden = 0 ORDER BY day DESC`, [profileId]);
 }
 
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Removes an entry from Viewing activity. Today's time still counts toward the daily limit. */
-export async function deleteWatchLogEntry(type: 'movie' | 'episode', id: number, day: string) {
-  if (day === localDay()) await exec('UPDATE watch_log SET hidden = 1, excluded_seconds = seconds WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [activeProfile, type, id, day]);
-  else await exec('DELETE FROM watch_log WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [activeProfile, type, id, day]);
+export async function deleteWatchLogEntry(type: 'movie' | 'episode', id: number, day: string, profileId = activeProfile) {
+  if (day === localDay()) await exec('UPDATE watch_log SET hidden = 1, excluded_seconds = seconds WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [profileId, type, id, day]);
+  else await exec('DELETE FROM watch_log WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [profileId, type, id, day]);
 }
 
 // ---------------------------------------------------------------------------

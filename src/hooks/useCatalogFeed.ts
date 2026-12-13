@@ -13,6 +13,7 @@ interface Cursor { scope: string; page: number; pages: number; pending: boolean;
 const dedupe = (items: SearchResult[]) => [...new Map(items.map((item) => [`${item.kind}:${item.id}`, item])).values()];
 
 export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, query: string, apiKey: string, profileId: number | undefined, allowed: boolean, filters?: CatalogFilters) {
+  const manual = !!(query.trim() && (filters?.genre || filters?.rating || filters?.language));
   const filterKey = JSON.stringify(filters);
   const scope = JSON.stringify([kind, list, query.trim().toLowerCase(), profileId, allowed, filterKey]);
   const cursor = useRef<Cursor | null>(null);
@@ -31,7 +32,7 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       cache.set(key, { ...result, time: result === saved ? saved.time : Date.now() });
       if (cache.size > 30) cache.delete(cache.keys().next().value!);
       current.page = page;
-      current.pages = result.items.length ? result.pages : page;
+      current.pages = result.items.length || manual ? result.pages : page;
       current.failedPage = 0;
       setFeed((f) => ({ scope, items: dedupe(page === 1 ? result.items : [...f.items, ...result.items]),
         page, pages: current.pages, loading: false, error: '', stale: false }));
@@ -41,7 +42,7 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       // Never leave the previous list's titles up under an error for this one.
       setFeed((f) => ({ ...f, scope, items: f.stale ? [] : f.items, loading: false, error: errorMessage(e), stale: false }));
     } finally { if (cursor.current === current) current.pending = false; }
-  }, [kind, list, query, apiKey, scope, allowed, pageKey, filters]);
+  }, [kind, list, query, apiKey, scope, allowed, pageKey, filters, manual]);
   useEffect(() => {
     if (cacheKey !== apiKey) { cache.clear(); cacheKey = apiKey; }
     const current: Cursor = { scope, page: 0, pages: 1, pending: false, failedPage: 0 };
@@ -53,11 +54,11 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       // and the scroll position come back exactly as they were.
       let items = first.items;
       let page = 1;
-      let pages = first.items.length ? first.pages : 1;
+      let pages = first.items.length || manual ? first.pages : 1;
       for (let next = cache.get(pageKey(2)); next && page < pages && Date.now() - next.time < FRESH_MS; next = cache.get(pageKey(page + 1))) {
         items = [...items, ...next.items];
         page += 1;
-        pages = next.items.length ? next.pages : page;
+        pages = next.items.length || manual ? next.pages : page;
       }
       current.page = page;
       current.pages = pages;
@@ -70,7 +71,7 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       : { scope, items: enabled ? f.items : [], page: 0, pages: 1, loading: enabled, error: '', stale: enabled && f.items.length > 0 });
     const timer = window.setTimeout(() => void load(1), query.trim() ? 300 : 0);
     return () => { clearTimeout(timer); if (cursor.current === current) cursor.current = null; };
-  }, [load, scope, apiKey]);
+  }, [load, scope, apiKey, manual]);
   const loadMore = useCallback(() => {
     const current = cursor.current;
     if (current && current.scope === scope && current.page > 0 && current.page < current.pages && !current.failedPage) void load(current.page + 1);
@@ -78,5 +79,5 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
   const retry = useCallback(() => { const current = cursor.current; if (current?.failedPage) void load(current.failedPage, true); }, [load]);
   // Before the effect for a new scope runs, show the previous titles as stale rather than an empty grid.
   const view: Feed = feed.scope === scope ? feed : { ...feed, scope, page: 0, pages: 1, loading: true, error: '', stale: feed.items.length > 0 };
-  return { ...view, loadMore, retry };
+  return { ...view, manual, loadMore, retry };
 }

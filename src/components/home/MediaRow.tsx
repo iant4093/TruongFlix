@@ -29,6 +29,7 @@ export function useItemsPerRow() {
 
 interface SliderProps {
   title: string;
+  memoryKey?: string;
   count: number;
   perPage: number;
   renderItem: (index: number) => ReactNode;
@@ -36,9 +37,9 @@ interface SliderProps {
 }
 
 /** Netflix carousel: page-at-a-time sliding with hover chevrons and page indicators. */
-export const Slider = memo(function Slider({ title, count, perPage, renderItem, itemKey }: SliderProps) {
+export const Slider = memo(function Slider({ title, memoryKey, count, perPage, renderItem, itemKey }: SliderProps) {
   // Each row keeps its page when you leave the section and come back.
-  const [savedStart, setStart] = useSectionState(`row:${title}`, 0);
+  const [savedStart, setStart] = useSectionState(`row:${memoryKey ?? title}`, 0);
   const track = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
   /** Card to focus once the page has moved (keyboard paging), or null. */

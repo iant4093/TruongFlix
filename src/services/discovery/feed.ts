@@ -63,11 +63,36 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
   const read = async (id: string) => {
     try { return await readDiscoveryCache(key(id)); } catch { return null; }
   };
-  const cached = await Promise.all(tasks.map(t => read(t.key)));
+  const favorites = seeds.filter(s => s.item.id > 0 && s.item.kind === kind && s.weight > 0);
+  const recent = kind === 'tv' ? favorites.filter(s => s.season)
+    .sort((a, b) => (b.lastWatchedDay ?? '').localeCompare(a.lastWatchedDay ?? '')).slice(0, 2) : [];
+  const best = [...new Set([...recent, ...favorites])].slice(0, 4);
+  const [cached, details] = await Promise.all([
+    Promise.all(tasks.map(t => read(t.key))),
+    Promise.all(best.map(s => read('detail:' + s.item.id))),
+  ]);
   if (!valid()) return;
   const pools: Pool[] = tasks.map(({ source, title }, i) => ({ source, title, items: cached[i]?.items ?? [] }));
-  const snapshot = () => pools.map(pool => ({ ...pool }));
-  const hasCache = pools.some(pool => pool.items.length);
+  type Detail = SearchResult & { lastSeason?: number | null };
+  // Whitelist public metadata on both sides of the shared cache, including
+  // old entries written from a profile's saved episode.
+  function publicDetail(d: Detail): Detail {
+    const { id, kind, title, overview, year, genres, people, language, keywords, poster, backdrop,
+      lastSeason, voteAverage, releaseDate, votes, popularity } = d;
+    return { id, kind, title, overview, year, genres, people, language, keywords, poster, backdrop,
+      lastSeason, voteAverage, releaseDate, votes, popularity };
+  }
+  const needsTags = best.map(s => s.watched && !s.item.keywords);
+  const enriched = details.map(d => d?.items[0] && publicDetail(d.items[0]));
+  best.forEach((s, i) => { if (enriched[i]) s.item = enriched[i]; });
+  const snapshot = () => {
+    const result = pools.map(pool => ({ ...pool }));
+    const returning = enriched.filter((d, i): d is Detail =>
+      !!d && kind === 'tv' && !!best[i].season && (d.lastSeason ?? 0) > best[i].season!);
+    if (returning.length) result.push({ source: 'returning', title: 'New Seasons of Shows You Watched', items: returning });
+    return result;
+  };
+  const hasCache = snapshot().some(pool => pool.items.length);
   if (hasCache) publish(snapshot(), false);
   // Bound concurrent discovery traffic so a library scan or a title detail
   // opened during refresh can still use the shared TMDB request queue.
@@ -93,34 +118,27 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
   if (!valid()) return;
   const offline = failed > 0 && !received;
   if (received) publish(snapshot(), false);
-  // Only the strongest seeds need detail calls. Fetch keywords, credits and
-  // season counts once a day, including for titles removed from the library.
-  const returning: SearchResult[] = [];
-  const best = seeds.filter(s => s.item.id > 0 && s.item.kind === kind && s.weight > 0).slice(0, 4);
-  const enrich = async (s: Seed) => {
+  let changed = false;
+  async function enrich(s: Seed, i: number) {
     if (!valid()) return;
-    const id = 'detail:' + s.item.id;
-    const saved = await read(id);
-    let detail: (SearchResult & { lastSeason?: number | null }) | undefined = saved?.items[0];
-    if (!offline && valid() && (!saved || Date.now() - saved.time > 86400000)) {
+    const saved = details[i];
+    if (!offline && (!saved || !enriched[i] || Date.now() - saved.time > 86400000)) {
       try {
-        [detail] = await fetchItems(key(id), async () => {
-          const d = await getCatalogDetail(s.item);
-          return [{ ...s.item, overview: d.overview, genres: d.genres, people: d.people, language: d.language,
-            keywords: d.keywords, poster: d.poster, backdrop: d.backdrop, lastSeason: d.lastSeason }];
-        });
+        const [detail] = await fetchItems(key('detail:' + s.item.id), async () =>
+          [publicDetail(await getCatalogDetail(s.item))]);
+        if (!valid()) return;
+        if (detail) {
+          s.item = enriched[i] = publicDetail(detail);
+          changed = true;
+        }
       } catch { /* The recorded snapshot still works. */ }
     }
-    if (detail) {
-      if (valid() && s.watched && !s.item.keywords && detail.keywords) {
-        try { await enrichDiscoveryHistory(profileId, detail); } catch { /* A history entry may be gone. */ }
-      }
-      s.item = detail;
-      if (kind === 'tv' && s.season && (detail.lastSeason ?? 0) > s.season) returning.push(detail);
+    if (needsTags[i] && enriched[i]?.keywords) {
+      try { await enrichDiscoveryHistory(profileId, s.item); } catch { /* A history entry may be gone. */ }
     }
-  };
-  for (let i = 0; i < best.length && valid(); i += 2) await Promise.all(best.slice(i, i + 2).map(enrich));
-  returning.sort((a, b) => a.id - b.id);
-  if (returning.length) pools.push({ source: 'returning', title: 'New Seasons of Shows You Watched', items: returning });
-  if (valid() && (best.length || offline || (!received && !hasCache))) publish(snapshot(), offline);
+  }
+  for (let i = 0; i < best.length && valid(); i += 2) {
+    await Promise.all(best.slice(i, i + 2).map((seed, offset) => enrich(seed, i + offset)));
+  }
+  if (valid() && (changed || offline || (!received && !hasCache))) publish(snapshot(), offline);
 }
