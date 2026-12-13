@@ -32,7 +32,7 @@ httpdate = "1"
 walkdir = "2"
 tokio = { version = "1", features = ["time", "net", "io-util", "sync", "fs", "process", "rt-multi-thread", "macros"] }
 getrandom = "0.2"
-sha2 = "0.10"
+sha2 = "0.11"
 native-tls = "0.2"
 # OpenSubtitles API (needs a custom User-Agent, which webviews can't set). OS-native TLS keeps it small.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
