@@ -10,7 +10,7 @@ import { getSeasonCache, listSavedBrowseTitles, setSavedBrowseTitle } from '../s
 import { browseSource, quickTorrent, searchTorrentReleases } from '../src/services/browse';
 import SourceBrowser from '../src/components/browse/SourceBrowser';
 import type { CatalogDetail, SavedBrowseTitle } from '../src/types/browse';
-import type { EpisodeRow, MediaItem, Profile } from '../src/types/media';
+import type { EpisodeRow, MediaItem, PlayerSession, Profile } from '../src/types/media';
 import { cachedCriticScores } from '../src/services/omdb';
 vi.mock('../src/services/omdb', () => ({ cachedCriticScores: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -58,6 +58,10 @@ it('restores the season list scroll position after navigating an episode', async
   expect(backdrop.scrollTop).toBe(0);
   fireEvent.scroll(backdrop, { target: { scrollTop: 312 } });
   fireEvent.keyDown(backdrop, { key: 'Escape' });
+  expect(backdrop.scrollTop).toBe(948);
+  act(() => useLibraryStore.setState({ playerSession: { loadId: 'pilot' } as PlayerSession }));
+  fireEvent.scroll(backdrop, { target: { scrollTop: 0 } });
+  act(() => useLibraryStore.setState({ playerSession: null }));
   expect(backdrop.scrollTop).toBe(948);
 });
 

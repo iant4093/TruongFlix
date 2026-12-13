@@ -291,6 +291,19 @@ html.player-mode.player-surface #app-root {
 html.player-mode {
   overflow: hidden;
 }
+/* Keep black over the native layer while the compositor presents the first
+   decoded frame. The controls remain above this cover throughout startup. */
+html.player-mode #app-root::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: black;
+  pointer-events: none;
+}
+html.player-mode.player-surface #app-root::before {
+  opacity: 0;
+  transition: opacity 120ms ease-out 50ms;
+}
 html.player-mode #app-shell {
   content-visibility: hidden;
   contain-intrinsic-height: var(--library-height, 100vh);

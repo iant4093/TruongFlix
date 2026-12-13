@@ -82,6 +82,8 @@ export default function DetailModal() {
   const openDetail = useLibraryStore((s) => s.openDetail);
   const scrollRef = useRef<HTMLDivElement>(null);
   const seasonScroll = useRef(0);
+  const playbackScroll = useRef(0);
+  const covered = useLibraryStore((s) => !!s.playerSession && !s.playerMini);
   const lastItem = useRef<MediaItem | null>(null);
   if (liveItem) lastItem.current = liveItem;
   // Keep rendering the last item while the modal plays its exit animation.
@@ -102,11 +104,18 @@ export default function DetailModal() {
 
   useLayoutEffect(() => {
     seasonScroll.current = 0;
+    playbackScroll.current = 0;
   }, [detailKey]);
 
   useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = episodeId == null ? seasonScroll.current : 0;
+    playbackScroll.current = episodeId == null ? seasonScroll.current : 0;
   }, [detailKey, episodeId]);
+
+  // Hiding the shell for native playback can collapse a fixed dialog and reset its
+  // scroll offset. Ignore those scroll events and restore after the shell is visible.
+  useLayoutEffect(() => {
+    if (!covered && scrollRef.current) scrollRef.current.scrollTop = playbackScroll.current;
+  }, [covered, detailKey, episodeId]);
 
   useEffect(() => {
     if (detailKey && !liveItem) openDetail(null);
@@ -122,7 +131,9 @@ export default function DetailModal() {
     <Dialog
       backdropRef={scrollRef}
       backdropProps={{ onScroll: (event) => {
-        if (episodeId == null) seasonScroll.current = event.currentTarget.scrollTop;
+        if (covered) return;
+        playbackScroll.current = event.currentTarget.scrollTop;
+        if (episodeId == null) seasonScroll.current = playbackScroll.current;
       } }}
       onClose={() => openDetail(null)}
       onEscape={() => episodeId != null ? openEpisode(null) : openDetail(null)}
