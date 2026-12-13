@@ -579,8 +579,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
     if (generation !== openGeneration || intent !== playbackIntent) return;
     // The title before it (Next was pressed) may still be playing: stop it and clear the mini
     // player, sleep timer and full screen, instead of leaving it playing with no controls.
-    finishSession(false);
-    await invoke('player_close').catch(() => {});
+    await finishAndClose(generation).catch(() => {});
     check?.();
     store.toast(`Built-in player couldn’t start: ${errorMessage(e)} Opening in VLC instead.`, 'error');
     if (intent === playbackIntent) return playInVlc(target, intent, check);
@@ -938,11 +937,7 @@ async function closeBuiltinSession() {
   // Capture progress before clearing the session, but never hold the UI behind disk or engine I/O.
   const saved = Promise.all([saveBuiltinProgress(), flushWatchTime(), flushLiveTime()]);
   liveTick = null;
-  finishSession(false);
-  const close = openQueue.catch(() => {}).then(async () => {
-    if (generation === openGeneration) await invoke('player_close');
-  });
-  openQueue = close;
+  const close = finishAndClose(generation);
   const [closed, persisted] = await Promise.allSettled([
     close,
     saved.then(() => { if (generation === openGeneration) return store.reload(); }),
@@ -952,7 +947,22 @@ async function closeBuiltinSession() {
   return closed.status === 'fulfilled';
 }
 
-function finishSession(reload = true) {
+function finishAndClose(generation: number) {
+  const transparent = document.documentElement.matches('.player-mode.player-surface');
+  finishSession(false, transparent);
+  // Windows hides the backing popup immediately on close. Keep it behind the
+  // webview until the opaque library has actually reached the compositor.
+  const close = openQueue.catch(() => {}).then(async () => {
+    if (transparent) await afterPaint();
+    if (generation !== openGeneration) return;
+    leavePlayerFullscreen();
+    await invoke('player_close');
+  });
+  openQueue = close;
+  return close;
+}
+
+function finishSession(reload = true, deferFullscreen = false) {
   const store = useLibraryStore.getState();
   if (!store.playerSession) return;
   tick = null;
@@ -967,11 +977,15 @@ function finishSession(reload = true) {
   store.setPlayerState(null);
   store.setPlayerTracks([]);
   useLiveStore.setState({ multiviewState: null });
+  if (!deferFullscreen) leavePlayerFullscreen();
+  if (reload) void store.reload();
+}
+
+function leavePlayerFullscreen() {
   if (enteredFullscreen) {
     enteredFullscreen = false;
     void getCurrentWindow().setFullscreen(false);
   }
-  if (reload) void store.reload();
 }
 
 // ---------------------------------------------------------------------------

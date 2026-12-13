@@ -39,7 +39,7 @@ describe('the page over the video at playback start', () => {
   beforeEach(async () => {
     vi.mocked(invoke).mockReset();
     vi.mocked(invoke).mockResolvedValue(undefined);
-    document.documentElement.classList.remove('player-surface');
+    document.documentElement.classList.remove('player-mode', 'player-surface');
     useLibraryStore.setState(useLibraryStore.getInitialState(), true);
     useLibraryStore.setState({ movies: [movie] });
     await initPlayerEvents();
@@ -63,6 +63,23 @@ describe('the page over the video at playback start', () => {
     expect(surface()).toBe(false);
     handlers.get('player-state')!({ payload: state({ load_id: loadId, loaded: true, rendered: true }) });
     expect(surface()).toBe(true);
+  });
+
+  it('paints the opaque page before detaching the native video on exit', async () => {
+    await playBuiltin(target);
+    const load_id = useLibraryStore.getState().playerSession!.loadId;
+    handlers.get('player-state')!({ payload: state({ load_id, loaded: true, rendered: true }) });
+    expect(surface()).toBe(true);
+    document.documentElement.classList.add('player-mode');
+    vi.useFakeTimers();
+    const closing = closeBuiltin();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(surface()).toBe(false);
+    expect(useLibraryStore.getState().playerSession).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith('player_close');
+    await vi.advanceTimersByTimeAsync(160);
+    await closing;
+    expect(invoke).toHaveBeenCalledWith('player_close');
   });
 
   it('turns transparent anyway if no frame is ever reported', async () => {
