@@ -110,15 +110,15 @@ async fn migrate_checkpoint_table(conn: &mut sqlx::SqliteConnection, music: bool
     let updated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'fingerprint' AND pk > 0")
         .bind(table).fetch_one(&mut *tx).await?;
     if updated == 0 {
-        sqlx::query(&format!("CREATE TABLE {table}_upgrade (
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table}_upgrade (
             file_path TEXT NOT NULL, file_size INTEGER, removed_at INTEGER NOT NULL, {value} TEXT NOT NULL,
             restore_path TEXT, restore_size INTEGER, restore_mtime INTEGER, fingerprint TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (file_path, fingerprint))")).execute(&mut *tx).await?;
-        sqlx::query(&format!("INSERT INTO {table}_upgrade SELECT file_path, file_size, removed_at, {value},
-            restore_path, restore_size, restore_mtime, COALESCE(fingerprint, '') FROM {table}"))
+            PRIMARY KEY (file_path, fingerprint))"))).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table}_upgrade SELECT file_path, file_size, removed_at, {value},
+            restore_path, restore_size, restore_mtime, COALESCE(fingerprint, '') FROM {table}")))
             .execute(&mut *tx).await?;
-        sqlx::query(&format!("DROP TABLE {table}")).execute(&mut *tx).await?;
-        sqlx::query(&format!("ALTER TABLE {table}_upgrade RENAME TO {table}")).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {table}_upgrade RENAME TO {table}"))).execute(&mut *tx).await?;
     }
     tx.commit().await
 }
@@ -404,17 +404,17 @@ mod tests {
         use sqlx::Connection;
         let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
         for (table, column, music) in [("music_missing", "state", true), ("missing_media", "snapshot", false)] {
-            sqlx::query(&format!("CREATE TABLE {table} (file_path TEXT PRIMARY KEY, file_size INTEGER,
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table} (file_path TEXT PRIMARY KEY, file_size INTEGER,
                 removed_at INTEGER, {column} TEXT, restore_path TEXT, restore_size INTEGER,
-                restore_mtime INTEGER, fingerprint TEXT)"))
+                restore_mtime INTEGER, fingerprint TEXT)")))
                 .execute(&mut connection).await.unwrap();
-            sqlx::query(&format!("INSERT INTO {table} VALUES ('a',1,2,'old','b',1,3,'first')"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} VALUES ('a',1,2,'old','b',1,3,'first')")))
                 .execute(&mut connection).await.unwrap();
             migrate_checkpoint_table(&mut connection, music).await.unwrap();
             migrate_checkpoint_table(&mut connection, music).await.unwrap();
-            sqlx::query(&format!("INSERT INTO {table} VALUES ('a',1,4,'new',NULL,NULL,NULL,'second')"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} VALUES ('a',1,4,'new',NULL,NULL,NULL,'second')")))
                 .execute(&mut connection).await.unwrap();
-            let restored: String = sqlx::query_scalar(&format!("SELECT {column} FROM {table} WHERE restore_path='b'"))
+            let restored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {column} FROM {table} WHERE restore_path='b'")))
                 .fetch_one(&mut connection).await.unwrap();
             assert_eq!(restored, "old");
         }

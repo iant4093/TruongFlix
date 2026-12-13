@@ -381,7 +381,7 @@ fn sql_error(error: sqlx::Error) -> String {
 
 /// `schema.table` exists (`schema` is `main` or `incoming`).
 async fn has_table(db: &mut SqliteConnection, schema: &str, table: &str) -> Result<bool, sqlx::Error> {
-    let found: Option<String> = sqlx::query_scalar(&format!("SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?"))
+    let found: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?")))
         .bind(table)
         .fetch_optional(db)
         .await?;
@@ -399,7 +399,7 @@ async fn art_names(db: &mut SqliteConnection) -> Result<std::collections::BTreeS
         if !has_column(db, table, column).await? {
             continue;
         }
-        let found: Vec<String> = sqlx::query_scalar(&format!("SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"))
+        let found: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL")))
             .fetch_all(&mut *db)
             .await?;
         names.extend(found.into_iter().filter(|name| crate::music::valid_art_name(name)));
@@ -491,12 +491,12 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         format!("PRAGMA user_version = {VERSION}"),
         "PRAGMA secure_delete = ON".to_string(),
     ] {
-        sqlx::query(&pragma).execute(&mut output).await.map_err(sql_error)?;
+        sqlx::query(sqlx::AssertSqlSafe(pragma.as_str())).execute(&mut output).await.map_err(sql_error)?;
     }
     mark_transfer_paths(&mut output, true).await.map_err(sql_error)?;
     for table in &manifest().tables.local {
         if has_table(&mut output, "main", table).await.map_err(sql_error)? {
-            sqlx::query(&format!("DELETE FROM \"{table}\"")).execute(&mut output).await.map_err(sql_error)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM \"{table}\""))).execute(&mut output).await.map_err(sql_error)?;
         }
     }
     sqlx::query("DELETE FROM settings WHERE key IN (?, ?)").bind(RESTORE_RECEIPT).bind(RECOVERY_PUBLISH)
@@ -507,7 +507,7 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
             if has_column(&mut output, "live_data", "key").await.map_err(sql_error)? {
                 sqlx::query("DELETE FROM live_data WHERE key = 'playlists'").execute(&mut output).await.map_err(sql_error)?;
             }
-            sqlx::query(&format!("DELETE FROM settings WHERE key IN ({})", secret_list()))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM settings WHERE key IN ({})", secret_list())))
                 .execute(&mut output)
                 .await
                 .map_err(sql_error)?;
@@ -609,7 +609,7 @@ fn carried_local(local: &BTreeMap<String, String>) -> impl Iterator<Item = (&Str
 /// Folders the settings point to (none for settings that are missing or damaged).
 async fn settings_paths(db: &mut SqliteConnection) -> Result<Vec<BackupPath>, sqlx::Error> {
     let keys: Vec<&str> = folder_keys().chain(manifest().settings.shares.iter().map(String::as_str)).collect();
-    let rows: Vec<(String, String)> = sqlx::query_as(&format!("SELECT key, value FROM settings WHERE key IN ({})", sql_list(&keys)))
+    let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT key, value FROM settings WHERE key IN ({})", sql_list(&keys))))
         .fetch_all(db)
         .await?;
     let get = |key: &str| rows.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
@@ -778,16 +778,16 @@ async fn remap_folders(
         }
         let read = format!("SELECT rowid, {column} FROM {table} WHERE {column} IS NOT NULL");
         let update = format!("UPDATE {table} SET {column} = ? WHERE rowid = ?");
-        let rows: Vec<(i64, String)> = sqlx::query_as(&read).fetch_all(&mut *tx).await?;
+        let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(read.as_str())).fetch_all(&mut *tx).await?;
         let changes: Vec<_> = rows.into_iter().filter_map(|(id, current)| {
             remap_path(&current, mappings).filter(|next| next != &current).map(|next| (id, next))
         }).collect();
         // Clear all original keys before writing destinations so a folder swap works with unique paths.
         for (id, _) in &changes {
-            sqlx::query(&update).bind(format!("truongflix-relink:{nonce}:{id}")).bind(id).execute(&mut *tx).await?;
+            sqlx::query(sqlx::AssertSqlSafe(update.as_str())).bind(format!("truongflix-relink:{nonce}:{id}")).bind(id).execute(&mut *tx).await?;
         }
         for (id, next) in changes {
-            sqlx::query(&update).bind(next).bind(id).execute(&mut *tx).await?;
+            sqlx::query(sqlx::AssertSqlSafe(update.as_str())).bind(next).bind(id).execute(&mut *tx).await?;
         }
     }
     if has_table(&mut tx, "main", "backup_local").await? {
@@ -818,7 +818,7 @@ async fn remap_folders(
     }
     let s = &manifest().settings;
     let keys: Vec<&String> = s.folders.iter().chain(&s.folder).chain(&s.file).chain(&s.shares).collect();
-    let rows = sqlx::query(&format!("SELECT key, value FROM settings WHERE key IN ({})", sql_list(&keys)))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT key, value FROM settings WHERE key IN ({})", sql_list(&keys))))
         .fetch_all(&mut *tx)
         .await?;
     for row in rows {
@@ -955,7 +955,14 @@ async fn table_sql(source: &mut SqliteConnection, table: &str) -> Result<String,
         .flatten();
     let sql = sql.unwrap_or_default();
     // One plain table definition (SQLite keeps it normalised, without a schema name).
-    let plain = sql.get(..12).is_some_and(|start| start.eq_ignore_ascii_case("CREATE TABLE")) && !sql.contains(';');
+    // Only restore the expected optional table from the bundled manifest.
+    let plain = sql.split_once('(').is_some_and(|(prefix, body)| {
+        let expected = format!("CREATE TABLE {table}");
+        let quoted = format!("CREATE TABLE \"{table}\"");
+        (prefix.trim().eq_ignore_ascii_case(&expected) || prefix.trim().eq_ignore_ascii_case(&quoted))
+            && body.trim_end().ends_with(')')
+            && !sql.contains(';')
+    });
     if !plain {
         return Err(format!("The backup has an unsupported definition of {table}."));
     }
@@ -1218,7 +1225,7 @@ async fn rescan_missing_art(db: &mut SqliteConnection, art_dir: &Path) -> Result
     for chunk in missing.chunks(400) {
         let marks = vec!["?"; chunk.len()].join(", ");
         let update = format!("UPDATE main.music_tracks SET art = NULL, file_mtime = 0 WHERE art IN ({marks})");
-        let mut query = sqlx::query(&update);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(update.as_str()));
         for name in chunk {
             query = query.bind(name);
         }
@@ -1263,11 +1270,11 @@ async fn mark_transfer_paths(db: &mut SqliteConnection, exporting: bool) -> Resu
     let (value, filter) = if exporting { (1, "WHERE t.completed_at IS NULL") } else { (0, "") };
     for table in ["movies", "episodes"] {
         if has_column(db, table, "awaiting_download").await? {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE main.{table} SET awaiting_download = {value} WHERE file_path IN (
                     SELECT p.value FROM main.torrents t, json_each(CASE WHEN json_valid(t.file_paths) THEN t.file_paths ELSE '[]' END) p {filter}
                 )"
-            )).execute(&mut *db).await?;
+            ))).execute(&mut *db).await?;
         }
     }
     Ok(())
@@ -1395,7 +1402,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             let update = format!("UPDATE main.{table} SET {state} = json_set({state}, '$.recoveryGeneration', ?)
                 WHERE CASE WHEN json_valid({state}) THEN json_type({state}) = 'object'
                     AND json_type({state}, '$.recoveryGeneration') IS NULL ELSE 0 END");
-            sqlx::query(&update).bind(&previous_generation).execute(&mut *tx).await.map_err(sql_error)?;
+            sqlx::query(sqlx::AssertSqlSafe(update.as_str())).bind(&previous_generation).execute(&mut *tx).await.map_err(sql_error)?;
         }
     }
     sqlx::query("CREATE TABLE IF NOT EXISTS local_recovery_generation (slot INTEGER PRIMARY KEY, generation TEXT NOT NULL)")
@@ -1414,7 +1421,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     let omitted = |table: &str| tables.iter().zip(&plans).any(|(t, plan)| *t == table && matches!(plan, TablePlan::Keep));
     for table in ["browse_feedback", "music_playlist_tracks", "music_playlists", "music_plays", "music_favourites", "music_pins", "music_playlist_imports"] {
         if omitted(table) && has_table(&mut tx, "main", table).await.map_err(sql_error)? {
-            sqlx::query(&format!("DELETE FROM main.{table}")).execute(&mut *tx).await.map_err(sql_error)?;
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM main.{table}"))).execute(&mut *tx).await.map_err(sql_error)?;
         }
     }
     if omitted("games_play_sessions") && has_column(&mut tx, "games_play_sessions", "profile_id").await.map_err(sql_error)? {
@@ -1434,7 +1441,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             "live_data" if !info.secrets && plan.columns().is_some_and(|cols| cols.iter().any(|column| column == "key")) => " WHERE key <> 'playlists'".to_string(),
             _ => String::new(),
         };
-        sqlx::query(&format!("DELETE FROM main.{table}{keep}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM main.{table}{keep}")))
             .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
@@ -1442,7 +1449,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     for (table, plan) in tables.iter().zip(&plans) {
         if let TablePlan::Create { sql, .. } = plan {
             // Unqualified, it is made in the live database (`main`).
-            sqlx::query(sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .execute(&mut *tx)
                 .await
                 .map_err(|error| format!("Could not restore {table}: {error}"))?;
@@ -1454,7 +1461,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
         if columns.is_empty() {
             continue; // nothing in common (every column here has a default): left empty
         }
-        // The identifiers come from the live schema, not from the backup file.
+        // Quote every identifier, including columns of a newly restored optional table.
         let filter_live = !info.secrets && *table == "live_data" && columns.iter().any(|column| column == "key");
         let columns = columns
             .iter()
@@ -1472,9 +1479,9 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
             "live_data" if filter_live => ("INSERT", " WHERE key <> 'playlists'".to_string()),
             _ => ("INSERT", String::new()),
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "{insert} INTO main.{table} ({columns}) SELECT {columns} FROM incoming.{table}{filter}"
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("Could not restore {table}: {error}"))?;

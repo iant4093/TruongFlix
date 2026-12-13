@@ -184,14 +184,14 @@ async fn ui_connections_cannot_reach_other_files() {
         "DETACH DATABASE main".to_string(),
         "SELECT load_extension('evil')".to_string(),
     ] {
-        assert!(sqlx::raw_sql(&sql).execute(&mut db).await.is_err(), "{sql}");
+        assert!(sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut db).await.is_err(), "{sql}");
     }
     assert!(!other.exists());
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT x FROM t").fetch_one(&mut db).await.unwrap(), 1);
     // Backups lift the guard on their own connections.
     fs::File::create(&other).unwrap();
     let mut trusted = connect(&file, false, false).await.unwrap();
-    sqlx::raw_sql(&format!("ATTACH DATABASE '{other_uri}' AS x; DETACH DATABASE x;")).execute(&mut trusted).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ATTACH DATABASE '{other_uri}' AS x; DETACH DATABASE x;"))).execute(&mut trusted).await.unwrap();
 }
 
 #[tokio::test]
@@ -424,9 +424,9 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
     // too, so the test sees they do).
     for table in portable_tables().into_iter().chain(manifest().tables.local.iter().map(String::as_str)) {
         if !has_table(&mut db, "main", table).await.unwrap() {
-            sqlx::query(&format!("CREATE TABLE {table}(id INTEGER PRIMARY KEY, note TEXT)")).execute(&mut db).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table}(id INTEGER PRIMARY KEY, note TEXT)"))).execute(&mut db).await.unwrap();
             if let Some(tag) = tag {
-                sqlx::query(&format!("INSERT INTO {table} VALUES (1, '{table}-{tag}')")).execute(&mut db).await.unwrap();
+                sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} VALUES (1, '{table}-{tag}')"))).execute(&mut db).await.unwrap();
             }
         }
     }
@@ -437,7 +437,7 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
             sqlx::query("INSERT INTO settings VALUES (?, ?)").bind(key).bind(value(kind, key, tag)).execute(&mut db).await.unwrap();
         }
     }
-    sqlx::raw_sql(&format!("
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("
         INSERT INTO profiles VALUES (1, 'Main {tag}', 'pin-hash'), (2, 'Kids {tag}', NULL);
         INSERT INTO movies VALUES (42, '/{tag}/media_directories/Film/Film.mkv');
         INSERT INTO tv_series VALUES (7, '/{tag}/media_directories/Show');
@@ -451,7 +451,7 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
         INSERT INTO torrents VALUES ('/{tag}/torrents', 'magnet:', '[]');
         INSERT INTO trash VALUES ('/{tag}/trash', '[]', '{{}}');
         INSERT INTO rename_batches VALUES ('[]', '[]');
-    ")).execute(&mut db).await.unwrap();
+    "))).execute(&mut db).await.unwrap();
     db
 }
 
@@ -468,7 +468,7 @@ async fn settings_of(db: &mut SqliteConnection) -> BTreeMap<String, String> {
 async fn dump(db: &mut SqliteConnection, table: &str) -> String {
     let cols = columns(db, table).await.unwrap();
     let row = cols.iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join(" || ',' || ");
-    sqlx::query_scalar::<_, Option<String>>(&format!("SELECT group_concat(r, ' | ') FROM (SELECT {row} AS r FROM {table} ORDER BY rowid)"))
+    sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!("SELECT group_concat(r, ' | ') FROM (SELECT {row} AS r FROM {table} ORDER BY rowid)")))
         .fetch_one(db)
         .await
         .unwrap()
@@ -827,7 +827,7 @@ async fn refuses_a_backup_from_a_newer_version_without_staging_it() {
     let file = old.path().join("Newer.truongflix-backup");
     snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
     let mut newer = connect(&file, false, false).await.unwrap();
-    sqlx::query(&format!("PRAGMA user_version = {}", VERSION + 1)).execute(&mut newer).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {}", VERSION + 1))).execute(&mut newer).await.unwrap();
     newer.close().await.unwrap();
     let (other, db) = Computer::new(Some("b")).await;
     db.close().await.unwrap();
@@ -893,7 +893,7 @@ const GAME_SESSIONS: &str = "CREATE TABLE games_play_sessions (id INTEGER PRIMAR
     profile_id INTEGER, game_key TEXT)";
 
 async fn replace_game_sessions(db: &mut SqliteConnection, schema: &str, rows: &str) {
-    sqlx::raw_sql(&format!("DROP TABLE games_play_sessions; {schema}; {rows}")).execute(db).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE games_play_sessions; {schema}; {rows}"))).execute(db).await.unwrap();
 }
 
 #[tokio::test]
