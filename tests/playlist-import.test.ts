@@ -496,6 +496,8 @@ it('finishes a playlist in the profile that started it', async () => {
 
   await vi.waitFor(() => expect(createImportPlaylist).toHaveBeenCalledWith(1, expect.any(String), 'Original profile', [12]));
   expect(usePlaylistImports.getState().imports[id].songs[0].trackId).toBe(12);
+  await vi.waitFor(() => expect(usePlaylistImports.getState().imports[id].finishing).toBe(false));
+  expect(useLibraryStore.getState().toasts).toEqual([]);
 });
 
 it('artwork that can’t be saved doesn’t stop the playlist being made', async () => {
@@ -847,4 +849,39 @@ it('does not retag a longer title, cover or unrelated video match as the request
   expect(pickStoreSong(song, [row('Housewife', 'Other Artist', 208000)])).toBeNull();
   expect(pickStoreSong(song, [row('Housewife', 'Tate McRae Karaoke', 208000)])).toBeNull();
   expect(inLibrary({ ...song, lengthTrusted: true }, null, [{ title: song.title, artist: 'Tate McRae', duration: 128 } as MusicTrack])).toBeNull();
+});
+
+it('does not restore a playlist deleted while a scheduled song downloads or fill an unrelated empty playlist', async () => {
+  const downloads = songBackend(request => songJob(request, {}));
+  const id = addImport(linked, 'any');
+  const entry = () => usePlaylistImports.getState().imports[id];
+  usePlaylistImports.setState({ imports: { [id]: { ...entry(), playlistId: 77,
+    songs: entry().songs.map(song => ({ ...song, state: 'failed' })) } } });
+  useMusicPlayer.setState(s => ({ library: { ...s.library!, playlists: [{ id: 77, name: 'Mix', trackIds: [], updatedAt: 0 }] } }));
+  vi.mocked(invoke).mockResolvedValueOnce({ ...linked, songs: [plainSong('New', 'Artist')] });
+  await setPlaylistSchedule(id, 1);
+  await checkDuePlaylists();
+  await vi.waitFor(() => expect(downloads).toHaveLength(1));
+  useMusicPlayer.setState(s => ({ library: { ...s.library!, playlists: [{ id: 78, name: 'Mix', trackIds: [], updatedAt: 0 }] } }));
+  scan.files.set('C:/Music/New.flac', { id: 13, mtime: 0, size: 1 });
+  emit('slsk-job', songJob(downloads[0], { state: 'done', path: 'C:/Music/New.flac' }));
+  await vi.waitFor(() => expect(entry().finishing).toBe(false));
+  expect(appendImportedTracks).not.toHaveBeenCalled();
+  expect(createImportPlaylist).not.toHaveBeenCalled();
+  expect(entry().syncHours).toBe(0);
+  expect(entry().checkError).toContain('removed');
+});
+
+it('records that already owned additions have not yet reached the playlist when saving mid-update', async () => {
+  const downloads = songBackend(request => songJob(request, {}));
+  const id = addImport(linked, 'any');
+  const entry = () => usePlaylistImports.getState().imports[id];
+  usePlaylistImports.setState({ imports: { [id]: { ...entry(), playlistId: 77 } } });
+  useMusicPlayer.setState(s => ({ library: { ...s.library!, tracks: [
+    { id: 13, title: 'Owned', artist: 'Artist', albumArtist: 'Artist' } as MusicTrack,
+  ], playlists: [{ id: 77, name: 'Mix', trackIds: [], updatedAt: 0 }] } }));
+  vi.mocked(invoke).mockResolvedValueOnce({ ...linked, songs: [plainSong('Owned', 'Artist'), plainSong('New', 'Artist')] });
+  await checkPlaylist(id);
+  await vi.waitFor(() => expect(downloads).toHaveLength(1));
+  expect(entry().songs[2]).toMatchObject({ state: 'owned', trackId: 13, inPlaylist: false });
 });

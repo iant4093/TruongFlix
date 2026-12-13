@@ -438,13 +438,15 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
     await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)', [fav.profile_id, track.id, fav.added_at]);
   }
   for (const { playlist_id, position } of state.playlists ?? []) {
-    if (!(await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE id = $1', [playlist_id])).length) continue; // deleted meanwhile
-    // Already back (an import made the playlist again with it).
-    if ((await db.select<{ n: number }[]>('SELECT 1 AS n FROM music_playlist_tracks WHERE playlist_id = $1 AND track_id = $2', [playlist_id, track.id])).length) continue;
-    // Back in its place, unless another song took it meanwhile: then at the end.
-    const taken = (await db.select<{ n: number }[]>('SELECT 1 AS n FROM music_playlist_tracks WHERE playlist_id = $1 AND position = $2', [playlist_id, position])).length > 0;
-    const [last] = await db.select<{ max: number | null }[]>('SELECT MAX(position) AS max FROM music_playlist_tracks WHERE playlist_id = $1', [playlist_id]);
-    await db.execute('INSERT INTO music_playlist_tracks (playlist_id, position, track_id) VALUES ($1, $2, $3)', [playlist_id, taken ? (last?.max ?? -1) + 1 : position, track.id]);
+    await onePlaylistAtATime(playlist_id, async () => {
+      if (!(await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE id = $1', [playlist_id])).length) return; // deleted meanwhile
+      // Already back (an import made the playlist again with it).
+      if ((await db.select<{ n: number }[]>('SELECT 1 AS n FROM music_playlist_tracks WHERE playlist_id = $1 AND track_id = $2', [playlist_id, track.id])).length) return;
+      // Back in its place, unless another song took it meanwhile: then at the end.
+      const taken = (await db.select<{ n: number }[]>('SELECT 1 AS n FROM music_playlist_tracks WHERE playlist_id = $1 AND position = $2', [playlist_id, position])).length > 0;
+      const [last] = await db.select<{ max: number | null }[]>('SELECT MAX(position) AS max FROM music_playlist_tracks WHERE playlist_id = $1', [playlist_id]);
+      await db.execute('INSERT INTO music_playlist_tracks (playlist_id, position, track_id) VALUES ($1, $2, $3)', [playlist_id, taken ? (last?.max ?? -1) + 1 : position, track.id]);
+    });
   }
   for (const pin of state.albumPins ?? []) {
     await db.execute("INSERT OR IGNORE INTO music_pins (profile_id, kind, item_id, pinned_at) SELECT $1, 'album', $2, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)", [pin.profile_id, track.album_id, pin.pinned_at]);
@@ -1032,11 +1034,13 @@ export async function setPlaylistImportCover(profileId: number, id: number, art:
 }
 
 export async function deletePlaylist(profileId: number, id: number) {
-  const db = await musicDb();
-  await ownPlaylist(db, profileId, id);
-  await db.execute('DELETE FROM music_playlist_tracks WHERE playlist_id = $1', [id]);
-  await db.execute("DELETE FROM music_pins WHERE kind = 'playlist' AND item_id = $1", [id]);
-  await db.execute('DELETE FROM music_playlists WHERE id = $1', [id]);
+  return onePlaylistAtATime(id, async () => {
+    const db = await musicDb();
+    await ownPlaylist(db, profileId, id);
+    await db.execute('DELETE FROM music_playlist_tracks WHERE playlist_id = $1', [id]);
+    await db.execute("DELETE FROM music_pins WHERE kind = 'playlist' AND item_id = $1", [id]);
+    await db.execute('DELETE FROM music_playlists WHERE id = $1', [id]);
+  });
 }
 
 /** Replaces the songs (reorder, remove and add all use this). */
@@ -1097,11 +1101,12 @@ async function appendToPlaylist(profileId: number, id: number, trackIds: unknown
   const [{ n, last }] = await db.select<{ n: number; last: number | null }[]>('SELECT COUNT(*) AS n, MAX(position) AS last FROM music_playlist_tracks WHERE playlist_id = $1', [id]);
   const requested = cleanTrackIds(trackIds);
   let ids = await existingIds(db, requested);
+  // An import must not mark a missing track as offered when it disappeared
+  // between the scan and this write.
+  if (ids.length !== requested.length) throw new PlaylistChanged();
   if (skipExisting) {
     const existing = new Set((await db.select<{ track_id: number }[]>('SELECT track_id FROM music_playlist_tracks WHERE playlist_id = $1', [id])).map((row) => row.track_id));
     ids = [...new Set(ids)].filter((track) => !existing.has(track));
-  } else if (ids.length !== requested.length) {
-    throw new PlaylistChanged();
   }
   if (ids.length > PLAYLIST_TRACKS_MAX - n) throw new PlaylistFull();
   if (!ids.length) return ids;

@@ -134,8 +134,11 @@ export const isBusy = (state: SongState) => ['matching', 'searching', 'queued', 
 const successful = (song: ImportSong) => song.state === 'done' || song.state === 'owned';
 
 export function needsPlaylistFinalization(entry: PlaylistImport): boolean {
-  return (entry.finalizationPending || entry.songs.every((song) => isSettled(song.state)))
-    && entry.songs.some((song) => successful(song) && (entry.playlistId == null || !song.inPlaylist));
+  const settled = entry.finalizationPending || entry.songs.every(song => isSettled(song.state));
+  // A scheduled update can finish while older, manually stopped songs still
+  // wait. Recovery must not depend on those unrelated songs settling.
+  return entry.songs.some(song => successful(song) && (settled || song.syncPending)
+    && (entry.playlistId == null || !song.inPlaylist));
 }
 
 interface ImportsState {
@@ -163,7 +166,7 @@ function loadSaved(saved: Partial<ImportsState> | null): ImportsState {
       finishing: false,
       finalizationPending: p.finalizationPending ?? p.finishing,
       songs: songs.map((song) => {
-        const s = { ...song, inPlaylist: song.inPlaylist ?? (p.playlistId != null && song.trackId != null) };
+        const s = { ...song, inPlaylist: song.inPlaylist ?? (!song.syncPending && p.playlistId != null && song.trackId != null) };
         return isBusy(s.state) ? { ...s, state: 'waiting', jobId: null, progress: 0, batch: null } : s;
       }),
     };
@@ -754,6 +757,9 @@ function importSongs(read: ReadPlaylist): ImportSong[] {
       progress: 0,
       path: null,
       trackId: null,
+      // An owned song has a track ID before the playlist write. Persist the
+      // distinction so the legacy loader cannot mistake it for a saved entry.
+      inPlaylist: false,
     };
   });
 }
@@ -978,6 +984,13 @@ function unseenSongs(p: PlaylistImport, fresh: ReadPlaylist) {
 
 const busyImport = (p: PlaylistImport) => p.running || p.finishing || p.checking || p.songs.some(s => isBusy(s.state));
 
+function stopDeletedPlaylist(id: string) {
+  patchImport(id, () => ({
+    syncHours: 0,
+    checkError: 'The local playlist was removed. Import the link again to create a new playlist.',
+  }));
+}
+
 /** Read the public playlist again, preserving local edits, order and all download history. */
 export async function checkPlaylist(id: string, automatic = false) {
   const p = getImport(id);
@@ -992,7 +1005,7 @@ export async function checkPlaylist(id: string, automatic = false) {
   try {
     if (!downloadFolder()) throw new Error('Add a music folder in Settings → Music first.');
     if (p.playlistId != null && await mdb.playlistOwner(p.playlistId) !== p.profileId) {
-      if (valid()) patchImport(id, () => ({ syncHours: 0, checkError: 'The local playlist was removed. Import the link again to create a new playlist.' }));
+      if (valid()) stopDeletedPlaylist(id);
       return;
     }
     if (!valid()) return;
@@ -1133,7 +1146,7 @@ async function pump(id: string) {
     // Unless the user disconnected, or Soulseek turned the account down: then the import stops.
     if (disconnectedByUser() || (status === 'error' && loginRefused(message))) {
       cancelImport(id);
-      useLibraryStore.getState().toast(disconnectedByUser() ? `${p.name} stopped: Soulseek was disconnected.` : `${p.name} stopped: ${message}`, 'error');
+      if (canCheck(p)) useLibraryStore.getState().toast(disconnectedByUser() ? `${p.name} stopped: Soulseek was disconnected.` : `${p.name} stopped: ${message}`, 'error');
       return;
     }
     if (!wakeups.has(id)) {
@@ -1465,6 +1478,13 @@ async function finish(id: string) {
     const ids = playable.flatMap((song) => song.trackId != null ? [song.trackId] : []);
     if (!ids.length) throw new Error('The downloaded songs could not be found. Scan Music and try adding them again.');
     const playlists = await mdb.listPlaylists(profile);
+    if (!getImport(id)) return;
+    // A local deletion can race a long download or a restart. Never switch a
+    // linked import to an unrelated empty namesake or recreate it silently.
+    if (now.playlistId != null && !playlists.some(x => x.id === now.playlistId)) {
+      stopDeletedPlaylist(id);
+      return;
+    }
     // Importing the same playlist again (its link again, or its full CSV after the first part
     // from a page that showed only that) updates the playlist an earlier import of it made,
     // rather than adding a second. Another playlist that only shares its name is left alone.
@@ -1475,8 +1495,9 @@ async function finish(id: string) {
     // were deleted, or whose import was removed): there's nothing in it to lose, and a second
     // playlist of the same name would only confuse.
     const empty = playlists.find((x) => x.name === now.name && x.trackIds.length === 0)?.id;
-    const target = now.playlistId != null && playlists.some((x) => x.id === now.playlistId) ? now.playlistId : (earlier ?? empty ?? null);
-    const claimed = await mdb.playlistMadeByImport(profile, id);
+    const target = now.playlistId ?? earlier ?? empty ?? null;
+    const claimed = now.playlistId == null ? await mdb.playlistMadeByImport(profile, id) : null;
+    if (!getImport(id)) return;
     let playlistId: number | null = target;
     let offered = new Set(ids);
     if (target != null && target === now.playlistId) {
@@ -1509,9 +1530,9 @@ async function finish(id: string) {
     if (useLibraryStore.getState().activeProfile?.id === profile) await loadMusicLibrary(true);
     if (!getImport(id)?.finalizationPending) finishedWith.set(id, settled);
     const missing = now.songs.filter((s) => s.state === 'failed' || s.state === 'cancelled').length;
-    useLibraryStore.getState().toast(`${now.name} is in your music library${missing ? ` (${missing} song${missing === 1 ? '' : 's'} not found)` : ''}`, 'success');
+    if (canCheck(now)) useLibraryStore.getState().toast(`${now.name} is in your music library${missing ? ` (${missing} song${missing === 1 ? '' : 's'} not found)` : ''}`, 'success');
   } catch (e) {
-    useLibraryStore.getState().toast(`Couldn’t make the playlist: ${e instanceof Error ? e.message : String(e)}`, 'error');
+    if (canCheck(p)) useLibraryStore.getState().toast(`Couldn’t make the playlist: ${e instanceof Error ? e.message : String(e)}`, 'error');
   } finally {
     patchImport(id, () => ({ finishing: false }));
     if (finishAgain.delete(id)) void finish(id);
