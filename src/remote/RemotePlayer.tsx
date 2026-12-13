@@ -29,7 +29,7 @@ import { formatClock } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { isPlayerShortcut, playerControlTitles } from '../components/player/shortcuts';
 import { useIntroPrompt } from '../components/player/useIntroPrompt';
-import { QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
+import { AUDIO_KBPS, BITRATES, QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
@@ -70,6 +70,17 @@ function stingerText(stinger: RemoteStream['stinger']): string | null {
   return null;
 }
 
+// The server sends a single rendition without a BANDWIDTH tag. hls.js treats
+// maxBufferLength as a minimum, so a 60s floor can request 260 MB at 4K.
+// Aim for 60 MB ahead, with at least six segments and at most a minute.
+function bufferSeconds(stream: RemoteStream) {
+  const q = stream.quality;
+  if (!q) return 30;
+  const res = q.res === 'original' ? stream.qualities.find((item) => item.res !== 'original')?.res : q.res;
+  const kbps = BITRATES[res && res !== 'original' ? res : '480'][q.level] + AUDIO_KBPS;
+  return Math.max(12, Math.min(60, Math.floor(480_000 / kbps)));
+}
+
 /** Full-screen Netflix-style player for the browser app (phones, tablets and computers). */
 export default function RemotePlayer({
   who,
@@ -98,6 +109,8 @@ export default function RemotePlayer({
   const acknowledgedPosition = useRef<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [time, setTime] = useState(0);
+  const timeline = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState<number | null>(null);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [paused, setPaused] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -170,11 +183,13 @@ export default function RemotePlayer({
   }, []);
 
   /** Points `<video>` at a stream URL (native HLS on Apple WebKit; hls.js elsewhere). */
-  const attach = useCallback((url: string, startAt: number) => {
+  const attach = useCallback((source: RemoteStream, startAt: number) => {
     const el = video.current;
     if (!el) return;
+    const url = source.url;
     const seq = loadSeq.current;
     attached.current = seq;
+    setPreview(null);
     setBufferedEnd(0);
 
     const isHls = url.includes('.m3u8');
@@ -184,13 +199,13 @@ export default function RemotePlayer({
       let manifestReady = false;
       let recoveredNet = false;
       let recoveredMedia = false;
+      const ahead = bufferSeconds(source);
       const h = new Hls({
         startPosition: startAt > 0.5 ? startAt : 0,
-        maxBufferLength: 60,
-        maxMaxBufferLength: 120,
-        // Ask for the next segment while the first is still arriving, and keep phones' memory in check.
+        maxBufferLength: ahead,
+        maxMaxBufferLength: ahead,
         startFragPrefetch: true,
-        backBufferLength: 30,
+        backBufferLength: Math.min(30, ahead),
         fragLoadPolicy: {
           default: {
             maxTimeToFirstByteMs: 45_000,
@@ -293,7 +308,7 @@ export default function RemotePlayer({
           setStream(s);
           setOffset(s.offset);
           setTime(s.start - s.offset);
-          attach(s.url, Math.max(0, s.start - s.offset));
+          attach(s, Math.max(0, s.start - s.offset));
           return s;
         } catch (e) {
           if (pendingPlay.current?.operation === operation) cancelPreparation();
@@ -392,7 +407,7 @@ export default function RemotePlayer({
     setStream(s);
     setOffset(0);
     setTime(resume);
-    attach(s.url, resume);
+    attach(s, resume);
     return s;
   }
 
@@ -576,6 +591,19 @@ export default function RemotePlayer({
 
   const seekRef = useRef(seekTo);
   seekRef.current = seekTo;
+
+  // React's range onChange runs on every input. Only the native change
+  // commits a drag, avoiding a series of range requests or encoder restarts.
+  useEffect(() => {
+    const slider = timeline.current;
+    if (!slider) return;
+    const commit = () => {
+      setPreview(null);
+      seekRef.current(slider.valueAsNumber);
+    };
+    slider.addEventListener('change', commit);
+    return () => slider.removeEventListener('change', commit);
+  }, []);
 
   const changeTracks = async (next: { aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle> }) => {
     const baseChoice = choiceRef.current ?? (stream ? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle } : null);
@@ -829,10 +857,11 @@ export default function RemotePlayer({
     toggle();
   };
 
-  const progressPct = duration > 0 ? Math.min(100, (absolute / duration) * 100) : 0;
+  const shown = preview ?? absolute;
+  const progressPct = duration > 0 ? Math.min(100, (shown / duration) * 100) : 0;
   const bufferedPct = duration > 0 ? Math.min(100, ((offset + bufferedEnd) / duration) * 100) : 0;
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
-  const controlsShown = controls || paused || !!panel;
+  const controlsShown = controls || paused || !!panel || preview != null;
   const showSkip = useIntroPrompt(
     `${target.type}:${target.id}`,
     activeSkip?.kind === 'intro' ? activeSkip.start : undefined,
@@ -1216,7 +1245,7 @@ export default function RemotePlayer({
         <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-10 max-[539px]:px-3 ${chromePointer}`}>
           {/* Timeline scrubber with buffer bar & chapter ticks */}
           <div className="flex items-center gap-3">
-            <span className="w-12 text-right font-mono text-xs tabular-nums sm:w-14">{formatClock(absolute)}</span>
+            <span className="w-12 text-right font-mono text-xs tabular-nums sm:w-14">{formatClock(shown)}</span>
             <div className="group relative flex h-5 flex-1 items-center">
               <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-1.5">
                 <div className="absolute inset-y-0 left-0 bg-white/35" style={{ width: `${bufferedPct}%` }} />
@@ -1233,13 +1262,18 @@ export default function RemotePlayer({
                   )}
               </div>
               <input
+                ref={timeline}
                 type="range"
                 aria-label="Seek"
                 min={0}
                 max={Math.max(1, duration)}
                 step={0.5}
-                value={Math.min(absolute, Math.max(1, duration))}
-                onChange={(e) => seekTo(Number(e.target.value))}
+                value={Math.min(shown, Math.max(1, duration))}
+                onInput={(e) => setPreview(e.currentTarget.valueAsNumber)}
+                // A drag back to its starting point fires no change event.
+                onPointerUp={() => window.setTimeout(() => setPreview(null), 0)}
+                onPointerCancel={() => setPreview(null)}
+                onBlur={() => setPreview(null)}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               />
             </div>
@@ -1248,7 +1282,7 @@ export default function RemotePlayer({
               className="w-14 text-left font-mono text-xs tabular-nums text-nf-secondary hover:text-white"
               title="Toggle remaining time"
             >
-              {showRemaining ? `−${formatClock(Math.max(0, duration - absolute))}` : formatClock(duration)}
+              {showRemaining ? `−${formatClock(Math.max(0, duration - shown))}` : formatClock(duration)}
             </button>
           </div>
 

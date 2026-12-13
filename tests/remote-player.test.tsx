@@ -111,14 +111,43 @@ it.each([true, false])('does not date a paused browser position by the time Wi-F
   else expect(queueProgress).toHaveBeenCalledWith(expect.objectContaining({ time: 75 }), positionAt);
 });
 
-it('reloads a failed HLS playlist before giving up and releasing the stream', async () => {
+it('previews a drag without seeking the underlying stream until the value is committed', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
+    token: 'movie', url: '/movie.mp4', offset: 0, duration: 1200, title: 'Movie', start: 0,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  await screen.findByText('Movie');
+  const video = container.querySelector('video')!;
+  const seek = vi.spyOn(video, 'currentTime', 'set');
+  const slider = screen.getByRole('slider', { name: 'Seek' }) as HTMLInputElement;
+  for (const t of [150, 300, 500, 800]) fireEvent.input(slider, { target: { value: t } });
+  fireEvent.timeUpdate(video);
+  expect(slider.valueAsNumber).toBe(800);
+  expect(seek).not.toHaveBeenCalled();
+  fireEvent.change(slider);
+  expect(seek).toHaveBeenCalledOnce();
+  expect(video.currentTime).toBe(800);
+  fireEvent.input(slider, { target: { value: 420 } });
+  fireEvent.pointerCancel(slider);
+  expect(slider.valueAsNumber).toBe(800);
+  expect(seek).toHaveBeenCalledOnce();
+});
+
+it('bounds the 4K buffer and reloads a failed HLS playlist before releasing the stream', async () => {
   const { default: Hls } = await import('hls.js');
   vi.spyOn(Hls, 'isSupported').mockReturnValue(true);
   const load = vi.spyOn(Hls.prototype, 'loadSource').mockImplementation(() => {});
   vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {});
   vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
     token: 'hls', url: '/movie.m3u8', offset: 0, duration: 1200, title: 'Movie', start: 0,
-    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+    chapters: [], audioTracks: [], subTracks: [], quality: { res: 'original', level: 'high' },
+    qualities: [{ res: 'original' }, { res: '2160' }], segments: [],
   } : {});
   render(<RemotePlayer
     who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
@@ -127,6 +156,9 @@ it('reloads a failed HLS playlist before giving up and releasing the stream', as
   />);
   await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
   const hls = load.mock.contexts[0];
+  expect(hls.config.maxBufferLength).toBe(13);
+  expect(hls.config.maxMaxBufferLength).toBe(13);
+  expect(hls.config.backBufferLength).toBe(13);
   const fail = () => hls.trigger(Hls.Events.ERROR, {
     type: Hls.ErrorTypes.NETWORK_ERROR, details: Hls.ErrorDetails.MANIFEST_LOAD_ERROR,
     fatal: true, error: new Error('Failed to load manifest'),
