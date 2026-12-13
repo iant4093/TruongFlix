@@ -3,13 +3,15 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Bookmark, Film, RefreshCw, Settings2, ShieldCheck } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { playTargetFor } from '../../store/selectors';
-import { listSavedBrowseTitles, setSavedBrowseTitle } from '../../services/db';
+import { listSavedBrowseTitles, recommendationFeedback, setSavedBrowseTitle } from '../../services/db';
 import { playItem } from '../../services/player';
-import type { CatalogList, SearchResult } from '../../services/tmdb';
+import type { CatalogFilters, CatalogList, SearchResult } from '../../services/tmdb';
 import type { BrowseEntry, BrowseEpisodeSelection, SavedBrowseTitle } from '../../types/browse';
 import useCatalogFeed from '../../hooks/useCatalogFeed';
 import { cancelSourceBrowser, validateSourceUrl } from '../../services/browse';
-import Dropdown from '../common/Dropdown';
+import ExploreFilters from './ExploreFilters';
+import { Slider, useItemsPerRow } from '../home/MediaRow';
+import { tasteChanged, useDiscovery } from '../../hooks/useDiscovery';
 import Modal from '../live/LiveDialog';
 import SegmentedControl from '../common/SegmentedControl';
 import SearchField from '../common/SearchField';
@@ -18,20 +20,17 @@ import { errorMessage } from '../../lib/errors';
 import CatalogTitle from './CatalogTitle';
 import DiscoverHero from './DiscoverHero';
 import CatalogCard, { type CatalogCardActions } from './CatalogCard';
-import { BillboardSkeleton, PosterGridSkeleton, SkeletonStatus } from '../common/Skeleton';
+import { BillboardSkeleton, PosterGridSkeleton, RowSkeleton, SkeletonStatus } from '../common/Skeleton';
 import { useSectionState } from '../../lib/sectionMemory';
 import { fade } from '../../lib/motion';
+import type { FeedbackSignal } from '../../types/recommendations';
 import type { TorrentMode } from '../../types/media';
 import MusicBrowse from './music/MusicBrowse';
 
-const lists: { value: CatalogList; label: string }[] = [
-  { value: 'trending', label: 'Trending this week' }, { value: 'popular', label: 'Popular' },
-  { value: 'new', label: 'New releases' }, { value: 'top', label: 'Top rated' },
-];
-
+const EMPTY: SavedBrowseTitle[] = [];
 const GRID = 'grid grid-cols-3 gap-x-4 gap-y-7 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7';
 const titleKey = (item: SearchResult) => `${item.kind}:${item.id}`;
-const browseViews = [{ label: 'Discover', saved: false }, { label: 'Saved in Browse', saved: true }];
+type View = 'discover' | 'explore' | 'saved' | 'ratings';
 // A save can outlive the Browse view. Reopening must read after it settles.
 const pendingSaves = new Map<number, Promise<void>>();
 
@@ -61,7 +60,7 @@ function BrowseCatalog({ profileId }: { profileId: number }) {
   }, []);
   const choose = (next: BrowseKind) => {
     // Music has its own layout: move to it (and back) from the top of the page.
-    if ((next === 'music') !== (kind === 'music')) window.scrollTo({ top: 0, behavior: 'instant' });
+    if (next !== kind) window.scrollTo({ top: 0, behavior: 'instant' });
     setKind(next);
   };
   const kindControl = <SegmentedControl ariaLabel="Browse" value={kind} onChange={choose}
@@ -83,27 +82,64 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   const blocked = useLibraryStore((s) => s.blockedDownloads);
   const browseEntry = useLibraryStore((s) => s.browseEntry);
   // Coming back to Browse returns to the same list, search and view.
-  const [list, setList] = useSectionState<CatalogList>('list', 'trending');
+  const movies = useSectionState<CatalogList>('movieList', 'trending');
+  const shows = useSectionState<CatalogList>('tvList', 'trending');
+  const [list, setList] = kind === 'movie' ? movies : shows;
   const [query, setQuery] = useSectionState('query', '');
-  const [savedOnly, setSavedOnly] = useSectionState('saved', false);
+  const [view, setView] = useSectionState<View>('videoView', 'discover');
+  const [savedRetry, setSavedRetry] = useState(0);
+  const ratings = view === 'ratings';
+  const savedOnly = view === 'saved';
+  const collection = ratings || savedOnly;
+  const [feedback, setFeedback] = useState<FeedbackSignal[]>([]);
+  const [ratingsError, setRatingsError] = useState('');
+  useEffect(() => {
+    if (!ratings) return;
+    let active = true;
+    let version = 0;
+    const load = async () => {
+      const current = ++version;
+      setRatingsError('');
+      try {
+        const entries = await recommendationFeedback(profileId);
+        if (active && current === version) setFeedback(entries);
+      } catch {
+        if (active && current === version) setRatingsError('Could not load your ratings.');
+      }
+    };
+    void load();
+    window.addEventListener(tasteChanged, load);
+    return () => { active = false; window.removeEventListener(tasteChanged, load); };
+  }, [ratings, profileId, savedRetry]);
+  const labels = useMemo(() => new Map(feedback.map(({ item, value }) => [titleKey(item),
+    { love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' }[value]])), [feedback]);
+  const searching = !!query.trim();
+  const home = view === 'discover' && !searching;
+  const movieFilters = useSectionState<CatalogFilters>('movieFilters', {});
+  const tvFilters = useSectionState<CatalogFilters>('tvFilters', {});
+  const [filters, setFilters] = kind === 'movie' ? movieFilters : tvFilters;
+  const perPage = useItemsPerRow() + 1;
   const [savedTitles, setSavedTitles] = useState<SavedBrowseTitle[] | null>(null);
   const [savedError, setSavedError] = useState('');
-  const [savedRetry, setSavedRetry] = useState(0);
   const [saving, setSaving] = useState(false);
   const [selected, setSelected] = useState<(BrowseEntry & { autoRun?: TorrentMode }) | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
   const sentinel = useRef<HTMLDivElement>(null);
   const canDiscover = !!settings.tmdb_api_key;
-  const feed = useCatalogFeed(kind, list, savedOnly ? '' : query, settings.tmdb_api_key, profileId, !savedOnly);
+  const feed = useCatalogFeed(kind, list, collection ? '' : query, settings.tmdb_api_key, profileId, !collection && !home,
+    !searching && Object.keys(filters).length ? filters : undefined);
+  const discovery = useDiscovery(kind, home && canDiscover, savedTitles ?? (savedError ? EMPTY : null));
+  const picks = discovery.rows[0]?.items ?? [];
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const data: SavedBrowseTitle[] = savedOnly ? (savedTitles ?? []).filter((item) => item.title.toLocaleLowerCase().includes(normalizedQuery)) : feed.items;
-  const loading = savedOnly ? savedTitles === null && !savedError : feed.loading;
-  const stale = !savedOnly && feed.stale;
-  const error = savedOnly ? savedError : feed.error;
-  const isSaved = (item: SearchResult, selection?: BrowseEpisodeSelection) => savedTitles?.some((entry) =>
-    titleKey(entry) === titleKey(item) && (!selection || (
-      entry.selection?.season === selection.season && entry.selection?.episode === selection.episode
-    ))) ?? false;
+  const data: SavedBrowseTitle[] = collection ? (ratings ? feedback.map(f => f.item) : savedTitles ?? []).filter((item) => item.title.toLocaleLowerCase().includes(normalizedQuery)) : home ? picks : feed.items;
+  const loading = ratings ? false : savedOnly ? savedTitles === null && !savedError : home ? discovery.loading : feed.loading;
+  const stale = !home && !collection && feed.stale;
+  const error = ratings ? ratingsError : savedOnly ? savedError : home ? discovery.failed ? 'Could not refresh recommendations.' : '' : feed.error;
+  const savedById = useMemo(() => new Map(savedTitles?.map(i => [titleKey(i), i])), [savedTitles]);
+  const isSaved = (item: SearchResult, selection?: BrowseEpisodeSelection) => {
+    const saved = savedById.get(titleKey(item));
+    return !!saved && (!selection || (saved.selection?.season === selection.season && saved.selection?.episode === selection.episode));
+  };
 
   useEffect(() => {
     let active = true;
@@ -141,7 +177,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
     }
   };
 
-  useEffect(() => { setSelected(null); }, [kind, list, query, savedOnly]);
+  useEffect(() => { setSelected(null); }, [kind, list, query, view]);
   useEffect(() => {
     if (!browseEntry) return;
     setSelected(browseEntry);
@@ -149,27 +185,27 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   }, [browseEntry]);
   useEffect(() => {
     const target = sentinel.current;
-    if (!target || savedOnly || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
+    if (!target || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) feed.loadMore();
     }, { rootMargin: '0px 0px 320px 0px' });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [savedOnly, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
+  }, [home, collection, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
   useEffect(() => () => cancelSourceBrowser(), []);
 
-  const visibleFeed = savedOnly || canDiscover;
-  const searching = !!query.trim();
+  const visibleFeed = collection || canDiscover;
   // The billboard stays put between Discover and Saved (Saved shows its own titles when it can),
   // so the controls below it never jump. It only gives way to search results.
-  const discoverFeatured = !savedOnly && canDiscover && !searching ? feed.items.filter((item) => item.backdrop).slice(0, 5) : [];
+  const discoverFeatured = home && canDiscover ? data.filter((item) => item.backdrop).slice(0, 5) : [];
   const lastFeatured = useRef<SearchResult[]>([]);
   if (discoverFeatured.length) lastFeatured.current = discoverFeatured;
   const savedFeatured = savedOnly ? (savedTitles ?? []).filter((item) => item.backdrop).slice(0, 5) : [];
   const featured = searching ? [] : savedOnly ? (savedFeatured.length ? savedFeatured : lastFeatured.current) : discoverFeatured;
-  const heroLoading = !featured.length && !savedOnly && canDiscover && !searching && feed.loading && !feed.items.length;
+  const heroLoading = !featured.length && home && canDiscover && loading && !data.length;
   const hasHero = featured.length > 0 || heroLoading;
   const heroKey = featured.map(titleKey).join(',');
+  const selectedRow = home && selected ? discovery.rows.find(row => row.items.some(item => titleKey(item) === titleKey(selected.item))) : undefined;
   const firstLoad = visibleFeed && loading && !data.length;
   const toggleSaveRef = useRef(toggleSave);
   toggleSaveRef.current = toggleSave;
@@ -183,24 +219,25 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
     {hasHero && <div className="relative">
       <AnimatePresence initial={false} mode="popLayout">
         <motion.div key={heroLoading ? 'loading' : heroKey} variants={fade} initial="initial" animate="animate" exit="exit" className="w-full">
-          {heroLoading ? <BillboardSkeleton /> : <DiscoverHero
+          {heroLoading ? <BillboardSkeleton browse /> : <DiscoverHero
             key={`${profileId}:${heroKey}`}
             titles={featured}
+            reasons={home ? discovery.rows[0]?.reasons : undefined}
             blocked={!!selected || sourceOpen}
             onSelect={(item) => setSelected({ item })}
           />}
         </motion.div>
       </AnimatePresence>
     </div>}
-    <section className={`relative z-10 flow-root px-[4%] ${hasHero ? '-mt-32' : 'pt-[108px]'}`}>
+    <section className={`relative z-10 flow-root px-[4%] ${hasHero ? '-mt-24' : 'pt-[108px]'}`}>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <h2 className="text-3xl font-bold">Browse</h2>
-          <SegmentedControl ariaLabel="Browse view" size="sm" value={savedOnly}
-            options={browseViews.map(({ label, saved }) => ({ value: saved, label, icon: saved ? <Bookmark aria-hidden="true" className="h-4 w-4" /> : undefined }))}
-            onChange={(saved) => {
-              if (savedOnly !== saved) { setSavedOnly(saved); setQuery(''); }
-            }} />
+          <SegmentedControl<View> ariaLabel="Browse view" size="sm" value={view}
+            options={[{ label: 'Discover', value: 'discover' }, { label: 'Explore', value: 'explore' },
+              { label: 'Your ratings', value: 'ratings' },
+              { label: 'Saved in Browse', value: 'saved', icon: <Bookmark aria-hidden="true" className="h-4 w-4" /> }]}
+            onChange={(next) => { setView(next); setQuery(''); }} />
         </div>
         <button className="nf-btn-ghost text-sm" onClick={() => setSourceOpen(true)}><ShieldCheck className="h-4 w-4" />{settings.browse_source_url ? 'Source settings' : 'Add torrent source'}<Settings2 className="h-4 w-4" /></button>
       </div>
@@ -210,16 +247,28 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
         <button className="nf-btn-red" onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'ratings')}>Connect TMDB</button>
       </div>}
       {visibleFeed && <div className="mb-7 flex min-h-[46px] flex-wrap items-center gap-4">
-        {savedOnly ? <p className="text-sm text-white/55">Movies and TV shows saved from Browse.</p> : <>
-          {kindControl}
-          <Dropdown value={list} options={lists} onChange={setList} ariaLabel="Browse list" />
-        </>}
-        <SearchField className="ml-auto min-w-[220px]" inputClassName="w-60 scroll-mt-24" ariaLabel="Search titles to browse" value={query} onChange={setQuery} placeholder={savedOnly ? 'Search saved titles' : kind === 'movie' ? 'Search movies' : 'Search TV shows'} />
+        {ratings ? <p className="text-sm text-white/60">Open a title to change or remove your rating.</p> : savedOnly ? <p className="text-sm text-white/55">Movies and TV shows saved from Browse.</p> : kindControl}
+        <SearchField className="ml-auto min-w-[220px]" inputClassName="w-60 scroll-mt-24" ariaLabel="Search titles to browse" value={query} onChange={setQuery} placeholder={ratings ? 'Search your ratings' : savedOnly ? 'Search saved titles' : kind === 'movie' ? 'Search movies' : 'Search TV shows'} />
       </div>}
-      {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!savedOnly && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={savedOnly ? () => setSavedRetry((value) => value + 1) : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
+      {view === 'explore' && !searching && canDiscover && <ExploreFilters kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList} />}
+      {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
       {firstLoad
-        ? <SkeletonStatus label="Loading titles…"><PosterGridSkeleton count={14} className={GRID} /></SkeletonStatus>
-        : <div aria-busy={stale || undefined} className={`${GRID} transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
+        ? <SkeletonStatus label="Loading titles…">{home ? <div className="-mx-[4.348%]"><RowSkeleton perPage={perPage} shape="portrait" /></div> : <PosterGridSkeleton count={14} className={GRID} />}</SkeletonStatus>
+        : home && visibleFeed ? (
+          <div className="-mx-[4.348%]">
+            {discovery.rows.map(row => (
+              <Slider key={kind + row.title + row.items[0].id} title={row.title} count={row.items.length} perPage={perPage}
+                itemKey={i => titleKey(row.items[i])} renderItem={i => {
+                  const item = row.items[i];
+                  const owned = ownedByTmdb.get(titleKey(item));
+                  const date = upcomingDate(item.releaseDate);
+                  const meta = [date ? 'Coming ' + date : item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ');
+                  return <CatalogCard item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)}
+                    actions={savedTitles ? cardActions : { ...cardActions, onToggleSave: undefined }} />;
+                }} />
+            ))}
+          </div>
+        ) : <div aria-busy={stale || undefined} className={`${GRID} transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
           {visibleFeed && data.map((item) => {
             const owned = ownedByTmdb.get(`${item.kind}:${item.id}`);
             const selection = savedOnly ? item.selection : undefined;
@@ -229,18 +278,18 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
             return <CatalogCard key={titleKey(item)} item={item} selection={selection} owned={owned} inLibrary={inLibrary}
               resume={target ? (target.startTime > 0 ? 'Resume' : 'Play') : undefined}
               saved={isSaved(item, selection)}
-              meta={selection ? `Season ${selection.season} · Episode ${selection.episode}` : `${releaseDate ? `Coming ${releaseDate}` : item.year ?? 'Coming soon'} · ${item.kind === 'movie' ? 'Movie' : 'TV show'}`}
+              meta={ratings ? labels.get(titleKey(item)) ?? '' : selection ? `Season ${selection.season} · Episode ${selection.episode}` : `${releaseDate ? `Coming ${releaseDate}` : item.year ?? 'Coming soon'} · ${item.kind === 'movie' ? 'Movie' : 'TV show'}`}
               actions={savedTitles ? cardActions : { ...cardActions, onToggleSave: undefined }} />;
           })}
         </div>}
       {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
       {visibleFeed && !loading && !stale && !error && !data.length && <div className="py-20 text-center text-white/50">
         {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
-        {savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : 'No titles found.'}
+        {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : 'No titles found.'}
       </div>}
-      {!savedOnly && <div ref={sentinel} aria-hidden="true" className="h-1" />}
+      {!home && !collection && <div ref={sentinel} aria-hidden="true" className="h-1" />}
     </section>
-    {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} initialEpisode={selected.episode} autoRun={selected.autoRun} suspended={sourceOpen}
+    {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialEpisode={selected.episode} autoRun={selected.autoRun} suspended={sourceOpen}
       save={{ isSaved: (selection) => isSaved(selected.item, selection), pending: savedTitles === null || saving, onToggle: (item, selection) => void toggleSave(item, selection) }}
       onClose={() => setSelected(null)} onSource={() => setSourceOpen(true)} />}
     {sourceOpen && <SourceSettings onClose={() => setSourceOpen(false)} />}

@@ -23,9 +23,9 @@ export function SkeletonStatus({ label, children, className = '' }: { label: str
 }
 
 /** The billboard's exact footprint: title, meta line, overview and two buttons. */
-export function BillboardSkeleton() {
+export function BillboardSkeleton({ browse = false }: { browse?: boolean }) {
   return (
-    <section aria-hidden="true" className="nf-billboard bg-[radial-gradient(ellipse_at_top_left,rgba(255,255,255,0.06),transparent_60%)]">
+    <section aria-hidden="true" className={`nf-billboard ${browse ? 'browse-hero' : ''} bg-[radial-gradient(ellipse_at_top_left,rgba(255,255,255,0.06),transparent_60%)]`}>
       <div className="nf-billboard-copy w-[40%]">
         <Bone tone="soft" className="h-[clamp(2.2rem,4.6vw,4.5rem)] w-4/5 rounded" />
         <Bone tone="soft" className="h-4 w-1/2 rounded" />

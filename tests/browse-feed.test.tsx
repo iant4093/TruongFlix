@@ -7,7 +7,7 @@ import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { Profile } from '../src/types/media';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
-vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn() }));
+vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn() }));
 vi.mock('../src/services/browse', () => ({ cancelSourceBrowser: vi.fn(), validateSourceUrl: vi.fn(), quickTorrent: vi.fn(), browseSource: vi.fn() }));
 let counter = 0;
 class Observer {
@@ -35,6 +35,7 @@ it('loads the next page once at the bottom and stops at the last page', async ()
   vi.mocked(getCatalog).mockResolvedValueOnce({ items: [title(1)], pages: 2 })
     .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 1' });
   const bottom = await sentinel();
   act(() => { bottom.enter(); bottom.enter(); bottom.enter(); });
@@ -52,6 +53,7 @@ it('keeps loaded cards after an error and retries the failed page without skippi
   vi.mocked(getCatalog).mockResolvedValueOnce({ items: [title(1)], pages: 3 })
     .mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({ items: [title(2)], pages: 3 });
   render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 1' });
   const bottom = await sentinel(); act(() => bottom.enter());
   await screen.findByRole('alert');
@@ -68,6 +70,7 @@ it('ignores an old page response after the search changes', async () => {
     .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
     .mockResolvedValueOnce({ items: [title(4, 'New search')], pages: 1 });
   render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 1' });
   const bottom = await sentinel(); act(() => bottom.enter());
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'new query' } });
@@ -80,6 +83,7 @@ it('ignores an old page response after the search changes', async () => {
 it('stops automatic requests when the API returns an empty page', async () => {
   vi.mocked(getCatalog).mockResolvedValueOnce({ items: [title(1)], pages: 20 }).mockResolvedValueOnce({ items: [], pages: 20 });
   render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 1' });
   const bottom = await sentinel(); act(() => bottom.enter());
   await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
@@ -90,10 +94,12 @@ it('keeps the last cached first page visible if refreshing it fails', async () =
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
   vi.mocked(getCatalog).mockResolvedValueOnce({ items: [title(1)], pages: 1 }).mockRejectedValueOnce(new Error('Offline'));
   const first = render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 1' });
   first.unmount();
   clock.mockReturnValue(1_000 + 16 * 60_000);
   render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('alert');
   expect(screen.getByRole('button', { name: 'View Title 1' })).toBeTruthy();
   expect(screen.getByText(/Showing cached titles/)).toBeTruthy();

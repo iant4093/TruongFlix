@@ -1,3 +1,5 @@
+import TasteButtons from '../browse/TasteButtons';
+import { libraryTitle } from '../../hooks/useDiscovery';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import Dialog from '../common/Dialog';
@@ -460,6 +462,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             <TechBadges tech={versionRow ?? item.tech} size="md" />
           </div>
 
+          {item.tmdbId != null && item.tmdbId > 0 && <TasteButtons item={libraryTitle(item)} />}
           {item.versions.length > 1 && (
             <div className="flex items-center gap-3 text-sm">
               <span className="text-nf-muted">Version</span>

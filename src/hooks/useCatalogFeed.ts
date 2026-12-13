@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCatalog, type CatalogList, type SearchResult } from '../services/tmdb';
+import { getCatalog, type CatalogFilters, type CatalogList, type SearchResult } from '../services/tmdb';
 import { errorMessage } from '../lib/errors';
 
 type Page = Awaited<ReturnType<typeof getCatalog>>;
@@ -12,11 +12,12 @@ interface Cursor { scope: string; page: number; pages: number; pending: boolean;
 
 const dedupe = (items: SearchResult[]) => [...new Map(items.map((item) => [`${item.kind}:${item.id}`, item])).values()];
 
-export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, query: string, apiKey: string, profileId: number | undefined, allowed: boolean) {
-  const scope = JSON.stringify([kind, list, query.trim().toLowerCase(), profileId, allowed]);
+export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, query: string, apiKey: string, profileId: number | undefined, allowed: boolean, filters?: CatalogFilters) {
+  const filterKey = JSON.stringify(filters);
+  const scope = JSON.stringify([kind, list, query.trim().toLowerCase(), profileId, allowed, filterKey]);
   const cursor = useRef<Cursor | null>(null);
   const [feed, setFeed] = useState<Feed>({ scope: '', items: [], page: 0, pages: 1, loading: true, error: '', stale: false });
-  const pageKey = useCallback((page: number) => JSON.stringify([kind, list, query.trim().toLowerCase(), page]), [kind, list, query]);
+  const pageKey = useCallback((page: number) => JSON.stringify([kind, list, query.trim().toLowerCase(), page, filterKey]), [kind, list, query, filterKey]);
   const load = useCallback(async (page: number, force = false) => {
     const current = cursor.current;
     if (!allowed || !apiKey || !current || current.scope !== scope || current.pending) return;
@@ -25,7 +26,7 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
     try {
       const key = pageKey(page);
       const saved = cache.get(key);
-      const result = !force && saved && Date.now() - saved.time < FRESH_MS ? saved : await getCatalog(kind, list, page, query);
+      const result = !force && saved && Date.now() - saved.time < FRESH_MS ? saved : filters ? await getCatalog(kind, list, page, query, filters) : await getCatalog(kind, list, page, query);
       if (cursor.current !== current) return;
       cache.set(key, { ...result, time: result === saved ? saved.time : Date.now() });
       if (cache.size > 30) cache.delete(cache.keys().next().value!);
@@ -40,7 +41,7 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       // Never leave the previous list's titles up under an error for this one.
       setFeed((f) => ({ ...f, scope, items: f.stale ? [] : f.items, loading: false, error: errorMessage(e), stale: false }));
     } finally { if (cursor.current === current) current.pending = false; }
-  }, [kind, list, query, apiKey, scope, allowed, pageKey]);
+  }, [kind, list, query, apiKey, scope, allowed, pageKey, filters]);
   useEffect(() => {
     if (cacheKey !== apiKey) { cache.clear(); cacheKey = apiKey; }
     const current: Cursor = { scope, page: 0, pages: 1, pending: false, failedPage: 0 };

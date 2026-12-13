@@ -1,3 +1,4 @@
+import TasteButtons from './TasteButtons';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bookmark } from 'lucide-react';
@@ -23,9 +24,10 @@ import { errorMessage } from '../../lib/errors';
 import { focusAndReveal, reveal } from '../../lib/scroll';
 import Spinner from '../common/Spinner';
 
-export default function CatalogTitle({ item, initialEpisode, autoRun, onClose, onSource, suspended = false, save }: {
+export default function CatalogTitle({ item, reason, initialEpisode, autoRun, onClose, onSource, suspended = false, save }: {
   item: SearchResult;
   initialEpisode?: BrowseEpisodeSelection;
+  reason?: string;
   /** Start this quick action (1080p) as soon as the title is ready, e.g. from a hover card. */
   autoRun?: TorrentMode;
   onClose: () => void;
@@ -269,6 +271,8 @@ export default function CatalogTitle({ item, initialEpisode, autoRun, onClose, o
             {!!detail?.runtime && <span>{formatRuntime(detail.runtime)}{item.kind === 'tv' ? ' / episode' : ''}</span>}
             {!!detail?.seasons.length && <span>{detail.seasons.length} Season{detail.seasons.length === 1 ? '' : 's'}</span>}
           </div>
+          {reason && <p className="text-sm font-medium text-nf-secondary">{reason}</p>}
+          <TasteButtons item={detail ?? item} />
           {detail?.tagline && <p className="text-base italic text-white/70">{detail.tagline}</p>}
           <p className="text-[15px] leading-relaxed text-white">{detail?.overview || item.overview || 'No synopsis available.'}</p>
         </div>

@@ -11,8 +11,9 @@ import { billboardCopy } from '../../lib/motion';
 type BillboardDetails = Pick<MediaItem, 'title' | 'logo' | 'year' | 'kind' | 'seasonCount' | 'overview' | 'imdbRating' | 'rtScore' | 'metacritic'>
   & Partial<Pick<MediaItem, 'tech'>>;
 
-export default function BillboardCopy({ item, trailerActive, onInfo, play, copyRef, logoPending }: {
+export default function BillboardCopy({ item, trailerActive, onInfo, play, copyRef, logoPending, reason }: {
   item: BillboardDetails;
+  reason?: string;
   trailerActive: boolean;
   onInfo: () => void;
   play?: { resume: boolean; onClick: () => void };
@@ -34,6 +35,10 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
       animate="animate"
       className="nf-billboard-copy"
     >
+      {reason && !trailerActive && <div className="text-shadow flex min-w-0 items-center gap-2 text-sm font-semibold text-white/90">
+        <span aria-hidden className="h-4 w-1 shrink-0 rounded-full bg-nf-red" />
+        <span className="truncate">{reason}</span>
+      </div>}
       {logoPending ? (
         <>
           <h1 className="sr-only">{item.title}</h1>

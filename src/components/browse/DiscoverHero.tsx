@@ -15,8 +15,9 @@ const ARTWORK_DURATION = 12_000;
 const TRAILER_LOAD_LIMIT = 45_000;
 const navButton = 'flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-black/35 hover:bg-white/15';
 
-export default function DiscoverHero({ titles, blocked, onSelect }: {
+export default function DiscoverHero({ titles, blocked, onSelect, reasons }: {
   titles: SearchResult[];
+  reasons?: Record<number, string>;
   blocked: boolean;
   onSelect: (item: SearchResult) => void;
 }) {
@@ -30,8 +31,8 @@ export default function DiscoverHero({ titles, blocked, onSelect }: {
   const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
 
   return (
-    <section aria-label="Featured titles" className="nf-billboard">
-      <FeaturedSlide key={`${item.kind}:${item.id}`} item={item} blocked={blocked}
+    <section aria-label="Featured titles" className="nf-billboard browse-hero">
+      <FeaturedSlide key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
         multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
       {count > 1 && (
         <div className="nf-billboard-controls bottom-[calc(32%+3.5rem)] right-[4%] gap-2" role="group" aria-label="Featured title controls">
@@ -47,8 +48,9 @@ export default function DiscoverHero({ titles, blocked, onSelect }: {
   );
 }
 
-function FeaturedSlide({ item, blocked, multiple, rotating, move, onSelect }: {
+function FeaturedSlide({ item, reason, blocked, multiple, rotating, move, onSelect }: {
   item: SearchResult;
+  reason?: string;
   blocked: boolean;
   multiple: boolean;
   rotating: boolean;
@@ -84,8 +86,10 @@ function FeaturedSlide({ item, blocked, multiple, rotating, move, onSelect }: {
   useEffect(() => {
     if (owned || !tmdbKey) return;
     let alive = true;
+    // Cached artwork and text are usable while an offline detail request retries.
+    const timer = window.setTimeout(() => setDetailFailed(true), 900);
     void getCatalogDetail(item).then((data) => { if (alive) setDetail(data); }).catch(() => { if (alive) setDetailFailed(true); });
-    return () => { alive = false; };
+    return () => { alive = false; window.clearTimeout(timer); };
   }, [item, owned, tmdbKey]);
 
   useEffect(() => {
@@ -104,6 +108,7 @@ function FeaturedSlide({ item, blocked, multiple, rotating, move, onSelect }: {
       <BillboardMedia title={metadata.title} backdrop={metadata.backdrop ?? item.backdrop} trailer={trailer} />
       <BillboardCopy
         copyRef={titleActions}
+        reason={reason}
         item={metadata}
         trailerActive={trailer.active}
         onInfo={() => onSelect(item)}

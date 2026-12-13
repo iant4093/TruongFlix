@@ -506,3 +506,17 @@ it('loads the saved list after a save that was pending when Browse closed', asyn
     scrollTo.mockRestore();
   }
 });
+
+it('lets a profile undo a hidden recommendation from Your ratings', async () => {
+  const db = await import('../src/services/db');
+  vi.mocked(db.recommendationFeedback).mockResolvedValueOnce([{ item, value: 'hide' }]).mockResolvedValue([]);
+  vi.mocked(db.titleFeedback).mockResolvedValue('hide');
+  vi.mocked(db.setRecommendationFeedback).mockResolvedValue(undefined);
+  render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Your ratings' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
+  const undo = await screen.findByRole('button', { name: 'Not interested', pressed: true });
+  fireEvent.click(undo);
+  await waitFor(() => expect(db.setRecommendationFeedback).toHaveBeenCalledWith(1, expect.objectContaining({ id: item.id }), null));
+  await screen.findByText('Rate a movie or show to personalize Discover.');
+});
