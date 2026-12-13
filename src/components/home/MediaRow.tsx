@@ -38,7 +38,7 @@ interface SliderProps {
 /** Netflix carousel: page-at-a-time sliding with hover chevrons and page indicators. */
 export const Slider = memo(function Slider({ title, count, perPage, renderItem, itemKey }: SliderProps) {
   // Each row keeps its page when you leave the section and come back.
-  const [start, setStart] = useSectionState(`row:${title}`, 0);
+  const [savedStart, setStart] = useSectionState(`row:${title}`, 0);
   const track = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
   /** Card to focus once the page has moved (keyboard paging), or null. */
@@ -46,18 +46,23 @@ export const Slider = memo(function Slider({ title, count, perPage, renderItem, 
   const setHover = useLibraryStore((s) => s.setHover);
   const pages = Math.max(1, Math.ceil(count / perPage));
   const maxStart = Math.max(0, count - perPage);
-  const page = start >= maxStart && count > perPage ? pages - 1 : Math.floor(start / perPage);
+  const start = Math.min(savedStart, maxStart);
+  const page = Math.ceil(start / perPage);
+  // Keep both ends of a one-page slide mounted. Offset the track by the omitted
+  // cards so its transform can still animate between absolute page positions.
+  const first = Math.max(0, start - perPage);
+  const end = Math.min(count, start + perPage * 2);
 
   useEffect(() => {
-    if (start > maxStart) setStart(maxStart);
-  }, [start, maxStart]);
+    if (savedStart > maxStart) setStart(maxStart);
+  }, [savedStart, maxStart]);
 
   useLayoutEffect(() => {
     const index = focusIndex.current;
     if (index == null) return;
     focusIndex.current = null;
-    track.current?.children[index]?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
-  }, [start]);
+    track.current?.children[index - first]?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+  }, [start, first]);
 
   const go = (dir: 1 | -1, focus: number | null) => {
     setHover(null);
@@ -94,7 +99,9 @@ export const Slider = memo(function Slider({ title, count, perPage, renderItem, 
         <h2 className="nf-row-title">{title}</h2>
         {pages > 1 && (
           <div className="flex gap-[2px] opacity-0 transition-opacity duration-300 group-hover/row:opacity-100">
-            {Array.from({ length: pages }, (_, i) => (
+            {pages > 16 ? (
+              <span className="text-xs tabular-nums text-nf-secondary">{page + 1} / {pages}</span>
+            ) : Array.from({ length: pages }, (_, i) => (
               <span key={i} className={`h-[2px] w-3 ${i === page ? 'bg-[#aaa]' : 'bg-[#4d4d4d]'}`} />
             ))}
           </div>
@@ -106,15 +113,17 @@ export const Slider = memo(function Slider({ title, count, perPage, renderItem, 
         <div className="-my-2 overflow-hidden px-[4%] py-2">
           <div
             ref={track}
-            className="flex transition-transform duration-[750ms] ease-[cubic-bezier(0.5,0,0.1,1)] motion-reduce:transition-none"
-            style={{ transform: `translate3d(${-(start / perPage) * 100}%,0,0)` }}
+            className="flex transition-[transform] duration-[750ms] ease-[cubic-bezier(0.5,0,0.1,1)] motion-reduce:transition-none"
+            style={{ translate: `${(first / perPage) * 100}%`, transform: `translate3d(${-(start / perPage) * 100}%,0,0)` }}
           >
-            {Array.from({ length: count }, (_, i) => (
-              <div key={itemKey(i)} {...(i < start || i >= start + perPage ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
-                {/* Only the visible page and its neighbours mount; off-screen slots stay empty. */}
-                {i >= start - perPage && i < start + perPage * 2 ? renderItem(i) : null}
-              </div>
-            ))}
+            {Array.from({ length: end - first }, (_, offset) => {
+              const i = first + offset;
+              return (
+                <div key={itemKey(i)} {...(i < start || i >= start + perPage ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
+                  {renderItem(i)}
+                </div>
+              );
+            })}
           </div>
         </div>
 
