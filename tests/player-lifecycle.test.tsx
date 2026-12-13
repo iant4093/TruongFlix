@@ -2,13 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import PlayerScreen from '../src/components/player/PlayerScreen';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import { autoAdvance, closeBuiltin, dismissPrompt, retuneLive } from '../src/services/player';
+import { autoAdvance, closeBuiltin, dismissPrompt, playerCommand, playerSet, retuneLive } from '../src/services/player';
 import type { BuiltinPlayerState, PlayerSession } from '../src/types/media';
 import { useLiveStore } from '../src/services/live';
 import { movie } from './fixtures';
 
 vi.mock('../src/services/player', () => ({
-  autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(), noteUserActivity: vi.fn(),
+  playerSet: vi.fn(), playerCommand: vi.fn(), autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(), noteUserActivity: vi.fn(),
   retuneLive: vi.fn(), stopForSleep: () => false,
 }));
 vi.mock('../src/services/frames', () => ({ cancelFrames: vi.fn(), extractFrames: vi.fn(async () => {}), coarseToFine: () => [] }));
@@ -54,6 +54,7 @@ it('hides an ignored intro prompt and brings it back with the player controls', 
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(intro()).toBeNull();
+  expect(playerSet).toHaveBeenLastCalledWith('sub-margin-y', 54);
   fireEvent.mouseMove(screen.getByRole('button', { name: 'Pause (Space)' }));
   expect(intro()).toBeTruthy();
 });
@@ -145,4 +146,30 @@ it('lets a focused VOD prompt button receive Space without resuming playback', (
   expect(fireEvent.keyDown(back, { key: ' ', code: 'Space' })).toBe(true);
   expect(dismissPrompt).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'Play (Space)' })).toBeNull();
+});
+
+it('keeps the latest seek visible through stale time updates and releases a failed seek', () => {
+  const tick = (time: number) => useLibraryStore.setState({
+    playerMini: false, playerState: { loaded: true, time, duration: 100 } as BuiltinPlayerState,
+  });
+  tick(10);
+  render(<PlayerScreen />);
+  const slider = screen.getByRole('slider', { name: 'Seek' });
+  slider.setPointerCapture = vi.fn();
+  slider.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+  const click = (clientX: number) => {
+    for (const type of ['pointerdown', 'pointerup']) fireEvent(slider, new MouseEvent(type, { bubbles: true, clientX }));
+  };
+  click(70);
+  expect(playerCommand).toHaveBeenCalledWith('seek', '70.00', 'absolute+exact');
+  expect(slider.getAttribute('aria-valuenow')).toBe('70');
+  click(30);
+  act(() => tick(70));
+  expect(slider.getAttribute('aria-valuenow')).toBe('30');
+  act(() => tick(30));
+  act(() => tick(32));
+  expect(slider.getAttribute('aria-valuenow')).toBe('32');
+  click(90);
+  act(() => vi.advanceTimersByTime(3100));
+  expect(slider.getAttribute('aria-valuenow')).toBe('32');
 });

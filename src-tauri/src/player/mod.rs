@@ -261,7 +261,9 @@ fn create_core(api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: O
             ("sub-font", "Segoe UI Semibold"),
         ]
     } else {
-        &[("vo", "libmpv"), ("sub-font", "Helvetica Neue"), ("cscale", "bilinear")]
+        // The embedded OpenGL renderer clips or drops glyphs in its separate overlay pass.
+        // Composite subtitles with the video while keeping output-resolution text and Dolby Vision.
+        &[("vo", "libmpv"), ("sub-font", "Helvetica Neue"), ("cscale", "bilinear"), ("blend-subtitles", "yes")]
     };
     let options: &[(&str, &str)] = &[
         ("hwdec", "auto-safe"),

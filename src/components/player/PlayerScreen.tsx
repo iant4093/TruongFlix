@@ -303,9 +303,10 @@ function Scrubber({
       onPointerLeave={() => setHover(null)}
       onPointerDown={(e) => {
         e.stopPropagation();
-        (e.target as HTMLElement).setPointerCapture(e.pointerId);
+        e.currentTarget.setPointerCapture(e.pointerId);
         setDrag(ratioAt(e.clientX));
       }}
+      onPointerCancel={() => setDrag(null)}
       onPointerUp={(e) => {
         if (drag == null) return;
         const r = ratioAt(e.clientX);
@@ -980,7 +981,20 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const loading = !state?.loaded || state.buffering || (state.seeking && !state.paused) || (state.idle && !state.paused && !state.eof);
   const time = state?.time ?? 0;
   const duration = state?.duration ?? 0;
-  const remaining = duration ? Math.max(0, duration - time) : 0;
+  // A seek command returns before the decoder reports the new timestamp. Keep
+  // this visual only so the old playback position is still saved if seeking fails.
+  const [seek, setSeek] = useState<{ target: number; load: PlayerSession } | null>(null);
+  const pending = seek?.load === session ? seek.target : null;
+  useEffect(() => {
+    if (!seek) return;
+    const timeout = window.setTimeout(() => setSeek(null), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [seek]);
+  useEffect(() => {
+    if (seek && (pending == null || (!state?.seeking && Math.abs(time - pending) < 1))) setSeek(null);
+  }, [seek, pending, time, state?.seeking]);
+  const shownTime = pending ?? time;
+  const remaining = duration ? Math.max(0, duration - shownTime) : 0;
   const isHdr = state?.gamma === 'pq' || state?.gamma === 'hlg';
 
   const skippable: Segment | undefined = state?.loaded
@@ -1037,6 +1051,24 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     };
   }, [poke]);
   const controlsShown = visible || !!panel || !state?.loaded;
+  useEffect(() => {
+    if (!state?.loaded) return;
+    // mpv measures text margins in a virtual 720px frame.
+    const update = () => void playerSet('sub-margin-y', controlsShown
+      ? Math.max(54, Math.min(200, Math.ceil(130 * 720 / window.innerHeight))) : 54);
+    update();
+    if (!controlsShown) return;
+    let timer: number;
+    const resize = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(update, 120);
+    };
+    window.addEventListener('resize', resize);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', resize);
+    };
+  }, [controlsShown, state?.loaded, session.loadId]);
   const showSkip = useIntroPrompt(
     session.loadId ?? `${session.target.type}:${session.target.id}`,
     skippable?.kind === 'intro' ? skippable.start : undefined,
@@ -1292,7 +1324,10 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mb-2 flex items-center gap-4">
-            <Scrubber time={time} duration={duration} chapters={chapters} segments={segments} onSeek={(t) => void playerCommand('seek', t.toFixed(2), 'absolute')} />
+            <Scrubber time={shownTime} duration={duration} chapters={chapters} segments={segments} onSeek={(target) => {
+              setSeek({ target, load: session });
+              void playerCommand('seek', target.toFixed(2), 'absolute+exact');
+            }} />
             <span className="w-20 text-right text-lg tabular-nums text-white/90">{state?.duration ? formatClock(remaining) : '--:--'}</span>
           </div>
 
