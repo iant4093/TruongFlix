@@ -6,6 +6,8 @@ import { loadMusicLibrary } from '../../../music/actions';
 import { useMusicPlayer } from '../../../music/player';
 import {
   albumKey,
+  albumsByName,
+  topSongs,
   artistsFrom,
   chartCountry,
   chartPool,
@@ -29,7 +31,9 @@ import MusicArtistView from './MusicArtistView';
 import MusicDownloadsDialog, { SoulseekDot } from './MusicDownloadsDialog';
 import SoulseekSearchDialog from './SoulseekSearchDialog';
 import MusicPlaylistImport from './MusicPlaylistImport';
+import { artistKey, listeningExamples, musicPicks, suggestible } from '../../../services/musicDiscovery';
 
+const CHART_TTL = 3 * 3600_000;
 const COUNTRY = chartCountry().toUpperCase();
 
 function useDebounced<T>(value: T, ms: number) {
@@ -66,8 +70,25 @@ export default function MusicBrowse({ kindControl }: { kindControl: ReactNode })
     return entry?.running && profileCanManageImport(entry, profile);
   }).length);
   const activeJobs = Object.values(jobs).filter(isActive).length + activeImports;
+  const hiddenKey = 'music:hidden-artists:' + profile?.id;
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try {
+      const list = JSON.parse(localStorage.getItem(hiddenKey) ?? '[]');
+      return Array.isArray(list) ? list.filter(a => typeof a === 'string') : [];
+    } catch { return []; }
+  });
+  const [manage, setManage] = useState(false);
+  const blocked = useMemo(() => new Set(hidden.map(artistKey)), [hidden]);
+  function toggleArtist(name: string) {
+    const next = blocked.has(artistKey(name)) ? hidden.filter(a => artistKey(a) !== artistKey(name)) : [...hidden, name];
+    try {
+      localStorage.setItem(hiddenKey, JSON.stringify(next));
+      setHidden(next);
+    } catch { useLibraryStore.getState().toast('Could not save hidden artists.', 'error'); }
+  }
   // One pool of what's most played feeds new releases, artists and every genre.
-  const pool = useCatalogQuery('chart-pool', chartPool);
+  const raw = useCatalogQuery('chart-pool', chartPool, CHART_TTL);
+  const pool = { ...raw, data: useMemo(() => raw.data?.filter(a => !blocked.has(artistKey(a.artist)) && suggestible(a)) ?? null, [raw.data, blocked]) };
   const genres = useMemo(() => (pool.data ? genresIn(pool.data) : []), [pool.data]);
 
   useEffect(() => {
@@ -112,6 +133,7 @@ export default function MusicBrowse({ kindControl }: { kindControl: ReactNode })
           {kindControl}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {hidden.length > 0 && <button className="nf-btn-ghost text-sm" aria-expanded={manage} onClick={() => setManage(!manage)}>Hidden artists ({hidden.length})</button>}
           <button
             className={`nf-btn-ghost text-sm ${importing ? 'bg-white/15' : ''}`}
             aria-pressed={importing}
@@ -174,6 +196,11 @@ export default function MusicBrowse({ kindControl }: { kindControl: ReactNode })
         )}
       </div>
 
+      {manage && hidden.length > 0 && (
+        <div className="mb-6 flex flex-wrap items-center gap-2" aria-label="Hidden artists">
+          {hidden.map(name => <button key={name} className="nf-btn-ghost text-sm" onClick={() => toggleArtist(name)}>Show {name}</button>)}
+        </div>
+      )}
       {importing && !search ? (
         <MusicPlaylistImport openId={importId} onOpen={setImportId} />
       ) : search ? (
@@ -183,10 +210,10 @@ export default function MusicBrowse({ kindControl }: { kindControl: ReactNode })
       ) : genre ? (
         <GenreView genre={genre} pool={pool} onAlbum={setAlbum} tileState={tileState} />
       ) : (
-        <Home pool={pool} genres={genres} onAlbum={setAlbum} onArtist={openArtist} onGenre={pickGenre} tileState={tileState} />
+        <Home blocked={blocked} owned={owned} pool={pool} genres={genres} onAlbum={setAlbum} onArtist={openArtist} onGenre={pickGenre} tileState={tileState} />
       )}
 
-      {album && <MusicAlbumDialog key={album.id} album={album} onClose={() => setAlbum(null)} onArtist={openArtist} active={!downloadsOpen} />}
+      {album && <MusicAlbumDialog hidden={blocked.has(artistKey(album.artist))} onToggleArtist={() => toggleArtist(album.artist)} key={album.id} album={album} onClose={() => setAlbum(null)} onArtist={openArtist} active={!downloadsOpen} />}
       {downloadsOpen && <MusicDownloadsDialog onClose={() => setDownloadsOpen(false)} />}
       {soulseekOpen && <SoulseekSearchDialog release={null} onClose={() => setSoulseekOpen(false)} />}
     </div>
@@ -225,35 +252,91 @@ interface ViewProps {
 
 type Pool = ReturnType<typeof useCatalogQuery<CatalogAlbum[]>>;
 
-function Home({ pool, genres, onAlbum, onArtist, onGenre, tileState }: ViewProps & { pool: Pool; genres: typeof GENRES; onArtist: (a: CatalogArtist) => void; onGenre: (key: string) => void }) {
-  const charts = useCatalogQuery('top-albums', topAlbums);
+function Home({ blocked, owned, pool, genres, onAlbum, onArtist, onGenre, tileState }: ViewProps & { blocked: Set<string>; owned: Set<string>; pool: Pool; genres: typeof GENRES; onArtist: (a: CatalogArtist) => void; onGenre: (key: string) => void }) {
+  const charts = useCatalogQuery('top-albums', topAlbums, CHART_TTL);
+  const songs = useCatalogQuery('top-songs', topSongs, CHART_TTL);
+  const tracks = useMusicPlayer(s => s.library?.tracks);
+  const examples = useMemo(() => listeningExamples(tracks ?? []).filter(e => !blocked.has(artistKey(e.artist))), [tracks, blocked]);
+  const favourites = [...new Set(examples.map(e => e.artist))].slice(0, 6);
+  const [selected, select] = useSectionState<string | null>('music:more-by', null);
+  const more = selected && favourites.includes(selected) ? selected : null;
+  const releases = useCatalogQuery(more ? 'by-name:' + more : null, () => albumsByName(more!));
+  const unseen = releases.data?.filter(a => suggestible(a) && !owned.has(albumKey(a.title, a.artist)));
+  const picks = useMemo(() => musicPicks(examples, pool.data ?? [], owned), [examples, pool.data, owned]);
   const fresh = useMemo(() => (pool.data ? recentFrom(pool.data) : null), [pool.data]);
   const artists = useMemo(() => (pool.data ? artistsFrom(pool.data).slice(0, 24) : null), [pool.data]);
-  const top = charts.data?.[0];
-  const featured = [
-    top && { album: top, label: 'Most played album' },
-    ...(fresh ?? []).filter((a) => a.id !== top?.id).slice(0, top ? 2 : 3).map((album) => ({ album, label: 'New release' })),
-  ].filter((f): f is { album: CatalogAlbum; label: string } => !!f);
+  const top = charts.data?.filter(a => !blocked.has(artistKey(a.artist)));
+  const hits = songs.data?.filter(s => !blocked.has(artistKey(s.artist))).slice(0, 30);
+  const featured: { album: CatalogAlbum; label: string }[] = [];
+  const feature = (album: CatalogAlbum, label: string) => {
+    if (featured.length < 3 && suggestible(album) && !featured.some(f => artistKey(f.album.artist) === artistKey(album.artist))) {
+      featured.push({ album, label });
+    }
+  };
+  if (picks[0]) feature(picks[0], 'Picked for you');
+  if (top?.[0]) feature(top[0], 'Apple Music · #' + top[0].chartRank);
+  for (const a of fresh ?? []) feature(a, 'New release');
+  for (const a of top ?? []) feature(a, 'Apple Music · #' + a.chartRank);
+  const tiles = (albums: CatalogAlbum[]) => albums.map(a => <AlbumTile key={a.id} album={a} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />);
 
   return (
     <>
-      <section className="mb-8 grid gap-4 md:grid-cols-3" aria-label="Featured">
-        {featured.length >= 3 || (featured.length && pool.error)
-          ? featured.map((f) => <FeatureCard key={f.album.id + f.label} album={f.album} label={f.label} onOpen={onAlbum} />)
-          : Array.from({ length: 3 }, (_, i) => <Bone key={i} className="h-40 rounded-xl" />)}
-      </section>
+      {(featured.length > 0 || charts.loading || pool.loading) && (
+        <section className="mb-8 grid gap-4 md:grid-cols-3" aria-label="Featured">
+          {featured.length
+            ? featured.map(f => <FeatureCard key={f.album.id} album={f.album} label={f.label} onOpen={onAlbum} />)
+            : Array.from({ length: 3 }, (_, i) => <Bone key={i} className="h-40 rounded-xl" />)}
+        </section>
+      )}
 
-      <Shelf title="Top albums" subtitle={`Most played on Apple Music right now · ${COUNTRY}`} loading={charts.loading}>
-        {charts.error ? <ShelfError message={charts.error} retry={charts.retry} /> : charts.data?.slice(0, 50).map((a, i) => <AlbumTile key={a.id} album={a} rank={i < 10 ? i + 1 : undefined} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />)}
+      {picks.length >= 3 && (
+        <Shelf title="Made for you" subtitle="From your plays and favorites · Albums and singles outside your library">
+          {tiles(picks)}
+        </Shelf>
+      )}
+      {favourites.length > 0 && (
+        <section className="mb-8">
+          <h3 className="mb-3 text-xl font-bold">More from your artists</h3>
+          <div className="flex flex-wrap gap-2">
+            {favourites.map(name => <Chip key={name} active={more === name} onClick={() => select(more === name ? null : name)}>{name}</Chip>)}
+          </div>
+          {more && <div className="mt-5">
+            <Shelf title={more} loading={releases.loading} empty={unseen && !unseen.length ? 'No other releases found.' : undefined}>
+              {releases.error ? <ShelfError message={releases.error} retry={releases.retry} /> :
+                tiles(unseen ?? [])}
+            </Shelf>
+          </div>}
+        </section>
+      )}
+
+      <Shelf title="Top songs" subtitle={`Apple Music · ${COUNTRY} · Open a song to see its release`} loading={songs.loading}>
+        {songs.error ? <ShelfError message={songs.error} retry={songs.retry} /> :
+          Array.from({ length: Math.ceil((hits?.length ?? 0) / 3) }, (_, i) => (
+            <div key={i} className="w-[min(82vw,340px)] shrink-0 snap-start">
+              {hits!.slice(i * 3, i * 3 + 3).map(song => (
+                <button key={song.rank} className="flex w-full items-center gap-3 rounded-lg py-2 pr-2 text-left hover:bg-white/10"
+                  onClick={() => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null })}>
+                  <span className="w-6 text-center text-sm font-semibold tabular-nums text-white/65">{song.rank}</span>
+                  <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />
+                  <span className="min-w-0"><span className="block truncate text-sm font-semibold">{song.title}</span>
+                    <span className="block truncate text-sm text-white/55">{song.artist}</span></span>
+                </button>
+              ))}
+            </div>
+          ))}
+      </Shelf>
+
+      <Shelf title="Top albums" subtitle={`Apple Music · ${COUNTRY}`} loading={charts.loading}>
+        {charts.error ? <ShelfError message={charts.error} retry={charts.retry} /> : top?.slice(0, 50).map(a => <AlbumTile key={a.id} album={a} rank={a.chartRank} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />)}
       </Shelf>
 
       <Shelf title="New releases" subtitle="Albums and EPs out in the last six weeks that people are playing" loading={!fresh && !pool.error} empty={fresh && !fresh.length ? 'Nothing new is charting right now.' : undefined}>
         {pool.error ? <ShelfError message={pool.error} retry={pool.retry} /> : fresh?.slice(0, 30).map((a) => <AlbumTile key={a.id} album={a} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />)}
       </Shelf>
 
-      <Shelf title="Popular artists" subtitle="Behind the most played music" loading={!artists && !pool.error} round>
+      {!!artists?.length && <Shelf title="Popular artists" subtitle="Across Apple Music charts" loading={pool.loading} round>
         {artists?.map((a) => <ArtistBubble key={a.id} artist={a} onOpen={onArtist} />)}
-      </Shelf>
+      </Shelf>}
 
       {pool.data &&
         genres.map((g) => (
@@ -368,7 +451,7 @@ function SearchResults({ query, onAlbum, onArtist, tileState }: ViewProps & { qu
                 <button
                   type="button"
                   disabled={!s.album}
-                  onClick={() => s.album && onAlbum(s.album)}
+                  onClick={() => s.album && onAlbum({ ...s.album, selectedTrackId: s.id })}
                   className="flex w-full items-center gap-3 rounded-md p-2 text-left hover:bg-white/[0.06] disabled:cursor-default"
                 >
                   <CoverArt url={s.album?.cover ?? null} px={100} className="w-11 shrink-0" rounded="rounded" />

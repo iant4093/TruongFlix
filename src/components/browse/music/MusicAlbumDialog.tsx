@@ -31,7 +31,7 @@ const clock = (ms: number | null) => {
 };
 
 /** An album's page: cover, details, its tracklist, and downloading it (or playing it once it's yours). */
-export default function MusicAlbumDialog({ album, onClose, onArtist, active = true }: { album: CatalogAlbum; onClose: () => void; onArtist: (artist: CatalogArtist) => void; active?: boolean }) {
+export default function MusicAlbumDialog({ album, onClose, onArtist, active = true, hidden, onToggleArtist }: { album: CatalogAlbum; onClose: () => void; onArtist: (artist: CatalogArtist) => void; active?: boolean; hidden?: boolean; onToggleArtist?: () => void }) {
   const detail = useCatalogQuery(`album:${album.id}`, () => albumDetail(album.id));
   const release = detail.data;
   const cover = release?.cover ?? album.cover;
@@ -69,6 +69,11 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
               >
                 {release?.artist ?? album.artist}
               </button>
+              {onToggleArtist && (
+                <button className="ml-3 text-xs font-semibold text-white/65 hover:text-white" onClick={onToggleArtist}>
+                  {hidden ? 'Show artist in Browse' : 'Hide artist from Browse'}
+                </button>
+              )}
               {release && (
                 <p className="mt-2 truncate text-sm text-white/55" title={[release.genres[0], release.label].filter(Boolean).join(' · ')}>
                   {[`${release.tracks.length} ${release.tracks.length === 1 ? 'song' : 'songs'}`, minutes(release.tracks.reduce((n, t) => n + (t.lengthMs ?? 0), 0)), release.genres[0], release.label].filter(Boolean).join(' · ')}
@@ -94,7 +99,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
               ))}
             </div>
           ) : (
-            <Tracklist release={release} />
+            <Tracklist release={release} selected={album.selectedTrackId} />
           )}
         </div>
       </Dialog>
@@ -103,7 +108,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
   );
 }
 
-function Tracklist({ release }: { release: CatalogRelease }) {
+function Tracklist({ release, selected }: { release: CatalogRelease; selected?: string }) {
   const discs = useMemo(() => [...new Set(release.tracks.map((t) => t.disc))], [release.tracks]);
   return (
     <ol className="divide-y divide-white/[0.06]" aria-label="Tracklist">
@@ -114,7 +119,7 @@ function Tracklist({ release }: { release: CatalogRelease }) {
             {release.tracks
               .filter((t) => t.disc === disc)
               .map((t) => (
-                <li key={`${t.disc}-${t.position}`} className="flex items-center gap-4 rounded-md px-2 py-2.5 hover:bg-white/[0.05]">
+                <li key={`${t.disc}-${t.position}`} aria-current={selected && selected === t.id ? true : undefined} className="flex items-center gap-4 rounded-md px-2 py-2.5 hover:bg-white/[0.05] aria-[current=true]:bg-white/10 aria-[current=true]:text-[#ff6578]">
                   <span className="w-6 text-right text-sm tabular-nums text-white/45">{t.position}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm">{t.title}</span>

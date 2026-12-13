@@ -54,10 +54,6 @@ type BrowseKind = 'movie' | 'tv' | 'music';
 /** Movies and TV shows come from TMDB; Music has its own catalogue and look. */
 function BrowseCatalog({ profileId }: { profileId: number }) {
   const [kind, setKind] = useSectionState<BrowseKind>('kind', 'movie');
-  // Music's charts start loading as soon as Browse opens, so the tab is ready when chosen.
-  useEffect(() => {
-    void import('../../services/musicCatalog').then((m) => Promise.all([m.topAlbums(), m.chartPool()])).catch(() => {});
-  }, []);
   const choose = (next: BrowseKind) => {
     // Music has its own layout: move to it (and back) from the top of the page.
     if (next !== kind) window.scrollTo({ top: 0, behavior: 'instant' });

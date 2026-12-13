@@ -10,6 +10,8 @@ import { invoke } from '@tauri-apps/api/core';
  */
 
 export interface CatalogAlbum {
+  chartRank?: number;
+  selectedTrackId?: string;
   /** iTunes collection id. */
   id: string;
   title: string;
@@ -45,6 +47,7 @@ export interface CatalogSong {
 }
 
 export interface CatalogTrack {
+  id?: string;
   title: string;
   artist: string;
   position: number;
@@ -111,7 +114,7 @@ export function sizedCover(url: string | null, px: number): string | null {
 
 /** The user's country for the store (from the system language, e.g. en-GB → gb), else the US. */
 export function chartCountry(locale = typeof navigator === 'undefined' ? 'en-US' : navigator.language): string {
-  const region = locale.split(/[-_]/)[1]?.toLowerCase();
+  const region = locale.split(/[-_]/).slice(1).find(part => /^[a-z]{2}$/i.test(part))?.toLowerCase();
   return region && /^[a-z]{2}$/.test(region) ? region : 'us';
 }
 
@@ -126,7 +129,7 @@ const norm = (s: string) =>
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
-    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .replace(/[([](?:explicit|clean)(?: version)?[)\]]/gi, '')
     .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
     .trim();
 
@@ -144,7 +147,8 @@ export function uniqueAlbums(albums: CatalogAlbum[]): CatalogAlbum[] {
     const key = albumKey(a.title, a.artist);
     const seen = chosen.get(key);
     if (!seen) order.push(key);
-    if (!seen || (a.explicit && !seen.explicit)) chosen.set(key, a);
+    if (!seen) chosen.set(key, a);
+    else if (a.explicit && !seen.explicit) chosen.set(key, seen.chartRank ? { ...a, chartRank: seen.chartRank } : a);
   }
   return order.map((key) => chosen.get(key)!);
 }
@@ -164,7 +168,7 @@ const genreNames = (r: Json) => list(r.genres).map((g) => str(g.name)).filter((g
 export function feedAlbums(feed: unknown): CatalogAlbum[] {
   const rows = list(((feed as Json | null)?.feed as Json | undefined)?.results);
   return uniqueAlbums(
-    rows.flatMap((r) => {
+    rows.flatMap((r, index) => {
       const id = str(r.id);
       const name = str(r.name);
       if (!id || !name) return [];
@@ -172,6 +176,7 @@ export function feedAlbums(feed: unknown): CatalogAlbum[] {
       const released = str(r.releaseDate)?.slice(0, 10) ?? null;
       return [{
         id,
+        chartRank: index + 1,
         title,
         artist: str(r.artistName) ?? 'Unknown artist',
         artistId: str(r.artistId),
@@ -197,23 +202,43 @@ export function feedSongAlbums(feed: unknown): { id: string; genres: string[] }[
 
 const mostPlayed = (country: string, kind: 'albums' | 'songs') => catalog(`${FEEDS}/${country}/music/most-played/100/${kind}.json`);
 
-/** Resolves to null after `ms`: a feed that stalls never holds the page up. */
-const within = <T,>(job: Promise<T>, ms: number) => Promise.race([job.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+async function within<T>(job: Promise<T>, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([job.catch(() => null), new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), ms);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 
-/**
- * What's most played right now in the user's country. A request the CDN leaves hanging is
- * abandoned after a few seconds and asked again once; then the multi-country pool stands in.
- */
+// Never substitute a multi-country mix for a numbered national chart.
 export async function topAlbums(): Promise<CatalogAlbum[]> {
-  const url = `${FEEDS}/${chartCountry()}/music/most-played/100/albums.json`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const albums = feedAlbums(await within(catalog(url), 4500));
-    if (albums.length) return albums;
-    inflight.delete(url);
-  }
-  const pool = await chartPool();
-  if (!pool.length) throw new Error('Apple Music’s charts couldn’t be reached.');
-  return pool;
+  const albums = feedAlbums(await within(mostPlayed(chartCountry(), 'albums'), 8000));
+  if (!albums.length) throw new Error('Apple Music’s album chart couldn’t be reached.');
+  return albums;
+}
+
+export interface ChartSong {
+  id: string;
+  rank: number;
+  title: string;
+  artist: string;
+  albumId: string;
+  cover: string | null;
+}
+
+export async function topSongs(): Promise<ChartSong[]> {
+  const data = await within(mostPlayed(chartCountry(), 'songs'), 8000);
+  const songs = list((data?.feed as Json | undefined)?.results).flatMap((r, i) => {
+    const albumId = idFromLink(r.url);
+    const id = str(r.id);
+    const title = str(r.name);
+    const artist = str(r.artistName);
+    if (!id || !albumId || !artist || !title) return [];
+    return [{ id, rank: i + 1, title, artist, albumId, cover: sizedCover(str(r.artworkUrl100), 100) }];
+  });
+  if (!songs.length) throw new Error('Apple Music’s song chart couldn’t be reached.');
+  return songs;
 }
 
 /** Countries whose charts fill the genre rows (big English-language markets, plus the user's). */
@@ -236,18 +261,28 @@ export async function chartPool(): Promise<CatalogAlbum[]> {
   const score = new Map<string, number>();
   const genres = new Map<string, Set<string>>();
   const known = new Map<string, CatalogAlbum>();
-  const add = (id: string, rank: number, names: string[]) => {
-    score.set(id, (score.get(id) ?? 0) + (101 - Math.min(rank, 100)));
-    const set = genres.get(id) ?? new Set<string>();
-    names.forEach((g) => set.add(g));
-    genres.set(id, set);
-  };
   for (const feed of feeds) {
+    // A single album can have twenty songs on one chart. Count its strongest
+    // placement per market, with a modest bonus for appearing on both lists.
+    const points = new Map<string, number>();
+    const add = (id: string, rank: number, names: string[], scale: number) => {
+      const value = (101 - Math.min(rank, 100)) * scale;
+      points.set(id, Math.max(points.get(id) ?? 0, value));
+      const set = genres.get(id) ?? new Set<string>();
+      names.forEach(g => set.add(g));
+      genres.set(id, set);
+    };
     feed.albums.forEach((a, i) => {
-      known.set(a.id, known.get(a.id) ?? a);
-      add(a.id, i + 1, a.genres ?? []);
+      if (!known.has(a.id)) known.set(a.id, a);
+      add(a.id, a.chartRank ?? i + 1, a.genres ?? [], 1);
     });
-    feed.songs.forEach((s, i) => add(s.id, i + 1, s.genres));
+    feed.songs.forEach((s, i) => add(s.id, i + 1, s.genres, 0.65));
+    const both = new Set(feed.songs.map(song => song.id));
+    const bonus = new Set(feed.albums.filter(a => both.has(a.id)).map(a => a.id));
+    const local = feed.cc === chartCountry();
+    for (const [id, value] of points) {
+      score.set(id, (score.get(id) ?? 0) + (value + (bonus.has(id) ? 12 : 0)) * (local ? 3 : 1));
+    }
   }
   // Albums known only from their songs are looked up together, 50 at a time (the store's limit
   // for one lookup), most played first.
@@ -266,6 +301,7 @@ export async function chartPool(): Promise<CatalogAlbum[]> {
   const ranked = [...known.values()]
     .map((a) => ({ ...a, genres: [...new Set([...(genres.get(a.id) ?? []), ...(a.genres ?? [])])] }))
     .sort((a, b) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0));
+  if (!ranked.length) throw new Error('Apple Music’s albums couldn’t be loaded.');
   return uniqueAlbums(ranked);
 }
 
@@ -295,8 +331,9 @@ export const genresIn = (pool: CatalogAlbum[], min = 6) => GENRES.filter((g) => 
 
 /** Albums and EPs out in the last six weeks, most played first. */
 export function recentFrom(pool: CatalogAlbum[], today = new Date()): CatalogAlbum[] {
+  const end = today.toISOString().slice(0, 10);
   const cutoff = new Date(today.getTime() - 42 * 86400_000).toISOString().slice(0, 10);
-  return pool.filter((a) => a.released && a.released >= cutoff && a.type !== 'Single' && !/^various artists$/i.test(a.artist));
+  return pool.filter((a) => a.released && a.released >= cutoff && a.released <= end && a.type !== 'Single' && !/^various artists$/i.test(a.artist));
 }
 
 /** The artists behind the most played albums, in order. */
@@ -338,6 +375,7 @@ export function albumFrom(r: Json): CatalogAlbum | null {
     type,
     released,
     explicit: r.collectionExplicitness === 'explicit',
+    genres: str(r.primaryGenreName) ? [String(r.primaryGenreName)] : [],
   };
 }
 
@@ -394,6 +432,7 @@ export function releaseFrom(lookup: unknown): CatalogRelease {
   const tracks: CatalogTrack[] = rows
     .filter((r) => r.wrapperType === 'track' && (r.kind === 'song' || r.kind == null))
     .map((r) => ({
+      id: str(r.trackId) ?? undefined,
       title: str(r.trackName) ?? 'Untitled',
       artist: str(r.artistName) ?? album.artist,
       position: num(r.trackNumber) ?? 0,
@@ -453,4 +492,13 @@ export function artistPhoto(id: string): Promise<string | null> {
     photos.set(id, job);
   }
   return job;
+}
+
+/** Only requested after the listener explicitly chooses an artist. */
+export async function albumsByName(artist: string) {
+  const data = await catalog(`${API}/search?term=${encodeURIComponent(artist)}&media=music&entity=album&attribute=artistTerm&limit=50&country=${chartCountry()}`);
+  return uniqueAlbums(list(data?.results).flatMap(r => {
+    const album = albumFrom(r);
+    return album && norm(album.artist) === norm(artist) ? [album] : [];
+  }));
 }
