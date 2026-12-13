@@ -136,6 +136,8 @@ interface TmdbCredits {
   crew?: { id: number; name: string; job?: string; profile_path?: string | null }[];
 }
 interface TmdbMovie {
+  vote_count?: number;
+  popularity?: number;
   status?: string;
   original_language?: string;
   id: number;
@@ -173,6 +175,9 @@ interface TmdbNextEpisode {
   air_date: string | null;
 }
 interface TmdbTv {
+  vote_count?: number;
+  popularity?: number;
+  keywords?: { results?: { name: string }[] };
   tagline?: string;
   original_language?: string;
   episode_run_time?: number[];
@@ -219,6 +224,12 @@ export interface SearchResult {
   poster: string | null;
   backdrop: string | null;
   voteAverage: number;
+  genres?: string[];
+  people?: string[];
+  keywords?: string[];
+  language?: string;
+  votes?: number;
+  popularity?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -633,23 +644,116 @@ export async function searchTitles(kind: 'movie' | 'tv', query: string, year: nu
 }
 
 // Discovery uses TMDB's lists, independently of the local library.
-export type CatalogList = 'trending' | 'popular' | 'new' | 'top';
-interface CatalogHit extends MovieSearchHit, Partial<Omit<TvSearchHit, 'id'>> { adult?: boolean }
-export async function getCatalog(kind: 'movie' | 'tv', list: CatalogList, page = 1, query = '') {
-  const path = query.trim() ? `/search/${kind}` : list === 'trending' ? `/trending/${kind}/week`
-    : `/${kind}/${list === 'new' ? (kind === 'movie' ? 'now_playing' : 'on_the_air') : list === 'top' ? 'top_rated' : 'popular'}`;
-  const data = await request<{ results?: CatalogHit[]; total_pages?: number }>(path, {
-    page, query: query.trim() || undefined, include_adult: 'false', language: 'en-US', region: 'US',
-  });
-  return {
-    pages: Math.min(500, data.total_pages ?? 1),
-    items: (data.results ?? []).filter((r) => !r.adult).map((r): SearchResult => ({
+export type CatalogList = 'trending' | 'popular' | 'new' | 'top' | 'upcoming' | 'discover';
+export interface CatalogFilters {
+  genre?: string;
+  year?: number;
+  language?: string;
+  rating?: number;
+  limited?: boolean;
+}
+
+type CatalogKind = SearchResult['kind'];
+// List and recommendation pages return genre IDs. Decode them in one pass
+// instead of fetching a separate detail response for every card.
+const sharedGenres = {
+  Animation: 16, Comedy: 35, Crime: 80, Documentary: 99, Drama: 18, Family: 10751, Mystery: 9648, Western: 37,
+};
+const genreIds: Record<CatalogKind, Record<string, number>> = {
+  movie: { ...sharedGenres, Action: 28, Adventure: 12, Fantasy: 14, History: 36, Horror: 27, Music: 10402,
+    Romance: 10749, 'Science Fiction': 878, 'TV Movie': 10770, Thriller: 53, War: 10752 },
+  tv: { ...sharedGenres, 'Action & Adventure': 10759, Kids: 10762, News: 10763, Reality: 10764,
+    'Sci-Fi & Fantasy': 10765, Soap: 10766, Talk: 10767, 'War & Politics': 10768 },
+};
+export const catalogGenres = (kind: CatalogKind) => Object.keys(genreIds[kind]).sort();
+const genreNames = new Map(Object.entries({ ...genreIds.movie, ...genreIds.tv }).map(([name, id]) => [id, name]));
+
+interface CatalogHit extends MovieSearchHit, Partial<Omit<TvSearchHit, 'id'>> {
+  adult?: boolean;
+  genre_ids?: number[];
+  original_language?: string;
+  vote_count?: number;
+  popularity?: number;
+}
+
+function mapTitles(kind: CatalogKind, hits: CatalogHit[] = []): SearchResult[] {
+  return hits.filter((r) => !r.adult && r.id > 0).map((r) => {
+    const releaseDate = (kind === 'movie' ? r.release_date : r.first_air_date) || null;
+    return {
       id: r.id, kind, title: (kind === 'movie' ? r.title : r.name) || 'Untitled',
-      year: yearOf(kind === 'movie' ? r.release_date : r.first_air_date), overview: r.overview ?? '',
-      releaseDate: (kind === 'movie' ? r.release_date : r.first_air_date) || null,
+      year: yearOf(releaseDate), releaseDate, overview: r.overview ?? '',
       poster: img(r.poster_path, 'w342'), backdrop: img(r.backdrop_path, 'w1280'), voteAverage: r.vote_average ?? 0,
-    })),
+      genres: (r.genre_ids ?? []).flatMap((id) => genreNames.get(id) ?? []),
+      language: r.original_language, votes: r.vote_count, popularity: r.popularity,
+    };
+  });
+}
+
+interface CatalogPage { items: SearchResult[]; pages: number }
+
+export async function getCatalog(kind: CatalogKind, list: CatalogList, page = 1, query = '', filters: CatalogFilters = {}): Promise<CatalogPage> {
+  const movie = kind === 'movie';
+  const { genre, language, year, rating } = filters;
+  const limited = !movie && filters.limited;
+  const genreId = genre && Object.hasOwn(genreIds[kind], genre) ? genreIds[kind][genre] : undefined;
+  const params: Record<string, string | number | undefined> = {
+    page, include_adult: 'false', language: 'en-US', region: movie ? 'US' : undefined,
+    [movie ? 'primary_release_year' : 'first_air_date_year']: year,
   };
+  let path: string;
+  if (query.trim()) {
+    path = `/search/${kind}`;
+    params.query = query.trim();
+  } else if (list === 'discover' || list === 'upcoming' || genreId || language || year || rating || limited) {
+    path = `/discover/${kind}`;
+    const date = movie ? 'primary_release_date' : 'first_air_date';
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    Object.assign(params, {
+      with_genres: genreId, with_original_language: language, with_type: limited ? 2 : undefined,
+      'vote_average.gte': rating || undefined, 'vote_count.gte': list === 'top' ? 100 : undefined,
+      sort_by: list === 'top' ? 'vote_average.desc' : list === 'new' ? `${date}.desc` : 'popularity.desc',
+      [`${date}.gte`]: list === 'upcoming' ? localDateKey(tomorrow) : undefined,
+      [`${date}.lte`]: list === 'new' ? localDateKey() : undefined,
+    });
+  } else {
+    path = list === 'trending' ? `/trending/${kind}/week`
+      : `/${kind}/${list === 'new' ? (movie ? 'now_playing' : 'on_the_air') : list === 'top' ? 'top_rated' : 'popular'}`;
+  }
+  const data = await request<{ results?: CatalogHit[]; total_pages?: number }>(path, params);
+  let items = mapTitles(kind, data.results);
+  // TMDB search only supports the year. Use the metadata already on the
+  // hits for the other filters so a search never fans out to title details.
+  if (query.trim()) items = items.filter((item) =>
+    (!genreId || item.genres?.includes(genre!)) && (!language || item.language === language)
+    && (!rating || item.voteAverage >= rating));
+  return { pages: Math.min(500, data.total_pages ?? 1), items };
+}
+
+export async function getRecommendations(kind: CatalogKind, id: number, page = 1): Promise<SearchResult[]> {
+  const data = await request<{ results?: CatalogHit[] }>(`/${kind}/${id}/recommendations`, { page, language: 'en-US' });
+  return mapTitles(kind, data.results).filter((item) => item.id !== id);
+}
+
+/** Both movie and TV credits include cast and crew. Prefer stable person IDs
+ * and refuse fuzzy matches when older viewing logs only retained the name. */
+export async function getPersonTitles(kind: CatalogKind, person: string | { name: string; id?: number }, page = 1): Promise<SearchResult[]> {
+  const { name, id } = typeof person === 'string' ? { name: person } : person;
+  let personId = id;
+  if (!personId) {
+    if (!name.trim()) return [];
+    const data = await request<{ results?: { id: number; name: string; adult?: boolean }[] }>(
+      '/search/person', { query: name.trim(), include_adult: 'false' });
+    const matches = data.results?.filter(r => !r.adult && norm(r.name) === norm(name)) ?? [];
+    if (matches.length !== 1) return [];
+    personId = matches[0].id;
+  }
+  const credits = await request<{ cast?: CatalogHit[]; crew?: (CatalogHit & { job: string })[] }>(
+    `/person/${personId}/${kind}_credits`, { language: 'en-US' });
+  const crew = (credits.crew ?? []).filter((r) => r.job === 'Director' || r.job === 'Creator');
+  const distinct = new Map([...(credits.cast ?? []), ...crew].filter((r) => !r.adult).map((r) => [r.id, r]));
+  const hits = [...distinct.values()].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0));
+  return mapTitles(kind, hits.slice((page - 1) * 20, page * 20)).map((item) => ({ ...item, people: [name] }));
 }
 
 const catalogDetails = new Map<string, { detail: CatalogDetail; fetchedAt: number }>();
@@ -673,19 +777,25 @@ export function getCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
 
 async function loadCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
   if (item.kind === 'movie') {
-    const d = await request<TmdbMovie>(`/movie/${item.id}`, { append_to_response: 'credits,images,release_dates', include_image_language: 'en,null' });
-    return { ...item, title: d.title, year: yearOf(d.release_date), overview: d.overview ?? '',
+    const d = await request<TmdbMovie>(`/movie/${item.id}`, { append_to_response: 'credits,images,release_dates,keywords', include_image_language: 'en,null' });
+    const cast = castFrom(d.credits);
+    return { ...item, votes: d.vote_count ?? item.votes, popularity: d.popularity ?? item.popularity,
+      people: cast.map((c) => c.name), keywords: (d.keywords?.keywords ?? []).map((k) => k.name),
+      title: d.title, year: yearOf(d.release_date), overview: d.overview ?? '',
       poster: img(d.poster_path, 'w500'), backdrop: img(d.backdrop_path, 'w1280'), voteAverage: d.vote_average ?? item.voteAverage,
       imdbId: d.imdb_id ?? '', certification: movieExtras(d).certification, genres: (d.genres ?? []).map((g) => g.name), runtime: d.runtime || null,
-      logo: pickLogo(d.images?.logos), tagline: d.tagline ?? '', cast: castFrom(d.credits), language: d.original_language ?? '', releaseDate: d.release_date ?? null,
+      logo: pickLogo(d.images?.logos), tagline: d.tagline ?? '', cast, language: d.original_language ?? '', releaseDate: d.release_date ?? null,
       seasons: [], status: d.status ?? '', nextSeason: null, lastSeason: null, lastEpisode: null };
   }
-  const d = await request<TmdbTv>(`/tv/${item.id}`, { append_to_response: 'external_ids,content_ratings,credits,images', include_image_language: 'en,null' });
-  return { ...item, title: d.name, year: yearOf(d.first_air_date), overview: d.overview ?? '',
+  const d = await request<TmdbTv>(`/tv/${item.id}`, { append_to_response: 'external_ids,content_ratings,credits,images,keywords', include_image_language: 'en,null' });
+  const cast = castFrom(d.credits, d.created_by);
+  return { ...item, votes: d.vote_count ?? item.votes, popularity: d.popularity ?? item.popularity,
+    people: cast.map((c) => c.name), keywords: (d.keywords?.results ?? []).map((k) => k.name),
+    title: d.name, year: yearOf(d.first_air_date), overview: d.overview ?? '',
     poster: img(d.poster_path, 'w500'), backdrop: img(d.backdrop_path, 'w1280'), voteAverage: d.vote_average ?? item.voteAverage,
     imdbId: d.external_ids?.imdb_id ?? '', certification: seriesExtras(d).certification,
     genres: (d.genres ?? []).map((g) => g.name), runtime: d.episode_run_time?.[0] || null, status: d.status ?? '',
-    logo: pickLogo(d.images?.logos), tagline: d.tagline ?? '', cast: castFrom(d.credits, d.created_by), language: d.original_language ?? '',
+    logo: pickLogo(d.images?.logos), tagline: d.tagline ?? '', cast, language: d.original_language ?? '',
     releaseDate: d.first_air_date ?? null, totalEpisodes: d.number_of_episodes, networks: (d.networks ?? []).map((n) => n.name),
     seasons: (d.seasons ?? []).filter((s) => s.season_number > 0).map((s) => ({
       number: s.season_number, name: s.name, count: s.episode_count, airDate: s.air_date ?? null,
