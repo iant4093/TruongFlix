@@ -61,8 +61,9 @@ import { watchMeta } from './watchMeta';
 const UNLOCK_TTL = 12 * 3600_000;
 const PIN_TRIES = 5;
 const PIN_LOCKOUT = 15 * 60_000;
-/** Simultaneous browser playbacks across all devices (each may be converting video). */
-export const MAX_REMOTE_STREAMS = 4;
+/** Match the server’s 32 signed-in browsers. Conversions also need an encoder slot. */
+export const MAX_REMOTE_STREAMS = 32;
+export const MAX_REMOTE_CONVERSIONS = 4;
 /** Playback whose browser stopped reporting (closed tab, lost connection) is released after this. */
 export const STREAM_IDLE_MS = 2 * 60_000;
 
@@ -115,16 +116,17 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
+  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
-type StreamReservation = { profile: number; expires: number; operation?: string; releaseSource?: () => void };
+type CheckStream = (claim?: 'conversion' | 'started') => void;
+type StreamReservation = { convert?: boolean; profile: number; expires: number; operation?: string; releaseSource?: () => void };
 type HoldStreamSource = (path: string) => () => void;
 const preparingStreams = new Map<string, Map<'play' | 'download', StreamReservation>>();
 const cancelledOperations = new Map<string, Map<string, number>>();
 const pendingPcStarts = new Map<string, Profile>();
 
-async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: () => void, holdSource: HoldStreamSource) => Promise<T>): Promise<T> {
+async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' | 'download', operation: string | undefined, prepare: (check: CheckStream, holdSource: HoldStreamSource) => Promise<T>): Promise<T> {
   sweepIdleStreams();
   if (operation && cancelledOperations.get(caller.session)?.has(`${kind}:${operation}`)) throw new ApiError(409, 'This request ended.');
   const pending = preparingStreams.get(caller.session) ?? new Map();
@@ -140,11 +142,23 @@ async function withStreamSlot<T>(caller: Caller, profile: Profile, kind: 'play' 
   const reservation: StreamReservation = { profile: profile.id, expires: Date.now() + 180_000, operation };
   pending.set(kind, reservation);
   preparingStreams.set(caller.session, pending);
-  const check = () => {
+  const check: CheckStream = (claim) => {
     if (!samePermissions(profile, useLibraryStore.getState().profiles.find((p) => p.id === profile.id))) {
       throw new ApiError(403, 'This profile’s permissions changed. Open it again.');
     }
     if (Date.now() >= reservation.expires || preparingStreams.get(caller.session)?.get(kind) !== reservation) throw new ApiError(409, 'This request ended. Try again.');
+    // Transfer the slot to sessions in the same turn, before another start
+    // can count the reservation and its active session twice.
+    if (claim === 'started') pending.delete(kind);
+    // Claim before the first native call so racing starts cannot oversubscribe
+    // the encoder. Failed or cancelled starts release the reservation as usual.
+    if (claim === 'conversion' && !reservation.convert) {
+      let conversions = 0;
+      for (const session of sessions.values()) if (session.convert && !session.conversionDone) conversions++;
+      for (const jobs of preparingStreams.values()) for (const job of jobs.values()) if (job.convert) conversions++;
+      if (conversions >= MAX_REMOTE_CONVERSIONS) throw new ApiError(429, 'This PC is already converting four videos. Try a compatible original file or wait for a conversion to finish.');
+      reservation.convert = true;
+    }
   };
   try {
     return await prepare(check, (path) => {
@@ -188,7 +202,9 @@ async function holdDownload(caller: Caller, token: string) {
   const session = ownedStream(token, caller);
   if (session?.kind !== 'download' || !session.convert) throw new ApiError(404, 'This download ended.');
   const status = await downloadStatus(token);
-  if (sessions.get(token) !== session || status.state === 'failed') return { ok: false };
+  if (sessions.get(token) !== session) return { ok: false };
+  if (status.state !== 'converting') session.conversionDone = true;
+  if (status.state === 'failed') return { ok: false };
   const budget = 8 * 1024 ** 3;
   const size = status.state === 'ready' ? status.size : budget;
   if (!size || size > budget) return { ok: false };
@@ -462,7 +478,18 @@ function similarTo(item: MediaItem, items: MediaItem[]): MediaItem[] {
     .map((x) => x.i);
 }
 
-async function library(profile: Profile): Promise<RemoteLibrary> {
+// Paired devices often reconnect together. Share only overlapping Home reads
+// for the same profile object, after each caller has passed its own PIN check.
+const homeReads = new WeakMap<Profile, Promise<RemoteLibrary>>();
+function library(profile: Profile): Promise<RemoteLibrary> {
+  const current = homeReads.get(profile);
+  if (current) return current;
+  const read = buildLibrary(profile).finally(() => homeReads.delete(profile));
+  homeReads.set(profile, read);
+  return read;
+}
+
+async function buildLibrary(profile: Profile): Promise<RemoteLibrary> {
   const { items, bySeries } = await libraryFor(profile);
   const newest = [...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const cw = continueWatching(items, bySeries, useLibraryStore.getState().incompleteFiles).map((e) =>
@@ -599,7 +626,7 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
   return { title: titleText, subtitle, next, stinger, itemKey };
 }
 
-async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, opts: PlayOptions, check: () => void, holdSource: HoldStreamSource): Promise<RemoteStream> {
+async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, opts: PlayOptions, check: CheckStream, holdSource: HoldStreamSource): Promise<RemoteStream> {
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   const { movies, episodes, bySeries, items } = await libraryFor(profile, { type, id });
@@ -658,19 +685,20 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const media = await mediaIdentity(type, id);
   if (!media || !allowsMedia(profile, media) || media.file_path !== row.file_path) throw new ApiError(404, 'Not found');
   const version = await mediaVersion(media);
-  check();
+  const convert = plan.format !== 'direct';
+  check(convert ? 'conversion' : undefined);
   const token = await registerStream(row.file_path, plan, caller.session);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
   let url: Awaited<ReturnType<typeof streamUrl>>;
   try {
     check();
     url = await streamUrl(token, plan.format === 'direct' ? 0 : resume);
-    check();
+    check('started');
   } catch (e) {
     releaseStream(token);
     throw e;
   }
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', mediaVersion: version, releaseSource, operation: opts.operation });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', convert, mediaVersion: version, releaseSource, operation: opts.operation });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
@@ -732,7 +760,7 @@ async function qualities(profile: Profile, type: 'movie' | 'episode', id: number
  * Prepares a title for saving in the browser: the file itself when browsers play it as it is,
  * otherwise an MP4 the PC converts first. Same rating, limit and device checks as playback.
  */
-async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, operation: string | undefined, formats: string[], check: () => void, holdSource: HoldStreamSource): Promise<RemoteDownload> {
+async function download(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, requested: Partial<Quality> | undefined, operation: string | undefined, formats: string[], check: CheckStream, holdSource: HoldStreamSource): Promise<RemoteDownload> {
   rateLimit(caller, 'download', 10, 60_000);
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
@@ -767,12 +795,13 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   check();
   const { options, quality } = planDownload(row, requested, formats, { sid: subtitleId, path: subtitlePath, style });
   requireConversionSupport(formats, options);
+  check(options.format !== 'direct' ? 'conversion' : undefined);
   const token = await registerStream(row.file_path, options, caller.session);
   let path: string;
   try {
     check();
     path = (await streamUrl(token, 0)).path;
-    check();
+    check('started');
   } catch (e) {
     releaseStream(token);
     throw e;
@@ -809,6 +838,7 @@ async function downloadProgress(caller: Caller, token: unknown): Promise<RemoteD
   if (!s.convert) return { state: 'ready', progress: 1, error: null };
   const st = await downloadStatus(String(token)).catch(() => null);
   if (!st) throw new ApiError(404, 'This download ended. Start it again.');
+  if (st.state !== 'converting') s.conversionDone = true;
   // Encoder errors can mention files on the PC; browsers get a plain message.
   const diskError = 'The PC doesn’t have enough free disk space to convert this download. Try a lower quality or free up space.';
   return { state: st.state, progress: st.progress, error: st.state === 'failed' ? (st.error === diskError ? diskError : 'The PC couldn’t convert this video. Try another quality.') : null };

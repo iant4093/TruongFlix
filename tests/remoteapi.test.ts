@@ -97,6 +97,15 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('browser API rules', () => {
+  it('shares simultaneous Home reads within one profile and refreshes after they finish', async () => {
+    vi.mocked(db.loadLibrary).mockClear();
+    const home = (caller: typeof A, profile: string) => remote.route(caller, 'GET', '/library', { profile }, {});
+    await Promise.all([home(A, '1'), home(B, '1'), home(B, '2')]);
+    expect(db.loadLibrary).toHaveBeenCalledTimes(2);
+    await home(A, '1');
+    expect(db.loadLibrary).toHaveBeenCalledTimes(3);
+  });
+
   it('opens the complete movie even when a higher quality version is still arriving', async () => {
     const ready = { ...family, tmdb_id: 42, resolution: 'HD' };
     const incoming = { ...ready, id: 3, resolution: '4K', file_path: '/cache/incoming.mkv' };
@@ -530,7 +539,17 @@ describe('browser quality and downloads', () => {
     await expect(status(A, first.token)).resolves.toMatchObject({ state: 'converting' });
   });
 
-  it('counts downloads toward the device limit, one per browser, without ending its playback', async () => {
+  it('frees the encoder when a converted file is ready even while its download stays open', async () => {
+    const d = (await download(A)) as { token: string };
+    for (let i = 1; i < remote.MAX_REMOTE_CONVERSIONS; i++) await download({ session: `other${i}`, device: 'x' });
+    await expect(download(B)).rejects.toMatchObject({ status: 429 });
+    vi.mocked(streaming.downloadStatus).mockResolvedValueOnce({ state: 'ready', progress: 1, size: 1234, error: null });
+    await status(A, d.token);
+    await expect(download(B)).resolves.toBeTruthy();
+    expect(streaming.releaseStream).not.toHaveBeenCalledWith(d.token);
+  });
+
+  it('shares conversion slots across downloads and HLS while allowing direct playback', async () => {
     const playing = (await play(A)) as { token: string };
     const first = (await download(A)) as { token: string };
     const second = (await download(A)) as { token: string };
@@ -538,9 +557,14 @@ describe('browser quality and downloads', () => {
     expect(streaming.releaseStream).not.toHaveBeenCalledWith(playing.token);
     await remote.route(A, 'POST', '/stop', {}, { token: second.token });
     expect(streaming.releaseStream).toHaveBeenCalledWith(second.token);
-    for (let i = 1; i < remote.MAX_REMOTE_STREAMS; i++) await download({ session: `d${i}`, device: 'x' });
-    await expect(download({ session: 'late', device: 'x' })).rejects.toMatchObject({ status: 429 });
-    await expect(play({ session: 'late', device: 'x' })).rejects.toMatchObject({ status: 429 });
+    vi.mocked(streaming.planStream).mockReturnValueOnce({ format: 'hls' } as never);
+    await play(B);
+    const starts = await Promise.allSettled(Array.from({ length: remote.MAX_REMOTE_CONVERSIONS },
+      (_, i) => download({ session: `d${i}`, device: 'x' })));
+    expect(starts.filter((r) => r.status === 'rejected')).toEqual([expect.objectContaining({ reason: expect.objectContaining({ status: 429 }) })]);
+    await expect(play({ session: 'late', device: 'x' })).resolves.toMatchObject({ mode: 'direct' });
+    remote.endRemoteSession(B.session);
+    await expect(download({ session: 'retry', device: 'x' })).resolves.toBeTruthy();
   });
 
   it('checks limits before offline viewing and credits its watch time', async () => {

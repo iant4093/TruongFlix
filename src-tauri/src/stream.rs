@@ -470,6 +470,9 @@ struct Shared {
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
+// Discovery runs real trial encodes. Keep concurrent starts from competing for
+// the GPU while leaving server-info reads of ENCODER nonblocking.
+static ENCODER_DISCOVERY: Mutex<()> = Mutex::new(());
 static ENCODER: Mutex<Option<&'static str>> = Mutex::new(None);
 /// The chosen encoder accepted `speed_opts` in its test encode.
 static ENCODER_FAST: AtomicBool = AtomicBool::new(false);
@@ -1633,6 +1636,10 @@ fn pick_encoder() -> Result<&'static str, String> {
     if let Some(enc) = *ENCODER.lock().unwrap() {
         return Ok(enc);
     }
+    let _discovery = ENCODER_DISCOVERY.lock().unwrap();
+    if let Some(enc) = *ENCODER.lock().unwrap() {
+        return Ok(enc);
+    }
     for &cand in candidate_encoders() {
         if test_encoder(cand, "") {
             let fast = !speed_opts(cand).is_empty() && test_encoder(cand, speed_opts(cand));
@@ -1649,7 +1656,25 @@ fn probe_str(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()).map(str::to_owned)
 }
 
+// Share one cold open when a group starts the same title. The map holds
+// weak references so results (including errors) live only for this batch.
+type PendingProbe = OnceLock<Result<StreamProbe, String>>;
 fn probe_file(path: &Path) -> Result<StreamProbe, String> {
+    static PENDING: OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<PendingProbe>>>> = OnceLock::new();
+    let pending = {
+        let mut jobs = PENDING.get_or_init(Default::default).lock().unwrap();
+        jobs.retain(|_, job| job.strong_count() > 0);
+        let entry = jobs.entry(path.to_path_buf()).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let job = Arc::new(PendingProbe::new());
+            *entry = Arc::downgrade(&job);
+            job
+        })
+    };
+    pending.get_or_init(|| probe_cached(path)).clone()
+}
+
+fn probe_cached(path: &Path) -> Result<StreamProbe, String> {
     let cache = PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some((at, hit)) = cache.lock().unwrap().get(path) {
         if at.elapsed() < PROBE_TTL {
@@ -1727,13 +1752,6 @@ fn last_playlist_seg(playlist: &Path) -> Option<u32> {
     text.lines().rev().find_map(|l| l.trim().strip_prefix("seg")?.strip_suffix(".ts")?.parse().ok())
 }
 
-fn all_playlist_segs(playlist: &Path) -> Vec<u32> {
-    let Ok(text) = std::fs::read_to_string(playlist) else { return Vec::new() };
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("seg")?.strip_suffix(".ts")?.parse().ok())
-        .collect()
-}
-
 fn remove_tmp_files(dir: &Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
@@ -1747,13 +1765,17 @@ fn remove_tmp_files(dir: &Path) {
 fn prune_hls_segments(dir: &Path, demand: u32) {
     let oldest = demand.saturating_sub(BUFFER_BEHIND_SEGS);
     let newest = demand.saturating_add(BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS);
+    remove_segments(dir, |idx| idx < oldest || idx > newest);
+}
+
+fn remove_segments(dir: &Path, remove: impl Fn(u32) -> bool) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for file in entries.flatten() {
             let name = file.file_name();
             let segment = name.to_str().and_then(|name| name.strip_prefix("seg"))
                 .and_then(|name| name.strip_suffix(".ts"))
                 .and_then(|idx| idx.parse::<u32>().ok());
-            if segment.is_some_and(|idx| idx < oldest || idx > newest) {
+            if segment.is_some_and(&remove) {
                 let _ = std::fs::remove_file(file.path());
             }
         }
@@ -2095,7 +2117,9 @@ fn run_encode(
         let aid = opts.aid.filter(|a| *a > 0).map(|a| a.to_string()).unwrap_or_else(|| "auto".into());
         let sid = opts.sid.filter(|s| *s > 0).map(|s| s.to_string()).unwrap_or_else(|| "no".into());
         let ofopts = hls.as_ref().map(|(plan, start_seg, ..)| {
-            let list_size = if casting { BUFFER_BEHIND_SEGS + BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS } else { 0 };
+            // Only the encoder reads this rolling index. Browsers receive the
+            // full VOD timeline from HlsPlan, including after a seek.
+            let list_size = BUFFER_BEHIND_SEGS + BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS + 1;
             format!(
                 "hls_time={:.6},start_number={start_seg},hls_segment_type=mpegts,hls_list_size={list_size},hls_flags=temp_file",
                 plan.seg_len
@@ -2194,8 +2218,10 @@ fn run_encode(
                         prune_hls_segments(&dir, demand);
                         retained_from = Some(demand);
                     }
-                    if let Some(last) = last_playlist_seg(&m3u8) {
-                        frontier.store(last, Ordering::Release);
+                    if !encoding_paused {
+                        if let Some(last) = last_playlist_seg(&m3u8) {
+                            frontier.store(last, Ordering::Release);
+                        }
                     }
                     let pause = frontier.load(Ordering::Acquire) >= demand.saturating_add(BUFFER_AHEAD_SEGS);
                     if pause != encoding_paused {
@@ -2273,21 +2299,18 @@ fn run_encode(
             break;
         }
 
-        if (end_err || !video_ok) && retry {
-            for bad in all_playlist_segs(&m3u8) {
-                let _ = std::fs::remove_file(dir.join(format!("seg{bad}.ts")));
-            }
-            let _ = std::fs::remove_file(&mp4_part);
-            let _ = std::fs::remove_file(&m3u8);
-            remove_tmp_files(&dir);
-            continue;
-        }
-
         if end_err || !video_ok {
-            for bad in all_playlist_segs(&m3u8) {
-                let _ = std::fs::remove_file(dir.join(format!("seg{bad}.ts")));
+            if let Some((_, start_seg, ..)) = &hls {
+                // A failed attempt can outlive its rolling index. Drop its
+                // cached output while we still own the directory writer.
+                remove_segments(&dir, |idx| idx >= *start_seg);
             }
             let _ = std::fs::remove_file(&mp4_part);
+            if retry {
+                let _ = std::fs::remove_file(&m3u8);
+                remove_tmp_files(&dir);
+                continue;
+            }
             *error.lock().unwrap() = Some("The video couldn’t be converted".into());
         } else if let Some(ref progress) = mp4_progress {
             // Only a file converted to the end is offered for download.
@@ -2325,7 +2348,7 @@ fn run_encode(
 #[tauri::command]
 pub async fn stream_probe(path: String) -> Result<StreamProbe, String> {
     let p = PathBuf::from(&path);
-    if !p.is_file() {
+    if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("File not found: {path}"));
     }
     tauri::async_runtime::spawn_blocking(move || probe_file(&p))
@@ -2344,11 +2367,14 @@ pub async fn stream_encoder() -> Result<String, String> {
 /// Makes a file streamable; returns its token.
 #[tauri::command]
 pub async fn stream_register(path: String, options: StreamOptions, owner: Option<String>) -> Result<String, String> {
-    let options = sanitize_options(options)?;
+    // Validating an external subtitle can also involve a sleeping network drive.
+    let options = tauri::async_runtime::spawn_blocking(move || sanitize_options(options))
+        .await
+        .map_err(|e| e.to_string())??;
     ensure_server(0).await?;
     let s = shared()?;
     let p = PathBuf::from(&path);
-    if !p.is_file() {
+    if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("File not found: {path}"));
     }
     let hls = if options.format == "hls" {
@@ -2725,6 +2751,59 @@ mod tests {
         let segments: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path()).unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(segments, ["seg100.ts", "seg106.ts", "seg95.ts"].map(String::from).into());
+    }
+
+    #[test]
+    fn concurrent_direct_viewers_have_independent_file_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.mp4");
+        let data: Vec<u8> = (0..(512 * 1024)).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        tauri::async_runtime::block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut clients = Vec::new();
+            for idx in 0..8 {
+                clients.push(tauri::async_runtime::spawn(async move {
+                    let mut client = TcpStream::connect(addr).await.unwrap();
+                    let start = idx * 1024;
+                    let end = start + 300_000;
+                    let request = format!("GET /x HTTP/1.1\r\nRange: bytes={start}-{}\r\n\r\n", end - 1);
+                    client.write_all(request.as_bytes()).await.unwrap();
+                    let mut response = Vec::new();
+                    client.read_to_end(&mut response).await.unwrap();
+                    (start..end, response)
+                }));
+            }
+            for _ in 0..clients.len() {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let file = path.clone();
+                tauri::async_runtime::spawn(async move {
+                    let req = read_request(&mut conn).await.unwrap();
+                    serve_file_range(&mut conn, &file, req.headers.get("range").map(String::as_str), false).await.unwrap();
+                });
+            }
+            for client in clients {
+                let (range, response) = client.await.unwrap();
+                assert!(response.starts_with(b"HTTP/1.1 206"));
+                let body = response.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap() + 4;
+                assert!(response[body..] == data[range]);
+            }
+        });
+    }
+
+    #[test]
+    fn failed_conversion_cleanup_covers_segments_older_than_the_rolling_index() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["seg1.ts", "seg15.ts", "seg100.ts", "seg100.ts.tmp", "seg.m3u8"] {
+            std::fs::write(dir.path().join(name), b"data").unwrap();
+        }
+        remove_segments(dir.path(), |idx| idx >= 15);
+        assert!(dir.path().join("seg1.ts").exists());
+        assert!(!dir.path().join("seg15.ts").exists());
+        assert!(!dir.path().join("seg100.ts").exists());
+        assert!(dir.path().join("seg100.ts.tmp").exists());
+        assert!(dir.path().join("seg.m3u8").exists());
     }
 
     /// Needs a local 120-second or longer video and a working libmpv installation.
