@@ -91,6 +91,7 @@
       "live_viewing"
     ],
     "optional": [
+      "browse_feedback",
       "music_artists",
       "music_albums",
       "music_tracks",
@@ -104,7 +105,7 @@
       "games_library",
       "games_play_sessions"
     ],
-    "local": ["torrents", "trash", "rename_batches", "library_folders", "missing_media", "music_missing", "local_recovery_generation", "local_file_identity", "local_removed_media_folders", "games_installer_locations"]
+    "local": ["local_discovery_cache", "torrents", "trash", "rename_batches", "library_folders", "missing_media", "music_missing", "local_recovery_generation", "local_file_identity", "local_removed_media_folders", "games_installer_locations"]
   },
   "localStorage": {
     "carry": ["tf-track-langs", "tf-music-volume", "tf-mini-corner", "truongflix:playlist-imports", "truongflix.games.libraryView"],

@@ -4,6 +4,8 @@ import { hashPin, isPlainPin, storedPin } from './pin';
 import { seriesTitleKey, syntheticSeriesId } from './parser';
 import { parseTvMode } from '../lib/tvMode';
 import { missingFileMatcher } from '../lib/relink';
+import type { Feedback, FeedbackSignal, HistorySignal } from '../types/recommendations';
+import type { SearchResult } from './tmdb';
 import type { SavedBrowseTitle } from '../types/browse';
 import type { LivePlaylist, LivePreferences } from '../types/live';
 import type {
@@ -162,6 +164,18 @@ const SCHEMA = [
     release_date TEXT,
     saved_at INTEGER NOT NULL,
     PRIMARY KEY (profile_id, kind, tmdb_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS browse_feedback (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'tv')),
+    tmdb_id INTEGER NOT NULL,
+    item TEXT NOT NULL,
+    value TEXT NOT NULL CHECK (value IN ('like', 'love', 'dislike', 'hide')),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, kind, tmdb_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS local_discovery_cache (
+    key TEXT PRIMARY KEY, time INTEGER NOT NULL, items TEXT NOT NULL
   )`,
   // Per-profile watch state; the matching columns on movies/episodes/tv_series are legacy.
   `CREATE TABLE IF NOT EXISTS profile_state (
@@ -327,7 +341,12 @@ ADDED_COLUMNS.torrents = [
 
 // Today's entries removed from Viewing activity are hidden, not deleted: they still count toward
 // the profile's daily limit (deleting them used to reset it).
-ADDED_COLUMNS.watch_log = [['hidden', 'INTEGER NOT NULL DEFAULT 0']];
+ADDED_COLUMNS.watch_log = [
+  ['hidden', 'INTEGER NOT NULL DEFAULT 0'],
+  ['recommendation', 'TEXT'],
+  ['discovery_tags', 'TEXT'],
+  ['excluded_seconds', 'REAL NOT NULL DEFAULT 0'],
+];
 
 // Profile limits (added after profiles shipped).
 ADDED_COLUMNS.profiles = [
@@ -343,6 +362,34 @@ ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEG
 
 const PROFILE_COLORS = ['#E50914', '#2E86DE', '#F5B70A', '#1ABC9C', '#8E44AD', '#E67E22'];
 
+// Snapshot the original film or series alongside its day's watch time in the same
+// SQL write, regardless of whether it came from the desktop, casting or a browser.
+// During upgrades only trust the original local row with matching title and episode.
+function watchSnapshot(backfill: boolean) {
+  const profile = backfill ? 'watch_log.profile_id' : '$1';
+  const type = backfill ? 'watch_log.media_type' : '$2';
+  const id = backfill ? 'watch_log.media_id' : '$3';
+  const movieMatch = backfill ? 'AND m.title = watch_log.title' : '';
+  const episodeMatch = backfill ? `AND s.id = watch_log.series_id AND s.title = watch_log.series_title
+      AND e.season_number = watch_log.season_number AND e.episode_number = watch_log.episode_number` : '';
+  const details = (title: 'm' | 's', file: 'm' | 'e') => `json_object(
+    'tmdbId', CASE WHEN ${title}.tmdb_id > 0 THEN ${title}.tmdb_id END,
+    'year', ${title}.year, 'overview', ${title}.overview, 'genres', ${title}.genres,
+    'duration', COALESCE(NULLIF(ps.duration_seconds, 0),
+      CASE WHEN json_valid(${file}.media_info) THEN NULLIF(json_extract(${file}.media_info, '$.duration'), 0) END,
+      NULLIF(${file}.runtime, 0) * 60),
+    'people', json((SELECT json_group_array(CASE WHEN type = 'object' THEN json_extract(value, '$.name') END)
+      FROM json_each(CASE WHEN json_valid(${title}.cast_crew) THEN ${title}.cast_crew END))))`;
+  return `COALESCE(CASE ${type}
+    WHEN 'movie' THEN (SELECT ${details('m', 'm')} FROM movies m
+      LEFT JOIN profile_state ps ON ps.profile_id = ${profile} AND ps.media_type = 'movie' AND ps.media_id = m.id
+      WHERE m.id = ${id} ${movieMatch})
+    WHEN 'episode' THEN (SELECT ${details('s', 'e')} FROM episodes e JOIN tv_series s ON s.id = e.series_id
+      LEFT JOIN profile_state ps ON ps.profile_id = ${profile} AND ps.media_type = 'episode' AND ps.media_id = e.id
+      WHERE e.id = ${id} ${episodeMatch})
+    END, '{}')`;
+}
+
 async function migrate(db: Database) {
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     const existing = new Set((await db.select<{ name: string }[]>(`PRAGMA table_info(${table})`)).map((c) => c.name));
@@ -350,6 +397,10 @@ async function migrate(db: Database) {
       if (!existing.has(name)) await db.execute(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
   }
+  // Rows from older backups also arrive without snapshots. Leave deleted titles
+  // with their recorded genres instead of guessing an ID from a title search.
+  await db.execute(`UPDATE watch_log SET recommendation = ${watchSnapshot(true)},
+      excluded_seconds = CASE WHEN hidden = 1 THEN seconds ELSE 0 END WHERE recommendation IS NULL`);
   await migrateRecoveryCheckpoints(db, 'missing_media');
   await db.execute('CREATE INDEX IF NOT EXISTS idx_movies_imdb ON movies(imdb_id)');
   await db.execute(`UPDATE torrents SET pending_move = CASE WHEN mode = 'download' AND (
@@ -758,6 +809,7 @@ export async function deleteProfile(id: number) {
   await exec('DELETE FROM live_viewing WHERE profile_id = $1', [id]);
   await exec('DELETE FROM live_data WHERE key = $1', [`profile:${id}`]);
   await exec('DELETE FROM browse_saved WHERE profile_id = $1', [id]);
+  await exec('DELETE FROM browse_feedback WHERE profile_id = $1', [id]);
   await exec('DELETE FROM profile_state WHERE profile_id = $1', [id]);
   await exec('DELETE FROM watch_log WHERE profile_id = $1', [id]);
   await exec('DELETE FROM profiles WHERE id = $1', [id]);
@@ -1534,10 +1586,14 @@ export async function logWatchTime(
   const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   await exec(
     `INSERT INTO watch_log (profile_id, media_type, media_id, day, seconds, title, series_id, series_title, genres,
-       season_number, episode_number, poster)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       season_number, episode_number, poster, recommendation)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,${watchSnapshot(false)})
      ON CONFLICT(profile_id, media_type, media_id, day) DO UPDATE SET seconds = watch_log.seconds + excluded.seconds, hidden = 0,
        title = excluded.title,
+       discovery_tags = CASE WHEN excluded.recommendation = '{}' OR
+         json_extract(excluded.recommendation, '$.tmdbId') = json_extract(watch_log.recommendation, '$.tmdbId')
+         THEN watch_log.discovery_tags END,
+       recommendation = CASE WHEN excluded.recommendation = '{}' THEN watch_log.recommendation ELSE excluded.recommendation END,
        -- Details missing from one report never erase what another already gave.
        series_id = COALESCE(excluded.series_id, watch_log.series_id),
        series_title = COALESCE(excluded.series_title, watch_log.series_title),
@@ -1547,15 +1603,88 @@ export async function logWatchTime(
   );
 }
 
+// Aggregate repeated days before copying snapshots into the webview. The newest
+// day's metadata wins, and the ranker caps the contribution of an entire show.
+export async function recommendationHistory(profileId: number): Promise<HistorySignal[]> {
+  const rows = await select<(WatchLogRow & { recommendation?: string; discovery_tags?: string })[]>(`
+    SELECT media_type, media_id, MAX(day) AS day, SUM(seconds - excluded_seconds) AS seconds,
+      title, series_title, genres, season_number, episode_number, poster, recommendation, discovery_tags
+    FROM watch_log WHERE profile_id = $1 AND hidden = 0
+    GROUP BY media_type, media_id, json_extract(recommendation, '$.tmdbId')
+    ORDER BY day DESC, media_type, media_id`, [profileId]);
+  return rows.map((r) => {
+    const meta = parseObject<{ tmdbId?: number; year?: number; genres?: string; people?: string[]; overview?: string; duration?: number }>(r.recommendation);
+    const tags = parseObject<{ keywords?: string[]; language?: string }>(r.discovery_tags);
+    const tv = r.media_type === 'episode';
+    const genres = parseList(meta.genres);
+    return {
+      kind: tv ? 'tv' : 'movie', tmdbId: meta.tmdbId ?? null, day: r.day,
+      title: (tv ? r.series_title : r.title) || '', year: meta.year, overview: meta.overview || '',
+      keywords: tags.keywords, language: tags.language,
+      seconds: r.seconds, duration: meta.duration ?? null, season: r.season_number, episode: r.episode_number,
+      genres: genres.length ? genres : parseList(r.genres ?? undefined), poster: r.poster,
+      people: Array.isArray(meta.people) ? meta.people.filter((name) => typeof name === 'string' && !!name) : [],
+    };
+  });
+}
+
+export async function enrichDiscoveryHistory(profile: number, item: SearchResult) {
+  await exec(`UPDATE watch_log SET discovery_tags = $4 WHERE profile_id = $1 AND media_type = $2
+    AND hidden = 0 AND discovery_tags IS NULL AND json_extract(recommendation, '$.tmdbId') = $3`,
+    [profile, item.kind === 'tv' ? 'episode' : 'movie', item.id, json({ keywords: item.keywords, language: item.language })]);
+}
+
+export async function recommendationFeedback(profileId: number): Promise<FeedbackSignal[]> {
+  const rows = await select<{ item: string; value: Feedback }[]>(
+    'SELECT item, value FROM browse_feedback WHERE profile_id = $1 ORDER BY updated_at DESC', [profileId]);
+  return rows.flatMap(({ item: raw, value }) => {
+    const item = parseObject<SearchResult>(raw);
+    return item.id > 0 && (item.kind === 'movie' || item.kind === 'tv') ? [{ item, value }] : [];
+  });
+}
+
+export async function titleFeedback(profileId: number, kind: SearchResult['kind'], id: number) {
+  const [row] = await select<{ value: Feedback }[]>(
+    'SELECT value FROM browse_feedback WHERE profile_id = $1 AND kind = $2 AND tmdb_id = $3', [profileId, kind, id]);
+  return row?.value ?? null;
+}
+
+export async function setRecommendationFeedback(profileId: number, item: SearchResult, value: Feedback | null) {
+  const key = [profileId, item.kind, item.id];
+  if (!value) {
+    await exec('DELETE FROM browse_feedback WHERE profile_id = $1 AND kind = $2 AND tmdb_id = $3', key);
+    return;
+  }
+  // Drop episode lists, release IDs and other dialog-only data from the snapshot.
+  const { kind, id, title, year, genres, people, overview, language, keywords, poster, backdrop, voteAverage, releaseDate } = item;
+  const snapshot = { kind, id, title, year, genres, people, overview, language, keywords, poster, backdrop, voteAverage, releaseDate };
+  await exec(`INSERT INTO browse_feedback (profile_id, kind, tmdb_id, item, value, updated_at)
+    VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(profile_id, kind, tmdb_id) DO UPDATE SET
+    item = excluded.item, value = excluded.value, updated_at = excluded.updated_at`, [...key, json(snapshot), value, Date.now()]);
+}
+
+export async function readDiscoveryCache(key: string) {
+  const [row] = await select<{ time: number; items: string }[]>('SELECT time, items FROM local_discovery_cache WHERE key = $1', [key]);
+  if (!row) return null;
+  const items: SearchResult[] = JSON.parse(row.items);
+  return Array.isArray(items) ? { time: row.time, items } : null;
+}
+
+export async function writeDiscoveryCache(key: string, items: SearchResult[]) {
+  await exec('INSERT OR REPLACE INTO local_discovery_cache(key, time, items) VALUES ($1,$2,$3)', [key, Date.now(), json(items)]);
+  await exec('DELETE FROM local_discovery_cache WHERE rowid IN (SELECT rowid FROM local_discovery_cache ORDER BY time DESC, rowid DESC LIMIT -1 OFFSET 192)');
+}
+
 export async function listWatchLog(profileId = activeProfile) {
-  return select<WatchLogRow[]>('SELECT * FROM watch_log WHERE profile_id = $1 AND hidden = 0 ORDER BY day DESC', [profileId]);
+  return select<WatchLogRow[]>(`SELECT profile_id, media_type, media_id, day, seconds, title, series_id, series_title, genres,
+    season_number, episode_number, poster FROM watch_log WHERE profile_id = $1 AND hidden = 0 ORDER BY day DESC`, [profileId]);
 }
 
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Removes an entry from Viewing activity. Today's time still counts toward the daily limit. */
 export async function deleteWatchLogEntry(type: 'movie' | 'episode', id: number, day: string) {
-  if (day === localDay()) await exec('UPDATE watch_log SET hidden = 1 WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [activeProfile, type, id, day]);
+  if (day === localDay()) await exec('UPDATE watch_log SET hidden = 1, excluded_seconds = seconds WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [activeProfile, type, id, day]);
   else await exec('DELETE FROM watch_log WHERE profile_id = $1 AND media_type = $2 AND media_id = $3 AND day = $4', [activeProfile, type, id, day]);
 }
 

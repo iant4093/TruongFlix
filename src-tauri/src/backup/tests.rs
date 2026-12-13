@@ -783,6 +783,7 @@ async fn restores_a_partial_backup_and_ignores_what_it_doesnt_know() {
     assert_eq!(dump(&mut db, "music_tracks").await, tracks);
     assert!(dump(&mut db, "music_playlists").await.is_empty());
     assert!(dump(&mut db, "music_playlist_imports").await.is_empty());
+    assert!(dump(&mut db, "browse_feedback").await.is_empty());
     let mut undo = connect(&other.path().join(RECOVERY), true, true).await.unwrap();
     assert_eq!(dump(&mut undo, "music_playlists").await, playlists);
     assert!(!has_table(&mut db, "main", "future_feature").await.unwrap());

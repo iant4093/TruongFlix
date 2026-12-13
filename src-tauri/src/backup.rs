@@ -1412,7 +1412,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     // Shared data can remain when an older backup omits a feature. Personal rows still point at
     // the old profiles, which this restore replaces; the recovery backup retains those rows.
     let omitted = |table: &str| tables.iter().zip(&plans).any(|(t, plan)| *t == table && matches!(plan, TablePlan::Keep));
-    for table in ["music_playlist_tracks", "music_playlists", "music_plays", "music_favourites", "music_pins", "music_playlist_imports"] {
+    for table in ["browse_feedback", "music_playlist_tracks", "music_playlists", "music_plays", "music_favourites", "music_pins", "music_playlist_imports"] {
         if omitted(table) && has_table(&mut tx, "main", table).await.map_err(sql_error)? {
             sqlx::query(&format!("DELETE FROM main.{table}")).execute(&mut *tx).await.map_err(sql_error)?;
         }

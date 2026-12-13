@@ -1,0 +1,77 @@
+import { expect, it, vi } from 'vitest';
+import { memoryDb } from './sqlite';
+
+vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: vi.fn() } }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
+
+it('keeps recommendations through file deletion, respects history removal and separates profiles', async () => {
+  const sqlite = memoryDb();
+  try {
+    const { default: Database } = await import('@tauri-apps/plugin-sql');
+    vi.mocked(Database.load).mockResolvedValue(sqlite as never);
+    const db = await import('../src/services/db');
+    const conn = await db.getDb();
+    db.setActiveProfile(1);
+    await conn.execute("INSERT OR IGNORE INTO profiles(id,name,color,maturity) VALUES (1,'One','red','all'), (2,'Two','blue','all')");
+    await conn.execute(`INSERT INTO movies(id,tmdb_id,title,file_path,raw_filename,file_mtime,runtime,genres,cast_crew)
+      VALUES (13,42,'Film','/film.mkv','film',1,100,'["Mystery"]','[{"name":"Actor"}]')`);
+    await conn.execute("INSERT INTO tv_series(id,tmdb_id,title,genres) VALUES (7,42,'Series','[\"Drama\"]')");
+    await conn.execute(`INSERT INTO episodes(id,series_id,title,file_path,raw_filename,file_mtime,season_number,episode_number,runtime)
+      VALUES (8,7,'Pilot','/episode.mkv','episode',1,2,1,42)`);
+    const meta = { title: 'Film', series_id: null, series_title: null, genres: [], season: null, episode: null, poster: null };
+    await db.logWatchTime('movie', 13, 3000, meta);
+    await db.logWatchTime('movie', 13, 2900, meta);
+    await db.logWatchTime('episode', 8, 2400, { ...meta, title: 'Pilot', series_title: 'Series', series_id: 7, season: 2, episode: 1 });
+    await conn.execute('DELETE FROM movies');
+    await conn.execute('DELETE FROM tv_series');
+    const history = await db.recommendationHistory(1);
+    expect(history).toContainEqual(expect.objectContaining({ kind: 'movie', tmdbId: 42, genres: ['Mystery'], people: ['Actor'], duration: 6000, seconds: 5900 }));
+    expect(history).toContainEqual(expect.objectContaining({ kind: 'tv', tmdbId: 42, title: 'Series', season: 2, episode: 1, duration: 2520 }));
+    expect(await db.recommendationHistory(2)).toEqual([]);
+    await db.deleteWatchLogEntry('movie', 13, history[0].day);
+    expect(await db.recommendationHistory(1)).toHaveLength(1);
+    expect(await db.secondsWatchedToday(1)).toBe(8300);
+    await db.logWatchTime('movie', 13, 100, meta);
+    expect(await db.recommendationHistory(1)).toContainEqual(expect.objectContaining({ tmdbId: 42, seconds: 100 }));
+    const item = { kind: 'movie' as const, id: 42, title: 'Film', year: null, poster: null, backdrop: null, voteAverage: 8, overview: '' };
+    await db.setRecommendationFeedback(1, item, 'love');
+    await db.setRecommendationFeedback(2, item, 'hide');
+    await db.setRecommendationFeedback(1, item, null);
+    expect(await db.recommendationFeedback(1)).toEqual([]);
+    expect(await db.recommendationFeedback(2)).toEqual([{ item, value: 'hide' }]);
+    await db.writeDiscoveryCache('popular', [item]);
+    expect((await db.readDiscoveryCache('popular'))?.items).toEqual([item]);
+    await db.deleteProfile(2);
+    expect(await db.recommendationFeedback(2)).toEqual([]);
+  } finally { sqlite.raw.close(); }
+});
+
+it('backfills matching old titles without borrowing a replacement movie’s identity', async () => {
+  vi.resetModules();
+  const sqlite = memoryDb();
+  try {
+    const open = async () => {
+      const { default: Database } = await import('@tauri-apps/plugin-sql');
+      vi.mocked(Database.load).mockResolvedValue(sqlite as never);
+      const db = await import('../src/services/db');
+      await db.getDb();
+      return db;
+    };
+    await open();
+    sqlite.raw.exec(`
+      INSERT INTO movies(id,tmdb_id,title,file_path,raw_filename,file_mtime,runtime)
+        VALUES (1,10,'Original','/a','a',1,90),(2,20,'Replacement','/b','b',1,80);
+      INSERT INTO watch_log(profile_id,media_type,media_id,day,seconds,title,genres)
+        VALUES (1,'movie',1,'2026-04-01',5000,'Original','["History"]'),
+          (1,'movie',2,'2026-04-02',4000,'Old title','["Fantasy"]'),
+          (1,'movie',3,'2026-04-03',5000,'Deleted','["Comedy"]');`);
+    vi.resetModules();
+    const db = await open();
+    await db.enrichDiscoveryHistory(1, { kind: 'movie', id: 10, keywords: ['explorer'], language: 'fr' } as never);
+    expect(await db.recommendationHistory(1)).toMatchObject([
+      { title: 'Deleted', tmdbId: null, genres: ['Comedy'] },
+      { title: 'Old title', tmdbId: null, genres: ['Fantasy'] },
+      { title: 'Original', tmdbId: 10, duration: 5400, keywords: ['explorer'], language: 'fr' },
+    ]);
+  } finally { sqlite.raw.close(); }
+});

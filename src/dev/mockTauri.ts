@@ -469,7 +469,24 @@ function seasonCache(tmdbId: number) {
 const renameBatches: { id: number; created_at: string; label: string; moves: string; roots: string; undone: number }[] = [];
 const savedBrowseTitles = new Map<number, (import('../services/tmdb').SearchResult & { season: number | null; episode: number | null })[]>();
 
+const feedback = new Map<string, { item: string; value: string }>();
+const catalogCache = new Map<string, { time: number; items: string }>();
 function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
+  if (q.includes('browse_feedback')) {
+    const [profile, kind, id, item, value] = values;
+    const key = [profile, kind, id].join(':');
+    if (q.startsWith('SELECT value FROM browse_feedback')) return feedback.has(key) ? [feedback.get(key)] : [];
+    if (q.startsWith('SELECT')) return [...feedback].filter(([k]) => k.startsWith(`${profile}:`)).map(([, row]) => row);
+    if (q.startsWith('INSERT')) feedback.set(key, { item: String(item), value: String(value) });
+    if (q.startsWith('DELETE')) for (const k of feedback.keys()) if (kind ? k === key : k.startsWith(`${profile}:`)) feedback.delete(k);
+    return [1, 0];
+  }
+  if (q.includes('local_discovery_cache')) {
+    const key = String(values[0]);
+    if (q.startsWith('SELECT')) return catalogCache.has(key) ? [catalogCache.get(key)] : [];
+    if (q.startsWith('INSERT')) catalogCache.set(key, { time: Number(values[1]), items: String(values[2]) });
+    return [1, 0];
+  }
   if (q.startsWith('SELECT tmdb_id AS id, kind, title') && q.includes('FROM browse_saved')) {
     return savedBrowseTitles.get(values[0] as number) ?? [];
   }
@@ -537,7 +554,7 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
     if (row) (row as { hidden?: number }).hidden = 1;
     return [1, 0];
   }
-  if (q.startsWith('SELECT * FROM watch_log')) return watchLog.filter((w) => w.profile_id === values[0] && !(w as { hidden?: number }).hidden).sort((a, b) => b.day.localeCompare(a.day));
+  if (q.startsWith('SELECT') && q.includes('FROM watch_log')) return watchLog.filter((w) => w.profile_id === values[0] && !(w as { hidden?: number }).hidden).sort((a, b) => b.day.localeCompare(a.day));
   if (q.startsWith('INSERT INTO watch_log')) {
     const [profile_id, media_type, media_id, day, seconds, title, series_id, series_title, genres, season_number, episode_number, poster] = values as never[];
     const row = watchLog.find((w) => w.profile_id === profile_id && w.media_type === media_type && w.media_id === media_id && w.day === day);
