@@ -293,6 +293,7 @@ export async function quickTorrent(opts: QuickOptions) {
     await session.open(opts.sourceUrl, opts.target.imdbId, false);
     let attempts = 0;
     let resolved = 0;
+    let inspectFailure: string | null = null;
     const tried = new Set<string>();
     const hashes = new Set<string>();
     for (let page = 1; page <= SOURCE_PAGES && attempts < 6; page++) {
@@ -304,7 +305,8 @@ export async function quickTorrent(opts: QuickOptions) {
       for (const row of candidates) {
         valid();
         if (tried.has(row.id)) continue;
-        if (++attempts > 6) break;
+        if (attempts >= 6) break;
+        attempts++;
         tried.add(row.id);
         opts.progress(opts.release ? `Verifying ${row.title}…` : `Checking release ${attempts} of 6: ${row.title}`);
         let capture: SourceEvent;
@@ -320,7 +322,13 @@ export async function quickTorrent(opts: QuickOptions) {
         if (!capture.magnet) continue;
         let inspected: InspectTorrentRes;
         try { inspected = await abortable(inspectTorrentFilesLive(capture.magnet), signal); }
-        catch { valid(); continue; }
+        catch (error) {
+          valid();
+          // A hard failure (e.g. the torrent engine itself could not start) is not
+          // evidence about this release; remember it instead of masking it below.
+          inspectFailure = error instanceof Error ? error.message : String(error);
+          continue;
+        }
         valid();
         if (inspected.metadata_ready) resolved++;
         const hash = inspected.info_hash.toLowerCase();
@@ -363,10 +371,12 @@ export async function quickTorrent(opts: QuickOptions) {
     }
     if (opts.release) {
       if (!attempts) throw new Error('This release changed or is no longer on the source page. Search again to refresh the list.');
+      if (!resolved && inspectFailure) throw new Error(inspectFailure);
       if (!resolved) throw new Error('The selected release’s file metadata was unavailable. Try another release.');
       throw new Error('The selected release’s files did not match this title, quality, or episode selection. Try another release.');
     }
     const reason = !attempts ? 'The source had no seeded releases advertising this quality and selection.'
+      : !resolved && inspectFailure ? inspectFailure
       : !resolved ? `Checked ${attempts} releases, but their file metadata was unavailable.`
       : `Checked ${attempts} releases; their files did not match this title, quality, or episode selection.`;
     throw new Error(`No verified release matched this quality and selection. ${reason} Browse torrents to choose another release.`);

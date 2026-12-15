@@ -888,10 +888,13 @@ impl TorrentManager {
         cfg: &TorrentEngineConfig,
         listen_port: u16,
         ipv4_only: bool,
+        dht_port: Option<u16>,
     ) -> SessionOptions {
         let dht = cfg.enable_dht.then(|| DhtSessionConfig {
             bootstrap_addrs: None,
-            port: None,
+            // `None` reuses the port persisted in dht.json; explicit `Some(0)`
+            // overrides it with an OS-assigned port (see start_session).
+            port: dht_port,
             persistence: Some(DhtPersistenceConfig {
                 dump_interval: None,
                 config_filename: Some(self.app_data_dir.join("torrent-dht").join("dht.json")),
@@ -961,17 +964,21 @@ impl TorrentManager {
         let _ = std::fs::create_dir_all(self.app_data_dir.join("torrent-session"));
         let _ = std::fs::create_dir_all(self.app_data_dir.join("torrent-dht"));
 
-        let opts = self.session_options(cfg, cfg.listen_port, ipv4_only);
+        let opts = self.session_options(cfg, cfg.listen_port, ipv4_only, None);
         let session = match Session::new_with_opts(default_dir.clone(), opts).await {
             Ok(s) => s,
-            Err(first_err) if cfg.listen_port != 0 => {
-                // Fall back to OS-assigned port if the user-configured port is already in use.
-                let fallback_opts = self.session_options(cfg, 0, ipv4_only);
+            Err(first_err) => {
+                // The persisted DHT port can become unbindable (e.g. a Windows
+                // excluded port range reserved after it was saved, or another
+                // process now using it), and a configured listen port can be in
+                // use. Retry once with OS-assigned DHT and listen ports instead
+                // of failing the whole session.
+                eprintln!("[torrent] session start failed ({first_err:#}); retrying with OS-assigned ports");
+                let fallback_opts = self.session_options(cfg, 0, ipv4_only, Some(0));
                 Session::new_with_opts(default_dir, fallback_opts)
                     .await
                     .map_err(|_| format!("Failed to start BitTorrent session: {first_err:#}"))?
             }
-            Err(e) => return Err(format!("Failed to start BitTorrent session: {e:#}")),
         };
 
         // Restored torrents start sequential; only streams (kept in the stream cache) stay that way.
@@ -3000,6 +3007,69 @@ mod tests {
         let Err(error) = result else { panic!("stalled magnet unexpectedly completed") };
         assert!(error.to_string().contains("Timed out fetching magnet metadata"));
         assert!(session.get(TorrentIdOrHash::Hash(hash.parse().unwrap())).is_none());
+        session.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_starts_when_the_persisted_dht_port_is_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let mgr = TorrentManager::new(root.path().join("appdata"));
+        let dht_file = root.path().join("appdata").join("torrent-dht").join("dht.json");
+        std::fs::create_dir_all(dht_file.parent().unwrap()).unwrap();
+        // Seed a persisted DHT file so its OS-assigned port becomes the stored
+        // port a later session tries to reuse.
+        let raw = Session::new_with_opts(
+            root.path().join("raw-downloads"),
+            SessionOptions {
+                dht: Some(DhtSessionConfig {
+                    bootstrap_addrs: Some(vec![]),
+                    port: None,
+                    persistence: Some(DhtPersistenceConfig {
+                        dump_interval: Some(Duration::from_millis(100)),
+                        config_filename: Some(dht_file.clone()),
+                    }),
+                }),
+                persistence: None,
+                listen: Some(ListenerOptions {
+                    mode: ListenerMode::TcpOnly,
+                    listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    enable_upnp_port_forwarding: false,
+                    ipv4_only: true,
+                    ..Default::default()
+                }),
+                ipv4_only: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut stored_port = None;
+        for _ in 0..100 {
+            if let Ok(contents) = std::fs::read_to_string(&dht_file) {
+                stored_port = contents
+                    .split("\"addr\":\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .and_then(|addr| addr.rsplit(':').next())
+                    .and_then(|port| port.parse().ok());
+                if stored_port.is_some() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let stored_port = stored_port.expect("raw session never persisted its DHT port");
+        raw.stop().await;
+        // Occupy the stored port, as a Windows excluded range or another process would.
+        let _blocker = tokio::net::UdpSocket::bind(("0.0.0.0", stored_port)).await.unwrap();
+        let settings = TorrentEngineConfig {
+            enable_dht: true,
+            enable_upnp: false,
+            enable_lsd: false,
+            disable_trackers: true,
+            ..Default::default()
+        };
+        let session = mgr.start_session(&settings, true).await.unwrap();
         session.stop().await;
     }
 

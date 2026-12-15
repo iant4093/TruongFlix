@@ -83,6 +83,14 @@ describe('Browse transfer lifecycle', () => {
     await expect(run()).rejects.toThrow('No verified release');
     expect(initiateTorrent).not.toHaveBeenCalled();
   });
+  it('surfaces a torrent engine start failure instead of blaming the release metadata', async () => {
+    vi.mocked(inspectTorrentFilesLive).mockRejectedValue('Failed to start BitTorrent session: error initializing persistent DHT');
+    await expect(run()).rejects.toThrow('Failed to start BitTorrent session');
+    await expect(quickTorrent({ item, target, mode: 'stream', release: row,
+      sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() }))
+      .rejects.toThrow('Failed to start BitTorrent session');
+    expect(initiateTorrent).not.toHaveBeenCalled();
+  });
   it('does not relabel an already active transfer or start it again', async () => {
     useLibraryStore.setState({ torrents: [{ infoHash: 'ABC' }] as never });
     await run(); expect(initiateTorrent).not.toHaveBeenCalled();
