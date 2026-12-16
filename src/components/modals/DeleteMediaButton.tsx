@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2 } from 'lucide-react';
+import { titleMenuItem } from '../common/TitleMenu';
 import Dialog from '../common/Dialog';
 import { errorMessage } from '../../lib/errors';
 import { deleteMedia, type DeleteTarget } from '../../services/files';
@@ -8,10 +9,11 @@ import { episodeVersions, versionLabel } from '../../store/selectors';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import type { EpisodeRow } from '../../types/media';
 
-export default function DeleteMediaButton({ target, versionId, episodes = [], onDeleted }: {
+export default function DeleteMediaButton({ target, versionId, episodes = [], inMenu, onDeleted }: {
   target: DeleteTarget;
   versionId?: number;
   episodes?: readonly EpisodeRow[];
+  inMenu?: boolean;
   onDeleted: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -51,14 +53,14 @@ export default function DeleteMediaButton({ target, versionId, episodes = [], on
   };
 
   return <>
-    <button type="button" disabled={busy} aria-label={label} title={label}
+    <button type="button" role={inMenu ? 'menuitem' : undefined} disabled={busy} aria-label={label} title={inMenu ? undefined : label}
       onClick={() => {
         if (!chooseVersion) { void remove(target); return; }
         setSelected(target.kind === 'episode' ? target.episode.id : versionId ?? versions[0].id);
         setOpen(true);
       }}
-      className="nf-circle-btn h-11 w-11 hover:!border-nf-red hover:!bg-nf-red/20">
-      <Trash2 className="h-4 w-4" />
+      className={inMenu ? `${titleMenuItem} text-red-400` : 'nf-circle-btn h-11 w-11 hover:!border-nf-red hover:!bg-nf-red/20'}>
+      <Trash2 className="h-4 w-4" />{inMenu && label}
     </button>
     {open && createPortal(<Dialog
       onClose={close}

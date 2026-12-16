@@ -24,12 +24,10 @@ import { errorMessage } from '../../lib/errors';
 import { focusAndReveal, reveal } from '../../lib/scroll';
 import Spinner from '../common/Spinner';
 
-export default function CatalogTitle({ item, reason, initialEpisode, autoRun, onClose, onSource, suspended = false, save }: {
+export default function CatalogTitle({ item, reason, initialEpisode, onClose, onSource, suspended = false, save }: {
   item: SearchResult;
   initialEpisode?: BrowseEpisodeSelection;
   reason?: string;
-  /** Start this quick action (1080p) as soon as the title is ready, e.g. from a hover card. */
-  autoRun?: TorrentMode;
   onClose: () => void;
   onSource: () => void;
   suspended?: boolean;
@@ -184,14 +182,6 @@ export default function CatalogTitle({ item, reason, initialEpisode, autoRun, on
       if (active.current && !options.signal.aborted) setReleaseSearch({ key: releaseKey, quality, releases });
     }, true);
   };
-  const autoRan = useRef(false);
-  useEffect(() => {
-    if (!autoRun || autoRan.current || suspended) return;
-    if (!sourceUrl) { autoRan.current = true; onSource(); return; }
-    if (!detail || !ready || scope.kind === 'season') return;
-    autoRan.current = true;
-    run(autoRun, '1080p');
-  });
   const manual = () => {
     setError('');
     if (!sourceUrl) { onSource(); return; }
@@ -270,9 +260,9 @@ export default function CatalogTitle({ item, reason, initialEpisode, autoRun, on
             <MaturityRating rating={detail?.certification ?? null} size="md" />
             {!!detail?.runtime && <span>{formatRuntime(detail.runtime)}{item.kind === 'tv' ? ' / episode' : ''}</span>}
             {!!detail?.seasons.length && <span>{detail.seasons.length} Season{detail.seasons.length === 1 ? '' : 's'}</span>}
+            <TasteButtons item={detail ?? item} />
           </div>
           {reason && <p className="text-sm font-medium text-nf-secondary">{reason}</p>}
-          <TasteButtons item={detail ?? item} />
           {detail?.tagline && <p className="text-base italic text-white/70">{detail.tagline}</p>}
           <p className="text-[15px] leading-relaxed text-white">{detail?.overview || item.overview || 'No synopsis available.'}</p>
         </div>

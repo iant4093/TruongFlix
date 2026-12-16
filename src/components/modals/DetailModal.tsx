@@ -2,6 +2,7 @@ import TasteButtons from '../browse/TasteButtons';
 import { libraryTitle } from '../../hooks/useDiscovery';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
+import TitleMenu, { titleMenuItem } from '../common/TitleMenu';
 import Dialog from '../common/Dialog';
 import IconButton from '../common/IconButton';
 import Badge from '../common/Badge';
@@ -15,6 +16,7 @@ import {
   Clock,
   Download,
   ArrowUpRight,
+  Ellipsis,
   FolderOpen,
   HardDriveDownload,
   Pause,
@@ -266,7 +268,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
           ) : (
             <h2 className="text-shadow max-w-[70%] text-5xl font-black uppercase leading-none tracking-tight">{item.title}</h2>
           )}
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button onClick={() => target && play(target)} disabled={!target || !!blockingDownload} data-nav-autofocus="" className="nf-btn-play px-8 text-lg disabled:opacity-50">
               {blockingDownload ? <Download className="h-6 w-6" /> : <Play className="h-6 w-6 fill-black" strokeWidth={0} />}
               {playLabel}
@@ -279,6 +281,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             >
               {item.myList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
             </button>
+            {item.tmdbId != null && item.tmdbId > 0 && <TasteButtons item={libraryTitle(item)} compact />}
             {target && !blockingDownload && (
               <button
                 onClick={() => useLibraryStore.getState().setCastPicker({ target, start: target.startTime })}
@@ -290,20 +293,20 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             )}
             {/* Library housekeeping is for adult profiles: a kid could otherwise delete files or open the media folder. */}
             {adultTools && (
-            <button onClick={() => openFixMatch(item.key)} title="Fix match" aria-label="Fix match" className="nf-circle-btn h-11 w-11">
-              <Wrench className="h-4 w-4" />
-            </button>
+              <TitleMenu label="More actions" trigger={<Ellipsis className="h-5 w-5" />} className="nf-circle-btn h-11 w-11">
+                <button type="button" role="menuitem" onClick={() => openFixMatch(item.key)} className={titleMenuItem}>
+                  <Wrench className="h-4 w-4" />Fix match
+                </button>
+                {revealPath && (
+                  <button type="button" role="menuitem" className={titleMenuItem}
+                    onClick={() => revealInFileManager(revealPath).catch((e) => toast(errorMessage(e), 'error'))}>
+                    <FolderOpen className="h-4 w-4" />Show in {FILE_MANAGER_NAME}
+                  </button>
+                )}
+                <div role="separator" className="my-1 border-t border-white/10" />
+                <DeleteMediaButton inMenu target={{ kind: item.kind, item }} versionId={versionId} onDeleted={() => openDetail(null)} />
+              </TitleMenu>
             )}
-            {adultTools && revealPath && (
-              <button
-                onClick={() => revealInFileManager(revealPath).catch((e) => toast(errorMessage(e), 'error'))}
-                title={`Show in ${FILE_MANAGER_NAME}`}
-                className="nf-circle-btn h-11 w-11"
-              >
-                <FolderOpen className="h-4 w-4" />
-              </button>
-            )}
-            {adultTools && <DeleteMediaButton target={{ kind: item.kind, item }} versionId={versionId} onDeleted={() => openDetail(null)} />}
           </div>
         </div>
       </div>
@@ -462,7 +465,6 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             <TechBadges tech={versionRow ?? item.tech} size="md" />
           </div>
 
-          {item.tmdbId != null && item.tmdbId > 0 && <TasteButtons item={libraryTitle(item)} />}
           {item.versions.length > 1 && (
             <div className="flex items-center gap-3 text-sm">
               <span className="text-nf-muted">Version</span>

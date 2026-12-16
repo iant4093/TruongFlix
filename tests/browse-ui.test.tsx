@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
 vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
 vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn(), searchTorrentReleases: vi.fn(), browseSource: vi.fn(), cancelSourceBrowser: vi.fn(), validateSourceUrl: (s: string) => new URL(s).origin }));
-const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overview: 'A series.', poster: null, backdrop: null, voteAverage: 8 };
+const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overview: 'A series.', poster: '/test-poster.jpg', backdrop: null, voteAverage: 8 };
 const detail: CatalogDetail = { ...item, imdbId: 'tt1234567', certification: 'TV-14', genres: [], runtime: null,
   status: 'Ended', seasons: [{ number: 1, name: 'Season 1', count: 2, airDate: '2024-01-01' }], nextSeason: null, lastSeason: 1, lastEpisode: 2 };
 beforeEach(() => {
@@ -515,8 +515,57 @@ it('lets a profile undo a hidden recommendation from Your ratings', async () => 
   render(<Discover />);
   fireEvent.click(screen.getByRole('button', { name: 'Your ratings' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-  const undo = await screen.findByRole('button', { name: 'Not interested', pressed: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'Change rating (Not interested)' }));
+  const undo = screen.getByRole('menuitemcheckbox', { name: 'Not interested', checked: true });
   fireEvent.click(undo);
   await waitFor(() => expect(db.setRecommendationFeedback).toHaveBeenCalledWith(1, expect.objectContaining({ id: item.id }), null));
   await screen.findByText('Rate a movie or show to personalize Discover.');
+});
+
+it('keeps title ratings and library tools compact and returns focus to the trigger', async () => {
+  const db = await import('../src/services/db');
+  vi.mocked(db.titleFeedback).mockResolvedValue(null);
+  vi.mocked(db.setRecommendationFeedback).mockResolvedValue(undefined);
+  vi.mocked(getSeasonCache).mockResolvedValue([]);
+  useLibraryStore.setState({ items: [librarySeries], detailKey: librarySeries.key });
+  await act(async () => { render(<DetailModal />); });
+  expect(screen.queryByRole('menu')).toBeNull();
+  const more = screen.getByRole('button', { name: 'More actions' });
+  fireEvent.click(more);
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Fix match' }));
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Delete show' }));
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(document.activeElement).toBe(more);
+  expect(screen.queryByRole('menu')).toBeNull();
+
+  const rate = screen.getByRole('button', { name: 'Rate this title' });
+  fireEvent.click(rate);
+  expect(document.activeElement).toBe(screen.getByRole('menuitemcheckbox', { name: 'Love' }));
+  fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Like' }));
+  const rated = await screen.findByRole('button', { name: 'Change rating (Liked)' });
+  expect(document.activeElement).toBe(rated);
+  expect(db.setRecommendationFeedback).toHaveBeenCalledWith(1, expect.objectContaining({ id: item.id }), 'like');
+  fireEvent.click(rated);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Remove rating' }));
+  await screen.findByRole('button', { name: 'Rate this title' });
+  expect(db.setRecommendationFeedback).toHaveBeenLastCalledWith(1, expect.objectContaining({ id: item.id }), null);
+
+  act(() => useLibraryStore.setState({ activeProfile: { id: 2, name: 'Child', maturity: 'kids' } as Profile }));
+  expect(screen.queryByRole('button', { name: /More actions|Rate this title/ })).toBeNull();
+});
+
+it('keeps the version selector open after the title actions menu closes', async () => {
+  const movie = { ...librarySeries, kind: 'movie', key: 'movie-40', filePath: '/one.mkv', versions: [
+    { id: 40, label: 'HD', filePath: '/one.mkv' }, { id: 41, label: '4K', filePath: '/two.mkv' },
+  ] } as MediaItem;
+  useLibraryStore.setState({ items: [movie], detailKey: movie.key });
+  await act(async () => { render(<DetailModal />); });
+  const more = screen.getByRole('button', { name: 'More actions' });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Delete movie' }));
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(screen.getByRole('dialog', { name: 'Choose versions to delete' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(document.activeElement).toBe(more);
 });
