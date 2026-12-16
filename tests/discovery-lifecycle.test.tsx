@@ -10,7 +10,7 @@ import type { SearchResult } from '../src/services/tmdb';
 vi.mock('../src/services/db', () => ({ recommendationFeedback: vi.fn(), recommendationHistory: vi.fn() }));
 vi.mock('../src/services/discovery/feed', () => ({ discover: vi.fn() }));
 const saved: SearchResult[] = [];
-const film = { kind: 'movie' as const, id: 31, title: 'Film', voteAverage: 8, overview: '', year: 2010, poster: null, backdrop: null };
+const film = { kind: 'movie' as const, id: 31, title: 'Film', voteAverage: 8, overview: '', year: 2010, poster: '/poster.jpg', backdrop: null };
 beforeEach(() => {
   vi.resetAllMocks();
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);

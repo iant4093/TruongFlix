@@ -5,7 +5,7 @@ import type { HistorySignal } from '../src/types/recommendations';
 import { getCatalog, setApiKey, type SearchResult } from '../src/services/tmdb';
 
 const item = (id: number, genre = 'Drama', overview = ''): SearchResult => ({
-  id, kind: 'movie', title: 'Film ' + id, overview, genres: [genre], poster: null, backdrop: null, year: 2020, voteAverage: 7,
+  id, kind: 'movie', title: 'Film ' + id, overview, genres: [genre], poster: '/poster.jpg', backdrop: null, year: 2020, voteAverage: 7,
 });
 const today = '2026-12-12';
 const now = Date.parse(today);
@@ -108,4 +108,57 @@ it('does not force a disliked genre into Top Picks just to vary the first row', 
 
 it('keeps owned titles out of a sparse offline fallback', () => {
   expect(rank({ ...profile, owned: ['movie:8'], seeds: [], pools: [{ ...pool, items: [item(8)] }] })).toEqual([]);
+});
+
+it('keeps complete cards across credit and catalog matches and omits undated or artless projects', () => {
+  const film = { ...item(2), votes: 450, overview: 'A story', releaseDate: '2020-01-01' };
+  const credit = { ...film, poster: null, year: null, releaseDate: null, genres: [], voteAverage: 0, overview: '', people: ['Actor'] };
+  const rows = rank({ ...profile, pools: [
+    { ...pool, items: [film, { ...item(3), poster: null }, { ...item(4), year: null }, { ...item(5), title: 'Untitled' }] },
+    { source: 'person', title: 'More from Actor', items: [credit] },
+  ] });
+  expect(rows.flatMap(row => row.items)).toEqual([{ ...film, people: ['Actor'] }]);
+});
+
+it('fills longer unique rows and reserves candidates for Hidden Gems before filling broad recommendations', () => {
+  const gems = Array.from({ length: 55 }, (_, i) => ({ ...item(i + 100), votes: 100, voteAverage: 8 }));
+  const rows = rank({ ...profile, seeds: taste('movie', [watched], [], [], now), pools: [
+    { ...pool, items: [...pool.items, ...gems.slice(0, 8)] },
+    { source: 'gems', title: 'Hidden Gems', items: gems },
+    { source: 'top', title: 'Top Rated', items: Array.from({ length: 40 }, (_, i) => item(i + 200)) },
+  ] });
+  const ids = rows.flatMap(r => r.items.map(i => i.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(rows.find(r => r.title === 'Hidden Gems')?.items.length).toBeGreaterThanOrEqual(21);
+  expect(rows.find(r => r.title === 'Trending')?.items.length).toBeGreaterThan(14);
+  expect(rows[0].items.length).toBeGreaterThan(14);
+});
+
+it('requests a bounded vote count for Hidden Gems on movies and TV', async () => {
+  setApiKey('fixture');
+  const request = vi.fn(async (_url: string) => new Response(JSON.stringify({ results: [] })));
+  vi.stubGlobal('fetch', request);
+  for (const kind of ['movie', 'tv'] as const) {
+    await getCatalog(kind, 'discover', 3, '', { rating: 7, minVotes: 40, maxVotes: 1499 });
+    const url = new URL(request.mock.calls.at(-1)![0]);
+    expect(url.pathname).toBe('/3/discover/' + kind);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      'vote_count.gte': '40', 'vote_count.lte': '1499', 'vote_average.gte': '7', page: '3',
+    });
+  }
+});
+
+it('can still find gems in overlapping cached catalogs without a dedicated response', () => {
+  const gems = Array.from({ length: 50 }, (_, i) => ({ ...item(i + 50), votes: 100, voteAverage: 8 }));
+  const rows = rank({ ...profile, suppressed: [51], owned: ['movie:52'], pools: [
+    { ...pool, items: pool.items },
+    { source: 'top', title: 'Top Rated', items: [...gems, ...gems] },
+    { source: 'popular', title: 'Popular', items: gems },
+  ] });
+  const ids = rows.flatMap(row => row.items.map(i => i.id));
+  expect(rows.find(row => row.title === 'Hidden Gems')?.items.length).toBeGreaterThan(14);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).not.toContain(51);
+  expect(ids).not.toContain(52);
+  expect(rows.find(row => row.title === 'Trending')?.items).toHaveLength(36);
 });

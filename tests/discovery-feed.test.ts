@@ -8,7 +8,7 @@ vi.mock('../src/services/db', () => ({ readDiscoveryCache: vi.fn(), writeDiscove
 vi.mock('../src/services/tmdb', () => ({ getCatalog: vi.fn(), getRecommendations: vi.fn(), getPersonTitles: vi.fn(), getCatalogDetail: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
 
-const film = { kind: 'movie' as const, id: 2, title: 'Test', year: 2024, overview: '', poster: null, backdrop: null, voteAverage: 8 };
+const film = { kind: 'movie' as const, id: 2, title: 'Test', year: 2024, overview: '', poster: '/poster.jpg', backdrop: null, voteAverage: 8 };
 
 it('uses stale cached titles when discovery is offline without mixing profiles or TMDB keys into storage', async () => {
   vi.mocked(db.readDiscoveryCache).mockImplementation(async key => key === 'browse:1:movie:trending' ? { time: 0, items: [film] } : null);
@@ -43,6 +43,7 @@ it('drops results when a profile switches before a request completes', async () 
   const show = vi.fn();
   await discover(1, 'movie', [], () => active, show);
   expect(show).not.toHaveBeenCalled();
+  expect(db.writeDiscoveryCache).not.toHaveBeenCalled();
 });
 
 it('includes recent shows alongside strong ratings and publishes a warm cache once without saved episode data', async () => {
@@ -61,4 +62,36 @@ it('includes recent shows alongside strong ratings and publishes a warm cache on
   expect(item?.id).toBe(2);
   expect(item).not.toHaveProperty('selection');
   expect(tmdb.getCatalogDetail).not.toHaveBeenCalled();
+});
+
+it('loads deeper catalog pages within three workers and keeps earlier results when a later page fails', async () => {
+  let active = 0, peak = 0;
+  vi.mocked(tmdb.getCatalog).mockImplementation(async (_, list, page = 1, _query, filters) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (list === 'new' && page > 1) throw new Error('Offline');
+    return { items: [{ ...film, id: page }], pages: filters?.minVotes ? 500 : list === 'top' ? 1 : 10 };
+  });
+  let pools: Pool[] = [];
+  await discover(1, 'movie', [], () => true, result => { pools = result; });
+  expect(peak).toBeLessThanOrEqual(3);
+  const ids = (source: Pool['source']) => pools.find(p => p.source === source)?.items.map(i => i.id);
+  expect(ids('gems')).toEqual([1, 2, 3]);
+  expect(ids('new')).toEqual([1]);
+  expect(ids('top')).toEqual([1]);
+  expect(ids('popular')).toEqual([1, 2]);
+  expect(tmdb.getCatalog).toHaveBeenCalledTimes(14);
+});
+
+it('shows a recent single-page cache immediately and replaces it with the deeper feed', async () => {
+  vi.mocked(db.readDiscoveryCache).mockImplementation(async key => key === 'browse:1:movie:trending' ? { time: Date.now(), items: [film] } : null);
+  vi.mocked(tmdb.getCatalog).mockImplementation(async (_, list, page) => ({
+    items: list === 'trending' ? [{ ...film, id: page! + 10 }] : [], pages: 2,
+  }));
+  const show = vi.fn();
+  await discover(1, 'movie', [], () => true, show);
+  expect(show.mock.calls[0][0][0].items).toEqual([film]);
+  expect(show.mock.calls.at(-1)?.[0][0].items).toMatchObject([{ id: 11 }, { id: 12 }]);
+  expect(db.writeDiscoveryCache).toHaveBeenCalledWith('browse:2:movie:trending', show.mock.calls.at(-1)?.[0][0].items);
 });

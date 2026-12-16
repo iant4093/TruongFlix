@@ -1,5 +1,5 @@
 import { readDiscoveryCache, writeDiscoveryCache, enrichDiscoveryHistory } from '../db';
-import { getCatalog, getCatalogDetail, getPersonTitles, getRecommendations, type SearchResult } from '../tmdb';
+import { getCatalog, getCatalogDetail, getPersonTitles, getRecommendations, type CatalogFilters, type SearchResult } from '../tmdb';
 import { preferences, type Pool, type Seed } from './rank';
 
 type Kind = SearchResult['kind'];
@@ -7,11 +7,12 @@ interface Task extends Omit<Pool, 'items'> { key: string; load: () => Promise<Se
 const pending = new Map<string, Promise<SearchResult[]>>();
 const FRESH = 6 * 3600_000;
 
-async function fetchItems(key: string, load: Task['load']) {
+async function fetchItems(key: string, load: Task['load'], valid: () => boolean) {
   const underway = pending.get(key);
   if (underway) return underway;
   const request = Promise.resolve().then(load).then(async items => {
     if (!Array.isArray(items)) throw new Error('No catalog data');
+    if (!valid()) return items;
     try { await writeDiscoveryCache(key, items); } catch { /* A full cache must not block discovery. */ }
     return items;
   }).finally(() => pending.delete(key));
@@ -19,20 +20,40 @@ async function fetchItems(key: string, load: Task['load']) {
   return request;
 }
 
-function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
+function tasksFor(kind: Kind, seeds: Seed[], valid: () => boolean): Task[] {
   const movie = kind === 'movie';
   const jobs: Task[] = [];
-  function list(source: 'trending' | 'popular' | 'top' | 'new' | 'upcoming', title: string) {
-    jobs.push({ source, title, key: source, load: async () => (await getCatalog(kind, source)).items });
+  // Fetch sequentially inside each of the three workers. Cache a source as a
+  // unit and keep earlier pages usable if a follow-up request fails.
+  function pages(load: (page: number) => ReturnType<typeof getCatalog>, limit = 2) {
+    return async () => {
+      const first = await load(1);
+      const items = [...first.items];
+      for (let page = 2; valid() && page <= Math.min(limit, first.pages); page++) {
+        try { items.push(...(await load(page)).items); }
+        catch { break; }
+      }
+      return items;
+    };
   }
+  function list(source: 'trending' | 'popular' | 'top' | 'new' | 'upcoming', title: string) {
+    jobs.push({ source, title, key: source, load: pages(page => getCatalog(kind, source, page)) });
+  }
+  const filtered = (filters: CatalogFilters, limit?: number) =>
+    pages(page => getCatalog(kind, 'discover', page, '', filters), limit);
   list('trending', 'Trending This Week');
   list('new', movie ? 'Now in Theaters' : 'Airing This Week');
   const favorites = seeds.filter(s => s.item.kind === kind && s.weight > 0 && s.item.id > 0);
   for (const { item, reason } of favorites.slice(0, 2)) {
     jobs.push({ source: 'related', title: 'Because you ' + reason + ' ' + item.title,
-      key: 'related:' + item.id, load: () => getRecommendations(kind, item.id) });
+      key: 'related:' + item.id, load: pages(async page => {
+        const items = await getRecommendations(kind, item.id, page);
+        return { items, pages: items.length === 20 ? 2 : 1 };
+      }) });
   }
   list('top', 'Top Rated');
+  jobs.push({ source: 'gems', title: 'Hidden Gems', key: 'gems',
+    load: filtered({ rating: 7, minVotes: 40, maxVotes: 1499 }, 3) });
   list('popular', movie ? 'Popular Movies' : 'Popular Series');
   const genres = new Set<string>();
   for (const [g, score] of preferences(seeds.slice(0, 256), 'genres')) {
@@ -45,23 +66,30 @@ function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
   }
   if (!genres.size) genres.add(movie ? 'Thriller' : 'Mystery');
   for (const genre of genres) jobs.push({ source: 'genre', title: genre + ' Favorites', key: 'genre:' + genre,
-    load: async () => (await getCatalog(kind, 'discover', 1, '', { genre, rating: 6.5 })).items });
+    load: filtered({ genre, rating: 6.5 }) });
   const person = preferences(favorites.slice(0, 40), 'people').find(([, weight]) => weight > 0)?.[0];
   if (person) jobs.push({ source: 'person', title: 'More from ' + person, key: 'person:' + person,
-    load: () => getPersonTitles(kind, person) });
+    load: () => getPersonTitles(kind, person, 1, 60) });
   if (!movie) {
     jobs.push({ source: 'limited', title: 'Limited Series', key: 'limited',
-      load: async () => (await getCatalog(kind, 'discover', 1, '', { limited: true })).items });
+      load: filtered({ limited: true }) });
   }
   list('upcoming', 'Coming Soon');
   return jobs;
 }
 
 export async function discover(profileId: number, kind: Kind, seeds: Seed[], valid: () => boolean, publish: (pools: Pool[], failed: boolean) => void) {
-  const tasks = tasksFor(kind, seeds);
-  const key = (id: string) => 'browse:1:' + kind + ':' + id;
+  const tasks = tasksFor(kind, seeds, valid);
+  const key = (id: string) => (id.startsWith('detail:') ? 'browse:1:' : 'browse:2:') + kind + ':' + id;
   const read = async (id: string) => {
-    try { return await readDiscoveryCache(key(id)); } catch { return null; }
+    try {
+      const current = await readDiscoveryCache(key(id));
+      if (current || id.startsWith('detail:') || id === 'gems') return current;
+      // Previous versions cached a single page. Keep it available offline,
+      // but refresh immediately so existing users get longer rows on upgrade.
+      const old = await readDiscoveryCache('browse:1:' + kind + ':' + id);
+      return old ? { ...old, time: 0 } : null;
+    } catch { return null; }
   };
   const favorites = seeds.filter(s => s.item.id > 0 && s.item.kind === kind && s.weight > 0);
   const recent = kind === 'tv' ? favorites.filter(s => s.season)
@@ -104,7 +132,7 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
       const i = next++;
       if (cached[i] && Date.now() - cached[i]!.time < FRESH) continue;
       try {
-        pools[i].items = await fetchItems(key(tasks[i].key), tasks[i].load);
+        pools[i].items = await fetchItems(key(tasks[i].key), tasks[i].load, valid);
         if (!valid()) return;
         if (!received && !hasCache && pools[i].items.length) publish(snapshot(), false);
         received = true;
@@ -125,7 +153,7 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
     if (!offline && (!saved || !enriched[i] || Date.now() - saved.time > 86400000)) {
       try {
         const [detail] = await fetchItems(key('detail:' + s.item.id), async () =>
-          [publicDetail(await getCatalogDetail(s.item))]);
+          [publicDetail(await getCatalogDetail(s.item))], valid);
         if (!valid()) return;
         if (detail) {
           s.item = enriched[i] = publicDetail(detail);

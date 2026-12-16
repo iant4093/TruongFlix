@@ -650,6 +650,8 @@ export interface CatalogFilters {
   year?: number;
   language?: string;
   rating?: number;
+  minVotes?: number;
+  maxVotes?: number;
   limited?: boolean;
 }
 
@@ -704,14 +706,15 @@ export async function getCatalog(kind: CatalogKind, list: CatalogList, page = 1,
   if (query.trim()) {
     path = `/search/${kind}`;
     params.query = query.trim();
-  } else if (list === 'discover' || list === 'upcoming' || genreId || language || year || rating || limited) {
+  } else if (list === 'discover' || list === 'upcoming' || genreId || language || year || rating || limited || filters.minVotes || filters.maxVotes) {
     path = `/discover/${kind}`;
     const date = movie ? 'primary_release_date' : 'first_air_date';
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     Object.assign(params, {
       with_genres: genreId, with_original_language: language, with_type: limited ? 2 : undefined,
-      'vote_average.gte': rating || undefined, 'vote_count.gte': list === 'top' ? 100 : undefined,
+      'vote_average.gte': rating || undefined, 'vote_count.gte': filters.minVotes ?? (list === 'top' ? 100 : undefined),
+      'vote_count.lte': filters.maxVotes,
       sort_by: list === 'top' ? 'vote_average.desc' : list === 'new' ? `${date}.desc` : 'popularity.desc',
       [`${date}.gte`]: list === 'upcoming' ? localDateKey(tomorrow) : undefined,
       [`${date}.lte`]: list === 'new' ? localDateKey() : undefined,
@@ -737,7 +740,7 @@ export async function getRecommendations(kind: CatalogKind, id: number, page = 1
 
 /** Both movie and TV credits include cast and crew. Prefer stable person IDs
  * and refuse fuzzy matches when older viewing logs only retained the name. */
-export async function getPersonTitles(kind: CatalogKind, person: string | { name: string; id?: number }, page = 1): Promise<SearchResult[]> {
+export async function getPersonTitles(kind: CatalogKind, person: string | { name: string; id?: number }, page = 1, pageSize = 20): Promise<SearchResult[]> {
   const { name, id } = typeof person === 'string' ? { name: person } : person;
   let personId = id;
   if (!personId) {
@@ -753,7 +756,7 @@ export async function getPersonTitles(kind: CatalogKind, person: string | { name
   const crew = (credits.crew ?? []).filter((r) => r.job === 'Director' || r.job === 'Creator');
   const distinct = new Map([...(credits.cast ?? []), ...crew].filter((r) => !r.adult).map((r) => [r.id, r]));
   const hits = [...distinct.values()].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0));
-  return mapTitles(kind, hits.slice((page - 1) * 20, page * 20)).map((item) => ({ ...item, people: [name] }));
+  return mapTitles(kind, hits.slice((page - 1) * pageSize, page * pageSize)).map((item) => ({ ...item, people: [name] }));
 }
 
 const catalogDetails = new Map<string, { detail: CatalogDetail; fetchedAt: number }>();
