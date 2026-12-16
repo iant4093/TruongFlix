@@ -19,6 +19,7 @@ export default function SegmentedControl<T extends string | number | boolean>({
   ariaLabel,
   size = 'md',
   className = '',
+  slide = true,
 }: {
   value: T;
   options: Segment<T>[];
@@ -26,6 +27,7 @@ export default function SegmentedControl<T extends string | number | boolean>({
   ariaLabel: string;
   size?: 'sm' | 'md';
   className?: string;
+  slide?: boolean;
 }) {
   const highlight = useId();
   return (
@@ -39,10 +41,10 @@ export default function SegmentedControl<T extends string | number | boolean>({
             aria-pressed={selected}
             onClick={() => onChange(option.value)}
             className={`relative flex items-center gap-1.5 rounded text-sm font-medium transition-colors duration-150 ${size === 'sm' ? 'px-3 py-1.5' : 'px-5 py-2'} ${
-              selected ? 'text-black' : 'text-white/65 hover:text-white'
+              selected ? (slide ? 'text-black' : 'bg-white text-black') : 'text-white/65 hover:text-white'
             }`}
           >
-            {selected && (
+            {slide && selected && (
               <motion.span
                 aria-hidden="true"
                 layoutId={highlight}

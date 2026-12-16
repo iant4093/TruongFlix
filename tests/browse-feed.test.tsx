@@ -18,7 +18,7 @@ class Observer {
   disconnect() { this.connected = false; }
   enter() { this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
 }
-const title = (id: number, name = `Title ${id}`) => ({ id, title: name, kind: 'movie' as const, year: 2024, overview: '', poster: null, backdrop: null, voteAverage: 0 });
+const title = (id: number, name = `Title ${id}`) => ({ id, title: name, kind: 'movie' as const, year: 2024, overview: '', poster: '/poster.jpg', backdrop: null, voteAverage: 0 });
 beforeEach(() => {
   vi.resetAllMocks(); Observer.all = [];
   vi.mocked(listSavedBrowseTitles).mockResolvedValue([]);
@@ -118,4 +118,27 @@ it('keeps Explore filters during search and allows paging past a filtered-out pa
   await screen.findByRole('button', { name: 'View Title 2' });
   expect(getCatalog).toHaveBeenLastCalledWith('movie', expect.any(String), 2, 'Paris', { language: 'fr' });
   expect(screen.queryByRole('button', { name: 'Search more titles' })).toBeNull();
+});
+
+it('continues past sparse Explore pages and falls back to backdrop art without losing search results', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  const sparse = { ...title(2), poster: null, year: null };
+  vi.mocked(getCatalog).mockImplementation(async (_kind, _list, page, query) => {
+    if (query) return { pages: 1, items: [sparse] };
+    if (page === 2) return { pages: 3, items: [sparse] };
+    return { pages: 3, items: [{ ...title(page ?? 1), backdrop: '/still.jpg' }] };
+  });
+  render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'View Title 2' })).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+  const card = await screen.findByRole('button', { name: 'View Title 3' });
+  fireEvent.error(card.querySelector('img')!);
+  expect(card.querySelector('img')?.getAttribute('src')).toBe('/still.jpg');
+  expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Title 2' } });
+  await screen.findByRole('button', { name: 'View Title 2' });
+  expect(screen.queryByText(/Coming soon/)).toBeNull();
 });

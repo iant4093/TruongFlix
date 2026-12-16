@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { topDialogRoot } from '../../hooks/useModalDialog';
-import { closeCardHoverCards } from './HoverCard';
 import { isTvActive, useTvMode } from '../../lib/tvMode';
 import { scrollBehavior } from '../../lib/scroll';
 import { startGamepadLoop, type PadAction } from '../../lib/gamepad';
@@ -51,7 +50,6 @@ let lastFocused: HTMLElement | null = null;
 let hoverOrigin: HTMLElement | null = null;
 
 function closeHovers() {
-  closeCardHoverCards();
   if (useLibraryStore.getState().hover) useLibraryStore.getState().setHover(null);
 }
 

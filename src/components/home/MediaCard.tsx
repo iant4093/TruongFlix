@@ -9,7 +9,7 @@ import { useItemTorrent } from './useItemTorrent';
 import { resize } from '../../services/tmdb';
 import Artwork from '../common/Artwork';
 import ProgressBar from '../common/ProgressBar';
-import { closeCardHoverCards, HOVER_DELAY_MS, useHoverIntentCore, type HoverRect } from '../common/HoverCard';
+import { HOVER_DELAY_MS, useHoverIntentCore, type HoverRect } from '../common/HoverCard';
 
 export { HOVER_DELAY_MS };
 
@@ -17,7 +17,6 @@ export { HOVER_DELAY_MS };
 export function useHoverIntent(build: () => Omit<HoverState, 'rect'>) {
   const setHover = useLibraryStore((s) => s.setHover);
   const open = useCallback((rect: HoverRect) => {
-    closeCardHoverCards();
     setHover({ ...build(), rect });
   }, [build, setHover]);
   // Scroll/reloads can dismiss a preview without a new mouseenter on the underlying card.
@@ -87,9 +86,8 @@ function MediaCard({ item, entry }: Props) {
     <div className="w-full">
       <div
         ref={hover.ref}
-        onMouseEnter={hover.onMouseEnter}
-        onMouseMove={hover.onMouseMove}
-        onMouseLeave={hover.onMouseLeave}
+        onPointerMove={hover.onPointerMove}
+        onPointerLeave={hover.onPointerLeave}
         onFocus={hover.onFocus}
         onBlur={hover.onBlur}
         data-tv-card=""

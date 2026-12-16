@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { ContinueEntry, MediaItem } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import MediaCard from './MediaCard';
+import { RowWheel, rowWheelHandler } from '../common/rowWheel';
 import { useSectionState } from '../../lib/sectionMemory';
 import { useTvActive } from '../../lib/tvMode';
 import { EDGE_EVENT, type EdgeEventDetail } from '../../lib/spatialNav';
@@ -65,15 +66,31 @@ export const Slider = memo(function Slider({ title, memoryKey, count, perPage, r
     track.current?.children[index - first]?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }, [start, first]);
 
+  // The last page may overlap the previous one. Move by page number so
+  // reversing direction brings back the same cards, including on narrow rows.
+  const pageStart = (current: number, dir: 1 | -1) => {
+    // A resize or a row getting more results can leave us between pages.
+    const from = dir > 0 ? Math.floor(current / perPage) : Math.ceil(current / perPage);
+    return Math.min(maxStart, Math.max(0, (from + dir) * perPage));
+  };
   const go = (dir: 1 | -1, focus: number | null) => {
     setHover(null);
     focusIndex.current = focus;
-    setStart((s) => (dir > 0 ? Math.min(s + perPage, maxStart) : Math.max(s - perPage, 0)));
+    setStart((s) => pageStart(s, dir));
   };
   const goRef = useRef(go);
   goRef.current = go;
   const startRef = useRef(start);
   startRef.current = start;
+
+  const [wheel] = useState(() => rowWheelHandler((dir) => goRef.current(dir, null)));
+  const onWheel = pages > 1 ? wheel : undefined;
+  useEffect(() => {
+    const el = section.current;
+    if (!el || !onWheel) return;
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [onWheel]);
 
   // TV mode: moving past the first/last visible card pages the row and focuses the next card.
   useEffect(() => {
@@ -117,20 +134,22 @@ export const Slider = memo(function Slider({ title, memoryKey, count, perPage, r
             className="flex transition-[transform] duration-[750ms] ease-[cubic-bezier(0.5,0,0.1,1)] motion-reduce:transition-none"
             style={{ translate: `${(first / perPage) * 100}%`, transform: `translate3d(${-(start / perPage) * 100}%,0,0)` }}
           >
-            {Array.from({ length: end - first }, (_, offset) => {
-              const i = first + offset;
-              return (
-                <div key={itemKey(i)} {...(i < start || i >= start + perPage ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
-                  {renderItem(i)}
-                </div>
-              );
-            })}
+            <RowWheel.Provider value={onWheel}>
+              {Array.from({ length: end - first }, (_, offset) => {
+                const i = first + offset;
+                return (
+                  <div key={itemKey(i)} {...(i < start || i >= start + perPage ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
+                    {renderItem(i)}
+                  </div>
+                );
+              })}
+            </RowWheel.Provider>
           </div>
         </div>
 
         {start > 0 && (
           <button
-            onClick={(event) => go(-1, event.detail === 0 ? Math.max(start - perPage, 0) : null)}
+            onClick={(event) => go(-1, event.detail === 0 ? pageStart(start, -1) : null)}
             aria-label="Previous"
             data-nav-skip=""
             className="group/chev absolute bottom-0 left-0 top-0 z-20 flex w-[4%] items-center justify-center rounded-r bg-[rgba(20,20,20,0.5)] opacity-0 transition-opacity hover:bg-[rgba(20,20,20,0.7)] focus-visible:opacity-100 group-hover/row:opacity-100"
@@ -140,7 +159,7 @@ export const Slider = memo(function Slider({ title, memoryKey, count, perPage, r
         )}
         {start < maxStart && (
           <button
-            onClick={(event) => go(1, event.detail === 0 ? Math.min(start + perPage, maxStart) : null)}
+            onClick={(event) => go(1, event.detail === 0 ? pageStart(start, 1) : null)}
             aria-label="Next"
             data-nav-skip=""
             className="group/chev absolute bottom-0 right-0 top-0 z-20 flex w-[4%] items-center justify-center rounded-l bg-[rgba(20,20,20,0.5)] opacity-0 transition-opacity hover:bg-[rgba(20,20,20,0.7)] focus-visible:opacity-100 group-hover/row:opacity-100"

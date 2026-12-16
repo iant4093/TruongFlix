@@ -39,3 +39,37 @@ it('keeps remote focus at an uneven end and clamps the visible page when the lib
   expect(screen.getByText('Movie 0').closest('[inert]')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
 });
+
+it('pages once per horizontal gesture and leaves vertical scroll and pinch zoom alone', () => {
+  const { container } = render(row(20));
+  const section = container.querySelector('section')!;
+  const wheel = (options: WheelEventInit) => fireEvent.wheel(section, { cancelable: true, ...options });
+  const firstVisible = () => [...section.querySelectorAll('button')].find(b => !b.closest('[inert]'))?.textContent;
+  expect(wheel({ deltaX: 45, deltaY: 100 })).toBe(true);
+  expect(wheel({ deltaX: 110, ctrlKey: true })).toBe(true);
+  expect(wheel({ deltaX: 15, deltaY: 2 })).toBe(false);
+  expect(firstVisible()).toBe('Movie 0');
+  expect(wheel({ deltaX: 32 })).toBe(false);
+  wheel({ deltaX: 120 });
+  wheel({ deltaX: 50 });
+  expect(firstVisible()).toBe('Movie 6');
+  expect(document.activeElement).toBe(document.body);
+  expect(wheel({ shiftKey: true, deltaY: -3, deltaMode: 1 })).toBe(false);
+  expect(firstVisible()).toBe('Movie 0');
+});
+
+it('returns to the same page after looking at an uneven final page', () => {
+  render(row(20));
+  for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+  expect(document.activeElement?.textContent).toBe('Movie 12');
+});
+
+it('keeps the next item visible when new results arrive at an uneven end', () => {
+  const { container, rerender } = render(row(8));
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  rerender(row(30));
+  fireEvent(container.querySelector('section')!, new CustomEvent(EDGE_EVENT, { detail: { direction: 'right' }, cancelable: true }));
+  expect(document.activeElement?.textContent).toBe('Movie 8');
+  expect(document.activeElement?.closest('[inert]')).toBeNull();
+});

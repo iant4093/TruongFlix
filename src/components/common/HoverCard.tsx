@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type ReactNode } from 'react';
+import { motion } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
-import { useLibraryStore } from '../../store/useLibraryStore';
+import { RowWheel } from './rowWheel';
 import { FOCUS_HOVER_DELAY_MS, HOVER_DELAY_MS, HOVER_SCALE, hoverCard } from '../../lib/motion';
 
 export { HOVER_DELAY_MS };
@@ -12,18 +11,14 @@ export interface HoverRect {
   left: number;
   width: number;
   height: number;
-  /** Where the pointer rested (viewport Y); tall posters open their card there. */
-  pointerY?: number;
+  onWheel?: (event: WheelEvent) => void;
 }
 
 const EDGE = 0.04; // matches the rows' 4% gutters
 const NAV_HEIGHT = 68;
 
-/**
- * Netflix hover intent: only call `open` after the pointer rests on the element for a moment,
- * so quick sweeps across a row never pop a card. `isOpen` lets a card dismissed by scrolling
- * reopen on the next mouse move without a new mouseenter.
- */
+/** A moving carousel or scrolling page can bring a card under a stationary
+ * cursor. Only start a pointer preview on movement over a settled card. */
 export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () => boolean) {
   const ref = useRef<HTMLDivElement>(null);
   const timer = useRef<number | null>(null);
@@ -31,32 +26,33 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
   openRef.current = open;
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
-  const pointerY = useRef<number | undefined>(undefined);
+  const onWheel = useContext(RowWheel);
 
-  const cancel = useCallback(() => {
-    if (timer.current != null) window.clearTimeout(timer.current);
+  const cancel = useCallback(function clearIntent() {
+    if (timer.current == null) return;
+    window.clearTimeout(timer.current);
     timer.current = null;
+    window.removeEventListener('wheel', clearIntent, true);
+    window.removeEventListener('scroll', clearIntent, true);
   }, []);
 
-  const onMouseEnter = useCallback((event?: { clientY: number }) => {
-    if (event) pointerY.current = event.clientY;
-    cancel();
-    // While navigating with arrows/a controller, the card under a resting cursor stays closed.
-    if (keyboardNavigating()) return;
+  const onPointerMove = useCallback((event: PointerEvent<HTMLElement>) => {
+    if (event.pointerType === 'touch' || event.buttons || timer.current != null || isOpenRef.current() || keyboardNavigating()) return;
+    const el = ref.current;
+    if (!el || el.closest('[inert]')) return;
+    const first = el.getBoundingClientRect();
+    // Listen only while a pointer preview is pending, even on a large grid.
+    window.addEventListener('wheel', cancel, { passive: true, capture: true });
+    window.addEventListener('scroll', cancel, { passive: true, capture: true });
     timer.current = window.setTimeout(() => {
-      const el = ref.current;
-      if (!el) return;
+      cancel();
+      if (el !== ref.current || el.closest('[inert]') || keyboardNavigating() || isOpenRef.current()) return;
       const r = el.getBoundingClientRect();
-      timer.current = null;
+      if (Math.abs(r.left - first.left) > 0.5 || Math.abs(r.top - first.top) > 0.5) return;
       if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= NAV_HEIGHT || r.top >= window.innerHeight) return;
-      openRef.current({ top: r.top, left: r.left, width: r.width, height: r.height, pointerY: pointerY.current });
+      openRef.current({ top: r.top, left: r.left, width: r.width, height: r.height, onWheel });
     }, HOVER_DELAY_MS);
-  }, [cancel]);
-
-  const onMouseMove = useCallback((event?: { clientY: number }) => {
-    if (event) pointerY.current = event.clientY;
-    if (timer.current == null && !isOpenRef.current()) onMouseEnter();
-  }, [onMouseEnter]);
+  }, [cancel, onWheel]);
 
   /** TV mode: a card focused with arrows/D-pad opens its hover card once it has settled in place. */
   const onFocus = useCallback((event: FocusEvent<HTMLElement>) => {
@@ -79,12 +75,12 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
           const r = el.getBoundingClientRect();
           if (Math.abs(r.left - first.left) > 0.5 || Math.abs(r.top - first.top) > 0.5) return settle(120);
           if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= NAV_HEIGHT || r.top >= window.innerHeight) return;
-          openRef.current({ top: r.top, left: r.left, width: r.width, height: r.height });
+          openRef.current({ top: r.top, left: r.left, width: r.width, height: r.height, onWheel });
         }, 80);
       }, delay);
     };
     settle(FOCUS_HOVER_DELAY_MS);
-  }, [cancel]);
+  }, [cancel, onWheel]);
 
   const onBlur = useCallback((event: FocusEvent<HTMLElement>) => {
     if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) cancel();
@@ -92,42 +88,12 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
 
   useEffect(() => cancel, [cancel]);
 
-  return { ref, onMouseEnter, onMouseMove, onMouseLeave: cancel, onFocus, onBlur };
+  return { ref, onPointerMove, onPointerLeave: cancel, onFocus, onBlur };
 }
 
 /** Arrow keys or a controller drove the last input (TV mode's focus ring is showing). */
 function keyboardNavigating() {
   return document.documentElement.classList.contains('tv-focus');
-}
-
-/** Only one card-local hover card is open at a time (the library one lives in the store). */
-let closeOpenCard: (() => void) | null = null;
-
-export function closeCardHoverCards() {
-  closeOpenCard?.();
-  closeOpenCard = null;
-}
-
-/**
- * A hover card owned by the card that opens it (Games posters, Browse titles). Opening it closes
- * any other open hover card, including the library one.
- */
-export function useHoverCard() {
-  const [rect, setRect] = useState<HoverRect | null>(null);
-  const openRef = useRef(false);
-  openRef.current = !!rect;
-  const close = useCallback(() => setRect(null), []);
-  const open = useCallback((next: HoverRect) => {
-    if (closeOpenCard && closeOpenCard !== close) closeOpenCard();
-    if (useLibraryStore.getState().hover) useLibraryStore.getState().setHover(null);
-    closeOpenCard = close;
-    setRect(next);
-  }, [close]);
-  useEffect(() => () => {
-    if (closeOpenCard === close) closeOpenCard = null;
-  }, [close]);
-  const trigger = useHoverIntentCore(open, () => openRef.current);
-  return { rect, close, trigger };
 }
 
 /** Closes a hover card when the page moves underneath it or the pointer leaves the window. */
@@ -164,6 +130,13 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
   const cardRef = useRef<HTMLDivElement>(null);
   const [cardHeight, setCardHeight] = useState(0);
   useDismiss(onClose);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || !rect.onWheel) return;
+    const handle = rect.onWheel;
+    el.addEventListener('wheel', handle, { passive: false });
+    return () => el.removeEventListener('wheel', handle);
+  }, [rect.onWheel]);
   useLayoutEffect(() => {
     const el = cardRef.current;
     if (!el) return;
@@ -176,9 +149,7 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
 
   const layout = useMemo(() => {
     const vw = window.innerWidth;
-    // Portrait posters grow into a landscape card at least as wide as the library's.
-    const base = rect.width < rect.height ? Math.max(rect.width, rect.height * 0.9) : rect.width;
-    const width = Math.min(base * HOVER_SCALE, vw - 16);
+    const width = Math.min(rect.width * HOVER_SCALE, vw - 16);
     const imgH = (width * 9) / 16;
     const center = rect.left + rect.width / 2;
     let left = center - width / 2;
@@ -191,12 +162,7 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
       originX = 'right';
     }
     left = Math.max(8, Math.min(left, vw - width - 8));
-    // A tall poster is much taller than the card's artwork: center the artwork on the pointer,
-    // kept inside the poster, instead of always on the poster's middle.
-    const portrait = rect.width < rect.height;
-    const anchor = portrait && rect.pointerY != null
-      ? Math.max(rect.top + imgH / 2, Math.min(rect.pointerY, rect.top + rect.height - imgH / 2))
-      : rect.top + rect.height / 2;
+    const anchor = rect.top + rect.height / 2;
     // Kept above the music bar when it shows, so the card's details never slide under it.
     const bar = document.querySelector('[data-music-bar] > div')?.getBoundingClientRect().top;
     const bottom = bar && bar > 0 ? Math.min(window.innerHeight, bar) : window.innerHeight;
@@ -223,21 +189,6 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
         {children}
       </div>
     </motion.div>
-  );
-}
-
-/** Renders a card-local hover card into the page root, keeping it mounted through its exit. */
-export function HoverCardLayer({ rect, children }: { rect: HoverRect | null; children: (rect: HoverRect) => ReactNode }) {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    if (rect) setMounted(true);
-  }, [rect]);
-  if (!rect && !mounted) return null;
-  return createPortal(
-    <AnimatePresence onExitComplete={() => setMounted(false)}>
-      {rect && <motion.div key={`${rect.left}:${rect.top}`} className="contents">{children(rect)}</motion.div>}
-    </AnimatePresence>,
-    document.getElementById('app-shell') ?? document.body,
   );
 }
 
@@ -287,17 +238,6 @@ export function GenreDots({ genres }: { genres: string[] }) {
           {g}
         </span>
       ))}
-    </div>
-  );
-}
-
-/** Title treatment over hover-card artwork when there's no logo. */
-export function HoverTitleOverlay({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-1/2 items-end bg-gradient-to-t from-black/60 to-transparent p-[6%]">
-      {children ?? (
-        <span className="line-clamp-2 text-[clamp(0.7rem,1vw,1rem)] font-bold uppercase leading-tight tracking-tight text-white drop-shadow">{title}</span>
-      )}
     </div>
   );
 }

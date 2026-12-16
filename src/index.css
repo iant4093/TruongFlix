@@ -240,6 +240,27 @@ html.tv-cursor-hidden,
 html.tv-cursor-hidden * {
   cursor: none !important;
 }
+/* Keep portrait art in its own slot, even at the edges of a clipped row. */
+.nf-poster::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 88%);
+  opacity: 0;
+  transition: opacity 130ms ease-out;
+}
+@media (hover: hover) {
+  html:not(.tv-focus) :is(button:hover > .nf-poster, .nf-poster:hover)::after {
+    opacity: 1;
+  }
+}
+button:focus-visible > .nf-poster::after, .nf-poster:focus-within::after {
+  opacity: 1;
+}
+
 /* Arrow-key / controller focus: Netflix's white ring with a slight lift. Mouse users never see it. */
 html.tv-focus :focus {
   outline: 3px solid #fff !important;

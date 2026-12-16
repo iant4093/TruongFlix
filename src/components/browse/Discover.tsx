@@ -24,7 +24,6 @@ import { BillboardSkeleton, PosterGridSkeleton, RowSkeleton, SkeletonStatus } fr
 import { useSectionState } from '../../lib/sectionMemory';
 import { fade } from '../../lib/motion';
 import type { FeedbackSignal } from '../../types/recommendations';
-import type { TorrentMode } from '../../types/media';
 import MusicBrowse from './music/MusicBrowse';
 
 const EMPTY: SavedBrowseTitle[] = [];
@@ -59,7 +58,7 @@ function BrowseCatalog({ profileId }: { profileId: number }) {
     if (next !== kind) window.scrollTo({ top: 0, behavior: 'instant' });
     setKind(next);
   };
-  const kindControl = <SegmentedControl ariaLabel="Browse" value={kind} onChange={choose}
+  const kindControl = <SegmentedControl slide={false} ariaLabel="Browse" value={kind} onChange={choose}
     options={[{ value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' }, { value: 'music', label: 'Music' }]} />;
   // A short fade between the video and music layouts instead of a jump.
   return <AnimatePresence mode="wait" initial={false}>
@@ -118,7 +117,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   const [savedTitles, setSavedTitles] = useState<SavedBrowseTitle[] | null>(null);
   const [savedError, setSavedError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [selected, setSelected] = useState<(BrowseEntry & { autoRun?: TorrentMode }) | null>(null);
+  const [selected, setSelected] = useState<BrowseEntry | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
   const sentinel = useRef<HTMLDivElement>(null);
   const canDiscover = !!settings.tmdb_api_key;
@@ -127,7 +126,11 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   const discovery = useDiscovery(kind, home && canDiscover, savedTitles ?? (savedError ? EMPTY : null));
   const picks = discovery.rows[0]?.items ?? [];
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const data: SavedBrowseTitle[] = collection ? (ratings ? feedback.map(f => f.item) : savedTitles ?? []).filter((item) => item.title.toLocaleLowerCase().includes(normalizedQuery)) : home ? picks : feed.items;
+  // Keep explicit searches, saved titles and ratings accessible even if the
+  // provider has no art. For Explore, skip unfinished catalogue entries.
+  const explore = useMemo(() => searching ? feed.items : feed.items.filter(item =>
+    (item.poster || item.backdrop) && item.title.trim() && item.title !== 'Untitled' && item.year), [feed.items, searching]);
+  const data: SavedBrowseTitle[] = collection ? (ratings ? feedback.map(f => f.item) : savedTitles ?? []).filter((item) => item.title.toLocaleLowerCase().includes(normalizedQuery)) : home ? picks : explore;
   const loading = ratings ? false : savedOnly ? savedTitles === null && !savedError : home ? discovery.loading : feed.loading;
   const stale = !home && !collection && feed.stale;
   const error = ratings ? ratingsError : savedOnly ? savedError : home ? discovery.failed ? 'Could not refresh recommendations.' : '' : feed.error;
@@ -181,7 +184,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   }, [browseEntry]);
   useEffect(() => {
     const target = sentinel.current;
-    if (!target || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
+    if (!target || typeof IntersectionObserver === 'undefined' || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) feed.loadMore();
     }, { rootMargin: '0px 0px 320px 0px' });
@@ -191,25 +194,19 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
   useEffect(() => () => cancelSourceBrowser(), []);
 
   const visibleFeed = collection || canDiscover;
-  // The billboard stays put between Discover and Saved (Saved shows its own titles when it can),
-  // so the controls below it never jump. It only gives way to search results.
-  const discoverFeatured = home && canDiscover ? data.filter((item) => item.backdrop).slice(0, 5) : [];
-  const lastFeatured = useRef<SearchResult[]>([]);
-  if (discoverFeatured.length) lastFeatured.current = discoverFeatured;
-  const savedFeatured = savedOnly ? (savedTitles ?? []).filter((item) => item.backdrop).slice(0, 5) : [];
-  const featured = searching ? [] : savedOnly ? (savedFeatured.length ? savedFeatured : lastFeatured.current) : discoverFeatured;
+  // Reuse the current kind's loaded billboard so tabs keep their position.
+  // Opening Explore directly should never require loading recommendations.
+  const discoverFeatured = canDiscover ? picks.filter(item => item.backdrop).slice(0, 5) : [];
+  const savedFeatured = savedOnly ? (savedTitles ?? []).filter(item => item.backdrop).slice(0, 5) : [];
+  const featured = searching ? [] : savedFeatured.length ? savedFeatured : discoverFeatured;
   const heroLoading = !featured.length && home && canDiscover && loading && !data.length;
   const hasHero = featured.length > 0 || heroLoading;
   const heroKey = featured.map(titleKey).join(',');
   const selectedRow = home && selected ? discovery.rows.find(row => row.items.some(item => titleKey(item) === titleKey(selected.item))) : undefined;
   const firstLoad = visibleFeed && loading && !data.length;
-  const toggleSaveRef = useRef(toggleSave);
-  toggleSaveRef.current = toggleSave;
   const cardActions = useMemo<CatalogCardActions>(() => ({
     onOpen: (item, episode) => setSelected({ item, episode }),
-    onQuick: (item, autoRun) => setSelected({ item, autoRun }),
     onPlay: (owned) => void playItem(owned),
-    onToggleSave: (item) => void toggleSaveRef.current(item),
   }), []);
   return <div className="pb-20">
     {hasHero && <div className="relative">
@@ -229,7 +226,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <h2 className="text-3xl font-bold">Browse</h2>
-          <SegmentedControl<View> ariaLabel="Browse view" size="sm" value={view}
+          <SegmentedControl<View> slide={false} ariaLabel="Browse view" size="sm" value={view}
             options={[{ label: 'Discover', value: 'discover' }, { label: 'Explore', value: 'explore' },
               { label: 'Your ratings', value: 'ratings' },
               { label: 'Saved in Browse', value: 'saved', icon: <Bookmark aria-hidden="true" className="h-4 w-4" /> }]}
@@ -246,48 +243,52 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
         {ratings ? <p className="text-sm text-white/60">Open a title to change or remove your rating.</p> : savedOnly ? <p className="text-sm text-white/55">Movies and TV shows saved from Browse.</p> : kindControl}
         <SearchField className="ml-auto min-w-[220px]" inputClassName="w-60 scroll-mt-24" ariaLabel="Search titles to browse" value={query} onChange={setQuery} placeholder={ratings ? 'Search your ratings' : savedOnly ? 'Search saved titles' : kind === 'movie' ? 'Search movies' : 'Search TV shows'} />
       </div>}
-      {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList} />}
-      {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
-      {firstLoad
-        ? <SkeletonStatus label="Loading titles…">{home ? <div className="-mx-[4.348%]"><RowSkeleton perPage={perPage} shape="portrait" /></div> : <PosterGridSkeleton count={14} className={GRID} />}</SkeletonStatus>
-        : home && visibleFeed ? (
-          <div className="-mx-[4.348%]">
-            {discovery.rows.map(row => (
-              <Slider memoryKey={['browse', profileId, kind, row.title].join(':')} key={kind + row.title + row.items[0].id} title={row.title} count={row.items.length} perPage={perPage}
-                itemKey={i => titleKey(row.items[i])} renderItem={i => {
-                  const item = row.items[i];
-                  const owned = ownedByTmdb.get(titleKey(item));
-                  const date = upcomingDate(item.releaseDate);
-                  const meta = [date ? 'Coming ' + date : item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ');
-                  return <CatalogCard item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)}
-                    actions={savedTitles ? cardActions : { ...cardActions, onToggleSave: undefined }} />;
-                }} />
-            ))}
-          </div>
-        ) : <div aria-busy={stale || undefined} className={`${GRID} transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
-          {visibleFeed && data.map((item) => {
-            const owned = ownedByTmdb.get(`${item.kind}:${item.id}`);
-            const selection = savedOnly ? item.selection : undefined;
-            const target = savedOnly && owned && !selection ? playTargetFor(owned, episodes, blocked) : null;
-            const releaseDate = savedOnly ? upcomingDate(item.releaseDate) : null;
-            const inLibrary = !!owned && (!selection || !!episodes.get(owned.id)?.some((entry) => entry.season_number === selection.season && entry.episode_number === selection.episode));
-            return <CatalogCard key={titleKey(item)} item={item} selection={selection} owned={owned} inLibrary={inLibrary}
-              resume={target ? (target.startTime > 0 ? 'Resume' : 'Play') : undefined}
-              saved={isSaved(item, selection)}
-              meta={ratings ? labels.get(titleKey(item)) ?? '' : selection ? `Season ${selection.season} · Episode ${selection.episode}` : `${releaseDate ? `Coming ${releaseDate}` : item.year ?? 'Coming soon'} · ${item.kind === 'movie' ? 'Movie' : 'TV show'}`}
-              actions={savedTitles ? cardActions : { ...cardActions, onToggleSave: undefined }} />;
-          })}
+      <motion.div key={view} variants={fade} initial="initial" animate="animate">
+        {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList} />}
+        {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
+        {firstLoad
+          ? <SkeletonStatus label="Loading titles…">{home ? <div className="-mx-[4.348%]"><RowSkeleton perPage={perPage} shape="portrait" /></div> : <PosterGridSkeleton count={14} className={GRID} />}</SkeletonStatus>
+          : home && visibleFeed ? (
+            <div className="-mx-[4.348%]">
+              {discovery.rows.map(row => (
+                <Slider memoryKey={['browse', profileId, kind, row.title].join(':')} key={kind + row.title + row.items[0].id} title={row.title} count={row.items.length} perPage={perPage}
+                  itemKey={i => titleKey(row.items[i])} renderItem={i => {
+                    const item = row.items[i];
+                    const owned = ownedByTmdb.get(titleKey(item));
+                    const date = upcomingDate(item.releaseDate);
+                    const meta = [date ? 'Coming ' + date : item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ') || (item.kind === 'movie' ? 'Movie' : 'TV show');
+                    return <CatalogCard item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)}
+                      actions={cardActions} />;
+                  }} />
+              ))}
+            </div>
+          ) : <div aria-busy={stale || undefined} className={`${GRID} transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
+            {visibleFeed && data.map((item) => {
+              const owned = ownedByTmdb.get(`${item.kind}:${item.id}`);
+              const selection = savedOnly ? item.selection : undefined;
+              const target = savedOnly && owned && !selection ? playTargetFor(owned, episodes, blocked) : null;
+              const releaseDate = savedOnly ? upcomingDate(item.releaseDate) : null;
+              const inLibrary = !!owned && (!selection || !!episodes.get(owned.id)?.some((entry) => entry.season_number === selection.season && entry.episode_number === selection.episode));
+              return <CatalogCard key={titleKey(item)} item={item} selection={selection} owned={owned} inLibrary={inLibrary}
+                resume={target ? (target.startTime > 0 ? 'Resume' : 'Play') : undefined}
+                saved={isSaved(item, selection)}
+                meta={ratings ? labels.get(titleKey(item)) ?? '' : selection ? `Season ${selection.season} · Episode ${selection.episode}` : [releaseDate ? `Coming ${releaseDate}` : item.year, item.kind === 'movie' ? 'Movie' : 'TV show', item.genres?.[0]].filter(Boolean).join(' · ')}
+                actions={cardActions} />;
+            })}
+          </div>}
+        {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
+        {visibleFeed && !loading && !stale && !error && !data.length && <div className="py-20 text-center text-white/50">
+          {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
+          {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
         </div>}
-      {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
-      {visibleFeed && !loading && !stale && !error && !data.length && <div className="py-20 text-center text-white/50">
-        {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
-        {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : feed.manual && feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
-      </div>}
-      {!home && !collection && (feed.manual ? (
-        !loading && !error && feed.page < feed.pages && <button className="nf-btn-ghost mx-auto my-6 flex" onClick={feed.loadMore}>Search more titles</button>
-      ) : <div ref={sentinel} aria-hidden="true" className="h-1" />)}
+        {!home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
+          feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
+            ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" onClick={feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
+            : <div ref={sentinel} aria-hidden="true" className="h-1" />
+        )}
+      </motion.div>
     </section>
-    {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialEpisode={selected.episode} autoRun={selected.autoRun} suspended={sourceOpen}
+    {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialEpisode={selected.episode} suspended={sourceOpen}
       save={{ isSaved: (selection) => isSaved(selected.item, selection), pending: savedTitles === null || saving, onToggle: (item, selection) => void toggleSave(item, selection) }}
       onClose={() => setSelected(null)} onSource={() => setSourceOpen(true)} />}
     {sourceOpen && <SourceSettings onClose={() => setSourceOpen(false)} />}

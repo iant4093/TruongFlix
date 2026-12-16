@@ -23,7 +23,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 it('uses updated metadata if a library reload arrives during hover intent', () => {
   const item = buildItems([movie], [], new Map())[0];
   const { rerender } = render(<Card item={item} />);
-  fireEvent.mouseEnter(screen.getByTestId('card'));
+  fireEvent.pointerMove(screen.getByTestId('card'));
   rerender(<Card item={{ ...item, title: 'Updated title' }} />);
   act(() => { vi.advanceTimersByTime(HOVER_DELAY_MS); });
   expect(useLibraryStore.getState().hover?.item.title).toBe('Updated title');
@@ -32,11 +32,37 @@ it('uses updated metadata if a library reload arrives during hover intent', () =
 it('can reopen a preview dismissed by scrolling without requiring a new mouseenter', () => {
   render(<Card item={buildItems([movie], [], new Map())[0]} />);
   const card = screen.getByTestId('card');
-  fireEvent.mouseEnter(card);
+  fireEvent.pointerMove(card);
   act(() => { vi.advanceTimersByTime(HOVER_DELAY_MS); });
   expect(useLibraryStore.getState().hover).not.toBeNull();
   act(() => useLibraryStore.getState().setHover(null));
-  fireEvent.mouseMove(card);
+  fireEvent.pointerMove(card);
   act(() => { vi.advanceTimersByTime(HOVER_DELAY_MS); });
+  expect(useLibraryStore.getState().hover).not.toBeNull();
+});
+
+it('does not open a preview when cards slide under a stationary cursor or a pending hover scrolls away', () => {
+  render(<Card item={buildItems([movie], [], new Map())[0]} />);
+  const card = screen.getByTestId('card');
+  const settle = () => act(() => { vi.advanceTimersByTime(HOVER_DELAY_MS); });
+  fireEvent.pointerEnter(card);
+  fireEvent.mouseEnter(card);
+  settle();
+  expect(useLibraryStore.getState().hover).toBeNull();
+  fireEvent.pointerMove(card);
+  fireEvent.wheel(card, { deltaX: 90 });
+  settle();
+  expect(useLibraryStore.getState().hover).toBeNull();
+  fireEvent.pointerMove(card);
+  fireEvent.scroll(window);
+  settle();
+  expect(useLibraryStore.getState().hover).toBeNull();
+  fireEvent.pointerMove(card);
+  card.setAttribute('inert', '');
+  settle();
+  expect(useLibraryStore.getState().hover).toBeNull();
+  card.removeAttribute('inert');
+  fireEvent.pointerMove(card);
+  settle();
   expect(useLibraryStore.getState().hover).not.toBeNull();
 });

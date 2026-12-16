@@ -47,9 +47,8 @@ const Top10Card = memo(function Top10Card({ item, rank }: { item: MediaItem; ran
   return (
     <div
       ref={hover.ref}
-      onMouseEnter={hover.onMouseEnter}
-      onMouseMove={hover.onMouseMove}
-      onMouseLeave={hover.onMouseLeave}
+      onPointerMove={hover.onPointerMove}
+      onPointerLeave={hover.onPointerLeave}
       data-item-key={item.key}
       className="relative flex aspect-[1.42] w-full cursor-pointer items-stretch"
     >
