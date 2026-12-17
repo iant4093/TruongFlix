@@ -120,6 +120,9 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
   const [reload, setReload] = useState(0);
   const [results, setResults] = useState<{ query: string; games: GameDetail[]; page: number; pages: number } | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [searchRetry, setSearchRetry] = useState(0);
+  const generation = useRef(0);
 
   useEffect(() => { onSearching(searching); }, [searching, onSearching]);
 
@@ -151,28 +154,35 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
 
   useEffect(() => {
     const q = query.trim();
-    if (!q || !origin) { setResults(null); return; }
-    let active = true;
+    setSearchError('');
+    setResults(null);
+    if (!q || !origin) return;
+    const current = generation.current;
     const timer = window.setTimeout(() => {
       setSearching(true);
       searchGames(origin, q, 1)
-        .then((r) => { if (active) setResults({ query: q, games: r.games, page: 1, pages: r.totalPages }); })
-        .catch((e) => { if (active) { setResults({ query: q, games: [], page: 1, pages: 1 }); setError(errorMessage(e)); } })
-        .finally(() => { if (active) setSearching(false); });
+        .then(r => { if (current === generation.current) setResults({ query: q, games: r.games, page: 1, pages: r.totalPages }); })
+        .catch(e => { if (current === generation.current) setSearchError(errorMessage(e)); })
+        .finally(() => { if (current === generation.current) setSearching(false); });
     }, 400);
-    return () => { active = false; window.clearTimeout(timer); setSearching(false); };
-  }, [query, origin]);
+    return () => { generation.current++; window.clearTimeout(timer); setSearching(false); };
+  }, [query, origin, searchRetry]);
 
   const loadMore = async () => {
-    if (!results || searching) return;
+    if (!results || searching || results.query !== query.trim()) return;
+    const current = generation.current;
     setSearching(true);
+    setSearchError('');
     try {
       const next = await searchGames(origin, results.query, results.page + 1);
-      setResults((r) => (r ? { ...r, games: [...r.games, ...next.games.filter((g) => !r.games.some((x) => x.slug === g.slug))], page: r.page + 1, pages: next.totalPages } : r));
+      if (current !== generation.current) return;
+      const seen = new Set(results.games.map(g => g.slug));
+      const games = [...results.games, ...next.games.filter(g => !seen.has(g.slug) && seen.add(g.slug))];
+      setResults({ ...results, games, page: results.page + 1, pages: next.totalPages });
     } catch (e) {
-      setError(errorMessage(e));
+      if (current === generation.current) setSearchError(errorMessage(e));
     } finally {
-      setSearching(false);
+      if (current === generation.current) setSearching(false);
     }
   };
 
@@ -220,18 +230,16 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
   if (query.trim()) {
     return (
       <section className="min-h-screen px-[4%] pb-16 pt-[148px]">
-        {error && <ErrorBar error={error} onRetry={retry} />}
+        {searchError && <ErrorBar error={searchError} onRetry={() => results ? void loadMore() : setSearchRetry(n => n + 1)} />}
         <h2 className="mb-6 text-[clamp(1.4rem,2.2vw,2.2rem)] font-semibold">
           {results ? <>Results for “{results.query}”</> : <>Searching for “{query.trim()}”…</>}
         </h2>
         {results && results.games.length === 0 && !searching
           ? <p className="pt-10 text-center text-lg text-nf-secondary">Your search for “{results.query}” did not match any games.</p>
           : results && (
-            <div className={`transition-opacity duration-200 ${searching && results.query !== query.trim() ? 'opacity-50' : ''}`}>
-              <GameGrid games={results.games} openers={openers} />
-            </div>
+            <GameGrid games={results.games} openers={openers} />
           )}
-        {!results && <SkeletonStatus label="Searching games…"><PosterGridSkeleton count={14} className={POSTER_GRID} /></SkeletonStatus>}
+        {!results && !searchError && <SkeletonStatus label="Searching games…"><PosterGridSkeleton count={14} className={POSTER_GRID} /></SkeletonStatus>}
         {results && results.page < results.pages && (
           <div className="mt-10 flex justify-center">
             <button className="nf-btn-ghost" disabled={searching} onClick={() => void loadMore()}>{searching && <Loader2 className="h-4 w-4 animate-spin" />}Load more</button>

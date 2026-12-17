@@ -82,3 +82,16 @@ it('offers neither in the browser app, nor for all of a playlist’s songs', () 
   expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0);
   expect(screen.queryByRole('menuitem', { name: /Delete|Show in/ })).toBeNull();
 });
+
+it('pages large playlists in both playback and edit mode', () => {
+  const tracks = Array.from({ length: 500 }, (_, i) => track(i + 1, 5));
+  useMusicPlayer.setState({ api: desktop() as MusicApi });
+  setMusicLibrary(assembleLibrary(tracks, [{ id: 7, name: 'Mix', trackIds: tracks.map(t => t.id), updatedAt: 1 }]));
+  act(() => openRoute({ page: 'playlist', id: 7 }));
+  const { container } = render(<MusicLibrary variant="desktop" />);
+  expect(container.querySelectorAll('[role=listitem]')).toHaveLength(200);
+  expect(screen.queryByText('Song 500')).toBeNull();
+  fireEvent.click(screen.getByText('Edit'));
+  expect(screen.getByText('Song 200')).toBeTruthy();
+  expect(screen.queryByText('Song 201')).toBeNull();
+});

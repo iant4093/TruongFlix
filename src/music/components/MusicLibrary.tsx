@@ -322,12 +322,12 @@ function PlayButtons({ ids, className = '' }: { ids: number[]; className?: strin
 }
 
 /** Renders long lists a few hundred rows at a time. */
-function useIncremental<T>(list: T[], step = 200) {
+function useIncremental<T>(list: T[], step = 200, listKey?: string) {
   const [count, setCount] = useState(step);
   const sentinel = useRef<HTMLDivElement>(null);
   // Start over only when the songs themselves change: a play count or a favourite updates the list
   // too, and used to jump a deep-scrolled list back to the first rows.
-  const ids = list.map((x) => (x as { id?: unknown }).id ?? x).join(',');
+  const ids = listKey ?? list.map((x) => (x as { id?: unknown }).id ?? x).join(',');
   useEffect(() => setCount(step), [ids, step]);
   useEffect(() => {
     const el = sentinel.current;
@@ -452,6 +452,8 @@ function Songs({ tracks }: { tracks: MusicTrack[] }) {
 
 function Favourites({ tracks }: { tracks: MusicTrack[] }) {
   const favs = useMemo(() => tracks.filter((t) => t.favourite), [tracks]);
+  const { shown, sentinel } = useIncremental(favs, 200, 'favourites');
+  const ids = useMemo(() => favs.map(t => t.id), [favs]);
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-center gap-5">
@@ -461,10 +463,10 @@ function Favourites({ tracks }: { tracks: MusicTrack[] }) {
         <div>
           <h2 className="text-2xl font-bold">Favourite Songs</h2>
           <p className="text-sm text-white/55">{favs.length} songs</p>
-          <PlayButtons ids={favs.map((t) => t.id)} className="mt-3" />
+          <PlayButtons ids={ids} className="mt-3" />
         </div>
       </div>
-      {favs.length ? <TrackList tracks={favs} /> : <p className="py-10 text-center text-white/50">Tap the heart on any song to add it here.</p>}
+      {favs.length ? <><TrackList tracks={shown} queueIds={ids} />{sentinel}</> : <p className="py-10 text-center text-white/50">Tap the heart on any song to add it here.</p>}
     </div>
   );
 }
@@ -627,8 +629,10 @@ function PlaylistPage({ library, id, phone }: { library: Library; id: number; ph
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const playlist: MusicPlaylist | undefined = library.playlists.find((p) => p.id === id);
+  const tracks = useMemo(() => playlist?.trackIds.map(t => byId.get(t)).filter((t): t is MusicTrack => !!t) ?? [], [playlist, byId]);
+  const { shown, sentinel } = useIncremental(tracks, 200, 'playlist:' + id);
+  const ids = useMemo(() => tracks.map(t => t.id), [tracks]);
   if (!playlist) return <p className="py-16 text-center text-white/50">This playlist was deleted.</p>;
-  const tracks = playlist.trackIds.map((t) => byId.get(t)).filter((t): t is MusicTrack => !!t);
   const duration = tracks.reduce((s, t) => s + t.duration, 0);
   const save = (ids: number[]) => void setPlaylistTracks(playlist.id, ids, playlist.trackIds).catch((e) => musicToast(errorMessage(e)));
   const move = (from: number, to: number) => save(moveInList(playlist.trackIds, from, to));
@@ -664,7 +668,7 @@ function PlaylistPage({ library, id, phone }: { library: Library; id: number; ph
         description={playlist.description}
         onCover={editing && !busy ? () => picker.current?.click() : undefined}
         meta={`${tracks.length} song${tracks.length === 1 ? '' : 's'}${duration ? ` · ${formatTotal(duration)}` : ''}`}
-        ids={playlist.trackIds.filter((t) => byId.has(t))}
+        ids={ids}
         phone={phone}
         actions={
           <>
@@ -711,7 +715,7 @@ function PlaylistPage({ library, id, phone }: { library: Library; id: number; ph
       {!tracks.length && <p className="py-10 text-center text-white/50">Add songs from any song’s “…” menu.</p>}
       {editing ? (
         <div className="divide-y divide-white/[0.07]">
-          {tracks.map((t, i) => (
+          {shown.map((t, i) => (
             <div key={`${t.id}-${i}`} className="flex items-center gap-3 px-2 py-1.5">
               <Cover art={t.art} className="h-10 w-10 shrink-0" rounded="rounded" />
               <div className="min-w-0 flex-1">
@@ -731,8 +735,9 @@ function PlaylistPage({ library, id, phone }: { library: Library; id: number; ph
           ))}
         </div>
       ) : (
-        <TrackList tracks={tracks} playlistId={playlist.id} onMove={move} />
+        <TrackList tracks={shown} queueIds={ids} playlistId={playlist.id} onMove={move} />
       )}
+      {sentinel}
     </div>
   );
 }

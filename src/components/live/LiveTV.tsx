@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -53,7 +54,9 @@ export default function LiveTV() {
   const profile = useLibraryStore((s) => s.activeProfile);
   const toast = useLibraryStore((s) => s.toast);
   const playerOpen = useLibraryStore((s) => !!s.playerSession);
-  const state = useLiveStore();
+  // Multiview playback ticks should not rebuild channel lists underneath the player.
+  const state = useLiveStore(useShallow(({ playlists, preferences, ready, checking, checked, total }) =>
+    ({ playlists, preferences, ready, checking, checked, total })));
   const [tab, setTab] = useSectionState<'sports' | 'channels'>('tab', 'sports');
   const [league, setLeague] = useSectionState('league', 'all');
   const [day, setDay] = useState(() => {
