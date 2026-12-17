@@ -28,37 +28,50 @@ export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = 
     const grid = root.current;
     if (!grid || !large) return;
     let frame = 0;
+    let columns = 0, height = 0;
+    let from = -1, to = -1;
     const measure = () => {
       frame = 0;
-      const styles = getComputedStyle(grid);
-      const columns = styles.gridTemplateColumns.split(' ').length;
-      const first = grid.children[0], second = grid.children[columns];
-      if (!first || !second) {
-        setRange(prev => prev.start ? { start: 0, end: WINDOW_LIMIT, top: 0, bottom: 0 } : prev);
-        return;
+      // Reading resolved grid tracks and card dimensions on every scroll
+      // forces layout. Only refresh them when the geometry changes.
+      if (!height) {
+        columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+        const first = grid.children[0], second = grid.children[columns];
+        if (!first || !second) {
+          setRange(prev => prev.start ? { start: 0, end: WINDOW_LIMIT, top: 0, bottom: 0 } : prev);
+          return;
+        }
+        height = second.getBoundingClientRect().top - first.getBoundingClientRect().top;
+        if (height <= 0) { height = 0; return; }
       }
-      const height = second.getBoundingClientRect().top - first.getBoundingClientRect().top;
-      if (height <= 0) return;
       const y = -grid.getBoundingClientRect().top;
       const count = Math.ceil(length / columns);
       const startRow = Math.min(count - 2, Math.max(0, Math.floor(y / height) - 3));
       const endRow = Math.min(count, Math.max(startRow + 2, Math.ceil((y + window.innerHeight) / height) + 3));
+      if (from === startRow && to === endRow) return;
+      from = startRow;
+      to = endRow;
       const start = startRow * columns, end = endRow * columns;
       const top = height * startRow, bottom = height * (count - endRow);
       setRange(prev => prev.start === start && prev.end === end && prev.top === top && prev.bottom === bottom
         ? prev : { start, end, top, bottom });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const resize = () => {
+      height = 0;
+      from = -1;
+      schedule();
+    };
     measure();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
     observer?.observe(grid);
     window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule);
+    window.addEventListener('resize', resize);
     return () => {
       cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
+      window.removeEventListener('resize', resize);
     };
   }, [large, length, landscape]);
   const { start, end, top, bottom } = large && range.start < length ? range : { start: 0, end: large ? WINDOW_LIMIT : length, top: 0, bottom: 0 };

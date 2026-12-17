@@ -51,10 +51,51 @@ export async function preview(kind: Kind, pool: Source, valid: () => boolean) {
   return items;
 }
 
+// Keep the profile and library exclusions in one worker while paging through
+// a snapshot. Each subsequent page only transfers the new candidates.
+function pageRanker({ pools: _preview, ...profile }: RankInput) {
+  let worker: Worker | undefined;
+  let idle: ReturnType<typeof setTimeout>;
+  let queue = Promise.resolve();
+  const stop = () => {
+    worker?.terminate();
+    worker = undefined;
+  };
+  return (pools: Pool[], key: string) => {
+    const result = queue.then(async () => {
+      const fallback = () => rankCategory({ ...profile, pools }, key);
+      if (typeof Worker === 'undefined' || (!profile.seeds.length && profile.owned.length < 1000)) return fallback();
+      clearTimeout(idle);
+      try {
+        return await new Promise<SearchResult[]>((resolve, reject) => {
+          const initial = !worker;
+          const job = worker ??= new Worker(new URL('./rank.worker.ts', import.meta.url), { type: 'module' });
+          idle = setTimeout(() => reject(new Error('Ranking timed out')), 2500);
+          job.onmessage = event => resolve(event.data);
+          job.onerror = job.onmessageerror = reject;
+          job.postMessage({ key, pools, profile: initial ? profile : undefined });
+        });
+      } catch {
+        stop();
+        return fallback();
+      } finally {
+        clearTimeout(idle);
+        if (worker) {
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          idle = setTimeout(stop, 15000);
+        }
+      }
+    });
+    queue = result.then(() => {}, () => {});
+    return result;
+  };
+}
+
 // Personalized categories continue across several independent sources. Each
 // source stops at its own last page. Public preview results are shared between
 // shelves, while their ranking and exclusions stay scoped to this profile.
 export function categoryShelves(input: RankInput, rows: Shelf[], valid: () => boolean): DiscoveryShelf[] {
+  const rankPage = pageRanker(input);
   const pageCache = new Map<string, Promise<CatalogPage>>();
   const sources = input.pools.map(pool => {
     const key = poolKey(pool);
@@ -101,7 +142,9 @@ export function categoryShelves(input: RankInput, rows: Shelf[], valid: () => bo
       const pools = results.map(({ pool, items }) => ({
         ...pool, items: page === 1 ? [...pool.items, ...items] : items,
       }));
-      const items = rankCategory({ ...input, pools }, row.key).filter(i => !previewIds.has(i.id));
+      const ranked = await rankPage(pools, row.key);
+      if (!valid()) throw new DOMException('Discovery changed', 'AbortError');
+      const items = ranked.filter(i => !previewIds.has(i.id));
       return { items, pages: Math.max(1, ...results.map(r => r.pages)) };
     } };
   });

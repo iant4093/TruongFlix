@@ -70,7 +70,7 @@ it('loads deeper catalog pages within three workers and keeps earlier results wh
     peak = Math.max(peak, ++active);
     await Promise.resolve();
     active--;
-    if (list === 'new' && page > 1) throw new Error('Offline');
+    if (list === 'trending' && page > 1) throw new Error('Offline');
     return { items: [{ ...film, id: page }], pages: filters?.minVotes ? 500 : list === 'top' ? 1 : 10 };
   });
   let pools: Pool[] = [];
@@ -78,10 +78,11 @@ it('loads deeper catalog pages within three workers and keeps earlier results wh
   expect(peak).toBeLessThanOrEqual(3);
   const ids = (source: Pool['source']) => pools.find(p => p.source === source)?.items.map(i => i.id);
   expect(ids('gems')).toEqual([1, 2, 3]);
-  expect(ids('new')).toEqual([1]);
+  expect(ids('new')).toBeUndefined();
+  expect(ids('trending')).toEqual([1]);
   expect(ids('top')).toEqual([1]);
   expect(ids('popular')).toEqual([1, 2]);
-  expect(tmdb.getCatalog).toHaveBeenCalledTimes(14);
+  expect(tmdb.getCatalog).toHaveBeenCalledTimes(12);
 });
 
 it('shows a recent single-page cache immediately and replaces it with the deeper feed', async () => {
@@ -117,4 +118,22 @@ it('continues Hidden Gems beyond the preview and excludes owned, hidden and off-
   active = false;
   await expect(row.loadPage!(2)).rejects.toMatchObject({ name: 'AbortError' });
   expect(tmdb.getCatalog).toHaveBeenCalledTimes(4);
+});
+
+it('keeps the same profile and falls back to local ranking if the category worker fails', async () => {
+  const { categoryShelves } = await import('../src/services/discovery/category');
+  const terminate = vi.fn();
+  vi.stubGlobal('Worker', class {
+    terminate = terminate;
+    onerror?: () => void;
+    postMessage() { queueMicrotask(() => this.onerror?.()); }
+  });
+  try {
+    vi.mocked(tmdb.getCatalog).mockResolvedValue({ items: [film, { ...film, id: 13 }], pages: 1 });
+    const input = { kind: film.kind, name: 'Viewer', today: '2026-12-12', seeds: [{ item: film, reason: 'liked', weight: 1 }],
+      owned: ['movie:2'], pools: [{ title: 'Popular', source: 'popular' as const, items: [] }] };
+    const [shelf] = categoryShelves(input, [{ key: 'popular', title: 'Popular', items: [] }], () => true);
+    expect((await shelf.loadPage!(1)).items.map(t => t.id)).toEqual([13]);
+    expect(terminate).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
 });

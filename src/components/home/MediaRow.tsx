@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { ContinueEntry, MediaItem } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import MediaCard from './MediaCard';
 import { RowWheel, rowWheelHandler } from '../common/rowWheel';
 import { useSectionState } from '../../lib/sectionMemory';
+import { scrollBehavior } from '../../lib/scroll';
 import { useTvActive } from '../../lib/tvMode';
 import { EDGE_EVENT, type EdgeEventDetail } from '../../lib/spatialNav';
 
@@ -46,8 +47,13 @@ export const Slider = memo(function Slider({
   title, subtitle, shape = 'portrait', memoryKey, count, perPage, renderItem, itemKey, onSeeAll, onNearEnd,
 }: SliderProps) {
   const slots = count + (onSeeAll ? 1 : 0);
+  const span = Math.max(slots, perPage);
+  // Avoid accumulating a fractional viewport rounding error over thousands of cards.
+  const stepSize = useCallback((el: HTMLDivElement) => el.scrollWidth / span || el.clientWidth / perPage, [span, perPage]);
   // Each row keeps its fractional card position when you leave the section and come back.
-  const [savedStart, setStart] = useSectionState(`row:${memoryKey ?? title}`, 0);
+  const [position] = useSectionState(`row:${memoryKey ?? title}`, () => ({ current: 0 }));
+  const [visible, setVisible] = useState(position.current);
+  const viewport = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
   /** Card to focus once the page has moved (keyboard paging), or null. */
@@ -55,19 +61,28 @@ export const Slider = memo(function Slider({
   const setHover = useLibraryStore((s) => s.setHover);
   const pages = Math.max(1, Math.ceil(slots / perPage));
   const maxStart = Math.max(0, slots - perPage);
-  const start = Math.min(savedStart, maxStart);
+  const start = Math.min(visible, maxStart);
   const firstVisible = Math.floor(start);
   const afterVisible = Math.ceil(start) + perPage;
   const page = start === maxStart ? pages - 1 : Math.round(start / perPage);
-  const [animate, setAnimate] = useState(false);
-  // Keep both ends of a one-page slide mounted. Offset the track by the omitted
-  // cards so its transform can still animate between absolute page positions.
+  // The browser owns the scrolling surface. React keeps one extra page
+  // mounted on each side and only updates as cards enter or leave the view.
   const first = Math.max(0, firstVisible - perPage);
   const end = Math.min(slots, afterVisible + perPage);
 
-  useEffect(() => {
-    if (savedStart > maxStart) setStart(maxStart);
-  }, [savedStart, maxStart]);
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const restore = () => {
+      const next = Math.min(position.current, maxStart);
+      position.current = next;
+      el.scrollLeft = next * stepSize(el);
+      setVisible(next);
+    };
+    restore();
+    window.addEventListener('resize', restore);
+    return () => window.removeEventListener('resize', restore);
+  }, [maxStart, stepSize, position]);
 
   useLayoutEffect(() => {
     const index = focusIndex.current;
@@ -121,49 +136,46 @@ export const Slider = memo(function Slider({
     if ((right && start < maxStart) || (left && start > 0)) showPage();
     if (right) prefetch(start);
   };
-  const go = (dir: 1 | -1, focus: number | null) => {
+  const onScroll = () => {
+    const el = viewport.current;
+    if (!el || !el.clientWidth) return;
+    const step = stepSize(el);
+    const raw = Math.max(0, Math.min(maxStart, el.scrollLeft / step));
+    // Browsers round scroll offsets to device pixels at page boundaries.
+    const next = Math.abs(raw - Math.round(raw)) * step < 1 ? Math.round(raw) : raw;
+    position.current = next;
+    if (Math.floor(next) !== firstVisible || Math.ceil(next) + perPage !== afterVisible) setVisible(next);
     showPage();
-    if (dir > 0) prefetch(pageStart(start, dir));
+    if (onNearEnd && next + 2 * perPage >= count) prefetch(next);
+    if (useLibraryStore.getState().hover) setHover(null);
+  };
+  const go = (dir: 1 | -1, focus: number | null) => {
+    const el = viewport.current;
+    if (!el) return;
+    const next = pageStart(position.current, dir);
+    if (dir > 0) prefetch(next);
     setHover(null);
-    focusIndex.current = focus;
-    setAnimate(true);
-    setStart((s) => pageStart(s, dir));
+    const left = next * stepSize(el);
+    if (focus == null && el.scrollTo) {
+      el.scrollTo({ left, behavior: scrollBehavior() });
+    } else {
+      focusIndex.current = focus;
+      position.current = next;
+      el.scrollLeft = left;
+      setVisible(next);
+    }
+    showPage();
   };
   const goRef = useRef(go);
   goRef.current = go;
-  const startRef = useRef(start);
-  startRef.current = start;
 
-  const move = useRef<(delta: number, mode: number) => void>(() => {});
-  move.current = (delta, mode) => {
-    const el = track.current;
-    if (!el) return;
-    const width = el.getBoundingClientRect().width;
-    if (!width) return;
-    let position = startRef.current;
-    // Take over an arrow animation at its current visual position.
-    if (animate && el.getAnimations?.().length) {
-      const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-      position = -matrix.m41 * perPage / width;
-    }
-    const pixels = delta * (mode === 1 ? 16 : mode === 2 ? width : 1);
-    const next = Math.min(maxStart, Math.max(0, position + pixels * perPage / width));
-    if (next === position) return;
-    startRef.current = next;
-    setAnimate(false);
-    setStart(next);
-    showPage();
-    if (delta > 0) prefetch(next);
-    if (useLibraryStore.getState().hover) setHover(null);
-  };
-  const [wheel] = useState(() => rowWheelHandler((delta, mode) => move.current(delta, mode)));
+  // Only the floating preview needs forwarding. Normal row gestures never
+  // wait for a non-passive wheel listener or a React render.
+  const [wheel] = useState(() => rowWheelHandler((delta, mode) => {
+    const el = viewport.current;
+    if (el) el.scrollLeft += delta * (mode === 1 ? 16 : mode === 2 ? el.clientWidth : 1);
+  }));
   const onWheel = pages > 1 ? wheel : undefined;
-  useEffect(() => {
-    const el = section.current;
-    if (!el || !onWheel) return;
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [onWheel]);
 
   // TV mode: moving past the first/last visible card pages the row and focuses the next card.
   useEffect(() => {
@@ -171,7 +183,7 @@ export const Slider = memo(function Slider({
     if (!el) return;
     const onEdge = (event: Event) => {
       const { direction } = (event as CustomEvent<EdgeEventDetail>).detail;
-      const s = startRef.current;
+      const s = position.current;
       if (direction === 'right' && s < maxStart) {
         event.preventDefault();
         goRef.current(1, Math.floor(s) + perPage);
@@ -182,13 +194,12 @@ export const Slider = memo(function Slider({
     };
     el.addEventListener(EDGE_EVENT, onEdge);
     return () => el.removeEventListener(EDGE_EVENT, onEdge);
-  }, [maxStart, perPage]);
+  }, [maxStart, perPage, position]);
 
-  // Between card boundaries only the transform changes.
-  const cards = useMemo(() => Array.from({ length: end - first }, (_, offset) => {
+  const cards = Array.from({ length: end - first }, (_, offset) => {
     const i = first + offset;
     return (
-      <div key={i === count ? 'more' : 'item:' + itemKey(i)} {...(i < firstVisible || i >= afterVisible ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
+      <div key={i === count ? 'more' : 'item:' + itemKey(i)} {...(i < firstVisible || i >= afterVisible ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / span}%`, marginLeft: offset === 0 ? `${100 * first / span}%` : undefined }}>
         {i === count ? (
           <button type="button" onClick={onSeeAll} aria-label={'See more ' + title}
             className={`group/more flex w-full flex-col items-center justify-center gap-2 border border-white/10 bg-white/5 text-sm font-semibold text-white/80 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:text-white ${shape === 'round' ? 'rounded-full' : 'rounded-md'} ${shape === 'portrait' ? 'aspect-[2/3]' : shape === 'wide' ? 'aspect-video' : shape === 'song' ? 'h-full min-h-16' : 'aspect-square'}`}>
@@ -198,7 +209,7 @@ export const Slider = memo(function Slider({
         ) : renderItem(i)}
       </div>
     );
-  }), [first, end, firstVisible, afterVisible, count, perPage, itemKey, renderItem, title, shape, onSeeAll]);
+  });
 
   return (
     <section ref={section} data-nav-row="" className="relative my-[3vw] first:mt-0">
@@ -225,12 +236,9 @@ export const Slider = memo(function Slider({
       <div className="relative" onPointerMove={approach}
         onPointerLeave={() => fadeEdges(0, 0)} onFocusCapture={showPage}>
         {/* Vertical padding (cancelled by the margin) leaves room for the TV focus ring. */}
-        <div className="-my-2 overflow-hidden px-[4%] py-2">
-          <div
-            ref={track}
-            className={animate ? 'flex transition-[transform] duration-[500ms] ease-[cubic-bezier(0.5,0,0.1,1)] motion-reduce:transition-none' : 'flex'}
-            style={{ translate: `${(first / perPage) * 100}%`, transform: `translate3d(${-(start / perPage) * 100}%,0,0)` }}
-          >
+        <div ref={viewport} data-track="" onScroll={onScroll} tabIndex={-1}
+          className="no-scrollbar -my-2 mx-[4%] overflow-x-auto overflow-y-hidden overscroll-x-contain py-2 [scrollbar-width:none]">
+          <div ref={track} className="flex" style={{ width: `${100 * span / perPage}%` }}>
             <RowWheel.Provider value={onWheel}>
               {cards}
             </RowWheel.Provider>

@@ -40,29 +40,33 @@ it('keeps remote focus at an uneven end and clamps the visible page when the lib
   expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
 });
 
-it('tracks fractional horizontal movement and leaves vertical scroll and pinch zoom alone', () => {
-  const { container } = render(row(20));
-  const section = container.querySelector('section')!;
-  const wheel = (options: WheelEventInit) => fireEvent.wheel(section, { cancelable: true, ...options });
-  const track = screen.getByText('Movie 0').parentElement!.parentElement!;
-  track.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 200);
-  const offset = () => -parseFloat(track.style.transform.slice('translate3d('.length)) * 12;
-  expect(wheel({ deltaX: 45, deltaY: 100 })).toBe(true);
-  expect(wheel({ deltaX: 110, ctrlKey: true })).toBe(true);
-  expect(wheel({ deltaX: 15, deltaY: 2 })).toBe(false);
-  expect(offset()).toBeCloseTo(15);
-  wheel({ deltaX: 32 });
-  wheel({ deltaX: 120 });
-  wheel({ deltaX: 50 });
-  expect(offset()).toBeCloseTo(217);
+it('uses native scrolling and updates the visible window only at card boundaries', () => {
+  let renders = 0;
+  const { container } = render(<Slider title="Movies" count={10000} perPage={6} itemKey={String}
+    renderItem={i => { renders++; return <button>Movie {i}</button>; }} />);
+  const track = container.querySelector<HTMLElement>('[data-track]')!;
+  Object.defineProperty(track, 'clientWidth', { value: 1200 });
+  for (const event of [{ deltaX: 45, deltaY: 100 }, { deltaX: 110, ctrlKey: true }, { deltaX: 8 }]) {
+    expect(fireEvent.wheel(track, { cancelable: true, ...event })).toBe(true);
+  }
+  const scroll = (left: number) => {
+    track.scrollLeft = left;
+    fireEvent.scroll(track);
+  };
+  scroll(15);
+  const count = renders;
+  for (let x = 16; x < 200; x += 8) scroll(x);
+  expect(renders).toBe(count);
+  expect(screen.getByText('Movie 6').closest('[inert]')).toBeNull();
+  scroll(217);
+  expect(screen.getByText('Movie 0').closest('[inert]')).toBeTruthy();
   expect(document.activeElement).toBe(document.body);
-  expect(wheel({ shiftKey: true, deltaY: -3, deltaMode: 1 })).toBe(false);
-  expect(offset()).toBeCloseTo(169);
-  wheel({ deltaX: 3200 });
-  expect(offset()).toBeCloseTo(2800);
+  scroll(9994 * 200);
   expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
-  wheel({ deltaX: -3000 });
+  expect(screen.getByText('Movie 9999').closest('[inert]')).toBeNull();
+  scroll(0);
   expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+  expect(container.querySelectorAll('*').length).toBeLessThan(100);
 });
 
 it('returns to the same page after looking at an uneven final page', () => {

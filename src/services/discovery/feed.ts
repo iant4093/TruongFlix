@@ -28,7 +28,7 @@ function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
     jobs.push({ source, title });
   }
   list('trending', 'Trending This Week');
-  list('new', movie ? 'Now in Theaters' : 'Airing This Week');
+  if (!movie) list('new', 'Airing This Week');
   const favorites = seeds.filter(s => s.item.kind === kind && s.weight > 0 && s.item.id > 0);
   for (const { item, reason } of favorites.slice(0, 2)) {
     jobs.push({ source: 'related', title: 'Because you ' + reason + ' ' + item.title,

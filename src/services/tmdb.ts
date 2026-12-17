@@ -697,6 +697,7 @@ export async function getCatalog(kind: CatalogKind, list: CatalogList, page = 1,
   const movie = kind === 'movie';
   const { genre, language, year, rating } = filters;
   const limited = !movie && filters.limited;
+  const homeReleases = movie && list === 'new';
   const genreId = genre && Object.hasOwn(genreIds[kind], genre) ? genreIds[kind][genre] : undefined;
   const params: Record<string, string | number | undefined> = {
     page, include_adult: 'false', language: 'en-US', region: movie ? 'US' : undefined,
@@ -706,22 +707,24 @@ export async function getCatalog(kind: CatalogKind, list: CatalogList, page = 1,
   if (query.trim()) {
     path = `/search/${kind}`;
     params.query = query.trim();
-  } else if (list === 'discover' || list === 'upcoming' || genreId || language || year || rating || limited || filters.minVotes || filters.maxVotes) {
+  } else if (homeReleases || list === 'discover' || list === 'upcoming' || genreId || language || year || rating || limited || filters.minVotes || filters.maxVotes) {
     path = `/discover/${kind}`;
     const date = movie ? 'primary_release_date' : 'first_air_date';
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     Object.assign(params, {
+      // TMDB regional release types 4 and 5 are digital and physical.
+      with_release_type: homeReleases ? '4|5' : undefined,
       with_genres: genreId, with_original_language: language, with_type: limited ? 2 : undefined,
       'vote_average.gte': rating || undefined, 'vote_count.gte': filters.minVotes ?? (list === 'top' ? 100 : undefined),
       'vote_count.lte': filters.maxVotes,
       sort_by: list === 'top' ? 'vote_average.desc' : list === 'new' ? `${date}.desc` : 'popularity.desc',
       [`${date}.gte`]: list === 'upcoming' ? localDateKey(tomorrow) : undefined,
-      [`${date}.lte`]: list === 'new' ? localDateKey() : undefined,
+      [homeReleases ? 'release_date.lte' : `${date}.lte`]: list === 'new' ? localDateKey() : undefined,
     });
   } else {
     path = list === 'trending' ? `/trending/${kind}/week`
-      : `/${kind}/${list === 'new' ? (movie ? 'now_playing' : 'on_the_air') : list === 'top' ? 'top_rated' : 'popular'}`;
+      : `/${kind}/${list === 'new' ? 'on_the_air' : list === 'top' ? 'top_rated' : 'popular'}`;
   }
   const data = await request<{ results?: CatalogHit[]; total_pages?: number }>(path, params);
   let items = mapTitles(kind, data.results);

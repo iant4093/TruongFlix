@@ -51,3 +51,18 @@ it('does not carry one profile’s saved episode through a shared catalog detail
   await getCatalogDetail(saved);
   expect(await getCatalogDetail(show)).not.toHaveProperty('selection');
 });
+
+it('uses dated digital and physical releases for movies even without extra filters', async () => {
+  const fetcher = vi.fn(async (_url: string) => Response.json({ results: [] }));
+  vi.stubGlobal('fetch', fetcher);
+  await getCatalog('movie', 'new');
+  await getCatalog('movie', 'new', 2, '', { genre: 'Drama' });
+  for (const [url] of fetcher.mock.calls) {
+    const request = new URL(url);
+    expect(request.pathname).toBe('/3/discover/movie');
+    expect(request.searchParams.get('with_release_type')).toBe('4|5');
+    expect(request.searchParams.get('sort_by')).toBe('primary_release_date.desc');
+    expect(request.searchParams.get('region')).toBe('US');
+    expect(request.searchParams.get('release_date.lte')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  }
+});

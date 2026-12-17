@@ -259,7 +259,7 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
 
   const fromBox = boxOf(from, pageScope);
   const row = rowOf(from);
-  let pool = navigableIn(root).filter((el) => el !== from && !el.closest('[data-hover-card]'));
+  let pool = navigableIn(row && horizontal(dir) && root.contains(row) ? row : root).filter((el) => el !== from && !el.closest('[data-hover-card]'));
 
   if (row && horizontal(dir)) {
     const inRow = pool.filter((el) => row.contains(el));
