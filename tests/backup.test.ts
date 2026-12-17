@@ -185,8 +185,10 @@ describe('window-storage preferences', () => {
 
   it('puts them back after a restore, and reports folders to relink', async () => {
     restoreResult.value = { local: { 'tf-music-volume': '0.4', 'tf-pin-lockouts': '{"x":1}' }, missing: ['/Volumes/Old'], receipt: 'successful-restore' };
-    const written = new Map([['truongflix:playlist-imports', '{"playlistId":1}'], ['tf-track-langs', '{}']]);
+    const written = new Map([['music:saved-albums:1', 'old'], ['music:hidden-artists:2', 'old'], ['truongflix:playlist-imports', '{"playlistId":1}'], ['tf-track-langs', '{}']]);
     const restored = await finishRestore({
+      get length() { return written.size; },
+      key: i => [...written.keys()][i] ?? null,
       setItem: (key, value) => void written.set(key, value),
       removeItem: (key) => void written.delete(key),
     });
@@ -197,4 +199,24 @@ describe('window-storage preferences', () => {
     expect(restoredMessage({ local: {}, missing: [] })).toBe('TruongFlix backup restored');
   });
 
+});
+
+it('restores per-profile music preferences without admitting arbitrary storage keys', async () => {
+  vi.resetModules();
+  const backup = await import('../src/services/backup');
+  const album = 'music:saved-albums:1';
+  const artist = 'music:hidden-artists:1';
+  localStorage.setItem(album, '[]');
+  localStorage.setItem(artist, '["Example"]');
+  const local = backup.carriedPrefs();
+  const entries = JSON.parse(local['tf-music-browse']);
+  local['tf-music-browse'] = JSON.stringify([...entries, ['tf-pin-lockouts', 'invalid']]);
+  restoreResult.value = { local, missing: [], receipt: 'music-restore' };
+  localStorage.setItem(album, 'stale');
+  localStorage.removeItem(artist);
+  await backup.finishRestore();
+  expect(localStorage.getItem(album)).toBe('[]');
+  expect(localStorage.getItem(artist)).toBe('["Example"]');
+  expect(localStorage.getItem('tf-pin-lockouts')).toBeNull();
+  localStorage.clear();
 });

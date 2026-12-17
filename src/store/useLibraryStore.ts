@@ -348,6 +348,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   reload: async () => {
     const request = ++libraryRequest;
     const profileId = get().activeProfile?.id;
+    if (profileId == null && get().profileGate) return;
     const [{ movies, series, episodes }, collections] = await Promise.all([db.loadLibrary(profileId), db.listCollections()]);
     if (request !== libraryRequest || profileId !== get().activeProfile?.id) return;
     const episodesBySeries = groupEpisodes(episodes);
@@ -375,7 +376,19 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   loadProfiles: async () => {
     const profiles = await db.listProfiles();
     const current = get().activeProfile;
-    set({ profiles, activeProfile: profiles.find((p) => p.id === current?.id) ?? profiles[0] ?? null });
+    const activeProfile = profiles.find((p) => p.id === current?.id) ?? null;
+    if (activeProfile || !current) {
+      set({ profiles, activeProfile });
+      return;
+    }
+    // Deleting the viewer never grants access to a remaining profile.
+    forgetSection();
+    set({
+      profiles, activeProfile: null, profileGate: 'select', pinRequest: null,
+      movies: [], series: [], episodes: [], episodesBySeries: new Map(), items: [], allItems: [],
+      view: 'home', search: '', detailKey: null, detailEpisodeId: null, browseEntry: null,
+      hover: null, settingsOpen: false, addTorrentModal: null,
+    });
   },
 
   switchProfile: async (id) => {

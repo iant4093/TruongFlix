@@ -148,7 +148,6 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
   const profiles = useLibraryStore((s) => s.profiles);
   const loadProfiles = useLibraryStore((s) => s.loadProfiles);
   const active = useLibraryStore((s) => s.activeProfile);
-  const switchProfile = useLibraryStore((s) => s.switchProfile);
   const reload = useLibraryStore((s) => s.reload);
   const confirm = useLibraryStore((s) => s.confirm);
   const [name, setName] = useState(profile?.name ?? '');
@@ -213,12 +212,11 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
     if (!ok) return;
     await db.deleteProfile(profile.id);
     removeProfileImports(profile.id);
+    try {
+      localStorage.removeItem('music:saved-albums:' + profile.id);
+      localStorage.removeItem('music:hidden-artists:' + profile.id);
+    } catch { /* Window storage may be disabled. */ }
     await loadProfiles();
-    if (profile.id === active?.id) {
-      const next = useLibraryStore.getState().profiles[0];
-      if (next) await switchProfile(next.id);
-      useLibraryStore.getState().setProfileGate('manage');
-    }
     onDone();
   };
 

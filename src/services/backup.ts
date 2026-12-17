@@ -18,10 +18,29 @@ export const FOLDER_LABELS: Record<string, string> = {
   games_install_dir: 'Games folder',
 };
 
+// Numeric profile IDs can be reused by a restored database. Bundle only the
+// two per-profile music keys under a single whitelisted backup preference.
+const MUSIC_BROWSE = 'tf-music-browse';
+const musicKey = /^music:(saved-albums|hidden-artists):[0-9]+$/;
+type Keys = Partial<Pick<Storage, 'length' | 'key'>>;
+function musicKeys(storage: Keys) {
+  const keys: string[] = [];
+  for (let i = 0; i < (storage.length ?? 0); i++) {
+    const key = storage.key?.(i);
+    if (key && musicKey.test(key)) keys.push(key);
+  }
+  return keys;
+}
+
 /** The preferences kept in the window's storage that travel with a backup. */
-export function carriedPrefs(storage: Pick<Storage, 'getItem'> = localStorage): Record<string, string> {
+export function carriedPrefs(storage: Keys & Pick<Storage, 'getItem'> = localStorage): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of manifest.localStorage.carry) {
+    if (key === MUSIC_BROWSE) {
+      const entries = musicKeys(storage).map(k => [k, storage.getItem(k)]);
+      if (entries.length) out[key] = JSON.stringify(entries);
+      continue;
+    }
     const value = storage.getItem(key);
     if (value != null) out[key] = value;
   }
@@ -63,7 +82,7 @@ const APPLIED_RESTORE = 'tf-backup-applied';
  * storage. Runs before the app's modules load (they read that storage when loaded); later calls
  * give the same result.
  */
-export function finishRestore(storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem' | 'removeItem'>> = localStorage): Promise<Restored | null> {
+export function finishRestore(storage: Keys & Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem' | 'removeItem'>> = localStorage): Promise<Restored | null> {
   finished ??= invoke<Restored | null>('backup_restore_result').then(async (restored) => {
     if (!restored || typeof restored !== 'object') return null;
     const { receipt } = restored;
@@ -77,7 +96,15 @@ export function finishRestore(storage: Pick<Storage, 'setItem'> & Partial<Pick<S
       for (const key of manifest.localStorage.carry) {
         const value = restored.local?.[key];
         try {
-          if (typeof value === 'string') storage.setItem(key, value);
+          if (key === MUSIC_BROWSE) {
+            for (const k of musicKeys(storage)) storage.removeItem?.(k);
+            const entries: unknown = JSON.parse(value ?? '[]');
+            if (Array.isArray(entries)) for (const entry of entries) {
+              if (Array.isArray(entry) && typeof entry[0] === 'string' && musicKey.test(entry[0]) && typeof entry[1] === 'string') {
+                storage.setItem(entry[0], entry[1]);
+              }
+            }
+          } else if (typeof value === 'string') storage.setItem(key, value);
           else if (restored.clearLocal || key === 'truongflix:playlist-imports') storage.removeItem?.(key);
         } catch {
           // Drop stale IDs even when there isn't room for the restored import state.

@@ -22,3 +22,21 @@ it('saves bedtime and wake time using the shared app dropdowns', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(db.updateProfile).toHaveBeenCalledWith(1, expect.objectContaining({ bedtime: '20:30', wake_time: '07:30' })));
 });
+
+it('returns to guarded selection when the active profile is deleted', async () => {
+  const active = { id: 1, name: 'Viewer', color: '#E50914', maturity: 'all', pin: '' } as Profile;
+  const locked = { ...active, id: 2, name: 'Locked', pin: '1234' };
+  useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+  useLibraryStore.setState({ profiles: [active, locked], activeProfile: active, profileGate: 'manage',
+    confirm: async () => true, items: [{} as never] });
+  vi.mocked(db.listProfiles).mockResolvedValue([locked]);
+  render(<ProfileGate />);
+  fireEvent.click(screen.getByRole('button', { name: 'Viewer' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete Profile' }));
+  await waitFor(() => expect(useLibraryStore.getState().profileGate).toBe('select'));
+  expect(useLibraryStore.getState().activeProfile).toBeNull();
+  expect(useLibraryStore.getState().items).toEqual([]);
+  fireEvent.click(await screen.findByRole('button', { name: 'Locked' }));
+  expect(useLibraryStore.getState().pinRequest?.title).toContain('Locked');
+  expect(useLibraryStore.getState().activeProfile).toBeNull();
+});
