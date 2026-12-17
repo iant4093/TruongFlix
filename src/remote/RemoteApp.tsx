@@ -27,8 +27,8 @@ const TABS: { tab: Tab; label: string }[] = [
   { tab: 'home', label: 'Home' },
   { tab: 'tv', label: 'TV Shows' },
   { tab: 'movies', label: 'Movies' },
-  { tab: 'live', label: 'Live TV' },
   { tab: 'music', label: 'Music' },
+  { tab: 'live', label: 'Live TV' },
   { tab: 'mylist', label: 'My List' },
 ];
 

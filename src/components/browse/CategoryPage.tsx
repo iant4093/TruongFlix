@@ -6,7 +6,7 @@ import { useSectionState } from '../../lib/sectionMemory';
 import { errorMessage } from '../../lib/errors';
 import Dropdown from '../common/Dropdown';
 import PosterGrid from '../common/PosterGrid';
-import { PosterGridSkeleton, SkeletonStatus } from '../common/Skeleton';
+import { LoadingState } from '../common/States';
 import { BrowseSearch } from './BrowseNav';
 
 type Page = { items: SearchResult[]; pages: number };
@@ -22,7 +22,6 @@ export function prefetchShelf(row: DiscoveryShelf) {
 
 interface Results extends Page { page: number; more: boolean }
 const cache = new WeakMap<DiscoveryShelf, Results>();
-const grid = 'grid grid-cols-3 gap-x-4 gap-y-7 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7';
 
 export default function CategoryPage({ shelf, back, onBack, renderItem, blocked }: {
   shelf: DiscoveryShelf; back: RefObject<HTMLButtonElement>; onBack: () => void; renderItem: (item: SearchResult) => ReactNode; blocked: boolean;
@@ -35,7 +34,7 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
   const [result, setResult] = useState(() => cache.get(shelf) ?? { items: shelf.items, pages: 1, page: 0, more: !!shelf.loadPage });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [manual, setManual] = useState(false);
+  const [emptyPages, setEmptyPages] = useState(0);
   const sentinel = useRef<HTMLDivElement>(null);
   const current = useRef<DiscoveryShelf>();
   const pending = useRef<Promise<Page>>();
@@ -58,7 +57,7 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
   useLayoutEffect(() => {
     current.current = shelf;
     setResult(cache.get(shelf) ?? { items: shelf.items, pages: 1, page: 0, more: !!shelf.loadPage });
-    setError(''); setManual(false); setLoading(false);
+    setError(''); setEmptyPages(0); setLoading(false);
     return () => { current.current = undefined; pending.current = undefined; };
   }, [shelf]);
 
@@ -77,14 +76,14 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
       const next = { items: [...result.items, ...additions], pages: data.pages, page, more: page < data.pages };
       cache.set(shelf, next);
       setResult(next);
-      setManual(!additions.length);
+      setEmptyPages(n => additions.length ? 0 : n + 1);
     } catch (e) {
       if (pending.current === job) setError(errorMessage(e));
     } finally {
       if (pending.current === job) { pending.current = undefined; setLoading(false); }
     }
   };
-  const auto = !filtered && sort === 'recommended' && !manual && typeof IntersectionObserver !== 'undefined';
+  const auto = !filtered && sort === 'recommended' && emptyPages < 3 && typeof IntersectionObserver !== 'undefined';
   useEffect(() => {
     if (loading || error || blocked || !result.more) return;
     if (result.page === 0) { void load(); return; }
@@ -92,12 +91,13 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
     if (!node || !auto) return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(e => e.isIntersecting)) void load();
-    }, { rootMargin: '0px 0px 650px 0px' });
+    }, { rootMargin: '0px 0px 1250px 0px' });
     observer.observe(node);
     return () => observer.disconnect();
   }, [shelf, result, auto, loading, blocked, error]);
 
-  return <section className="px-[4%] pt-7">
+  // Keep the browser from following the loading indicator as each batch lands.
+  return <section className="px-[4%] pt-7 [overflow-anchor:none]">
     <button type="button" ref={back} onClick={onBack} className="mb-5 flex items-center gap-2 text-sm text-nf-secondary hover:text-white">
       <ArrowLeft className="h-4 w-4" />Back to Discover
     </button>
@@ -116,11 +116,15 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
       ]} />
     </div>
     {(filtered || sort !== 'recommended') && <p className="mb-4 text-sm text-nf-secondary">{items.length} of {result.items.length} loaded titles</p>}
-    <PosterGrid items={items} itemKey={i => String(i.id)} renderItem={renderItem} />
+    <PosterGrid completeRows={result.more && auto && !error} items={items} itemKey={i => String(i.id)} renderItem={renderItem} />
     {!items.length && !loading && <p className="py-10 text-center text-nf-secondary">No matching titles on these pages.</p>}
-    {loading && <SkeletonStatus label="Loading more titles…" className="mt-7"><PosterGridSkeleton count={7} className={grid} /></SkeletonStatus>}
-    {error && <p role="alert" className="my-6 text-sm text-nf-secondary">{error}</p>}
-    {result.more && !loading && (auto && !error ? <div ref={sentinel} className="h-1" /> :
-      <button className="nf-btn-ghost mx-auto my-8 flex" onClick={() => void load()}>{error ? <><RefreshCw className="h-4 w-4" />Retry</> : 'Load more titles'}</button>)}
+    {result.more && <div ref={sentinel} className="flex min-h-24 items-center justify-center gap-3">
+      {loading ? <LoadingState inline label="Loading titles…" /> : <>
+        {error && <p role="alert" className="text-sm text-nf-secondary">{error}</p>}
+        {(!auto || error) && <button className="nf-btn-ghost" onClick={() => void load()}>
+          {error ? <><RefreshCw className="h-4 w-4" />Retry</> : 'Load more titles'}
+        </button>}
+      </>}
+    </div>}
   </section>;
 }

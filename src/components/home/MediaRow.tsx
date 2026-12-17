@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { ContinueEntry, MediaItem } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -41,12 +41,12 @@ interface SliderProps {
   itemKey: (index: number) => string;
 }
 
-/** Netflix carousel: page-at-a-time sliding with hover chevrons and page indicators. */
+/** Continuous trackpad scrolling and page-sized button and controller steps. */
 export const Slider = memo(function Slider({
   title, subtitle, shape = 'portrait', memoryKey, count, perPage, renderItem, itemKey, onSeeAll, onNearEnd,
 }: SliderProps) {
   const slots = count + (onSeeAll ? 1 : 0);
-  // Each row keeps its page when you leave the section and come back.
+  // Each row keeps its fractional card position when you leave the section and come back.
   const [savedStart, setStart] = useSectionState(`row:${memoryKey ?? title}`, 0);
   const track = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
@@ -56,11 +56,14 @@ export const Slider = memo(function Slider({
   const pages = Math.max(1, Math.ceil(slots / perPage));
   const maxStart = Math.max(0, slots - perPage);
   const start = Math.min(savedStart, maxStart);
-  const page = Math.ceil(start / perPage);
+  const firstVisible = Math.floor(start);
+  const afterVisible = Math.ceil(start) + perPage;
+  const page = start === maxStart ? pages - 1 : Math.round(start / perPage);
+  const [animate, setAnimate] = useState(false);
   // Keep both ends of a one-page slide mounted. Offset the track by the omitted
   // cards so its transform can still animate between absolute page positions.
-  const first = Math.max(0, start - perPage);
-  const end = Math.min(slots, start + perPage * 2);
+  const first = Math.max(0, firstVisible - perPage);
+  const end = Math.min(slots, afterVisible + perPage);
 
   useEffect(() => {
     if (savedStart > maxStart) setStart(maxStart);
@@ -123,6 +126,7 @@ export const Slider = memo(function Slider({
     if (dir > 0) prefetch(pageStart(start, dir));
     setHover(null);
     focusIndex.current = focus;
+    setAnimate(true);
     setStart((s) => pageStart(s, dir));
   };
   const goRef = useRef(go);
@@ -130,7 +134,29 @@ export const Slider = memo(function Slider({
   const startRef = useRef(start);
   startRef.current = start;
 
-  const [wheel] = useState(() => rowWheelHandler((dir) => goRef.current(dir, null)));
+  const move = useRef<(delta: number, mode: number) => void>(() => {});
+  move.current = (delta, mode) => {
+    const el = track.current;
+    if (!el) return;
+    const width = el.getBoundingClientRect().width;
+    if (!width) return;
+    let position = startRef.current;
+    // Take over an arrow animation at its current visual position.
+    if (animate && el.getAnimations?.().length) {
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+      position = -matrix.m41 * perPage / width;
+    }
+    const pixels = delta * (mode === 1 ? 16 : mode === 2 ? width : 1);
+    const next = Math.min(maxStart, Math.max(0, position + pixels * perPage / width));
+    if (next === position) return;
+    startRef.current = next;
+    setAnimate(false);
+    setStart(next);
+    showPage();
+    if (delta > 0) prefetch(next);
+    if (useLibraryStore.getState().hover) setHover(null);
+  };
+  const [wheel] = useState(() => rowWheelHandler((delta, mode) => move.current(delta, mode)));
   const onWheel = pages > 1 ? wheel : undefined;
   useEffect(() => {
     const el = section.current;
@@ -148,15 +174,31 @@ export const Slider = memo(function Slider({
       const s = startRef.current;
       if (direction === 'right' && s < maxStart) {
         event.preventDefault();
-        goRef.current(1, s + perPage);
+        goRef.current(1, Math.floor(s) + perPage);
       } else if (direction === 'left' && s > 0) {
         event.preventDefault();
-        goRef.current(-1, s - 1);
+        goRef.current(-1, Math.ceil(s) - 1);
       }
     };
     el.addEventListener(EDGE_EVENT, onEdge);
     return () => el.removeEventListener(EDGE_EVENT, onEdge);
   }, [maxStart, perPage]);
+
+  // Between card boundaries only the transform changes.
+  const cards = useMemo(() => Array.from({ length: end - first }, (_, offset) => {
+    const i = first + offset;
+    return (
+      <div key={i === count ? 'more' : 'item:' + itemKey(i)} {...(i < firstVisible || i >= afterVisible ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
+        {i === count ? (
+          <button type="button" onClick={onSeeAll} aria-label={'See more ' + title}
+            className={`group/more flex w-full flex-col items-center justify-center gap-2 border border-white/10 bg-white/5 text-sm font-semibold text-white/80 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:text-white ${shape === 'round' ? 'rounded-full' : 'rounded-md'} ${shape === 'portrait' ? 'aspect-[2/3]' : shape === 'wide' ? 'aspect-video' : shape === 'song' ? 'h-full min-h-16' : 'aspect-square'}`}>
+            <ArrowRight aria-hidden className="h-6 w-6 motion-safe:transition-transform motion-safe:group-hover/more:translate-x-1" />
+            See more
+          </button>
+        ) : renderItem(i)}
+      </div>
+    );
+  }), [first, end, firstVisible, afterVisible, count, perPage, itemKey, renderItem, title, shape, onSeeAll]);
 
   return (
     <section ref={section} data-nav-row="" className="relative my-[3vw] first:mt-0">
@@ -186,24 +228,11 @@ export const Slider = memo(function Slider({
         <div className="-my-2 overflow-hidden px-[4%] py-2">
           <div
             ref={track}
-            className="flex transition-[transform] duration-[750ms] ease-[cubic-bezier(0.5,0,0.1,1)] motion-reduce:transition-none"
+            className={animate ? 'flex transition-[transform] duration-[500ms] ease-[cubic-bezier(0.5,0,0.1,1)] motion-reduce:transition-none' : 'flex'}
             style={{ translate: `${(first / perPage) * 100}%`, transform: `translate3d(${-(start / perPage) * 100}%,0,0)` }}
           >
             <RowWheel.Provider value={onWheel}>
-              {Array.from({ length: end - first }, (_, offset) => {
-                const i = first + offset;
-                return (
-                  <div key={i === count ? 'more' : 'item:' + itemKey(i)} {...(i < start || i >= start + perPage ? { inert: '' } : {})} className="shrink-0 px-[0.2vw]" style={{ width: `${100 / perPage}%` }}>
-                    {i === count ? (
-                      <button type="button" onClick={onSeeAll} aria-label={'See more ' + title}
-                        className={`group/more flex w-full flex-col items-center justify-center gap-2 border border-white/10 bg-white/5 text-sm font-semibold text-white/80 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:text-white ${shape === 'round' ? 'rounded-full' : 'rounded-md'} ${shape === 'portrait' ? 'aspect-[2/3]' : shape === 'wide' ? 'aspect-video' : shape === 'song' ? 'h-full min-h-16' : 'aspect-square'}`}>
-                        <ArrowRight aria-hidden className="h-6 w-6 motion-safe:transition-transform motion-safe:group-hover/more:translate-x-1" />
-                        See more
-                      </button>
-                    ) : renderItem(i)}
-                  </div>
-                );
-              })}
+              {cards}
             </RowWheel.Provider>
           </div>
         </div>

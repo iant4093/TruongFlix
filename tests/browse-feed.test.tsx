@@ -1,3 +1,4 @@
+import CategoryPage from '../src/components/browse/CategoryPage';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Discover from '../src/components/browse/Discover';
@@ -144,4 +145,27 @@ it('continues past sparse Explore pages and falls back to backdrop art without l
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Title 2' } });
   await screen.findByRole('button', { name: 'View Title 2' });
   expect(screen.queryByText(/Coming soon/)).toBeNull();
+});
+
+it('fills category rows across pages, skips a duplicate page and releases the final partial row', async () => {
+  const loadPage = vi.fn(async (page: number) => ({
+    items: page === 1 ? [title(4)] : page === 2 ? [title(4)] : [title(5), title(6), title(7)], pages: 3,
+  }));
+  const shelf = { key: 'gems', title: 'Hidden Gems', items: [title(1), title(2), title(3)], loadPage };
+  render(<>
+    <style>{'.grid { grid-template-columns: 100px 100px 100px; }'}</style>
+    <CategoryPage shelf={shelf} onBack={vi.fn()} back={{ current: null }} blocked={false}
+      renderItem={item => <span>{item.title}</span>} />
+  </>);
+  const bottom = await sentinel();
+  expect(screen.getByText('Title 3')).toBeTruthy();
+  expect(screen.queryByText('Title 4')).toBeNull();
+  await act(async () => { bottom.enter(); bottom.enter(); });
+  expect(loadPage).toHaveBeenCalledTimes(2);
+  const next = await sentinel();
+  await act(async () => next.enter());
+  expect(loadPage).toHaveBeenCalledTimes(3);
+  expect(screen.getAllByText(/^Title /).map(el => el.textContent)).toEqual(
+    Array.from({ length: 7 }, (_, i) => 'Title ' + (i + 1)));
+  expect(Observer.all.some(o => o.connected)).toBe(false);
 });

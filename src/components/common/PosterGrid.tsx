@@ -1,13 +1,29 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
+// The initial window must cover every item mounted before virtualization.
+// Otherwise crossing the threshold briefly shrinks the page and clamps scrollY.
+const WINDOW_LIMIT = 100;
+
 // Keep the full scroll height but mount only the viewport and nearby rows.
 // Measure real tracks to account for zoom, breakpoints and caption heights.
-export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = false }: {
-  items: T[]; itemKey: (item: T) => string; renderItem: (item: T) => ReactNode; landscape?: boolean;
+export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = false, completeRows = false }: {
+  items: T[]; itemKey: (item: T) => string; renderItem: (item: T) => ReactNode; landscape?: boolean; completeRows?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const [range, setRange] = useState({ start: 0, end: 84, top: 0, bottom: 0 });
-  const large = items.length > 100;
+  const [range, setRange] = useState({ start: 0, end: WINDOW_LIMIT, top: 0, bottom: 0 });
+  // Keep the last few items buffered until the next page fills their row.
+  // Measure the actual CSS grid so breakpoints and zoom stay in sync.
+  const [columns, setColumns] = useState(1);
+  useLayoutEffect(() => {
+    const grid = root.current;
+    if (!grid || !completeRows) return;
+    const update = () => setColumns(getComputedStyle(grid).gridTemplateColumns.split(' ').length);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [completeRows, landscape]);
+  const length = completeRows ? items.length - items.length % columns : items.length;
+  const large = length > WINDOW_LIMIT;
   useLayoutEffect(() => {
     const grid = root.current;
     if (!grid || !large) return;
@@ -18,13 +34,13 @@ export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = 
       const columns = styles.gridTemplateColumns.split(' ').length;
       const first = grid.children[0], second = grid.children[columns];
       if (!first || !second) {
-        setRange(prev => prev.start ? { start: 0, end: 84, top: 0, bottom: 0 } : prev);
+        setRange(prev => prev.start ? { start: 0, end: WINDOW_LIMIT, top: 0, bottom: 0 } : prev);
         return;
       }
       const height = second.getBoundingClientRect().top - first.getBoundingClientRect().top;
       if (height <= 0) return;
       const y = -grid.getBoundingClientRect().top;
-      const count = Math.ceil(items.length / columns);
+      const count = Math.ceil(length / columns);
       const startRow = Math.min(count - 2, Math.max(0, Math.floor(y / height) - 3));
       const endRow = Math.min(count, Math.max(startRow + 2, Math.ceil((y + window.innerHeight) / height) + 3));
       const start = startRow * columns, end = endRow * columns;
@@ -44,12 +60,12 @@ export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = 
       window.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);
     };
-  }, [large, items.length, landscape]);
-  const { start, end, top, bottom } = large && range.start < items.length ? range : { start: 0, end: large ? 84 : items.length, top: 0, bottom: 0 };
+  }, [large, length, landscape]);
+  const { start, end, top, bottom } = large && range.start < length ? range : { start: 0, end: large ? WINDOW_LIMIT : length, top: 0, bottom: 0 };
   return <div ref={root} className={`grid gap-x-4 gap-y-7 ${landscape
     ? 'grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
     : 'grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7'}`}
     style={{ paddingTop: top, paddingBottom: bottom, overflowAnchor: 'none' }}>
-    {items.slice(start, end).map(item => <div key={itemKey(item)} className="min-w-0">{renderItem(item)}</div>)}
+    {items.slice(start, Math.min(end, length)).map(item => <div key={itemKey(item)} className="min-w-0">{renderItem(item)}</div>)}
   </div>;
 }

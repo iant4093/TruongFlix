@@ -61,7 +61,7 @@ function BrowseCatalog({ profileId }: { profileId: number }) {
     {kind === 'music' ? <MusicBrowse /> : <VideoCatalog profileId={profileId} kind={kind} />}
   </motion.div>;
   return <div className="pt-[68px]">
-    <nav aria-label="Browse libraries" data-nav-fixed="" className="sticky top-[68px] z-40 flex h-[52px] items-center justify-center border-b border-white/[0.07] bg-nf-bg/95 backdrop-blur-lg">
+    <nav aria-label="Browse libraries" data-nav-fixed="" className="sticky top-[68px] z-40 flex h-[52px] items-center justify-center border-b border-white/[0.07] bg-nf-bg">
       <BrowseTabs<BrowseKind> primary ariaLabel="Browse" value={kind} onChange={setKind}
         options={[{ value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' }, { value: 'music', label: 'Music' }]} />
     </nav>

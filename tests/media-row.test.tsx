@@ -40,22 +40,29 @@ it('keeps remote focus at an uneven end and clamps the visible page when the lib
   expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
 });
 
-it('pages once per horizontal gesture and leaves vertical scroll and pinch zoom alone', () => {
+it('tracks fractional horizontal movement and leaves vertical scroll and pinch zoom alone', () => {
   const { container } = render(row(20));
   const section = container.querySelector('section')!;
   const wheel = (options: WheelEventInit) => fireEvent.wheel(section, { cancelable: true, ...options });
-  const firstVisible = () => [...section.querySelectorAll('button')].find(b => !b.closest('[inert]'))?.textContent;
+  const track = screen.getByText('Movie 0').parentElement!.parentElement!;
+  track.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 200);
+  const offset = () => -parseFloat(track.style.transform.slice('translate3d('.length)) * 12;
   expect(wheel({ deltaX: 45, deltaY: 100 })).toBe(true);
   expect(wheel({ deltaX: 110, ctrlKey: true })).toBe(true);
   expect(wheel({ deltaX: 15, deltaY: 2 })).toBe(false);
-  expect(firstVisible()).toBe('Movie 0');
-  expect(wheel({ deltaX: 32 })).toBe(false);
+  expect(offset()).toBeCloseTo(15);
+  wheel({ deltaX: 32 });
   wheel({ deltaX: 120 });
   wheel({ deltaX: 50 });
-  expect(firstVisible()).toBe('Movie 6');
+  expect(offset()).toBeCloseTo(217);
   expect(document.activeElement).toBe(document.body);
   expect(wheel({ shiftKey: true, deltaY: -3, deltaMode: 1 })).toBe(false);
-  expect(firstVisible()).toBe('Movie 0');
+  expect(offset()).toBeCloseTo(169);
+  wheel({ deltaX: 3200 });
+  expect(offset()).toBeCloseTo(2800);
+  expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  wheel({ deltaX: -3000 });
+  expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
 });
 
 it('returns to the same page after looking at an uneven final page', () => {

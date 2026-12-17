@@ -108,7 +108,7 @@ export function ArtistPortrait({ artist, className = '', px = 300, eager = false
 export function ArtistBubble({ artist, onOpen }: { artist: CatalogArtist; onOpen: (artist: CatalogArtist) => void }) {
   return (
     <button type="button" onClick={() => onOpen(artist)} className="group flex w-full min-w-0 flex-col items-center gap-3 text-center outline-none" title={artist.name}>
-      <ArtistPortrait artist={artist} className="w-full max-w-40 text-3xl shadow-lg ring-white/70 transition duration-300 group-hover:scale-[1.04] group-focus-visible:ring-2" />
+      <ArtistPortrait artist={artist} className="nf-poster w-full max-w-40 text-3xl shadow-lg motion-safe:transition-transform motion-safe:group-hover:scale-[1.025]" />
       <span className="line-clamp-2 text-sm font-semibold leading-tight">{artist.name}</span>
     </button>
   );
@@ -126,8 +126,8 @@ export function AlbumTile({ album, state, onOpen, rank, className = '' }: { albu
   const progress = job && job.total > 0 ? Math.min(1, job.bytes / job.total) : 0;
   return (
     <button type="button" onClick={() => onOpen(album)} className={`group block min-w-0 text-left outline-none ${className}`} title={`${album.title} · ${album.artist}`}>
-      <div className="relative">
-        <CoverArt url={album.cover} className="shadow-[0_8px_24px_rgba(0,0,0,0.45)] ring-white/80 transition duration-300 group-hover:brightness-110 group-focus-visible:ring-2" />
+      <div className="nf-poster relative rounded-md motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:-translate-y-0.5">
+        <CoverArt url={album.cover} className="shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition duration-150 group-hover:brightness-110" />
         {rank != null && <span className="absolute bottom-1.5 left-2 text-4xl font-black leading-none text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">{rank}</span>}
         {state?.owned ? (
           <span className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-emerald-300" title="In your library">

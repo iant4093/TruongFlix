@@ -403,12 +403,12 @@ function Home({ page, blocked, owned, onAlbum, onArtist, onMore, tileState }: Vi
 
 function FeatureCard({ album, label, onOpen }: { album: CatalogAlbum; label: string; onOpen: (a: CatalogAlbum) => void }) {
   return (
-    <button type="button" onClick={() => onOpen(album)} className="group relative flex h-40 items-center gap-4 overflow-hidden rounded-xl bg-white/5 md:last:odd:hidden xl:last:odd:flex p-4 text-left outline-none ring-white/70 focus-visible:ring-2">
+    <button type="button" onClick={() => onOpen(album)} className="nf-poster group relative flex h-40 items-center gap-4 overflow-hidden rounded-xl bg-white/5 md:last:odd:hidden xl:last:odd:flex p-4 text-left outline-none ring-white/70 focus-visible:ring-2">
       <div className="pointer-events-none absolute inset-0 opacity-70">
         <CoverArt url={album.cover} px={100} className="h-full w-full scale-150 blur-2xl" rounded="" eager />
       </div>
       <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-black/70" />
-      <CoverArt url={album.cover} px={300} eager className="relative w-28 shrink-0 shadow-xl 2xl:w-32 transition duration-300 group-hover:scale-[1.03]" />
+      <CoverArt url={album.cover} px={300} eager className="relative w-28 shrink-0 shadow-xl 2xl:w-32 transition duration-200 motion-safe:group-hover:scale-[1.03]" />
       <div className="relative min-w-0">
         <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/70">{label}</p>
         <p className="mt-1 line-clamp-2 text-lg font-bold leading-tight">{album.title}</p>

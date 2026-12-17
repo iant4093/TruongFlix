@@ -18,8 +18,8 @@ const LINKS: { view: View; label: string }[] = [
   { view: 'home', label: 'Home' },
   { view: 'tv', label: 'TV Shows' },
   { view: 'movies', label: 'Movies' },
-  { view: 'live', label: 'Live TV' },
   { view: 'music', label: 'Music' },
+  { view: 'live', label: 'Live TV' },
   { view: 'games', label: 'Games' },
   { view: 'browse', label: 'Browse' },
   { view: 'mylist', label: 'My List' },
@@ -92,13 +92,13 @@ export default function Navbar() {
     <header
       data-nav-fixed=""
       className="fixed inset-x-0 top-0 z-50 flex h-[68px] items-center px-[4%]"
-      style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0.7) 10%, transparent)' }}
+      style={{ background: view === 'browse' ? '#141414' : 'linear-gradient(180deg, rgba(0,0,0,0.7) 10%, transparent)' }}
     >
       {/* The solid bar fades in over the gradient (a gradient can't fade into a colour, so it
           used to switch at once). */}
       <div
         aria-hidden
-        className={`pointer-events-none absolute inset-0 -z-10 bg-[#141414] transition-opacity duration-300 ease-in-out ${scrolled ? 'opacity-100' : 'opacity-0'}`}
+        className={`pointer-events-none absolute inset-0 -z-10 bg-[#141414] transition-opacity duration-300 ease-in-out ${view === 'browse' || scrolled ? 'opacity-100' : 'opacity-0'}`}
       />
       <button onClick={() => setView('home')} className="mr-6 shrink-0 xl:mr-10" aria-label="TruongFlix home">
         <Wordmark className="text-[1.9rem]" />
