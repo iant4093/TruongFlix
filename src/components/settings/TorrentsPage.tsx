@@ -1,3 +1,4 @@
+import SourceSettings from '../browse/SourceSettings';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -88,6 +89,7 @@ export default function TorrentsPage() {
   const confirm = useLibraryStore((s) => s.confirm);
   const toast = useLibraryStore((s) => s.toast);
 
+  const [sourceOpen, setSourceOpen] = useState(false);
   const [filter, setFilter] = useState<TransferFilter>('all');
   const [osStatus, setOsStatus] = useState<OsHandlerStatus | null>(null);
   const [registeringOs, setRegisteringOs] = useState(false);
@@ -472,6 +474,13 @@ export default function TorrentsPage() {
           })
         )}
       </Group>
+
+      <Group title="Browse">
+        <Row label="Torrent source" description="Choose the site Browse uses to find movies and TV shows for playback and downloads.">
+          <button className="nf-btn-ghost" onClick={() => setSourceOpen(true)}>{settings.browse_source_url ? 'Source settings' : 'Add torrent source'}</button>
+        </Row>
+      </Group>
+      {sourceOpen && <SourceSettings onClose={() => setSourceOpen(false)} />}
 
       {/* 2. Seeding, Stream Cache & Default Folders */}
       <Group

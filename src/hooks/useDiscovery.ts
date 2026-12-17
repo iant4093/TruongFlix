@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { localDateKey } from '../services/airdates';
 import { recommendationFeedback, recommendationHistory } from '../services/db';
 import { discover } from '../services/discovery/feed';
+import { categoryShelves, type DiscoveryShelf } from '../services/discovery/category';
+export type { DiscoveryShelf } from '../services/discovery/category';
 import { rank, taste, type RankInput, type Shelf } from '../services/discovery/rank';
 import type { SearchResult } from '../services/tmdb';
 import type { MediaItem, Profile } from '../types/media';
@@ -14,7 +16,7 @@ export function libraryTitle(item: MediaItem): SearchResult {
 }
 
 export const tasteChanged = 'truongflix:taste';
-interface Result { scope: string; rows: Shelf[]; failed: boolean }
+interface Result { scope: string; apiKey: string; rows: DiscoveryShelf[]; failed: boolean }
 const previous = new WeakMap<Profile, Map<string, Result>>();
 
 export function invalidateDiscovery(profile: Profile) {
@@ -22,7 +24,7 @@ export function invalidateDiscovery(profile: Profile) {
   window.dispatchEvent(new CustomEvent(tasteChanged, { detail: profile.id }));
 }
 
-export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved: SearchResult[] | null) {
+export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved: SearchResult[] | null, categoryOpen = false) {
   const profile = useLibraryStore(s => s.activeProfile)!;
   // items changes on every local, cast and browser playback update. A full
   // library revision covers changes to ownership and My List.
@@ -44,6 +46,10 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
   }, [profile.id]);
   useEffect(() => {
     if (!enabled || !key || !saved) return;
+    // A new ranking would replace the category's page cursors and collapse
+    // its scroll height on return. Refresh once the viewer leaves the grid.
+    const snapshot = previous.get(profile)?.get(kind);
+    if (categoryOpen && snapshot?.apiKey === key && snapshot.rows.length) return;
     let active = true;
     let worker: Worker | undefined;
     let timeout: number | undefined;
@@ -52,13 +58,14 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
       worker?.terminate();
       worker = undefined;
     }
-    const valid = () => {
+    const sameProfile = () => {
       const current = useLibraryStore.getState();
-      return active && current.activeProfile === profile && !current.profileGate && current.settings.tmdb_api_key === key;
+      return current.activeProfile === profile && !current.profileGate && current.settings.tmdb_api_key === key;
     };
-    function show(rows: Shelf[], failed: boolean) {
+    const valid = () => active && sameProfile();
+    function show(rows: Shelf[], failed: boolean, input?: RankInput) {
       if (!valid()) return;
-      const value = { scope, rows, failed };
+      const value = { scope, apiKey: key, rows: input ? categoryShelves(input, rows, sameProfile) : rows, failed };
       const cache = previous.get(profile) ?? new Map();
       cache.set(kind, value);
       previous.set(profile, cache);
@@ -93,12 +100,12 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
             job.onmessage = (e: MessageEvent<Shelf[]>) => {
               if (worker !== job) return;
               stopWorker();
-              show(e.data, failed);
+              show(e.data, failed, input);
             };
             const fallback = () => {
               if (worker !== job) return;
               stopWorker();
-              if (valid()) show(rank(input), failed);
+              if (valid()) show(rank(input), failed, input);
             };
             job.onerror = job.onmessageerror = fallback;
             // A stalled module load can leave the webview waiting without an error.
@@ -107,12 +114,13 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
             return;
           } catch { stopWorker(); }
         }
-        show(rank(input), failed);
+        show(rank(input), failed, input);
       });
     }
     void run().catch(() => show([], true));
     return () => { active = false; stopWorker(); };
-  }, [scope, kind, enabled, key, profile, saved, version, libraryVersion]);
-  const current = result?.scope === scope ? result : previous.get(profile)?.get(kind);
+  }, [scope, kind, enabled, key, profile, saved, version, libraryVersion, categoryOpen]);
+  const cached = previous.get(profile)?.get(kind);
+  const current = result?.scope === scope && result.apiKey === key ? result : cached?.apiKey === key ? cached : undefined;
   return { rows: current?.rows ?? [], loading: !current, failed: !!current?.failed, retry };
 }

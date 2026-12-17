@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertCircle, Download, Loader2, Music2, Play, RefreshCw, Search, Settings2, X } from 'lucide-react';
+import { AlertCircle, Bookmark, Download, Loader2, Music2, Play, RefreshCw, Search, Settings2, X } from 'lucide-react';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { albumDetail, albumKey, type CatalogAlbum, type CatalogArtist, type CatalogRelease } from '../../../services/musicCatalog';
 import { cancelAlbumJob, downloadAlbum, isActive, jobLabel, useMusicDownloads } from '../../../services/musicDownloads';
@@ -31,7 +31,7 @@ const clock = (ms: number | null) => {
 };
 
 /** An album's page: cover, details, its tracklist, and downloading it (or playing it once it's yours). */
-export default function MusicAlbumDialog({ album, onClose, onArtist, active = true, hidden, onToggleArtist }: { album: CatalogAlbum; onClose: () => void; onArtist: (artist: CatalogArtist) => void; active?: boolean; hidden?: boolean; onToggleArtist?: () => void }) {
+export default function MusicAlbumDialog({ album, onClose, onArtist, active = true, hidden, onToggleArtist, saved, onSave }: { saved?: boolean; onSave?: (album: CatalogAlbum) => void; album: CatalogAlbum; onClose: () => void; onArtist: (artist: CatalogArtist) => void; active?: boolean; hidden?: boolean; onToggleArtist?: () => void }) {
   const detail = useCatalogQuery(`album:${album.id}`, () => albumDetail(album.id));
   const release = detail.data;
   const cover = release?.cover ?? album.cover;
@@ -69,6 +69,13 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
               >
                 {release?.artist ?? album.artist}
               </button>
+              {onSave && <button type="button" aria-pressed={saved} className="nf-btn-ghost ml-3 px-3 py-1 text-xs align-middle"
+                disabled={!release && !!album.selectedTrackId} onClick={() => onSave(release ? {
+                  id: album.id, title: release.title, artist: release.artist, artistId: release.artistId, cover,
+                  year: release.year, type: release.type, genres: release.genres, explicit: release.explicit,
+                } : album)}>
+                <Bookmark className={'h-3.5 w-3.5' + (saved ? ' fill-current' : '')} />{saved ? 'Saved' : 'Save album'}
+              </button>}
               {onToggleArtist && (
                 <button className="ml-3 text-xs font-semibold text-white/65 hover:text-white" onClick={onToggleArtist}>
                   {hidden ? 'Show artist in Browse' : 'Hide artist from Browse'}

@@ -5,8 +5,13 @@ import { fitTaste, type Example } from './model';
 type Kind = SearchResult['kind'];
 export const keyOf = (item: SearchResult) => item.kind + ':' + item.id;
 export interface Seed extends Example { watched?: boolean; season?: number; lastWatchedDay?: string; reason: string }
-export interface Shelf { title: string; items: SearchResult[]; reasons?: Record<number, string> }
-export interface Pool extends Shelf { source: 'trending' | 'new' | 'top' | 'related' | 'genre' | 'person' | 'popular' | 'limited' | 'upcoming' | 'returning' | 'gems' }
+export interface Shelf { key: string; title: string; items: SearchResult[]; reasons?: Record<number, string> }
+export interface Pool extends Omit<Shelf, 'key'> { param?: string; source: 'trending' | 'new' | 'top' | 'related' | 'genre' | 'person' | 'popular' | 'limited' | 'upcoming' | 'returning' | 'gems' }
+// Keys survive translated headings, changed profile names and updated reasons.
+export function poolKey({ source, param }: Pick<Pool, 'source' | 'param'>) {
+  return param ? source + ':' + param : source;
+}
+
 export interface RankInput {
   kind: Kind;
   name: string;
@@ -99,7 +104,7 @@ export function preferences(seeds: Seed[], field: 'genres' | 'people') {
   return [...totals].sort((a, b) => b[1] - a[1]);
 }
 
-export function rank({ kind, name, seeds, pools, today, owned, suppressed }: RankInput): Shelf[] {
+function rankCandidates({ kind, seeds, pools, today, owned, suppressed }: RankInput) {
   const known = new Set(owned);
   const excluded = new Set<number>(suppressed);
   const watched = new Set<number>();
@@ -121,7 +126,7 @@ export function rank({ kind, name, seeds, pools, today, owned, suppressed }: Ran
   const sources = new Map<number, Set<string>>();
   const titles = new Map<number, SearchResult>();
   for (const pool of pools) for (const item of pool.items) {
-    if (excluded.has(item.id)) continue;
+    if (item.kind !== kind || excluded.has(item.id)) continue;
     const tags = sources.get(item.id) ?? new Set();
     tags.add(pool.source);
     sources.set(item.id, tags);
@@ -147,41 +152,70 @@ export function rank({ kind, name, seeds, pools, today, owned, suppressed }: Ran
     return { item, score };
   }).sort((a, b) => b.score - a.score).map(r => r.item);
   const available = ranked.filter(item => !seen(item) && !upcoming(item));
-  const rows: { title: string; items: SearchResult[]; list: SearchResult[] }[] = [];
+  return {
+    positive, favorites, sources, available, ranked, upcoming, seen, genreScore,
+  };
+}
+
+type Ranked = ReturnType<typeof rankCandidates>;
+
+// See All uses the same profile, eligibility rules and ordering as the shelf.
+// The feed reserves titles for neighboring rows. A standalone category does not.
+function category(key: string, { available, ranked, upcoming, seen, favorites, genreScore }: Ranked) {
+  switch (key) {
+    case 'picks': return available.filter(i => genreScore(i.genres) >= 0);
+    case 'different': return available.filter(i => i.genres?.length && !i.genres.some(g => favorites.has(g)));
+    case 'gems': return available.filter(i => i.voteAverage >= 7 && (i.votes ?? 0) >= 40 && (i.votes ?? 0) < 1500);
+    case 'upcoming': return ranked.filter(i => !seen(i) && upcoming(i));
+    case 'returning': return ranked;
+    case 'explore': return ranked.filter(i => !seen(i));
+    default: return available;
+  }
+}
+
+export function rankCategory(input: RankInput, key: string) {
+  return category(key, rankCandidates(input));
+}
+
+export function rank(input: RankInput): Shelf[] {
+  const { name, kind, pools } = input;
+  const scores = rankCandidates(input);
+  const { positive, favorites, sources } = scores;
+  const rows: (Shelf & { list: SearchResult[] })[] = [];
   const used = new Set<number>();
   // Reserve a useful first page for each shelf before broad categories
   // like Top Picks can consume every title from a narrower one.
-  const take = (title: string, list: SearchResult[], min = 8) => {
+  const take = (key: string, title: string, list: SearchResult[], min = 8) => {
     const items = list.filter(i => !used.has(i.id)).slice(0, 12);
     if (items.length < min) return;
-    rows.push({ title, items, list });
+    rows.push({ key, title, items, list });
     items.forEach(i => used.add(i.id));
   };
   const poolRow = (pool: Pool) => {
     const ids = new Set(pool.items.map(i => i.id));
-    const list = ranked.filter(i => ids.has(i.id));
+    const key = poolKey(pool);
     const returning = pool.source === 'returning';
-    take(pool.title, list.filter(i => returning || (!seen(i) && upcoming(i) === (pool.source === 'upcoming'))),
+    take(key, pool.title, category(key, scores).filter(i => ids.has(i.id)),
       returning ? 1 : pool.source === 'person' || pool.source === 'related' ? 3 : 8);
   };
   // Cap a genre's share of the first row when there are other strong options.
   if (positive) {
     const counts = new Map<string, number>();
-    const relevant = available.filter(i => genreScore(i.genres) >= 0);
+    const relevant = category('picks', scores);
     const diverse = relevant.filter(i => {
       const genre = i.genres?.[0] ?? '';
       counts.set(genre, (counts.get(genre) ?? 0) + 1);
       return !genre || counts.get(genre)! <= 4;
     });
-    take('Top Picks for ' + name, [...new Set([...diverse, ...relevant])], 3);
+    take('picks', 'Top Picks for ' + name, [...new Set([...diverse, ...relevant])], 3);
   }
   for (const source of ['returning', 'related', 'trending', 'person', 'new', 'genre', 'limited'] as const) {
     for (const pool of pools) if (pool.source === source) poolRow(pool);
   }
-  take('Hidden Gems', available.filter(i => i.voteAverage >= 7 && (i.votes ?? 0) >= 40 && (i.votes ?? 0) < 1500));
-  if (favorites.size) take('Something Different', available.filter(i => i.genres?.length && !i.genres.some(g => favorites.has(g))));
+  take('gems', 'Hidden Gems', category('gems', scores));
+  if (favorites.size) take('different', 'Something Different', category('different', scores));
   for (const pool of pools) if (['top', 'popular', 'upcoming'].includes(pool.source)) poolRow(pool);
-  if (!rows.length) take('Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), ranked.filter(i => !seen(i)), 1);
+  if (!rows.length) take('explore', 'Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), category('explore', scores), 1);
   // Share overlapping candidates fairly. Each cursor only moves forward.
   let pending = rows.map(row => ({ ...row, next: 0 }));
   while (pending.length) {
@@ -196,13 +230,13 @@ export function rank({ kind, name, seeds, pools, today, owned, suppressed }: Ran
     }
     pending = remaining;
   }
-  return rows.map(({ title, items }) => {
+  return rows.map(({ key, title, items }) => {
     const reasons: Record<number, string> = {};
     for (const item of items) {
       const source = pools.find(p => (p.source === 'related' || p.source === 'person') && p.items.some(i => i.id === item.id));
       const match = item.genres?.find(g => favorites.has(g));
       reasons[item.id] = source?.title ?? (match ? 'Because you enjoy ' + match : sources.get(item.id)?.has('trending') ? 'Trending this week' : title);
     }
-    return { title, items, reasons };
+    return { key, title, items, reasons };
   });
 }

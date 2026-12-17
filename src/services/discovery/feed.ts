@@ -1,13 +1,14 @@
 import { readDiscoveryCache, writeDiscoveryCache, enrichDiscoveryHistory } from '../db';
-import { getCatalog, getCatalogDetail, getPersonTitles, getRecommendations, type CatalogFilters, type SearchResult } from '../tmdb';
-import { preferences, type Pool, type Seed } from './rank';
+import { getCatalogDetail, type SearchResult } from '../tmdb';
+import { preview } from './category';
+import { preferences, poolKey, type Pool, type Seed } from './rank';
 
 type Kind = SearchResult['kind'];
-interface Task extends Omit<Pool, 'items'> { key: string; load: () => Promise<SearchResult[]> }
+type Task = Omit<Pool, 'items'>;
 const pending = new Map<string, Promise<SearchResult[]>>();
 const FRESH = 6 * 3600_000;
 
-async function fetchItems(key: string, load: Task['load'], valid: () => boolean) {
+async function fetchItems(key: string, load: () => Promise<SearchResult[]>, valid: () => boolean) {
   const underway = pending.get(key);
   if (underway) return underway;
   const request = Promise.resolve().then(load).then(async items => {
@@ -20,40 +21,21 @@ async function fetchItems(key: string, load: Task['load'], valid: () => boolean)
   return request;
 }
 
-function tasksFor(kind: Kind, seeds: Seed[], valid: () => boolean): Task[] {
+function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
   const movie = kind === 'movie';
   const jobs: Task[] = [];
-  // Fetch sequentially inside each of the three workers. Cache a source as a
-  // unit and keep earlier pages usable if a follow-up request fails.
-  function pages(load: (page: number) => ReturnType<typeof getCatalog>, limit = 2) {
-    return async () => {
-      const first = await load(1);
-      const items = [...first.items];
-      for (let page = 2; valid() && page <= Math.min(limit, first.pages); page++) {
-        try { items.push(...(await load(page)).items); }
-        catch { break; }
-      }
-      return items;
-    };
-  }
   function list(source: 'trending' | 'popular' | 'top' | 'new' | 'upcoming', title: string) {
-    jobs.push({ source, title, key: source, load: pages(page => getCatalog(kind, source, page)) });
+    jobs.push({ source, title });
   }
-  const filtered = (filters: CatalogFilters, limit?: number) =>
-    pages(page => getCatalog(kind, 'discover', page, '', filters), limit);
   list('trending', 'Trending This Week');
   list('new', movie ? 'Now in Theaters' : 'Airing This Week');
   const favorites = seeds.filter(s => s.item.kind === kind && s.weight > 0 && s.item.id > 0);
   for (const { item, reason } of favorites.slice(0, 2)) {
     jobs.push({ source: 'related', title: 'Because you ' + reason + ' ' + item.title,
-      key: 'related:' + item.id, load: pages(async page => {
-        const items = await getRecommendations(kind, item.id, page);
-        return { items, pages: items.length === 20 ? 2 : 1 };
-      }) });
+      param: String(item.id) });
   }
   list('top', 'Top Rated');
-  jobs.push({ source: 'gems', title: 'Hidden Gems', key: 'gems',
-    load: filtered({ rating: 7, minVotes: 40, maxVotes: 1499 }, 3) });
+  jobs.push({ source: 'gems', title: 'Hidden Gems' });
   list('popular', movie ? 'Popular Movies' : 'Popular Series');
   const genres = new Set<string>();
   for (const [g, score] of preferences(seeds.slice(0, 256), 'genres')) {
@@ -65,21 +47,16 @@ function tasksFor(kind: Kind, seeds: Seed[], valid: () => boolean): Task[] {
     genres.add(genre);
   }
   if (!genres.size) genres.add(movie ? 'Thriller' : 'Mystery');
-  for (const genre of genres) jobs.push({ source: 'genre', title: genre + ' Favorites', key: 'genre:' + genre,
-    load: filtered({ genre, rating: 6.5 }) });
+  for (const genre of genres) jobs.push({ source: 'genre', title: genre + ' Favorites', param: genre });
   const person = preferences(favorites.slice(0, 40), 'people').find(([, weight]) => weight > 0)?.[0];
-  if (person) jobs.push({ source: 'person', title: 'More from ' + person, key: 'person:' + person,
-    load: () => getPersonTitles(kind, person, 1, 60) });
-  if (!movie) {
-    jobs.push({ source: 'limited', title: 'Limited Series', key: 'limited',
-      load: filtered({ limited: true }) });
-  }
+  if (person) jobs.push({ source: 'person', title: 'More from ' + person, param: person });
+  if (!movie) jobs.push({ source: 'limited', title: 'Limited Series' });
   list('upcoming', 'Coming Soon');
   return jobs;
 }
 
 export async function discover(profileId: number, kind: Kind, seeds: Seed[], valid: () => boolean, publish: (pools: Pool[], failed: boolean) => void) {
-  const tasks = tasksFor(kind, seeds, valid);
+  const tasks = tasksFor(kind, seeds);
   const key = (id: string) => (id.startsWith('detail:') ? 'browse:1:' : 'browse:2:') + kind + ':' + id;
   const read = async (id: string) => {
     try {
@@ -96,11 +73,11 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
     .sort((a, b) => (b.lastWatchedDay ?? '').localeCompare(a.lastWatchedDay ?? '')).slice(0, 2) : [];
   const best = [...new Set([...recent, ...favorites])].slice(0, 4);
   const [cached, details] = await Promise.all([
-    Promise.all(tasks.map(t => read(t.key))),
+    Promise.all(tasks.map(t => read(poolKey(t)))),
     Promise.all(best.map(s => read('detail:' + s.item.id))),
   ]);
   if (!valid()) return;
-  const pools: Pool[] = tasks.map(({ source, title }, i) => ({ source, title, items: cached[i]?.items ?? [] }));
+  const pools: Pool[] = tasks.map((task, i) => ({ ...task, items: cached[i]?.items ?? [] }));
   type Detail = SearchResult & { lastSeason?: number | null };
   // Whitelist public metadata on both sides of the shared cache, including
   // old entries written from a profile's saved episode.
@@ -132,7 +109,7 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
       const i = next++;
       if (cached[i] && Date.now() - cached[i]!.time < FRESH) continue;
       try {
-        pools[i].items = await fetchItems(key(tasks[i].key), tasks[i].load, valid);
+        pools[i].items = await fetchItems(key(poolKey(tasks[i])), () => preview(kind, tasks[i], valid), valid);
         if (!valid()) return;
         if (!received && !hasCache && pools[i].items.length) publish(snapshot(), false);
         received = true;

@@ -23,7 +23,7 @@ it('uses stale cached titles when discovery is offline without mixing profiles o
 it('brings back watched shows only when another season has aired', async () => {
   const tv = { ...film, kind: 'tv' as const };
   vi.mocked(tmdb.getCatalog).mockResolvedValue({ items: [tv], pages: 1 });
-  vi.mocked(tmdb.getRecommendations).mockResolvedValue([]);
+  vi.mocked(tmdb.getRecommendations).mockResolvedValue({items: [], pages: 1});
   vi.mocked(tmdb.getCatalogDetail).mockResolvedValue({ ...tv, genres: ['Drama'], keywords: ['family'], lastSeason: 3 } as never);
   const seeds = [{ item: tv, reason: 'watched', weight: 1, watched: true, season: 2 }];
   let pools: Pool[] = [];
@@ -94,4 +94,27 @@ it('shows a recent single-page cache immediately and replaces it with the deeper
   expect(show.mock.calls[0][0][0].items).toEqual([film]);
   expect(show.mock.calls.at(-1)?.[0][0].items).toMatchObject([{ id: 11 }, { id: 12 }]);
   expect(db.writeDiscoveryCache).toHaveBeenCalledWith('browse:2:movie:trending', show.mock.calls.at(-1)?.[0][0].items);
+});
+
+it('continues Hidden Gems beyond the preview and excludes owned, hidden and off-category titles', async () => {
+  const { categoryShelves, preview } = await import('../src/services/discovery/category');
+  vi.mocked(tmdb.getCatalog).mockImplementation(async (_, __, page = 1) => ({
+    pages: 5, items: Array.from({ length: 20 }, (_, i) => ({ ...film, id: page * 20 + i, votes: i === 0 ? 2000 : 150 })),
+  }));
+  const source = 'gems' as const;
+  const items = await preview('movie', { source }, () => true);
+  const input = { kind: film.kind, name: 'Sam', today: '2026-12-12', seeds: [], owned: ['movie:81'],
+    suppressed: [82], pools: [{ source, title: 'Hidden Gems', items }] };
+  let active = true;
+  const [row] = categoryShelves(input, rank(input), () => active);
+  const next = await row.loadPage!(1);
+  expect(next.pages).toBe(2);
+  const ids = [...row.items, ...next.items].map(i => i.id);
+  expect(new Set(ids).size).toBe(74);
+  expect(ids).toHaveLength(74);
+  expect(ids).toContain(99);
+  for (const id of [80, 81, 82]) expect(ids).not.toContain(id);
+  active = false;
+  await expect(row.loadPage!(2)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(tmdb.getCatalog).toHaveBeenCalledTimes(4);
 });

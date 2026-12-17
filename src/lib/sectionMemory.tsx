@@ -16,7 +16,8 @@ export function forgetSection(section?: string) {
     visited.clear();
     return;
   }
-  scroll.delete(section);
+  for (const key of scroll.keys()) if (key === section || key.startsWith(section + ':')) scroll.delete(key);
+  for (const key of visited) if (key === section || key.startsWith(section + ':')) visited.delete(key);
   for (const key of [...values.keys()]) if (key.startsWith(`${section}:`)) values.delete(key);
 }
 

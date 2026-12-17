@@ -67,7 +67,7 @@ export function listeningExamples(tracks: MusicTrack[], now = Date.now()) {
   return [...albums.values()].sort((a, b) => b.weight - a.weight).slice(0, 512);
 }
 
-export function musicPicks(examples: Example[], albums: CatalogAlbum[], owned: Set<string>) {
+export function musicPicks(examples: Example[], albums: CatalogAlbum[], owned: Set<string>, limit = 20) {
   if (!examples.length) return [];
   const taste = features(), base = features();
   for (const e of examples) taste.add(e.artist, e.genre ? [e.genre] : [], e.year, e.weight);
@@ -93,7 +93,7 @@ export function musicPicks(examples: Example[], albums: CatalogAlbum[], owned: S
     if (count >= 2) continue;
     counts.set(artist, count + 1);
     picks.push(a);
-    if (picks.length === 20) break;
+    if (picks.length === limit) break;
   }
   return picks;
 }

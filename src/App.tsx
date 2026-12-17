@@ -85,7 +85,7 @@ function SectionFrame({ section, children }: { section: string; children: ReactN
   const present = useIsPresent();
   return (
     <motion.div variants={fade} initial="initial" animate="animate" exit="exit" className={present ? '' : 'pointer-events-none'}>
-      <SectionMemory section={section} active={present}>{children}</SectionMemory>
+      <SectionMemory section={section} active={present && section !== 'browse'}>{children}</SectionMemory>
     </motion.div>
   );
 }

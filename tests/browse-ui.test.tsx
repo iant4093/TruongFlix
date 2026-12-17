@@ -15,7 +15,7 @@ import { cachedCriticScores } from '../src/services/omdb';
 vi.mock('../src/services/omdb', () => ({ cachedCriticScores: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
-vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
+vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
 vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn(), searchTorrentReleases: vi.fn(), browseSource: vi.fn(), cancelSourceBrowser: vi.fn(), validateSourceUrl: (s: string) => new URL(s).origin }));
 const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overview: 'A series.', poster: '/test-poster.jpg', backdrop: null, voteAverage: 8 };
 const detail: CatalogDetail = { ...item, imdbId: 'tt1234567', certification: 'TV-14', genres: [], runtime: null,
@@ -428,7 +428,8 @@ it('keeps saved Browse titles across visits and profiles without changing librar
   fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
   await screen.findByText('Add a title to your Watchlist to find it here.');
   expect(screen.queryByRole('button', { name: 'View Example' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
+  fireEvent.click(screen.getByRole('button', { name: 'TV shows' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
   const saveButton = screen.getByRole('button', { name: 'Save to Watchlist' });
   fireEvent.click(saveButton);
@@ -470,6 +471,7 @@ it('loads the saved list after a save that was pending when Browse closed', asyn
 
   try {
     const first = render(<Discover />);
+    fireEvent.click(screen.getByRole('button', { name: 'TV shows' }));
     fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save to Watchlist' }));
     expect(setSavedBrowseTitle).toHaveBeenCalledOnce();
@@ -491,7 +493,7 @@ it('lets a profile undo a hidden recommendation from Your ratings', async () => 
   vi.mocked(db.titleFeedback).mockResolvedValue('hide');
   vi.mocked(db.setRecommendationFeedback).mockResolvedValue(undefined);
   render(<Discover />);
-  fireEvent.click(screen.getByRole('button', { name: 'Your ratings' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Ratings' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Change rating (Not interested)' }));
   const undo = screen.getByRole('menuitemcheckbox', { name: 'Not interested', checked: true });

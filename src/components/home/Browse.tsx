@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Magnet, RefreshCw } from 'lucide-react';
+import { ArrowLeft, FolderOpen, Magnet, RefreshCw } from 'lucide-react';
 import type { MediaItem, TorrentItem } from '../../types/media';
 import { useLibraryStore, type View } from '../../store/useLibraryStore';
 import { continueWatching, genreBuckets, seededShuffle } from '../../store/selectors';
@@ -9,6 +9,8 @@ import HeroBillboard from './HeroBillboard';
 import MediaCard from './MediaCard';
 import MediaRow, { useItemsPerRow, type RowEntry } from './MediaRow';
 import Top10Row from './Top10Row';
+import PosterGrid from '../common/PosterGrid';
+import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
 
 const SESSION_SEED = Math.floor(Math.random() * 100000);
 const PRIORITY_GENRES = ['Action & Adventure', 'Sci-Fi', 'Drama', 'Comedy'];
@@ -102,6 +104,13 @@ function DownloadingRow({ items }: { items: MediaItem[] }) {
   return <MediaRow title="Downloading Now" entries={entries} />;
 }
 
+interface LibraryRow {
+  title: string;
+  entries: RowEntry[];
+  all?: RowEntry[];
+  top10?: MediaItem[];
+}
+
 /** Home / TV Shows / Movies pages: hero billboard + Netflix rows. */
 export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movies'> }) {
   const allItems = useLibraryStore((s) => s.items);
@@ -122,7 +131,7 @@ export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movi
 
   // Continue Watching follows progress live; it's the only row that shows it.
   const continueRow = useMemo(
-    (): { title: string; entries: RowEntry[]; top10?: MediaItem[] } => ({
+    (): LibraryRow => ({
       title: 'Continue Watching for You',
       entries: continueWatching(items, episodesBySeries, blocked).map((entry) => ({ item: entry.item, entry })),
     }),
@@ -131,10 +140,11 @@ export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movi
 
   const catalogRows = useMemo(() => {
     const items = catalog;
-    const out: { title: string; entries: RowEntry[]; top10?: MediaItem[] }[] = [];
+    const out: LibraryRow[] = [];
     const noun = view === 'tv' ? 'TV Shows' : view === 'movies' ? 'Movies' : '';
 
-    out.push({ title: view === 'home' ? 'Recently Added' : `New ${noun} in Your Library`, entries: wrap([...items].sort(byNewest).slice(0, 24)) });
+    const recent = wrap([...items].sort(byNewest));
+    out.push({ title: view === 'home' ? 'Recently Added' : `New ${noun} in Your Library`, entries: recent.slice(0, 24), all: recent });
 
     const score = (i: MediaItem) => (imdbEnabled && i.imdbRating != null ? i.imdbRating : i.voteAverage);
     const rated = items.filter((i) => i.matched && score(i) > 0).sort((a, b) => score(b) - score(a));
@@ -209,7 +219,20 @@ export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movi
   }, [catalog, view, imdbEnabled, collections]);
   const rows = useMemo(() => [continueRow, ...catalogRows].filter((r) => r.entries.length || r.top10?.length), [continueRow, catalogRows]);
 
+  const { selected, showAll, back, goBack } = useRowCategory(view, rows, useCategoryLocation());
+
   if (!items.length) return <EmptyLibrary />;
+  if (selected) {
+    const all = selected.all ?? selected.entries;
+    return <section className="min-h-screen px-[4%] pb-16 pt-24">
+      <button type="button" ref={back} onClick={goBack} className="mb-4 inline-flex items-center gap-2 text-sm text-nf-secondary hover:text-white">
+        <ArrowLeft className="h-4 w-4" />Back to {view === 'home' ? 'Home' : view === 'tv' ? 'TV Shows' : 'Movies'}
+      </button>
+      <h1 className="mb-6 text-3xl font-bold">{selected.title}</h1>
+      <PosterGrid items={all} landscape itemKey={row => row.item.key}
+        renderItem={row => <MediaCard item={row.item} entry={row.entry} />} />
+    </section>;
+  }
 
   return (
     <>
@@ -217,7 +240,7 @@ export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movi
       <div className={`relative z-10 flow-root pb-16 ${featured ? '-mt-32' : 'pt-24'}`}>
         <DownloadingRow items={items} />
         {rows.map((r) =>
-          r.top10 ? <Top10Row key={r.title} title={r.title} items={r.top10} /> : <MediaRow key={r.title} title={r.title} entries={r.entries} />,
+          r.top10 ? <Top10Row key={r.title} title={r.title} items={r.top10} /> : <MediaRow key={r.title} title={r.title} entries={r.entries} onSeeAll={showAll} />,
         )}
       </div>
     </>

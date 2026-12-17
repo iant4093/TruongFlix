@@ -691,7 +691,7 @@ function mapTitles(kind: CatalogKind, hits: CatalogHit[] = []): SearchResult[] {
   });
 }
 
-interface CatalogPage { items: SearchResult[]; pages: number }
+export interface CatalogPage { items: SearchResult[]; pages: number }
 
 export async function getCatalog(kind: CatalogKind, list: CatalogList, page = 1, query = '', filters: CatalogFilters = {}): Promise<CatalogPage> {
   const movie = kind === 'movie';
@@ -733,14 +733,14 @@ export async function getCatalog(kind: CatalogKind, list: CatalogList, page = 1,
   return { pages: Math.min(500, data.total_pages ?? 1), items };
 }
 
-export async function getRecommendations(kind: CatalogKind, id: number, page = 1): Promise<SearchResult[]> {
-  const data = await request<{ results?: CatalogHit[] }>(`/${kind}/${id}/recommendations`, { page, language: 'en-US' });
-  return mapTitles(kind, data.results).filter((item) => item.id !== id);
+export async function getRecommendations(kind: CatalogKind, id: number, page = 1): Promise<CatalogPage> {
+  const data = await request<{ results?: CatalogHit[]; total_pages?: number }>(`/${kind}/${id}/recommendations`, { page, language: 'en-US' });
+  return { pages: Math.min(500, data.total_pages ?? 1), items: mapTitles(kind, data.results).filter(item => item.id !== id) };
 }
 
 /** Both movie and TV credits include cast and crew. Prefer stable person IDs
  * and refuse fuzzy matches when older viewing logs only retained the name. */
-export async function getPersonTitles(kind: CatalogKind, person: string | { name: string; id?: number }, page = 1, pageSize = 20): Promise<SearchResult[]> {
+export async function getPersonTitles(kind: CatalogKind, person: string | { name: string; id?: number }): Promise<SearchResult[]> {
   const { name, id } = typeof person === 'string' ? { name: person } : person;
   let personId = id;
   if (!personId) {
@@ -756,7 +756,7 @@ export async function getPersonTitles(kind: CatalogKind, person: string | { name
   const crew = (credits.crew ?? []).filter((r) => r.job === 'Director' || r.job === 'Creator');
   const distinct = new Map([...(credits.cast ?? []), ...crew].filter((r) => !r.adult).map((r) => [r.id, r]));
   const hits = [...distinct.values()].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0));
-  return mapTitles(kind, hits.slice((page - 1) * pageSize, page * pageSize)).map((item) => ({ ...item, people: [name] }));
+  return mapTitles(kind, hits).map((item) => ({ ...item, people: [name] }));
 }
 
 const catalogDetails = new Map<string, { detail: CatalogDetail; fetchedAt: number }>();

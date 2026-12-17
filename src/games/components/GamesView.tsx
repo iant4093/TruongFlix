@@ -198,7 +198,7 @@ export default function GamesView() {
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={tab} variants={fade} initial="initial" animate="animate" exit="exit" className="w-full">
                 {tab === 'browse'
-                  ? <GameBrowse origin={source} query={query} blocked={!!selected || !!downloading || !!installing || settingsOpen}
+                  ? <GameBrowse key={source} origin={source} query={query} blocked={!!selected || !!downloading || !!installing || settingsOpen}
                     onOpenSettings={() => setSettingsOpen(true)} onSearching={setSearching} {...openers} />
                   : <GameLibrary query={query} onBrowse={() => switchTab('browse')} {...openers} />}
               </motion.div>

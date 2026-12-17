@@ -1,4 +1,4 @@
-import { useState, type Ref } from 'react';
+import { useState, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Info, Play } from 'lucide-react';
 import type { MediaItem } from '../../types/media';
@@ -11,9 +11,10 @@ import { billboardCopy } from '../../lib/motion';
 type BillboardDetails = Pick<MediaItem, 'title' | 'logo' | 'year' | 'kind' | 'seasonCount' | 'overview' | 'imdbRating' | 'rtScore' | 'metacritic'>
   & Partial<Pick<MediaItem, 'tech'>>;
 
-export default function BillboardCopy({ item, trailerActive, onInfo, play, copyRef, logoPending, reason }: {
+export default function BillboardCopy({ item, trailerActive, onInfo, play, copyRef, logoPending, reason, extraAction }: {
   item: BillboardDetails;
   reason?: string;
+  extraAction?: ReactNode;
   trailerActive: boolean;
   onInfo: () => void;
   play?: { resume: boolean; onClick: () => void };
@@ -98,6 +99,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
           <Info className="h-7 w-7" />
           More Info
         </button>
+        {extraAction}
       </div>
     </motion.div>
   );

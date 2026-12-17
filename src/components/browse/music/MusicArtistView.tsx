@@ -1,17 +1,17 @@
-import { useState } from 'react';
+import { useSectionState } from '../../../lib/sectionMemory';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { artistDetail, type CatalogAlbum, type CatalogArtist } from '../../../services/musicCatalog';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import SegmentedControl from '../../common/SegmentedControl';
 import { Bone } from '../../common/Skeleton';
-import { ALBUM_GRID, AlbumTile, ArtistPortrait, GridSkeleton, nameHue, SHELF_TILE, Shelf, type TileState } from './MusicArt';
+import { MusicGrid, AlbumTile, ArtistPortrait, GridSkeleton, nameHue, SHELF_TILE, Shelf, type TileState } from './MusicArt';
 
 type Section = 'albums' | 'eps' | 'singles';
 
 /** An artist: their photo, most popular albums, then the discography by kind. */
 export default function MusicArtistView({ artist, onAlbum, tileState }: { artist: CatalogArtist; onAlbum: (album: CatalogAlbum) => void; tileState: (album: CatalogAlbum) => TileState }) {
   const detail = useCatalogQuery(`artist:${artist.id}`, () => artistDetail(artist));
-  const [section, setSection] = useState<Section>('albums');
+  const [section, setSection] = useSectionState<Section>('music:artist-tab:' + artist.id, 'albums');
   const page = detail.data;
   const hue = nameHue(artist.name);
   const sections: { value: Section; label: string }[] = page
@@ -51,7 +51,7 @@ export default function MusicArtistView({ artist, onAlbum, tileState }: { artist
       ) : (
         <>
           {page.popular.length > 0 && (
-            <Shelf title="Popular" subtitle="Their best-known albums and EPs">
+            <Shelf title="Popular" memoryKey={artist.id + '-popular'} subtitle="Their best-known albums and EPs">
               {page.popular.map((album) => (
                 <AlbumTile key={album.id} album={album} state={tileState(album)} onOpen={onAlbum} className={SHELF_TILE} />
               ))}
@@ -63,11 +63,8 @@ export default function MusicArtistView({ artist, onAlbum, tileState }: { artist
                 <h3 className="text-xl font-bold tracking-tight">Discography</h3>
                 {sections.length > 1 && <SegmentedControl ariaLabel="Discography" size="sm" value={current} options={sections} onChange={setSection} />}
               </div>
-              <div className={ALBUM_GRID}>
-                {page[current].map((album) => (
-                  <AlbumTile key={album.id} album={album} state={tileState(album)} onOpen={onAlbum} />
-                ))}
-              </div>
+              <MusicGrid key={current} name={artist.id + current} items={page[current].map(album =>
+                <AlbumTile key={album.id} album={album} state={tileState(album)} onOpen={onAlbum} />)} />
             </section>
           ) : (
             <p className="py-10 text-center text-white/50">No albums from this artist in the store.</p>

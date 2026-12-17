@@ -73,6 +73,7 @@ it('ignores an old page response after the search changes', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 1' });
   const bottom = await sentinel(); act(() => bottom.enter());
+  fireEvent.click(screen.getByRole('button', { name: 'Search titles to browse' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'new query' } });
   await screen.findByRole('button', { name: 'View New search' });
   await act(async () => finish({ items: [title(3, 'Late old page')], pages: 3 }));
@@ -113,6 +114,7 @@ it('keeps Explore filters during search and allows paging past a filtered-out pa
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   fireEvent.click(screen.getByRole('button', { name: 'Original language' }));
   fireEvent.click(await screen.findByRole('option', { name: 'French' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Search titles to browse' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Paris' } });
   fireEvent.click(await screen.findByRole('button', { name: 'Search more titles' }));
   await screen.findByRole('button', { name: 'View Title 2' });
@@ -138,6 +140,7 @@ it('continues past sparse Explore pages and falls back to backdrop art without l
   fireEvent.error(card.querySelector('img')!);
   expect(card.querySelector('img')?.getAttribute('src')).toBe('/still.jpg');
   expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Search titles to browse' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Title 2' } });
   await screen.findByRole('button', { name: 'View Title 2' });
   expect(screen.queryByText(/Coming soon/)).toBeNull();

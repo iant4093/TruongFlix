@@ -73,3 +73,28 @@ it('keeps the next item visible when new results arrive at an uneven end', () =>
   expect(document.activeElement?.textContent).toBe('Movie 8');
   expect(document.activeElement?.closest('[inert]')).toBeNull();
 });
+
+it('reveals only the nearby arrow and offers the full collection from the heading and last page', () => {
+  let opened = 0;
+  render(<Slider title="Drama" count={12} perPage={6} itemKey={String} renderItem={i => <button>Movie {i}</button>}
+    onSeeAll={() => opened++} />);
+  const next = screen.getByRole('button', { name: 'Next' });
+  const area = next.parentElement!;
+  area.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 240);
+  const move = (clientX: number) => fireEvent(area, new MouseEvent('pointermove', { bubbles: true, clientX }));
+  move(500);
+  expect(next.style.getPropertyValue('--proximity')).toBe('0');
+  move(980);
+  expect(next.style.getPropertyValue('--proximity')).toBe('1');
+  fireEvent.click(next);
+  move(20);
+  expect(next.style.getPropertyValue('--proximity')).toBe('0');
+  expect(screen.getByRole('button', { name: 'Previous' }).style.getPropertyValue('--proximity')).toBe('1');
+  fireEvent.click(next);
+  expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  const more = screen.getByRole('button', { name: 'See more Drama' });
+  expect(more.closest('[inert]')).toBeNull();
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole('button', { name: 'See all Drama' }));
+  expect(opened).toBe(2);
+});

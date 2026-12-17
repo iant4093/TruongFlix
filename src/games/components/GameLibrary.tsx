@@ -8,7 +8,8 @@ import type { LibraryGame } from '../types';
 import { PrimaryAction, useOwnedGame } from './actions';
 import type { GameOpeners } from './GameBrowse';
 import GameBillboard from './GameBillboard';
-import { GameGrid, GameRow } from './GamePoster';
+import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
+import { GameCategory, GameGrid, GameRow } from './GamePoster';
 import { LibraryCollection, libraryCard } from './LibraryViews';
 import { formatPlayTime, gameStatusLabel, isInstalled } from './status';
 
@@ -106,12 +107,13 @@ function LibraryRows({ query, openers }: { query: string; openers: GameOpeners }
         { title: 'Continue Playing', games: played },
         { title: 'Downloads & Installs', games: active },
         { title: 'Installed', games: [...installed].sort((a, b) => a.title.localeCompare(b.title)) },
-        { title: 'Recently Added', games: [...games].sort(newest('createdAt')).slice(0, 24) },
+        { title: 'Recently Added', games: [...games].sort(newest('createdAt')) },
       ].filter((r) => r.games.length),
     };
   }, [games, jobs]);
 
   const q = query.trim().toLowerCase();
+  const { selected, showAll, back, goBack } = useRowCategory('games', rows, useCategoryLocation('libraryCategory'), !!q);
   if (q) {
     const matches = games.filter((g) => g.title.toLowerCase().includes(q)).sort((a, b) => a.title.localeCompare(b.title));
     return (
@@ -124,11 +126,13 @@ function LibraryRows({ query, openers }: { query: string; openers: GameOpeners }
     );
   }
 
+  if (selected) return <GameCategory title={selected.title} games={selected.games.map(libraryCard)} openers={openers} back={back} goBack={goBack} />;
+
   return (
     <div>
       {featured && <LibraryBillboard key={featured.id} game={featured} {...openers} />}
       <div className="relative z-10 flow-root -mt-32 pb-16">
-        {rows.map((row) => <GameRow key={row.title} title={row.title} games={row.games.map(libraryCard)} openers={openers} />)}
+        {rows.map((row) => <GameRow key={row.title} title={row.title} games={row.games.slice(0, 24).map(libraryCard)} openers={openers} onSeeAll={() => showAll(row.title)} />)}
       </div>
     </div>
   );

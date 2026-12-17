@@ -48,3 +48,16 @@ it('recovers when the ranking worker never starts', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps category page cursors across a tab switch and refreshes the feed on Back', async () => {
+  const first = renderHook(() => useDiscovery('movie', true, saved));
+  await waitFor(() => expect(first.result.current.loading).toBe(false));
+  const shelf = first.result.current.rows[0];
+  first.unmount();
+  const restored = renderHook(open => useDiscovery('movie', true, saved, open), { initialProps: true });
+  await act(async () => {});
+  expect(restored.result.current.rows[0]).toBe(shelf);
+  expect(discover).toHaveBeenCalledTimes(1);
+  restored.rerender(false);
+  await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+});

@@ -6,12 +6,14 @@ import { fetchGame, fetchNewest, fetchPopular, searchGames } from '../source';
 import type { GameCard, GameDetail, GameRow as Row, LibraryGame } from '../types';
 import { PrimaryAction } from './actions';
 import GameBillboard, { GameBillboardSkeleton, Top10Badge } from './GameBillboard';
-import { GameGrid, GameRow, GameRowSkeleton, POSTER_GRID } from './GamePoster';
+import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
+import { GameCategory, GameGrid, GameRow, GameRowSkeleton, POSTER_GRID } from './GamePoster';
 import { PosterGridSkeleton, SkeletonStatus } from '../../components/common/Skeleton';
 
 const ROTATE_MS = 12_000;
 const ROWS_FRESH_MS = 10 * 60_000;
-const rowCache = new Map<string, { rows: Row[]; time: number }>();
+interface BrowseRow extends Row { page?: number; pages?: number }
+const rowCache = new Map<string, { rows: BrowseRow[]; time: number }>();
 const navButton = 'flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-black/35 hover:bg-white/15';
 
 export interface GameOpeners {
@@ -113,7 +115,7 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
   onSearching: (searching: boolean) => void;
 }) {
   const cached = rowCache.get(origin);
-  const [rows, setRows] = useState<Row[] | null>(cached?.rows ?? null);
+  const [rows, setRows] = useState<BrowseRow[] | null>(cached?.rows ?? null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [results, setResults] = useState<{ query: string; games: GameDetail[]; page: number; pages: number } | null>(null);
@@ -134,9 +136,9 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     setError('');
     void Promise.allSettled([fetchPopular(origin), fetchNewest(origin, 1)]).then(([popular, newest]) => {
       if (!active) return;
-      const out: Row[] = [];
+      const out: BrowseRow[] = [];
       if (popular.status === 'fulfilled') out.push(...popular.value.filter((r) => r.games.length));
-      if (newest.status === 'fulfilled' && newest.value.games.length) out.splice(Math.min(1, out.length), 0, { title: 'Newly added', games: newest.value.games });
+      if (newest.status === 'fulfilled' && newest.value.games.length) out.splice(Math.min(1, out.length), 0, { title: 'Newly added', games: newest.value.games, page: 1, pages: newest.value.totalPages });
       if (!out.length) {
         const failure = [popular, newest].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
         setError(failure ? errorMessage(failure.reason) : 'The game source returned no games.');
@@ -174,6 +176,44 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     }
   };
 
+  const { selected, showAll, back, goBack } = useRowCategory('games', rows, useCategoryLocation('browseCategory:' + origin), blocked || !!query.trim());
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const pending = useRef(false);
+  const more = useRef<HTMLDivElement>(null);
+  const nextPage = useCallback(async (row: BrowseRow) => {
+    if (!row.page || !row.pages || row.page >= row.pages || pending.current) return;
+    pending.current = true;
+    setLoadingPage(true);
+    setPageError('');
+    try {
+      const page = row.page + 1;
+      const next = await fetchNewest(origin, page);
+      const seen = new Set(row.games.map(g => g.slug));
+      const games = [...row.games];
+      for (const game of next.games) {
+        if (seen.has(game.slug)) continue;
+        seen.add(game.slug);
+        games.push(game);
+      }
+      setRows(current => current?.map(r => r === row ? { ...row, games, page, pages: next.totalPages } : r) ?? null);
+    } catch (e) {
+      setPageError(errorMessage(e));
+    } finally {
+      setLoadingPage(false);
+      pending.current = false;
+    }
+  }, [origin]);
+  useEffect(() => {
+    const target = more.current;
+    if (!selected || !target || blocked || loadingPage || pageError || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void nextPage(selected);
+    }, { rootMargin: '500px' });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [selected, nextPage, blocked, loadingPage, pageError, query]);
+
   if (!origin) return <NoSource onOpenSettings={onOpenSettings} />;
   const retry = () => { setError(''); setReload((n) => n + 1); };
 
@@ -201,6 +241,19 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     );
   }
 
+  if (selected) return (
+    <GameCategory title={rowTitle(selected.title)} games={selected.games} openers={openers} back={back} goBack={goBack}>
+      {selected.page && selected.pages && selected.page < selected.pages && (
+        <div className="mt-8 flex flex-col items-center gap-3" ref={more}>
+          {pageError && <p role="alert" className="text-sm text-nf-secondary">{pageError}</p>}
+          <button className="nf-btn-ghost" disabled={loadingPage} onClick={() => void nextPage(selected)}>
+            {loadingPage ? 'Loading…' : pageError ? 'Retry' : 'Load more'}
+          </button>
+        </div>
+      )}
+    </GameCategory>
+  );
+
   const featuredRow = rows?.find((r) => r.title !== 'Newly added') ?? rows?.[0];
   const featured = featuredRow?.games.slice(0, 6) ?? [];
   const period = featuredRow?.title.toLowerCase().match(/week|month|year/)?.[0];
@@ -215,7 +268,9 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
         {error && <ErrorBar error={error} onRetry={retry} />}
         {rows === null
           ? <><GameRowSkeleton /><GameRowSkeleton /></>
-          : rows.map((row) => <GameRow key={row.title} title={rowTitle(row.title)} games={row.games} openers={openers} />)}
+          : rows.map((row) => <GameRow key={row.title} title={rowTitle(row.title)}
+              games={row.games.slice(0, 24)} openers={openers} onSeeAll={() => showAll(row.title)}
+              onNearEnd={row.page === 1 && (row.pages ?? 1) > 1 ? () => void nextPage(row) : undefined} />)}
       </div>
     </div>
   );

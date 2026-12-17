@@ -360,8 +360,8 @@ html.player-mode [data-hover-card] {
     @apply relative h-[85vh] min-h-[520px] w-full overflow-hidden;
   }
   .browse-hero {
-    height: 70vh;
-    min-height: 540px;
+    height: clamp(490px, calc(77vh - 100px), 760px);
+    min-height: 490px;
   }
   .browse-hero .nf-billboard-copy {
     bottom: max(24%, 134px);

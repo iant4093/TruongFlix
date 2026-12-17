@@ -1,4 +1,6 @@
-import { AlertTriangle, Download, Loader2 } from 'lucide-react';
+import type { ReactNode, RefObject } from 'react';
+import PosterGrid from '../../components/common/PosterGrid';
+import { AlertTriangle, ArrowLeft, Download, Loader2 } from 'lucide-react';
 import { Slider, useItemsPerRow } from '../../components/home/MediaRow';
 import ProgressBar from '../../components/common/ProgressBar';
 import { RowSkeleton } from '../../components/common/Skeleton';
@@ -67,18 +69,35 @@ const usePosterCount = () => {
 };
 
 /** A Netflix row of portrait posters, using the app's paging slider. */
-export function GameRow({ title, games, openers }: { title: string; games: GameCard[]; openers: GameOpeners }) {
+export function GameRow({ title, games, openers, onSeeAll, onNearEnd }: {
+  title: string; games: GameCard[]; openers: GameOpeners; onSeeAll?: () => void; onNearEnd?: () => void;
+}) {
   const perPage = usePosterCount();
   if (!games.length) return null;
   return (
     <Slider
       title={title}
       count={games.length}
+      onSeeAll={games.length > perPage || onNearEnd ? onSeeAll : undefined}
+      onNearEnd={onNearEnd}
       perPage={perPage}
       itemKey={(i) => games[i].slug}
       renderItem={(i) => <GamePoster game={games[i]} openers={openers} />}
     />
   );
+}
+
+export function GameCategory({ title, games, openers, back, goBack, children }: {
+  title: string; games: GameCard[]; openers: GameOpeners; back: RefObject<HTMLButtonElement>; goBack: () => void; children?: ReactNode;
+}) {
+  return <section className="min-h-screen px-[4%] pb-16 pt-[148px]">
+    <button ref={back} type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-2 text-sm text-nf-secondary hover:text-white">
+      <ArrowLeft className="h-4 w-4" />Back to games
+    </button>
+    <h2 className="mb-6 text-3xl font-bold">{title}</h2>
+    <PosterGrid items={games} itemKey={game => game.slug} renderItem={game => <GamePoster game={game} openers={openers} caption />} />
+    {children}
+  </section>;
 }
 
 export const POSTER_GRID = 'grid grid-cols-3 gap-x-4 gap-y-7 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7';

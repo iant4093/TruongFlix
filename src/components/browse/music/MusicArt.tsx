@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronLeft, ChevronRight, Download, Music } from 'lucide-react';
+import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, Download, Music } from 'lucide-react';
 import { liveArtwork } from '../../../services/live';
 import { artistPhoto, sizedCover, type CatalogAlbum, type CatalogArtist } from '../../../services/musicCatalog';
 import type { AlbumJob } from '../../../services/musicDownloads';
 import { FadeImage } from '../../common/Artwork';
+import { Slider, useItemsPerRow } from '../../home/MediaRow';
+import { useSectionState } from '../../../lib/sectionMemory';
 import { Bone } from '../../common/Skeleton';
 
 const fromAppleCdn = (url: string) => /^https:\/\/[a-z0-9-]+\.mzstatic\.com\//.test(url);
@@ -105,8 +107,8 @@ export function ArtistPortrait({ artist, className = '', px = 300, eager = false
 
 export function ArtistBubble({ artist, onOpen }: { artist: CatalogArtist; onOpen: (artist: CatalogArtist) => void }) {
   return (
-    <button type="button" onClick={() => onOpen(artist)} className="group flex w-32 shrink-0 snap-start flex-col items-center gap-3 text-center outline-none" title={artist.name}>
-      <ArtistPortrait artist={artist} className="w-full text-3xl shadow-lg ring-white/70 transition duration-300 group-hover:scale-[1.04] group-focus-visible:ring-2" />
+    <button type="button" onClick={() => onOpen(artist)} className="group flex w-full min-w-0 flex-col items-center gap-3 text-center outline-none" title={artist.name}>
+      <ArtistPortrait artist={artist} className="w-full max-w-40 text-3xl shadow-lg ring-white/70 transition duration-300 group-hover:scale-[1.04] group-focus-visible:ring-2" />
       <span className="line-clamp-2 text-sm font-semibold leading-tight">{artist.name}</span>
     </button>
   );
@@ -151,70 +153,34 @@ export function AlbumTile({ album, state, onOpen, rank, className = '' }: { albu
   );
 }
 
-/** A titled row that scrolls sideways, with arrows on hover. */
-export function Shelf({ title, subtitle, action, children, loading, empty, round = false }: { title: string; subtitle?: string; action?: ReactNode; children: ReactNode; loading?: boolean; empty?: string; round?: boolean }) {
-  const row = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ start: true, end: false });
-  const measure = () => {
-    const el = row.current;
-    if (!el) return;
-    const next = { start: el.scrollLeft <= 4, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 4 };
-    // Only a real change re-renders (this runs after every render).
-    setEdges((old) => (old.start === next.start && old.end === next.end ? old : next));
-  };
-  useEffect(measure);
-  const page = (dir: 1 | -1) => row.current?.scrollBy({ left: dir * row.current.clientWidth * 0.85, behavior: 'smooth' });
-  return (
-    <section className="group/shelf mb-8">
-      <div className="mb-1 flex items-end justify-between gap-4">
-        <div>
-          <h3 className="text-xl font-bold tracking-tight">{title}</h3>
-          {subtitle && <p className="text-sm text-white/50">{subtitle}</p>}
-        </div>
-        {action}
-      </div>
-      <div className="relative -mx-[4vw]">
-        {/* The scroll area reaches the window's edges and pads itself, so covers, circles and
-            their hover zoom and shadow are never clipped. */}
-        <div
-          ref={row}
-          onScroll={measure}
-          className="flex snap-x gap-5 overflow-x-auto scroll-smooth px-[4vw] pb-4 pt-3 [scroll-padding-inline:4vw] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {loading
-            ? Array.from({ length: 8 }, (_, i) =>
-                round ? (
-                  <div key={i} className="w-32 shrink-0">
-                    <Bone className="aspect-square w-full rounded-full" />
-                    <Bone className="mx-auto mt-3 h-3 w-2/3" />
-                  </div>
-                ) : (
-                  <div key={i} className="w-40 shrink-0 md:w-44">
-                    <Bone className="aspect-square w-full rounded-md" />
-                    <Bone className="mt-2 h-3 w-3/4" />
-                    <Bone className="mt-1.5 h-3 w-1/2" />
-                  </div>
-                ),
-              )
-            : children}
-          {!loading && empty && <p className="py-10 text-sm text-white/45">{empty}</p>}
-        </div>
-        {!edges.start && (
-          <button type="button" aria-label="Scroll back" onClick={() => page(-1)} className="absolute left-[calc(4vw-1.25rem)] top-[42%] hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/75 opacity-0 shadow-lg transition group-hover/shelf:opacity-100 md:flex">
-            <ChevronLeft className="h-6 w-6" />
-          </button>
-        )}
-        {!edges.end && (
-          <button type="button" aria-label="Scroll forward" onClick={() => page(1)} className="absolute right-[calc(4vw-1.25rem)] top-[42%] hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/75 opacity-0 shadow-lg transition group-hover/shelf:opacity-100 md:flex">
-            <ChevronRight className="h-6 w-6" />
-          </button>
-        )}
-      </div>
-    </section>
-  );
+/** The shared slider remembers horizontal position and handles trackpads and TV remotes. */
+export function Shelf({ title, subtitle, children, loading, empty, round, songs, onSeeAll, memoryKey }: {
+  title: string; subtitle?: string; children: ReactNode; loading?: boolean; empty?: string;
+  round?: boolean; songs?: boolean; onSeeAll?: () => void; memoryKey?: string;
+}) {
+  const width = useItemsPerRow();
+  const perPage = songs ? Math.max(1, width - 2) : width + 1;
+  const cards = Children.toArray(children);
+  if (!loading && !cards.length && !empty) return null;
+  if (loading || !cards.length) return <section className="mb-8">
+    <h2 className="nf-row-title mb-2">{title}</h2>
+    {loading ? <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(' + perPage + ', minmax(0, 1fr))' }}>
+      {Array.from({ length: perPage }, (_, i) => <div key={i}>
+        <Bone className={songs ? 'h-48 rounded-lg' : 'aspect-square w-full ' + (round ? 'rounded-full' : 'rounded-md')} />
+        {!songs && <Bone className="mt-3 h-4 w-3/4" />}
+      </div>)}
+    </div> : <p className="py-6 text-sm text-white/55">{empty}</p>}
+  </section>;
+  return <div className="-mx-[4.348%] mb-8">
+    <Slider title={title} subtitle={subtitle} memoryKey={'music:' + (memoryKey ?? title)}
+      perPage={perPage} count={cards.length} onSeeAll={onSeeAll}
+      shape={round ? 'round' : songs ? 'song' : 'square'}
+      itemKey={i => String(isValidElement(cards[i]) ? cards[i].key ?? i : i)}
+      renderItem={i => <div className="px-1">{cards[i]}</div>} />
+  </div>;
 }
 
-export const SHELF_TILE = 'w-40 shrink-0 snap-start md:w-44';
+export const SHELF_TILE = 'w-full';
 export const ALBUM_GRID = 'grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7';
 
 export function GridSkeleton({ count = 14 }: { count?: number }) {
@@ -229,4 +195,16 @@ export function GridSkeleton({ count = 14 }: { count?: number }) {
       ))}
     </div>
   );
+}
+
+
+/** Large charts and artist lists grow in batches. Only nearby tiles request images. */
+export function MusicGrid({ name, items, artists = false }: { name: string; items: ReactNode[]; artists?: boolean }) {
+  const [limit, setLimit] = useSectionState('music:grid:' + name, 56);
+  return <>
+    <div className={artists ? 'grid grid-cols-3 gap-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : ALBUM_GRID}>
+      {items.slice(0, limit)}
+    </div>
+    {items.length > limit && <button className="nf-btn-ghost mx-auto my-6 flex" onClick={() => setLimit(n => n + 56)}>Show more</button>}
+  </>;
 }

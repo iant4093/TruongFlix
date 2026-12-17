@@ -142,7 +142,7 @@ export default function Navbar() {
         )}
 
         {view === 'browse' ? (
-          <button aria-label="Search Browse" className="p-1.5" onClick={() => focusAndReveal(document.querySelector('input[aria-label="Search titles to browse"]'))}><Search className="h-5 w-5" /></button>
+          <button aria-label="Search Browse" className="p-1.5" onClick={() => window.dispatchEvent(new Event('browse-search'))}><Search className="h-5 w-5" /></button>
         ) : view === 'games' ? (
           <button aria-label="Search games" className="p-1.5" onClick={() => focusAndReveal(document.querySelector('input[aria-label="Search games"]'))}><Search className="h-5 w-5" /></button>
         ) : view === 'music' ? (

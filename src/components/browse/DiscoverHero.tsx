@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
+import { Bookmark, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import { getCatalogDetail, type SearchResult } from '../../services/tmdb';
 import type { CatalogDetail } from '../../types/browse';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -15,7 +15,14 @@ const ARTWORK_DURATION = 12_000;
 const TRAILER_LOAD_LIMIT = 45_000;
 const navButton = 'flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-black/35 hover:bg-white/15';
 
-export default function DiscoverHero({ titles, blocked, onSelect, reasons }: {
+interface Watchlist {
+  isSaved: (item: SearchResult) => boolean;
+  pending: boolean;
+  toggle: (item: SearchResult) => void;
+}
+
+export default function DiscoverHero({ watchlist, titles, blocked, onSelect, reasons }: {
+  watchlist?: Watchlist;
   titles: SearchResult[];
   reasons?: Record<number, string>;
   blocked: boolean;
@@ -32,7 +39,7 @@ export default function DiscoverHero({ titles, blocked, onSelect, reasons }: {
 
   return (
     <section aria-label="Featured titles" className="nf-billboard browse-hero">
-      <FeaturedSlide key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
+      <FeaturedSlide watchlist={watchlist} key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
         multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
       {count > 1 && (
         <div className="nf-billboard-controls bottom-[calc(32%+3.5rem)] right-[4%] gap-2" role="group" aria-label="Featured title controls">
@@ -48,7 +55,8 @@ export default function DiscoverHero({ titles, blocked, onSelect, reasons }: {
   );
 }
 
-function FeaturedSlide({ item, reason, blocked, multiple, rotating, move, onSelect }: {
+function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, move, onSelect }: {
+  watchlist?: Watchlist;
   item: SearchResult;
   reason?: string;
   blocked: boolean;
@@ -108,6 +116,11 @@ function FeaturedSlide({ item, reason, blocked, multiple, rotating, move, onSele
       <BillboardMedia title={metadata.title} backdrop={metadata.backdrop ?? item.backdrop} trailer={trailer} />
       <BillboardCopy
         copyRef={titleActions}
+        extraAction={watchlist && <button className="nf-circle-btn h-11 w-11" aria-label="Save featured title"
+          title={watchlist.isSaved(item) ? 'Remove from Watchlist' : 'Save to Watchlist'}
+          aria-pressed={watchlist.isSaved(item)} disabled={watchlist.pending} onClick={() => watchlist.toggle(item)}>
+          <Bookmark className="h-5 w-5" fill={watchlist.isSaved(item) ? 'currentColor' : 'none'} />
+        </button>}
         reason={reason}
         item={metadata}
         trailerActive={trailer.active}
