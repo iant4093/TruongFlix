@@ -295,6 +295,7 @@ pub fn run() {
             nowplaying::media_session_clear,
             scanner::scan_media_folders,
             scanner::check_paths,
+            disk::download_free_bytes,
             scanner::check_path_status,
             scanner::completed_file_stats,
             scanner::folder_ids,

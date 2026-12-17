@@ -502,6 +502,7 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
   if (existingMode === 'stream' && !add.is_stream) {
     throw new Error('This torrent is already a stream. Use Keep in Library in Torrents to save it permanently.');
   }
+  if (opts.abortSignal?.aborted) throw new DOMException('Canceled', 'AbortError');
   const status = await invoke<TorrentStatus>('torrent_add', { req: { ...add, extend_selection: !add.is_stream } });
 
   const hours = opts.mode === 'stream' ? Math.max(1, opts.cacheHours || 72) : null;

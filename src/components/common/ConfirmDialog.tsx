@@ -34,7 +34,7 @@ export default function ConfirmDialog() {
         )}
         <div className="min-w-0">
           <h2 id={title} className="text-xl font-bold leading-snug">{req.title}</h2>
-          <p id={message} className="mt-2 whitespace-pre-line text-sm leading-relaxed text-nf-secondary">{req.message}</p>
+          <p id={message} className="mt-2 whitespace-pre-line break-words text-sm leading-relaxed text-nf-secondary">{req.message}</p>
         </div>
       </div>
       <div className="mt-7 flex justify-end gap-2">

@@ -20,7 +20,7 @@ export const advertisedQuality = (s: string) => {
 };
 const extra = /(?:^|[/. _-])(?:extras?|samples?|trailers?|featurettes?|interviews?|behind[ ._-]*the[ ._-]*scenes)(?:$|[/. _-])/i;
 
-export function check(target: Target, release: Release) {
+export function check(target: Target, release: Release, skipEpisodes?: ReadonlySet<number>) {
   const reject = (reason: string) => ({ ok: false, reason, indices: [] as number[] });
   if (release.imdbId !== target.imdbId) return reject('wrong-title-id');
   if (release.seeders == null || !Number.isFinite(release.seeders) || release.seeders <= 0) return reject('no-reported-seeders');
@@ -56,7 +56,9 @@ export function check(target: Target, release: Release) {
   }
   if (!target.complete || !target.expected.length) return reject('season-completeness-unknown');
   const wanted = [...new Set(target.expected)].sort((a, b) => a - b);
-  const found = episodes.sort((a, b) => a - b);
+  const found = [...episodes].sort((a, b) => a - b);
   if (wanted.length !== found.length || wanted.some((ep, i) => ep !== found[i])) return reject('incomplete-or-unexpected-coverage');
-  return { ok: true, reason: 'season', indices: files.map((f) => f.index) };
+  // Check full coverage before dropping owned episodes. Preserve the original
+  // order so out-of-order packs map to the right torrent file indices.
+  return { ok: true, reason: 'season', indices: files.filter((_, i) => !skipEpisodes?.has(episodes[i])).map(f => f.index) };
 }

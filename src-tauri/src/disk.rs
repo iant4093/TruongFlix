@@ -1,6 +1,22 @@
 use std::io;
 use std::path::Path;
 
+/// Only report capacity for an existing library destination. An offline mount
+/// must not accidentally display the capacity of its parent volume.
+#[tauri::command]
+pub async fn download_free_bytes(app: tauri::AppHandle, window: tauri::WebviewWindow, path: String) -> Option<u64> {
+    if window.label() != "main" {
+        return None;
+    }
+    let folder = crate::files::dir_path(&path);
+    if !crate::backup::library_folders(&app).await.contains(&folder) {
+        return None;
+    }
+    crate::scanner::check_files(vec![folder.to_string_lossy().into_owned()], || None, |p| {
+        if p.is_dir() { available_on(p).ok() } else { None }
+    }).await.pop().flatten()
+}
+
 pub fn available(path: &Path) -> io::Result<u64> {
     let folder = path.ancestors().find(|p| p.is_dir())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No available parent folder"))?;

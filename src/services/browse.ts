@@ -4,12 +4,12 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import type { BrowseTarget, SourceEvent, SourceRelease } from '../types/browse';
 import type { InspectTorrentRes, TorrentMode } from '../types/media';
 import type { SearchResult } from './tmdb';
-import { episodeTarget, seriesPlayEpisode } from '../store/selectors';
+import { buildMovieItem, episodeTarget, seriesPlayEpisode } from '../store/selectors';
 import { play } from './player';
 import { parseMediaInfo } from './mediainfo';
 import { advertisedQuality, check, type Release } from './browseSelection';
 import { formatBytes } from '../lib/format';
-import { canStreamTorrent, initiateTorrent, inspectTorrentFilesLive, pickDestinationFolder, playTorrentByHash } from './torrents';
+import { canStreamTorrent, initiateTorrent, inspectTorrentFilesLive, pickDestinationFolder, playTorrentByHash, torrentForFile } from './torrents';
 
 export const canceled = () => new DOMException('Canceled', 'AbortError');
 class ReleaseCaptureError extends Error {}
@@ -174,9 +174,13 @@ export function candidateMatches(target: BrowseTarget, row: SourceRelease) {
 }
 
 
-export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mode: TorrentMode, signal: AbortSignal): Promise<boolean> {
+async function ownedFiles(item: SearchResult, target: BrowseTarget, mode: TorrentMode, signal: AbortSignal, anyQuality: boolean) {
   const state = useLibraryStore.getState();
-  const quality = (row: { raw_filename: string; media_info: string | null }) => {
+  const eligible = (row: { raw_filename: string; media_info: string | null; file_path: string }) => {
+    if (state.blockedDownloads.has(row.file_path)) return false;
+    if (mode === 'download' && (state.incompleteFiles.has(row.file_path)
+      || (state.torrents.length && torrentForFile(row.file_path, state.torrents)?.mode === 'stream'))) return false;
+    if (anyQuality) return true;
     const info = parseMediaInfo(row.media_info);
     if (info?.width && info.height) {
       const actual = (info.width >= 3600 && info.width <= 4300) || (info.height >= 2000 && info.height <= 2200) ? '4K'
@@ -185,31 +189,38 @@ export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mo
     }
     return target.quality === '4K' ? /\b(?:2160p|4k)\b/i.test(row.raw_filename.replace(/_/g, '.')) : /\b1080p\b/i.test(row.raw_filename.replace(/_/g, '.'));
   };
-  const movie = target.kind === 'movie' ? state.movies.find((m) => m.tmdb_id === item.id && quality(m)) : null;
-  const series = target.kind !== 'movie' ? state.series.find((s) => s.tmdb_id === item.id) : null;
-  const episodes = series && target.kind !== 'movie' ? state.episodes.filter((e) => e.series_id === series.id
-    && e.season_number === target.season && quality(e)
-    && (target.kind === 'season' ? target.expected.includes(e.episode_number) : e.episode_number === target.episode)) : [];
-  const covered = target.kind === 'season' ? target.complete && target.expected.length > 0
-    && target.expected.every((ep) => episodes.some((e) => e.episode_number === ep)) : episodes.length > 0;
-  const paths = movie ? [movie.file_path] : covered ? episodes.map((e) => e.file_path) : [];
-  if (!paths.length) return false;
-  const accessible = await invoke<boolean[]>('check_paths', { paths }).catch(() => []);
+  const movies = target.kind === 'movie' ? state.movies.filter(m => m.tmdb_id === item.id && eligible(m)) : [];
+  const series = target.kind !== 'movie' ? state.series.find(s => s.tmdb_id === item.id) : null;
+  const episodes = series && target.kind !== 'movie' ? (state.episodesBySeries.get(series.id) ?? state.episodes.filter(e => e.series_id === series.id))
+    .filter(e => e.season_number === target.season && (target.kind === 'season' ? target.expected.includes(e.episode_number)
+      : e.episode_number === target.episode) && eligible(e)) : [];
+  const paths = [...movies, ...episodes].map(row => row.file_path);
+  const accessible = paths.length ? await abortable(invoke<boolean[]>('check_paths', { paths }).catch(() => []), signal) : [];
   abort(signal);
   const current = useLibraryStore.getState();
   if (current.activeProfile?.id !== state.activeProfile?.id || current.activeProfile?.maturity !== 'all' || current.profileGate) throw canceled();
-  if (accessible.length !== paths.length || !accessible.every(Boolean)) return false;
+  return { movies: movies.filter((_, i) => accessible?.[i]), episodes: episodes.filter((_, i) => accessible?.[i + movies.length]) };
+}
+
+export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mode: TorrentMode, signal: AbortSignal, anyQuality = false): Promise<boolean> {
+  const { movies, episodes } = await ownedFiles(item, target, mode, signal, anyQuality);
+  if (!movies.length && !episodes.length) return false;
+  if (target.kind === 'season' && (!target.complete || !target.expected.every(ep => episodes.some(e => e.episode_number === ep)))) return false;
+  const state = useLibraryStore.getState();
   if (mode === 'download') { state.toast('This selection is already in your library.', 'info'); return true; }
-  if (movie) {
-    await play({ type: 'movie', id: movie.id, filePath: movie.file_path, startTime: movie.watched ? 0 : movie.progress_seconds, label: movie.title });
+  if (movies.length) {
+    const movie = buildMovieItem(movies, state.blockedDownloads);
+    await play({ type: 'movie', id: movie.id, filePath: movie.filePath!, startTime: movie.watched ? 0 : movie.progressSeconds, label: movie.title });
   } else {
-    const ep = seriesPlayEpisode(episodes, current.blockedDownloads);
-    if (ep) await play(episodeTarget(ep, { title: series!.title }));
+    const ep = seriesPlayEpisode(episodes, state.blockedDownloads);
+    if (!ep) return false;
+    await play(episodeTarget(ep, item));
   }
   return true;
 }
 
 export interface ReleaseSearchOptions {
+  autoQuality?: boolean;
   target: BrowseTarget; sourceUrl: string;
   signal: AbortSignal; progress: (message: string) => void;
   verification?: (requestId: string | null) => void;
@@ -258,12 +269,23 @@ async function sourcePage(session: SourceSession, page: number) {
   return result.releases ?? [];
 }
 
+// Prefer healthy swarms, then broadly supported encodes and smaller files.
+// Labels are hints only. Every chosen file must still pass check().
+function releaseScore(row: SourceRelease) {
+  const size = row.size.match(/([\d.]+)\s*(MB|MiB|GB|GiB|TB|TiB)/i);
+  const gb = size ? Number(size[1]) * ({ M: 0.001, G: 1, T: 1000 }[size[2][0].toUpperCase()] ?? 1) : 0;
+  const compatibility = /\b(?:x264|h[ .]?264|avc)\b/i.test(row.title) ? 0.35
+    : /\b(?:DV|DoVi|AV1)\b/i.test(row.title) ? -0.3 : 0;
+  return Math.log1p(row.seeders ?? 0) + compatibility - Math.min(0.5, Math.log1p(gb || 0) * 0.12);
+}
+const bestFirst = (a: SourceRelease, b: SourceRelease) => releaseScore(b) - releaseScore(a);
+
 /** Rank advertised matches only. The selected release's files are verified before a transfer starts. */
 export async function searchTorrentReleases(opts: ReleaseSearchOptions): Promise<SourceRelease[]> {
   requireCompleteSeason(opts.target);
   return withSource(opts, async (session, _signal, valid) => {
     valid();
-    opts.progress('Searching your source…');
+    opts.progress('Finding available copies…');
     await session.open(opts.sourceUrl, opts.target.imdbId, false);
     const releases = new Map<string, SourceRelease>();
     for (let page = 1; page <= SOURCE_PAGES; page++) {
@@ -271,37 +293,70 @@ export async function searchTorrentReleases(opts: ReleaseSearchOptions): Promise
       const rows = await sourcePage(session, page);
       valid();
       for (const row of rows) {
-        if (!releases.has(row.id) && candidateMatches(opts.target, row)) releases.set(row.id, row);
+        if (!releases.has(row.id) && (candidateMatches(opts.target, row)
+          || (opts.autoQuality && candidateMatches({ ...opts.target, quality: '4K' }, row)))) releases.set(row.id, row);
       }
       if (rows.length < SOURCE_PAGE_SIZE) break;
     }
-    return [...releases.values()].sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0)).slice(0, RELEASE_PICKER_LIMIT);
+    const ranked = [...releases.values()].sort(bestFirst);
+    if (!opts.autoQuality) return ranked.slice(0, RELEASE_PICKER_LIMIT);
+    const hd = ranked.filter(row => advertisedQuality(row.title) === '1080p');
+    const uhd = ranked.filter(row => advertisedQuality(row.title) === '4K');
+    return [...hd.slice(0, 3), ...uhd, ...hd.slice(3)].slice(0, RELEASE_PICKER_LIMIT);
   });
 }
 
 /** Metadata verification is bounded and never starts a payload transfer after cancellation. */
 export async function quickTorrent(opts: QuickOptions) {
+  if (opts.release || !opts.autoQuality) return startVerified(opts);
+  try {
+    await startVerified({ ...opts, target: { ...opts.target, quality: '1080p' } });
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'NoReleaseMatch') throw error;
+    abort(opts.signal);
+    opts.progress('Checking for a 4K copy…');
+    await startVerified({ ...opts, target: { ...opts.target, quality: '4K' } });
+  }
+}
+
+async function startVerified(opts: QuickOptions) {
   return withSource(opts, async (session, signal, valid) => {
     valid();
-    if (!opts.release && await useOwnedTitle(opts.item, opts.target, opts.mode, signal)) return;
+    const seasonDownload = opts.target.kind === 'season' && opts.mode === 'download';
+    if (!opts.release && !seasonDownload && await useOwnedTitle(opts.item, opts.target, opts.mode, signal, opts.autoQuality)) return;
     valid();
     const settings = useLibraryStore.getState().settings;
     const destination = pickDestinationFolder(opts.item.kind, settings);
     if (opts.mode === 'download' && !destination) throw new Error('Add a library folder in Settings before downloading.');
     requireCompleteSeason(opts.target);
-    opts.progress('Searching your source…');
+    const skip = new Set<number>();
+    if (seasonDownload && opts.target.kind === 'season') {
+      const { episodes } = await ownedFiles(opts.item, opts.target, opts.mode, signal, true);
+      valid();
+      for (const ep of episodes) skip.add(ep.episode_number);
+      if (opts.target.expected.every(n => skip.has(n))) {
+        useLibraryStore.getState().toast('This season is already in your library.', 'info');
+        return;
+      }
+    }
+    opts.progress('Finding available copies…');
     await session.open(opts.sourceUrl, opts.target.imdbId, false);
     let attempts = 0;
     let resolved = 0;
     let inspectFailure: string | null = null;
+    let sawUhd = false;
     const tried = new Set<string>();
     const hashes = new Set<string>();
     for (let page = 1; page <= SOURCE_PAGES && attempts < 6; page++) {
       valid();
       const rows = await sourcePage(session, page);
+      if (opts.autoQuality && opts.target.quality === '1080p' && !sawUhd) {
+        const uhd: BrowseTarget = { ...opts.target, quality: '4K' };
+        sawUhd = rows.some(row => candidateMatches(uhd, row));
+      }
       const candidates = rows.filter((row) => candidateMatches(opts.target, row)
         && (!opts.release || (opts.release.id === row.id && opts.release.title === row.title)))
-        .sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
+        .sort(bestFirst);
       for (const row of candidates) {
         valid();
         if (tried.has(row.id)) continue;
@@ -336,10 +391,14 @@ export async function quickTorrent(opts: QuickOptions) {
         hashes.add(hash);
         const release: Release = { ...row, metadataReady: inspected.metadata_ready,
           files: inspected.files.map((f) => ({ index: f.index, path: f.relative_path, video: f.is_video })) };
-        const verified = check(opts.target, release);
-        if (!verified.ok) continue;
+        const verified = check(opts.target, release, skip);
+        if (!verified.ok || !verified.indices.length) continue;
         const existing = useLibraryStore.getState().torrents.find((t) => t.infoHash.toLowerCase() === inspected.info_hash.toLowerCase());
-        if (existing) {
+        // An earlier manual selection may have downloaded only one file
+        // from this pack. The native engine can extend that selection.
+        const extend = seasonDownload && existing?.mode === 'download' && existing.inSession
+          && existing.files.some(f => !f.included && verified.indices.includes(f.index));
+        if (existing && !extend) {
           session.close();
           if (opts.mode === 'stream' && !existing.finished && !canStreamTorrent(existing)) {
             useLibraryStore.getState().toast(`“${opts.item.title}” is already downloading — it will be playable when the download finishes.`, 'info');
@@ -349,8 +408,23 @@ export async function quickTorrent(opts: QuickOptions) {
         }
         await session.control('hide');
         valid();
-        if (opts.target.kind === 'season') {
-          const pending = useLibraryStore.getState().confirm({ title: `Season ${opts.target.season}`, message: `${row.title}\n${verified.indices.length} episodes · ${formatBytes(inspected.total_bytes)}\n${opts.mode === 'stream' ? 'The selected season pack will use the stream cache.' : `Download to ${destination}.`}`, confirmLabel: opts.mode === 'stream' ? 'Stream season' : 'Download season' });
+        if (opts.mode === 'download' || opts.target.kind === 'season') {
+          const folder = extend ? existing.savePath : destination;
+          const selected = new Set(verified.indices);
+          const bytes = inspected.files.reduce((sum, file) => sum + (selected.has(file.index) ? file.size : 0), 0);
+          const space = opts.mode === 'download'
+            ? await abortable(invoke<number | null>('download_free_bytes', { path: folder }).catch(() => null), signal) : null;
+          valid();
+          if (space != null && bytes > space) throw new Error(`This download needs ${formatBytes(bytes)}. Only ${formatBytes(space)} is available in ${folder}.`);
+          const subject = opts.target.kind === 'season' ? 'Season ' + opts.target.season
+            : opts.target.kind === 'episode' ? opts.item.title + ' · S' + opts.target.season + ' E' + opts.target.episode : opts.item.title;
+          const summary = opts.target.kind === 'season' ? selected.size + (selected.size === 1 ? ' episode' : ' episodes') + ' · ' : '';
+          const location = opts.mode === 'stream' ? 'Uses temporary storage.' : 'Save to ' + folder + (space != null ? '\n' + formatBytes(space) + ' available' : '');
+          const pending = useLibraryStore.getState().confirm({
+            title: (opts.mode === 'download' ? 'Download ' : 'Play ') + subject + '?',
+            message: summary + opts.target.quality + ' · ' + formatBytes(bytes) + (skip.size ? '\nSkipping ' + skip.size + ' already in your library.' : '') + '\n' + location,
+            confirmLabel: opts.mode === 'stream' ? 'Play season' : 'Download',
+          });
           const request = useLibraryStore.getState().confirmRequest;
           const dismiss = () => { const store = useLibraryStore.getState(); if (store.confirmRequest === request) store.resolveConfirm(false); };
           signal.addEventListener('abort', dismiss, { once: true });
@@ -379,6 +453,10 @@ export async function quickTorrent(opts: QuickOptions) {
       : !resolved && inspectFailure ? inspectFailure
       : !resolved ? `Checked ${attempts} releases, but their file metadata was unavailable.`
       : `Checked ${attempts} releases; their files did not match this title, quality, or episode selection.`;
-    throw new Error(`No verified release matched this quality and selection. ${reason} Browse torrents to choose another release.`);
+    const error = new Error(`No verified release matched this selection. ${reason} Try another quality in Options.`);
+    // Don't open a second browser session when we've already exhausted the
+    // source and there were no 4K candidates on any page.
+    if (!opts.autoQuality || sawUhd || attempts >= 6 || opts.target.quality === '4K') error.name = 'NoReleaseMatch';
+    throw error;
   });
 }

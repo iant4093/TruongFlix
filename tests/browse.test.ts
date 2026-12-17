@@ -181,7 +181,10 @@ it('finds the chosen release even when its seed ranking moves it to another page
     }
     return original(command, args);
   });
-  await quickTorrent({ item, target, mode: 'download', release: chosen, sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+  const pending = quickTorrent({ item, target, mode: 'download', release: chosen, sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+  await vi.waitFor(() => expect(useLibraryStore.getState().confirmRequest?.message).toContain('/Movies'));
+  useLibraryStore.getState().resolveConfirm(true);
+  await pending;
   expect(vi.mocked(invoke).mock.calls.filter(([command, args]) => command === 'source_browser_control'
     && (args as { action: string }).action === 'capture')).toEqual([
     ['source_browser_control', expect.objectContaining({ releaseId: chosen.id })],
@@ -333,4 +336,51 @@ it('requests inline verification and resumes without showing the quick-search br
   expect(verification).toHaveBeenLastCalledWith(null);
   expect(initiateTorrent).toHaveBeenCalledOnce();
   expect(invoke).not.toHaveBeenCalledWith('source_browser_control', expect.objectContaining({ action: 'show' }));
+});
+
+it('tries 4K on Auto only after checking for 1080p and verifies the actual file', async () => {
+  const title = 'Example.Film.2024.2160p.WEB';
+  sourceRows = [{ ...row, title }];
+  vi.mocked(inspectTorrentFilesLive).mockResolvedValue({ info_hash: 'abcd', name: title, total_bytes: 100,
+    is_magnet: true, metadata_ready: true, trackers: [], files: [{ index: 3, name: title + '.mkv', relative_path: title + '.mkv', size: 100, is_video: true }] });
+  await quickTorrent({ item, target, autoQuality: true, mode: 'stream', sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+  expect(initiateTorrent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ onlyFiles: [3] }));
+});
+
+it('shows both quality choices on Auto and never downloads during comparison', async () => {
+  const uhd = { ...row, id: '4', title: 'Example.Film.2024.2160p.WEB', seeders: 150 };
+  sourceRows = [uhd, row];
+  const results = await searchTorrentReleases({ target, autoQuality: true, sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+  expect(results).toEqual([row, uhd]);
+  expect(inspectTorrentFilesLive).not.toHaveBeenCalled();
+  expect(initiateTorrent).not.toHaveBeenCalled();
+});
+
+it('stops before confirmation if the destination lacks space', async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => command === 'download_free_bytes' ? 42 as never : original(command, args));
+  await expect(quickTorrent({ item, target, mode: 'download', sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() })).rejects.toThrow(/Only 42/);
+  expect(useLibraryStore.getState().confirmRequest).toBeNull();
+  expect(initiateTorrent).not.toHaveBeenCalled();
+});
+
+it('checks the entire season but confirms only missing files in an out-of-order pack', async () => {
+  sourceRows = [{ ...row, title: 'Example.Show.S01.1080p.WEB' }];
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => command === 'check_paths' ? [true] as never : original(command, args));
+  useLibraryStore.setState({ series: [{ id: 8, tmdb_id: item.id }] as never, episodes: [
+    { series_id: 8, season_number: 1, episode_number: 1, file_path: '/Movies/first.mkv' },
+  ] as never });
+  vi.mocked(inspectTorrentFilesLive).mockResolvedValue({ info_hash: 'abc', name: sourceRows[0].title, total_bytes: 300,
+    is_magnet: true, metadata_ready: true, trackers: [], files: [2, 1].map((ep, index) => ({
+      index, name: 'episode', relative_path: 'Example.Show.S01E0' + ep + '.1080p.mkv', size: ep * 100, is_video: true,
+    })) });
+  const pending = quickTorrent({ item: { ...item, kind: 'tv', title: 'Example Show' },
+    target: { ...target, title: 'Example Show', kind: 'season', season: 1, expected: [1, 2], complete: true },
+    mode: 'download', sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+  await vi.waitFor(() => expect(useLibraryStore.getState().confirmRequest?.message).toMatch(/1 episode · 1080p · 200/));
+  expect(initiateTorrent).not.toHaveBeenCalled();
+  useLibraryStore.getState().resolveConfirm(true);
+  await pending;
+  expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ onlyFiles: [0] }));
 });
