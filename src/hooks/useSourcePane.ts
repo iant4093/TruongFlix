@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { reveal } from '../lib/scroll';
+import { topDialogRoot } from './useModalDialog';
 
 type Rect = { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number };
 
@@ -13,6 +14,7 @@ export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: s
     const element = slot.current;
     if (!element || !requestId) return;
     const scroll = element.closest<HTMLElement>('[data-catalog-scroll]');
+    const dialog = element.closest<HTMLElement>('[role="dialog"]');
     let stopped = false, inFlight = false, frame = 0;
     let pending: Rect | null | undefined;
     let previous = '';
@@ -35,7 +37,10 @@ export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: s
       const y = Math.max(64, box.top, (container?.top ?? 0) + 64);
       const right = Math.min(window.innerWidth, box.right, container?.right ?? window.innerWidth);
       const bottom = Math.min(window.innerHeight - 8, box.bottom, container?.bottom ?? window.innerHeight);
-      const rect: Rect | null = document.hidden || right - x < 80 || bottom - y < 80 ? null
+      // The native view sits above the web UI regardless of z-index. Hide it
+      // behind other dialogs and while a season or rating menu is open.
+      const covered = dialog && (topDialogRoot() !== dialog || dialog.querySelector('[aria-haspopup][aria-expanded="true"]'));
+      const rect: Rect | null = covered || document.hidden || right - x < 80 || bottom - y < 80 ? null
         : { x, y, width: right - x, height: bottom - y, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight };
       const key = JSON.stringify(rect);
       if (key === previous) return;
@@ -46,13 +51,18 @@ export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: s
     observer.observe(element);
     if (element.parentElement) observer.observe(element.parentElement);
     if (scroll) observer.observe(scroll);
+    if (dialog) observer.observe(dialog);
+    const menus = new MutationObserver(schedule);
+    if (dialog) menus.observe(dialog, { subtree: true, attributeFilter: ['aria-expanded'] });
+    document.addEventListener('focusin', schedule);
     window.addEventListener('resize', schedule);
     window.addEventListener('scroll', schedule, true);
     document.addEventListener('visibilitychange', measure);
     if (scrollIntoView) reveal(element, 'center');
     measure();
     return () => {
-      stopped = true; pending = undefined; cancelAnimationFrame(frame); observer.disconnect();
+      stopped = true; pending = undefined; cancelAnimationFrame(frame); observer.disconnect(); menus.disconnect();
+      document.removeEventListener('focusin', schedule);
       window.removeEventListener('resize', schedule); window.removeEventListener('scroll', schedule, true);
       document.removeEventListener('visibilitychange', measure);
       void invoke('source_browser_place', { requestId, rect: null }).catch(() => {});

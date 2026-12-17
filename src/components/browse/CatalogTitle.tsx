@@ -1,17 +1,23 @@
 import TasteButtons from './TasteButtons';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Bookmark } from 'lucide-react';
-import { ChevronDown, Download, ListOrdered, Search, Play, Star, UserRound } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Bookmark, ChevronDown, Download, Play, SlidersHorizontal, Star, UserRound } from 'lucide-react';
+import { keepStreamPermanently, pickDestinationFolder, torrentForFile } from '../../services/torrents';
+import { formatBytes } from '../../lib/format';
+import { play } from '../../services/player';
+import { localDateKey } from '../../services/airdates';
+import { advertisedQuality } from '../../services/browseSelection';
+import useReleaseSearch from '../../hooks/useReleaseSearch';
+import useBrowseLibrary from '../../hooks/useBrowseLibrary';
+import ProgressBar from '../common/ProgressBar';
 import { getCatalogDetail, getCatalogSeason, type SearchResult } from '../../services/tmdb';
-import { cancelSourceBrowser, quickTorrent, searchTorrentReleases, type ReleaseSearchOptions } from '../../services/browse';
+import { cancelSourceBrowser, quickTorrent } from '../../services/browse';
 import type { BrowseEpisodeSelection, BrowseScope, BrowseTarget, CatalogDetail, CatalogSeason, SourceRelease } from '../../types/browse';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import type { TorrentMode } from '../../types/media';
 import CatalogDialog from './CatalogDialog';
 import SourceVerification from './SourceVerification';
 import SourceBrowser from './SourceBrowser';
-import ReleasePicker from './ReleasePicker';
+import ReleasePicker, { type Quality } from './ReleasePicker';
 import Dropdown from '../common/Dropdown';
 import Artwork from '../common/Artwork';
 import BackdropFade from '../common/BackdropFade';
@@ -34,43 +40,51 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   save?: { isSaved: (selection?: BrowseEpisodeSelection) => boolean; pending: boolean; onToggle: (item: SearchResult, selection?: BrowseEpisodeSelection) => void };
 }) {
   const sourceUrl = useLibraryStore((s) => s.settings.browse_source_url);
-  const library = useLibraryStore((s) => s.items);
-  const owned = library.find((i) => i.kind === item.kind && i.tmdbId === item.id);
   const [detail, setDetail] = useState<CatalogDetail | null>(null);
-  const { imdbRating, imdbVotes, rtScore, metacritic } = useCatalogRatings(detail?.imdbId, owned);
   const [error, setError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [pickedSeason, setPickedSeason] = useState<number | null>(initialEpisode?.season ?? null);
-  const season = pickedSeason ?? detail?.seasons[0]?.number ?? 1;
+  const library = useBrowseLibrary(item, detail, pickedSeason);
+  const { owned, next } = library;
+  const { imdbRating, imdbVotes, rtScore, metacritic } = useCatalogRatings(detail?.imdbId, owned);
+  const season = pickedSeason ?? next?.season ?? detail?.seasons[0]?.number ?? 1;
   const [loadedSeason, setLoadedSeason] = useState<{ number: number; data: CatalogSeason } | null>(null);
   const seasonData = loadedSeason?.number === season ? loadedSeason.data : null;
   const [seasonError, setSeasonError] = useState('');
-  const [pickedEpisode, setPickedEpisode] = useState<number | 'season' | null>(initialEpisode?.episode ?? null);
-  const episode = pickedEpisode ?? seasonData?.episodes[0]?.episode_number ?? 1;
-  const [actionsOpen, setActionsOpen] = useState(false);
+  const [pickedEpisode, setPickedEpisode] = useState<number | null>(initialEpisode?.episode ?? null);
+  const entries = seasonData?.episodes ?? [];
+  const suggested = next?.season === season && entries.some(e => e.episode_number === next.episode) ? next.episode : null;
+  const episode = pickedEpisode ?? suggested ?? entries[0]?.episode_number ?? 1;
+  const entry = entries.find(e => e.episode_number === episode);
+  const tv = item.kind === 'tv';
+  const local = tv ? library.episode(season, episode) : library.movie;
+  const selection = tv ? 'S' + String(season).padStart(2, '0') + ' · E' + String(episode).padStart(2, '0') : item.title;
+  const saveSelection = initialEpisode && tv ? { season, episode } : undefined;
+  const saved = save?.isSaved(saveSelection) ?? false;
+  const profile = useLibraryStore(s => s.activeProfile?.id);
+  const preference = 'browse-options:' + profile;
+  const [always, setAlways] = useState(() => {
+    try { return localStorage.getItem(preference) === 'true'; } catch { return false; }
+  });
+  const [pickerOpen, setPickerOpen] = useState(always);
+  const [quality, setQuality] = useState<Quality>('Auto');
+  const [whole, setWhole] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const [verification, setVerification] = useState<string | null>(null);
   const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [fallback, setFallback] = useState<{ mode: TorrentMode; scope: BrowseScope } | null>(null);
   const controller = useRef<AbortController | null>(null);
   const active = useRef(true);
-  const actionRef = useRef<HTMLDivElement>(null);
+  const pickerId = useId();
   const statusRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
-  const resultsRef = useRef<HTMLDivElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
-  const cancelSearchButton = useRef<HTMLButtonElement>(null);
-  const pickerTask = useRef(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [menuPosition, setMenuPosition] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+  const primary = useRef<HTMLButtonElement>(null);
   const [retry, setRetry] = useState(0);
-  const [verification, setVerification] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const [logoShown, setLogoShown] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [releaseSearch, setReleaseSearch] = useState<{ key: string; quality: BrowseTarget['quality']; releases: SourceRelease[] | null } | null>(null);
-  const pickerId = useId();
-  const menuId = useId();
   useEffect(() => {
     let alive = true;
     setDetailError('');
@@ -90,115 +104,128 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
     return () => { alive = false; };
   }, [detail, season, retry]);
   useEffect(() => { active.current = true; return () => { active.current = false; controller.current?.abort(); cancelSourceBrowser(); }; }, []);
-  useEffect(() => {
-    if (pickerOpen) reveal(pickerRef.current, 'start');
-  }, [pickerOpen]);
+  const scope: BrowseScope = tv ? { kind: 'episode', season, episode } : { kind: 'movie' };
+  const today = localDateKey();
+  const releaseDate = tv ? entry?.air_date ?? detail?.seasons.find(s => s.number === season)?.airDate ?? detail?.releaseDate ?? item.releaseDate : detail?.releaseDate || item.releaseDate;
+  const upcoming = !!releaseDate && releaseDate > today && !local.target && !local.download;
+  const ready = !!detail?.imdbId && (!tv || !!entry) && !upcoming;
+  const complete = !!seasonData?.complete && !!entries.length && !entries.some(e => e.air_date && e.air_date > today);
+  const pack: BrowseScope = { kind: 'season', season, expected: entries.map(e => e.episode_number), complete };
+  const comparingPack = whole && complete;
+  const compare = comparingPack ? pack : scope;
+  const seasonOptions = (detail?.seasons ?? []).map(s => ({ value: s.number, label: s.name || 'Season ' + s.number, hint: s.count + ' episodes' }));
+  if (tv && !seasonOptions.some(s => s.value === season)) seasonOptions.unshift({ value: season, label: season === 0 ? 'Specials' : 'Season ' + season, hint: '' });
+  const makeTarget = (s: BrowseScope, q: Quality): BrowseTarget => ({
+    ...s, imdbId: detail!.imdbId, title: detail!.title, year: detail!.year, quality: q === 'Auto' ? '1080p' : q,
+  });
+  const search = useReleaseSearch(pickerOpen && ready && !browsing && !suspended ? makeTarget(compare, quality) : null, sourceUrl, quality === 'Auto', busy);
+  const clear = () => { setError(''); setFallback(null); setBrowsing(false); };
+  const closeOptions = () => { setPickerOpen(false); setBrowsing(false); focusAndReveal(pickerButton.current); };
+  const closeManual = () => { setBrowsing(false); focusAndReveal(pickerButton.current); };
+  const openOptions = () => {
+    setPickerOpen(true);
+    requestAnimationFrame(() => {
+      const option = pickerRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed=true]');
+      option?.focus({ preventScroll: true });
+      reveal(pickerRef.current);
+    });
+  };
   useEffect(() => {
     if ((busy || error) && !verification) reveal(statusRef.current);
   }, [busy, error, verification]);
-  useLayoutEffect(() => {
-    if (busy && pickerTask.current) cancelSearchButton.current?.focus({ preventScroll: true });
-  }, [busy]);
-  useLayoutEffect(() => {
-    if (!actionsOpen) return;
-    const rect = actionRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const below = window.innerHeight - rect.bottom - 12;
-    const above = rect.top - 12;
-    const up = below < 200 && above > below;
-    setMenuPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 264)),
-      maxHeight: Math.max(40, up ? above : below),
-      ...(up ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }) });
-  }, [actionsOpen]);
-  useEffect(() => {
-    if (!actionsOpen || !menuPosition) return;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    const outside = (e: MouseEvent) => { if (!actionRef.current?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) setActionsOpen(false); };
-    const close = () => setActionsOpen(false);
-    const scroll = (e: Event) => { if (!menuRef.current?.contains(e.target as Node)) close(); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); setActionsOpen(false); actionRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup]')?.focus({ preventScroll: true }); }
-      if (e.key === 'Tab') setActionsOpen(false);
-      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
-        e.preventDefault(); e.stopImmediatePropagation();
-        const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        const index = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (current + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-        buttons[index]?.focus();
-      } };
-    document.addEventListener('mousedown', outside); window.addEventListener('keydown', key, true);
-    window.addEventListener('resize', close); window.addEventListener('scroll', scroll, true);
-    return () => { document.removeEventListener('mousedown', outside); window.removeEventListener('keydown', key, true);
-      window.removeEventListener('resize', close); window.removeEventListener('scroll', scroll, true); };
-  }, [actionsOpen, menuPosition]);
-
-  const scope: BrowseScope = item.kind === 'movie' ? { kind: 'movie' } : episode === 'season'
-    ? { kind: 'season', season, expected: seasonData?.episodes.map((e) => e.episode_number) ?? [], complete: seasonData?.complete ?? false }
-    : { kind: 'episode', season, episode };
-  const episodeFound = seasonData?.episodes.some((entry) => entry.episode_number === episode);
-  const ready = !!detail?.imdbId && (item.kind === 'movie' || (scope.kind === 'season' ? !!seasonData?.episodes.length : !!episodeFound));
-  const selection = scope.kind === 'movie' ? item.title : scope.kind === 'season' ? `Season ${season}` : `S${String(season).padStart(2, '0')} · E${String(episode).padStart(2, '0')}`;
-  const saveSelection = initialEpisode && scope.kind === 'episode' ? { season: scope.season, episode: scope.episode } : undefined;
-  const saved = save?.isSaved(saveSelection) ?? false;
-  const seasonOptions = (detail?.seasons ?? []).map((s) => ({ value: s.number, label: s.name || `Season ${s.number}`, hint: `${s.count} episodes` }));
-  if (initialEpisode && !seasonOptions.some((option) => option.value === initialEpisode.season)) {
-    const number = initialEpisode.season;
-    seasonOptions.unshift({ value: number, label: number === 0 ? 'Specials' : `Season ${number}`, hint: '' });
-  }
-  const releaseKey = JSON.stringify([item.kind, item.id, detail?.imdbId, scope, sourceUrl]);
-  const currentReleases = releaseSearch?.key === releaseKey ? releaseSearch : null;
-  const results = currentReleases?.releases;
-  useEffect(() => {
-    if (results) reveal(resultsRef.current);
-  }, [results]);
-  const runSource = async (task: (options: Pick<ReleaseSearchOptions, 'signal' | 'progress' | 'verification'>) => Promise<void>, fromPicker = false) => {
+  const pendingSetup = useRef<{ mode: TorrentMode; scope: BrowseScope; quality: Quality } | null>(null);
+  const run = async (mode: TorrentMode, subject: BrowseScope, q: Quality, release?: SourceRelease) => {
     if (controller.current) return;
-    pickerTask.current = fromPicker;
-    setError('');
-    const abort = new AbortController(); controller.current = abort; setBusy(true); setCommitting(false);
+    clear();
+    search.cancel();
+    const file = subject.kind === 'episode' ? library.episode(subject.season, subject.episode) : library.movie;
+    const target = subject.kind !== 'season' && mode === 'stream' && !release ? file.target : null;
+    const state = useLibraryStore.getState();
+    const cache = mode === 'download' && !release && subject.kind !== 'season' && file.cached && file.target
+      ? torrentForFile(file.target.filePath, state.torrents) : null;
+    if (!cache && !target && !sourceUrl) {
+      pendingSetup.current = { mode, scope: subject, quality: q };
+      onSource();
+      return;
+    }
+    if (!cache && !target && !detail?.imdbId) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    setBusy(true);
+    setProgress(target ? 'Opening your library copy…' : 'Finding a copy…');
     try {
-      await task({ signal: abort.signal, verification: (id) => { if (active.current) setVerification(id); }, progress: (message) => {
-          if (active.current) { setProgress(message); if (message === 'Preparing playback…' || message === 'Starting download…') setCommitting(true); }
-        } });
-    } catch (e) { if (active.current && !(e instanceof DOMException && e.name === 'AbortError')) setError(errorMessage(e)); }
-    finally {
+      if (cache) {
+        const folder = pickDestinationFolder(item.kind);
+        if (!folder) throw new Error('Add a library folder in Settings before saving a stream.');
+        const pending = state.confirm({ title: 'Keep this stream in your library?', message: cache.name + '\n' + formatBytes(cache.totalBytes) + ' · Save all selected files to ' + folder, confirmLabel: 'Keep in Library' });
+        const request = useLibraryStore.getState().confirmRequest;
+        const dismiss = () => {
+          const store = useLibraryStore.getState();
+          if (store.confirmRequest === request) store.resolveConfirm(false);
+        };
+        abort.signal.addEventListener('abort', dismiss, { once: true });
+        const ok = await pending;
+        abort.signal.removeEventListener('abort', dismiss);
+        const current = useLibraryStore.getState();
+        if (ok && !abort.signal.aborted && current.activeProfile?.id === profile && !current.profileGate) await keepStreamPermanently(cache.infoHash, folder);
+      } else if (target) {
+        await play(target, () => {
+          if (abort.signal.aborted || useLibraryStore.getState().activeProfile?.id !== profile) throw new DOMException('Canceled', 'AbortError');
+        });
+      } else {
+        await quickTorrent({ item: detail!, sourceUrl, mode, target: makeTarget(subject, q), autoQuality: q === 'Auto', release,
+          signal: abort.signal, verification: id => { if (active.current) setVerification(id); },
+          progress: message => {
+            if (!active.current) return;
+            if (message === 'Preparing playback…' || message === 'Starting download…') setCommitting(true);
+            setProgress(/^(Checking release|Verifying )/.test(message) ? 'Checking the files…' : message);
+          },
+        });
+      }
+    } catch (e) {
+      if (active.current && !abort.signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) {
+        setError(errorMessage(e));
+        if (q === '4K' && e instanceof Error && e.name === 'NoReleaseMatch') setFallback({ mode, scope: subject });
+      }
+    } finally {
       controller.current = null;
       if (active.current) { setBusy(false); setProgress(''); setCommitting(false); setVerification(null); }
     }
   };
-  const run = (mode: TorrentMode, quality: BrowseTarget['quality'], release?: SourceRelease) => {
-    setActionsOpen(false);
-    if (!sourceUrl) { onSource(); return; }
-    if (!detail || !ready) return;
-    void runSource((options) => quickTorrent({ ...options, item: detail, mode, sourceUrl, release,
-      target: { ...scope, imdbId: detail.imdbId, title: detail.title, year: detail.year, quality } }), !!release);
+  useEffect(() => {
+    if (suspended || !pendingSetup.current) return;
+    const pending = pendingSetup.current;
+    pendingSetup.current = null;
+    if (sourceUrl) void run(pending.mode, pending.scope, pending.quality);
+  }, [suspended, sourceUrl]);
+  const selectEpisode = (n: number) => {
+    clear();
+    setWhole(false);
+    setPickedSeason(season);
+    setPickedEpisode(n);
+    requestAnimationFrame(() => {
+      if (pickerOpen) reveal(pickerRef.current);
+      else focusAndReveal(primary.current && !primary.current.disabled ? primary.current : pickerButton.current);
+    });
   };
-  const findReleases = (quality: BrowseTarget['quality']) => {
-    if (!sourceUrl) { onSource(); return; }
-    if (!detail || !ready || controller.current) return;
-    setReleaseSearch({ key: releaseKey, quality, releases: null });
-    void runSource(async (options) => {
-      const releases = await searchTorrentReleases({ ...options, sourceUrl,
-        target: { ...scope, imdbId: detail.imdbId, title: detail.title, year: detail.year, quality } });
-      if (active.current && !options.signal.aborted) setReleaseSearch({ key: releaseKey, quality, releases });
-    }, true);
-  };
-  const manual = () => {
-    setError('');
-    if (!sourceUrl) { onSource(); return; }
-    if (!detail?.imdbId) return;
-    setBrowsing(true);
-  };
+  const transfers = () => { onClose(); useLibraryStore.getState().setSettingsOpen(true, 'torrents'); };
+  const resume = !!local.target && local.target.startTime > 0;
+  const inLibrary = !!local.target && !local.cached && !local.download;
+  const missing = entries.filter(e => {
+    const copy = library.episode(season, e.episode_number);
+    return !copy.target || copy.cached;
+  });
+  const downloading = entries.some(e => library.episode(season, e.episode_number).download?.mode === 'download');
   const people = detail?.cast?.filter((person) => !person.job) ?? [];
   const crew = detail?.cast?.filter((person) => person.job) ?? [];
   const tmdbRating = detail?.voteAverage ?? item.voteAverage;
-  const visibleEpisodes = seasonData?.episodes.filter((entry) => episode === 'season' || entry.episode_number === episode) ?? [];
   let language = detail?.language ?? '';
   try { if (language) language = new Intl.DisplayNames(['en'], { type: 'language' }).of(language) || language; } catch { /* Keep the supplied language if it is not a standard code. */ }
   const date = (raw: string | null | undefined) => {
     const value = new Date(`${raw?.slice(0, 10)}T12:00:00Z`);
     return Number.isFinite(value.getTime()) ? value.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '';
   };
-  return <><CatalogDialog title={item.title} onClose={onClose} active={!suspended && !browsing}>
+  return <CatalogDialog title={item.title} onClose={onClose} onEscape={browsing ? closeManual : undefined} active={!suspended}>
     <div className="relative grid items-end overflow-hidden rounded-t-xl bg-nf-surface before:col-start-1 before:row-start-1 before:aspect-video before:min-h-[280px] before:w-full">
       <Artwork key={detail?.backdrop || item.backdrop || item.poster} src={detail?.backdrop || item.backdrop || item.poster} alt="" eager className="absolute inset-0 h-full w-full" />
       <BackdropFade />
@@ -208,47 +235,70 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
         {!detail && !detailError ? <><h1 className="sr-only">{item.title}</h1><div aria-hidden className="h-[72px] md:h-[110px]" /></>
           : detail?.logo && !logoFailed ? <><h1 className="sr-only">{detail.title}</h1><div className="flex h-[72px] items-end md:h-[110px]"><img key={detail.logo} src={detail.logo} alt={detail.title} onLoad={() => setLogoShown(true)} onError={() => setLogoFailed(true)} draggable={false} className={`max-h-full max-w-[45%] self-start object-contain object-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.6)] transition-opacity duration-300 ${logoShown ? 'opacity-100' : 'opacity-0'}`} /></div></>
           : <h1 className="text-shadow max-w-[85%] break-words text-3xl font-black uppercase leading-none tracking-tight md:max-w-[70%] md:text-5xl">{detail?.title || item.title}</h1>}
-        {!!seasonOptions.length && <fieldset disabled={busy} className="flex flex-wrap gap-2.5">
-          <Dropdown value={season} options={seasonOptions} onChange={(value) => { if (value !== season) { setSeasonError(''); setPickedSeason(value); setPickedEpisode(null); } }} ariaLabel="Choose season" />
-          {(seasonData || pickedEpisode != null) && <Dropdown<number | 'season'> value={episode} options={[
-            ...(seasonData ? [{ value: 'season' as const, label: 'Entire season', hint: seasonData.complete ? `${seasonData.episodes.length} episodes` : 'Choose manually if the season is incomplete' }] : []),
-            ...(!episodeFound && typeof pickedEpisode === 'number' ? [{ value: pickedEpisode, label: `Episode ${pickedEpisode}` }] : []),
-            ...(seasonData?.episodes.map((e) => ({ value: e.episode_number, label: `Episode ${e.episode_number}`, hint: e.title })) ?? []),
-          ]} onChange={setPickedEpisode} ariaLabel="Choose episode or entire season" />}
-        </fieldset>}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div ref={actionRef} className="relative">
-            <button className="nf-btn-play px-4 disabled:opacity-50" aria-expanded={actionsOpen} aria-controls={actionsOpen ? menuId : undefined} aria-haspopup="menu" disabled={!ready || busy || (scope.kind === 'season' && !scope.complete)} onClick={() => setActionsOpen((v) => !v)}><Play className="h-5 w-5 shrink-0 fill-current" strokeWidth={0} />Quick stream / download<ChevronDown className="h-4 w-4 shrink-0" /></button>
-            {actionsOpen && menuPosition && createPortal(<div id={menuId} ref={menuRef} role="menu" aria-label="Quick torrent actions" style={menuPosition} className="fixed z-[250] w-64 overflow-y-auto overscroll-contain rounded-md border border-white/20 bg-nf-menu py-1 shadow-2xl">
-              {(['stream', 'download'] as const).flatMap((mode) => (['1080p', '4K'] as const).map((quality) => <button key={`${mode}:${quality}`} role="menuitem" className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-white/10 focus:bg-white/10" onClick={() => void run(mode, quality)}>{mode === 'stream' ? <Play className="h-4 w-4" /> : <Download className="h-4 w-4" />}{mode === 'stream' ? 'Stream' : 'Download'} {quality}</button>))}
-            </div>, document.body)}
+        <div>
+          {tv && <p className="mb-3 flex items-center gap-3 text-sm font-semibold">
+            <span className="shrink-0 text-white/75">{selection}</span>
+            <span className="truncate">{entry?.title}</span>
+          </p>}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!upcoming && (!local.download || local.target) && <button ref={primary} type="button" data-nav-autofocus=""
+              aria-label={(resume ? 'Resume' : 'Play') + (tv ? ' E' + episode : '')}
+              disabled={busy || library.checking || (!local.target && !ready)} className="nf-btn-play px-5 disabled:opacity-50"
+              onClick={() => void run('stream', scope, quality)}>
+              <Play className="h-5 w-5 fill-current" strokeWidth={0} />{resume ? 'Resume' : 'Play'}{tv && <span className="text-black/60">E{episode}</span>}
+            </button>}
+            {local.download ? <button type="button" className="nf-btn-info px-4" onClick={transfers}>
+              <Download className="h-4 w-4" />{local.download.paused ? 'Paused' : 'View progress'} · {Math.floor(100 * local.download.progress)}%
+            </button> : !upcoming && !inLibrary && <button type="button" className="nf-btn-info px-4 disabled:opacity-50" disabled={(!ready && !local.cached) || busy || library.checking}
+              onClick={() => void run('download', scope, quality)}><Download className="h-4 w-4" />{local.cached ? 'Keep in Library' : 'Download'}</button>}
+            {save && <button type="button" className={upcoming ? 'nf-btn-play px-4' : 'nf-btn-ghost disabled:opacity-50'}
+              aria-label={saveSelection ? 'Save ' + selection + ' to Watchlist' : 'Save to Watchlist'} aria-pressed={saved} disabled={save.pending}
+              onClick={() => save.onToggle(detail ?? item, saveSelection)}>
+              <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} />{saved ? 'Saved' : 'Watchlist'}
+            </button>}
+            <button ref={pickerButton} type="button" className="nf-btn-ghost disabled:opacity-50" aria-expanded={pickerOpen}
+              aria-controls={pickerOpen ? pickerId : undefined} disabled={busy} onClick={pickerOpen ? closeOptions : openOptions}>
+              <SlidersHorizontal className="h-4 w-4" />Options<ChevronDown className={`h-4 w-4 ${pickerOpen ? 'rotate-180' : ''}`} />
+            </button>
           </div>
-          <button ref={pickerButton} type="button" className="nf-btn-info px-4 disabled:opacity-50" aria-controls={pickerOpen ? pickerId : undefined}
-            aria-expanded={pickerOpen} disabled={!ready || busy || (scope.kind === 'season' && !scope.complete)}
-            onClick={() => { setError(''); setPickerOpen((open) => !open); }}><ListOrdered className="h-4 w-4" />Compare releases</button>
-          <button className="nf-btn-info px-4 disabled:opacity-50" disabled={!detail?.imdbId || busy} onClick={manual}><Search className="h-4 w-4" />Browse torrents</button>
-          {owned && <button className="nf-btn-ghost" onClick={() => { onClose(); useLibraryStore.getState().openDetail(owned.key); }}>In your library</button>}
-          {save && <button type="button" className="nf-btn-ghost disabled:opacity-50" aria-label={saveSelection ? `Save ${selection} to Browse` : 'Save to Browse'}
-            aria-pressed={saved} disabled={save.pending} onClick={() => save.onToggle(detail ?? item, saveSelection)}>
-            <Bookmark aria-hidden="true" className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} />
-            {saveSelection ? (saved ? `Saved ${selection}` : `Save ${selection}`) : (saved ? 'Saved in Browse' : 'Save to Browse')}
-          </button>}
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/70">
+            {upcoming ? <span>Coming {date(releaseDate)}</span> : local.download ? <span>{local.download.canPlay ? 'Ready to play' : 'Available when the download finishes'}</span>
+              : library.checking ? 'Checking your library…' : inLibrary ? <span>In your library{resume && local.progress > 0 ? ' · ' + Math.floor(100 * local.progress) + '% watched' : ''}</span>
+              : local.cached ? 'Temporary copy on this device' : ready && <span>{quality} · Play uses temporary storage. Download keeps a copy.</span>}
+            {owned && <button className="text-white/85 underline-offset-4 hover:underline" onClick={() => { onClose(); useLibraryStore.getState().openDetail(owned.key); }}>Open {tv ? 'series' : 'movie'} in Library</button>}
+          </div>
         </div>
       </div>
     </div>
     <div className="px-6 pb-9 pt-2 md:px-12">
       <div ref={pickerRef} className="scroll-mt-16">
-        {pickerOpen && ready && (scope.kind !== 'season' || scope.complete) && <ReleasePicker id={pickerId} selection={selection} busy={busy}
-          quality={currentReleases?.quality ?? null} releases={results ?? null} resultsRef={resultsRef}
-          onClose={() => { setPickerOpen(false); setError(''); focusAndReveal(pickerButton.current); }} onSearch={findReleases} onSelect={run} />}
+        {pickerOpen && <ReleasePicker id={pickerId} selection={comparingPack ? 'Season ' + season : selection}
+          quality={quality} busy={busy} releases={search.releases} searching={search.searching} error={search.error}
+          always={always} whole={comparingPack} allowSeason={complete && ready}
+          message={busy ? 'Checking your selection…' : browsing ? 'Manual browsing is open below.' : upcoming ? 'Not released yet.' : !sourceUrl ? 'Connect a source to compare copies.' : !ready ? detail && (!detail.imdbId || seasonData) ? 'Automatic matching is unavailable for this selection.' : 'Waiting for title and episode details.' : undefined}
+          onClose={closeOptions} onQuality={value => { clear(); setQuality(value); }} onWhole={value => { clear(); setWhole(value); }}
+          onAlways={value => {
+            setAlways(value);
+            try { localStorage.setItem(preference, String(value)); } catch { useLibraryStore.getState().toast('Could not save this preference.', 'error'); }
+          }}
+          onRefresh={search.refresh} onCancel={search.cancel}
+          onManual={sourceUrl && detail?.imdbId && !browsing && !upcoming ? () => { search.cancel(); setBrowsing(true); } : undefined}
+          onConnect={!sourceUrl && !upcoming ? onSource : undefined}
+          onSelect={(mode, release) => void run(mode, compare, advertisedQuality(release.title) === '4K' ? '4K' : '1080p', release)} />}
+        {pickerOpen && browsing && !suspended && detail && <SourceBrowser item={detail} sourceUrl={sourceUrl} onBack={closeManual} onSelected={onClose} />}
       </div>
       <div ref={statusRef} className="scroll-mt-16">
-        {busy && <div role="status" className="mb-5 rounded-lg border border-white/15 bg-white/5 p-5">
-          <p className="mb-2 text-xs font-semibold text-white/50">{selection}</p><div className="flex flex-wrap items-center justify-between gap-4"><p className="flex min-w-0 items-center gap-2 break-words text-sm"><Spinner className="h-4 w-4" tone="inherit" />{progress}</p>
-            {!committing && <button ref={cancelSearchButton} className="nf-btn-ghost shrink-0 text-sm" onClick={() => { controller.current?.abort(); cancelSourceBrowser(); }}>Cancel search</button>}</div>
+        {busy && <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-white/15 bg-white/5 p-4">
+          <p className="flex min-w-0 items-center gap-2 break-words text-sm"><Spinner className="h-4 w-4" tone="inherit" />{progress}</p>
+          {!committing && <button className="nf-btn-ghost shrink-0 text-sm" onClick={() => controller.current?.abort()}>Cancel search</button>}
         </div>}
-        {verification && <SourceVerification requestId={verification} />}
-        {error && <p role="alert" className="mb-5 text-sm leading-relaxed text-red-300">{error}</p>}
+        {(verification || search.verification) && <SourceVerification requestId={(verification || search.verification)!} />}
+        {error && <div role="alert" className="mb-5 space-y-2 text-sm leading-relaxed">
+          <p className="text-red-300">{error}</p>
+          {fallback && <button className="nf-btn-ghost" onClick={() => { setQuality('1080p'); void run(fallback.mode, fallback.scope, '1080p'); }}>Try 1080p</button>}
+          {error.includes('library folder') && <button className="nf-btn-ghost" onClick={() => { onClose(); useLibraryStore.getState().setSettingsOpen(true, 'library'); }}>Library settings</button>}
+          {!pickerOpen && <button className="nf-btn-ghost ml-2" onClick={openOptions}>Show options</button>}
+        </div>}
       </div>
       <div className="grid gap-6 md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] md:gap-8">
         <div className="min-w-0 space-y-4">
@@ -281,39 +331,56 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
       {detailError && <div role="alert" className="my-6 text-sm text-red-300">{detailError}<button className="nf-btn-ghost ml-3" onClick={() => setRetry((v) => v + 1)}>Retry</button></div>}
       {detail && !detail.imdbId && <p className="my-5 text-sm text-white/55">This title does not have an IMDb ID yet, so source matching is unavailable.</p>}
       {detail?.kind === 'tv' && <section className="mt-8 border-t border-white/10 pt-6">
-        <h2 className="text-xl font-semibold">Episodes</h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="mr-auto text-xl font-semibold">Episodes</h2>
+          <fieldset disabled={busy}>
+            <Dropdown value={season} options={seasonOptions} onChange={value => {
+              if (value !== season) { clear(); setWhole(false); setSeasonError(''); setPickedSeason(value); setPickedEpisode(null); }
+            }} ariaLabel="Choose season" />
+          </fieldset>
+          {seasonData && <button type="button" className="nf-btn-ghost text-sm disabled:opacity-50"
+            disabled={!complete || !detail.imdbId || busy || library.checking || downloading || !missing.length}
+            onClick={() => void run('download', pack, quality)}><Download className="h-4 w-4" />
+            {!missing.length && entries.length ? 'Season downloaded' : 'Download season'}</button>}
+        </div>
         {!seasonData && !seasonError && <p role="status" className="mt-4 text-sm text-white/50">Loading episodes…</p>}
-        {seasonError && <p role="alert" className="mt-4 text-sm text-red-300">{seasonError}<button className="ml-3 underline" onClick={() => setRetry((v) => v + 1)}>Retry</button></p>}
-        {seasonData && scope.kind === 'episode' && !episodeFound && pickedEpisode != null && <p className="mt-4 text-sm text-nf-secondary">Details for {selection} are unavailable. You can save this selection for later or choose another episode.</p>}
-        {scope.kind === 'season' && !scope.complete && <p className="mt-4 text-sm leading-relaxed text-white/55">A complete season could not be confirmed. Choose an episode for a quick action, or select a pack manually with Browse torrents.</p>}
-        {episode === 'season' && seasonData && <p className="mt-4 text-sm text-white/60">Season {season} · {seasonData.episodes.length} episodes{seasonData.complete ? ' · Complete season confirmed' : ''}</p>}
-        {visibleEpisodes.length > 0 && (
-          <ul role="list" aria-label={`Season ${season} episodes`} className="mt-5 divide-y divide-white/10">
-            {visibleEpisodes.map((entry) => {
-              const details = [date(entry.air_date), entry.runtime ? `${entry.runtime} min` : ''].filter(Boolean).join(' · ');
-              return (
-                <li key={entry.episode_number} className="flex items-start gap-5 py-4 first:pt-0 last:pb-0">
-                  {entry.still_path && <Artwork key={entry.still_path} src={entry.still_path} alt="" className="hidden aspect-video w-44 shrink-0 rounded-md md:block" />}
-                  <div className="min-w-0 flex-1">
-                    <h3 className="break-words font-semibold">{entry.episode_number}. {entry.title}</h3>
-                    {details && <p className="mt-1 text-xs text-white/40">{details}</p>}
-                    {entry.overview && <p className="mt-3 break-words text-sm leading-relaxed text-white/65">{entry.overview}</p>}
-                  </div>
-                  {episode === 'season' && <button type="button" disabled={busy} className="nf-btn-ghost shrink-0 text-sm"
-                    onClick={() => { setPickedEpisode(entry.episode_number); focusAndReveal(pickerButton.current); }}>
-                    Select episode {entry.episode_number}
-                  </button>}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        {seasonError && <p role="alert" className="mt-4 text-sm text-red-300">{seasonError}<button className="ml-3 underline" onClick={() => setRetry(v => v + 1)}>Retry</button></p>}
+        {seasonData && !entry && <p className="mt-4 text-sm text-nf-secondary">Details for {selection} are unavailable. You can save this selection or choose another episode.</p>}
+        {seasonData && !complete && <p className="mt-4 text-sm text-nf-secondary">We couldn’t verify a complete season pack. Choose an episode or browse manually in Options.</p>}
+        {downloading && <p className="mt-3 text-sm text-nf-secondary">A download is already in progress for this season.</p>}
+        {complete && !downloading && !!missing.length && missing.length < entries.length && <p className="mt-3 text-sm text-nf-secondary">Season downloads skip episodes already in your library.</p>}
+        <ul aria-label={'Season ' + season + ' episodes'} className="mt-4 divide-y divide-white/10">
+          {entries.map(e => {
+            const n = e.episode_number;
+            const copy = library.episode(season, n);
+            const future = !!e.air_date && e.air_date > today && !copy.target;
+            const status = copy.download ? (copy.download.paused ? 'Paused' : 'Downloading') + ' · ' + Math.floor(100 * copy.download.progress) + '%'
+              : copy.watched ? 'Watched' : copy.target ? copy.cached ? 'Cached' : 'In library' : '';
+            const facts = [date(e.air_date), e.runtime ? e.runtime + ' min' : '', status].filter(Boolean).join(' · ');
+            return <li key={n} className={`flex items-center gap-3 rounded-md py-4 pl-3 pr-2 ${episode === n ? 'bg-white/[0.065] shadow-[inset_3px_0_0_#e50914]' : 'hover:bg-white/[0.035]'}`}>
+              <button type="button" disabled={busy} aria-label={'Select episode ' + n} aria-pressed={episode === n}
+                onClick={() => selectEpisode(n)} className="flex min-w-0 flex-1 items-center gap-4 text-left">
+                <span className="relative hidden aspect-video w-36 shrink-0 overflow-hidden rounded-md sm:block">
+                  <Artwork src={e.still_path || detail.backdrop} alt="" className="h-full w-full" />
+                  {!!(copy.progress || copy.download) && <ProgressBar value={copy.download?.progress ?? copy.progress} tone={copy.download ? 'download' : 'red'} className="absolute inset-x-0 bottom-0" size="regular" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold">{n}. {e.title}</span>
+                  <span className="mt-1 block text-xs text-nf-secondary">{facts}</span>
+                  {e.overview && <span className="mt-2 line-clamp-2 text-sm leading-relaxed text-white/65">{e.overview}</span>}
+                </span>
+              </button>
+              {!future && (copy.download ? <button type="button" className="nf-btn-ghost text-xs" onClick={transfers}>View progress</button>
+                : (!copy.target || copy.cached) && <button type="button" disabled={busy || !detail.imdbId || library.checking} title={'Download episode ' + n}
+                  aria-label={'Download episode ' + n} className="rounded-full p-3 text-white/70 hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  onClick={() => { setPickedSeason(season); setPickedEpisode(n); setWhole(false); void run('download', { kind: 'episode', season, episode: n }, quality); }}><Download className="h-5 w-5" /></button>)}
+            </li>;
+          })}
+        </ul>
       </section>}
       {!!people.length && <section aria-label="Cast" className="mt-9"><h2 className="mb-5 text-lg font-semibold">Cast</h2><div className="grid grid-cols-3 gap-4 sm:grid-cols-4 md:grid-cols-5">
         {people.map((person) => <div key={person.id ?? person.name} className="min-w-0">{person.profile_path ? <Artwork src={person.profile_path} alt={person.name} className="aspect-[3/4] w-full rounded-lg" /> : <div className="flex aspect-[3/4] items-center justify-center rounded-lg bg-white/5"><UserRound className="h-12 w-12 text-white/20" /></div>}<p className="mt-2 truncate text-sm font-medium">{person.name}</p>{person.character && <p className="mt-1 truncate text-xs text-white/40">{person.character}</p>}</div>)}
       </div></section>}
     </div>
-  </CatalogDialog>
-    {browsing && !suspended && detail && <SourceBrowser item={detail} sourceUrl={sourceUrl} onBack={() => setBrowsing(false)} onSelected={onClose} />}
-  </>;
+  </CatalogDialog>;
 }

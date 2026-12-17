@@ -30,7 +30,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
           {item.poster && item.poster !== failedPoster
             ? <FadeImage key={item.poster} src={item.poster} onError={() => setFailedPoster(item.poster)} alt={item.title} className="h-full w-full" />
             : <Artwork src={item.backdrop} alt={item.title} fallbackTitle={item.title} className="h-full w-full" />}
-          {saved && <span className="absolute right-2 top-2 rounded bg-black/75 p-1.5" title="Saved in Browse"><Bookmark className="h-3.5 w-3.5 fill-current" /></span>}
+          {saved && <span className="absolute right-2 top-2 rounded bg-black/75 p-1.5" title="On your Watchlist"><Bookmark className="h-3.5 w-3.5 fill-current" /></span>}
           {inLibrary && <span className="absolute bottom-2 left-2 rounded bg-black/85 px-2 py-1 text-[10px] font-semibold">In your library</span>}
         </div>
         <h3 className="mt-3 truncate text-sm font-semibold">{item.title}</h3>

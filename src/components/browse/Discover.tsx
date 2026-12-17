@@ -229,7 +229,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
           <SegmentedControl<View> slide={false} ariaLabel="Browse view" size="sm" value={view}
             options={[{ label: 'Discover', value: 'discover' }, { label: 'Explore', value: 'explore' },
               { label: 'Your ratings', value: 'ratings' },
-              { label: 'Saved in Browse', value: 'saved', icon: <Bookmark aria-hidden="true" className="h-4 w-4" /> }]}
+              { label: 'Watchlist', value: 'saved', icon: <Bookmark aria-hidden="true" className="h-4 w-4" /> }]}
             onChange={(next) => { setView(next); setQuery(''); }} />
         </div>
         <button className="nf-btn-ghost text-sm" onClick={() => setSourceOpen(true)}><ShieldCheck className="h-4 w-4" />{settings.browse_source_url ? 'Source settings' : 'Add torrent source'}<Settings2 className="h-4 w-4" /></button>
@@ -240,7 +240,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
         <button className="nf-btn-red" onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'ratings')}>Connect TMDB</button>
       </div>}
       {visibleFeed && <div className="mb-7 flex min-h-[46px] flex-wrap items-center gap-4">
-        {ratings ? <p className="text-sm text-white/60">Open a title to change or remove your rating.</p> : savedOnly ? <p className="text-sm text-white/55">Movies and TV shows saved from Browse.</p> : kindControl}
+        {ratings ? <p className="text-sm text-white/60">Open a title to change or remove your rating.</p> : savedOnly ? <p className="text-sm text-white/55">Saved for later. These titles stay separate from My List in your library.</p> : kindControl}
         <SearchField className="ml-auto min-w-[220px]" inputClassName="w-60 scroll-mt-24" ariaLabel="Search titles to browse" value={query} onChange={setQuery} placeholder={ratings ? 'Search your ratings' : savedOnly ? 'Search saved titles' : kind === 'movie' ? 'Search movies' : 'Search TV shows'} />
       </div>}
       <motion.div key={view} variants={fade} initial="initial" animate="animate">
@@ -279,7 +279,7 @@ function VideoCatalog({ profileId, kind, kindControl }: { profileId: number; kin
         {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
         {visibleFeed && !loading && !stale && !error && !data.length && <div className="py-20 text-center text-white/50">
           {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
-          {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Browse to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
+          {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Add a title to your Watchlist to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
         </div>}
         {!home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
           feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
@@ -309,12 +309,12 @@ function SourceSettings({ onClose }: { onClose: () => void }) {
     } catch (e) { setError(errorMessage(e)); }
     finally { setSaving(false); }
   };
-  return <Modal title="Torrent source" onClose={onClose}>
-    <p className="mb-5 text-sm leading-relaxed text-white/60">Add your source website to search titles by IMDb ID. The browser session stays on this device.</p>
+  return <Modal title={source ? 'Source settings' : 'Connect a source'} onClose={onClose}>
+    <p className="mb-5 text-sm leading-relaxed text-white/60">Enter the HTTPS address of your supported torrent site. TruongFlix uses it to find copies when you play or download. Library playback works without a source.</p>
     <label className="mb-2 block text-sm" htmlFor="source-address">Website address</label>
     <input id="source-address" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-source.example" className="w-full rounded border border-white/20 bg-black/50 px-4 py-3 text-sm outline-none focus:border-white/60" />
-    <p className="mt-4 flex items-center gap-2 text-xs text-white/55"><ShieldCheck className="h-4 w-4" />Ad and popup blocking is enabled automatically.</p>
+    <p className="mt-4 flex items-center gap-2 text-xs text-white/55"><ShieldCheck className="h-4 w-4 shrink-0" />Only access content you have permission to use. Torrent peers can see your IP address. Play uses temporary storage and Download saves files to your library.</p>
     {error && <p role="alert" className="mt-4 text-sm text-red-300">{error}</p>}
-    <div className="mt-7 flex justify-end gap-3"><button className="nf-btn-ghost" onClick={onClose}>Cancel</button><button className="nf-btn-red" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save source'}</button></div>
+    <div className="mt-7 flex justify-end gap-3"><button className="nf-btn-ghost" onClick={onClose}>Cancel</button><button className="nf-btn-red" disabled={saving || (!source && !url.trim())} onClick={() => void save()}>{saving ? 'Saving…' : source ? 'Save source' : 'Connect source'}</button></div>
   </Modal>;
 }

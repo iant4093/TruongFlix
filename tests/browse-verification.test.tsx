@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import SourceVerification from '../src/components/browse/SourceVerification';
+import CatalogDialog from '../src/components/browse/CatalogDialog';
+import SourceBrowser from '../src/components/browse/SourceBrowser';
+import Dialog from '../src/components/common/Dialog';
+import { browseSource } from '../src/services/browse';
+import type { CatalogDetail } from '../src/types/browse';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('../src/services/browse', () => ({ browseSource: vi.fn() }));
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(invoke).mockResolvedValue(undefined);
@@ -30,4 +36,38 @@ it('offers a retry if the native panel cannot be displayed', async () => {
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   const shown = vi.mocked(invoke).mock.calls.filter(([, args]) => (args as { rect: unknown }).rect != null);
   expect(shown).toHaveLength(2);
+});
+
+it('keeps the manual browser within the title and hides native content under menus and dialogs', async () => {
+  vi.mocked(browseSource).mockResolvedValue({ requestId: 'manual', control: vi.fn(), close: vi.fn() });
+  const item = { title: 'Example', imdbId: 'tt1234567' } as CatalogDetail;
+  const closeTitle = vi.fn(), closeBrowser = vi.fn();
+  const title = (menu: boolean, overlay: boolean) => <>
+    <CatalogDialog title="Example" active onClose={closeTitle} onEscape={closeBrowser}>
+      <button aria-haspopup="listbox" aria-expanded={menu}>Season</button>
+      <SourceBrowser item={item} sourceUrl="https://example.org" onBack={closeBrowser} onSelected={vi.fn()} />
+    </CatalogDialog>
+    {overlay && <Dialog title="Confirm" priority={120} onClose={vi.fn()}>Review</Dialog>}
+  </>;
+  const view = render(title(false, false));
+  const expectPane = async (shown: boolean) => waitFor(() => expect(invoke).toHaveBeenLastCalledWith(
+    'source_browser_place', { requestId: 'manual', rect: shown ? expect.objectContaining({ y: 64, height: 336 }) : null },
+  ));
+  await expectPane(true);
+  expect(screen.getByRole('dialog', { name: 'Example' }).contains(screen.getByRole('region', { name: 'Browse torrents for Example' }))).toBe(true);
+  view.rerender(title(true, false));
+  await expectPane(false);
+  view.rerender(title(false, false));
+  await expectPane(true);
+  view.rerender(title(false, true));
+  await expectPane(false);
+  view.rerender(title(false, false));
+  await expectPane(true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(closeBrowser).toHaveBeenCalledOnce();
+  expect(closeTitle).not.toHaveBeenCalled();
+  const signal = vi.mocked(browseSource).mock.calls[0][3]?.signal;
+  view.unmount();
+  expect(signal?.aborted).toBe(true);
+  await expectPane(false);
 });

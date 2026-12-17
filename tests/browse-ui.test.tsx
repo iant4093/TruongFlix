@@ -111,22 +111,23 @@ it('opens a missing episode, compares that exact release scope and reopens the s
   fireEvent.click(screen.getByRole('button', { name: 'Season' }));
   fireEvent.click(screen.getByRole('option', { name: /Season 2/ }));
   fireEvent.click(await screen.findByRole('button', { name: /Find Season 2, Episode 5, Missing episode/ }));
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Compare releases' }) as HTMLButtonElement).disabled).toBe(false));
+  await screen.findByRole('button', { name: 'Select episode 5' });
   expect(screen.getByRole('button', { name: 'Choose season' }).textContent).toContain('Season 2');
-  expect(screen.getByRole('button', { name: 'Choose episode or entire season' }).textContent).toContain('Episode 5');
-  fireEvent.click(screen.getByRole('button', { name: 'Compare releases' }));
+  expect(screen.getByRole('button', { name: 'Select episode 5' }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
   fireEvent.click(screen.getByRole('button', { name: '4K' }));
+  await waitFor(() => expect(searchTorrentReleases).toHaveBeenCalled());
   expect(searchTorrentReleases).toHaveBeenCalledWith(expect.objectContaining({
     target: expect.objectContaining({ kind: 'episode', season: 2, episode: 5, quality: '4K' }),
   }));
-  const saveButton = screen.getByRole('button', { name: 'Save S02 · E05 to Browse' });
+  const saveButton = screen.getByRole('button', { name: 'Save S02 · E05 to Watchlist' });
   fireEvent.click(saveButton);
   await waitFor(() => expect(saveButton.getAttribute('aria-pressed')).toBe('true'));
   expect(persisted[0]?.selection).toEqual({ season: 2, episode: 5 });
   fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
-  fireEvent.click(screen.getByRole('button', { name: 'Saved in Browse' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-  expect(screen.getByRole('button', { name: 'Choose episode or entire season' }).textContent).toContain('Episode 5');
+  expect((await screen.findByRole('button', { name: 'Select episode 5' })).getAttribute('aria-pressed')).toBe('true');
 });
 
 it('uses the missing franchise movie’s TMDB ID rather than the open Library movie’s ID', async () => {
@@ -180,11 +181,11 @@ it('requires TMDB setup without requesting the catalog', () => {
 });
 it('uses the explicit selected episode and quality for a quick action', async () => {
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  fireEvent.click(screen.getByRole('button', { name: 'Choose episode or entire season' }));
-  fireEvent.click(screen.getByRole('option', { name: /Episode 2/ }));
-  fireEvent.click(screen.getByRole('button', { name: /Quick stream/ }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Stream 4K' }));
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Select episode 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  fireEvent.click(screen.getByRole('button', { name: '4K' }));
+  fireEvent.click(screen.getByRole('button', { name: /Play E2/ }));
   await waitFor(() => expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({ mode: 'stream', target: expect.objectContaining({ kind: 'episode', season: 1, episode: 2, quality: '4K' }) })));
 });
 
@@ -192,24 +193,22 @@ it('compares the selected quality and keeps the chosen release tied to its exact
   const release = { id: '17', imdbId: detail.imdbId, title: 'Example.S01E02.2160p.WEB', seeders: 320, size: '3 GB' };
   vi.mocked(searchTorrentReleases).mockResolvedValue([release]);
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  const episode = await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  fireEvent.click(episode);
-  fireEvent.click(screen.getByRole('option', { name: /Episode 2/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'Compare releases' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Select episode 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
   fireEvent.click(screen.getByRole('button', { name: '4K' }));
   const pick = await screen.findByRole('button', { name: `Download ${release.title}` });
   expect(searchTorrentReleases).toHaveBeenCalledWith(expect.objectContaining({
     target: expect.objectContaining({ kind: 'episode', season: 1, episode: 2, quality: '4K' }),
   }));
   expect(quickTorrent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Technical details' }));
   expect(screen.getByText(/320 reported seeds · 3 GB/)).toBeTruthy();
   fireEvent.click(pick);
   await waitFor(() => expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({
     release, mode: 'download', target: expect.objectContaining({ kind: 'episode', episode: 2, quality: '4K' }),
   })));
-  await waitFor(() => expect((episode as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(episode);
-  fireEvent.click(screen.getByRole('option', { name: /Episode 1/ }));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Select episode 1' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Select episode 1' }));
   expect(screen.queryByRole('button', { name: `Download ${release.title}` })).toBeNull();
 });
 
@@ -218,22 +217,22 @@ it('moves focus into the picker and restores it after canceling and closing', as
     signal.addEventListener('abort', () => reject(new DOMException('Canceled', 'AbortError')), { once: true });
   }));
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  const trigger = screen.getByRole('button', { name: 'Compare releases' });
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  const trigger = screen.getByRole('button', { name: 'Options' });
   trigger.focus();
   fireEvent.click(trigger);
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: '1080p' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Auto' })));
   const quality = screen.getByRole('button', { name: '4K' });
   fireEvent.click(quality);
   const cancel = screen.getByRole('button', { name: 'Cancel search' });
-  expect(document.activeElement).toBe(cancel);
+  await waitFor(() => expect(searchTorrentReleases).toHaveBeenCalled());
   fireEvent.click(cancel);
   await waitFor(() => expect(document.activeElement).toBe(quality));
-  fireEvent.click(screen.getByRole('button', { name: 'Close release picker' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close options' }));
   expect(document.activeElement).toBe(trigger);
 });
 
-it('smoothly reveals the new release results after the search finishes', async () => {
+it('keeps the quality controls in view as comparison results arrive', async () => {
   const release = { id: '18', imdbId: detail.imdbId, title: 'Example.S01E01.1080p.WEB', seeders: 42, size: '2 GB' };
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
   const scroll = vi.fn(function (this: HTMLElement, options: ScrollIntoViewOptions) {
@@ -243,8 +242,8 @@ it('smoothly reveals the new release results after the search finishes', async (
   try {
     vi.mocked(searchTorrentReleases).mockResolvedValue([release]);
     render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-    await screen.findByRole('button', { name: 'Choose episode or entire season' });
-    fireEvent.click(screen.getByRole('button', { name: 'Compare releases' }));
+    await screen.findByRole('button', { name: 'Select episode 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
     fireEvent.click(screen.getByRole('button', { name: '1080p' }));
     const download = await screen.findByRole('button', { name: `Download ${release.title}` });
     const revealed = scroll.mock.results.at(-1)?.value;
@@ -258,14 +257,10 @@ it('smoothly reveals the new release results after the search finishes', async (
 
 it('lists every episode for Entire season while keeping the quick action scoped to the pack', async () => {
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  const picker = await screen.findByRole('button', { name: 'Choose episode or entire season' });
+  await screen.findByRole('button', { name: 'Select episode 1' });
   const episodes = within(screen.getByRole('list', { name: 'Season 1 episodes' }));
-  expect(episodes.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['1. Episode 1']);
-  fireEvent.click(picker);
-  fireEvent.click(screen.getByRole('option', { name: /Entire season/ }));
-  expect(episodes.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['1. Episode 1', '2. Episode 2']);
-  fireEvent.click(screen.getByRole('button', { name: /Quick stream/ }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Download 1080p' }));
+  expect(episodes.getAllByRole('listitem')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Download season' }));
   expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({
     mode: 'download',
     target: expect.objectContaining({ kind: 'season', season: 1, expected: [1, 2], complete: true, quality: '1080p' }),
@@ -274,55 +269,38 @@ it('lists every episode for Entire season while keeping the quick action scoped 
 it('disables automatic season actions when completeness is uncertain', async () => {
   vi.mocked(tmdb.getCatalogSeason).mockResolvedValue({ complete: false, episodes: [] });
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  fireEvent.click(screen.getByRole('button', { name: 'Choose episode or entire season' }));
-  fireEvent.click(screen.getByRole('option', { name: /Entire season/ }));
-  expect((screen.getByRole('button', { name: /Quick stream/ }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole('button', { name: 'Browse torrents' }) as HTMLButtonElement).disabled).toBe(false);
+  expect((await screen.findByRole('button', { name: 'Download season' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  expect((screen.getByRole('button', { name: 'Browse torrents manually' }) as HTMLButtonElement).disabled).toBe(false);
 });
 it('cancels a quick search when the title closes', async () => {
   let signal: AbortSignal | undefined;
   vi.mocked(quickTorrent).mockImplementation((opts) => { signal = opts.signal; return new Promise(() => {}); });
   const view = render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  fireEvent.click(screen.getByRole('button', { name: /Quick stream/ }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Stream 1080p' }));
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  fireEvent.click(screen.getByRole('button', { name: /Play E1/ }));
   await waitFor(() => expect(signal).toBeTruthy());
   act(() => view.unmount());
   expect(signal!.aborted).toBe(true);
 });
 
-it('places quick actions above a low trigger outside the scrolling title dialog', async () => {
-  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-    x: 20, y: 700, top: 700, bottom: 744, left: 20, right: 320, width: 300, height: 44, toJSON: () => ({}),
-  });
-  try {
-    render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-    await screen.findByRole('button', { name: 'Choose episode or entire season' });
-    fireEvent.click(screen.getByRole('button', { name: /Quick stream/ }));
-    const menu = screen.getByRole('menu', { name: 'Quick torrent actions' });
-    expect(menu.parentElement).toBe(document.body);
-    expect(menu.style.bottom).toBe(`${window.innerHeight - 700 + 4}px`);
-    expect(menu.style.top).toBe('');
-    expect(screen.getAllByRole('menuitem')).toHaveLength(4);
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('menu')).toBeNull();
-    expect(screen.getByRole('dialog')).toBeTruthy();
-  } finally { bounds.mockRestore(); }
+it('downloads the chosen row directly without changing to the first episode', async () => {
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Download episode 2' }));
+  expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({ autoQuality: true, mode: 'download', target: expect.objectContaining({ episode: 2 }) }));
 });
 
 it('retains the episode selection while its dialog is suspended for source settings', async () => {
   const close = vi.fn();
   const view = render(<CatalogTitle item={item} onClose={close} onSource={vi.fn()} />);
-  await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  fireEvent.click(screen.getByRole('button', { name: 'Choose episode or entire season' }));
-  fireEvent.click(screen.getByRole('option', { name: /Episode 2/ }));
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Select episode 2' }));
   view.rerender(<CatalogTitle item={item} onClose={close} onSource={vi.fn()} suspended />);
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(close).not.toHaveBeenCalled();
   view.rerender(<CatalogTitle item={item} onClose={close} onSource={vi.fn()} />);
-  expect(screen.getByRole('button', { name: 'Choose episode or entire season' }).textContent).toContain('Episode 2');
+  expect(screen.getByRole('button', { name: 'Select episode 2' }).getAttribute('aria-pressed')).toBe('true');
 });
 
 it('suspends Browse when the profile selector is open', () => {
@@ -392,23 +370,23 @@ it('browses torrents inside the app and restores the selected episode and scroll
   const control = vi.fn().mockResolvedValue(undefined);
   vi.mocked(browseSource).mockResolvedValue({ requestId: 'manual-fixture', control, close: vi.fn() });
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
-  await screen.findByRole('button', { name: 'Choose episode or entire season' });
-  fireEvent.click(screen.getByRole('button', { name: 'Choose episode or entire season' }));
-  fireEvent.click(screen.getByRole('option', { name: /Episode 2/ }));
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Select episode 2' }));
   const backdrop = screen.getByRole('dialog', { name: 'Example' }).closest<HTMLElement>('[data-catalog-scroll]')!;
   backdrop.scrollTop = 260;
   fireEvent.scroll(backdrop);
-  fireEvent.click(screen.getByRole('button', { name: 'Browse torrents' }));
-  await screen.findByRole('dialog', { name: 'Browse torrents for Example' });
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Browse torrents manually' }));
+  await screen.findByRole('region', { name: 'Browse torrents for Example' });
   await waitFor(() => expect((screen.getByRole('button', { name: 'Reload source' }) as HTMLButtonElement).disabled).toBe(false));
   for (const name of ['Back one page', 'Forward one page', 'Reload source']) fireEvent.click(screen.getByRole('button', { name }));
   expect(control.mock.calls.map(([action]) => action)).toEqual(['back', 'forward', 'reload']);
   const signal = vi.mocked(browseSource).mock.calls[0][3]!.signal!;
-  fireEvent.click(screen.getByRole('button', { name: 'Back to title' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close torrent browser' }));
   expect(signal.aborted).toBe(true);
-  expect(screen.getByRole('button', { name: 'Choose episode or entire season' }).textContent).toContain('Episode 2');
+  expect(screen.getByRole('button', { name: 'Select episode 2' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByRole('dialog', { name: 'Example' }).closest<HTMLElement>('[data-catalog-scroll]')?.scrollTop).toBe(260);
-  expect(screen.queryByRole('dialog', { name: 'Browse torrents for Example' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Browse torrents for Example' })).toBeNull();
 });
 
 it('closes a late source session after the embedded browser was already dismissed', async () => {
@@ -447,12 +425,12 @@ it('keeps saved Browse titles across visits and profiles without changing librar
   useLibraryStore.setState({ items: [libraryItem] });
 
   const first = render(<Discover />);
-  fireEvent.click(screen.getByRole('button', { name: 'Saved in Browse' }));
-  await screen.findByText('Save a title from Browse to find it here.');
+  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
+  await screen.findByText('Add a title to your Watchlist to find it here.');
   expect(screen.queryByRole('button', { name: 'View Example' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-  const saveButton = screen.getByRole('button', { name: 'Save to Browse' });
+  const saveButton = screen.getByRole('button', { name: 'Save to Watchlist' });
   fireEvent.click(saveButton);
   await waitFor(() => expect(saveButton.getAttribute('aria-pressed')).toBe('true'));
   expect(setSavedBrowseTitle).toHaveBeenCalledWith(1, expect.objectContaining({ id: item.id, kind: 'tv' }), true);
@@ -460,19 +438,19 @@ it('keeps saved Browse titles across visits and profiles without changing librar
 
   useLibraryStore.setState((state) => ({ settings: { ...state.settings, tmdb_api_key: '' } }));
   render(<Discover />);
-  fireEvent.click(screen.getByRole('button', { name: 'Saved in Browse' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
   await screen.findByRole('button', { name: 'View Example' });
 
   const originalProfile = useLibraryStore.getState().activeProfile!;
   act(() => useLibraryStore.setState({ activeProfile: { ...originalProfile, id: 2 } }));
-  fireEvent.click(screen.getByRole('button', { name: 'Saved in Browse' }));
-  await screen.findByText('Save a title from Browse to find it here.');
+  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
+  await screen.findByText('Add a title to your Watchlist to find it here.');
   expect(screen.queryByRole('button', { name: 'View Example' })).toBeNull();
 
   act(() => useLibraryStore.setState({ activeProfile: originalProfile }));
-  fireEvent.click(screen.getByRole('button', { name: 'Saved in Browse' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-  const removeButton = screen.getByRole('button', { name: 'Save to Browse' });
+  const removeButton = screen.getByRole('button', { name: 'Save to Watchlist' });
   expect(removeButton.getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(removeButton);
   await waitFor(() => expect(removeButton.getAttribute('aria-pressed')).toBe('false'));
@@ -493,12 +471,12 @@ it('loads the saved list after a save that was pending when Browse closed', asyn
   try {
     const first = render(<Discover />);
     fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save to Browse' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save to Watchlist' }));
     expect(setSavedBrowseTitle).toHaveBeenCalledOnce();
     first.unmount();
 
     render(<Discover />);
-    fireEvent.click(screen.getByRole('button', { name: 'Saved in Browse' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
     await act(async () => {});
     await act(async () => completeSave());
     expect(await screen.findByRole('button', { name: 'View Example' })).toBeTruthy();
@@ -568,4 +546,81 @@ it('keeps the version selector open after the title actions menu closes', async 
   expect(screen.getByRole('dialog', { name: 'Choose versions to delete' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(document.activeElement).toBe(more);
+});
+
+it('resumes an accessible episode without a source and offers downloading for a gap in the same show', async () => {
+  const player = await import('../src/services/player');
+  const play = vi.spyOn(player, 'play').mockResolvedValue(undefined);
+  const watched = { id: 72, series_id: 40, season_number: 1, episode_number: 2, progress_seconds: 120, duration_seconds: 300,
+    last_watched_at: '2025-04-03', file_path: '/shows/example.mkv', title: 'Episode 2' } as EpisodeRow;
+  useLibraryStore.setState(s => ({ items: [librarySeries], episodesBySeries: new Map([[40, [watched]]]),
+    settings: { ...s.settings, browse_source_url: '' } }));
+  vi.mocked(invoke).mockResolvedValue([true]);
+  const setup = vi.fn();
+  try {
+    render(<CatalogTitle item={item} onClose={vi.fn()} onSource={setup} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume E2' }));
+    expect(play).toHaveBeenCalledWith(expect.objectContaining({ id: 72, startTime: 120 }), expect.any(Function));
+    expect(setup).not.toHaveBeenCalled();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Select episode 1' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Select episode 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    expect(setup).toHaveBeenCalledOnce();
+    expect(quickTorrent).not.toHaveBeenCalled();
+  } finally { play.mockRestore(); }
+});
+
+it('ignores late comparison results after switching episodes', async () => {
+  let finish!: (rows: Awaited<ReturnType<typeof searchTorrentReleases>>) => void;
+  vi.mocked(searchTorrentReleases).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue([]);
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  await waitFor(() => expect(searchTorrentReleases).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'Select episode 2' }));
+  expect(vi.mocked(searchTorrentReleases).mock.calls[0][0].signal.aborted).toBe(true);
+  await act(async () => finish([{ title: 'Late.E01.1080p', id: '1', imdbId: detail.imdbId, seeders: 12, size: '1 GB' }]));
+  expect(screen.queryByRole('button', { name: 'Download Late.E01.1080p' })).toBeNull();
+  await waitFor(() => expect(searchTorrentReleases).toHaveBeenLastCalledWith(expect.objectContaining({ target: expect.objectContaining({ episode: 2 }) })));
+});
+
+it('defaults to the missing episode after a watched one and does not play an unrelated local file', async () => {
+  const episodes = [1, 3].map(n => ({ id: n, series_id: 40, season_number: 1, episode_number: n,
+    watched: n === 1 ? 1 : 0, file_path: '/shows/e' + n, last_watched_at: n === 1 ? '2025-04-03' : null } as EpisodeRow));
+  useLibraryStore.setState({ items: [librarySeries], episodesBySeries: new Map([[40, episodes]]) });
+  vi.mocked(invoke).mockResolvedValue([true, true]);
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Play E2' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Play E2' }));
+  expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({ mode: 'stream', autoQuality: true,
+    target: expect.objectContaining({ episode: 2, season: 1 }) }));
+});
+
+it('keeps upcoming movies on the Watchlist without starting a source lookup', async () => {
+  const upcoming = { ...detail, kind: 'movie' as const, seasons: [], releaseDate: '2099-12-01' };
+  vi.mocked(tmdb.getCatalogDetail).mockResolvedValue(upcoming);
+  const onToggle = vi.fn();
+  render(<CatalogTitle item={upcoming} save={{ pending: false, isSaved: () => false, onToggle }} onClose={vi.fn()} onSource={vi.fn()} />);
+  await screen.findByText(/Coming .*2099/);
+  expect(screen.queryByRole('button', { name: 'Play' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Save to Watchlist' }));
+  expect(onToggle).toHaveBeenCalledOnce();
+  expect(searchTorrentReleases).not.toHaveBeenCalled();
+});
+
+it('continues the requested episode download after connecting a source', async () => {
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, browse_source_url: '' } }));
+  const setup = vi.fn();
+  const title = (suspended: boolean) => <CatalogTitle item={item} onClose={vi.fn()} onSource={setup} suspended={suspended} />;
+  const view = render(title(false));
+  fireEvent.click(await screen.findByRole('button', { name: 'Download episode 2' }));
+  expect(setup).toHaveBeenCalledOnce();
+  view.rerender(title(true));
+  act(() => useLibraryStore.setState(s => ({ settings: { ...s.settings, browse_source_url: 'https://source.example' } })));
+  expect(quickTorrent).not.toHaveBeenCalled();
+  view.rerender(title(false));
+  await waitFor(() => expect(quickTorrent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    mode: 'download', target: expect.objectContaining({ episode: 2 }), sourceUrl: 'https://source.example',
+  })));
 });

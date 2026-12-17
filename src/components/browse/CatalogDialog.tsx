@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import Dialog from '../common/Dialog';
 
-export default function CatalogDialog({ title, onClose, active, children }: {
-  title: string; onClose: () => void; active: boolean; children: ReactNode;
+export default function CatalogDialog({ title, onClose, onEscape, active, children }: {
+  title: string; onClose: () => void; onEscape?: () => void; active: boolean; children: ReactNode;
 }) {
   const backdrop = useRef<HTMLDivElement>(null);
   const scrollTop = useRef(0);
@@ -14,6 +14,7 @@ export default function CatalogDialog({ title, onClose, active, children }: {
     <Dialog
       label={title}
       onClose={onClose}
+      onEscape={onEscape}
       open={active}
       priority={100}
       size="xl"
