@@ -1,3 +1,4 @@
+import { titleMatches } from '../../lib/titleMatches';
 import { useScoreFilter } from '../../hooks/usePublicScores';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -139,13 +140,17 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const [score, setScore] = useSectionState('criticFilter', '');
   const scoring = settings.public_scores && view === 'explore' && !!score;
   const { matches: scored, checking, missing } = useScoreFilter(explore, scoring ? score : '');
+  const [expandedSearch, expandSearch] = useState('');
+  const ranked = view === 'explore' && searching && !feed.stale ? titleMatches(query, scored) : null;
+  const collapsed = !!ranked?.other.length && expandedSearch !== normalizedQuery;
+  const results = ranked?.best ? [ranked.best, ...ranked.related, ...(collapsed ? [] : ranked.other)] : scored;
   const matches = (title: string) => title.toLocaleLowerCase().includes(normalizedQuery);
   const saved = (savedTitles ?? []).filter(i => matches(i.title) && (listFilter === 'all' || listFilter === i.kind ||
     (listFilter === 'local' && ownedByTmdb.has(titleKey(i)))));
   const other = savedOnly ? items.filter(i => i.myList && matches(i.title) && (listFilter === 'all' || listFilter === 'local' || listFilter === i.kind)
     && (!i.tmdbId || !isSaved({ id: i.tmdbId, kind: i.kind } as SearchResult))) : [];
   const data: SavedBrowseTitle[] = ratings ? feedback.map(f => f.item).filter(i => matches(i.title))
-    : savedOnly ? saved : home ? picks : scored;
+    : savedOnly ? saved : home ? picks : results;
   const loading = ratings ? false : savedOnly ? savedTitles === null && !savedError : home ? discovery.loading : feed.loading;
   const stale = !home && !collection && feed.stale;
   const error = ratings ? ratingsError : savedOnly ? savedError : home ? discovery.failed ? 'Could not refresh recommendations.' : '' : feed.error;
@@ -157,13 +162,13 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   }, [browseEntry, kind]);
   useEffect(() => {
     const target = sentinel.current;
-    if (scoring || !target || typeof IntersectionObserver === 'undefined' || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
+    if (collapsed || scoring || !target || typeof IntersectionObserver === 'undefined' || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) feed.loadMore();
     }, { rootMargin: '0px 0px 320px 0px' });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [scoring, home, collection, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
+  }, [collapsed, scoring, home, collection, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
   useEffect(() => () => cancelSourceBrowser(), []);
 
   const visibleFeed = collection || canDiscover;
@@ -259,7 +264,11 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
           {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
           {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Home or Library to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
         </div>}
-        {!home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
+        {!!ranked?.other.length && <button className="nf-btn-ghost mx-auto my-6 flex" aria-expanded={!collapsed}
+          onClick={() => expandSearch(collapsed ? normalizedQuery : '')}>
+          {collapsed ? 'Show other results' : 'Hide other results'}
+        </button>}
+        {!collapsed && !home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
           scoring || feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
             ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" disabled={checking} onClick={feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
             : <div ref={sentinel} aria-hidden="true" className="h-1" />

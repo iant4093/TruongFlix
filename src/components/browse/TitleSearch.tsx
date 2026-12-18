@@ -1,3 +1,4 @@
+import { titleMatches } from '../../lib/titleMatches';
 import { useMemo, useState } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useLibrarySearch } from '../home/Browse';
@@ -32,25 +33,49 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
     }
     return [...byKey.values()];
   }, [matches, movies.items, shows.items, movies.stale, shows.stale, owned]);
-  const heading = 'nf-row-title mb-3';
+  const [expanded, setExpanded] = useState('');
+  const showOther = expanded === query;
+  const result = useMemo(() => titleMatches(query, [
+    ...(!movies.stale ? movies.items : []), ...(!shows.stale ? shows.items : []),
+  ]), [movies.items, movies.stale, shows.items, shows.stale, query]);
+  const { best } = result;
+  const bestCopy = best && owned.get(titleKey(best));
+  const localHits = bestCopy ? local.filter(i => i !== bestCopy) : local;
+  const remote = result.related.filter(i => !owned.has(titleKey(i)));
+  const other = result.other.filter(i => !owned.has(titleKey(i)));
+  const heading = 'mb-4 text-xl font-semibold tracking-tight';
   const feeds = [movies, shows];
   const loading = !!api && feeds.some(f => f.loading);
-  return <div className="space-y-9 px-[4%] pb-20 pt-7">
-    {!!local.length && <section><h2 className={heading}>In Library</h2>
-      <PosterGrid landscape items={local} itemKey={i => i.key} renderItem={i => <MediaCard item={i} />} /></section>}
-    {!!api && feeds.map((feed, index) => {
-      const items = feed.stale ? [] : feed.items.filter(i => !owned.has(titleKey(i)));
-      const more = feed.page > 0 && feed.page < feed.pages;
-      if (!items.length && !feed.error && !more) return null;
-      return <section key={index}>
-        <h2 className={heading}>{index ? 'TV shows' : 'Movies'}</h2>
-        <PosterGrid landscape items={items} itemKey={titleKey} renderItem={item =>
-          <CatalogCard item={item} inLibrary={false} saved={isSaved(item)} actions={actions}
-            meta={[item.year, item.genres?.[0]].filter(Boolean).join(' · ')} />} />
-        {feed.error ? <div role="alert" className="mt-4 text-sm text-nf-secondary">{feed.error} <button onClick={feed.retry} className="nf-btn-ghost">Retry</button></div>
-          : more && <button className="nf-btn-ghost mt-5" disabled={feed.loading} onClick={feed.loadMore}>More {index ? 'TV shows' : 'movies'}</button>}
-      </section>;
-    })}
+  const renderCard = (item: SearchResult) => <CatalogCard item={item} inLibrary={false} saved={isSaved(item)} actions={actions}
+    meta={[item.year, item.genres?.[0]].filter(Boolean).join(' · ')} />;
+  const grid = (items: SearchResult[]) => <PosterGrid landscape items={items} itemKey={titleKey} renderItem={item =>
+    <div>{renderCard(item)}<p className="mt-2 truncate text-xs text-white/60">
+      {[item.kind === 'movie' ? 'Movie' : 'TV show', item.year, item.genres?.[0]].filter(Boolean).join(' · ')}
+    </p></div>} />;
+  return <div className="space-y-8 px-[4%] pb-20 pt-6">
+    {best && <section key={titleKey(best)} className="tf-enter">
+      <h2 className={heading}>Top match</h2>
+      <div className="flex max-w-5xl items-center gap-7">
+        <div className="w-[38%] max-w-[380px] shrink-0">{bestCopy ? <MediaCard item={bestCopy} /> : renderCard(best)}</div>
+        <div className="min-w-0">
+          <h3 className="line-clamp-2 text-2xl font-bold tracking-tight">{best.title}</h3>
+          <p className="mt-1 text-sm text-nf-secondary">{[bestCopy && 'In Library', best.kind === 'movie' ? 'Movie' : 'TV show', best.year, best.genres?.[0]].filter(Boolean).join(' · ')}</p>
+          {best.overview && <p className="mt-3 line-clamp-2 text-sm leading-relaxed text-white/80">{best.overview}</p>}
+          <button type="button" className="nf-btn-ghost mt-4" onClick={() => bestCopy ? useLibraryStore.getState().openDetail(bestCopy.key) : select(best)}>View details</button>
+        </div>
+      </div>
+    </section>}
+    {!!localHits.length && <section><h2 className={heading}>In Library</h2>
+      <PosterGrid landscape items={localHits} itemKey={i => i.key} renderItem={i => <MediaCard item={i} />} /></section>}
+    {!!api && !!remote.length && <section><h2 className={heading}>{best ? 'Related titles' : 'Movies & TV'}</h2>{grid(remote)}</section>}
+    {!!other.length && <section>
+      <button type="button" aria-expanded={showOther} className="mb-4 text-sm font-semibold text-white/65 hover:text-white"
+        onClick={() => setExpanded(showOther ? '' : query)}>{showOther ? 'Hide' : 'Show'} {other.length} other {other.length === 1 ? 'result' : 'results'}</button>
+      {showOther && grid(other)}
+    </section>}
+    {!!api && feeds.map((feed, index) => feed.error ?
+      <div key={index} role="alert" className="text-sm text-nf-secondary">{feed.error} <button onClick={feed.retry} className="nf-btn-ghost">Retry</button></div>
+      : !feed.stale && feed.page > 0 && feed.page < feed.pages && <button key={index} className="nf-btn-ghost mr-2" disabled={feed.loading} onClick={feed.loadMore}>More {index ? 'TV shows' : 'movies'}</button>)}
     {loading && <p role="status" className="text-nf-secondary">Searching…</p>}
     {!loading && !local.length && (!api || feeds.every(f => !f.items.length && !f.error)) &&
       <p className="py-12 text-center text-nf-secondary">No matching titles for “{query}”.</p>}

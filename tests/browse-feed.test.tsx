@@ -114,8 +114,10 @@ it('keeps Explore filters during search and allows paging past a filtered-out pa
     ({ items: query && page === 1 ? [] : [title(page ?? 1)], pages: 2 }));
   render(<Discover />);
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
   fireEvent.click(screen.getByRole('button', { name: 'Original language' }));
   fireEvent.click(await screen.findByRole('option', { name: 'French' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
   fireEvent.click(screen.getByRole('button', { name: 'Search titles to browse' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Paris' } });
   fireEvent.click(await screen.findByRole('button', { name: 'Search more titles' }));
@@ -184,8 +186,10 @@ it('filters Explore by Letterboxd without paging through the catalog or treating
   render(<Discover />);
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 754' });
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
   fireEvent.click(screen.getByRole('button', { name: 'Minimum critic score' }));
   fireEvent.click(screen.getByRole('option', { name: 'Letterboxd ≥ 4' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
   await screen.findByText('1 with no available score');
   expect(screen.queryByRole('button', { name: 'View Title 754' })).toBeNull();
   expect(screen.getByRole('button', { name: 'View Title 753' })).toBeTruthy();
