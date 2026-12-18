@@ -520,12 +520,13 @@ fn video_filter(mode: Convert, w: u32, h: u32) -> String {
             "lavfi=[libplacebo={}apply_dolbyvision=1:tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p]",
             if w > 0 { format!("{}:", size("")) } else { String::new() }
         ),
-        // The Mac bundle uses FFmpeg 9 without zscale. Perceptual mapping
-        // compresses HDR highlights instead of clipping them at SDR white.
-        Convert::Filters if cfg!(target_os = "macos") => format!(
-            "lavfi=[scale={}flags=bilinear:intent=perceptual:out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p]",
-            if w > 0 { format!("{}:", size("")) } else { String::new() }
-        ),
+        // A single scale with intent=perceptual maps the full input before resizing.
+        // Keep 10-bit P010 from VideoToolbox or D3D11 through the resize, then map only the
+        // output pixels to SDR. Full-size conversions need no intermediate step.
+        Convert::Filters if cfg!(any(target_os = "macos", windows)) => {
+            let resize = if w > 0 { format!("scale=w={w}:h={h}:flags=bilinear,format=p010le,") } else { String::new() };
+            format!("lavfi=[{resize}scale=flags=bilinear:intent=perceptual:out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p]")
+        }
         Convert::Filters => format!(
             "lavfi=[zscale={}t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]",
             if w > 0 { format!("{}:f=bilinear:", size("")) } else { String::new() }
@@ -1599,9 +1600,9 @@ fn candidate_encoders() -> &'static [&'static str] {
         &["h264_videotoolbox", "libx264"]
     } else if cfg!(windows) {
         // shinchiro's Windows libmpv ships GPU & Media Foundation H.264 encoders (no libx264).
-        &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
+        &["h264_nvenc", "h264_qsv", "h264_amf", "h264_d3d12va", "h264_mf", "libx264"]
     } else {
-        &["libx264", "h264_vaapi", "h264_nvenc"]
+        &["h264_nvenc", "h264_qsv", "h264_vaapi", "libx264"]
     }
 }
 
@@ -1625,9 +1626,9 @@ fn ovcopts_for(encoder: &str, gop: u32, bitrate: u32, maxrate: u32) -> String {
 /// Only used once a test encode shows this computer's driver accepts them.
 fn speed_opts(encoder: &str) -> &'static str {
     match encoder {
-        "h264_nvenc" => ",preset=p2",
-        "h264_qsv" => ",preset=veryfast",
-        "h264_amf" => ",quality=speed",
+        "h264_nvenc" => ",preset=p2,rc-lookahead=0,bf=0",
+        "h264_qsv" => ",preset=veryfast,async_depth=2,bf=0",
+        "h264_amf" => ",quality=speed,bf=0",
         "h264_videotoolbox" => ",realtime=1",
         _ => "",
     }
@@ -1688,8 +1689,10 @@ fn pick_encoder() -> Result<&'static str, String> {
         return Ok(enc);
     }
     for &cand in candidate_encoders() {
-        if test_encoder(cand, "") {
-            let fast = !speed_opts(cand).is_empty() && test_encoder(cand, speed_opts(cand));
+        // Probe the exact low-latency configuration first. A working hardware
+        // encoder only needs one cold start. Older drivers may require defaults.
+        let fast = !speed_opts(cand).is_empty() && test_encoder(cand, speed_opts(cand));
+        if fast || test_encoder(cand, "") {
             ENCODER_FAST.store(fast, Ordering::Relaxed);
             let mut guard = ENCODER.lock().unwrap();
             *guard = Some(cand);
@@ -2154,6 +2157,10 @@ fn run_encode(
         let mut ovcopts = ovcopts_for(enc, gop, bitrate, peak);
         if ENCODER_FAST.load(Ordering::Relaxed) {
             ovcopts.push_str(speed_opts(enc));
+        }
+        // VideoToolbox otherwise omits the transfer and primaries in the H.264 bitstream.
+        if enc == "h264_videotoolbox" && mode != Convert::Plain {
+            ovcopts.push_str(",color_primaries=bt709,color_trc=bt709,colorspace=bt709");
         }
         let out = match output {
             Output::Hls(..) => &m3u8,
@@ -3204,13 +3211,35 @@ mod tests {
         assert!(graph.contains("color_trc=bt709"));
     }
 
+    // Exercise the bundled FFmpeg filters without requiring an installed GPU driver.
+    // libmpv can silently disable an unsupported filter and still write a valid PNG.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn bundled_hdr_conversion_outputs_requested_size() {
+        if !cfg!(windows) && std::env::var_os("TRUONGFLIX_LIBMPV").is_none() {
+            return;
+        }
+        let file = std::env::temp_dir().join(format!("tf-hdr-{}.png", random_token()));
+        let out = file.to_string_lossy();
+        let vf = video_filter(Convert::Filters, 320, 180);
+        let core = Core::new(&[("o", &out), ("ovc", "png"), ("of", "image2"), ("frames", "1"),
+            ("vf", &vf), ("aid", "no"), ("sid", "no"), ("keep-open", "no")]).unwrap();
+        let source = "av://lavfi:testsrc2=size=640x360:rate=24:duration=1,format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+        core.api.command(core.h, &["loadfile", source, "replace"]).unwrap();
+        assert!(core.wait_for(&[mpv::EVENT_END_FILE], Duration::from_secs(30)).is_some());
+        drop(core);
+        let png = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(&png[16..24], &[0, 0, 1, 64, 0, 0, 0, 180]);
+    }
+
     #[test]
     fn filters_shrink_before_tone_mapping() {
         assert_eq!(video_filter(Convert::Plain, 1280, 720), "scale=1280:720:flags=bilinear,format=yuv420p");
         assert_eq!(video_filter(Convert::Plain, 0, 0), "format=yuv420p");
         let hdr = video_filter(Convert::Filters, 1920, 1080);
-        if cfg!(target_os = "macos") {
-            assert!(hdr.starts_with("lavfi=[scale=w=1920:h=1080:flags=bilinear:intent=perceptual:"), "{hdr}");
+        if cfg!(any(target_os = "macos", windows)) {
+            assert!(hdr.starts_with("lavfi=[scale=w=1920:h=1080:flags=bilinear,format=p010le,scale=flags=bilinear:intent=perceptual:"), "{hdr}");
             assert!(hdr.contains("out_transfer=bt709:out_color_matrix=bt709"), "{hdr}");
             assert!(video_filter(Convert::Filters, 0, 0).starts_with("lavfi=[scale=flags="));
         } else {
@@ -3218,7 +3247,7 @@ mod tests {
             assert!(hdr.ends_with("zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"), "{hdr}");
             assert!(video_filter(Convert::Filters, 0, 0).starts_with("lavfi=[zscale=t=linear:npl=100,"));
         }
-        assert_eq!(speed_opts("h264_nvenc"), ",preset=p2");
+        assert_eq!(speed_opts("h264_nvenc"), ",preset=p2,rc-lookahead=0,bf=0");
         assert_eq!(speed_opts("libx264"), "");
     }
 

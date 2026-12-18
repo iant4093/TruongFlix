@@ -121,6 +121,15 @@ export default function RemotePlayer({
   const [error, setError] = useState('');
   const [controls, setControls] = useState(true);
   const [ended, setEnded] = useState(false);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!loading || error || offline || stream?.mode !== 'hls') return;
+    const timer = setTimeout(() => setSlow(true), 7000);
+    return () => clearTimeout(timer);
+  }, [loading, error, offline, stream?.token]);
+  const lower = slow && stream?.qualities.find(o => Number(o.res) <= 720 &&
+    Number(o.res) < Number(stream.quality.res === 'original' ? stream.qualities.find(q => q.res !== 'original')?.res : stream.quality.res));
   const [panel, setPanel] = useState<Panel>(null);
   // The open menu, kept for a moment after it closes so it can animate out.
   const menu = useLeaving(panel, 220);
@@ -694,10 +703,10 @@ export default function RemotePlayer({
   };
 
   /** Restarts the stream at the current time in another quality, and remembers the choice. */
-  const changeQuality = async (q: Quality) => {
+  const changeQuality = async (q: Quality, remember = true) => {
     if (!stream || offline) return;
     qualityRef.current = q;
-    saveQuality(q);
+    if (remember) saveQuality(q);
     if (!loadBusy.current && stream.quality.res === q.res && (q.res === 'original' || stream.quality.level === q.level)) return;
     const choice = choiceRef.current ?? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle };
     const cur = switchPosition();
@@ -1019,8 +1028,12 @@ export default function RemotePlayer({
         </button>
       )}
       {loading && !error && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4">
           <Loader2 className="h-12 w-12 animate-spin text-nf-red" />
+          {lower && !panel && !loadBusy.current && <button className="pointer-events-auto relative z-20 rounded-full bg-white px-5 py-3 font-bold text-black"
+            onClick={e => { e.stopPropagation(); void changeQuality({ res: lower.res, level: 'medium' }, false); }}>
+            Try {lower.label} for this video
+          </button>}
         </div>
       )}
 

@@ -247,6 +247,8 @@ export function encoderLabel(name: string | null | undefined): string {
       return 'Intel Quick Sync (hardware)';
     case 'h264_amf':
       return 'AMD AMF (hardware)';
+    case 'h264_d3d12va':
+      return 'Direct3D 12 (hardware)';
     case 'h264_mf':
       return 'Windows Media Foundation';
     case 'h264_vaapi':
