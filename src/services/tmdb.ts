@@ -86,7 +86,8 @@ function request<T>(path: string, params: Record<string, string | number | undef
   const existing = inflight.get(id);
   if (existing) return existing as Promise<T>;
   const ttl = path.endsWith('/external_ids') ? 6 * 3600_000 :
-    path.endsWith('/videos') ? 30 * 60_000 : 0;
+    path.endsWith('/videos') ? 30 * 60_000 :
+    /^\/(trending|discover|search)\//.test(path) ? 90_000 : 0;
   const task = fetchTmdb<T>(path, params, key).then(value => {
     if (ttl && key === apiKey && inflight.get(id) === task) {
       responses.delete(id);

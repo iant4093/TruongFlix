@@ -1,3 +1,4 @@
+import { TitleSummary, ExtraDetails } from '../common/TitleSummary';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import { useEffect, useState } from 'react';
@@ -89,7 +90,6 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
   const copies = idx >= 0 ? versions.get(list[idx].id) : undefined;
   const prev = idx > 0 ? list[idx - 1] : null;
   const next = idx >= 0 ? list[idx + 1] : null;
-  const inSeason = list.filter((e) => e.season_number === ep.season_number).length;
 
   const duration = ep.duration_seconds || (ep.runtime ?? 0) * 60;
   const inProgress = !ep.watched && ep.progress_seconds > 0;
@@ -222,7 +222,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
         </div>
       )}
 
-      <div className="grid grid-cols-[65%_35%] gap-8 px-12 pb-8 pt-2">
+      <div className="grid md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[15px]">
             <ImdbRating rating={ep.imdb_rating} votes={ep.imdb_votes} imdbId={ep.imdb_id} showVotes size="md" />
@@ -262,42 +262,28 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
             </div>
           ) : null}
 
-          <p className="text-[15px] leading-relaxed text-white">{ep.overview || 'No description available for this episode.'}</p>
-
-          <div className="space-y-0.5">
+          <TitleSummary key={ep.id} text={ep.overview || 'No description available for this episode.'} />
+          <ExtraDetails label="Playback & file details">
+            <IntroInfo segments={ep.segments} />
+            <StreamInfo info={parseMediaInfo(ep.media_info)} size={ep.file_size} />
             <p className="selectable break-all font-mono text-[11px] text-nf-muted">File: {ep.file_path}</p>
-          </div>
+          </ExtraDetails>
         </div>
 
-        <div className="space-y-3 text-sm leading-relaxed">
-          <p>
-            <span className="text-nf-muted">Series: </span>
-            <button onClick={() => openEpisode(null)} className="hover:underline">
-              {series.title}
-              {series.year ? ` (${series.year})` : ''}
-            </button>
-          </p>
-          <p>
-            <span className="text-nf-muted">Episode: </span>
-            {ep.episode_number} of {inSeason} in {ep.season_number === 0 ? 'Specials' : `Season ${ep.season_number}`}
-          </p>
-          {imdbEnabled && (series.imdbRating != null || seasonRating) && (
-            <div className="space-y-1.5">
-              <span className="text-nf-muted">IMDb: </span>
-              <div className="flex flex-col gap-1">
-                {seasonRating && <ImdbRating rating={seasonRating.rating} suffix={`Season ${ep.season_number} avg`} />}
-                <ImdbRating rating={series.imdbRating} votes={series.imdbVotes} imdbId={series.imdbId} showVotes suffix="series" />
-              </div>
-            </div>
-          )}
+        <div className="space-y-2 text-sm leading-snug text-white/85">
+          <button onClick={() => openEpisode(null)} className="font-semibold hover:underline">
+            {series.title}{series.year ? ` (${series.year})` : ''}
+          </button>
           {cast.length > 0 && (
             <p>
               <span className="text-nf-muted">Cast: </span>
               <CastLinks people={cast} limit={4} />
             </p>
           )}
-          <IntroInfo segments={ep.segments} />
-          <StreamInfo info={parseMediaInfo(ep.media_info)} size={ep.file_size} />
+          {imdbEnabled && (series.imdbRating != null || seasonRating) && <ExtraDetails label="Series ratings">
+            {seasonRating && <ImdbRating rating={seasonRating.rating} suffix={`Season ${ep.season_number} avg`} />}
+            <ImdbRating rating={series.imdbRating} votes={series.imdbVotes} imdbId={series.imdbId} showVotes suffix="series" />
+          </ExtraDetails>}
           {series.genres.length > 0 && (
             <p>
               <span className="text-nf-muted">Genres: </span>

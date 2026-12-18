@@ -1,5 +1,5 @@
 import { warmScores } from '../../hooks/usePublicScores';
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Clock, Download } from 'lucide-react';
 import type { ContinueEntry, MediaItem } from '../../types/media';
 import { useLibraryStore, type HoverState } from '../../store/useLibraryStore';
@@ -28,17 +28,23 @@ export function useHoverIntent(build: () => Omit<HoverState, 'rect'>) {
 }
 
 /** Small ClearLogo (or title) overlaid on 16:9 boxart, like Netflix title treatments. */
-export function CardTitleOverlay({ item }: { item: { title: string; logo?: string | null } }) {
+export function CardTitleOverlay({ item, preview = false }: { preview?: boolean; item: { title: string; logo?: string | null } }) {
   const [ready, setReady] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const logo = item.logo;
+  const image = useRef<HTMLImageElement>(null);
+  // A preview remounts the same image as the tile underneath. Read its cache
+  // state before paint so the overlay never fades out and back in on hover.
+  useLayoutEffect(() => {
+    if (logo && image.current?.complete && image.current.naturalWidth) setReady(logo);
+  }, [logo]);
   const visible = logo && ready === logo;
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/60 to-transparent">
       <div className="absolute inset-x-[6%] bottom-[21%] flex h-[58%] items-end">
-        {logo && failed !== logo && <img src={logo} alt="" draggable={false} loading="lazy" decoding="async"
+        {logo && failed !== logo && <img ref={image} src={logo} alt="" draggable={false} loading={preview ? 'eager' : 'lazy'} decoding="async"
           onLoad={() => setReady(logo)} onError={() => setFailed(logo)}
-          className={`absolute bottom-0 max-h-full max-w-[60%] object-contain object-left-bottom drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)] transition-opacity duration-300 motion-reduce:transition-none ${visible ? 'opacity-100' : 'opacity-0'}`} />}
+          className={`absolute bottom-0 max-h-full max-w-[60%] object-contain object-left-bottom drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)] ${preview ? '' : 'transition-opacity duration-300 motion-reduce:transition-none'} ${visible ? 'opacity-100' : 'opacity-0'}`} />}
         <span aria-hidden className={`line-clamp-2 text-[clamp(0.7rem,1vw,1rem)] font-bold uppercase leading-tight tracking-tight text-white drop-shadow ${visible ? 'opacity-0 transition-opacity duration-150' : logo === null || failed === logo ? '' : 'tf-await-logo'}`}>
           {item.title}
         </span>

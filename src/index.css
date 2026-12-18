@@ -480,7 +480,7 @@ html.player-mode [data-hover-card] {
   20%, 65% { background: rgb(255 255 255 / 7%); box-shadow: inset 3px 0 #e50914; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .tf-await-logo { animation: tf-reveal 240ms ease 520ms backwards; }
+  .tf-await-logo { animation: tf-reveal 250ms ease 950ms backwards; }
   .tf-logo-in { animation: tf-reveal 260ms ease; }
   .tf-indicator { transition: transform 220ms ease, opacity 180ms ease; }
   .tf-enter, [data-media-tabs] > button { animation: tf-arrive 220ms ease-out; }

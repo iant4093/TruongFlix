@@ -59,7 +59,9 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
           />
         </h1>
       ) : (
-        <h1 className="nf-billboard-title line-clamp-2 break-words">{item.title}</h1>
+        <div className={reserve ? 'flex h-[100px] items-end' : undefined}>
+          <h1 className="nf-billboard-title line-clamp-2 break-words">{item.title}</h1>
+        </div>
       )}
 
       <div className="text-shadow flex flex-wrap items-center gap-x-3 gap-y-1 text-[clamp(0.8rem,1vw,1rem)] font-medium">

@@ -47,16 +47,20 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
   const intent = useHoverIntentCore(rect => {
     setMounted(true);
     useLibraryStore.getState().setHover({ catalog: token, rect });
-  }, () => !!useLibraryStore.getState().hover, () => warmScores(item.kind, item.id));
+  }, () => !!useLibraryStore.getState().hover, () => {
+    warmScores(item.kind, item.id);
+    // Share the detail request with both the preview and a subsequent click.
+    void getCatalogDetail(item).catch(() => {});
+  });
   const logo = useCatalogLogo(item, owned?.logo, intent.ref);
   const [failed, setFailed] = useState<string[]>([]);
   const image = [resize(owned?.backdrop, 'w780'), resize(item.backdrop, 'w780'), item.poster]
     .find(src => src && !failed.includes(src));
   const open = () => { close(); actions.onOpen(item, selection); };
-  const artwork = <>
-    {image && <FadeImage key={image} src={image} onError={() => setFailed(previous => [...previous, image])}
+  const artwork = (preview = false) => <>
+    {image && <FadeImage eager={preview} key={image} src={image} onError={() => setFailed(previous => [...previous, image])}
       alt="" className="absolute inset-0 h-full w-full" />}
-    <CardTitleOverlay key={item.title} item={{ title: item.title, logo }} />
+    <CardTitleOverlay preview={preview} key={item.title} item={{ title: item.title, logo }} />
   </>;
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, item.kind));
   const quick = !inLibrary && actions.onQuick && !selection && (!item.releaseDate || item.releaseDate <= localDateKey());
@@ -68,13 +72,13 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
       data-tv-card-host="" className="relative block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
       <div ref={intent.ref} onPointerMove={expand ? intent.onPointerMove : undefined} onPointerLeave={intent.onPointerLeave}
         data-tv-card="" className={`relative aspect-video w-full overflow-hidden rounded-sm bg-[#232323] ${expand ? '' : 'nf-poster'}`}>
-        {artwork}
+        {artwork()}
       </div>
       {badge &&
         <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold">{badge}</span>}
     </button>
     {mounted && createPortal(<AnimatePresence onExitComplete={() => setMounted(false)}>
-      {hover && <HoverCardFrame rect={hover} onClose={close} onMediaClick={open} media={artwork} label={item.title}
+      {hover && <HoverCardFrame rect={hover} onClose={close} onMediaClick={open} media={artwork(true)} label={item.title}
         actions={<>
           {playable ? <HoverButton primary caption="Play" label="Play" onClick={() => { close(); void playItem(owned); }}>
             <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />

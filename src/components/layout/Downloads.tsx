@@ -3,7 +3,7 @@ import { Download, Film, Music, Pause, Play, X, Check } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { isAdmin } from '../../services/profilelock';
 import { cancelAlbumJob, isActive, useMusicDownloads } from '../../services/musicDownloads';
-import { canCancelDownload, formatEta, isActiveDownload, pauseTorrent, removeTorrent, resumeTorrent } from '../../services/torrents';
+import { canStreamTorrent, playTorrentByHash, canCancelDownload, formatEta, isActiveDownload, pauseTorrent, removeTorrent, resumeTorrent } from '../../services/torrents';
 import { formatBytes, formatSpeed } from '../../lib/format';
 import Dialog from '../common/Dialog';
 import ProgressBar from '../common/ProgressBar';
@@ -26,12 +26,13 @@ export default function Downloads() {
   const jobs = useMusicDownloads(s => s.jobs);
   const admin = isAdmin(profile);
   const close = () => useLibraryStore.getState().setDownloadsOpen(false);
-  const names = useMemo(() => new Map(items.map(i => [i.kind + ':' + i.tmdbId, i.title])), [items]);
+  const titles = useMemo(() => new Map(items.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [items]);
   const videos = torrents.filter(t => t.mode === 'download' && (admin || (t.purpose !== 'game' && t.tmdbId && t.mediaKind)));
   const [busy, setBusy] = useState<string | null>(null);
   const rows = [
     ...videos.map(t => ({
-      key: t.infoHash, title: names.get(t.mediaKind + ':' + t.tmdbId) ?? t.displayTitle ?? (admin ? t.name : t.mediaKind === 'tv' ? 'TV download' : 'Movie download'),
+      key: t.infoHash, cover: titles.get(t.mediaKind + ':' + t.tmdbId)?.poster,
+      title: titles.get(t.mediaKind + ':' + t.tmdbId)?.title ?? t.displayTitle ?? (admin ? t.name : t.mediaKind === 'tv' ? 'TV download' : 'Movie download'),
       icon: Film, progress: t.progressPct / 100, done: t.finished, bytes: t.progressBytes, total: t.totalBytes,
       detail: [t.mediaKind === 'tv' ? 'TV' : t.mediaKind === 'movie' ? 'Movie' : '',
         isActiveDownload(t) && t.downloadSpeedBps > 0 && formatSpeed(t.downloadSpeedBps),
@@ -40,7 +41,7 @@ export default function Downloads() {
       video: t, owner: t.requestedBy,
     })),
     ...Object.values(jobs).filter(j => j.state !== 'cancelled' && j.kind !== 'folder').map(j => ({
-      key: j.id, title: [j.album, j.artist].filter(Boolean).join(' · '), icon: Music,
+      key: j.id, cover: j.cover, title: [j.album, j.artist].filter(Boolean).join(' · '), icon: Music,
       progress: j.total ? j.bytes / j.total : 0, done: j.state === 'done', bytes: j.bytes, total: j.total,
       detail: j.filesTotal ? j.filesDone + ' of ' + j.filesTotal + ' tracks' : 'Music',
       status: j.state === 'done' ? 'In Library' : j.state === 'failed' ? 'Needs attention' : j.state[0].toUpperCase() + j.state.slice(1),
@@ -78,12 +79,18 @@ export default function Downloads() {
   const paused = rows.filter(row => row.status === 'Paused').length;
   return <Dialog title="Downloads" open onClose={close} priority={105} size="lg">
     <p className="mb-3 text-sm text-nf-secondary">{count ? count + ' in progress' : 'No downloads in progress'}{paused ? ' · ' + paused + ' paused' : ''} · {rows.filter(r => r.done).length} complete</p>
-    <div className="divide-y divide-white/10">{rows.map(row => {
+    <div className="space-y-2">{rows.map(row => {
       const { key, icon: Icon, title, progress, done, status, video } = row;
       const manage = !done && (admin || (!!profile && row.owner === profile.id)) && !video?.deletingFiles && video?.purpose !== 'game';
       const button = 'nf-circle-btn h-9 w-9 disabled:opacity-40';
-      return <div key={key} className="flex items-center gap-4 py-4">
-        <div className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-white/[.07] text-white/75"><Icon size={21} /></div>
+      const playable = video && video.purpose !== 'game' && !video.deletingFiles && profile?.maturity === 'all'
+        && (done || canStreamTorrent(video));
+      return <div key={key} className="flex items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
+        <div className={`relative grid w-14 shrink-0 place-items-center overflow-hidden rounded-md bg-white/[.07] text-white/75 ${video ? 'aspect-[2/3]' : 'aspect-square'}`}>
+          <Icon size={21} />
+          {row.cover && <img key={row.cover} className="absolute inset-0 h-full w-full object-cover" loading="lazy"
+            src={row.cover} alt="" onError={event => { event.currentTarget.hidden = true; }} />}
+        </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-3">
             <p title={title} className="flex-1 truncate font-semibold">{title}</p>
@@ -92,6 +99,10 @@ export default function Downloads() {
           {!done && <ProgressBar label={title} className="mt-2" value={progress} rounded animated />}
           <p className="mt-1.5 text-xs tabular-nums text-white/60">{[row.detail, row.total > 0 && (done ? formatBytes(row.total) : formatBytes(row.bytes) + ' of ' + formatBytes(row.total))].filter(Boolean).join(' · ')}</p>
         </div>
+        {playable && <button type="button" aria-label={'Play ' + title} className="nf-btn-play rounded-full px-4 py-2 text-sm"
+          onClick={() => { close(); void playTorrentByHash(video.infoHash); }}>
+          <Play className="h-4 w-4 fill-current" />Play
+        </button>}
         {manage && <div className="flex gap-2">
           {video && (video.inSession || video.pendingPaused) && <button className={button} disabled={!!busy}
             aria-label={(video.paused || video.error ? 'Resume ' : 'Pause ') + title} title={video.paused || video.error ? 'Resume' : 'Pause'}

@@ -21,6 +21,7 @@ const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overvie
 const detail: CatalogDetail = { ...item, imdbId: 'tt1234567', certification: 'TV-14', genres: [], runtime: null,
   status: 'Ended', seasons: [{ number: 1, name: 'Season 1', count: 2, airDate: '2024-01-01' }], nextSeason: null, lastSeason: 1, lastEpisode: 2 };
 beforeEach(() => {
+  localStorage.removeItem('browse-quality:1');
   vi.resetAllMocks();
   vi.mocked(listSavedBrowseTitles).mockResolvedValue([]);
   vi.mocked(invoke).mockResolvedValue(undefined);
@@ -632,4 +633,33 @@ it.each(['stream', 'download'] as const)('runs a hover %s once after resolving t
     mode, autoQuality: true, target: expect.objectContaining({ kind: 'episode', season: 1, episode: 1 }),
   })));
   expect(quickTorrent).toHaveBeenCalledTimes(1);
+});
+
+it('remembers explicit quick quality for this profile and starts the correct episode from its row', async () => {
+  const first = render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: '4K' }));
+  first.unmount();
+  const second = render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  expect(screen.getByRole('button', { name: '4K' }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(await screen.findByRole('button', { name: 'Play episode 2' }));
+  await waitFor(() => expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({
+    mode: 'stream', autoQuality: false, target: expect.objectContaining({ episode: 2, quality: '4K' }),
+  })));
+  second.unmount();
+  useLibraryStore.setState(s => ({ activeProfile: { ...s.activeProfile!, id: 2 } }));
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Auto' }).getAttribute('aria-pressed')).toBe('true');
+});
+
+it('opens episode details and returns to the same scroll position', async () => {
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  const episode = await screen.findByRole('button', { name: 'Select episode 2' });
+  const scroller = episode.closest<HTMLElement>('[data-catalog-scroll]')!;
+  scroller.scrollTop = 638;
+  fireEvent.click(episode);
+  expect(screen.getByRole('heading', { name: 'Episode 2' })).toBeTruthy();
+  scroller.scrollTop = 0;
+  fireEvent.click(screen.getByRole('button', { name: 'All episodes' }));
+  await waitFor(() => expect(scroller.scrollTop).toBe(638));
+  expect(document.activeElement).toBe(episode);
 });

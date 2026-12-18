@@ -45,6 +45,16 @@ function ReleaseRow({ release, busy, onSelect }: {
   </li>;
 }
 
+export function QualitySwitch({ quality, busy, onQuality, buttons }: {
+  quality: Quality; busy: boolean; onQuality: (value: Quality) => void; buttons?: React.RefObject<HTMLDivElement>;
+}) {
+  return <div ref={buttons} className="flex gap-1 rounded-lg border border-white/20 bg-black/50 p-1" aria-label="Preferred quality" role="group">
+    {(['Auto', '1080p', '4K'] as const).map(value => <button key={value} type="button" aria-pressed={quality === value}
+      disabled={busy} onClick={() => onQuality(value)}
+      className={`rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quality === value ? 'bg-white text-black' : 'text-white/70 hover:bg-white/10'}`}>{value}</button>)}
+  </div>;
+}
+
 export default function ReleasePicker({ id, selection, busy, quality, releases, searching, error, message, always, whole, allowSeason,
   onClose, onQuality, onAlways, onWhole, onRefresh, onCancel, onManual, onConnect, onSelect }: {
   id: string; selection: string; busy: boolean; quality: Quality; releases?: SourceRelease[];
@@ -57,11 +67,7 @@ export default function ReleasePicker({ id, selection, busy, quality, releases, 
   return <section id={id} aria-label="Playback options" className="mb-5 rounded-xl border border-white/15 bg-white/5 px-4 py-4 md:px-5">
     <div className="flex flex-wrap items-center gap-3">
       <h2 className="mr-auto text-base font-semibold">Quality</h2>
-      <div ref={buttons} className="flex gap-1 rounded-lg bg-black/30 p-1" aria-label="Preferred quality" role="group">
-        {(['Auto', '1080p', '4K'] as const).map(value => <button key={value} type="button" aria-pressed={quality === value}
-          disabled={busy} onClick={() => onQuality(value)}
-          className={`rounded-md px-3 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quality === value ? 'bg-white text-black' : 'text-white/70 hover:bg-white/10'}`}>{value}</button>)}
-      </div>
+      <QualitySwitch quality={quality} busy={busy} onQuality={onQuality} buttons={buttons} />
       <button type="button" aria-label="Close options" onClick={onClose} disabled={busy} className="rounded p-2 text-nf-secondary hover:bg-white/10"><X className="h-4 w-4" /></button>
     </div>
     <p className="mt-2 text-xs text-nf-secondary">{quality === 'Auto' ? 'Auto tries 1080p first, then 4K.' : 'Only look for ' + quality + ' copies.'} Play uses your library copy first.</p>

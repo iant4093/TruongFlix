@@ -115,7 +115,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
           eager
         />
         {!isDownloading && <StillCycler stills={stills} />}
-        {item.backdrop && <CardTitleOverlay item={item} />}
+        {item.backdrop && <CardTitleOverlay preview item={item} />}
         {expiry && (
           <span
             className={`absolute right-2 top-2 inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold shadow backdrop-blur-xs ${

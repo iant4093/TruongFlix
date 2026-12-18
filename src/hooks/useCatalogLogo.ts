@@ -41,7 +41,7 @@ export default function useCatalogLogo({ kind, id }: SearchResult, local: string
     if (local || fresh || !node || typeof IntersectionObserver === 'undefined') return;
     observer ??= new IntersectionObserver(entries => {
       for (const entry of entries) visibility.get(entry.target)?.(entry.isIntersecting);
-    }, { rootMargin: '160px 0px' });
+    }, { rootMargin: '520px 280px' });
     let timer: number | undefined;
     const show = (logo: string | null) => setLoaded({ key, logo });
     const cancel = () => {
@@ -63,7 +63,7 @@ export default function useCatalogLogo({ kind, id }: SearchResult, local: string
         }
         job.listeners.add(show);
         pump();
-      }, 120);
+      }, 85);
     });
     observer.observe(node);
     return () => {

@@ -1,3 +1,4 @@
+import { TitleSummary, ExtraDetails } from '../common/TitleSummary';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
@@ -508,12 +509,11 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             </div>
           )}
 
-          {item.tagline && <p className="text-base italic text-white/70">{item.tagline}</p>}
-          <p className="text-[15px] leading-relaxed text-white">{item.overview || 'No synopsis available.'}</p>
-
-          {item.filePath && (
-            <p className="selectable break-all font-mono text-[11px] text-nf-muted">File: {versionRow?.file_path ?? item.filePath}</p>
-          )}
+          <TitleSummary key={item.key} text={item.overview || 'No synopsis available.'} />
+          {(item.filePath || item.tagline) && <ExtraDetails label="More details">
+            {item.tagline && <p className="italic">{item.tagline}</p>}
+            {item.filePath && <p className="selectable break-all font-mono text-[11px] text-nf-muted">File: {versionRow?.file_path ?? item.filePath}</p>}
+          </ExtraDetails>}
           {!item.matched && (
             <p className="text-sm text-nf-secondary">
               This file couldn’t be identified automatically.
@@ -529,11 +529,11 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
           )}
         </div>
 
-        <div className="space-y-3 text-sm leading-relaxed">
+        <div className="space-y-2 text-sm leading-snug text-white/85">
           {cast.length > 0 && (
             <p>
               <span className="text-nf-muted">Cast: </span>
-              <CastLinks people={cast} limit={4} />
+              <CastLinks people={cast} limit={3} />
             </p>
           )}
           {genres.length > 0 && (
