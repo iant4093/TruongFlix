@@ -237,6 +237,8 @@ export interface SeasonEpisodeInfo {
 }
 
 export interface WatchLogRow {
+  tmdb_id?: number | null;
+  release_year?: number | null;
   profile_id: number;
   media_type: PlayableType;
   media_id: number;

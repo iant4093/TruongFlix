@@ -7,6 +7,7 @@ import { listWatchLog } from '../src/services/db';
 import { listMusicPlays } from '../src/services/musicdb';
 import { listPlaySessions } from '../src/games/library';
 import { useLibraryStore } from '../src/store/useLibraryStore';
+import { computeWrapped } from '../src/services/wrapped';
 import WrappedModal from '../src/components/modals/WrappedModal';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => { throw new Error('no backend'); }), convertFileSrc: (p: string) => p }));
@@ -117,4 +118,34 @@ describe('Wrapped sections', () => {
     expect(await screen.findByRole('heading', { level: 2, name: 'Games' })).toBeTruthy();
     expect(screen.getByText('On this PC')).toBeTruthy();
   });
+});
+
+it('combines reimports before ranking while keeping time and distinct episode and binge counts', async () => {
+  const base = episode(day(4, 7), 200);
+  const log = [
+    { ...base, tmdb_id: 71, release_year: 2024 },
+    { ...base, media_id: 3, series_id: 12, series_title: ' harbour  WATCH ' },
+    { ...base, media_id: 4, series_id: 13, tmdb_id: 71, episode_number: 2, seconds: 320, poster: 'cover' },
+    { ...base, media_id: 5, series_id: 15, series_title: 'Another show', seconds: 600 },
+  ];
+  const stats = computeWrapped(log, Y);
+  expect(stats).toMatchObject({ shows: 2, episodes: 3, seconds: 1320, binge: { episodes: 2 } });
+  expect(stats.topShows[0]).toMatchObject({ title: 'Harbour Watch', seconds: 720, episodes: 2, poster: 'cover' });
+  setup({ log });
+  expect((await screen.findByRole('list', { name: 'More top shows' })).textContent).toContain('Another show');
+  expect(screen.getByText('1 episode · 10m')).toBeTruthy();
+});
+
+it('separates remakes, seasons and movie versions with distinct catalog identities', () => {
+  const base = episode(day(3, 6));
+  const stats = computeWrapped([
+    { ...base, tmdb_id: 1, release_year: 1992 },
+    { ...base, series_id: 8, tmdb_id: 2, release_year: 2024 },
+    { ...base, series_id: 9, season_number: 2, release_year: 2024 },
+    { ...base, media_type: 'movie', tmdb_id: 1 },
+    { ...base, media_type: 'movie', tmdb_id: 1, media_id: 2 },
+  ], Y);
+  expect(stats).toMatchObject({ shows: 2, episodes: 3, movies: 1 });
+  expect(stats.topShows[0].episodes).toBe(2);
+  expect(stats.topMovies[0].seconds).toBe(4800);
 });

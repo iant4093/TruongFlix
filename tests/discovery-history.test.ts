@@ -25,6 +25,7 @@ it('keeps recommendations through file deletion, respects history removal and se
     await conn.execute('DELETE FROM movies');
     await conn.execute('DELETE FROM tv_series');
     const history = await db.recommendationHistory(1);
+    expect(await db.listWatchLog(1)).toContainEqual(expect.objectContaining({ media_type: 'episode', tmdb_id: 42 }));
     expect(history).toContainEqual(expect.objectContaining({ kind: 'movie', tmdbId: 42, genres: ['Mystery'], people: ['Actor'], duration: 6000, seconds: 5900 }));
     expect(history).toContainEqual(expect.objectContaining({ kind: 'tv', tmdbId: 42, title: 'Series', season: 2, episode: 1, duration: 2520 }));
     expect(await db.recommendationHistory(2)).toEqual([]);

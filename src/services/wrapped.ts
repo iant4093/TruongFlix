@@ -99,19 +99,47 @@ const rankGenres = (genres: Map<string, { name: string; seconds: number }>, top:
 
 export const logYears = (log: WatchLogRow[]) => [...new Set(log.map((r) => Number(r.day.slice(0, 4))))].sort((a, b) => b - a);
 
+// File and series row IDs change across downloads. Resolve older snapshots only
+// when the title (and year if known) identifies one catalog entry in this recap.
+function titleKeys(rows: WatchLogRow[]) {
+  const aliases = new Map<string, string | null>();
+  const titles = rows.map(row => {
+    const movie = row.media_type === 'movie';
+    const name = (movie ? row.title : row.series_title)?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+    const base = name ? JSON.stringify([row.media_type, name]) : `local:${movie ? row.media_id : row.series_id}`;
+    const dated = row.release_year ? `${base}:${row.release_year}` : base;
+    const catalog = row.tmdb_id && row.tmdb_id > 0 ? `tmdb:${row.tmdb_id}` : null;
+    return { base, dated, catalog };
+  });
+  function register(alias: string, key: string) {
+    if (!aliases.has(alias)) aliases.set(alias, key);
+    else if (aliases.get(alias) !== key) aliases.set(alias, null);
+  }
+  for (const { base, dated, catalog } of titles) {
+    if (catalog && dated !== base) register(dated, catalog);
+  }
+  for (const { base, dated, catalog } of titles) {
+    if (catalog || dated !== base) register(base, catalog ?? aliases.get(dated) ?? dated);
+  }
+  return titles.map(({ dated, catalog }) => catalog ?? aliases.get(dated) ?? dated);
+}
+
 export function computeWrapped(log: WatchLogRow[], year: number): WrappedStats {
   const rows = log.filter((r) => r.day.startsWith(`${year}-`) && r.seconds >= 1);
   const genres = new Map<string, number>();
-  const shows = new Map<number, WrappedStats['topShows'][number]>();
-  const movies = new Map<number, WrappedStats['topMovies'][number]>();
+  const keys = titleKeys(rows);
+  const shows = new Map<string, WrappedStats['topShows'][number]>();
+  const movies = new Map<string, WrappedStats['topMovies'][number]>();
   const perDay = new Map<string, number>();
   const bingeKey = new Map<string, { title: string; poster: string | null; episodes: number; day: string }>();
   const months = Array<number>(12).fill(0);
   const weekdays = Array<number>(7).fill(0);
-  const episodeIds = new Set<number>();
+  const episodeIds = new Set<string>();
+  const dailySeconds = new Map<string, number>();
   let seconds = 0;
 
-  for (const r of rows) {
+  for (const [index, r] of rows.entries()) {
+    const key = keys[index];
     seconds += r.seconds;
     perDay.set(r.day, (perDay.get(r.day) ?? 0) + r.seconds);
     const d = dayDate(r.day);
@@ -119,21 +147,28 @@ export function computeWrapped(log: WatchLogRow[], year: number): WrappedStats {
     weekdays[d.getDay()] += r.seconds;
     for (const g of genreBuckets(parseGenres(r.genres))) genres.set(g, (genres.get(g) ?? 0) + r.seconds);
     if (r.media_type === 'movie') {
-      const m = movies.get(r.media_id) ?? { id: r.media_id, title: r.title ?? 'Unknown', poster: r.poster, seconds: 0 };
+      const m = movies.get(key) ?? { id: r.media_id, title: r.title ?? 'Unknown', poster: r.poster, seconds: 0 };
       m.seconds += r.seconds;
-      movies.set(r.media_id, m);
+      m.poster ??= r.poster;
+      movies.set(key, m);
     } else if (r.series_id != null) {
-      const s = shows.get(r.series_id) ?? { id: r.series_id, title: r.series_title ?? 'Unknown', poster: r.poster, seconds: 0, episodes: 0 };
+      const s = shows.get(key) ?? { id: r.series_id, title: r.series_title ?? 'Unknown', poster: r.poster, seconds: 0, episodes: 0 };
       s.seconds += r.seconds;
-      if (!episodeIds.has(r.media_id)) s.episodes += 1;
-      episodeIds.add(r.media_id);
-      shows.set(r.series_id, s);
-      // Only episodes watched for a meaningful stretch count towards a binge.
-      if (r.seconds >= 300) {
-        const key = `${r.series_id}|${r.day}`;
-        const b = bingeKey.get(key) ?? { title: r.series_title ?? 'Unknown', poster: r.poster, episodes: 0, day: r.day };
+      s.poster ??= r.poster;
+      const episode = r.season_number != null && r.episode_number != null
+        ? `${key}|s${r.season_number}e${r.episode_number}` : `${key}|file:${r.media_id}`;
+      if (!episodeIds.has(episode)) s.episodes += 1;
+      episodeIds.add(episode);
+      shows.set(key, s);
+      // Multiple copies can cross the five-minute threshold together, once per day.
+      const daily = `${episode}|${r.day}`;
+      const prior = dailySeconds.get(daily) ?? 0;
+      dailySeconds.set(daily, prior + r.seconds);
+      if (prior < 300 && prior + r.seconds >= 300) {
+        const showDay = `${key}|${r.day}`;
+        const b = bingeKey.get(showDay) ?? { title: s.title, poster: s.poster, episodes: 0, day: r.day };
         b.episodes += 1;
-        bingeKey.set(key, b);
+        bingeKey.set(showDay, b);
       }
     }
   }
@@ -143,13 +178,12 @@ export function computeWrapped(log: WatchLogRow[], year: number): WrappedStats {
 
   const binge = [...bingeKey.values()].sort((a, b) => b.episodes - a.episodes)[0] ?? null;
   const busiest = [...perDay.entries()].sort((a, b) => b[1] - a[1])[0];
-  const movieIds = new Set(rows.filter((r) => r.media_type === 'movie').map((r) => r.media_id));
 
   return {
     year,
     seconds,
     days: perDay.size,
-    movies: movieIds.size,
+    movies: movies.size,
     episodes: episodeIds.size,
     shows: shows.size,
     topGenres: [...genres.entries()].map(([name, s]) => ({ name, seconds: s })).sort((a, b) => b.seconds - a.seconds).slice(0, 5),

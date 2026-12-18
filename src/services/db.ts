@@ -1739,7 +1739,10 @@ export async function writeDiscoveryCache(key: string, items: SearchResult[]) {
 
 export async function listWatchLog(profileId = activeProfile) {
   return select<WatchLogRow[]>(`SELECT profile_id, media_type, media_id, day, seconds - excluded_seconds AS seconds, title, series_id, series_title, genres,
-    season_number, episode_number, poster FROM watch_log WHERE profile_id = $1 AND hidden = 0 ORDER BY day DESC`, [profileId]);
+    season_number, episode_number, poster,
+    CASE WHEN json_valid(recommendation) THEN json_extract(recommendation, '$.tmdbId') END AS tmdb_id,
+    CASE WHEN json_valid(recommendation) THEN json_extract(recommendation, '$.year') END AS release_year
+    FROM watch_log WHERE profile_id = $1 AND hidden = 0 ORDER BY day DESC`, [profileId]);
 }
 
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

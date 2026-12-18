@@ -93,7 +93,7 @@ function SectionTitle({ id, icon, children, badge }: { id: string; icon: ReactNo
 
 function GenreBars({ genres, bar, delay, span, label }: { genres: { name: string; seconds: number }[]; bar: string; delay: number; span: string; label: string }) {
   return (
-    <Card key={label} delay={delay} className={`${span} bg-white/[0.06] ring-1 ring-white/10`}>
+    <Card key={label} delay={delay} className={`${span} bg-white/[0.06] ring-1 ring-white/10 max-md:col-span-6`}>
       <h3 className="mb-1 text-sm uppercase tracking-widest text-nf-secondary">{label}</h3>
       <div className="mb-5 text-3xl font-black">{genres[0].name}</div>
       <div className="space-y-3">
@@ -234,22 +234,34 @@ function WatchWrapped({ stats, year, titled }: { stats: WrappedStats; year: numb
           cards={[
             stats.topGenres.length > 0 && ((span) => <GenreBars key="genres" genres={stats.topGenres} bar="bg-nf-red" delay={0.2} span={span} label="Top genres" />),
             !!topShow && ((span) => (
-              <Card key="show" delay={0.26} className={`${span} flex gap-5 bg-white/[0.06] ring-1 ring-white/10`}>
-                {topShow.poster && <img src={topShow.poster} alt="" className="h-48 w-32 shrink-0 rounded-lg object-cover shadow-xl" />}
-                <div className="min-w-0">
-                  <h3 className="text-sm uppercase tracking-widest text-nf-secondary">Your top show</h3>
-                  <div className="mt-1 text-3xl font-black leading-tight">{topShow.title}</div>
-                  <div className="mt-2 text-nf-secondary">
-                    {plural(topShow.episodes, 'episode')} · {hoursLabel(topShow.seconds)}
+              <Card key="show" delay={0.26} className={`${span} relative isolate bg-gradient-to-br from-[#39171e] via-[#21171c] to-[#121214] ring-1 ring-white/10 max-md:col-span-6`}>
+                {topShow.poster && <img src={topShow.poster} alt="" className="absolute inset-0 -z-10 h-full w-full object-cover opacity-20 blur-2xl" />}
+                <div className="flex h-full flex-col justify-center gap-5">
+                  <div className="flex items-center gap-5">
+                    <div className="relative flex aspect-[2/3] w-1/4 max-w-32 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black/30 shadow-xl">
+                      {topShow.poster ? <img src={topShow.poster} alt="" className="h-full w-full object-cover" /> : <Tv className="h-8 w-8 text-white/40" />}
+                      <Rank n={1} size="text-3xl" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-rose-200">Your top show</h3>
+                      <div className="mt-2 text-2xl font-black leading-tight [overflow-wrap:anywhere]">{topShow.title}</div>
+                      <div className="mt-2 text-sm text-white/80">{plural(topShow.episodes, 'episode')} · {hoursLabel(topShow.seconds)}</div>
+                    </div>
                   </div>
-                  <ol className="mt-4 space-y-1 text-sm text-nf-secondary">
-                    {stats.topShows.slice(1).map((s, i) => (
-                      <li key={s.id} className="truncate">
-                        <span className="mr-2 font-bold text-white/60">{i + 2}</span>
-                        {s.title}
+                  {stats.topShows.length > 1 && <ol start={2} aria-label="More top shows" className="space-y-3 border-t border-white/15 pt-4">
+                    {stats.topShows.slice(1).map((show, i) => (
+                      <li key={show.id} className="flex items-center gap-3">
+                        <span className="w-4 text-center font-black tabular-nums text-rose-200">{i + 2}</span>
+                        <div className="grid h-12 w-8 shrink-0 place-items-center overflow-hidden rounded bg-white/10">
+                          {show.poster ? <img src={show.poster} alt="" className="h-full w-full object-cover" /> : <Tv className="w-4 text-white/50" />}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold [overflow-wrap:anywhere]">{show.title}</div>
+                          <div className="mt-0.5 text-xs tabular-nums text-white/70">{plural(show.episodes, 'episode')} · {hoursLabel(show.seconds)}</div>
+                        </div>
                       </li>
                     ))}
-                  </ol>
+                  </ol>}
                 </div>
               </Card>
             )),
@@ -285,7 +297,8 @@ function WatchWrapped({ stats, year, titled }: { stats: WrappedStats; year: numb
                     {m.poster && <img src={m.poster} alt="" className="h-full w-full object-cover" />}
                     <Rank n={i + 1} />
                   </div>
-                  <div className="mt-2 truncate text-sm font-semibold">{m.title}</div>
+                  <div className="mt-2 text-sm font-semibold">{m.title}</div>
+                  <div className="mt-1 text-xs tabular-nums text-nf-secondary">{hoursLabel(m.seconds)}</div>
                 </div>
               ))}
             </div>
@@ -320,7 +333,7 @@ export function MusicWrapped({ stats, year }: { stats: MusicWrappedStats; year: 
         <Pairs
           cards={[
             !!artist && ((span) => (
-              <Card key="artist" delay={0.12} className={`${span} bg-white/[0.06] ring-1 ring-white/10`}>
+              <Card key="artist" delay={0.12} className={`${span} bg-white/[0.06] ring-1 ring-white/10 max-md:col-span-6`}>
                 <h3 className="text-sm uppercase tracking-widest text-nf-secondary">{moreArtists.length ? 'Top artists' : 'Your artist of the year'}</h3>
                 <div className="mt-4 flex items-center gap-5">
                   <Cover art={artist.art} round className="h-32 w-32 shrink-0 shadow-xl" />
@@ -344,7 +357,7 @@ export function MusicWrapped({ stats, year }: { stats: MusicWrappedStats; year: 
               </Card>
             )),
             stats.topSongs.length > 0 && ((span) => (
-              <Card key="songs" delay={0.18} className={`${span} bg-white/[0.06] ring-1 ring-white/10`}>
+              <Card key="songs" delay={0.18} className={`${span} bg-white/[0.06] ring-1 ring-white/10 max-md:col-span-6`}>
                 <h3 className="mb-4 text-sm uppercase tracking-widest text-nf-secondary">{stats.topSongs.length > 1 ? 'Top songs' : 'Your song of the year'}</h3>
                 <ol className="space-y-3">
                   {stats.topSongs.map((s, i) => (
@@ -528,7 +541,8 @@ export default function WrappedModal() {
     let active = true;
     setLog(null);
     setPlays(null);
-    void listWatchLog().then((l) => active && setLog(l));
+    if (profileId == null) setLog([]);
+    else void listWatchLog(profileId).then((l) => active && setLog(l));
     if (profileId == null) setPlays([]);
     else void loadMusicPlays(profileId).then((p) => active && setPlays(p));
     return () => { active = false; };
