@@ -153,3 +153,35 @@ it('upgrades shared profiles and keeps one list across library copies and saved 
     sqlite.raw.close();
   }
 });
+
+it('keeps only the first protected admin on upgrade and remembers independent download permissions', async () => {
+  vi.resetModules();
+  const sqlite = memoryDb();
+  try {
+    const open = async () => {
+      const { default: Database } = await import('@tauri-apps/plugin-sql');
+      vi.mocked(Database.load).mockResolvedValue(sqlite as never);
+      const db = await import('../src/services/db');
+      await db.getDb();
+      return db;
+    };
+    await open();
+    sqlite.raw.exec(`DROP INDEX one_admin;
+      INSERT INTO profiles (id,name,color,maturity,role,pin) VALUES
+      (2,'Parent','red','all','admin','1234'), (3,'Guest','blue','all','admin','5678');`);
+    vi.resetModules();
+    const db = await open();
+    const profiles = await db.listProfiles();
+    expect(profiles.map(p => p.role)).toEqual(['user','admin','user']);
+    await expect(db.updateProfile(3, { ...profiles[2], role: 'admin' })).rejects.toThrow(/already has an admin/);
+    await db.updateProfile(3, { ...profiles[2], download_mask: 3 });
+    const family = (await db.listProfiles())[2];
+    const { canDownload } = await import('../src/lib/downloadAccess');
+    expect(canDownload(family, 'movie')).toBe(true);
+    expect(canDownload(family, 'tv')).toBe(true);
+    expect(canDownload(family, 'music')).toBe(false);
+    for (const maturity of ['kids', 'teen'] as const) {
+      for (const kind of ['movie','tv','music'] as const) expect(canDownload({ ...family, maturity }, kind)).toBe(false);
+    }
+  } finally { sqlite.raw.close(); }
+});

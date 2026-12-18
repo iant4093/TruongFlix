@@ -1,3 +1,4 @@
+import { canDownload } from '../lib/downloadAccess';
 import { invoke } from '@tauri-apps/api/core';
 import { appDataDir } from '@tauri-apps/api/path';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -862,6 +863,7 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
   const item = store.torrents.find((t) => t.infoHash === hash);
   if (!item) return;
 
+  if (store.profileGate || !canDownload(store.activeProfile, item.mediaKind ?? 'movie')) return;
   const destRoot = explicitRoot || pickDestinationFolder(item.mediaKind ?? 'movie', store.settings);
   if (!destRoot) {
     store.toast('Add a media library folder in Settings first to keep files permanently.', 'error');

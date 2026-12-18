@@ -396,3 +396,12 @@ it('allows family auto matching only from the configured source', async () => {
   await quickTorrent(options);
   expect(initiateTorrent).toHaveBeenCalledOnce();
 });
+
+it('rejects an automatic download when a family profile cannot download movies', async () => {
+  const sourceUrl = 'https://source.example';
+  useLibraryStore.setState(s => ({ activeProfile: { ...s.activeProfile!, role: 'user', download_mask: 6 },
+    settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  await expect(quickTorrent({ item, target, mode: 'download', sourceUrl, autoQuality: true,
+    signal: new AbortController().signal, progress: vi.fn() })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(invoke).not.toHaveBeenCalled();
+});

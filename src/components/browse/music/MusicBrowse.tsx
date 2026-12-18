@@ -1,3 +1,4 @@
+import { canDownload } from '../../../lib/downloadAccess';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ChevronLeft, Download, EyeOff, FolderSearch, ListMusic, Music2, RefreshCw } from 'lucide-react';
 import { useSectionState } from '../../../lib/sectionMemory';
@@ -193,7 +194,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
       {!embedded && <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <BrowseTabs<Tab> ariaLabel="Music views" value={tab} onChange={chooseTab} options={tabs} />
         <div className="flex flex-wrap items-center gap-1">
-          <button type="button" className={tools} aria-label="Import playlist" aria-pressed={importing}
+          {canDownload(profile, 'music') && <button type="button" className={tools} aria-label="Import playlist" aria-pressed={importing}
             title="Import a playlist from Spotify, Apple Music or YouTube" onClick={() => {
               navigate('import');
               setArtist(null);
@@ -201,7 +202,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
               setImportId(null);
             }}>
             <ListMusic className="h-5 w-5" /><span className="hidden xl:inline">Import playlist</span>
-          </button>
+          </button>}
           {admin && <button type="button" className={tools} aria-label="Search Soulseek" onClick={() => setSoulseekOpen(true)} title="Search Soulseek">
             <FolderSearch className="h-5 w-5" />
           </button>}
@@ -236,7 +237,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
       {!nested && tab === 'charts' && <div className="mb-5 flex gap-2">
         {(['songs', 'albums'] as const).map(c => <Chip key={c} active={chart === c} onClick={() => setChart(c)}>{c === 'songs' ? 'Songs' : 'Albums'}</Chip>)}
       </div>}
-      {importing ? (
+      {importing && canDownload(profile, 'music') ? (
         <MusicPlaylistImport openId={importId} onOpen={setImportId} />
       ) : artist ? (
         <MusicArtistView key={artist.id} artist={artist} {...actions} />

@@ -1,3 +1,4 @@
+import { canDownload } from '../../../lib/downloadAccess';
 import { isAdmin } from '../../../services/profilelock';
 import { useMemo, useState } from 'react';
 import { AlertCircle, Bookmark, Download, Loader2, Music2, Play, RefreshCw, Search, Settings2, X } from 'lucide-react';
@@ -144,6 +145,7 @@ function Tracklist({ release, selected }: { release: CatalogRelease; selected?: 
 }
 
 function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; onClose: () => void; onPick: () => void }) {
+  const allowed = useLibraryStore(s => canDownload(s.activeProfile, 'music'));
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const settings = useLibraryStore((s) => s.settings);
   const library = useMusicPlayer((s) => s.library);
@@ -187,6 +189,7 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
         <span className="text-sm text-white/55">This album is in your library.</span>
       </div>
     );
+  if (!allowed) return <p className="mt-5 text-nf-secondary">Music downloads are off for this profile.</p>;
   if (!admin && !settings.music_directories.length) return <p className="mt-5 text-nf-secondary">Ask an admin to set up music downloads.</p>;
   if (!settings.music_directories.length)
     return (

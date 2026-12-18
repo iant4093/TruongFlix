@@ -1,3 +1,4 @@
+import { canDownload } from '../lib/downloadAccess';
 import { isAdmin } from './profilelock';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -311,6 +312,7 @@ export async function searchTorrentReleases(opts: ReleaseSearchOptions): Promise
 /** Metadata verification is bounded and never starts a payload transfer after cancellation. */
 export async function quickTorrent(opts: QuickOptions) {
   const { activeProfile, settings } = useLibraryStore.getState();
+  if (opts.mode === 'download' && !canDownload(activeProfile, opts.item.kind)) throw canceled();
   if (!isAdmin(activeProfile) && (opts.release || !opts.autoQuality || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url)) throw canceled();
   if (opts.release || !opts.autoQuality) return startVerified(opts);
   try {
@@ -439,6 +441,7 @@ async function startVerified(opts: QuickOptions) {
         }
         opts.progress(opts.mode === 'stream' ? 'Preparing playback…' : 'Starting download…');
         valid();
+        if (opts.mode === 'download' && !canDownload(useLibraryStore.getState().activeProfile, opts.item.kind)) throw canceled();
         await initiateTorrent({ source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
           deleteOnComplete: settings.torrent_delete_after_complete, cacheHours: settings.torrent_stream_cache_hours,
           onlyFiles: verified.indices, match: opts.item, fallbackKind: opts.item.kind, fallbackTitle: opts.item.title,

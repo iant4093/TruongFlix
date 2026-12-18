@@ -1,3 +1,4 @@
+import { canDownload } from '../lib/downloadAccess';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
@@ -924,7 +925,7 @@ async function importProfile(id: string, adopt: boolean): Promise<number | null>
 }
 
 export function profileCanManageImport(entry: PlaylistImport, profile: Profile | null) {
-  if (!profile) return false;
+  if (!profile || !canDownload(profile, 'music')) return false;
   return entry.profileId != null ? entry.profileId === profile.id : entry.playlistId == null && profile.maturity === 'all';
 }
 
@@ -947,7 +948,7 @@ export function playlistLink(p: Pick<PlaylistImport, 'source' | 'sourceId' | 'co
 
 function canCheck(p: PlaylistImport) {
   const { activeProfile, profileGate } = useLibraryStore.getState();
-  return !profileGate && activeProfile?.maturity === 'all' && activeProfile.id === p.profileId;
+  return !profileGate && !!activeProfile && canDownload(activeProfile, 'music') && activeProfile.id === p.profileId;
 }
 
 export async function setPlaylistSchedule(id: string, hours: number) {
@@ -1136,6 +1137,11 @@ function wakeUp(id: string, at: number, then: () => void = () => void pump(id)) 
 async function pump(id: string) {
   const p = getImport(id);
   if (!p) return;
+  const owner = useLibraryStore.getState().profiles.find(profile => profile.id === p.profileId);
+  if (owner && !canDownload(owner, 'music')) {
+    if (p.running) patchImport(id, () => ({ running: false }));
+    return;
+  }
   if (!p.running) {
     if (!p.songs.some((s) => isBusy(s.state))) void finish(id);
     return;

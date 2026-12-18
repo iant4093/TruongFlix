@@ -176,6 +176,7 @@ export interface MovieVersion {
 export type Maturity = 'kids' | 'teen' | 'all';
 export interface Profile {
   role?: 'admin' | 'user';
+  download_mask?: number;
   id: number;
   name: string;
   color: string;
@@ -362,6 +363,7 @@ export interface Settings {
   /** Move videos sitting loose in a media folder into their own folder during scans. */
   organize_loose_files: boolean;
   /** Show IMDb ratings (from IMDb's public datasets). */
+  public_scores: boolean;
   imdb_enabled: boolean;
   /** ISO timestamp of the last successful IMDb ratings sync. */
   imdb_last_sync: string;

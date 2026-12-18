@@ -1,3 +1,4 @@
+import { canDownload } from '../lib/downloadAccess';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
@@ -306,6 +307,8 @@ const copyOf = (folder: SharedFolder) => ({ user: folder.user, folder: folder.fo
 
 /** Starts downloading `release` (this exact edition and tracklist), from `copy` when the user picked one. */
 export async function downloadAlbum(release: CatalogRelease, quality: MusicQuality, copy?: SharedFolder): Promise<AlbumJob> {
+  const owner = useLibraryStore.getState().activeProfile;
+  if (useLibraryStore.getState().profileGate || !canDownload(owner, 'music') || (copy && owner?.role !== 'admin')) throw new Error('Music downloads are restricted.');
   const destination = downloadFolder();
   if (!destination) throw new Error('Add a music folder in Settings → Music first.');
   if (!release.tracks.length) throw new Error('The store doesn’t list this album’s songs.');
@@ -315,6 +318,8 @@ export async function downloadAlbum(release: CatalogRelease, quality: MusicQuali
     release.cover ? invoke<string>('live_artwork', { url: release.cover }).catch(() => null) : null,
   ]);
   const id = crypto.randomUUID();
+  const current = useLibraryStore.getState();
+  if (current.profileGate || current.activeProfile?.id !== owner?.id || !canDownload(current.activeProfile, 'music')) throw new Error('Profile changed.');
   const job = await invoke<AlbumJob>('slsk_download_album', {
     request: {
       id,

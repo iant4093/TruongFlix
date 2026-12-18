@@ -372,8 +372,8 @@ const keychain = new Map<string, string>();
 // --- Profiles & per-profile state -------------------------------------------------------------
 
 const profiles = [
-  { id: 1, name: 'Ian', role: 'admin', color: '#E50914', maturity: 'all', created_at: ts(30), daily_limit: 0, bedtime: '', wake_time: '07:00', pin: '1234' },
-  { id: 2, name: 'Kids', role: 'user', color: '#F5B70A', maturity: 'kids', created_at: ts(20), daily_limit: 60, bedtime: '20:00', wake_time: '07:00', pin: '' },
+  { id: 1, name: 'Ian', role: 'admin', download_mask: 7, color: '#E50914', maturity: 'all', created_at: ts(30), daily_limit: 0, bedtime: '', wake_time: '07:00', pin: '1234' },
+  { id: 2, name: 'Kids', role: 'user', download_mask: 7, color: '#F5B70A', maturity: 'kids', created_at: ts(20), daily_limit: 60, bedtime: '20:00', wake_time: '07:00', pin: '' },
 ];
 type StateRow = { progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null };
 const state = new Map<string, StateRow>();
@@ -517,7 +517,7 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
   if (q.startsWith('INSERT INTO profiles')) {
     const id = Math.max(0, ...profiles.map((x) => x.id)) + 1;
     const [name, color, maturity, daily_limit, bedtime, wake_time, pin] = values as [string, string, string, number, string, string, string];
-    profiles.push({ id, name, color, maturity, role: String(values[7] ?? "user"), created_at: ts(0), daily_limit: daily_limit ?? 0, bedtime: bedtime ?? '', wake_time: wake_time ?? '07:00', pin: pin ?? '' });
+    profiles.push({ id, name, color, maturity, role: String(values[7] ?? "user"), download_mask: Number(values[8] ?? 7), created_at: ts(0), daily_limit: daily_limit ?? 0, bedtime: bedtime ?? '', wake_time: wake_time ?? '07:00', pin: pin ?? '' });
     return [1, id];
   }
   if (q.startsWith('UPDATE profiles SET pin = $2')) {
@@ -527,7 +527,7 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
   }
   if (q.startsWith('UPDATE profiles')) {
     const pr = profiles.find((x) => x.id === values[0]);
-    if (pr) Object.assign(pr, { name: values[1], color: values[2], maturity: values[3], daily_limit: values[4], bedtime: values[5], wake_time: values[6], pin: values[7], role: values[8] });
+    if (pr) Object.assign(pr, { name: values[1], color: values[2], maturity: values[3], daily_limit: values[4], bedtime: values[5], wake_time: values[6], pin: values[7], role: values[8], download_mask: values[9] });
     return [1, 0];
   }
   if (q.startsWith('SELECT SUM(seconds) AS total FROM watch_log')) {

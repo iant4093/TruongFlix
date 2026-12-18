@@ -1,3 +1,4 @@
+import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import { useEffect, useState } from 'react';
 import {
@@ -62,6 +63,7 @@ function formatAirDate(date: string | null): string | null {
 /** Full page for a single episode, shown inside the series detail modal. */
 export default function EpisodeDetail({ series, episode: ep, episodes }: Props) {
   // Showing the file or deleting it is for adult profiles only.
+  const viewer = useLibraryStore(s => s.activeProfile);
   const adultTools = useLibraryStore((s) => isAdmin(s.activeProfile));
   const openEpisode = useLibraryStore((s) => s.openEpisode);
   const openDetail = useLibraryStore((s) => s.openDetail);
@@ -195,13 +197,13 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
                   <strong className="font-semibold">Temporary stream</strong> · {expiry.label}
                 </span>
               </span>
-              <button
+              {canDownload(viewer, 'tv') && <button
                 type="button"
                 onClick={() => void keepStreamPermanently(torrent.infoHash)}
                 className="inline-flex h-8 items-center gap-1.5 rounded bg-white px-3 text-xs font-semibold text-black hover:bg-white/85"
               >
                 <HardDriveDownload className="h-3.5 w-3.5" /> Keep in library
-              </button>
+              </button>}
             </div>
           )}
           {dlProg && (

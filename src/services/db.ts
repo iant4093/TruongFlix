@@ -350,6 +350,7 @@ ADDED_COLUMNS.watch_log = [
 
 // Profile limits (added after profiles shipped).
 ADDED_COLUMNS.profiles = [
+  ['download_mask', 'INTEGER NOT NULL DEFAULT 7'],
   ['role', "TEXT NOT NULL DEFAULT 'user'"],
   ['daily_limit', 'INTEGER NOT NULL DEFAULT 0'],
   ['bedtime', "TEXT NOT NULL DEFAULT ''"],
@@ -434,6 +435,10 @@ async function migrate(db: Database) {
     );
   }
   // Assign ownership once, including when restoring a pre-v3 database.
+  // Keep one existing owner, preferring an already protected profile.
+  await db.execute(`UPDATE profiles SET role='user' WHERE role='admin' AND (maturity!='all' OR id NOT IN
+    (SELECT id FROM profiles WHERE role='admin' AND maturity='all' ORDER BY (COALESCE(pin,'') <> '') DESC, id LIMIT 1))`);
+  await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_admin ON profiles(role) WHERE role='admin'");
   // Never relax a child's maturity rating to create the administrator.
   await db.execute(`UPDATE profiles SET role='admin' WHERE id=(
     SELECT id FROM profiles WHERE maturity='all' ORDER BY (COALESCE(pin,'') <> '') DESC, id LIMIT 1
@@ -649,6 +654,7 @@ export async function getSettings(): Promise<Settings> {
     opensubtitles_password: map.opensubtitles_password ?? '',
     subtitle_language: map.subtitle_language || 'en',
     organize_loose_files: map.organize_loose_files !== 'false',
+    public_scores: map.public_scores !== 'false',
     imdb_enabled: map.imdb_enabled !== 'false',
     imdb_last_sync: map.imdb_last_sync ?? '',
     player_engine: map.player_engine === 'vlc' ? 'vlc' : 'builtin',
@@ -783,9 +789,9 @@ export async function listProfiles() {
 export async function createProfile(p: ProfileInput): Promise<number> {
   const role = p.role === 'admin' && p.maturity === 'all' ? 'admin' : 'user';
   if ((await listProfiles()).some(profile => profile.role === 'admin' && !profile.pin)) throw new Error('Set an admin PIN before adding another profile.');
-  if (role === 'admin' && !p.pin) throw new Error('An admin PIN is required.');
-  const res = await exec('INSERT INTO profiles (name, color, maturity, daily_limit, bedtime, wake_time, pin, role) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
-    p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin), role,
+  if (role === 'admin') throw new Error('This device already has an admin.');
+  const res = await exec('INSERT INTO profiles (name, color, maturity, daily_limit, bedtime, wake_time, pin, role, download_mask) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+    p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin), role, p.download_mask ?? 7,
   ]);
   return res.lastInsertId ?? (await select<{ id: number }[]>('SELECT MAX(id) AS id FROM profiles'))[0].id;
 }
@@ -793,10 +799,11 @@ export async function createProfile(p: ProfileInput): Promise<number> {
 export async function updateProfile(id: number, p: ProfileInput) {
   const role = p.role === 'admin' && p.maturity === 'all' ? 'admin' : 'user';
   const profiles = await listProfiles();
+  if (role === 'admin' && !profiles.some(other => other.id === id && other.role === 'admin')) throw new Error('This device already has an admin.');
   if (role === 'admin' && profiles.length > 1 && !p.pin) throw new Error('Keep an admin PIN while sharing this device.');
-  if (role !== 'admin' && !profiles.some(other => other.id !== id && other.role === 'admin')) throw new Error('Make another profile an admin first.');
-  await exec('UPDATE profiles SET name = $2, color = $3, maturity = $4, daily_limit = $5, bedtime = $6, wake_time = $7, pin = $8, role = $9 WHERE id = $1', [
-    id, p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin), role,
+  if (role !== 'admin' && !profiles.some(other => other.id !== id && other.role === 'admin')) throw new Error('The admin profile cannot be demoted.');
+  await exec('UPDATE profiles SET name = $2, color = $3, maturity = $4, daily_limit = $5, bedtime = $6, wake_time = $7, pin = $8, role = $9, download_mask = $10 WHERE id = $1', [
+    id, p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin), role, p.download_mask ?? 7,
   ]);
 }
 

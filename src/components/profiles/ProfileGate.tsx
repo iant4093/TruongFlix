@@ -1,3 +1,4 @@
+import { allDownloads, downloadFlags } from '../../lib/downloadAccess';
 import Dialog from '../common/Dialog';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
@@ -118,7 +119,7 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
       <div className="flex min-h-full items-center justify-center">
         <AnimatePresence mode="wait">
           {editing ? (
-            <ProfileEditor key="editor" profile={editing === 'new' ? null : editing} onDone={() => setEditing(null)} canDelete={profiles.length > 1 && (!isAdmin(editing === 'new' ? null : editing) || profiles.filter(isAdmin).length > 1)} onDirty={(d) => (editorDirty.current = d)} />
+            <ProfileEditor key="editor" profile={editing === 'new' ? null : editing} onDone={() => setEditing(null)} canDelete={profiles.length > 1 && !isAdmin(editing === 'new' ? null : editing)} onDirty={(d) => (editorDirty.current = d)} />
           ) : (
             <motion.div key="grid" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex flex-col items-center">
               <h1 className="mb-10 text-[clamp(2rem,3.5vw,3.5rem)] font-medium">{managing ? 'Manage Profiles:' : 'Who’s watching?'}</h1>
@@ -188,8 +189,8 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
   const [name, setName] = useState(profile?.name ?? '');
   const [color, setColor] = useState(profile?.color ?? db.nextProfileColor(profiles.map((p) => p.color)));
   const [maturity, setMaturity] = useState<Maturity>(profile?.maturity ?? 'all');
-  const [role, setRole] = useState<'admin' | 'user'>(profile?.role ?? 'user');
-  const lastAdmin = isAdmin(profile) && !profiles.some(p => p.id !== profile?.id && isAdmin(p));
+  const role = profile?.role ?? 'user';
+  const [mask, setMask] = useState(profile?.download_mask ?? allDownloads);
   const [dailyLimit, setDailyLimit] = useState(profile?.daily_limit ?? 0);
   const [bedtime, setBedtime] = useState(profile?.bedtime ?? '');
   const [wakeTime, setWakeTime] = useState(profile?.wake_time || '07:00');
@@ -198,7 +199,7 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
   const [keepPin, setKeepPin] = useState(!!profile?.pin);
 
   const [saving, setSaving] = useState(false);
-  const dirty = role !== (profile?.role ?? 'user') ||
+  const dirty = mask !== (profile?.download_mask ?? allDownloads) ||
     name !== (profile?.name ?? '') ||
     (!!profile && color !== profile.color) ||
     maturity !== (profile?.maturity ?? 'all') ||
@@ -220,7 +221,7 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
     const input: ProfileInput = {
       name: clean,
       color,
-      maturity, role,
+      maturity, role, download_mask: mask,
       daily_limit: dailyLimit,
       bedtime,
       wake_time: wakeTime,
@@ -232,7 +233,6 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
       else await db.createProfile(input);
       await loadProfiles();
       if (profile && profile.id === active?.id) {
-        if (profile.role === 'admin' && role !== 'admin') useLibraryStore.getState().setProfileGate('select');
         await reload();
       } // maturity may have changed
       onDone();
@@ -293,14 +293,6 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
             </div>
           </div>
           <div>
-            <div className="mb-2 text-sm text-nf-secondary">Access</div>
-            <div className="flex gap-2">
-              <button className={chip(role === 'user')} disabled={lastAdmin} onClick={() => setRole('user')}>Family</button>
-              <button className={chip(role === 'admin')} onClick={() => { setRole('admin'); setMaturity('all'); }}>Admin</button>
-            </div>
-            <p className="mt-2 text-xs text-nf-muted">{lastAdmin ? 'Make another profile an admin first to change this role.' : role === 'admin' ? 'Full control of sources, files, settings and profiles.' : 'Playback and automatic downloads. Age restrictions still apply.'}</p>
-          </div>
-          <div>
             <div className="mb-2 text-sm text-nf-secondary">Maturity rating</div>
             <div role="group" aria-label="Maturity rating" className="flex flex-wrap gap-2">
               {(['all', 'teen', 'kids'] as Maturity[]).map((m) => (
@@ -315,6 +307,18 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
               ))}
             </div>
             <p className="mt-2 text-xs text-nf-muted">{MATURITY_HINT[maturity]}</p>
+            {role === 'admin' ? <p className="mt-3 text-sm">Admin · Full access</p> : maturity !== 'all' ?
+              <p className="mt-3 text-sm text-nf-secondary">Downloads are off for kids and teens.</p> :
+              <fieldset className="mt-4">
+                <legend className="mb-2 text-sm text-nf-secondary">Allow downloads</legend>
+                <div className="flex flex-wrap gap-2">
+                  {(['movie', 'tv', 'music'] as const).map((kind, i) => {
+                    const flag = downloadFlags[kind];
+                    return <button key={kind} type="button" aria-pressed={!!(mask & flag)} className={chip(!!(mask & flag))}
+                      onClick={() => setMask(value => value ^ flag)}>{['Movies', 'TV shows', 'Music'][i]}</button>;
+                  })}
+                </div>
+              </fieldset>}
             {/* Restrictions only hold while the grown-up profiles are locked: otherwise a child just switches profile. */}
             {maturity !== 'all' && !profiles.some((p) => p.maturity === 'all' && p.pin) && (
               <p role="note" className="mt-2 rounded border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">

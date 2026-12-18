@@ -8,6 +8,10 @@ import { closeSettingsAnd } from './nav';
 
 function summary(p: Profile) {
   const parts: string[] = [p.role === 'admin' ? 'Admin' : 'Family', MATURITY_LABEL[p.maturity]];
+  if (p.role !== 'admin' && p.maturity === 'all' && p.download_mask !== undefined && p.download_mask !== 7) {
+    const allowed = ['Movies', 'TV', 'Music'].filter((_, i) => p.download_mask! & (1 << i));
+    parts.push(allowed.length ? allowed.join(', ') + ' downloads' : 'No downloads');
+  }
   if (p.daily_limit) parts.push(p.daily_limit >= 60 ? `${p.daily_limit / 60} h a day` : `${p.daily_limit} min a day`);
   if (p.bedtime) parts.push(`bedtime ${p.bedtime}–${p.wake_time || '07:00'}`);
   if (p.pin) parts.push('PIN lock');
@@ -22,7 +26,7 @@ export default function ProfilesPage() {
   const manage = () => closeSettingsAnd(() => useLibraryStore.getState().setProfileGate('manage'));
 
   return (
-    <Page title="Profiles" description="Separate Continue Watching, My List and history for each person, plus age ratings and limits for kids.">
+    <Page title="Profiles">
       <Group title="Profiles">
         {profiles.map((p) => (
           <Row
@@ -37,7 +41,7 @@ export default function ProfilesPage() {
             description={<span className="pl-10">{summary(p)}</span>}
           />
         ))}
-        <Row label="Add or edit profiles" description="Name, role, color, age rating, daily viewing limit, bedtime and PIN.">
+        <Row label="Add or edit profiles" description="PIN, age limits, bedtime and download permissions.">
           <button onClick={manage} className={BTN}>
             <Users className="h-4 w-4" /> Manage profiles
           </button>

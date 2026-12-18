@@ -1,6 +1,6 @@
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { Profile } from '../types/media';
-import { verifyAnyPin, verifyPin } from './pin';
+import { verifyPin } from './pin';
 
 /** Switches profile, asking for that profile's PIN first when it has one. */
 export function switchProfileGuarded(id: number) {
@@ -29,12 +29,12 @@ export function guardAdult(action: () => void, opts: { atGate?: boolean } = {}) 
     if (isAdmin(activeProfile) && !profileGate) action();
     return;
   }
-  const admins = profiles.filter(p => isAdmin(p) && p.pin);
-  if (!admins.length) return;
+  const admin = profiles.find(isAdmin);
+  if (!admin?.pin) return;
   setPinRequest({
-    title: 'Enter an admin PIN',
+    title: 'Enter the admin PIN',
     subtitle: 'Only administrators can manage profiles.',
-    check: pin => verifyAnyPin(admins.map(p => p.pin), pin),
+    check: pin => verifyPin(admin.pin, pin),
     then: () => {
       const current = useLibraryStore.getState();
       if (current.activeProfile?.id === activeProfile?.id && current.profileGate === profileGate && current.profiles === profiles) action();
