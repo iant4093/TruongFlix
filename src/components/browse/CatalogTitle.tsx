@@ -1,3 +1,4 @@
+import TrailerPlayer from '../player/TrailerPlayer';
 import { TitleSummary, TitleFacts } from '../common/TitleSummary';
 import { cachedLogo } from '../../services/catalogArtwork';
 import { usePublicScores } from '../../hooks/usePublicScores';
@@ -5,7 +6,7 @@ import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import TasteButtons from './TasteButtons';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowLeft, Check, Plus, Download, Play, SlidersHorizontal, Star, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, Clapperboard, Plus, Download, Play, SlidersHorizontal, Star, UserRound } from 'lucide-react';
 import { keepStreamPermanently, pickDestinationFolder, torrentForFile } from '../../services/torrents';
 import { formatBytes } from '../../lib/format';
 import { play } from '../../services/player';
@@ -45,6 +46,9 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   suspended?: boolean;
   save?: { isSaved: (selection?: BrowseEpisodeSelection) => boolean; pending: boolean; onToggle: (item: SearchResult, selection?: BrowseEpisodeSelection) => void };
 }) {
+  const [trailer, setTrailer] = useState(false);
+  const openCast = (person: { id?: number; name: string; profile_path?: string | null }) =>
+    useLibraryStore.getState().openActor({ id: person.id, name: person.name, profile: person.profile_path, dismissTitle: onClose });
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, item.kind));
   const publicScores = usePublicScores(item.kind, item.id);
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
@@ -317,6 +321,8 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
               onClick={() => void run('download', scope, quality)}><Download className="h-4 w-4" />{local.cached ? 'Keep in Library' : 'Download'}</button>}
             {!pickerOpen && !upcoming && !local.download && !inLibrary &&
               <QualitySwitch quality={quality} busy={busy} onQuality={chooseQuality} />}
+            {!selected && <button type="button" className="nf-circle-btn h-11 w-11" title="Watch trailer" aria-label="Watch trailer"
+              disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setTrailer(true); }}><Clapperboard className="h-5 w-5" /></button>}
             {save && <button type="button" className="nf-circle-btn h-11 w-11 disabled:opacity-50" title={saved ? 'Remove from My List' : 'Add to My List'}
               aria-label={saveSelection ? 'Save ' + selection + ' to My List' : 'Save to My List'} aria-pressed={saved} disabled={save.pending}
               onClick={() => save.onToggle(detail ?? item, saveSelection)}>
@@ -389,7 +395,9 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         </div>
         <TitleFacts rows={[
           ['Genres', detail?.genres.join(', ')],
-          ['Cast', people.slice(0, 3).map(person => person.name).join(', ')],
+          ['Cast', people.length > 0 && people.slice(0, 3).map((person, i) => <span key={person.id ?? person.name}>
+            {i > 0 && ', '}<button type="button" onClick={() => openCast(person)} className="text-left hover:underline">{person.name}</button>
+          </span>)],
           ...Array.from(new Set(crew.map(person => person.job!)), (job): [string, string] =>
             [job, crew.filter(person => person.job === job).map(person => person.name).join(', ')]),
           ['Network', detail?.networks?.join(', ')],
@@ -462,8 +470,10 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         </ul>
       </section>}
       {!!people.length && <section aria-label="Cast" className="mt-9"><h2 className="mb-5 text-lg font-semibold">Cast</h2><div className="grid grid-cols-3 gap-4 sm:grid-cols-4 md:grid-cols-5">
-        {people.map((person) => <div key={person.id ?? person.name} className="min-w-0">{person.profile_path ? <Artwork src={person.profile_path} alt={person.name} className="aspect-[3/4] w-full rounded-lg" /> : <div className="flex aspect-[3/4] items-center justify-center rounded-lg bg-white/5"><UserRound className="h-12 w-12 text-white/20" /></div>}<p className="mt-2 truncate text-sm font-medium">{person.name}</p>{person.character && <p className="mt-1 truncate text-xs text-white/40">{person.character}</p>}</div>)}
+        {people.map((person) => <button type="button" onClick={() => openCast(person)} key={person.id ?? person.name}
+          className="min-w-0 rounded-lg text-left transition-colors hover:bg-white/10">{person.profile_path ? <Artwork src={person.profile_path} alt={person.name} className="aspect-[3/4] w-full rounded-lg" /> : <div className="flex aspect-[3/4] items-center justify-center rounded-lg bg-white/5"><UserRound className="h-12 w-12 text-white/20" /></div>}<p className="mt-2 truncate text-sm font-medium">{person.name}</p>{person.character && <p className="mt-1 truncate text-xs text-white/40">{person.character}</p>}</button>)}
       </div></section>}
     </div>
+    {trailer && <TrailerPlayer item={item} onClose={() => setTrailer(false)} />}
   </CatalogDialog>;
 }

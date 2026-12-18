@@ -52,6 +52,8 @@ export interface ConfirmRequest extends ConfirmOptions {
 }
 
 export interface ActorRef {
+  /** Close the originating catalog dialog only when navigating to a different title. */
+  dismissTitle?: () => void;
   name: string;
   id?: number;
   profile?: string | null;
@@ -409,7 +411,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({
       profiles, activeProfile: null, profileGate: 'select', pinRequest: null,
       movies: [], series: [], episodes: [], episodesBySeries: new Map(), items: [], allItems: [],
-      view: 'home', search: '', detailKey: null, detailEpisodeId: null, browseEntry: null,
+      view: 'home', search: '', actor: null, detailKey: null, detailEpisodeId: null, browseEntry: null,
       hover: null, settingsOpen: false, addTorrentModal: null,
     });
   },
@@ -423,7 +425,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set((s) => ({
       activeProfile: profile, settings: { ...s.settings, active_profile: id }, profileGate: null,
       ...(s.activeProfile?.id !== id ? { movies: [], series: [], episodes: [], episodesBySeries: new Map(), items: [], allItems: [] } : {}),
-      view: profile.maturity === 'all' ? 'browse' : 'home', browseKind: 'movie', search: '', detailKey: null, detailEpisodeId: null, browseEntry: null,
+      view: profile.maturity === 'all' ? 'browse' : 'home', browseKind: 'movie', search: '', actor: null, detailKey: null, detailEpisodeId: null, browseEntry: null,
       onboardingOpen: s.onboardingOpen && isAdmin(profile), downloadsOpen: false, settingsOpen: false, addTorrentModal: null, pinRequest: null,
     }));
     forgetSection();

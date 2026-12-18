@@ -85,7 +85,8 @@ function request<T>(path: string, params: Record<string, string | number | undef
   if (saved && saved.expires > Date.now()) return Promise.resolve(saved.value as T);
   const existing = inflight.get(id);
   if (existing) return existing as Promise<T>;
-  const ttl = path.endsWith('/external_ids') ? 6 * 3600_000 :
+  const ttl = path.startsWith('/person/') ? 15 * 60_000 :
+    path.endsWith('/external_ids') ? 6 * 3600_000 :
     path.endsWith('/videos') ? 30 * 60_000 :
     path.endsWith('/recommendations') || path.endsWith('/top_rated') ? 10 * 60_000 :
     /^\/(trending|discover|search)\//.test(path) ? 90_000 : 0;
@@ -483,6 +484,13 @@ export async function getCollection(id: number): Promise<TmdbCollection> {
     }))
     .sort((a, b) => (a.release_date ?? '9999').localeCompare(b.release_date ?? '9999'));
   return { id: d.id, name: d.name, overview: d.overview || null, poster_path: img(d.poster_path, 'w500'), backdrop_path: img(d.backdrop_path, 'w1280'), parts };
+}
+
+export async function searchPeople(query: string) {
+  const data = await request<{ results?: { id: number; name: string; adult?: boolean; profile_path?: string; known_for_department?: string }[] }>(
+    '/search/person', { query: query.trim(), include_adult: 'false' });
+  return (data.results ?? []).filter(p => !p.adult && p.id > 0 && p.name)
+    .slice(0, 8).map(p => ({ id: p.id, name: p.name, profile: img(p.profile_path, 'w185'), department: p.known_for_department }));
 }
 
 export interface PersonInfo {

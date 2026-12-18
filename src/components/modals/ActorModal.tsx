@@ -3,7 +3,7 @@ import { AnimatePresence } from 'framer-motion';
 import { User } from 'lucide-react';
 import type { MediaItem } from '../../types/media';
 import { useLibraryStore, type ActorRef } from '../../store/useLibraryStore';
-import { getPerson, resize, type PersonInfo } from '../../services/tmdb';
+import { getPerson, getPersonTitles, type SearchResult, resize, type PersonInfo } from '../../services/tmdb';
 import { formatRuntime } from '../../store/selectors';
 import Artwork from '../common/Artwork';
 import MaturityRating from '../common/MaturityRating';
@@ -17,6 +17,7 @@ export default function ActorModal() {
 
 function ActorPage({ actor }: { actor: ActorRef }) {
   const items = useLibraryStore((s) => s.items);
+  const browse = useLibraryStore(s => s.activeProfile?.maturity === 'all' && !s.profileGate && !!s.settings.tmdb_api_key);
   const openActor = useLibraryStore((s) => s.openActor);
   const openDetail = useLibraryStore((s) => s.openDetail);
   const [person, setPerson] = useState<PersonInfo | null>(null);
@@ -48,7 +49,7 @@ function ActorPage({ actor }: { actor: ActorRef }) {
     : null;
 
   return (
-    <Dialog onClose={() => openActor(null)} priority={70} size="xl" align="top" chrome="floating" label={actor.name} className="overflow-hidden">
+    <Dialog onClose={() => openActor(null)} priority={110} size="xl" align="top" chrome="floating" label={actor.name} className="overflow-hidden">
 
         <div className="flex gap-8 bg-gradient-to-b from-nf-raised to-nf-surface p-10 pb-6">
           <div className="h-56 w-40 shrink-0 overflow-hidden rounded-md bg-nf-cardHover shadow-xl">
@@ -80,7 +81,7 @@ function ActorPage({ actor }: { actor: ActorRef }) {
           </div>
         </div>
 
-        <section className="px-10 pb-10">
+        {(!browse || !!credits.length) && <section className="px-10 pb-10">
           <h3 className="mb-5 text-2xl font-bold">
             In Your Library <span className="text-base font-normal text-nf-muted">· {credits.length} title{credits.length === 1 ? '' : 's'}</span>
           </h3>
@@ -90,6 +91,7 @@ function ActorPage({ actor }: { actor: ActorRef }) {
                 <button
                   key={item.key}
                   onClick={() => {
+                    actor.dismissTitle?.();
                     openActor(null);
                     openDetail(item.key);
                   }}
@@ -115,7 +117,57 @@ function ActorPage({ actor }: { actor: ActorRef }) {
           ) : (
             <p className="text-nf-secondary">Nothing else with {actor.name} in your library yet.</p>
           )}
-        </section>
+        </section>}
+        {browse && <Filmography actor={actor} owned={items} />}
     </Dialog>
   );
+}
+
+function Filmography({ actor, owned }: { actor: ActorRef; owned: MediaItem[] }) {
+  const [results, setResults] = useState<SearchResult[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setFailed(false);
+    void Promise.allSettled([getPersonTitles('movie', actor), getPersonTitles('tv', actor)]).then(parts => {
+      if (!alive) return;
+      setFailed(parts.some(p => p.status === 'rejected'));
+      setResults(parts.flatMap(p => p.status === 'fulfilled' ? p.value : []));
+    });
+    return () => { alive = false; };
+  }, [actor, attempt]);
+  const titles = useMemo(() => {
+    const local = new Set(owned.map(i => i.kind + ':' + i.tmdbId));
+    return results?.filter(i => !local.has(i.kind + ':' + i.id) && i.title !== 'Untitled');
+  }, [results, owned]);
+  return <div className="space-y-8 px-10 pb-10">
+    {!titles && <p role="status">Loading credits…</p>}
+    {failed && <button className="nf-btn-ghost" onClick={() => retry(n => n + 1)}>Retry missing credits</button>}
+    {titles && !titles.length && !failed && <p className="text-nf-secondary">No additional credits available.</p>}
+    {(['movie', 'tv'] as const).map(kind =>
+      <Credits key={kind} label={kind === 'movie' ? 'Movies' : 'TV shows'} items={titles?.filter(t => t.kind === kind) ?? []} actor={actor} />)}
+  </div>;
+}
+
+function Credits({ label, items, actor }: { label: string; items: SearchResult[]; actor: ActorRef }) {
+  const [limit, setLimit] = useState(10);
+  if (!items.length) return null;
+  return <section aria-label={label}>
+    <h3 className="mb-4 text-xl font-semibold">{label}</h3>
+    <div className="grid grid-cols-3 gap-4 md:grid-cols-5">
+      {items.slice(0, limit).map(item => <button key={item.id} className="group min-w-0 rounded-md text-left" onClick={() => {
+        actor.dismissTitle?.();
+        const state = useLibraryStore.getState();
+        state.openActor(null);
+        state.openBrowseEntry({ item });
+      }}>
+        <Artwork src={item.poster ?? item.backdrop} alt="" fallbackTitle={item.title}
+          className="aspect-[2/3] w-full rounded-md transition-shadow group-hover:ring-2 group-hover:ring-white" />
+        <span className="mt-2 block truncate text-sm font-semibold">{item.title}</span>
+        <span className="text-xs text-nf-muted">{item.year}</span>
+      </button>)}
+    </div>
+    {limit < items.length && <button className="nf-btn-ghost mt-4" onClick={() => setLimit(n => n + 20)}>More {label.toLowerCase()}</button>}
+  </section>;
 }

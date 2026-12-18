@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import Discover from '../src/components/browse/Discover';
+import ActorModal from '../src/components/modals/ActorModal';
 import CatalogTitle from '../src/components/browse/CatalogTitle';
 import DetailModal from '../src/components/modals/DetailModal';
 import { useLibraryStore } from '../src/store/useLibraryStore';
@@ -15,7 +16,7 @@ import { cachedCriticScores } from '../src/services/omdb';
 vi.mock('../src/services/omdb', () => ({ cachedCriticScores: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
-vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
+vi.mock('../src/services/tmdb', () => ({ getPerson: vi.fn(), getPersonTitles: vi.fn(), getTrailerCandidates: vi.fn(), setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
 vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn(), searchTorrentReleases: vi.fn(), browseSource: vi.fn(), cancelSourceBrowser: vi.fn(), validateSourceUrl: (s: string) => new URL(s).origin }));
 const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overview: 'A series.', poster: '/test-poster.jpg', backdrop: null, voteAverage: 8 };
 const detail: CatalogDetail = { ...item, imdbId: 'tt1234567', certification: 'TV-14', genres: [], runtime: null,
@@ -664,4 +665,43 @@ it('opens episode details and returns to the same scroll position', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'All episodes' }));
   await waitFor(() => expect(scroller.scrollTop).toBe(638));
   expect(document.activeElement).toBe(episode);
+});
+
+it('opens cast credits and replaces the originating dialog when choosing another title', async () => {
+  vi.stubGlobal('scrollTo', vi.fn());
+  vi.mocked(tmdb.getCatalogDetail).mockResolvedValue({ ...detail, cast: [{ name: 'A Lead', id: 99 }] });
+  vi.mocked(tmdb.getPerson).mockResolvedValue(null);
+  vi.mocked(tmdb.getPersonTitles).mockImplementation(async kind => kind === 'movie' ? [{ ...item, kind, id: 9, title: 'Other film' }] : []);
+  const close = vi.fn();
+  render(<><CatalogTitle item={item} onClose={close} onSource={vi.fn()} /><ActorModal /></>);
+  fireEvent.click(within(await screen.findByRole('region', { name: 'Cast' })).getByRole('button'));
+  expect(await screen.findByRole('dialog', { name: 'A Lead' })).toBeTruthy();
+  fireEvent.click(await screen.findByText('Other film'));
+  expect(close).toHaveBeenCalledOnce();
+  expect(useLibraryStore.getState().actor).toBeNull();
+  expect(useLibraryStore.getState().browseEntry?.item.id).toBe(9);
+});
+
+it('plays a trailer independently of library playback and closes it on end', async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  try {
+    vi.mocked(tmdb.getTrailerCandidates).mockResolvedValue(['12345678901']);
+    vi.mocked(invoke).mockResolvedValue({ videoUrl: 'http://localhost/test.mp4' });
+    render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Watch trailer' }));
+    await waitFor(() => expect(play).toHaveBeenCalled());
+    const dialog = screen.getByRole('dialog', { name: 'Example trailer' });
+    const video = dialog.querySelector('video')!;
+    expect(video.src).toBe('http://localhost/test.mp4');
+    expect(useLibraryStore.getState().playerSession).toBeNull();
+    fireEvent.ended(video);
+    expect(screen.queryByRole('dialog', { name: 'Example trailer' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Example' })).toBeTruthy();
+  } finally {
+    play.mockRestore();
+    pause.mockRestore();
+    load.mockRestore();
+  }
 });
