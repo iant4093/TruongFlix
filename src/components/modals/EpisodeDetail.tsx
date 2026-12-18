@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -61,7 +62,7 @@ function formatAirDate(date: string | null): string | null {
 /** Full page for a single episode, shown inside the series detail modal. */
 export default function EpisodeDetail({ series, episode: ep, episodes }: Props) {
   // Showing the file or deleting it is for adult profiles only.
-  const adultTools = useLibraryStore((s) => s.activeProfile?.maturity === 'all');
+  const adultTools = useLibraryStore((s) => isAdmin(s.activeProfile));
   const openEpisode = useLibraryStore((s) => s.openEpisode);
   const openDetail = useLibraryStore((s) => s.openDetail);
   const reload = useLibraryStore((s) => s.reload);

@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { Check, Clock, Download, HardDriveDownload, Play, Plus, Wrench } from 'lucide-react';
@@ -81,7 +82,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
   const close = useCallback(() => setHover(null), [setHover]);
   const openDetail = useLibraryStore((s) => s.openDetail);
   const openFixMatch = useLibraryStore((s) => s.openFixMatch);
-  const adult = useLibraryStore((s) => s.activeProfile?.maturity === 'all');
+  const adult = useLibraryStore((s) => isAdmin(s.activeProfile));
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
   const liveItem = useLibraryStore((s) => s.items.find((i) => i.key === hover.item.key));
   const item = liveItem ?? hover.item;

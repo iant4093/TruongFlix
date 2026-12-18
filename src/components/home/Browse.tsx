@@ -1,9 +1,9 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, FolderOpen, Magnet, RefreshCw } from 'lucide-react';
+import { ArrowLeft, FolderOpen } from 'lucide-react';
 import type { MediaItem, TorrentItem } from '../../types/media';
 import { useLibraryStore, type View } from '../../store/useLibraryStore';
 import { continueWatching, genreBuckets, seededShuffle } from '../../store/selectors';
-import { runScan } from '../../services/scanner';
+import { isAdmin } from '../../services/profilelock';
 import { isActiveDownload, torrentForItem } from '../../services/torrents';
 import HeroBillboard from './HeroBillboard';
 import MediaCard from './MediaCard';
@@ -46,7 +46,7 @@ function pickFeatured(items: MediaItem[], seed: number): MediaItem | null {
 function EmptyLibrary() {
   const scan = useLibraryStore((s) => s.scan);
   const openSettings = useLibraryStore((s) => s.setSettingsOpen);
-  const openAddTorrent = useLibraryStore((s) => s.openAddTorrent);
+  const profile = useLibraryStore(s => s.activeProfile);
   const dirs = useLibraryStore((s) => s.settings.media_directories);
   return (
     <section className="relative flex h-[85vh] min-h-[520px] items-center overflow-hidden px-[4%]">
@@ -58,23 +58,14 @@ function EmptyLibrary() {
         <p className="text-lg text-nf-secondary">
           {scan.running
             ? `Matching ${scan.total || ''} files with TMDB. Titles will appear here as they are identified.`
-            : dirs.length
-              ? 'Scan your media folders to fetch posters, logos and metadata for every movie and episode.'
-              : 'Add the folders where your movies and TV shows live, then scan to build your TruongFlix library.'}
+            : dirs.length ? 'New titles appear here automatically as your library updates.'
+              : isAdmin(profile) ? 'Choose where to keep your movies and shows in Settings.' : 'Your shared library has no titles here yet.'}
         </p>
         <div className="flex flex-wrap gap-3">
-          <button onClick={() => runScan()} disabled={scan.running || !dirs.length} className="nf-btn-play text-lg disabled:opacity-50">
-            <RefreshCw className={`h-6 w-6 ${scan.running ? 'animate-spin' : ''}`} />
-            Scan Library
-          </button>
-          <button onClick={() => openSettings(true, 'library')} className="nf-btn-info text-lg">
-            <FolderOpen className="h-6 w-6" />
-            Media Folders
-          </button>
-          <button onClick={() => openAddTorrent()} className="nf-btn-info text-lg">
-            <Magnet className="h-6 w-6" />
-            Add Magnet / .torrent
-          </button>
+          {profile?.maturity === 'all' && <button onClick={() => useLibraryStore.getState().setView('browse')} className="nf-btn-play">Explore Home</button>}
+          {isAdmin(profile) && <button onClick={() => openSettings(true, 'library')} className="nf-btn-info text-lg">
+            <FolderOpen className="h-6 w-6" /> Media folders
+          </button>}
         </div>
       </div>
     </section>
@@ -226,7 +217,7 @@ export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movi
     const all = selected.all ?? selected.entries;
     return <section className="min-h-screen px-[4%] pb-16 pt-24">
       <button type="button" ref={back} onClick={goBack} className="mb-4 inline-flex items-center gap-2 text-sm text-nf-secondary hover:text-white">
-        <ArrowLeft className="h-4 w-4" />Back to {view === 'home' ? 'Home' : view === 'tv' ? 'TV Shows' : 'Movies'}
+        <ArrowLeft className="h-4 w-4" />Back to {view === 'home' ? 'Library' : view === 'tv' ? 'TV Shows' : 'Movies'}
       </button>
       <h1 className="mb-6 text-3xl font-bold">{selected.title}</h1>
       <PosterGrid items={all} landscape itemKey={row => row.item.key}
@@ -287,7 +278,7 @@ export function MyListView() {
   return <GridView title="My List" items={list} empty="You haven’t added any titles to your list yet. Hover a title and press +." />;
 }
 
-export function SearchView({ query: typed }: { query: string }) {
+export function useLibrarySearch(typed: string) {
   const items = useLibraryStore((s) => s.items);
   // Typing stays responsive: results follow the search when the app has a moment.
   const query = useDeferredValue(typed);
@@ -313,6 +304,11 @@ export function SearchView({ query: typed }: { query: string }) {
       .sort((a, b) => b[1] - a[1] || a[0].title.localeCompare(b[0].title))
       .map(([i]) => i);
   }, [items, query]);
+  return results;
+}
+
+export function SearchView({ query }: { query: string }) {
+  const results = useLibrarySearch(query);
   return (
     <GridView
       title={`Results for “${query}”`}

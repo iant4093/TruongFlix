@@ -1,8 +1,11 @@
+import { isAdmin } from './services/profilelock';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion, useIsPresent } from 'framer-motion';
 import { SectionMemory } from './lib/sectionMemory';
 import { fade } from './lib/motion';
 import { useLibraryStore } from './store/useLibraryStore';
+import Downloads from './components/layout/Downloads';
+import { BrowseTabs } from './components/browse/BrowseNav';
 import Navbar, { Wordmark } from './components/layout/Navbar';
 import { BrowseView, MyListView, SearchView } from './components/home/Browse';
 import HoverPreview from './components/home/HoverPreview';
@@ -59,6 +62,8 @@ const loaders = {
   health: () => import('./components/modals/HealthModal'),
   addTorrent: () => import('./components/torrents/AddTorrentModal'),
 };
+const TitleSearch = lazy(() => import('./components/browse/TitleSearch'));
+const MusicBrowse = lazy(() => import('./components/browse/music/MusicBrowse'));
 const Discover = lazy(loaders.discover);
 const LiveTV = lazy(loaders.live);
 const MusicView = lazy(loaders.music);
@@ -80,7 +85,34 @@ function prefetchLazyChunks() {
   for (const load of Object.values(loaders)) void load().catch(() => {});
 }
 
-/** A top-level section: fades in/out and remembers its scroll position and view state. */
+/** Start in the current media category and keep the query when changing categories. */
+function UnifiedSearch({ query }: { query: string }) {
+  const profile = useLibraryStore(s => s.activeProfile);
+  const gate = useLibraryStore(s => s.profileGate);
+  const [scope, setScope] = useState(() => {
+    const { view, browseKind } = useLibraryStore.getState();
+    if (view === 'music' || (view === 'browse' && browseKind === 'music')) return 'music';
+    if (view === 'games' || view === 'gameLibrary') return 'games';
+    return view === 'live' ? 'live' : 'video';
+  });
+  if (!profile || gate) return null;
+  if (profile.maturity !== 'all') return <SearchView query={query} />;
+  return <div className="pt-[68px]">
+    <nav aria-label="Search categories" data-nav-fixed="" data-media-tabs="" className="sticky top-[68px] z-40 flex h-12 bg-nf-bg px-[4%]">
+      <BrowseTabs ariaLabel="Search in" value={scope} onChange={setScope} options={[
+        { value: 'video', label: 'Movies & TV' }, { value: 'music', label: 'Music' }, { value: 'live', label: 'Live TV' },
+        ...(GamesView ? [{ value: 'games', label: 'Games' }] : []),
+      ]} />
+    </nav>
+    <Suspense fallback={null}>
+      {scope === 'music' ? <MusicBrowse searchQuery={query} />
+        : scope === 'live' ? <LiveTV searchQuery={query} />
+        : scope === 'games' && GamesView ? <GamesView searchQuery={query} />
+        : <TitleSearch key={profile.id} query={query} profileId={profile.id} />}
+    </Suspense>
+  </div>;
+}
+
 function SectionFrame({ section, children }: { section: string; children: ReactNode }) {
   const present = useIsPresent();
   return (
@@ -158,9 +190,11 @@ export default function App() {
 
   // Lock page scroll behind overlays (always on documentElement so body never becomes a nested scroller).
   const actorOpen = useLibraryStore((s) => !!s.actor);
+  const unrestricted = useLibraryStore(s => s.activeProfile?.maturity === 'all');
+  const downloadsOpen = useLibraryStore(s => s.downloadsOpen);
   const profileGateOpen = useLibraryStore((s) => !!s.profileGate);
   const pageOverlay = useLibraryStore((s) => s.overlay);
-  const overlay = !!detailKey || !!fixMatchKey || settingsOpen || onboardingOpen || addTorrentOpen || actorOpen || profileGateOpen || !!pageOverlay;
+  const overlay = downloadsOpen || !!detailKey || !!fixMatchKey || settingsOpen || onboardingOpen || addTorrentOpen || actorOpen || profileGateOpen || !!pageOverlay;
   useEffect(() => {
     document.documentElement.style.overflowY = overlay ? 'hidden' : '';
   }, [overlay]);
@@ -244,9 +278,11 @@ export default function App() {
       const file = Array.from(e.dataTransfer?.files ?? []).find((f) => f.name.toLowerCase().endsWith('.torrent'));
       if (file) {
         e.preventDefault();
+        if (!isAdmin(s.activeProfile) || s.profileGate) return;
         try {
           const b64 = await fileToBase64TorrentSource(file);
-          useLibraryStore.getState().openAddTorrent(b64);
+          const current = useLibraryStore.getState();
+          if (current.activeProfile?.id === s.activeProfile?.id && !current.profileGate) current.openAddTorrent(b64);
         } catch (error) {
           s.toast(error instanceof Error ? error.message : String(error), 'error');
         }
@@ -255,14 +291,14 @@ export default function App() {
       const text = (e.dataTransfer?.getData('text/uri-list') || e.dataTransfer?.getData('text/plain') || '').trim();
       if (text.toLowerCase().startsWith('magnet:')) {
         e.preventDefault();
-        useLibraryStore.getState().openAddTorrent(text);
+        if (!s.profileGate && isAdmin(s.activeProfile)) s.openAddTorrent(text);
       }
     };
     let unlistenDrop: (() => void) | null = null;
     void listen<{ paths?: string[] }>('tauri://drag-drop', ({ payload }) => {
       const torrentPath = payload?.paths?.find((p) => p.toLowerCase().endsWith('.torrent'));
       const s = useLibraryStore.getState();
-      if (torrentPath && s.ready) s.openAddTorrent(torrentPath);
+      if (torrentPath && s.ready && !s.profileGate && isAdmin(s.activeProfile)) s.openAddTorrent(torrentPath);
     })
       .then((fn) => {
         unlistenDrop = fn;
@@ -304,7 +340,7 @@ export default function App() {
     );
   }
 
-  const section = view === 'browse' || view === 'games' || view === 'live' || view === 'music' ? view : search.trim() ? 'search' : view;
+  const section = search.trim() ? 'search' : view;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -313,20 +349,18 @@ export default function App() {
         <div id="app-shell">
           <Navbar />
           {/* Pages scroll clear of the music bar while it shows. */}
-          <main style={{ paddingBottom: 'var(--tf-music-bar, 0px)' }}>
+          <main className={section === 'browse' || section === 'mylist' || section === 'search' ? '' : 'pt-12'} style={{ paddingBottom: 'var(--tf-music-bar, 0px)' }}>
             {/* One short fade between sections; each section restores where you left it. */}
             <AnimatePresence mode="wait" initial={false}>
               <SectionFrame key={section} section={section}>
-                {view === 'browse' ? (
+                {search.trim() ? <UnifiedSearch query={search} /> : view === 'browse' || (view === 'mylist' && unrestricted) ? (
                   <Suspense fallback={null}><Discover /></Suspense>
-                ) : view === 'games' ? (
-                  GamesView ? <Suspense fallback={null}><GamesView /></Suspense> : <GamesUnavailable />
+                ) : view === 'games' || view === 'gameLibrary' ? (
+                  GamesView ? <Suspense fallback={null}><GamesView library={view === 'gameLibrary'} /></Suspense> : <GamesUnavailable />
                 ) : view === 'live' ? (
                   <Suspense fallback={null}><LiveTV /></Suspense>
                 ) : view === 'music' ? (
                   <Suspense fallback={null}><MusicView /></Suspense>
-                ) : search.trim() ? (
-                  <SearchView query={search} />
                 ) : view === 'mylist' ? (
                   <MyListView />
                 ) : (
@@ -337,6 +371,7 @@ export default function App() {
           </main>
 
           <HoverPreview />
+          {downloadsOpen && unrestricted && !profileGateOpen && <Downloads />}
           {/* Each dialog gets its own boundary so loading one never blanks the others. */}
           <Suspense fallback={null}><AnimatePresence>{detailKey && <DetailModal key="detail" />}</AnimatePresence></Suspense>
           <Suspense fallback={null}><AnimatePresence>{fixMatchKey && <FixMatchModal key={fixMatchKey} />}</AnimatePresence></Suspense>

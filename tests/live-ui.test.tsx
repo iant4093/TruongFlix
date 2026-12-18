@@ -48,7 +48,7 @@ beforeEach(() => {
     },
   );
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
-  useLibraryStore.setState({ activeProfile: { id: 1, maturity: 'all', name: 'Adult' } as Profile });
+  useLibraryStore.setState({ activeProfile: { id: 1, role: 'admin', maturity: 'all', name: 'Adult' } as Profile });
   useLiveStore.setState(useLiveStore.getInitialState(), true);
   playlist = {
     id: 'one',

@@ -25,7 +25,7 @@ beforeEach(() => {
   vi.mocked(listSavedBrowseTitles).mockResolvedValue([]);
   vi.stubGlobal('IntersectionObserver', Observer);
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
-  useLibraryStore.setState((s) => ({ activeProfile: { id: 1, name: 'Adult', maturity: 'all' } as Profile,
+  useLibraryStore.setState((s) => ({ activeProfile: { id: 1, name: 'Adult', role: 'admin', maturity: 'all' } as Profile,
     settings: { ...s.settings, tmdb_api_key: `fixture-${++counter}` } }));
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -138,8 +138,11 @@ it('continues past sparse Explore pages and falls back to backdrop art without l
   expect(screen.queryByRole('button', { name: 'View Title 2' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
   const card = await screen.findByRole('button', { name: 'View Title 3' });
-  fireEvent.error(card.querySelector('img')!);
   expect(card.querySelector('img')?.getAttribute('src')).toBe('/still.jpg');
+  fireEvent.error(card.querySelector('img')!);
+  expect(card.querySelector('img')?.getAttribute('src')).toBe('/poster.jpg');
+  fireEvent.error(card.querySelector('img')!);
+  expect(card.querySelector('img')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Search titles to browse' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Search titles to browse' }), { target: { value: 'Title 2' } });

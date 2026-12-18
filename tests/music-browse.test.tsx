@@ -40,6 +40,7 @@ const album = (id: string, extra: Partial<CatalogAlbum> = {}): CatalogAlbum => (
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+  useLibraryStore.setState({ activeProfile: { id: 1, role: 'admin', maturity: 'all' } as import('../src/types/media').Profile });
   useMusicDownloads.setState({ status: { state: 'offline', username: '', message: '' }, jobs: {} });
 });
 afterEach(() => cleanup());

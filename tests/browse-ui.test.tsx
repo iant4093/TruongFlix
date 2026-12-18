@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockResolvedValue(undefined);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
-  useLibraryStore.setState((s) => ({ activeProfile: { id: 1, name: 'Adult', maturity: 'all' } as Profile,
+  useLibraryStore.setState((s) => ({ activeProfile: { id: 1, name: 'Adult', role: 'admin', maturity: 'all' } as Profile,
     settings: { ...s.settings, tmdb_api_key: 'test', imdb_enabled: false, browse_source_url: 'https://source.example' } }));
   vi.mocked(tmdb.getCatalog).mockResolvedValue({ pages: 1, items: [item] });
   vi.mocked(tmdb.getCatalogDetail).mockResolvedValue(detail);
@@ -41,7 +41,7 @@ const librarySeries = { ...item, id: 40, tmdbId: item.id, key: 'tv-40', cast: []
 
 function LibraryGapFlow() {
   const view = useLibraryStore((state) => state.view);
-  return view === 'browse' ? <Discover /> : <DetailModal />;
+  return view === 'browse' || view === 'mylist' ? <Discover /> : <DetailModal />;
 }
 
 it('restores the season list scroll position after navigating an episode', async () => {
@@ -107,6 +107,7 @@ it('opens a missing episode, compares that exact release scope and reopens the s
     overview: '', air_date: '2024-01-01', runtime: 40, still_path: null,
   })) });
   useLibraryStore.setState({ items: [librarySeries], detailKey: librarySeries.key });
+  useLibraryStore.setState({ view: 'home' });
   render(<LibraryGapFlow />);
   fireEvent.click(screen.getByRole('button', { name: 'Season' }));
   fireEvent.click(screen.getByRole('option', { name: /Season 2/ }));
@@ -120,12 +121,12 @@ it('opens a missing episode, compares that exact release scope and reopens the s
   expect(searchTorrentReleases).toHaveBeenCalledWith(expect.objectContaining({
     target: expect.objectContaining({ kind: 'episode', season: 2, episode: 5, quality: '4K' }),
   }));
-  const saveButton = screen.getByRole('button', { name: 'Save S02 · E05 to Watchlist' });
+  const saveButton = screen.getByRole('button', { name: 'Save S02 · E05 to My List' });
   fireEvent.click(saveButton);
   await waitFor(() => expect(saveButton.getAttribute('aria-pressed')).toBe('true'));
   expect(persisted[0]?.selection).toEqual({ season: 2, episode: 5 });
   fireEvent.click(screen.getByRole('button', { name: 'Close', exact: true }));
-  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
+  act(() => useLibraryStore.getState().setView('mylist'));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
   expect((await screen.findByRole('button', { name: 'Select episode 5' })).getAttribute('aria-pressed')).toBe('true');
 });
@@ -141,30 +142,27 @@ it('uses the missing franchise movie’s TMDB ID rather than the open Library mo
     collections: [{ id: 12, name: 'Films', overview: null, poster_path: null, backdrop_path: null, fetched_at: null,
       parts: JSON.stringify([{ tmdb_id: 10, title: owned.title }, { ...missing, tmdb_id: missing.id, release_date: missing.releaseDate }]) }],
   });
+  useLibraryStore.setState({ view: 'home' });
   render(<LibraryGapFlow />);
-  fireEvent.click(screen.getByRole('button', { name: 'Find Second Film in Browse' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Find Second Film on Home' }));
   await screen.findByRole('dialog', { name: 'Second Film' });
   expect(tmdb.getCatalogDetail).toHaveBeenCalledWith(missing);
 });
 
-it('applies the parental PIN to direct Settings and magnet entry points', async () => {
-  const adult = { id: 1, name: 'Adult', maturity: 'all', pin: '1234' } as Profile;
-  const child = { id: 2, name: 'Child', maturity: 'kids' } as Profile;
-  useLibraryStore.setState({ profiles: [adult, child], activeProfile: child });
+it('keeps settings and custom magnets out of family and child profiles', () => {
+  const admin = { id: 1, role: 'admin', maturity: 'all', pin: '1234' } as Profile;
+  for (const maturity of ['kids', 'all'] as const) {
+    const member = { id: 2, role: 'user', maturity } as Profile;
+    useLibraryStore.setState({ profiles: [admin, member], activeProfile: member });
+    useLibraryStore.getState().setSettingsOpen(true, 'library');
+    useLibraryStore.getState().openAddTorrent('magnet:?xt=urn:btih:test');
+    expect(useLibraryStore.getState().settingsOpen).toBe(false);
+    expect(useLibraryStore.getState().addTorrentModal).toBeNull();
+    expect(useLibraryStore.getState().pinRequest).toBeNull();
+  }
+  useLibraryStore.setState({ activeProfile: admin });
   useLibraryStore.getState().setSettingsOpen(true, 'library');
-  expect(useLibraryStore.getState().settingsOpen).toBe(false);
-  expect(await useLibraryStore.getState().pinRequest?.check('0000')).toBe(false);
-  const approval = useLibraryStore.getState().pinRequest!;
-  expect(await approval.check('1234')).toBe(true);
-  approval.then();
   expect(useLibraryStore.getState().settingsOpen).toBe(true);
-
-  useLibraryStore.getState().openAddTorrent('magnet:?xt=urn:btih:test');
-  expect(useLibraryStore.getState().addTorrentModal).toBeNull();
-  const staleApproval = useLibraryStore.getState().pinRequest!;
-  useLibraryStore.setState({ activeProfile: adult });
-  staleApproval.then();
-  expect(useLibraryStore.getState().addTorrentModal).toBeNull();
 });
 
 it('requires an unrestricted profile before fetching discovery', () => {
@@ -414,24 +412,25 @@ it('offers a retry and accessible exit when the embedded source fails to open', 
   expect(back).toHaveBeenCalledOnce();
 });
 
-it('keeps saved Browse titles across visits and profiles without changing library My List', async () => {
+it('keeps saved Browse titles across visits and profiles without changing unrelated library saves', async () => {
   const persisted = new Map<number, tmdb.SearchResult[]>();
   vi.mocked(listSavedBrowseTitles).mockImplementation(async (profile) => persisted.get(profile) ?? []);
   vi.mocked(setSavedBrowseTitle).mockImplementation(async (profile, title, save) => {
     persisted.set(profile, save ? [title] : []);
   });
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
-  const libraryItem = { ...item, id: 40, tmdbId: item.id, key: 'tv-40', myList: true } as MediaItem;
-  useLibraryStore.setState({ items: [libraryItem] });
+  const libraryItem = { ...item, id: 40, title: 'Another show', tmdbId: 98765, key: 'tv-40', myList: true } as MediaItem;
+  useLibraryStore.setState({ items: [] });
 
   const first = render(<Discover />);
-  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
-  await screen.findByText('Add a title to your Watchlist to find it here.');
+  act(() => useLibraryStore.getState().setView('mylist'));
+  await screen.findByText('Save a title from Home or Library to find it here.');
   expect(screen.queryByRole('button', { name: 'View Example' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'TV shows' }));
+  act(() => useLibraryStore.setState({ view: 'browse', items: [libraryItem] }));
+  act(() => useLibraryStore.getState().setBrowseKind('tv'));
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-  const saveButton = screen.getByRole('button', { name: 'Save to Watchlist' });
+  const saveButton = screen.getByRole('button', { name: 'Save to My List' });
   fireEvent.click(saveButton);
   await waitFor(() => expect(saveButton.getAttribute('aria-pressed')).toBe('true'));
   expect(setSavedBrowseTitle).toHaveBeenCalledWith(1, expect.objectContaining({ id: item.id, kind: 'tv' }), true);
@@ -439,19 +438,19 @@ it('keeps saved Browse titles across visits and profiles without changing librar
 
   useLibraryStore.setState((state) => ({ settings: { ...state.settings, tmdb_api_key: '' } }));
   render(<Discover />);
-  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
+  act(() => useLibraryStore.getState().setView('mylist'));
   await screen.findByRole('button', { name: 'View Example' });
 
   const originalProfile = useLibraryStore.getState().activeProfile!;
-  act(() => useLibraryStore.setState({ activeProfile: { ...originalProfile, id: 2 } }));
-  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
-  await screen.findByText('Add a title to your Watchlist to find it here.');
+  act(() => useLibraryStore.setState({ activeProfile: { ...originalProfile, id: 2 }, items: [] }));
+  act(() => useLibraryStore.getState().setView('mylist'));
+  await screen.findByText('Save a title from Home or Library to find it here.');
   expect(screen.queryByRole('button', { name: 'View Example' })).toBeNull();
 
-  act(() => useLibraryStore.setState({ activeProfile: originalProfile }));
-  fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
+  act(() => useLibraryStore.setState({ activeProfile: originalProfile, items: [libraryItem] }));
+  act(() => useLibraryStore.getState().setView('mylist'));
   fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-  const removeButton = screen.getByRole('button', { name: 'Save to Watchlist' });
+  const removeButton = screen.getByRole('button', { name: 'Save to My List' });
   expect(removeButton.getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(removeButton);
   await waitFor(() => expect(removeButton.getAttribute('aria-pressed')).toBe('false'));
@@ -471,14 +470,14 @@ it('loads the saved list after a save that was pending when Browse closed', asyn
 
   try {
     const first = render(<Discover />);
-    fireEvent.click(screen.getByRole('button', { name: 'TV shows' }));
+    act(() => useLibraryStore.getState().setBrowseKind('tv'));
     fireEvent.click(await screen.findByRole('button', { name: 'View Example' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save to Watchlist' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save to My List' }));
     expect(setSavedBrowseTitle).toHaveBeenCalledOnce();
     first.unmount();
 
     render(<Discover />);
-    fireEvent.click(screen.getByRole('button', { name: 'Watchlist' }));
+    act(() => useLibraryStore.getState().setView('mylist'));
     await act(async () => {});
     await act(async () => completeSave());
     expect(await screen.findByRole('button', { name: 'View Example' })).toBeTruthy();
@@ -598,7 +597,7 @@ it('defaults to the missing episode after a watched one and does not play an unr
     target: expect.objectContaining({ episode: 2, season: 1 }) }));
 });
 
-it('keeps upcoming movies on the Watchlist without starting a source lookup', async () => {
+it('keeps upcoming movies on the My List without starting a source lookup', async () => {
   const upcoming = { ...detail, kind: 'movie' as const, seasons: [], releaseDate: '2099-12-01' };
   vi.mocked(tmdb.getCatalogDetail).mockResolvedValue(upcoming);
   const onToggle = vi.fn();
@@ -606,7 +605,7 @@ it('keeps upcoming movies on the Watchlist without starting a source lookup', as
   await screen.findByText(/Coming .*2099/);
   expect(screen.queryByRole('button', { name: 'Play' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Save to Watchlist' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save to My List' }));
   expect(onToggle).toHaveBeenCalledOnce();
   expect(searchTorrentReleases).not.toHaveBeenCalled();
 });

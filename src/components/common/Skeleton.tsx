@@ -65,12 +65,12 @@ export function RowSkeleton({ perPage, shape = 'landscape', padded = false }: { 
 }
 
 /** Poster grid cells with the caption lines (title + one meta line) the real cards use. */
-export function PosterGridSkeleton({ count, className }: { count: number; className: string }) {
+export function PosterGridSkeleton({ count, className, wide }: { count: number; className: string; wide?: boolean }) {
   return (
     <div aria-hidden="true" className={className}>
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className="min-w-0">
-          <Bone className="aspect-[2/3] w-full rounded-md" style={{ animationDelay: `${(i % 7) * 60}ms` }} />
+          <Bone className={wide ? 'aspect-video w-full rounded-md' : 'aspect-[2/3] w-full rounded-md'} style={{ animationDelay: `${(i % 7) * 60}ms` }} />
           <div className="mt-3 flex h-5 items-center"><Bone className="h-3.5 w-3/4" /></div>
           <div className="mt-1 flex h-4 items-center"><Bone tone="soft" className="h-3 w-1/2" /></div>
         </div>

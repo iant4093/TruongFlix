@@ -72,7 +72,7 @@ export default function MusicDownloadsDialog({ onClose }: { onClose: () => void 
       {ordered.length === 0 && playlists.length === 0 ? (
         <div className="py-12 text-center text-white/50">
           <Music2 className="mx-auto mb-3 h-9 w-9" />
-          Albums you download from Browse appear here.
+          Albums you download from Home appear here.
         </div>
       ) : (
         <ul className="space-y-2">

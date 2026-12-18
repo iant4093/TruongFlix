@@ -1,3 +1,4 @@
+import { isAdmin } from '../../../services/profilelock';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronLeft, ChevronRight, FileUp, ListMusic, Loader2, Play, RotateCw, Search, Square, Trash2 } from 'lucide-react';
 import { useLibraryStore } from '../../../store/useLibraryStore';
@@ -208,6 +209,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
   const c = useMemo(() => importCounts(playlist), [playlist]);
   const retry = useCallback((key: string) => retrySong(playlist.id, key), [playlist.id]);
   const left = c.total - c.done - c.owned;
+  const profile = useLibraryStore(s => s.activeProfile);
   const ready = !!settings.music_directories.length;
   const songs = useMemo(
     () =>
@@ -254,7 +256,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
             <div className="h-full rounded-full bg-[#ff4560] transition-[width] duration-500" style={{ width: `${progress * 100}%` }} />
           </div>
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            {!ready ? (
+            {!ready && !isAdmin(profile) ? <p>Ask an admin to set up music downloads.</p> : !ready ? (
               <button
                 className="nf-btn-ghost"
                 onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'music')}
@@ -311,7 +313,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
               {soulseek.message}
             </p>
           )}
-          {!ready && <p className="mt-3 text-sm text-white/55">Add a music folder in Settings → Music to download songs.</p>}
+          {!ready && isAdmin(profile) && <p className="mt-3 text-sm text-white/55">Add a music folder in Settings → Music to download songs.</p>}
           {error && (
             <p role="alert" className="mt-3 flex items-start gap-2 text-sm text-red-300">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -385,6 +387,7 @@ function ImportDetail({ playlist, onBack }: { playlist: PlaylistImport; onBack: 
 
 /** One song (redrawn only when that song changes: a long import updates many times a second). */
 const SongRow = memo(function SongRow({ song, onFind, onRetry }: { song: ImportSong; onFind: (song: ImportSong) => void; onRetry: (key: string) => void }) {
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const number = Number(song.key) + 1;
   const title = song.store?.title ?? song.title;
   const artist = song.store?.artist ?? song.artists.join(', ');
@@ -407,9 +410,9 @@ const SongRow = memo(function SongRow({ song, onFind, onRetry }: { song: ImportS
         <SongStatus song={song} />
         {missing && (
           <>
-            <button className="nf-btn-ghost h-8 px-3 text-xs" onClick={() => onFind(song)} title="Search Soulseek for this song yourself">
+            {admin && <button className="nf-btn-ghost h-8 px-3 text-xs" onClick={() => onFind(song)} title="Search Soulseek for this song yourself">
               <Search className="h-3.5 w-3.5" /> Find it
-            </button>
+            </button>}
             <button className="nf-btn-ghost h-8 px-2 text-xs" onClick={() => onRetry(song.key)} aria-label={`Try ${coreTitle(title)} again`} title="Try again">
               <RotateCw className="h-3.5 w-3.5" />
             </button>

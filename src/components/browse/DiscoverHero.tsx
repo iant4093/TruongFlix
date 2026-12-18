@@ -117,7 +117,7 @@ function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, m
       <BillboardCopy
         copyRef={titleActions}
         extraAction={watchlist && <button className="nf-circle-btn h-11 w-11" aria-label="Save featured title"
-          title={watchlist.isSaved(item) ? 'Remove from Watchlist' : 'Save to Watchlist'}
+          title={watchlist.isSaved(item) ? 'Remove from My List' : 'Save to My List'}
           aria-pressed={watchlist.isSaved(item)} disabled={watchlist.pending} onClick={() => watchlist.toggle(item)}>
           <Bookmark className="h-5 w-5" fill={watchlist.isSaved(item) ? 'currentColor' : 'none'} />
         </button>}

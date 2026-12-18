@@ -1,3 +1,4 @@
+import { isAdmin } from '../../../services/profilelock';
 import { useMemo, useState } from 'react';
 import { AlertCircle, Bookmark, Download, Loader2, Music2, Play, RefreshCw, Search, Settings2, X } from 'lucide-react';
 import { useLibraryStore } from '../../../store/useLibraryStore';
@@ -143,6 +144,7 @@ function Tracklist({ release, selected }: { release: CatalogRelease; selected?: 
 }
 
 function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; onClose: () => void; onPick: () => void }) {
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const settings = useLibraryStore((s) => s.settings);
   const library = useMusicPlayer((s) => s.library);
   // The latest download of this album (an object from the store, so it's stable between reads).
@@ -185,6 +187,7 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
         <span className="text-sm text-white/55">This album is in your library.</span>
       </div>
     );
+  if (!admin && !settings.music_directories.length) return <p className="mt-5 text-nf-secondary">Ask an admin to set up music downloads.</p>;
   if (!settings.music_directories.length)
     return (
       <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -209,8 +212,8 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
       <div className="mt-6 max-w-md">
         <div className="flex items-center gap-3 text-sm">
           <Loader2 className="h-4 w-4 animate-spin text-white/70" />
-          <span className="flex-1 font-semibold">{jobLabel(job)}</span>
-          {job.source && <span className="text-xs uppercase text-white/50">{job.source.format}</span>}
+          <span className="flex-1 font-semibold">{admin ? jobLabel(job) : 'Downloading…'}</span>
+          {admin && job.source && <span className="text-xs uppercase text-white/50">{job.source.format}</span>}
           <button className="nf-btn-ghost h-8 px-3 text-xs" onClick={() => void cancelAlbumJob(job.id)}>
             <X className="h-3.5 w-3.5" /> Cancel
           </button>
@@ -229,10 +232,10 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
           {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
           {job?.state === 'failed' ? 'Try again' : 'Download'}
         </button>
-        <Dropdown value={quality} options={QUALITIES} onChange={setQuality} ariaLabel="Download quality" />
+        {admin && <><Dropdown value={quality} options={QUALITIES} onChange={setQuality} ariaLabel="Download quality" />
         <button className="nf-btn-ghost" onClick={onPick} title="Search Soulseek and pick a copy yourself">
           <Search className="h-4 w-4" /> Choose a copy
-        </button>
+        </button></>}
       </div>
       {(error || job?.state === 'failed') && (
         <p role="alert" className="mt-3 flex max-w-xl items-start gap-2 text-sm text-red-300">
@@ -245,7 +248,7 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
           <Music2 className="h-4 w-4" /> Downloaded. It appears in Music once the library scan finishes.
         </p>
       )}
-      {!error && job?.state !== 'failed' && (
+      {admin && !error && job?.state !== 'failed' && (
         <p className="mt-3 max-w-xl text-xs leading-relaxed text-white/45">
           Finds a complete copy of this album on Soulseek, downloads only its audio files, checks every track against this tracklist, then tags it and adds it to your music folder. Or choose a copy yourself.
         </p>

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import Dropdown from '../common/Dropdown';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { guardAdult } from '../../services/profilelock';
+import { guardAdult, isAdmin } from '../../services/profilelock';
 import { playLive, playLiveMultiview } from '../../services/player';
 import {
   cancelChecks,
@@ -50,21 +50,22 @@ const CHANNEL_GRID = 'grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4';
 const dateLabel = (date: Date) =>
   date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
-export default function LiveTV() {
+export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
   const profile = useLibraryStore((s) => s.activeProfile);
   const toast = useLibraryStore((s) => s.toast);
   const playerOpen = useLibraryStore((s) => !!s.playerSession);
   // Multiview playback ticks should not rebuild channel lists underneath the player.
   const state = useLiveStore(useShallow(({ playlists, preferences, ready, checking, checked, total }) =>
     ({ playlists, preferences, ready, checking, checked, total })));
-  const [tab, setTab] = useSectionState<'sports' | 'channels'>('tab', 'sports');
+  const [tab, setTab] = useSectionState<'sports' | 'channels'>('tab', searchQuery ? 'channels' : 'sports');
   const [league, setLeague] = useSectionState('league', 'all');
   const [day, setDay] = useState(() => {
     const d = new Date();
     d.setHours(12, 0, 0, 0);
     return d;
   });
-  const [query, setQuery] = useState('');
+  const [localQuery, setQuery] = useState('');
+  const query = searchQuery ?? localQuery;
   const [group, setGroup] = useState('all');
   const [favouritesOnly, setFavouritesOnly] = useState(false);
   const [count, setCount] = useState(60);
@@ -269,10 +270,11 @@ export default function LiveTV() {
     setMultiview(true);
   };
 
+  const admin = isAdmin(profile);
   if (profile?.maturity !== 'all')
     return <RestrictedProfileNotice title="Live TV" reason="Live channels have no verified age ratings." action="use Live TV" icon={<Radio className="h-12 w-12 text-nf-red" aria-hidden />} />;
   return (
-    <section className="min-h-screen px-[4%] pb-20 pt-28">
+    <section className={`min-h-screen px-[4%] pb-20 ${searchQuery ? 'pt-7' : 'pt-28'}`}>
       <div className="mb-8 flex flex-wrap items-end justify-between gap-5">
         <div>
           <h1 className="text-4xl font-bold tracking-tight">Live TV</h1>
@@ -291,9 +293,9 @@ export default function LiveTV() {
             onChange={(playlist) => void setLivePreferences({ playlist })}
             ariaLabel="Live TV source"
           />
-          <button className={button} onClick={() => guardAdult(() => setSourcesOpen(true))}>
+          {admin && <button className={button} onClick={() => guardAdult(() => setSourcesOpen(true))}>
             <Settings2 className="h-4 w-4" /> Sources
-          </button>
+          </button>}
           <button className={button} aria-pressed={multiview} onClick={() => setMultiview(!multiview)}>
             <PanelsTopLeft className="h-4 w-4" /> Multiview
           </button>
@@ -323,7 +325,7 @@ export default function LiveTV() {
           onChange={setTab}
           options={[{ value: 'sports', label: 'Sports' }, { value: 'channels', label: 'Channels' }]}
         />
-        <SearchField
+        {!searchQuery && <SearchField
           className="min-w-[220px] flex-1"
           inputClassName="w-full scroll-mt-24"
           ariaLabel="Search live TV"
@@ -333,7 +335,7 @@ export default function LiveTV() {
             setQuery(value);
             setCount(60);
           }}
-        />
+        />}
         <button
           className={`${button} ${favouritesOnly ? 'text-yellow-400' : ''}`}
           onClick={() => setFavouritesOnly(!favouritesOnly)}
@@ -405,7 +407,7 @@ export default function LiveTV() {
                     {updated > 0 && ` Last updated ${new Date(updated).toLocaleString()}.`}
                   </p>
                 )}
-                {state.ready && !state.playlists.length && (
+                {admin && state.ready && !state.playlists.length && (
                   <div className="mb-7 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-white/10 bg-gradient-to-r from-nf-red/15 to-white/5 p-6">
                     <div>
                       <h2 className="text-lg font-bold">Bring your channels</h2>
@@ -462,7 +464,7 @@ export default function LiveTV() {
                     {channels.length.toLocaleString()} {channels.length === 1 ? 'channel' : 'channels'} ·{' '}
                     {state.checking ? `Checking ${state.checked}/${state.total}` : 'Availability updates in the background'}
                   </p>
-                  <div className="flex gap-4">
+                  {admin && <div className="flex gap-4">
                     <label className="flex cursor-pointer items-center gap-2 text-sm text-nf-secondary">
                       <input
                         type="checkbox"
@@ -482,7 +484,7 @@ export default function LiveTV() {
                     >
                       <Activity className="h-4 w-4" /> {state.checking ? 'Stop checking' : 'Check playlist'}
                     </button>
-                  </div>
+                  </div>}
                 </div>
                 {!state.ready && (
                   <SkeletonStatus label="Loading channels…">
@@ -531,7 +533,7 @@ export default function LiveTV() {
                             className={`h-4 w-4 ${state.preferences.favourites.includes(match.key) ? 'fill-yellow-400 text-yellow-400' : ''}`}
                           />
                         </button>
-                        {health?.state === 'unavailable' && (
+                        {admin && health?.state === 'unavailable' && (
                           <button
                             title="Retry channel"
                             aria-label={`Retry ${match.channel.name}`}
@@ -561,7 +563,7 @@ export default function LiveTV() {
           </motion.div>
         </AnimatePresence>
       </div>
-      {sourcesOpen && <Sources onClose={() => setSourcesOpen(false)} />}
+      {admin && sourcesOpen && <Sources onClose={() => setSourcesOpen(false)} />}
       {selectedEvent && (
         <EventFeeds
           event={events.find((event) => event.id === selectedEvent.id) ?? selectedEvent}

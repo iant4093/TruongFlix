@@ -1,43 +1,38 @@
 import { memo, useState } from 'react';
-import { Bookmark, Play } from 'lucide-react';
+import { Bookmark, Check } from 'lucide-react';
 import type { SearchResult } from '../../services/tmdb';
 import type { BrowseEpisodeSelection } from '../../types/browse';
 import type { MediaItem } from '../../types/media';
-import Artwork, { FadeImage } from '../common/Artwork';
+import { FadeImage } from '../common/Artwork';
 
 export interface CatalogCardActions {
   onOpen: (item: SearchResult, selection?: BrowseEpisodeSelection) => void;
-  onPlay: (owned: MediaItem) => void;
 }
 
-export default memo(function CatalogCard({ item, selection, owned, inLibrary, meta, resume, saved, actions }: {
+export default memo(function CatalogCard({ item, selection, owned, inLibrary, meta, saved, actions }: {
   item: SearchResult;
   selection?: BrowseEpisodeSelection;
   owned?: MediaItem;
   inLibrary: boolean;
   meta: string;
-  /** Library title ready to play (saved view), with whether it resumes. */
-  resume?: 'Play' | 'Resume';
   saved: boolean;
   actions: CatalogCardActions;
 }) {
-  const [failedPoster, setFailedPoster] = useState<string | null>(null);
-  return (
-    <div className="min-w-0">
-      <button type="button" onClick={() => actions.onOpen(item, selection)}
-        data-tv-card-host="" className="group w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
-        <div data-tv-card="" className="nf-poster relative aspect-[2/3] overflow-hidden rounded-md bg-[#232323]">
-          {item.poster && item.poster !== failedPoster
-            ? <FadeImage key={item.poster} src={item.poster} onError={() => setFailedPoster(item.poster)} alt={item.title} className="h-full w-full" />
-            : <Artwork src={item.backdrop} alt={item.title} fallbackTitle={item.title} className="h-full w-full" />}
-          {saved && <span className="absolute right-2 top-2 rounded bg-black/75 p-1.5" title="On your Watchlist"><Bookmark className="h-3.5 w-3.5 fill-current" /></span>}
-          {inLibrary && <span className="absolute bottom-2 left-2 rounded bg-black/85 px-2 py-1 text-[10px] font-semibold">In your library</span>}
-        </div>
-        <h3 className="mt-3 truncate text-sm font-semibold">{item.title}</h3>
-        <p className="mt-1 truncate text-xs text-white/60">{meta}</p>
-      </button>
-      {resume && owned && <button type="button" className="mt-2 inline-flex items-center gap-1.5 rounded bg-white/10 px-2.5 py-1.5 text-xs font-medium hover:bg-white/20"
-        aria-label={`${resume} ${item.title}`} onClick={() => actions.onPlay(owned)}><Play aria-hidden="true" className="h-3 w-3 fill-current" />{resume}</button>}
+  const [failed, setFailed] = useState<string[]>([]);
+  const wide = owned?.backdrop || item.backdrop;
+  const image = wide && !failed.includes(wide) ? wide : item.poster;
+  return <button type="button" onClick={() => actions.onOpen(item, selection)}
+    data-tv-card-host="" className="group block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
+    <div data-tv-card="" className="nf-poster relative aspect-video overflow-hidden rounded-md bg-gradient-to-br from-neutral-700 to-neutral-900">
+      {image && !failed.includes(image) && <FadeImage key={image} src={image} onError={() => setFailed(previous => [...previous, image])} alt={item.title}
+        className="absolute inset-0 h-full w-full motion-safe:group-hover:scale-[1.035] motion-safe:transition-transform" />}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent" />
+      {saved && <span className="absolute right-2 top-2 rounded bg-black/65 p-1.5" title="In My List"><Bookmark className="h-3.5 w-3.5 fill-current" /></span>}
+      {inLibrary && <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-black/70 px-2 py-1 text-[11px] font-semibold"><Check className="h-3 w-3" />In Library</span>}
+      <div className="absolute inset-x-0 bottom-0 p-[6%]">
+        <h3 className="line-clamp-2 text-[clamp(14px,1.18vw,22px)] font-bold leading-tight tracking-tight text-white">{item.title}</h3>
+        {meta && <p className="mt-1 truncate text-[clamp(11px,.85vw,15px)] font-medium text-white/75">{meta}</p>}
+      </div>
     </div>
-  );
+  </button>;
 });

@@ -3,6 +3,9 @@ import { AlertCircle, ChevronLeft, Download, EyeOff, FolderSearch, ListMusic, Mu
 import { useSectionState } from '../../../lib/sectionMemory';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { loadMusicLibrary } from '../../../music/actions';
+import { isAdmin } from '../../../services/profilelock';
+import TrackList from '../../../music/components/TrackList';
+import { setMusicQuery, openTab } from '../../../music/nav';
 import { useMusicPlayer } from '../../../music/player';
 import {
   albumKey,
@@ -23,7 +26,7 @@ import {
 import { initMusicDownloads, isActive, useMusicDownloads } from '../../../services/musicDownloads';
 import { profileCanManageImport, usePlaylistImports } from '../../../services/playlistImport';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
-import { BrowseSearch, BrowseTabs } from '../BrowseNav';
+import { BrowseTabs } from '../BrowseNav';
 import { topDialogRoot } from '../../../hooks/useModalDialog';
 import { Bone } from '../../common/Skeleton';
 import { ALBUM_GRID, AlbumTile, ArtistBubble, CoverArt, GridSkeleton, MusicGrid, SHELF_TILE, Shelf, type TileState } from './MusicArt';
@@ -54,8 +57,9 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]['value'];
 
-export default function MusicBrowse() {
-  const [query, setQuery] = useSectionState('music:query', '');
+export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedOnly?: boolean; searchQuery?: string }) {
+  const embedded = savedOnly || searchQuery != null;
+  const query = searchQuery ?? '';
   const [artist, setArtist] = useSectionState<CatalogArtist | null>('music:artist', null);
   const [album, setAlbum] = useState<CatalogAlbum | null>(null);
   // Import playlist: open, and which import is shown.
@@ -68,6 +72,7 @@ export default function MusicBrowse() {
   const jobs = useMusicDownloads((s) => s.jobs);
   const status = useMusicDownloads((s) => s.status.state);
   const profile = useLibraryStore((s) => s.activeProfile);
+  const admin = isAdmin(profile);
   const activeImports = usePlaylistImports((s) => s.order.filter((id) => {
     const entry = s.imports[id];
     return entry?.running && profileCanManageImport(entry, profile);
@@ -101,7 +106,8 @@ export default function MusicBrowse() {
     const key = albumKey(a.title, a.artist);
     return { owned: owned.has(key), job: jobByAlbum.get(key) };
   };
-  const [tab, setTab] = useSectionState<Tab>('music:tab', 'discover');
+  const [localTab, setTab] = useSectionState<Tab>('music:tab', 'discover');
+  const tab = savedOnly ? 'saved' : localTab;
   const [chart, setChart] = useSectionState<'songs' | 'albums'>('music:chart', 'songs');
   const [collection, setCollection] = useSectionState<string | null>('music:collection', null);
   const [positions, setPositions] = useSectionState<Record<string, number>>('music:positions', {});
@@ -122,6 +128,13 @@ export default function MusicBrowse() {
   }
 
   const searching = !!query.trim();
+  const localHits = useMemo(() => {
+    const q = searchQuery?.trim().toLocaleLowerCase();
+    if (!q || !library) return [];
+    return library.tracks.filter(t => [t.title, t.artist, t.album].some(field => field?.toLocaleLowerCase().includes(q)));
+  }, [library, searchQuery]);
+  useEffect(() => { if (searchQuery != null) { setArtist(null); setAlbum(null); } }, [searchQuery]);
+
   const page = collection ?? (tab === 'charts' ? chart : tab);
   const route = importing ? 'import' : artist ? 'artist' : searching ? 'search' : page;
   function navigate(to: string, restore = false) {
@@ -148,16 +161,15 @@ export default function MusicBrowse() {
     setCollection(null);
     setArtist(null);
     setImporting(false);
-    setQuery('');
   };
   const back = () => {
     if (importing || artist) {
       navigate(searching ? 'search' : page, true);
       setImporting(false);
       setArtist(null);
-    } else if (searching) {
-      navigate(page, true);
-      setQuery('');
+    } else if (searchQuery != null) {
+      useLibraryStore.getState().setSearch('');
+
     } else chooseTab('discover');
   };
   const nested = importing || artist || collection || searching;
@@ -178,17 +190,9 @@ export default function MusicBrowse() {
   const tools = 'inline-flex items-center gap-2 rounded-full p-2.5 text-sm font-medium text-white/75 hover:bg-white/10 hover:text-white';
   return (
     <div className="px-[4%] pb-24 pt-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      {!embedded && <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <BrowseTabs<Tab> ariaLabel="Music views" value={tab} onChange={chooseTab} options={tabs} />
         <div className="flex flex-wrap items-center gap-1">
-          <BrowseSearch ariaLabel="Search albums, artists and songs" value={query} placeholder="Albums, artists, songs"
-            onChange={v => {
-              if (!v.trim()) navigate(page, true);
-              else if (route !== 'search') navigate('search');
-              setQuery(v);
-              setArtist(null);
-              setImporting(false);
-            }} />
           <button type="button" className={tools} aria-label="Import playlist" aria-pressed={importing}
             title="Import a playlist from Spotify, Apple Music or YouTube" onClick={() => {
               navigate('import');
@@ -198,19 +202,30 @@ export default function MusicBrowse() {
             }}>
             <ListMusic className="h-5 w-5" /><span className="hidden xl:inline">Import playlist</span>
           </button>
-          <button type="button" className={tools} aria-label="Search Soulseek" onClick={() => setSoulseekOpen(true)} title="Search Soulseek">
+          {admin && <button type="button" className={tools} aria-label="Search Soulseek" onClick={() => setSoulseekOpen(true)} title="Search Soulseek">
             <FolderSearch className="h-5 w-5" />
-          </button>
-          <button type="button" className={tools} onClick={() => setDownloadsOpen(true)} title="Music downloads"
+          </button>}
+          <button type="button" className={tools} onClick={() => admin ? setDownloadsOpen(true) : useLibraryStore.getState().setDownloadsOpen(true)} title="Music downloads"
             aria-label={`Music downloads${activeJobs ? `, ${activeJobs} in progress` : ''}`}>
-            <SoulseekDot state={status} /><Download className="h-5 w-5" />
+            {admin && <SoulseekDot state={status} />}<Download className="h-5 w-5" />
             {activeJobs > 0 && <span className="rounded-full bg-nf-red px-1.5 text-xs font-bold tabular-nums">{activeJobs}</span>}
           </button>
           {hidden.length > 0 && <button className={tools} title="Hidden artists" aria-label={'Hidden artists (' + hidden.length + ')'}
             aria-expanded={manage} onClick={() => setManage(!manage)}><EyeOff className="h-4 w-4" /></button>}
         </div>
-      </div>
-      {nested && <button type="button" onClick={back} className="mb-5 inline-flex items-center gap-1 text-sm font-semibold text-white/70 hover:text-white">
+      </div>}
+      {searchQuery && !artist && localHits.length > 0 && <section className="mb-8">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="nf-row-title">In Library</h2>
+          {localHits.length > 8 && <button className="nf-btn-ghost" onClick={() => {
+            openTab('songs');
+            setMusicQuery(searchQuery);
+            useLibraryStore.getState().setView('music');
+          }}>All {localHits.length} matches</button>}
+        </div>
+        <TrackList tracks={localHits.slice(0, 8)} queueIds={localHits.map(t => t.id)} />
+      </section>}
+      {nested && (!embedded || artist) && <button type="button" onClick={back} className="mb-5 inline-flex items-center gap-1 text-sm font-semibold text-white/70 hover:text-white">
         <ChevronLeft className="h-4 w-4" /> Back to {parent}
       </button>}
       {manage && hidden.length > 0 && (
@@ -230,7 +245,7 @@ export default function MusicBrowse() {
       ) : tab === 'saved' ? (
         <section>
           <h2 className="mb-2 text-2xl font-bold">Saved albums</h2>
-          <p className="mb-6 text-sm text-nf-secondary">Saved on this device for your profile. Open an album to download it or play it in Music.</p>
+          <p className="mb-6 text-sm text-nf-secondary">Open an album to download it or play it from Library.</p>
           {saved.length ? <MusicGrid name="saved" items={saved.map(a =>
             <AlbumTile key={a.id} album={a} onOpen={setAlbum} state={tileState(a)} />)} />
             : <p className="py-16 text-center text-nf-secondary">Open a release and choose Save album to find it here.</p>}
@@ -241,8 +256,8 @@ export default function MusicBrowse() {
       {album && <MusicAlbumDialog saved={saved.some(a => a.id === album.id)} onSave={toggleAlbum}
         hidden={blocked.has(artistKey(album.artist))} onToggleArtist={() => toggleArtist(album.artist)}
         key={album.id} album={album} onClose={() => setAlbum(null)} onArtist={openArtist} active={!downloadsOpen} />}
-      {downloadsOpen && <MusicDownloadsDialog onClose={() => setDownloadsOpen(false)} />}
-      {soulseekOpen && <SoulseekSearchDialog release={null} onClose={() => setSoulseekOpen(false)} />}
+      {admin && downloadsOpen && <MusicDownloadsDialog onClose={() => setDownloadsOpen(false)} />}
+      {admin && soulseekOpen && <SoulseekSearchDialog release={null} onClose={() => setSoulseekOpen(false)} />}
     </div>
   );
 }

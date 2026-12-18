@@ -2,7 +2,7 @@ import { ownKey, withBuiltInKeys } from '../services/builtInKeys';
 import { create } from 'zustand';
 import * as db from '../services/db';
 import { setApiKey } from '../services/tmdb';
-import { guardAdult } from '../services/profilelock';
+import { guardAdult, isAdmin } from '../services/profilelock';
 import { forgetSection } from '../lib/sectionMemory';
 import type { BrowseEntry } from '../types/browse';
 import type {
@@ -27,7 +27,7 @@ import type {
 import type { SearchResult } from '../services/tmdb';
 import { allowedForMaturity, buildItems, buildMovieItem, buildSeriesItem, groupEpisodes } from './selectors';
 
-export type View = 'home' | 'tv' | 'movies' | 'mylist' | 'live' | 'music' | 'browse' | 'games';
+export type View = 'home' | 'tv' | 'movies' | 'mylist' | 'live' | 'music' | 'browse' | 'games' | 'gameLibrary';
 
 export interface HoverState {
   item: MediaItem;
@@ -109,6 +109,10 @@ interface LibraryState {
   analysis: AnalysisState;
 
   view: View;
+  browseKind: 'movie' | 'tv' | 'music';
+  downloadsOpen: boolean;
+  setDownloadsOpen: (open: boolean) => void;
+  setBrowseKind: (kind: 'movie' | 'tv' | 'music') => void;
   search: string;
   browseEntry: BrowseEntry | null;
   detailKey: string | null;
@@ -283,7 +287,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   playerPrompt: null,
   analysis: { running: false, message: '' },
 
-  view: 'home',
+  view: 'browse',
+  browseKind: 'movie',
+  downloadsOpen: false,
+  setDownloadsOpen: open => set({ downloadsOpen: open && get().activeProfile?.maturity === 'all' && !get().profileGate, hover: null }),
+  setBrowseKind: browseKind => set({ view: 'browse', browseKind, search: '', hover: null, browseEntry: null }),
   search: '',
   browseEntry: null,
   detailKey: null,
@@ -337,7 +345,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const onboarding = settings.media_directories.length === 0 ? (settings.music_directories ?? []).length === 0 : !settings.tmdb_api_key;
     set({
       ready: true,
-      onboardingOpen: onboarding,
+      view: active?.maturity === 'all' ? 'browse' : 'home',
+      onboardingOpen: onboarding && isAdmin(active),
       // A PIN-protected profile never opens without its PIN, also when setup is due (a restored
       // backup has no API keys, so setup opened and the last profile came up unlocked). The
       // picker sits above setup: the profile is unlocked first.
@@ -400,8 +409,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set((s) => ({
       activeProfile: profile, settings: { ...s.settings, active_profile: id }, profileGate: null,
       ...(s.activeProfile?.id !== id ? { movies: [], series: [], episodes: [], episodesBySeries: new Map(), items: [], allItems: [] } : {}),
-      view: 'home', search: '', detailKey: null, detailEpisodeId: null, browseEntry: null,
-      settingsOpen: false, addTorrentModal: null, pinRequest: null,
+      view: profile.maturity === 'all' ? 'browse' : 'home', browseKind: 'movie', search: '', detailKey: null, detailEpisodeId: null, browseEntry: null,
+      onboardingOpen: s.onboardingOpen && isAdmin(profile), downloadsOpen: false, settingsOpen: false, addTorrentModal: null, pinRequest: null,
     }));
     forgetSection();
     await Promise.all([get().reload(), save]);
@@ -416,7 +425,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   setProfileGate: (profileGate) => {
     const pending = profileGate ? null : get().pendingTorrentLink;
-    set({ profileGate, hover: null, ...(pending ? { pendingTorrentLink: null } : {}) });
+    set({ profileGate, hover: null, downloadsOpen: false, ...(profileGate ? { settingsOpen: false, addTorrentModal: null } : {}), ...(pending ? { pendingTorrentLink: null } : {}) });
     if (pending) get().openAddTorrent(pending);
   },
   openActor: (actor) => set({ actor, hover: null }),
@@ -447,7 +456,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     // A new Browse entry starts at the top; from another section the frame does that on entry.
     const already = get().view === 'browse';
     forgetSection('browse');
-    set({ view: 'browse', search: '', hover: null, detailKey: null, detailEpisodeId: null, browseEntry });
+    set({ view: 'browse', browseKind: browseEntry.item.kind, search: '', hover: null, detailKey: null, detailEpisodeId: null, browseEntry });
     if (already) window.scrollTo({ top: 0 });
   },
   clearBrowseEntry: () => set({ browseEntry: null }),
@@ -455,15 +464,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   openEpisode: (detailEpisodeId) => set({ detailEpisodeId, hover: null }),
   // Library housekeeping is for unrestricted profiles (every way in: details, hover card, menu).
   openFixMatch: (fixMatchKey) => {
-    if (fixMatchKey && get().activeProfile?.maturity !== 'all') return;
+    if (fixMatchKey && (!isAdmin(get().activeProfile) || get().profileGate)) return;
     set({ fixMatchKey, hover: null });
   },
   setSettingsOpen: (settingsOpen, tab) => {
     const apply = () => set((s) => ({ settingsOpen, hover: null, settingsTab: tab ?? s.settingsTab }));
-    if (settingsOpen && !get().settingsOpen) guardAdult(apply, { atGate: !!get().profileGate });
+    if (settingsOpen && !isAdmin(get().activeProfile) && tab === 'torrents') return get().setDownloadsOpen(true);
+    if (settingsOpen) guardAdult(apply);
     else apply();
   },
-  setOnboardingOpen: (onboardingOpen) => set({ onboardingOpen }),
+  setOnboardingOpen: (onboardingOpen) => set({ onboardingOpen: onboardingOpen && isAdmin(get().activeProfile) }),
   setHover: (hover) => set({ hover }),
   setScan: (patch) => set((s) => ({ scan: { ...s.scan, ...patch } })),
   setPlayback: (patch) => set((s) => ({ playback: { ...s.playback, ...patch } })),
@@ -475,7 +485,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     guardAdult(() => set({ addTorrentModal: { open: true, initialSource, catalogMatch }, hover: null }));
   },
   openAddTorrentFromSettings: () => {
-    if (get().settingsOpen) set({ addTorrentModal: { open: true }, hover: null });
+    if (get().settingsOpen && isAdmin(get().activeProfile) && !get().profileGate) set({ addTorrentModal: { open: true }, hover: null });
   },
   closeAddTorrent: () => set({ addTorrentModal: null }),
 
@@ -541,6 +551,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   toggleMyList: async (item) => {
     await db.setMyList(item.kind, item.id, !item.myList);
+    window.dispatchEvent(new Event('truongflix:list'));
     await get().reload();
     get().toast(item.myList ? `Removed “${item.title}” from My List` : `Added “${item.title}” to My List`, 'success');
   },

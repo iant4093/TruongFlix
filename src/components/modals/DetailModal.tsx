@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import TasteButtons from '../browse/TasteButtons';
 import { libraryTitle } from '../../hooks/useDiscovery';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -174,7 +175,7 @@ interface ContentProps {
 }
 
 function DetailContent({ item, season, onSeasonChange }: ContentProps) {
-  const adultTools = useLibraryStore((s) => s.activeProfile?.maturity === 'all');
+  const adultTools = useLibraryStore((s) => isAdmin(s.activeProfile));
   const openDetail = useLibraryStore((s) => s.openDetail);
   const openFixMatch = useLibraryStore((s) => s.openFixMatch);
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
@@ -291,7 +292,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
                 <Cast className="h-4 w-4" />
               </button>
             )}
-            {/* Library housekeeping is for adult profiles: a kid could otherwise delete files or open the media folder. */}
+            {/* Library housekeeping is for admins: a kid could otherwise delete files or open the media folder. */}
             {adultTools && (
               <TitleMenu label="More actions" trigger={<Ellipsis className="h-5 w-5" />} className="nf-circle-btn h-11 w-11">
                 <button type="button" role="menuitem" onClick={() => openFixMatch(item.key)} className={titleMenuItem}>
@@ -685,7 +686,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
             return (
               <div key={`missing-${info.episode_number}`} className="group relative flex w-full items-center gap-5 rounded-md border-b border-nf-border px-6 py-6 last:border-b-0 has-[button]:hover:bg-nf-raised">
                 {canBrowse && tmdbId && <button type="button"
-                  aria-label={`Find Season ${season}, Episode ${info.episode_number}, ${info.name} in Browse`}
+                  aria-label={`Find Season ${season}, Episode ${info.episode_number}, ${info.name} on Home`}
                   className="absolute inset-0 z-10 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white"
                   onClick={() => openBrowseEntry({
                     item: { id: tmdbId, kind: 'tv', title: item.title, year: item.year, overview: item.overview, poster: item.poster, backdrop: item.backdrop, voteAverage: item.voteAverage },
@@ -706,7 +707,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
                   </div>
                 </div>
                 {canBrowse && tmdbId && <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-nf-secondary group-hover:text-white">
-                  Find in Browse <ArrowUpRight className="h-4 w-4" />
+                  Find on Home <ArrowUpRight className="h-4 w-4" />
                 </span>}
               </div>
             );
@@ -819,7 +820,7 @@ function CollectionSection({ item }: { item: MediaItem }) {
               key={part.tmdb_id}
               type="button"
               disabled={current || (!owned && !browse)}
-              aria-label={browse ? `Find ${part.title} in Browse` : undefined}
+              aria-label={browse ? `Find ${part.title} on Home` : undefined}
               onClick={() => {
                 if (owned) openDetail(owned.key);
                 else if (browse) openBrowseEntry({ item: {
@@ -850,7 +851,7 @@ function CollectionSection({ item }: { item: MediaItem }) {
               <div className={`mt-2 truncate text-sm font-semibold ${owned ? '' : 'text-nf-muted'}`}>{part.title}</div>
               <div className="text-xs text-nf-muted">{part.year ?? 'TBA'}</div>
               {browse && <span className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-nf-secondary group-hover:text-white">
-                Find in Browse <ArrowUpRight className="h-3.5 w-3.5" />
+                Find on Home <ArrowUpRight className="h-3.5 w-3.5" />
               </span>}
             </button>
           );

@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import TasteButtons from './TasteButtons';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Bookmark, ChevronDown, Download, Play, SlidersHorizontal, Star, UserRound } from 'lucide-react';
@@ -39,6 +40,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   suspended?: boolean;
   save?: { isSaved: (selection?: BrowseEpisodeSelection) => boolean; pending: boolean; onToggle: (item: SearchResult, selection?: BrowseEpisodeSelection) => void };
 }) {
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const sourceUrl = useLibraryStore((s) => s.settings.browse_source_url);
   const [detail, setDetail] = useState<CatalogDetail | null>(null);
   const [error, setError] = useState('');
@@ -66,7 +68,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   const [always, setAlways] = useState(() => {
     try { return localStorage.getItem(preference) === 'true'; } catch { return false; }
   });
-  const [pickerOpen, setPickerOpen] = useState(always);
+  const [pickerOpen, setPickerOpen] = useState(admin && always);
   const [quality, setQuality] = useState<Quality>('Auto');
   const [whole, setWhole] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -118,7 +120,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   const makeTarget = (s: BrowseScope, q: Quality): BrowseTarget => ({
     ...s, imdbId: detail!.imdbId, title: detail!.title, year: detail!.year, quality: q === 'Auto' ? '1080p' : q,
   });
-  const search = useReleaseSearch(pickerOpen && ready && !browsing && !suspended ? makeTarget(compare, quality) : null, sourceUrl, quality === 'Auto', busy);
+  const search = useReleaseSearch(admin && pickerOpen && ready && !browsing && !suspended ? makeTarget(compare, quality) : null, sourceUrl, quality === 'Auto', busy);
   const clear = () => { setError(''); setFallback(null); setBrowsing(false); };
   const closeOptions = () => { setPickerOpen(false); setBrowsing(false); focusAndReveal(pickerButton.current); };
   const closeManual = () => { setBrowsing(false); focusAndReveal(pickerButton.current); };
@@ -144,6 +146,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
     const cache = mode === 'download' && !release && subject.kind !== 'season' && file.cached && file.target
       ? torrentForFile(file.target.filePath, state.torrents) : null;
     if (!cache && !target && !sourceUrl) {
+      if (!admin) { setError('Ask an admin to set up downloads on this device.'); return; }
       pendingSetup.current = { mode, scope: subject, quality: q };
       onSource();
       return;
@@ -157,7 +160,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
       if (cache) {
         const folder = pickDestinationFolder(item.kind);
         if (!folder) throw new Error('Add a library folder in Settings before saving a stream.');
-        const pending = state.confirm({ title: 'Keep this stream in your library?', message: cache.name + '\n' + formatBytes(cache.totalBytes) + ' · Save all selected files to ' + folder, confirmLabel: 'Keep in Library' });
+        const pending = state.confirm({ title: 'Keep this stream in your library?', message: !admin ? item.title + ' · ' + formatBytes(cache.totalBytes) : cache.name + '\n' + formatBytes(cache.totalBytes) + ' · Save all selected files to ' + folder, confirmLabel: 'Keep in Library' });
         const request = useLibraryStore.getState().confirmRequest;
         const dismiss = () => {
           const store = useLibraryStore.getState();
@@ -208,7 +211,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
       else focusAndReveal(primary.current && !primary.current.disabled ? primary.current : pickerButton.current);
     });
   };
-  const transfers = () => { onClose(); useLibraryStore.getState().setSettingsOpen(true, 'torrents'); };
+  const transfers = () => { onClose(); useLibraryStore.getState().setDownloadsOpen(true); };
   const resume = !!local.target && local.target.startTime > 0;
   const inLibrary = !!local.target && !local.cached && !local.download;
   const missing = entries.filter(e => {
@@ -252,14 +255,14 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
             </button> : !upcoming && !inLibrary && <button type="button" className="nf-btn-info px-4 disabled:opacity-50" disabled={(!ready && !local.cached) || busy || library.checking}
               onClick={() => void run('download', scope, quality)}><Download className="h-4 w-4" />{local.cached ? 'Keep in Library' : 'Download'}</button>}
             {save && <button type="button" className={upcoming ? 'nf-btn-play px-4' : 'nf-btn-ghost disabled:opacity-50'}
-              aria-label={saveSelection ? 'Save ' + selection + ' to Watchlist' : 'Save to Watchlist'} aria-pressed={saved} disabled={save.pending}
+              aria-label={saveSelection ? 'Save ' + selection + ' to My List' : 'Save to My List'} aria-pressed={saved} disabled={save.pending}
               onClick={() => save.onToggle(detail ?? item, saveSelection)}>
-              <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} />{saved ? 'Saved' : 'Watchlist'}
+              <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} />{saved ? 'Saved' : 'My List'}
             </button>}
-            <button ref={pickerButton} type="button" className="nf-btn-ghost disabled:opacity-50" aria-expanded={pickerOpen}
+            {admin && <button ref={pickerButton} type="button" className="nf-btn-ghost disabled:opacity-50" aria-expanded={pickerOpen}
               aria-controls={pickerOpen ? pickerId : undefined} disabled={busy} onClick={pickerOpen ? closeOptions : openOptions}>
               <SlidersHorizontal className="h-4 w-4" />Options<ChevronDown className={`h-4 w-4 ${pickerOpen ? 'rotate-180' : ''}`} />
-            </button>
+            </button>}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/70">
             {upcoming ? <span>Coming {date(releaseDate)}</span> : local.download ? <span>{local.download.canPlay ? 'Ready to play' : 'Available when the download finishes'}</span>
@@ -272,7 +275,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
     </div>
     <div className="px-6 pb-9 pt-2 md:px-12">
       <div ref={pickerRef} className="scroll-mt-16">
-        {pickerOpen && <ReleasePicker id={pickerId} selection={comparingPack ? 'Season ' + season : selection}
+        {admin && pickerOpen && <ReleasePicker id={pickerId} selection={comparingPack ? 'Season ' + season : selection}
           quality={quality} busy={busy} releases={search.releases} searching={search.searching} error={search.error}
           always={always} whole={comparingPack} allowSeason={complete && ready}
           message={busy ? 'Checking your selection…' : browsing ? 'Manual browsing is open below.' : upcoming ? 'Not released yet.' : !sourceUrl ? 'Connect a source to compare copies.' : !ready ? detail && (!detail.imdbId || seasonData) ? 'Automatic matching is unavailable for this selection.' : 'Waiting for title and episode details.' : undefined}
@@ -285,7 +288,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
           onManual={sourceUrl && detail?.imdbId && !browsing && !upcoming ? () => { search.cancel(); setBrowsing(true); } : undefined}
           onConnect={!sourceUrl && !upcoming ? onSource : undefined}
           onSelect={(mode, release) => void run(mode, compare, advertisedQuality(release.title) === '4K' ? '4K' : '1080p', release)} />}
-        {pickerOpen && browsing && !suspended && detail && <SourceBrowser item={detail} sourceUrl={sourceUrl} onBack={closeManual} onSelected={onClose} />}
+        {admin && pickerOpen && browsing && !suspended && detail && <SourceBrowser item={detail} sourceUrl={sourceUrl} onBack={closeManual} onSelected={onClose} />}
       </div>
       <div ref={statusRef} className="scroll-mt-16">
         {busy && <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-white/15 bg-white/5 p-4">
@@ -296,8 +299,8 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
         {error && <div role="alert" className="mb-5 space-y-2 text-sm leading-relaxed">
           <p className="text-red-300">{error}</p>
           {fallback && <button className="nf-btn-ghost" onClick={() => { setQuality('1080p'); void run(fallback.mode, fallback.scope, '1080p'); }}>Try 1080p</button>}
-          {error.includes('library folder') && <button className="nf-btn-ghost" onClick={() => { onClose(); useLibraryStore.getState().setSettingsOpen(true, 'library'); }}>Library settings</button>}
-          {!pickerOpen && <button className="nf-btn-ghost ml-2" onClick={openOptions}>Show options</button>}
+          {admin && error.includes('library folder') && <button className="nf-btn-ghost" onClick={() => { onClose(); useLibraryStore.getState().setSettingsOpen(true, 'library'); }}>Library settings</button>}
+          {admin && !pickerOpen && <button className="nf-btn-ghost ml-2" onClick={openOptions}>Show options</button>}
         </div>}
       </div>
       <div className="grid gap-6 md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] md:gap-8">
@@ -346,7 +349,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
         {!seasonData && !seasonError && <p role="status" className="mt-4 text-sm text-white/50">Loading episodes…</p>}
         {seasonError && <p role="alert" className="mt-4 text-sm text-red-300">{seasonError}<button className="ml-3 underline" onClick={() => setRetry(v => v + 1)}>Retry</button></p>}
         {seasonData && !entry && <p className="mt-4 text-sm text-nf-secondary">Details for {selection} are unavailable. You can save this selection or choose another episode.</p>}
-        {seasonData && !complete && <p className="mt-4 text-sm text-nf-secondary">We couldn’t verify a complete season pack. Choose an episode or browse manually in Options.</p>}
+        {seasonData && !complete && <p className="mt-4 text-sm text-nf-secondary">We couldn’t verify a complete season pack. Choose an episode{admin ? ' or browse manually in Options' : ''}.</p>}
         {downloading && <p className="mt-3 text-sm text-nf-secondary">A download is already in progress for this season.</p>}
         {complete && !downloading && !!missing.length && missing.length < entries.length && <p className="mt-3 text-sm text-nf-secondary">Season downloads skip episodes already in your library.</p>}
         <ul aria-label={'Season ' + season + ' episodes'} className="mt-4 divide-y divide-white/10">

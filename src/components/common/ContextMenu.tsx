@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
@@ -10,7 +11,6 @@ import {
   Info,
   Play,
   Plus,
-  RefreshCw,
   Scissors,
   Search,
   Settings,
@@ -20,7 +20,6 @@ import {
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { playItem } from '../../services/player';
 import { revealInFileManager } from '../../services/files';
-import { runScan } from '../../services/scanner';
 import { playTargetFor } from '../../store/selectors';
 import type { MediaItem } from '../../types/media';
 
@@ -65,8 +64,8 @@ function titleItems(item: MediaItem): ContextItem[] {
       onSelect: () => s.toggleMyList(item),
     },
     // Fix match and opening the media folder are for unrestricted profiles, as in the details page.
-    ...(s.activeProfile?.maturity === 'all' ? ([{ label: 'Fix match', icon: <Wrench className={ICON} />, onSelect: () => s.openFixMatch(item.key) }] as ContextItem[]) : []),
-    ...(target?.filePath && s.activeProfile?.maturity === 'all'
+    ...(isAdmin(s.activeProfile) ? ([{ label: 'Fix match', icon: <Wrench className={ICON} />, onSelect: () => s.openFixMatch(item.key) }] as ContextItem[]) : []),
+    ...(target?.filePath && isAdmin(s.activeProfile)
       ? ([{ label: navigator.userAgent.includes('Mac') ? 'Show in Finder' : 'Show in File Explorer', icon: <FolderOpen className={ICON} />, onSelect: () => revealInFileManager(target.filePath) }] as ContextItem[])
       : []),
   ];
@@ -110,7 +109,6 @@ function editItems(field: HTMLElement): ContextItem[] {
 function appItems(): ContextItem[] {
   const s = useLibraryStore.getState();
   const open = !!(s.detailKey || s.fixMatchKey || s.actor || s.settingsOpen || s.overlay || s.addTorrentModal?.open);
-  const searchable = s.view !== 'browse' && s.view !== 'games' && s.view !== 'music' && s.view !== 'live';
   return [
     ...(open
       ? ([{ label: 'Back', icon: <ArrowLeft className={ICON} />, onSelect: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })) }, 'divider'] as ContextItem[])
@@ -121,11 +119,10 @@ function appItems(): ContextItem[] {
       onSelect: () => {
         const input = document.querySelector<HTMLInputElement>('header input[aria-label^="Search"], main input[aria-label^="Search"]');
         if (input) input.focus();
-        else if (searchable) document.querySelector<HTMLButtonElement>('header button[aria-label="Search"]')?.click();
+        else document.querySelector<HTMLButtonElement>('header button[aria-label="Search"]')?.click();
       },
     },
-    { label: s.scan.running ? 'Scanning…' : 'Scan library', icon: <RefreshCw className={ICON} />, onSelect: () => runScan(), disabled: s.scan.running },
-    { label: 'Settings', icon: <Settings className={ICON} />, onSelect: () => s.setSettingsOpen(true) },
+    ...(isAdmin(s.activeProfile) ? [{ label: 'Settings', icon: <Settings className={ICON} />, onSelect: () => s.setSettingsOpen(true) }] : []),
   ];
 }
 

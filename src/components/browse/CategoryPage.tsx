@@ -116,7 +116,7 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
       ]} />
     </div>
     {(filtered || sort !== 'recommended') && <p className="mb-4 text-sm text-nf-secondary">{items.length} of {result.items.length} loaded titles</p>}
-    <PosterGrid completeRows={result.more && auto && !error} items={items} itemKey={i => String(i.id)} renderItem={renderItem} />
+    <PosterGrid landscape completeRows={result.more && auto && !error} items={items} itemKey={i => String(i.id)} renderItem={renderItem} />
     {!items.length && !loading && <p className="py-10 text-center text-nf-secondary">No matching titles on these pages.</p>}
     {result.more && <div ref={sentinel} className="flex min-h-24 items-center justify-center gap-3">
       {loading ? <LoadingState inline label="Loading titles…" /> : <>
