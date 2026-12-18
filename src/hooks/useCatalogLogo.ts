@@ -1,3 +1,4 @@
+import { cachedLogo, rememberLogo } from '../services/catalogArtwork';
 import { useEffect, useState, type RefObject } from 'react';
 import { getCatalogLogo, type SearchResult } from '../services/tmdb';
 
@@ -7,7 +8,7 @@ type Job = {
   running: boolean;
 };
 const jobs = new Map<string, Job>();
-const cache = new Map<string, { logo: string | null; until: number }>();
+
 let active = 0;
 
 // Keep decorative lookups out of the way of searches, playback and library scans.
@@ -17,13 +18,9 @@ function pump() {
     if (job.running) continue;
     job.running = true;
     active++;
-    void job.load().then(logo => {
-      cache.set(key, { logo, until: Date.now() + 3600_000 });
+    void job.load().then(logo => rememberLogo(key, logo), () => rememberLogo(key, null, true)).then(logo => {
       for (const show of job.listeners) show(logo);
-    }, () => {
-      cache.set(key, { logo: null, until: Date.now() + 30_000 });
     }).finally(() => {
-      if (cache.size > 600) cache.delete(cache.keys().next().value!);
       jobs.delete(key);
       active--;
       pump();
@@ -37,7 +34,7 @@ let observer: IntersectionObserver | undefined;
 export default function useCatalogLogo({ kind, id }: SearchResult, local: string | null | undefined, ref: RefObject<HTMLElement | null>) {
   const key = kind + ':' + id;
   const [loaded, setLoaded] = useState<{ key: string; logo: string | null }>();
-  const cached = cache.get(key);
+  const cached = cachedLogo(key);
   const fresh = cached && cached.until > Date.now();
   useEffect(() => {
     const node = ref.current;
@@ -57,7 +54,7 @@ export default function useCatalogLogo({ kind, id }: SearchResult, local: string
       if (!visible) return;
       // Fast swipes should never enqueue the entire shelf.
       timer = window.setTimeout(() => {
-        const saved = cache.get(key);
+        const saved = cachedLogo(key);
         if (saved && saved.until > Date.now()) return show(saved.logo);
         let job = jobs.get(key);
         if (!job) {
@@ -75,5 +72,5 @@ export default function useCatalogLogo({ kind, id }: SearchResult, local: string
       observer?.unobserve(node);
     };
   }, [local, fresh, key, kind, id, ref]);
-  return local || (fresh ? cached.logo : loaded?.key === key ? loaded.logo : null);
+  return local || cached?.logo || (loaded?.key === key ? loaded.logo : cached ? null : undefined);
 }

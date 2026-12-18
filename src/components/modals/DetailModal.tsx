@@ -265,6 +265,8 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
           {item.logo && !logoFailed ? (
             <img
               src={item.logo}
+              decoding="async"
+              onLoad={event => event.currentTarget.classList.add('tf-logo-in')}
               alt={item.title}
               onError={() => setLogoFailed(true)}
               draggable={false}

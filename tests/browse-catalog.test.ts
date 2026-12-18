@@ -66,3 +66,21 @@ it('uses dated digital and physical releases for movies even without extra filte
     expect(request.searchParams.get('release_date.lte')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   }
 });
+
+it('shares simultaneous provider requests, expires stable IDs and isolates key changes', async () => {
+  const { getImdbId, getWikidataId } = await import('../src/services/tmdb');
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ imdb_id: 'tt123', wikidata_id: 'Q123' })));
+  vi.stubGlobal('fetch', fetcher);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
+  expect(await Promise.all([getImdbId('movie', 888), getWikidataId('movie', 888)])).toEqual(['tt123','Q123']);
+  await getWikidataId('movie', 888);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(now + 7 * 3600_000);
+  await getWikidataId('movie', 888);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  clock.mockReturnValue(now + 8 * 3600_000);
+  setApiKey('second');
+  await getWikidataId('movie', 888);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});

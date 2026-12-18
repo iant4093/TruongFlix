@@ -1,3 +1,4 @@
+import { rememberLogo } from './catalogArtwork';
 import type { CastMember, CollectionPart } from '../types/media';
 import type { EpisodeMetadata, MovieExtras, MovieMetadata, SeriesExtras, SeriesMetadata } from './db';
 import { saveSeasonCache } from './db';
@@ -40,6 +41,12 @@ let lastStart = 0;
 const waiting: (() => void)[] = [];
 
 export function setApiKey(key: string) {
+  if (apiKey !== key.trim()) {
+    responses.clear();
+    inflight.clear();
+    catalogDetails.clear();
+    pendingCatalogDetails.clear();
+  }
   apiKey = key.trim();
 }
 
@@ -66,7 +73,33 @@ function release() {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const isBearer = (key: string) => key.startsWith('eyJ');
 
-async function request<T>(path: string, params: Record<string, string | number | undefined> = {}, key = apiKey): Promise<T> {
+// Coalesce identical reads from discovery, search, metadata and details.
+// Only reuse stable responses after completion. Keep manual refresh and key checks live.
+const inflight = new Map<string, Promise<unknown>>();
+const responses = new Map<string, { expires: number; value: unknown }>();
+
+function request<T>(path: string, params: Record<string, string | number | undefined> = {}, key = apiKey): Promise<T> {
+  if (!key || key !== apiKey || path === '/configuration') return fetchTmdb<T>(path, params, key);
+  const id = JSON.stringify([path, Object.entries(params).filter(([, v]) => v != null && v !== '').sort(([a], [b]) => a.localeCompare(b))]);
+  const saved = responses.get(id);
+  if (saved && saved.expires > Date.now()) return Promise.resolve(saved.value as T);
+  const existing = inflight.get(id);
+  if (existing) return existing as Promise<T>;
+  const ttl = path.endsWith('/external_ids') ? 6 * 3600_000 :
+    path.endsWith('/videos') ? 30 * 60_000 : 0;
+  const task = fetchTmdb<T>(path, params, key).then(value => {
+    if (ttl && key === apiKey && inflight.get(id) === task) {
+      responses.delete(id);
+      responses.set(id, { value, expires: Date.now() + ttl });
+      if (responses.size > 150) responses.delete(responses.keys().next().value!);
+    }
+    return value;
+  }).finally(() => { if (inflight.get(id) === task) inflight.delete(id); });
+  inflight.set(id, task);
+  return task;
+}
+
+async function fetchTmdb<T>(path: string, params: Record<string, string | number | undefined> = {}, key = apiKey): Promise<T> {
   if (!key) throw new TmdbError('TMDB API key is not configured', 401);
   const url = new URL(API + path);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
@@ -789,10 +822,12 @@ export function getCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
 
   // Only catalog fields may enter this shared cache. Saved titles can carry a private episode selection.
   const result = loadCatalogDetail(item).then((detail) => {
+    if (pendingCatalogDetails.get(key) !== result) return detail;
+    rememberLogo(item.kind + ':' + item.id, detail.logo ?? null);
     catalogDetails.set(key, { detail, fetchedAt: Date.now() });
     if (catalogDetails.size > 60) catalogDetails.delete(catalogDetails.keys().next().value!);
     return detail;
-  }).finally(() => pendingCatalogDetails.delete(key));
+  }).finally(() => { if (pendingCatalogDetails.get(key) === result) pendingCatalogDetails.delete(key); });
   pendingCatalogDetails.set(key, result);
   return result;
 }

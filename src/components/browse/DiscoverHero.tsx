@@ -1,3 +1,4 @@
+import { cachedLogo } from '../../services/catalogArtwork';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { Bookmark, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
@@ -81,7 +82,7 @@ function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, m
   const metadata = owned ?? {
     ...item,
     ...ratings,
-    logo: detail?.logo ?? null,
+    logo: detail?.logo ?? cachedLogo(item.kind + ':' + item.id)?.logo ?? null,
     overview: detail?.overview || item.overview,
     backdrop: detail?.backdrop || item.backdrop,
     year: detail?.year ?? item.year,
@@ -126,7 +127,7 @@ function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, m
         trailerActive={trailer.active}
         onInfo={() => onSelect(item)}
         // Until the details say whether there's a logo, nothing shows (not the plain title first).
-        logoPending={!owned && !!tmdbKey && !detail && !detailFailed}
+        logoPending={!metadata.logo && !owned && !!tmdbKey && !detail && !detailFailed}
         play={owned && target ? { resume: target.startTime > 0, onClick: () => playItem(owned) } : undefined}
       />
       <BillboardControls controlsRef={trailerActions} trailer={trailer} certification={metadata.certification} />

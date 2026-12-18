@@ -24,24 +24,21 @@ export function useHoverIntent(build: () => Omit<HoverState, 'rect'>) {
 }
 
 /** Small ClearLogo (or title) overlaid on 16:9 boxart, like Netflix title treatments. */
-export function CardTitleOverlay({ item }: { item: Pick<MediaItem, 'title' | 'logo'> }) {
-  const [failed, setFailed] = useState(false);
+export function CardTitleOverlay({ item }: { item: { title: string; logo?: string | null } }) {
+  const [ready, setReady] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const logo = item.logo;
+  const visible = logo && ready === logo;
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-1/2 items-end bg-gradient-to-t from-black/60 to-transparent p-[6%]">
-      {item.logo && !failed ? (
-        <img
-          src={item.logo}
-          alt=""
-          draggable={false}
-          loading="lazy"
-          onError={() => setFailed(true)}
-          className="max-h-[55%] max-w-[60%] object-contain object-left-bottom drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)]"
-        />
-      ) : (
-        <span className="line-clamp-2 text-[clamp(0.7rem,1vw,1rem)] font-bold uppercase leading-tight tracking-tight text-white drop-shadow">
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/60 to-transparent">
+      <div className="absolute inset-x-[6%] bottom-[21%] flex h-[58%] items-end">
+        {logo && failed !== logo && <img src={logo} alt="" draggable={false} loading="lazy" decoding="async"
+          onLoad={() => setReady(logo)} onError={() => setFailed(logo)}
+          className={`absolute bottom-0 max-h-full max-w-[60%] object-contain object-left-bottom drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)] transition-opacity duration-300 motion-reduce:transition-none ${visible ? 'opacity-100' : 'opacity-0'}`} />}
+        <span aria-hidden className={`line-clamp-2 text-[clamp(0.7rem,1vw,1rem)] font-bold uppercase leading-tight tracking-tight text-white drop-shadow ${visible ? 'opacity-0 transition-opacity duration-150' : logo === null || failed === logo ? '' : 'tf-await-logo'}`}>
           {item.title}
         </span>
-      )}
+      </div>
     </div>
   );
 }

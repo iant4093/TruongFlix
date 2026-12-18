@@ -7,12 +7,26 @@ type Kind = SearchResult['kind'];
 type Scores = { rt: number | null; metacritic: number | null; letterboxd: number | null };
 const cache = new Map<string, { time: number; scores: Scores | null }>();
 const pending = new Map<string, Promise<Scores | null>>();
+// Only bounded, public numeric scores are reusable between launches.
+const storageKey = 'tf:public-scores:v1';
+const freshFor = 6 * 3600_000;
+let flush: ReturnType<typeof setTimeout> | undefined;
+try {
+  for (const [id, entry] of JSON.parse(localStorage.getItem(storageKey) ?? '[]').slice(-500)) {
+    const age = Date.now() - entry.time;
+    if (!/^(movie|tv):\d+$/.test(id) || age < 0 || age >= freshFor || !entry.scores) continue;
+    const { rt, metacritic, letterboxd } = entry.scores;
+    if ([rt, metacritic, letterboxd].every(n => n === null || (Number.isFinite(n) && n >= 0 && n <= 100)) && (letterboxd === null || letterboxd <= 5))
+      cache.set(id, entry);
+  }
+} catch { /* Storage is optional. */ }
+
 const identity = (kind: Kind, id: number) => kind + ':' + id;
 
 function lookup(kind: Kind, id: number) {
   const key = identity(kind, id);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.time < (hit.scores ? 6 * 3600_000 : 300_000)) return Promise.resolve(hit.scores);
+  if (hit && Date.now() - hit.time < (hit.scores ? freshFor : 300_000)) return Promise.resolve(hit.scores);
   const existing = pending.get(key);
   if (existing) return existing;
   const task = Promise.resolve().then(async () => {
@@ -22,6 +36,12 @@ function lookup(kind: Kind, id: number) {
   }).catch(() => null).then(scores => {
     cache.set(key, { time: Date.now(), scores });
     if (cache.size > 500) cache.delete(cache.keys().next().value!);
+    if (scores && !flush) {
+      flush = setTimeout(() => {
+        flush = undefined;
+        try { localStorage.setItem(storageKey, JSON.stringify([...cache].filter(([, row]) => row.scores))); } catch { /* Optional. */ }
+      }, 900);
+    }
     pending.delete(key);
     return scores;
   });
@@ -40,7 +60,11 @@ export function usePublicScores(kind: Kind, id: number | null) {
     }, 250);
     return () => { alive = false; clearTimeout(timer); };
   }, [enabled, kind, id]);
-  return enabled && id && result?.key === identity(kind, id) ? result.scores : null;
+  if (!enabled || !id) return null;
+  const key = identity(kind, id);
+  const cached = cache.get(key);
+  if (cached && Date.now() - cached.time < freshFor) return cached.scores;
+  return result?.key === key ? result.scores : null;
 }
 
 // Score filters work through the requested results only, in two lanes.
