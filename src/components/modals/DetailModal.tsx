@@ -1,4 +1,4 @@
-import { TitleSummary, ExtraDetails } from '../common/TitleSummary';
+import { TitleSummary, TitleFacts } from '../common/TitleSummary';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
@@ -451,7 +451,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
       )}
 
       {/* Two-column body */}
-      <div className="grid grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
+      <div className="grid md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-h-6">
             <ImdbRating rating={item.imdbRating} votes={item.imdbVotes} imdbId={item.imdbId} showVotes size="md" />
@@ -509,11 +509,8 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             </div>
           )}
 
-          <TitleSummary key={item.key} text={item.overview || 'No synopsis available.'} />
-          {(item.filePath || item.tagline) && <ExtraDetails label="More details">
-            {item.tagline && <p className="italic">{item.tagline}</p>}
-            {item.filePath && <p className="selectable break-all font-mono text-[11px] text-nf-muted">File: {versionRow?.file_path ?? item.filePath}</p>}
-          </ExtraDetails>}
+          {item.tagline && <p className="text-sm italic text-nf-secondary">{item.tagline}</p>}
+          <TitleSummary text={item.overview || 'No synopsis available.'} />
           {!item.matched && (
             <p className="text-sm text-nf-secondary">
               This file couldn’t be identified automatically.
@@ -529,26 +526,11 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
           )}
         </div>
 
-        <div className="space-y-2 text-sm leading-snug text-white/85">
-          {cast.length > 0 && (
-            <p>
-              <span className="text-nf-muted">Cast: </span>
-              <CastLinks people={cast} limit={3} />
-            </p>
-          )}
-          {genres.length > 0 && (
-            <p>
-              <span className="text-nf-muted">Genres: </span>
-              {genres.join(', ')}
-            </p>
-          )}
-          {crew.length > 0 && (
-            <p>
-              <span className="text-nf-muted">{crew[0].job === 'Creator' ? 'Creator' : 'Director'}: </span>
-              <CastLinks people={crew} />
-            </p>
-          )}
-        </div>
+        <TitleFacts rows={[
+          ['Genres', genres.join(', ')],
+          ['Cast', cast.length > 0 && <CastLinks people={cast} limit={3} />],
+          [crew[0]?.job === 'Creator' ? 'Creator' : 'Director', crew.length > 0 && <CastLinks people={crew} />],
+        ]} />
       </div>
 
       {item.kind === 'tv' && (
@@ -567,7 +549,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
         />
       )}
       <MoreLikeThis item={item} />
-      <About item={item} mediaInfo={mediaInfo} size={versionRow?.file_size} />
+      <About item={item} path={versionRow?.file_path ?? item.filePath} mediaInfo={mediaInfo} size={versionRow?.file_size} />
     </>
   );
 }
@@ -1011,7 +993,7 @@ function MoreLikeThis({ item }: { item: MediaItem }) {
   );
 }
 
-function About({ item, mediaInfo, size }: { item: MediaItem; mediaInfo: MediaItem['mediaInfo']; size?: number | null }) {
+function About({ item, mediaInfo, size, path }: { path?: string | null; item: MediaItem; mediaInfo: MediaItem['mediaInfo']; size?: number | null }) {
   const cast = item.cast.filter((c) => !c.job);
   const crew = item.cast.filter((c) => c.job);
   return (
@@ -1050,6 +1032,7 @@ function About({ item, mediaInfo, size }: { item: MediaItem; mediaInfo: MediaIte
         </p>
       )}
       <StreamInfo info={mediaInfo} size={size} />
+      {path && <p className="selectable break-all font-mono text-xs text-nf-muted">File: {path}</p>}
     </section>
   );
 }

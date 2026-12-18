@@ -1,4 +1,4 @@
-import { TitleSummary, ExtraDetails } from '../common/TitleSummary';
+import { TitleSummary, TitleFacts, ExtraDetails } from '../common/TitleSummary';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import { useEffect, useState } from 'react';
@@ -222,7 +222,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
         </div>
       )}
 
-      <div className="grid md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
+      <div className="grid md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[15px]">
             <ImdbRating rating={ep.imdb_rating} votes={ep.imdb_votes} imdbId={ep.imdb_id} showVotes size="md" />
@@ -270,27 +270,15 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
           </ExtraDetails>
         </div>
 
-        <div className="space-y-2 text-sm leading-snug text-white/85">
-          <button onClick={() => openEpisode(null)} className="font-semibold hover:underline">
+        <TitleFacts rows={[
+          ['Series', <button onClick={() => openEpisode(null)} className="text-left font-semibold hover:underline">
             {series.title}{series.year ? ` (${series.year})` : ''}
-          </button>
-          {cast.length > 0 && (
-            <p>
-              <span className="text-nf-muted">Cast: </span>
-              <CastLinks people={cast} limit={4} />
-            </p>
-          )}
-          {imdbEnabled && (series.imdbRating != null || seasonRating) && <ExtraDetails label="Series ratings">
-            {seasonRating && <ImdbRating rating={seasonRating.rating} suffix={`Season ${ep.season_number} avg`} />}
-            <ImdbRating rating={series.imdbRating} votes={series.imdbVotes} imdbId={series.imdbId} showVotes suffix="series" />
-          </ExtraDetails>}
-          {series.genres.length > 0 && (
-            <p>
-              <span className="text-nf-muted">Genres: </span>
-              {series.genres.join(', ')}
-            </p>
-          )}
-        </div>
+          </button>],
+          ['Genres', series.genres.join(', ')],
+          ['Cast', cast.length > 0 && <CastLinks people={cast} limit={4} />],
+          ['Season', imdbEnabled && seasonRating && <ImdbRating rating={seasonRating.rating} suffix={`Season ${ep.season_number} avg`} />],
+          ['Show', imdbEnabled && series.imdbRating != null && <ImdbRating rating={series.imdbRating} votes={series.imdbVotes} imdbId={series.imdbId} showVotes />],
+        ]} />
       </div>
 
       <SubtitlesPanel

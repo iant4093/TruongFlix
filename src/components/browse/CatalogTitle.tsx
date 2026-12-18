@@ -1,4 +1,4 @@
-import { TitleSummary, ExtraDetails } from '../common/TitleSummary';
+import { TitleSummary, TitleFacts } from '../common/TitleSummary';
 import { cachedLogo } from '../../services/catalogArtwork';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
@@ -367,7 +367,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
           {admin && !pickerOpen && <button className="nf-btn-ghost ml-2" onClick={openOptions}>Show options</button>}
         </div>}
       </div>
-      <div className="grid gap-6 md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] md:gap-8">
+      <div className="grid gap-6 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] md:gap-8">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-h-6">
             {selected && <span className="text-xs font-semibold uppercase tracking-wide text-nf-muted">Series</span>}
@@ -377,27 +377,25 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm font-medium text-nf-secondary">
             {selected ? <span>{[selection, date(selected.air_date), selected.runtime ? formatRuntime(selected.runtime) : null].filter(Boolean).join(' · ')}</span>
-              : <span>{detail?.year ?? item.year}</span>}
+              : <span>{date(detail?.releaseDate || item.releaseDate) || detail?.year || item.year}</span>}
             <MaturityRating rating={detail?.certification ?? null} size="md" />
             {!selected && !!detail?.runtime && <span>{formatRuntime(detail.runtime)}{item.kind === 'tv' ? ' / episode' : ''}</span>}
             {!selected && !!detail?.seasons.length && <span>{detail.seasons.length} Season{detail.seasons.length === 1 ? '' : 's'}</span>}
+            {!selected && !!detail?.totalEpisodes && <span>{detail.totalEpisodes} episode{detail.totalEpisodes === 1 ? '' : 's'}</span>}
           </div>
-          <TitleSummary key={selected?.episode_number ?? 'series'} text={(selected ? selected.overview : detail?.overview || item.overview) || 'No synopsis available.'} />
+          {!selected && detail?.tagline && <p className="text-sm italic text-nf-secondary">{detail.tagline}</p>}
+          <TitleSummary text={(selected ? selected.overview : detail?.overview || item.overview) || 'No synopsis available.'} />
+          {reason && !selected && <p className="text-xs text-nf-muted">{reason}</p>}
         </div>
-        <div className="space-y-2 text-sm leading-snug text-white/85">
-          {!!detail?.genres.length && <p>{detail.genres.slice(0, 3).join(' · ')}</p>}
-          {!!people.length && <p><span className="text-nf-muted">Cast: </span>{people.slice(0, 3).map(person => person.name).join(', ')}</p>}
-          {detail && <ExtraDetails label="More details">
-            {reason && <p>{reason}</p>}
-            {detail.tagline && <p className="italic">{detail.tagline}</p>}
-            {crew.map((person) => <p key={`${person.job}:${person.id ?? person.name}`}><span className="text-nf-muted">{person.job}: </span>{person.name}</p>)}
-            {detail?.status && <p><span className="text-nf-muted">Status: </span>{detail.status}</p>}
-            {(detail?.releaseDate || item.releaseDate) && <p><span className="text-nf-muted">{item.kind === 'movie' ? 'Release date' : 'First aired'}: </span>{date(detail?.releaseDate || item.releaseDate)}</p>}
-            {language && <p><span className="text-nf-muted">Original language: </span>{language}</p>}
-            {!!detail?.totalEpisodes && <p><span className="text-nf-muted">Episodes: </span>{detail.totalEpisodes}</p>}
-            {!!detail?.networks?.length && <p><span className="text-nf-muted">Network: </span>{detail.networks.join(', ')}</p>}
-          </ExtraDetails>}
-        </div>
+        <TitleFacts rows={[
+          ['Genres', detail?.genres.join(', ')],
+          ['Cast', people.slice(0, 3).map(person => person.name).join(', ')],
+          ...Array.from(new Set(crew.map(person => person.job!)), (job): [string, string] =>
+            [job, crew.filter(person => person.job === job).map(person => person.name).join(', ')]),
+          ['Network', detail?.networks?.join(', ')],
+          ['Language', language],
+          ['Status', detail?.status !== 'Released' && detail?.status],
+        ]} />
       </div>
       {!detail && !detailError && <p role="status" className="my-6 flex items-center gap-2 text-sm text-white/55"><Spinner className="h-4 w-4" tone="inherit" />Loading title details…</p>}
       {detailError && <div role="alert" className="my-6 text-sm text-red-300">{detailError}<button className="nf-btn-ghost ml-3" onClick={() => setRetry((v) => v + 1)}>Retry</button></div>}

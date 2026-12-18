@@ -314,6 +314,8 @@ it('shows fuller title information in a wide library-style dialog', async () => 
     totalEpisodes: 2, networks: ['A Network'], cast: [{ id: 5, name: 'An Actor', character: 'Lead' }, { id: 6, name: 'A Creator', job: 'Creator' }] });
   render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
   await screen.findByText('A larger story.');
+  expect(screen.queryByText(/^(Read more|Show less|More details)$/)).toBeNull();
+  expect(screen.getByText('Creator', { selector: 'dt' })).toBeTruthy();
   expect(within(screen.getByRole('region', { name: 'Cast' })).getByText('An Actor')).toBeTruthy();
   expect(screen.getByText('Lead')).toBeTruthy();
   expect(screen.getByText('A Creator')).toBeTruthy();

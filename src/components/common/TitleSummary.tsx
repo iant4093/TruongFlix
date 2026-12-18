@@ -1,29 +1,28 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 
 export function TitleSummary({ text }: { text: string }) {
-  const ref = useRef<HTMLParagraphElement>(null);
-  const [more, setMore] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node || expanded) return;
-    const measure = () => setMore(node.scrollHeight > node.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [text, expanded]);
-  return <div className="text-[15px] leading-relaxed text-white/90">
-    <p ref={ref} className={expanded ? '' : 'line-clamp-3'}>{text}</p>
-    {more && <button type="button" aria-expanded={expanded} className="mt-1 text-sm font-semibold hover:underline"
-      onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Read more'}</button>}
-  </div>;
+  return <p className="whitespace-pre-line text-[15px] leading-relaxed text-white/90 [overflow-wrap:anywhere]">{text}</p>;
+}
+
+export function TitleFacts({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] content-start items-baseline gap-x-4 gap-y-2.5 self-start text-sm leading-relaxed empty:hidden md:border-l md:border-white/10 md:pl-5">
+      {rows.map(([label, value]) => value ? (
+        <Fragment key={label}>
+          <dt className="text-nf-muted">{label}</dt>
+          <dd className="text-white/90 [overflow-wrap:anywhere]">{value}</dd>
+        </Fragment>
+      ) : null)}
+    </dl>
+  );
 }
 
 export function ExtraDetails({ label, children }: { label: string; children: ReactNode }) {
-  return <details className="text-sm">
-    <summary className="cursor-pointer rounded-sm font-medium text-white/70 hover:text-white">{label}</summary>
+  return <details className="group text-sm">
+    <summary className="inline-flex cursor-pointer items-center gap-2 rounded-sm font-medium text-white/70 hover:text-white [&::-webkit-details-marker]:hidden">
+      {label}<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+    </summary>
     <div className="tf-enter mt-2 space-y-2 text-white/80">{children}</div>
   </details>;
 }
