@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { hasSetting } from './db';
 import { runMusicScan } from './music';
-import type { CatalogRelease } from './musicCatalog';
+import { splitArtists, type CatalogRelease, type CatalogTrack } from './musicCatalog';
 import type { MusicQuality } from '../types/media';
 
 /**
@@ -306,10 +306,9 @@ export async function searchSoulseek(query: string, release: CatalogRelease | nu
 
 const copyOf = (folder: SharedFolder) => ({ user: folder.user, folder: folder.folder, files: folder.files });
 
-/** Starts downloading `release` (this exact edition and tracklist), from `copy` when the user picked one. */
-export async function downloadAlbum(release: CatalogRelease, quality: MusicQuality, copy?: SharedFolder): Promise<AlbumJob> {
+async function prepareDownload(release: CatalogRelease, manual: boolean) {
   const owner = useLibraryStore.getState().activeProfile;
-  if (useLibraryStore.getState().profileGate || !canDownload(owner, 'music') || (copy && owner?.role !== 'admin')) throw new Error('Music downloads are restricted.');
+  if (useLibraryStore.getState().profileGate || !canDownload(owner, 'music') || (manual && owner?.role !== 'admin')) throw new Error('Music downloads are restricted.');
   const destination = downloadFolder();
   if (!destination) throw new Error('Add a music folder in Settings → Music first.');
   if (!release.tracks.length) throw new Error('The store doesn’t list this album’s songs.');
@@ -320,7 +319,35 @@ export async function downloadAlbum(release: CatalogRelease, quality: MusicQuali
   ]);
   const id = crypto.randomUUID();
   const current = useLibraryStore.getState();
-  if (current.profileGate || current.activeProfile?.id !== owner?.id || !canDownload(current.activeProfile, 'music')) throw new Error('Profile changed.');
+  if (current.profileGate || current.activeProfile?.id !== owner?.id || !canDownload(current.activeProfile, 'music') || (manual && current.activeProfile?.role !== 'admin')) throw new Error('Profile changed.');
+  return { id, destination, coverPath, owner: owner?.id };
+}
+
+function rememberJob(job: AlbumJob, owner?: number) {
+  // Preserve any progress event that arrived before the command response.
+  useMusicDownloads.setState(s => ({ jobs: { ...s.jobs, [job.id]: { ...(s.jobs[job.id] ?? job), requestedBy: owner } } }));
+  return job;
+}
+
+/** Standalone songs share the playlist matcher, without joining a playlist import. */
+export async function downloadTrack(release: CatalogRelease, track: CatalogTrack, quality: MusicQuality) {
+  const { id, destination, coverPath, owner } = await prepareDownload(release, false);
+  const artist = track.artist || release.artist;
+  const job = await invoke<AlbumJob>('slsk_download_song', {
+    request: {
+      id, destination, coverPath, quality, coverUrl: release.cover,
+      artist, artists: splitArtists(artist).slice(0, 20), title: track.title, lengthMs: track.lengthMs,
+      album: release.title, albumArtist: release.artist, date: release.date,
+      track: track.position, disc: track.disc,
+      genre: release.genres[0] ? titleCase(release.genres[0]) : null,
+    },
+  });
+  return rememberJob(job, owner);
+}
+
+/** Starts downloading `release` (this exact edition and tracklist), from `copy` when the user picked one. */
+export async function downloadAlbum(release: CatalogRelease, quality: MusicQuality, copy?: SharedFolder): Promise<AlbumJob> {
+  const { id, destination, coverPath, owner } = await prepareDownload(release, !!copy);
   const job = await invoke<AlbumJob>('slsk_download_album', {
     request: {
       id,
@@ -343,9 +370,7 @@ export async function downloadAlbum(release: CatalogRelease, quality: MusicQuali
       coverPath,
     },
   });
-  // Preserve any progress event that arrived before the command response.
-  useMusicDownloads.setState(s => ({ jobs: { ...s.jobs, [job.id]: { ...(s.jobs[job.id] ?? job), requestedBy: owner?.id } } }));
-  return job;
+  return rememberJob(job, owner);
 }
 
 /** Downloads a shared folder's audio as it is (its own names and tags) into the music folder's "Soulseek" folder. */

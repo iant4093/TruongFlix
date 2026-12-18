@@ -3,10 +3,10 @@ import { isAdmin } from '../../../services/profilelock';
 import { useMemo, useState } from 'react';
 import { AlertCircle, Bookmark, Download, Loader2, Music2, Play, RefreshCw, Search, Settings2, X } from 'lucide-react';
 import { useLibraryStore } from '../../../store/useLibraryStore';
-import { albumDetail, albumKey, type CatalogAlbum, type CatalogArtist, type CatalogRelease } from '../../../services/musicCatalog';
-import { cancelAlbumJob, downloadAlbum, isActive, jobLabel, useMusicDownloads } from '../../../services/musicDownloads';
+import { albumDetail, albumKey, type CatalogAlbum, type CatalogArtist, type CatalogRelease, type CatalogTrack } from '../../../services/musicCatalog';
+import { cancelAlbumJob, downloadAlbum, downloadTrack, type AlbumJob, isActive, jobLabel, useMusicDownloads } from '../../../services/musicDownloads';
 import { openRoute, openTab } from '../../../music/nav';
-import { useMusicPlayer } from '../../../music/player';
+import { playTracks, useMusicPlayer } from '../../../music/player';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import type { MusicQuality } from '../../../types/media';
 import { errorMessage } from '../../../lib/errors';
@@ -38,6 +38,8 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
   const release = detail.data;
   const cover = release?.cover ?? album.cover;
   const artistId = release?.artistId ?? album.artistId;
+  const defaultQuality = useLibraryStore(s => s.settings.soulseek_quality);
+  const [quality, setQuality] = useState<MusicQuality>(defaultQuality);
   const [picking, setPicking] = useState(false);
   return (
     <>
@@ -88,7 +90,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
                   {[`${release.tracks.length} ${release.tracks.length === 1 ? 'song' : 'songs'}`, minutes(release.tracks.reduce((n, t) => n + (t.lengthMs ?? 0), 0)), release.genres[0], release.label].filter(Boolean).join(' · ')}
                 </p>
               )}
-              {release ? <AlbumActions release={release} onClose={onClose} onPick={() => setPicking(true)} /> : !detail.error && <Bone className="mt-6 h-11 w-64 rounded" tone="soft" />}
+              {release ? <AlbumActions quality={quality} setQuality={setQuality} release={release} onClose={onClose} onPick={() => setPicking(true)} /> : !detail.error && <Bone className="mt-6 h-11 w-64 rounded" tone="soft" />}
             </div>
           </div>
         </div>
@@ -108,7 +110,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
               ))}
             </div>
           ) : (
-            <Tracklist release={release} selected={album.selectedTrackId} />
+            <Tracklist quality={quality} release={release} selected={album.selectedTrackId} />
           )}
         </div>
       </Dialog>
@@ -117,7 +119,19 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
   );
 }
 
-function Tracklist({ release, selected }: { release: CatalogRelease; selected?: string }) {
+function Tracklist({ release, selected, quality }: { quality: MusicQuality; release: CatalogRelease; selected?: string }) {
+  const enabled = useLibraryStore(s => canDownload(s.activeProfile, 'music') && !!s.settings.music_directories.length);
+  const library = useMusicPlayer(s => s.library);
+  const owned = useMemo(() => {
+    const key = albumKey(release.title, release.artist);
+    const album = library?.albums.find(a => albumKey(a.title, a.artist) === key);
+    const tracks = album && library ? library.tracks.filter(t => t.albumId === album.id) : [];
+    return new Map(tracks.map(t => [albumKey(t.title, t.artist), t.id]));
+  }, [library, release]);
+  const jobs = useMusicDownloads(s => s.jobs);
+  const active = Object.values(jobs).filter(isActive);
+  const albumBusy = active.some(j => j.releaseId === release.id);
+  const songs = new Map(active.filter(j => j.kind === 'song' && !j.group).map(j => [albumKey(j.album, j.artist), j]));
   const discs = useMemo(() => [...new Set(release.tracks.map((t) => t.disc))], [release.tracks]);
   return (
     <ol className="divide-y divide-white/[0.06]" aria-label="Tracklist">
@@ -135,6 +149,9 @@ function Tracklist({ release, selected }: { release: CatalogRelease; selected?: 
                     {t.artist && t.artist !== release.artist && <span className="block truncate text-xs text-white/50">{t.artist}</span>}
                   </span>
                   <span className="text-sm tabular-nums text-white/45">{clock(t.lengthMs)}</span>
+                  <TrackAction release={release} track={t} quality={quality} enabled={enabled && !albumBusy}
+                    job={songs.get(albumKey(t.title, t.artist || release.artist))}
+                    owned={owned.get(albumKey(t.title, t.artist || release.artist))} />
                 </li>
               ))}
           </ol>
@@ -144,7 +161,37 @@ function Tracklist({ release, selected }: { release: CatalogRelease; selected?: 
   );
 }
 
-function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; onClose: () => void; onPick: () => void }) {
+function TrackAction({ release, track, quality, enabled, owned, job }: {
+  release: CatalogRelease; track: CatalogTrack; quality: MusicQuality; enabled: boolean; owned?: number; job?: AlbumJob;
+}) {
+  const [starting, setStarting] = useState(false);
+  const viewer = useLibraryStore(s => s.activeProfile);
+  const start = async () => {
+    setStarting(true);
+    try {
+      await downloadTrack(release, track, quality);
+    } catch (e) {
+      useLibraryStore.getState().toast(errorMessage(e), 'error');
+    } finally {
+      setStarting(false);
+    }
+  };
+  const style = 'nf-circle-btn h-8 w-8 border border-white/20';
+  if (owned != null) return <button className={style} aria-label={'Play ' + track.title} onClick={() => playTracks([owned])}>
+    <Play size={14} className="fill-current" />
+  </button>;
+  if (!enabled) return null;
+  if (job) return <button className={style} aria-label={'Cancel download of ' + track.title}
+    disabled={!isAdmin(viewer) && viewer?.id !== job.requestedBy} onClick={() => void cancelAlbumJob(job.id)}>
+    <X size={15} />
+  </button>;
+  return <button className={style} aria-label={'Download ' + track.title} title={'Download ' + track.title}
+    disabled={starting} onClick={() => void start()}>
+    {starting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+  </button>;
+}
+
+function AlbumActions({ release, quality, setQuality, onClose, onPick }: { quality: MusicQuality; setQuality: (quality: MusicQuality) => void; release: CatalogRelease; onClose: () => void; onPick: () => void }) {
   const viewerId = useLibraryStore(s => s.activeProfile?.id);
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, 'music'));
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
@@ -157,7 +204,6 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
     for (const j of Object.values(s.jobs)) if (j.kind !== 'song' && (j.releaseId === release.id || (j.album === release.title && j.artist === release.artist))) found = j;
     return found;
   });
-  const [quality, setQuality] = useState<MusicQuality>(settings.soulseek_quality);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
   const owned = useMemo(() => library?.albums.find((a) => albumKey(a.title, a.artist) === albumKey(release.title, release.artist)) ?? null, [library, release]);
@@ -187,7 +233,10 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
         <button className="nf-btn-red px-6" onClick={openInMusic}>
           <Play className="h-4 w-4 fill-current" /> Play in Music
         </button>
-        <span className="text-sm text-white/55">This album is in your library.</span>
+        {owned.trackIds.length < release.tracks.length ? <>
+          <span className="text-sm text-white/55">{owned.trackIds.length} of {release.tracks.length} songs in your library</span>
+          {admin && allowed && <Dropdown value={quality} options={QUALITIES} onChange={setQuality} ariaLabel="Download quality" />}
+        </> : <span className="text-sm text-white/55">This album is in your library.</span>}
       </div>
     );
   if (!allowed) return <p className="mt-5 text-nf-secondary">Music downloads are off for this profile.</p>;
@@ -254,7 +303,7 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
       )}
       {admin && !error && job?.state !== 'failed' && (
         <p className="mt-3 max-w-xl text-xs leading-relaxed text-white/45">
-          Finds a complete copy of this album on Soulseek, downloads only its audio files, checks every track against this tracklist, then tags it and adds it to your music folder. Or choose a copy yourself.
+          Download the full album or choose individual songs below.
         </p>
       )}
     </div>

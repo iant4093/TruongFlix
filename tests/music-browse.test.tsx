@@ -194,6 +194,33 @@ it('Download sends this exact tracklist, then shows the progress', async () => {
   expect(vi.mocked(invoke).mock.calls.some(([cmd, a]) => cmd === 'slsk_cancel' && (a as { id: string }).id === id)).toBe(true);
 });
 
+it('downloads just one track with its album tags and respects music permissions', async () => {
+  useLibraryStore.setState(s => ({
+    settings: { ...s.settings, music_directories: ['C:/Music'], soulseek_username: 'me', soulseek_password: 'pw', soulseek_quality: 'mp3' },
+  }));
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'music_catalog') return LOOKUP;
+    if (cmd === 'slsk_connect') return { state: 'online', username: 'me', message: '' };
+    if (cmd === 'slsk_status') return { state: 'online', username: 'me', message: '' };
+    if (cmd === 'slsk_jobs') return [];
+    if (cmd === 'slsk_download_song') {
+      const { request } = args as { request: { id: string; title: string; artist: string } };
+      return { id: request.id, kind: 'song', album: request.title, artist: request.artist, state: 'searching' };
+    }
+  });
+  render(<MusicAlbumDialog album={album('1097861387')} onClose={() => {}} onArtist={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Download Bonus' }));
+  await screen.findByRole('button', { name: 'Cancel download of Bonus' });
+  const request = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'slsk_download_song')![1];
+  expect(request).toMatchObject({ request: {
+    title: 'Bonus', album: 'OK Computer', albumArtist: 'Radiohead', artists: ['Radiohead', 'Guest'],
+    disc: 2, track: 1, lengthMs: 100000, quality: 'mp3', destination: 'C:/Music',
+  } });
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'slsk_download_album')).toBe(false);
+  act(() => useLibraryStore.setState(s => ({ activeProfile: { ...s.activeProfile!, role: 'user', download_mask: 1 } })));
+  expect(screen.queryByRole('button', { name: 'Download Airbag' })).toBeNull();
+});
+
 it('the Downloads panel opens while albums are downloading (it used to re-render forever)', () => {
   useMusicDownloads.setState({
     jobs: {

@@ -124,6 +124,13 @@ function splitKind(title: string): [string, string] {
   return m ? [m[1], m[2].toUpperCase() === 'EP' ? 'EP' : 'Single'] : [title.trim(), 'Album'];
 }
 
+/** "KAROL G, Judeline & rusowsky" → each artist on their own. */
+export const splitArtists = (credit: string) =>
+  credit
+    .split(/\s*(?:,|\s&\s|\s(?:feat|ft)\.?\s|\sx\s|\swith\s)\s*/i)
+    .map((a) => a.trim())
+    .filter(Boolean);
+
 const norm = (s: string) =>
   s
     .toLowerCase()

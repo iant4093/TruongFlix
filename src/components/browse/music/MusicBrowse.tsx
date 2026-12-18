@@ -102,7 +102,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
 
   // Which albums are already yours, and which are downloading.
   const owned = useMemo(() => new Set((library?.albums ?? []).map((a) => albumKey(a.title, a.artist))), [library]);
-  const jobByAlbum = useMemo(() => new Map(Object.values(jobs).map((j) => [albumKey(j.album, j.artist), j])), [jobs]);
+  const jobByAlbum = useMemo(() => new Map(Object.values(jobs).filter(j => j.kind !== 'song').map((j) => [albumKey(j.album, j.artist), j])), [jobs]);
   const tileState = (a: CatalogAlbum): TileState => {
     const key = albumKey(a.title, a.artist);
     return { owned: owned.has(key), job: jobByAlbum.get(key) };
@@ -294,7 +294,7 @@ interface ViewProps {
 }
 
 function SongRow({ song, onAlbum }: { song: ChartSong; onAlbum: ViewProps['onAlbum'] }) {
-  return <button className="flex w-full items-center gap-3 rounded-lg py-2 pr-2 text-left hover:bg-white/10" type="button"
+  return <button data-tv-card-host="" className="flex w-full items-center gap-3 rounded-lg py-2 pr-2 text-left hover:bg-white/10 [html.tv-focus_&:focus]:ring-[3px] [html.tv-focus_&:focus]:ring-inset [html.tv-focus_&:focus]:ring-white" type="button"
     onClick={() => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null })}>
     <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.rank}</span>
     <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />

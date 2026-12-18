@@ -8,7 +8,7 @@ import { loadMusicLibrary } from '../music/actions';
 import { useMusicPlayer } from '../music/player';
 import type { MusicTrack } from '../music/types';
 import type { MusicQuality, Profile } from '../types/media';
-import { catalog, chartCountry, sizedCover } from './musicCatalog';
+import { catalog, chartCountry, sizedCover, splitArtists } from './musicCatalog';
 import { connectSoulseek, disconnectedByUser, downloadFolder, initMusicDownloads, loginRefused, subscribePlaylistJobs, useMusicDownloads, type AlbumJob, type SharedFile } from './musicDownloads';
 import { importCoverForProfile, runMusicScan, songFileGone, useMusicScan } from './music';
 import * as mdb from './musicdb';
@@ -311,12 +311,7 @@ export function coreTitle(title: string) {
   return norm(core) || norm(title) || title.normalize('NFC').trim();
 }
 
-/** "KAROL G, Judeline & rusowsky" → each artist on their own. */
-export const splitArtists = (credit: string) =>
-  credit
-    .split(/\s*(?:,|\s&\s|\s(?:feat|ft)\.?\s|\sx\s|\swith\s)\s*/i)
-    .map((a) => a.trim())
-    .filter(Boolean);
+export { splitArtists };
 
 /** A song's artists for searching and checking: the store's credit first, each artist once. */
 export function songArtists(song: Pick<ImportSong, 'artists' | 'store'>): string[] {
