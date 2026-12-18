@@ -1,38 +1,82 @@
-import { memo, useState } from 'react';
-import { Bookmark, Check } from 'lucide-react';
-import type { SearchResult } from '../../services/tmdb';
+import { memo, useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence } from 'framer-motion';
+import { Check, Info, Play, Plus } from 'lucide-react';
+import { resize, type SearchResult } from '../../services/tmdb';
+import { playItem } from '../../services/player';
+import { useLibraryStore } from '../../store/useLibraryStore';
+import useCatalogLogo from '../../hooks/useCatalogLogo';
 import type { BrowseEpisodeSelection } from '../../types/browse';
 import type { MediaItem } from '../../types/media';
 import { FadeImage } from '../common/Artwork';
+import { HoverButton, HoverCardFrame, MoreInfoButton, useHoverIntentCore } from '../common/HoverCard';
+import { CardTitleOverlay } from '../home/MediaCard';
 
 export interface CatalogCardActions {
   onOpen: (item: SearchResult, selection?: BrowseEpisodeSelection) => void;
+  onSave?: (item: SearchResult, selection?: BrowseEpisodeSelection) => void;
 }
 
-export default memo(function CatalogCard({ item, selection, owned, inLibrary, meta, saved, actions }: {
+export default memo(function CatalogCard({ item, selection, owned, inLibrary, meta, badge, saved, actions, expand = false }: {
   item: SearchResult;
   selection?: BrowseEpisodeSelection;
+  expand?: boolean;
   owned?: MediaItem;
   inLibrary: boolean;
   meta: string;
+  badge?: string;
   saved: boolean;
   actions: CatalogCardActions;
 }) {
+  const [token] = useState(() => Symbol());
+  const [mounted, setMounted] = useState(false);
+  const close = useCallback(() => {
+    const state = useLibraryStore.getState();
+    if (state.hover && 'catalog' in state.hover && state.hover.catalog === token) state.setHover(null);
+  }, [token]);
+  useEffect(() => close, [close]);
+  const intent = useHoverIntentCore(rect => {
+    setMounted(true);
+    useLibraryStore.getState().setHover({ catalog: token, rect });
+  }, () => !!useLibraryStore.getState().hover);
+  const logo = useCatalogLogo(item, owned?.logo, intent.ref);
   const [failed, setFailed] = useState<string[]>([]);
-  const wide = owned?.backdrop || item.backdrop;
-  const image = wide && !failed.includes(wide) ? wide : item.poster;
-  return <button type="button" onClick={() => actions.onOpen(item, selection)}
-    data-tv-card-host="" className="group block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
-    <div data-tv-card="" className="nf-poster relative aspect-video overflow-hidden rounded-md bg-gradient-to-br from-neutral-700 to-neutral-900">
-      {image && !failed.includes(image) && <FadeImage key={image} src={image} onError={() => setFailed(previous => [...previous, image])} alt={item.title}
-        className="absolute inset-0 h-full w-full motion-safe:group-hover:scale-[1.035] motion-safe:transition-transform" />}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent" />
-      {saved && <span className="absolute right-2 top-2 rounded bg-black/65 p-1.5" title="In My List"><Bookmark className="h-3.5 w-3.5 fill-current" /></span>}
-      {inLibrary && <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-black/70 px-2 py-1 text-[11px] font-semibold"><Check className="h-3 w-3" />In Library</span>}
-      <div className="absolute inset-x-0 bottom-0 p-[6%]">
-        <h3 className="line-clamp-2 text-[clamp(14px,1.18vw,22px)] font-bold leading-tight tracking-tight text-white">{item.title}</h3>
-        {meta && <p className="mt-1 truncate text-[clamp(11px,.85vw,15px)] font-medium text-white/75">{meta}</p>}
+  const image = [resize(owned?.backdrop, 'w780'), resize(item.backdrop, 'w780'), item.poster]
+    .find(src => src && !failed.includes(src));
+  const open = () => { close(); actions.onOpen(item, selection); };
+  const artwork = <>
+    {image && <FadeImage key={image} src={image} onError={() => setFailed(previous => [...previous, image])}
+      alt="" className="absolute inset-0 h-full w-full" />}
+    <CardTitleOverlay key={logo || item.title} item={{ title: item.title, logo }} />
+  </>;
+  const playable = owned && inLibrary && !selection;
+  const hover = useLibraryStore(s => s.hover && 'catalog' in s.hover && s.hover.catalog === token ? s.hover.rect : null);
+  return <>
+    <button type="button" onClick={open} onFocus={expand ? intent.onFocus : undefined} onBlur={intent.onBlur}
+      data-tv-card-host="" className="relative block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
+      <div ref={intent.ref} onPointerMove={expand ? intent.onPointerMove : undefined} onPointerLeave={intent.onPointerLeave}
+        data-tv-card="" className={`relative aspect-video w-full overflow-hidden rounded-sm bg-[#232323] ${expand ? '' : 'nf-poster'}`}>
+        {artwork}
       </div>
-    </div>
-  </button>;
+      {badge &&
+        <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold">{badge}</span>}
+    </button>
+    {mounted && createPortal(<AnimatePresence onExitComplete={() => setMounted(false)}>
+      {hover && <HoverCardFrame rect={hover} onClose={close} onMediaClick={open} media={artwork} label={item.title}
+        actions={<>
+          {playable ? <HoverButton primary label="Play" onClick={() => { close(); void playItem(owned); }}>
+            <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />
+          </HoverButton> : <HoverButton primary label="View title" onClick={open}><Info className="h-5 w-5" /></HoverButton>}
+          <HoverButton label={saved ? 'Remove from My List' : 'Add to My List'} pressed={saved} disabled={!actions.onSave}
+            onClick={() => actions.onSave?.(item, selection)}>
+            {saved ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+          </HoverButton>
+          {playable && <MoreInfoButton onClick={open} />}
+        </>}>
+        <p className="truncate text-sm font-semibold">{item.title}</p>
+        {meta && <p className="text-xs text-nf-secondary">{meta}</p>}
+        {inLibrary && <p className="text-xs text-nf-secondary">In Library</p>}
+      </HoverCardFrame>}
+    </AnimatePresence>, document.getElementById('app-shell') ?? document.body)}
+  </>;
 });

@@ -15,7 +15,7 @@ export interface HoverRect {
 }
 
 const EDGE = 0.04; // matches the rows' 4% gutters
-const NAV_HEIGHT = 68;
+const navHeight = () => Math.max(68, document.querySelector('[data-media-tabs]')?.getBoundingClientRect().bottom ?? 0);
 
 /** A moving carousel or scrolling page can bring a card under a stationary
  * cursor. Only start a pointer preview on movement over a settled card. */
@@ -49,7 +49,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
       if (el !== ref.current || el.closest('[inert]') || keyboardNavigating() || isOpenRef.current()) return;
       const r = el.getBoundingClientRect();
       if (Math.abs(r.left - first.left) > 0.5 || Math.abs(r.top - first.top) > 0.5) return;
-      if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= NAV_HEIGHT || r.top >= window.innerHeight) return;
+      if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= navHeight() || r.top >= window.innerHeight) return;
       openRef.current({ top: r.top, left: r.left, width: r.width, height: r.height, onWheel });
     }, HOVER_DELAY_MS);
   }, [cancel, onWheel]);
@@ -74,7 +74,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
           if (!holdsFocus(el) || !keyboardNavigating()) return;
           const r = el.getBoundingClientRect();
           if (Math.abs(r.left - first.left) > 0.5 || Math.abs(r.top - first.top) > 0.5) return settle(120);
-          if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= NAV_HEIGHT || r.top >= window.innerHeight) return;
+          if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= navHeight() || r.top >= window.innerHeight) return;
           openRef.current({ top: r.top, left: r.left, width: r.width, height: r.height, onWheel });
         }, 80);
       }, delay);
@@ -166,7 +166,7 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
     // Kept above the music bar when it shows, so the card's details never slide under it.
     const bar = document.querySelector('[data-music-bar] > div')?.getBoundingClientRect().top;
     const bottom = bar && bar > 0 ? Math.min(window.innerHeight, bar) : window.innerHeight;
-    const top = Math.max(NAV_HEIGHT + 4, Math.min(anchor - imgH / 2, bottom - cardHeight - 8));
+    const top = Math.max(navHeight() + 4, Math.min(anchor - imgH / 2, bottom - cardHeight - 8));
     return { width, left, top, origin: `${originX} ${anchor - top}px` };
   }, [rect, cardHeight]);
 

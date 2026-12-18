@@ -34,7 +34,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
       variants={billboardCopy}
       initial={skipEntrance ? false : 'initial'}
       animate="animate"
-      className="nf-billboard-copy"
+      className="nf-billboard-copy" data-playing={trailerActive || undefined}
     >
       {reason && !trailerActive && <div className="text-shadow flex min-w-0 items-center gap-2 text-sm font-semibold text-white/90">
         <span aria-hidden className="h-4 w-1 shrink-0 rounded-full bg-nf-red" />
@@ -43,10 +43,10 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
       {logoPending ? (
         <>
           <h1 className="sr-only">{item.title}</h1>
-          <div aria-hidden className="h-[130px]" />
+          <div aria-hidden className="h-[100px]" />
         </>
       ) : logo ? (
-        <h1 className={`max-w-full self-start ${reserve ? 'flex h-[130px] items-end' : ''}`}>
+        <h1 className={`max-w-full self-start ${reserve ? 'flex h-[100px] items-end' : ''}`}>
           {/* Faded in once it has loaded, rather than drawn in as it arrives. */}
           <img
             key={logo}
@@ -55,14 +55,14 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
             draggable={false}
             onLoad={() => setLoadedLogo(logo)}
             onError={() => setFailedLogo(logo)}
-            className={`max-h-[130px] max-w-full object-contain object-left drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)] transition-opacity duration-300 ${loadedLogo === logo ? 'opacity-100' : 'opacity-0'}`}
+            className={`max-h-[100px] max-w-full object-contain object-left drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)] transition-opacity duration-300 ${loadedLogo === logo ? 'opacity-100' : 'opacity-0'}`}
           />
         </h1>
       ) : (
         <h1 className="nf-billboard-title line-clamp-2 break-words">{item.title}</h1>
       )}
 
-      <div className="text-shadow flex flex-wrap items-center gap-x-3 gap-y-1 text-[clamp(0.85rem,1.1vw,1.05rem)] font-medium">
+      <div className="text-shadow flex flex-wrap items-center gap-x-3 gap-y-1 text-[clamp(0.8rem,1vw,1rem)] font-medium">
         <ImdbRating rating={item.imdbRating} size="md" />
         <CriticScores rt={item.rtScore} metacritic={item.metacritic} size="md" />
         {item.year && <span className="text-[#e5e5e5]">{item.year}</span>}
@@ -88,7 +88,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
         )}
       </AnimatePresence>
 
-      <div className="mt-1 flex items-center gap-3">
+      <div className="mt-1 flex w-max items-center gap-3">
         {play && (
           <button onClick={play.onClick} data-nav-autofocus="" className="nf-btn-play text-lg">
             <Play className="h-7 w-7 fill-black" strokeWidth={0} />

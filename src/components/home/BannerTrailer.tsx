@@ -67,7 +67,7 @@ function TrailerLayer({ title, trailer }: { title: string; trailer: Trailer }) {
         disableRemotePlayback
         controlsList="nodownload nofullscreen noremoteplayback"
         tabIndex={-1}
-        className="trailer-video absolute left-1/2 top-1/2 border-0 object-cover"
+        className="trailer-video absolute left-1/2 top-1/2 border-0 object-contain"
         style={frameStyle}
       />
     </motion.div>

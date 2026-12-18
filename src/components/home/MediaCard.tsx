@@ -24,9 +24,8 @@ export function useHoverIntent(build: () => Omit<HoverState, 'rect'>) {
 }
 
 /** Small ClearLogo (or title) overlaid on 16:9 boxart, like Netflix title treatments. */
-export function CardTitleOverlay({ item }: { item: MediaItem }) {
+export function CardTitleOverlay({ item }: { item: Pick<MediaItem, 'title' | 'logo'> }) {
   const [failed, setFailed] = useState(false);
-  if (!item.backdrop) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-1/2 items-end bg-gradient-to-t from-black/60 to-transparent p-[6%]">
       {item.logo && !failed ? (
@@ -104,7 +103,7 @@ function MediaCard({ item, entry }: Props) {
           className={`h-full w-full transition-all duration-300 ${isDownloading ? 'opacity-45 grayscale' : ''}`}
         />
         {isDownloading && <div className="pointer-events-none absolute inset-0 bg-black/30" />}
-        <CardTitleOverlay item={item} />
+        {item.backdrop && <CardTitleOverlay item={item} />}
 
         {!item.matched && !isDownloading && (
           <span className="absolute left-1.5 top-1.5 rounded-sm bg-nf-red/90 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide">

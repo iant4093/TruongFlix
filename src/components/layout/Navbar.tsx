@@ -41,6 +41,19 @@ export default function Navbar() {
   const setSearch = useLibraryStore((s) => s.setSearch);
   const profile = useLibraryStore(s => s.activeProfile);
   const full = profile?.maturity === 'all';
+  const header = useRef<HTMLElement>(null);
+  useEffect(() => {
+    let atTop: boolean | undefined;
+    const sync = () => {
+      const next = window.scrollY < 32;
+      if (atTop === next) return;
+      atTop = next;
+      header.current?.classList.toggle('at-top', next);
+    };
+    sync();
+    window.addEventListener('scroll', sync, { passive: true });
+    return () => window.removeEventListener('scroll', sync);
+  }, []);
   const current: View = view === 'mylist' ? 'mylist' : isHome(view) ? 'browse' : 'home';
   const links: { view: View; label: string }[] = [
     ...(full ? [{ view: 'browse' as const, label: 'Home' }] : []),
@@ -69,35 +82,36 @@ export default function Navbar() {
 
   return (
     <>
-    <header data-nav-fixed="" className="fixed inset-x-0 top-0 z-50 flex h-[68px] items-center bg-nf-bg px-[4%]">
-      <button onClick={() => full ? useLibraryStore.getState().setBrowseKind('movie') : setView('home')} className="mr-6 shrink-0 xl:mr-10" aria-label="TruongFlix home">
+    <header ref={header} data-nav-fixed="" className="app-nav fixed inset-x-0 top-0 z-50 flex h-[68px] items-center border-b border-white/[.06] bg-nf-bg px-[4%]">
+      <button onClick={() => full ? useLibraryStore.getState().setBrowseKind('movie') : setView('home')} className="mr-6 shrink-0 xl:mr-8" aria-label="TruongFlix home">
         <Wordmark className="text-[1.9rem]" />
       </button>
 
-      <nav aria-label="Main navigation" data-nav-tabs="" className="flex items-center gap-5 text-base xl:gap-8">
+      <nav aria-label="Main navigation" data-nav-tabs="" className="flex shrink-0 items-center gap-5 text-sm font-semibold xl:gap-6 xl:text-base">
         {links.map((l) => (
           <button
             key={l.view}
             aria-current={current === l.view && !search ? 'page' : undefined}
             onClick={() => { setSearchOpen(false); setView(l.view); }}
-            className={`whitespace-nowrap py-2 transition-colors duration-150 ${
-              current === l.view && !search ? 'font-semibold text-white' : 'text-nf-light hover:text-nf-dim'
+            className={`relative whitespace-nowrap py-2 transition-colors duration-150 ${
+              current === l.view && !search ? 'text-white' : 'text-white/65 hover:text-white'
             }`}
           >
             {l.label}
+            {current === l.view && !search && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-nf-red" />}
           </button>
         ))}
       </nav>
+      {!search.trim() && view !== 'mylist' && <MediaNavigation searching={searchOpen} />}
 
-      <div className="relative ml-auto flex shrink-0 items-center gap-3 pl-3 text-white xl:gap-5">
-        {/* Floats to the left of the controls, so nothing in the bar moves when it appears. */}
+      <div className="relative ml-auto flex shrink-0 items-center gap-2 pl-3 text-white xl:gap-3">
         <MusicNowPlaying />
         {playback.active && (
           <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/50 py-1 pl-3 pr-1 text-xs">
             <span className="h-2 w-2 animate-pulse rounded-full bg-nf-red" />
-            <span className="hidden text-nf-secondary xl:inline">Playing in VLC</span>
+            <span className="hidden text-nf-secondary 2xl:inline">Playing in VLC</span>
             {playback.length > 0 && (
-              <span className="hidden tabular-nums text-white/80 xl:inline">
+              <span className="hidden tabular-nums text-white/80 2xl:inline">
                 {formatClock(playback.time)} / {formatClock(playback.length)}
               </span>
             )}
@@ -128,7 +142,7 @@ export default function Navbar() {
                 <motion.div
                   id="library-search"
                   initial={{ width: 0, opacity: 0 }}
-                  animate={{ width: 'min(260px, 27vw)', opacity: 1 }}
+                  animate={{ width: 'min(260px, 22vw)', opacity: 1 }}
                   exit={{ width: 0, opacity: 0 }}
                   transition={{ duration: 0.18 }}
                   className="flex h-full items-center"
@@ -167,7 +181,6 @@ export default function Navbar() {
         <ProfileMenu />
       </div>
     </header>
-    {!search.trim() && view !== 'mylist' && <MediaNavigation />}
     </>
   );
 }
@@ -183,10 +196,10 @@ function MusicNowPlaying() {
       onClick={() => setBarHidden(false)}
       title={`${track.title} — ${track.artist}. Show the music player`}
       aria-label={`Music: ${track.title} by ${track.artist}. Show the music player`}
-      className="absolute right-full top-1/2 mr-1 flex max-w-[16rem] -translate-y-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-white/15 bg-black/50 px-3 py-1 text-xs text-nf-light transition-colors hover:border-white/30 hover:text-white"
+      className="flex max-w-[10rem] items-center gap-2 whitespace-nowrap rounded-full border border-white/15 bg-black/50 px-3 py-1 text-xs text-nf-light transition-colors hover:border-white/30 hover:text-white"
     >
       <EqBars playing={playing} className="shrink-0 text-[#fa2d48]" />
-      <span className="hidden min-w-0 truncate xl:block">{track.title}</span>
+      <span className="hidden min-w-0 truncate 2xl:block">{track.title}</span>
     </button>
   );
 }

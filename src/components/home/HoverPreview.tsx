@@ -1,3 +1,4 @@
+import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
@@ -74,7 +75,7 @@ export default function HoverPreview() {
   const hover = useLibraryStore((s) => s.hover);
   // The hover snapshot is passed as a prop so the card can finish its exit animation after
   // the store has already cleared `hover`.
-  return <AnimatePresence>{hover && <PreviewCard key={hover.item.key + hover.rect.left} hover={hover} />}</AnimatePresence>;
+  return <AnimatePresence>{hover?.item && <PreviewCard key={hover.item.key + hover.rect.left} hover={hover} />}</AnimatePresence>;
 }
 
 function PreviewCard({ hover }: { hover: HoverState }) {
@@ -82,6 +83,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
   const close = useCallback(() => setHover(null), [setHover]);
   const openDetail = useLibraryStore((s) => s.openDetail);
   const openFixMatch = useLibraryStore((s) => s.openFixMatch);
+  const allowed = useLibraryStore(s => canDownload(s.activeProfile, hover.item.kind));
   const adult = useLibraryStore((s) => isAdmin(s.activeProfile));
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
   const liveItem = useLibraryStore((s) => s.items.find((i) => i.key === hover.item.key));
@@ -118,7 +120,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
           eager
         />
         {!isDownloading && <StillCycler stills={stills} />}
-        <CardTitleOverlay item={item} />
+        {item.backdrop && <CardTitleOverlay item={item} />}
         {expiry && (
           <span
             className={`absolute right-2 top-2 inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold shadow backdrop-blur-xs ${
@@ -150,7 +152,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
             <Wrench className="h-3.5 w-3.5" />
           </HoverButton>
         )}
-        {torrent?.mode === 'stream' && (
+        {allowed && torrent?.mode === 'stream' && (
           <HoverButton label="Keep permanently in library" onClick={() => void keepStreamPermanently(torrent.infoHash)} className="text-amber-200 hover:!border-amber-300">
             <HardDriveDownload className="h-4 w-4" />
           </HoverButton>

@@ -1,3 +1,4 @@
+import { useScoreFilter } from '../../hooks/usePublicScores';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Bookmark, Film, RefreshCw } from 'lucide-react';
@@ -69,7 +70,7 @@ function BrowseCatalog({ profileId }: { profileId: number }) {
   const page = <motion.div key={kind} variants={fade} initial="initial" animate="animate">
     {kind === 'music' ? <MusicBrowse /> : <VideoCatalog profileId={profileId} kind={kind} />}
   </motion.div>;
-  return <div className="pt-[116px]">
+  return <div className="catalog-page pt-[116px] xl:pt-[68px]">
     {memory ? <SectionMemory key={kind} section={`browse:${profileId}:${kind}`}>{page}</SectionMemory> : page}
   </div>;
 }
@@ -135,13 +136,16 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   // provider has no art. For Explore, skip unfinished catalogue entries.
   const explore = useMemo(() => searching ? feed.items : feed.items.filter(item =>
     (item.poster || item.backdrop) && item.title.trim() && item.title !== 'Untitled' && item.year), [feed.items, searching]);
+  const [score, setScore] = useSectionState('criticFilter', '');
+  const scoring = settings.public_scores && view === 'explore' && !!score;
+  const { matches: scored, checking, missing } = useScoreFilter(explore, scoring ? score : '');
   const matches = (title: string) => title.toLocaleLowerCase().includes(normalizedQuery);
   const saved = (savedTitles ?? []).filter(i => matches(i.title) && (listFilter === 'all' || listFilter === i.kind ||
     (listFilter === 'local' && ownedByTmdb.has(titleKey(i)))));
   const other = savedOnly ? items.filter(i => i.myList && matches(i.title) && (listFilter === 'all' || listFilter === 'local' || listFilter === i.kind)
     && (!i.tmdbId || !isSaved({ id: i.tmdbId, kind: i.kind } as SearchResult))) : [];
   const data: SavedBrowseTitle[] = ratings ? feedback.map(f => f.item).filter(i => matches(i.title))
-    : savedOnly ? saved : home ? picks : explore;
+    : savedOnly ? saved : home ? picks : scored;
   const loading = ratings ? false : savedOnly ? savedTitles === null && !savedError : home ? discovery.loading : feed.loading;
   const stale = !home && !collection && feed.stale;
   const error = ratings ? ratingsError : savedOnly ? savedError : home ? discovery.failed ? 'Could not refresh recommendations.' : '' : feed.error;
@@ -153,13 +157,13 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   }, [browseEntry, kind]);
   useEffect(() => {
     const target = sentinel.current;
-    if (!target || typeof IntersectionObserver === 'undefined' || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
+    if (scoring || !target || typeof IntersectionObserver === 'undefined' || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) feed.loadMore();
     }, { rootMargin: '0px 0px 320px 0px' });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [home, collection, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
+  }, [scoring, home, collection, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
   useEffect(() => () => cancelSourceBrowser(), []);
 
   const visibleFeed = collection || canDiscover;
@@ -174,12 +178,13 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const firstLoad = visibleFeed && loading && !data.length && !other.length;
   const cardActions = useMemo<CatalogCardActions>(() => ({
     onOpen: (item, episode) => setSelected({ item, episode }),
-  }), []);
-  const poster = (item: SearchResult) => {
+    onSave: savedTitles && !saving ? toggleSave : undefined,
+  }), [savedTitles, saving, toggleSave]);
+  const poster = (item: SearchResult, expand = false) => {
     const owned = ownedByTmdb.get(titleKey(item));
     const date = upcomingDate(item.releaseDate);
     const meta = [date ? 'Coming ' + date : item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ');
-    return <CatalogCard item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)} actions={cardActions} />;
+    return <CatalogCard expand={expand} item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)} actions={cardActions} />;
   };
   return <div className="pb-20">
     {category.selected ? <CategoryPage key={category.selected.key} shelf={category.selected} back={category.back}
@@ -215,7 +220,11 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
         {admin && <button className="nf-btn-red" onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'ratings')}>Connect TMDB</button>}
       </div>}
       <motion.div key={view} variants={fade} initial="initial" animate="animate">
-        {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList} />}
+        {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList}
+          score={settings.public_scores ? score : undefined} setScore={setScore} />}
+        {scoring && (checking || missing > 0) && <p className="mb-4 text-sm text-nf-secondary" role="status">
+          {checking ? 'Checking ratings…' : `${missing} with no available score`}
+        </p>}
         {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
         {firstLoad
           ? <SkeletonStatus label="Loading titles…">{home ? <div className="-mx-[4.348%]"><RowSkeleton perPage={perPage} shape="landscape" /></div> : <PosterGridSkeleton wide count={14} className={GRID} />}</SkeletonStatus>
@@ -226,7 +235,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
                 <Slider memoryKey={row.key} key={row.key} shape="wide" title={row.title} count={row.items.length} perPage={perPage}
                   onSeeAll={row.loadPage || row.items.length > perPage ? () => category.showAll(row.key) : undefined}
                   onNearEnd={row.loadPage ? () => prefetchShelf(row) : undefined}
-                  itemKey={i => titleKey(row.items[i])} renderItem={i => poster(row.items[i])} />
+                  itemKey={i => titleKey(row.items[i])} renderItem={i => poster(row.items[i], true)} />
               ))}
             </div>
           ) : <div aria-busy={stale || undefined} className={`transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
@@ -239,19 +248,20 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
               const releaseDate = savedOnly ? upcomingDate(item.releaseDate) : null;
               const inLibrary = !!owned && (!selection || !!episodes.get(owned.id)?.some((entry) => entry.season_number === selection.season && entry.episode_number === selection.episode));
               return <CatalogCard key={titleKey(item)} item={item} selection={selection} owned={owned} inLibrary={inLibrary}
+                badge={ratings ? labels.get(titleKey(item)) : selection ? `S${selection.season} · E${selection.episode}` : releaseDate ? 'Coming ' + releaseDate : undefined}
                 saved={isSaved(item, selection)}
                 meta={ratings ? labels.get(titleKey(item)) ?? '' : selection ? `Season ${selection.season} · Episode ${selection.episode}` : [releaseDate ? `Coming ${releaseDate}` : item.year, item.kind === 'movie' ? 'Movie' : 'TV show', item.genres?.[0]].filter(Boolean).join(' · ')}
                 actions={cardActions} />;
             }} />}
           </div>}
         {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
-        {visibleFeed && !loading && !stale && !error && !data.length && !other.length && <div className="py-20 text-center text-white/50">
+        {visibleFeed && !checking && !loading && !stale && !error && !data.length && !other.length && <div className="py-20 text-center text-white/50">
           {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
           {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Home or Library to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
         </div>}
         {!home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
-          feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
-            ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" onClick={feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
+          scoring || feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
+            ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" disabled={checking} onClick={feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
             : <div ref={sentinel} aria-hidden="true" className="h-1" />
         )}
       </motion.div>

@@ -11,7 +11,7 @@ const sections = [
   { id: 'music', label: 'Music', icon: Music, library: 'music' },
 ] as const;
 
-export default function MediaNavigation() {
+export default function MediaNavigation({ searching }: { searching: boolean }) {
   const view = useLibraryStore(s => s.view);
   const unrestricted = useLibraryStore(s => s.activeProfile?.maturity === 'all');
   const kind = useLibraryStore(s => s.browseKind);
@@ -29,12 +29,11 @@ export default function MediaNavigation() {
       select: () => setView(home ? 'games' : 'gameLibrary') }] : []),
   ];
   return <nav aria-label={home ? 'Discover' : 'Library sections'} data-nav-fixed="" data-media-tabs=""
-    className="no-scrollbar fixed inset-x-0 top-[68px] z-40 flex h-12 items-stretch gap-6 overflow-x-auto border-b border-white/[.07] bg-nf-bg px-[4%] sm:gap-8">
+    className={`no-scrollbar fixed inset-x-0 top-[68px] z-40 flex h-12 items-center gap-1 overflow-x-auto border-b border-white/[.06] bg-nf-bg px-[4%] pb-2 xl:static xl:ml-6 xl:h-[68px] xl:min-w-0 xl:border-0 xl:bg-transparent xl:p-0 xl:before:mr-4 xl:before:h-6 xl:before:w-px xl:before:shrink-0 xl:before:bg-white/15 ${searching ? 'xl:hidden' : ''}`}>
     {tabs.map(({ label, icon: Icon, active, select }) => <button type="button" key={label} onClick={select}
       aria-current={active ? 'page' : undefined}
-      className={`relative inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-semibold transition-colors lg:text-base ${active ? 'text-white' : 'text-white/60 hover:text-white'}`}>
-      <Icon aria-hidden className="hidden h-[18px] w-[18px] sm:block" />{label}
-      {active && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-nf-red" />}
+      className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-sm font-medium transition-colors ${active ? 'bg-white/[.13] text-white' : 'text-white/65 hover:bg-white/[.07] hover:text-white'}`}>
+      <Icon aria-hidden className="h-4 w-4 xl:hidden 2xl:block" />{label}
     </button>)}
   </nav>;
 }

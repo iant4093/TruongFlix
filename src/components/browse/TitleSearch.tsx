@@ -19,7 +19,8 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
   const { savedTitles, isSaved, saving, toggleSave } = useMyList(profileId);
   const [selected, select] = useState<SearchResult | null>(null);
   const [setup, setSetup] = useState(false);
-  const actions = useMemo(() => ({ onOpen: (item: SearchResult) => select(item) }), []);
+  const actions = useMemo(() => ({ onOpen: (item: SearchResult) => select(item),
+    onSave: savedTitles && !saving ? toggleSave : undefined }), [savedTitles, saving, toggleSave]);
   const movies = useCatalogFeed('movie', 'trending', query, api, profileId, !!api);
   const shows = useCatalogFeed('tv', 'trending', query, api, profileId, !!api);
   const owned = useMemo(() => new Map(library.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [library]);

@@ -349,7 +349,7 @@ export default function App() {
         <div id="app-shell">
           <Navbar />
           {/* Pages scroll clear of the music bar while it shows. */}
-          <main className={section === 'browse' || section === 'mylist' || section === 'search' ? '' : 'pt-12'} style={{ paddingBottom: 'var(--tf-music-bar, 0px)' }}>
+          <main className={section === 'browse' || section === 'mylist' || section === 'search' ? '' : 'pt-12 xl:pt-0'} style={{ paddingBottom: 'var(--tf-music-bar, 0px)' }}>
             {/* One short fade between sections; each section restores where you left it. */}
             <AnimatePresence mode="wait" initial={false}>
               <SectionFrame key={section} section={section}>

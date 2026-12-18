@@ -37,6 +37,8 @@ export interface HoverState {
   progress?: number;
 }
 
+type CardHover = HoverState | { catalog: symbol; item?: never; rect: HoverState['rect'] };
+
 export interface ConfirmOptions {
   title: string;
   message: string;
@@ -121,7 +123,7 @@ interface LibraryState {
   fixMatchKey: string | null;
   settingsOpen: boolean;
   onboardingOpen: boolean;
-  hover: HoverState | null;
+  hover: CardHover | null;
 
   scan: ScanState;
   playback: PlaybackState;
@@ -159,7 +161,7 @@ interface LibraryState {
   setSettingsOpen: (open: boolean, tab?: SettingsTab) => void;
   settingsTab: SettingsTab;
   setOnboardingOpen: (open: boolean) => void;
-  setHover: (h: HoverState | null) => void;
+  setHover: (h: CardHover | null) => void;
   setScan: (patch: Partial<ScanState>) => void;
   setPlayback: (patch: Partial<PlaybackState>) => void;
   openAddTorrent: (initialSource?: string, catalogMatch?: SearchResult) => void;
@@ -205,6 +207,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     opensubtitles_password: '',
     subtitle_language: 'en',
     organize_loose_files: true,
+    public_scores: true,
     imdb_enabled: true,
     imdb_last_sync: '',
     player_engine: 'builtin',
@@ -377,7 +380,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       detailKey: items.some((i) => i.key === s.detailKey) ? s.detailKey : null,
       detailEpisodeId: items.some((i) => i.key === s.detailKey) && episodes.some((e) => e.id === s.detailEpisodeId) ? s.detailEpisodeId : null,
       fixMatchKey: items.some((i) => i.key === s.fixMatchKey) ? s.fixMatchKey : null,
-      hover: items.some((i) => i.key === s.hover?.item.key) ? s.hover : null,
+      hover: s.hover?.item && !items.some(i => i.key === s.hover?.item?.key) ? null : s.hover,
       libraryVersion: s.libraryVersion + 1,
     }));
   },

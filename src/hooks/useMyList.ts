@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { listSavedBrowseTitles, setSavedBrowseTitle } from '../services/db';
 import type { BrowseEpisodeSelection, SavedBrowseTitle } from '../types/browse';
@@ -19,10 +19,10 @@ export default function useMyList(profileId: number, savedRetry = 0) {
   }, []);
   const [saving, setSaving] = useState(false);
   const savedById = useMemo(() => new Map(savedTitles?.map(i => [titleKey(i), i])), [savedTitles]);
-  const isSaved = (item: SearchResult, selection?: BrowseEpisodeSelection) => {
+  const isSaved = useCallback((item: SearchResult, selection?: BrowseEpisodeSelection) => {
     const saved = savedById.get(titleKey(item));
     return !!saved && (!selection || (saved.selection?.season === selection.season && saved.selection?.episode === selection.episode));
-  };
+  }, [savedById]);
 
   useEffect(() => {
     let active = true;
@@ -39,7 +39,7 @@ export default function useMyList(profileId: number, savedRetry = 0) {
     return () => { active = false; };
   }, [profileId, savedRetry, revision]);
 
-  const toggleSave = async (item: SearchResult, selection?: BrowseEpisodeSelection) => {
+  const toggleSave = useCallback(async (item: SearchResult, selection?: BrowseEpisodeSelection) => {
     if (pendingSaves.has(profileId) || !savedTitles) return;
     const add = !isSaved(item, selection);
     const savedTitle = selection ? { ...item, selection } : item;
@@ -62,7 +62,7 @@ export default function useMyList(profileId: number, savedRetry = 0) {
       pendingSaves.delete(profileId);
       setSaving(false);
     }
-  };
+  }, [isSaved, profileId, savedTitles]);
 
   return { savedTitles, isSaved, saving, savedError, toggleSave };
 }

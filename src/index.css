@@ -360,25 +360,25 @@ html.player-mode [data-hover-card] {
     @apply relative h-[85vh] min-h-[520px] w-full overflow-hidden;
   }
   .browse-hero {
-    height: clamp(490px, calc(77vh - 100px), 760px);
+    height: clamp(560px, 79vh, 880px);
     min-height: 490px;
   }
   .browse-hero .nf-billboard-copy {
     bottom: max(24%, 134px);
-    max-width: min(52%, 660px);
+    max-width: min(37%, 520px);
     gap: 0.75rem;
   }
   .browse-hero .nf-billboard-title {
     -webkit-line-clamp: 2;
   }
   .nf-billboard-copy {
-    @apply absolute bottom-[28%] left-[4%] z-10 flex max-w-[40%] flex-col gap-4;
+    @apply absolute bottom-[28%] left-[4%] z-10 flex max-w-[37%] flex-col gap-3;
   }
   .nf-billboard-title {
-    @apply text-shadow text-[clamp(2.2rem,4.6vw,4.5rem)] font-black uppercase leading-[0.95] tracking-tight;
+    @apply text-shadow text-[clamp(1.8rem,3.5vw,3.5rem)] font-black uppercase leading-[0.95] tracking-tight;
   }
   .nf-billboard-overview {
-    @apply text-shadow line-clamp-3 text-lg leading-snug text-white drop-shadow-lg;
+    @apply text-shadow line-clamp-3 text-[clamp(0.88rem,1.1vw,1.05rem)] leading-snug text-white drop-shadow-lg;
   }
   .nf-billboard-controls {
     @apply absolute bottom-[32%] right-0 z-10 flex items-center gap-3;
@@ -429,3 +429,40 @@ html.player-mode [data-hover-card] {
 .trailer-video::-webkit-media-controls-panel {
   display: none !important;
 }
+
+/* A full-bleed billboard sits behind the navigation only at the top of a page. */
+.catalog-page:has(.browse-hero) { padding-top: 0; }
+@media (max-width: 1279px) {
+  main:has(.nf-billboard:not(.browse-hero)) { padding-top: 0; }
+}
+.app-nav { transition: background-color 180ms, border-color 180ms; }
+#app-shell:has(main .nf-billboard) .app-nav.at-top,
+#app-shell:has(main .nf-billboard) .app-nav.at-top [data-media-tabs] {
+  background-color: transparent;
+  border-color: transparent;
+}
+#app-shell:has(main .nf-billboard) .app-nav.at-top::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: 140px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(0,0,0,.85), transparent);
+}
+@media (max-width: 1279px) {
+  #app-shell:has(main .nf-billboard) .app-nav.at-top::before {
+    height: 175px;
+    background: linear-gradient(to bottom, rgba(0,0,0,.85), rgba(0,0,0,.52) 55%, transparent);
+  }
+}
+.nf-billboard-copy[data-playing] { max-width: min(30%, 430px); }
+.nf-billboard-copy[data-playing] h1 img { max-height: 74px; }
+.nf-billboard-copy[data-playing] .nf-billboard-title { font-size: clamp(1.6rem, 2.7vw, 2.9rem); }
+@media (max-height: 800px) {
+  .nf-billboard-copy h1 img, .nf-billboard-copy h1 { max-height: 74px; }
+  .nf-billboard-copy .nf-billboard-overview { -webkit-line-clamp: 2; }
+}
+.nf-stepper input { appearance: textfield; border: 0; background: transparent; padding: 0 4px; text-align: center; }
+.nf-stepper input::-webkit-inner-spin-button, .nf-stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.nf-stepper:focus-within { border-color: #ffffff80; }
