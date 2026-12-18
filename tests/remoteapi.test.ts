@@ -677,6 +677,27 @@ describe('browser quality and downloads', () => {
 });
 
 describe('phone catalog', () => {
+  it('shares public score lookups across clients and checks access before contacting providers', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState({ settings: { ...useLibraryStore.getState().settings, public_scores: true } });
+    const tmdb = await import('../src/services/tmdb');
+    const lookup = vi.spyOn(tmdb, 'getWikidataId').mockResolvedValue('Q123');
+    const query = { profile: '1', id: '8172123', kind: 'movie' };
+    try {
+      for (const [profile, status] of [['2', 404], ['3', 403]] as const) {
+        await expect(remote.route(A, 'GET', '/scores', { ...query, profile }, {})).rejects.toMatchObject({ status });
+        await expect(remote.route(A, 'GET', '/catalog/people', { profile, q: 'Actor' }, {})).rejects.toMatchObject({ status: 403 });
+      }
+      await expect(remote.route(A, 'GET', '/catalog/credits', { profile: '1', id: '../' }, {})).rejects.toMatchObject({ status: 400 });
+      await expect(remote.route(A, 'GET', '/scores', { ...query, id: '-1' }, {})).rejects.toMatchObject({ status: 400 });
+      expect(lookup).not.toHaveBeenCalled();
+      vi.mocked(core.invoke).mockResolvedValueOnce({ letterboxd: 4.12, rt: 93, metacritic: 82 });
+      const scores = await Promise.all([A, B].map(caller => remote.route(caller, 'GET', '/scores', query, {})));
+      for (const score of scores) expect(score).toMatchObject({ letterboxd: 4.12 });
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally { lookup.mockRestore(); }
+  });
+
   it('checks profile access before looking up a title and enforces per-kind permissions', async () => {
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
     await expect(remote.route(A, 'POST', '/catalog/request', {}, { profile: 1, kind: 'movie', id: 1 })).rejects.toMatchObject({ status: 403 });
@@ -707,7 +728,10 @@ describe('phone catalog', () => {
         target: expect.objectContaining({ imdbId: 'tt1234567', title: 'Server title' }), mode: 'download' })));
       expect(begin.mock.calls[0][0].release).toBeUndefined();
       const view = await remote.route(A, 'GET', '/catalog/status', { profile: '1' }, {}) as { job: { id: string; confirm: boolean } };
-      expect(view.job.confirm).toBe(true);
+      expect(view.job).toMatchObject({
+        confirm: true, selection: { kind: 'movie', tmdbId: 123, title: 'Server title', quality: '4K' },
+        copy: { resolution: '4K', bytes: 1024 },
+      });
       const body = { profile: 1, request: view.job.id, accept: true };
       await expect(remote.route(B, 'POST', '/catalog/decision', {}, body)).rejects.toMatchObject({ status: 409 });
       await expect(remote.route(A, 'POST', '/catalog/decision', {}, body)).resolves.toEqual({ ok: true });

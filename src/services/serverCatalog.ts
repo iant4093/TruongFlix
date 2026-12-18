@@ -3,15 +3,25 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import { canDownload } from '../lib/downloadAccess';
 import { localDateKey } from './airdates';
 import { ApiError, rateLimit, type Caller } from './remotecontrol';
-import { getCatalog, getCatalogDetail, getCatalogSeason, getRecommendations } from './tmdb';
+import { getCatalog, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
 import type { Profile } from '../types/media';
 import type { BrowseTarget } from '../types/browse';
 
 type RequestState = {
+  selection: { kind: 'movie' | 'tv'; tmdbId: number; title: string; season: number; episode: number; quality: string };
+  copy?: { resolution: string; bytes: number };
+  started?: boolean;
   profile: number; session: string; id: string; abort: AbortController;
   message: string; done: boolean; confirm?: (accept: boolean) => void;
 };
 let pending: RequestState | undefined;
+
+function jobView(job: RequestState) {
+  return {
+    id: job.id, selection: job.selection, copy: job.copy, started: job.started,
+    message: job.message, confirm: !!job.confirm, done: job.done,
+  };
+}
 
 export function revokeCatalogRequest(filter: { session?: string; profile?: number }) {
   if (!pending || (filter.session != null && pending.session !== filter.session)
@@ -39,7 +49,7 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
       .slice(0, 30).map(t => ({ title: t.displayTitle, percent: Math.floor(t.progressPct), kind: t.mediaKind,
         tmdbId: t.tmdbId, bytes: t.progressBytes, total: t.totalBytes, speed: t.downloadSpeedBps, eta: t.etaSecs,
         status: t.finished ? 'Complete' : t.error ? 'Needs attention' : t.paused ? 'Paused' : 'Downloading' }));
-    return { job: job && { id: job.id, message: job.message, confirm: !!job.confirm, done: job.done }, transfers };
+    return { job: job && jobView(job), transfers };
   }
   if (path === '/catalog/decision' && method === 'POST') {
     const job = pending;
@@ -49,6 +59,18 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
     else throw new ApiError(400, 'Invalid decision');
     job.confirm = undefined;
     return { ok: true };
+  }
+  if (method === 'GET' && path === '/catalog/people') {
+    const query = String(input.q ?? '').trim();
+    if (query.length < 2 || query.length > 100) throw new ApiError(400, 'Invalid name');
+    rateLimit(caller, 'people', 30, 60000);
+    return searchPeople(query);
+  }
+  if (method === 'GET' && path === '/catalog/credits') {
+    const id = positive(input.id);
+    rateLimit(caller, 'credits', 20, 60000);
+    const titles = await Promise.all((['movie', 'tv'] as const).map(kind => getPersonTitles(kind, { id, name: '' })));
+    return titles.flatMap(rows => rows.filter(t => t.title && (t.poster || t.backdrop)).slice(0, 36));
   }
   const kind = input.kind;
   if (kind !== 'movie' && kind !== 'tv') throw new ApiError(400, 'Choose movies or TV');
@@ -90,7 +112,10 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
     ...(season ? { kind: 'episode', season, episode } : { kind: 'movie' }) };
   if (pending && !pending.done) throw new ApiError(409, 'The server is checking another selection. Try again shortly.');
   const abort = new AbortController();
-  const job: RequestState = { profile: profile.id, session, abort, id: crypto.randomUUID(), message: 'Finding a copy…', done: false };
+  const job: RequestState = {
+    profile: profile.id, session, abort, id: crypto.randomUUID(), message: 'Finding a copy…', done: false,
+    selection: { kind, tmdbId: id, title: detail.title, season, episode, quality },
+  };
   const authorize = () => {
     const live = profileFor();
     const settings = useLibraryStore.getState().settings;
@@ -108,10 +133,11 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
       if (!abort.signal.aborted && message === 'Starting download…') job.message = 'Adding to Library…';
     },
     remote: { authorize, confirm: (resolution, bytes) => new Promise(resolve => {
+      job.copy = { resolution, bytes };
       job.message = detail.title + (season ? ' · S' + season + ' E' + episode : '') + ' · ' + resolution + ' · ' + (bytes / 1073741824).toFixed(2) + ' GB';
       job.confirm = resolve;
     }) },
-  })).then(() => { job.message = 'Download started on the server.'; }, error => {
+  })).then(() => { job.started = true; job.message = 'Download started on the server.'; }, error => {
     if (!job.message.includes('verification on the desktop')) {
       job.message = error?.message === 'Already available' ? 'Already in Library.' : error?.message === 'Already transferring' ? 'Already in Downloads.'
         : error?.message === 'Source busy' ? 'The desktop is using the source. Try again shortly.'
@@ -124,5 +150,5 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
     job.confirm = undefined;
     setTimeout(() => { if (pending === job) pending = undefined; }, 60000);
   });
-  return { ok: true };
+  return { ok: true, job: jobView(job) };
 }

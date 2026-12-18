@@ -32,19 +32,26 @@ export function useOfflineItem(who: Who, type: 'movie' | 'episode', id: number):
 export function DownloadSheet({ who, target, onClose, closing = false }: { who: Who; target: DownloadTarget; onClose: () => void; closing?: boolean }) {
   const [data, setData] = useState<RemoteQualities | null>(null);
   const [error, setError] = useState('');
+  const [attempt, retry] = useState(0);
   const [pick, setPick] = useState<Quality | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api<RemoteQualities>(`/qualities${qs({ profile: who.id, key: who.key, type: target.type, id: target.id, formats: browserVideoFormats().join(',') })}`)
+    const controller = new AbortController();
+    setData(null);
+    setPick(null);
+    setError('');
+    api<RemoteQualities>(`/qualities${qs({ profile: who.id, key: who.key, type: target.type, id: target.id, formats: browserVideoFormats().join(',') })}`, { signal: controller.signal })
       .then((d) => {
+        if (controller.signal.aborted) return;
         setData(d);
         const saved = savedQuality('download');
         const steps = d.options.map((o) => o.res);
         setPick(saved && steps.includes(saved.res) ? saved : d.default);
       })
-      .catch((e) => setError(errorMessage(e)));
-  }, [who.id, who.key, target.type, target.id]);
+      .catch((e) => { if (!controller.signal.aborted) setError(errorMessage(e)); });
+    return () => controller.abort();
+  }, [who.id, who.key, target.type, target.id, attempt]);
 
   const start = async () => {
     if (!pick) return;
@@ -69,7 +76,7 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-1 flex items-center justify-between">
-          <h2 className="text-lg font-bold">Download</h2>
+          <h2 className="text-lg font-bold">Save offline</h2>
           <button onClick={onClose} aria-label="Close" className="rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-white">
             <X className="h-5 w-5" />
           </button>
@@ -119,11 +126,13 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
             })}
           </div>
         )}
-        {error && <p className="mt-3 text-sm text-nf-red">{error}</p>}
+        {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}
+          {!data && <button className="ml-2 underline" onClick={() => retry(n => n + 1)}>Retry</button>}
+        </p>}
         <button onClick={() => void start()} disabled={!pick || busy} className="nf-btn-red mt-5 w-full py-3 disabled:opacity-50">
-          <Download className="h-5 w-5" /> Download
+          {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />} Save on this device
         </button>
-        <p className="mt-2 text-center text-[11px] text-nf-muted">Saved in this browser for watching without a connection.</p>
+        <p className="mt-2 text-center text-[11px] text-nf-muted">Available offline in this browser.</p>
       </div>
     </div>
   );
@@ -201,7 +210,7 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
         <button onClick={back} aria-label="Back" className="rounded-full p-1.5 hover:bg-white/10">
           <ArrowLeft className="h-6 w-6" />
         </button>
-        <h1 className="text-2xl font-bold">Downloads</h1>
+        <h1 className="text-2xl font-bold">Offline downloads</h1>
       </header>
       <div className="mx-auto max-w-3xl px-4">
         {!offlineEntry && !window.isSecureContext && <p className="mb-4 text-sm text-nf-secondary">Keep this tab open to watch downloads offline over HTTP. Use the secure address from Devices to reopen Downloads without the PC.</p>}

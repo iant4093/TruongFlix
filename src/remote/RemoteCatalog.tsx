@@ -1,10 +1,11 @@
 import { formatBytes, formatSpeed } from '../lib/format';
 import ProgressBar from '../components/common/ProgressBar';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, ChevronRight, X, Check, Film, Play, Info } from 'lucide-react';
+import { Download, ChevronRight, X, Check, Film, Play, Info, Loader2, Tv, Server } from 'lucide-react';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
 import type { CatalogPage, SearchResult } from '../services/tmdb';
 import type { RemoteItem } from './types';
+import { RemoteScores } from './RemoteScores';
 import { api, qs } from './api';
 import { useBackToClose } from './backStack';
 import { errorMessage } from '../lib/errors';
@@ -12,7 +13,11 @@ import { errorMessage } from '../lib/errors';
 type Card = SearchResult & { logo?: string | null };
 type Who = { id: number; key?: string };
 type Status = {
-  job: { id: string; message: string; confirm: boolean; done: boolean } | null;
+  job: {
+    id: string; message: string; confirm: boolean; done: boolean; started?: boolean;
+    selection: { kind: string; tmdbId: number; title: string; season: number; episode: number; quality: string };
+    copy?: { resolution: string; bytes: number };
+  } | null;
   transfers: { title: string; percent: number; status: string; kind: string; tmdbId: number;
     bytes: number; total: number; speed: number; eta?: number }[];
 };
@@ -44,6 +49,7 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
   const [retry, refresh] = useState(0);
   const [status, setStatus] = useState<Status>();
   const [refreshStatus, poll] = useState(0);
+  const [statusError, setStatusError] = useState('');
   const [transfers, showTransfers] = useState(false);
   const query = search.trim();
   const featured = wide && !query && list === 'trending' ? result?.items[0] as Card | undefined : undefined;
@@ -99,9 +105,13 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
         const next = await api<Status>('/catalog/status' + qs(access(who)), { signal: controller.signal, timeout: 7000 });
         if (controller.signal.aborted) return;
         setStatus(next);
-        if ((next.job && !next.job.done) || transfers) timer = setTimeout(check, next.job && !next.job.done ? 1600 : 6000);
+        setStatusError('');
+        const waiting = next.job && !next.job.done;
+        const watching = selected && (next.transfers.some(t => t.tmdbId === selected.id && t.kind === selected.kind && t.status === 'Downloading')
+          || (next.job?.started && matches(next.job, selected)));
+        if (waiting || transfers || watching) timer = setTimeout(check, waiting ? 1600 : 6000);
       } catch (e) {
-        if (!controller.signal.aborted) { onAuthError(e); timer = setTimeout(check, 8000); }
+        if (!controller.signal.aborted) { onAuthError(e); setStatusError('Reconnecting to the server…'); timer = setTimeout(check, 8000); }
       }
     }
     const visible = () => {
@@ -111,32 +121,34 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
     document.addEventListener('visibilitychange', visible);
     void check();
     return () => { document.removeEventListener('visibilitychange', visible); clearTimeout(timer); controller.abort(); };
-  }, [who, transfers, refreshStatus, onAuthError]);
+  }, [who, transfers, refreshStatus, onAuthError, selected]);
   const job = status?.job;
-  const serverPanel = useRef<HTMLDivElement>(null);
-  const decision = async (accept: boolean) => {
-    try {
-      await api('/catalog/decision', { body: { ...access(who), request: job?.id, accept } });
-      poll(x => x + 1);
-    } catch (e) { fail(errorMessage(e)); onAuthError(e); }
+  const refreshJobs = (request?: Job) => {
+    if (request) setStatus(previous => ({ job: request, transfers: previous?.transfers ?? [] }));
+    poll(n => n + 1);
   };
+  const decisions = { who, refreshJobs, onAuthError };
   const featuredLocal = featured && byId.get(kind + ':' + featured.id);
   return <section className="space-y-4 px-4 pb-6 lg:px-[4%]">
-    <div className="flex items-center gap-2">
-      {(['movie', 'tv'] as const).map(k => <button key={k} className={chip(k === kind)} aria-pressed={kind === k}
-        onClick={() => setKind(k)}>{k === 'movie' ? 'Movies' : 'TV Shows'}</button>)}
-      <button className="ml-auto inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-2 text-sm" aria-expanded={transfers}
-        onClick={() => showTransfers(v => !v)}><Download size={16} />Server</button>
+    {query.length >= 2 && <People key={query} query={query} who={who} select={select} library={byId} />}
+    <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-1 rounded-full bg-white/[.06] p-1">
+        {(['movie', 'tv'] as const).map(k => {
+          const Icon = k === 'movie' ? Film : Tv;
+          return <button key={k} className={'inline-flex items-center gap-2 transition-colors ' + chip(k === kind)} aria-pressed={kind === k}
+            onClick={() => setKind(k)}><Icon size={16} className="hidden sm:block" />{k === 'movie' ? 'Movies' : 'TV Shows'}</button>;
+        })}
+      </div>
+      <button className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-2 text-sm hover:bg-white/20"
+        aria-label="Server downloads" aria-expanded={transfers} onClick={() => showTransfers(v => !v)}>
+        <Server size={16} /><span className="hidden sm:inline">Server</span><span className="hidden min-[360px]:inline">Downloads</span>
+      </button>
     </div>
-    {(job || transfers) && <div ref={serverPanel} className="scroll-mt-36 space-y-3 rounded-xl bg-white/[.07] p-4 text-sm">
+    {(transfers || (job && !job.done && !selected)) && <div className="space-y-3 rounded-xl bg-white/[.07] p-4 text-sm">
       <h2 className="font-semibold">Server downloads</h2>
-      {job && <div role="status">{job.message}
-        {!job.done && <div className="mt-3 flex gap-2">
-          {job.confirm && <button className={chip(true)} onClick={() => void decision(true)}>Download to Library</button>}
-          <button className={chip(false)} onClick={() => void decision(false)}>Cancel</button>
-        </div>}
-      </div>}
-      {transfers && !job && !status?.transfers.length && <p>No recent downloads</p>}
+      {statusError && <p role="status">{statusError}</p>}
+      {job && !selected && <JobPanel key={job.id} job={job} {...decisions} />}
+      {transfers && status && !job && !status.transfers.length && <p>No recent downloads</p>}
       {transfers && status && <TransferList rows={status.transfers} library={byId} open={open} />}
     </div>}
     {!query && <div className="flex gap-5 overflow-x-auto text-sm">
@@ -154,6 +166,9 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
           {featured.logo ? <img className="max-h-24 max-w-[80%]" src={featured.logo} alt={featured.title} /> :
             <h1 className="line-clamp-2 text-4xl font-bold tracking-tight">{featured.title}</h1>}
           <p className="text-sm font-semibold">{[featured.year, ...(featured.genres ?? []).slice(0, 2), featured.voteAverage > 0 && '★ ' + featured.voteAverage.toFixed(1)].filter(Boolean).join(' · ')}</p>
+          <div className="flex min-h-6 flex-wrap items-center gap-x-4 gap-y-2">
+            <RemoteScores who={who} kind={featured.kind} id={featured.id} />
+          </div>
           <p className="line-clamp-3 leading-relaxed text-white/85">{featured.overview}</p>
           <div className="flex gap-3">
             {featuredLocal && <button className="nf-btn-play" onClick={() => play(featuredLocal.key)}><Play size={18} fill="currentColor" />Play</button>}
@@ -170,22 +185,72 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
     </div>
     {!loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
     {!loading && !error && result && page < result.pages && <button className={chip(false)} onClick={() => setPage(p => p + 1)}>Show more</button>}
-    {selected && <CatalogSheet item={selected} who={who} close={() => select(undefined)} open={open}
-      local={byId.get(selected.kind + ':' + selected.id)}
-      onRequest={() => { select(undefined); showTransfers(true); poll(n => n + 1); requestAnimationFrame(() => serverPanel.current?.scrollIntoView({ block: 'start' })); }} />}
+    {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
+      status={status} statusError={statusError} {...decisions} />}
   </section>;
 }
 
-function CatalogSheet({ who, item, local, close, open, onRequest }: {
-  who: Who; item: SearchResult; local?: RemoteItem; close: () => void; open: (key: string) => void; onRequest: () => void;
+type Job = NonNullable<Status['job']>;
+type Actions = { who: Who; refreshJobs: (request?: Job) => void; onAuthError: (e: unknown) => void };
+
+function matches(job: Job, item: SearchResult) {
+  return job.selection?.kind === item.kind && job.selection.tmdbId === item.id;
+}
+
+/** The same decision stays available from the server drawer if a user closes the title. */
+function JobPanel({ job, who, refreshJobs, onAuthError }: Actions & { job: Job }) {
+  const [busy, setBusy] = useState(false);
+  const [error, fail] = useState('');
+  const decision = async (accept: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    fail('');
+    try {
+      await api('/catalog/decision', { body: { ...access(who), request: job.id, accept } });
+    } catch (e) {
+      fail(errorMessage(e));
+      onAuthError(e);
+      setBusy(false);
+    } finally {
+      refreshJobs();
+    }
+  };
+  const pick = job.selection;
+  return <div className="space-y-3 text-sm">
+    {pick && <p className="font-semibold">{pick.title}{pick.season ? ' · S' + pick.season + ' E' + pick.episode : ''}</p>}
+    <div role="status" className="flex items-center gap-2 text-white/80">
+      {job.started ? <Check size={18} className="text-green-400" /> : !job.confirm && !job.done && <Loader2 size={16} className="animate-spin" />}
+      {job.confirm && job.copy ? [job.copy.resolution, formatBytes(job.copy.bytes)].join(' · ') : job.message}
+    </div>
+    {!job.done && <div className="flex flex-wrap items-center gap-2">
+      {job.confirm && <button className="nf-btn-play min-h-11 min-w-fit flex-1 px-3 text-sm disabled:opacity-60" disabled={busy}
+        onClick={() => void decision(true)}><Download size={17} />Download to Library</button>}
+      <button className="min-h-11 rounded-md bg-white/10 px-4 font-semibold hover:bg-white/20" disabled={busy} onClick={() => void decision(false)}>Cancel</button>
+    </div>}
+    {error && !job.done && <p role="alert" className="text-red-300">{error}</p>}
+  </div>;
+}
+
+function CatalogSheet({ select, item, close, open, library, status, statusError, ...actions }: Actions & {
+  select: (item: Card) => void; item: Card; close: () => void; open: (key: string) => void; library: Map<string, RemoteItem>; status?: Status; statusError: string;
 }) {
+  const { who, refreshJobs, onAuthError } = actions;
   const dialog = useRef<HTMLDialogElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
   const [season, setSeason] = useState<number>();
   const [info, setInfo] = useState<Title>();
   const [error, fail] = useState('');
+  const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const preference = 'tf-server-quality:' + who.id;
   const [quality, setQuality] = useState(() => localStorage.getItem(preference) === '4K' ? '4K' : '1080p');
+  const local = library.get(item.kind + ':' + item.id);
+  const job = status?.job;
+  const current = job && matches(job, item) ? job : null;
+  const rows = status?.transfers.filter(t => t.tmdbId === item.id && t.kind === item.kind) ?? [];
+  const movieActive = item.kind === 'movie' && (current?.started || rows.some(t => t.status === 'Downloading'));
+  const locked = busy || !!(job && !job.done);
+  const allowed = info?.allowed && info.enabled && info.configured;
 
   useEffect(() => {
     const el = dialog.current!;
@@ -197,67 +262,168 @@ function CatalogSheet({ who, item, local, close, open, onRequest }: {
     fail('');
     api<Title>('/catalog/title' + qs({ ...access(who), kind: item.kind, id: item.id, season }), { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setInfo(data); })
-      .catch(e => { if (!controller.signal.aborted) fail(errorMessage(e)); });
+      .catch(e => { if (!controller.signal.aborted) { fail(errorMessage(e)); onAuthError(e); } });
     return () => controller.abort();
-  }, [item, season, who]);
+  }, [item, season, who, retry, onAuthError]);
   async function request(episode?: number) {
-    if (busy) return;
+    if (locked) return;
     fail('');
     setBusy(true);
+    controls.current?.scrollIntoView?.({ block: 'start' });
     try {
-      await api('/catalog/request', { body: { ...access(who), kind: item.kind, id: item.id, quality, season: info?.season, episode } });
-      onRequest();
-    } catch (e) { fail(errorMessage(e)); setBusy(false); }
+      const result = await api<{ job: Job }>('/catalog/request', { body: { ...access(who), kind: item.kind, id: item.id, quality, season: info?.season, episode } });
+      refreshJobs(result.job);
+    } catch (e) {
+      fail(errorMessage(e));
+      onAuthError(e);
+      refreshJobs();
+    } finally {
+      setBusy(false);
+    }
   }
-  return <dialog ref={dialog} aria-label={item.title} onCancel={close}
-    className="m-auto max-h-[90dvh] w-[94vw] max-w-xl overflow-y-auto overscroll-contain rounded-2xl bg-[#191919] text-white backdrop:bg-black/80">
-    <div className="relative aspect-video">
-      <img alt="" src={item.backdrop || item.poster || ''} className="absolute inset-0 h-full w-full object-cover" />
-      <div className="absolute inset-0 bg-gradient-to-t from-[#191919] to-transparent" />
-      <button aria-label="Close" className="absolute right-3 top-3 rounded-full bg-black/80 p-2" onClick={close}><X /></button>
-      <h2 className="absolute inset-x-5 bottom-2 text-2xl font-bold">{item.title}</h2>
+  const detail = info?.detail;
+  const logo = detail?.logo ?? item.logo;
+  return <dialog ref={dialog} aria-label={item.title} onCancel={close} style={{ margin: 'auto' }}
+    className="nf-dialog-enter max-h-[92dvh] w-[95vw] max-w-3xl overflow-y-auto overscroll-contain rounded-2xl bg-[#191919] text-white backdrop:bg-black/80">
+    <div className="sticky top-0 z-10 flex h-0 justify-end">
+      <button aria-label="Close" className="mr-3 mt-3 grid h-10 w-10 place-items-center rounded-full bg-black/80 hover:bg-black" onClick={close}><X /></button>
     </div>
-    <div className="space-y-4 p-5">
-      <p className="text-sm text-white/60">{[item.year, info?.detail.certification, ...(item.genres ?? []).slice(0, 2)].filter(Boolean).join(' · ')}</p>
+    <div className="relative aspect-video max-h-[40vh] w-full overflow-hidden">
+      <img alt="" src={detail?.backdrop || item.backdrop || item.poster || ''} className="absolute inset-0 h-full w-full object-cover object-top" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-black/20 to-transparent" />
+      <h2 className="absolute inset-x-5 bottom-2 text-2xl font-bold sm:inset-x-8 sm:text-4xl">
+        {logo ? <img alt={item.title} src={logo} className="max-h-20 max-w-[65%] object-contain" /> : item.title}
+      </h2>
+    </div>
+    <div className="space-y-4 px-5 pb-6 pt-2 sm:px-8">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <RemoteScores who={who} kind={item.kind} id={item.id} />
+        <p className="text-sm text-white/75">{[item.year, detail?.certification, ...(detail?.genres ?? item.genres ?? []).slice(0, 2)].filter(Boolean).join(' · ')}</p>
+      </div>
       {local && <button className={chip(true)} onClick={() => { close(); open(local.key); }}>Open in Library</button>}
-      <p className="text-sm leading-relaxed text-white/85">{item.overview}</p>
-      {error && <p role="alert">{error}</p>}
+      <p className="text-sm leading-relaxed text-white/85">{detail?.overview || item.overview}</p>
       {!info && !error && <div className="h-12 animate-pulse rounded-lg bg-white/5" />}
       {info && !info.allowed && <p className="text-sm text-white/70">Server downloads are off for this profile.</p>}
-      {info?.allowed && !info.enabled && <p className="text-sm text-white/70">To download here, turn on Server downloads from browsers in Settings → Devices on the server.</p>}
+      {info?.allowed && !info.enabled && <p className="text-sm text-white/70">Enable server downloads in Settings → Devices on the server.</p>}
       {info?.allowed && info.enabled && !info.configured && <p>Set up downloads on the server first.</p>}
-      {info?.allowed && info.enabled && info.configured && <>
-        <div className="flex items-center gap-2"><span className="mr-auto text-sm font-semibold">Server quality</span>
-          {['1080p', '4K'].map(q => <button key={q} aria-pressed={q === quality} className={chip(q === quality)}
-            onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}</div>
-        {item.kind === 'movie' ? <button disabled={busy} className="nf-btn-play w-full" onClick={() => void request()}>
-          <Download size={18} />Find a copy for Library</button> : <>
-          <select className="rounded-md bg-neutral-800 p-3" aria-label="Season" value={season ?? info.season}
+      <div ref={controls} className="scroll-mt-3 space-y-3 rounded-xl bg-white/[.055] p-4 empty:hidden">
+        {error && <p role="alert" className="text-sm text-red-300">{error}
+          {(!info || (season && season !== info.season)) && <button className="ml-2 underline" onClick={() => setRetry(x => x + 1)}>Retry</button>}</p>}
+        {statusError && <p role="status">{statusError}</p>}
+        {busy ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin" />Finding a copy…</p> :
+          job && (current || !job.done) && <>
+            {!current && <p className="text-sm text-white/60">Finish this previous request first</p>}
+            <JobPanel key={job.id} job={job} {...actions} />
+          </>}
+        {rows.length > 0 && <TransferList rows={rows} library={library} fallback={item} open={key => { close(); open(key); }} />}
+        {allowed && !locked && !movieActive && <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto text-sm font-semibold">Download quality</span>
+            <div className="flex rounded-full bg-black/40 p-1">
+              {['1080p', '4K'].map(q => <button key={q} aria-pressed={q === quality} className={chip(q === quality)}
+                onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}
+            </div>
+          </div>
+          {item.kind === 'movie' && <button className="nf-btn-play min-h-11 w-full text-sm" onClick={() => void request()}>
+            <Download size={18} />Find a copy for Library</button>}
+        </>}
+      </div>
+      {allowed && item.kind === 'tv' && info && !locked && <>
+        <div className="flex items-center justify-between">
+          <h3 className="text-lg font-semibold">Episodes</h3>
+          <select className="max-w-[58%] rounded-md bg-neutral-800 p-3 text-sm" aria-label="Season" value={season ?? info.season}
             onChange={e => setSeason(Number(e.target.value))}>
             {info.detail.seasons.map(s => <option key={s.number} value={s.number}>{s.name || 'Season ' + s.number}</option>)}
           </select>
-          {(season == null || info.season === season) && info.episodes.map(e =>
-            <button disabled={busy} key={e.episode_number} className="flex w-full items-center gap-3 border-t border-white/10 pt-4 text-left text-sm"
-              onClick={() => void request(e.episode_number)}><Download size={17} className="shrink-0" />{e.episode_number}. {e.title}<ChevronRight size={16} className="ml-auto shrink-0" /></button>)}
-          {!info.episodes.length && <p>No aired episodes available.</p>}
-        </>}
+        </div>
+        {season != null && info.season !== season ? !error && <div className="h-12 animate-pulse rounded bg-white/5" /> :
+          info.episodes.length ? info.episodes.map(e =>
+          <button key={e.episode_number} aria-label={'Find episode ' + e.episode_number + ': ' + e.title}
+            className="group flex w-full items-center gap-3 border-t border-white/10 pt-4 text-left text-sm"
+            onClick={() => void request(e.episode_number)}>
+            {e.still_path && <img alt="" loading="lazy" className="aspect-video w-1/4 rounded object-cover" src={e.still_path} />}
+            <span className="min-w-0 flex-1"><span className="font-semibold">{e.episode_number}. {e.title}</span>
+              {e.runtime && <span className="ml-2 text-xs text-white/60">{e.runtime} min</span>}
+              {e.overview && <span className="mt-1 line-clamp-2 text-xs text-white/60">{e.overview}</span>}
+            </span>
+            <span className="rounded-full bg-white/10 p-2.5 group-hover:bg-white/20"><Download size={16} /></span>
+          </button>) : <p>No aired episodes available.</p>}
       </>}
+      {!!detail?.cast?.length && <People who={who} library={library} select={select}
+        cast={detail.cast.flatMap(p => p.id ? [{ id: p.id, name: p.name, profile: p.profile_path }] : [])} />}
     </div>
   </dialog>;
 }
 
+type Person = { id: number; name: string; profile?: string | null };
+
+function People({ who, library, select, query, cast }: {
+  who: Who; library: Map<string, RemoteItem>; select: (item: Card) => void; query?: string; cast?: Person[];
+}) {
+  const [matches, setMatches] = useState<Person[]>([]);
+  const [person, choose] = useState<Person>();
+  const [credits, show] = useState<Card[]>();
+  const [failed, setFailed] = useState(false);
+  const [expanded, expand] = useState(false);
+  useEffect(() => {
+    if (!query || query.length > 100) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void api<Person[]>('/catalog/people' + qs({ ...access(who), q: query }), { signal: controller.signal })
+        .then(rows => {
+          if (controller.signal.aborted) return;
+          setMatches(rows);
+          const exact = rows.filter(p => p.name.toLowerCase() === query.toLowerCase());
+          if (exact.length === 1) choose(exact[0]);
+        }).catch(() => {});
+    }, 450);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, who.id, who.key]);
+  useEffect(() => {
+    if (!person) return;
+    const controller = new AbortController();
+    void api<Card[]>('/catalog/credits' + qs({ ...access(who), id: person.id }), { signal: controller.signal })
+      .then(rows => { if (!controller.signal.aborted) show(rows); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [person, who.id, who.key]);
+  const people = cast ?? matches;
+  if (!people.length) return null;
+  return <section className="space-y-3 pt-3">
+    <h3 className="text-lg font-bold">{cast ? 'Cast' : 'People'}</h3>
+    <div className="flex gap-3 overflow-x-auto pb-2">
+      {people.slice(0, 12).map(p => <button key={p.id} aria-pressed={person?.id === p.id}
+        className="w-24 shrink-0 self-start rounded-lg px-1 py-2 text-sm hover:bg-white/10 aria-pressed:bg-white/15"
+        onClick={() => { show(undefined); expand(false); setFailed(false); choose(person?.id === p.id ? undefined : p); }}>
+        {p.profile && <img alt="" loading="lazy" src={p.profile} className="mx-auto mb-2 h-16 w-16 rounded-full object-cover" />}
+        {p.name}
+      </button>)}
+    </div>
+    {person && <>
+      <h4 className="font-semibold">Featuring {person.name}</h4>
+      {!credits?.length && <p className="text-sm text-white/70">{failed ? 'Credits unavailable' : credits ? 'No credits found' : 'Loading credits…'}</p>}
+      <div className={'grid grid-cols-3 gap-3 ' + (cast ? 'sm:grid-cols-4' : 'sm:grid-cols-6')}>
+        {credits?.slice(0, expanded ? undefined : cast ? 4 : 6).map(t =>
+          <Tile key={t.kind + ':' + t.id} item={t} local={library.has(t.kind + ':' + t.id)} select={select} />)}
+      </div>
+      {credits && credits.length > (cast ? 4 : 6) && <button className={chip(false)} onClick={() => expand(!expanded)}>{expanded ? 'Show fewer' : 'All credits'}</button>}
+    </>}
+  </section>;
+}
+
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
-  return <button className="nf-press group min-w-0 text-left" aria-label={item.title} onClick={() => select(item)}>
-    <div className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] group-hover:ring-2 group-hover:ring-white/80">
+  return <button className="nf-press group min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
+    <div className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
       <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
         src={(item.backdrop || item.poster || '').replace('/w1280/', '/w500/')} />
-      {item.logo && <div className="absolute inset-0 hidden bg-gradient-to-t from-black/60 to-transparent lg:block">
-        <img alt="" src={item.logo} loading="lazy" className="absolute bottom-[10%] left-[6%] max-h-[34%] max-w-[60%]" />
-      </div>}
+      <div className="absolute inset-0 hidden bg-gradient-to-t from-black/80 via-transparent to-transparent lg:block">
+        {item.logo ? <img alt="" src={item.logo} loading="lazy" className="absolute bottom-[10%] left-[6%] max-h-[34%] max-w-[60%]" /> :
+          <span className="text-shadow absolute inset-x-[6%] bottom-[10%] line-clamp-2 font-bold leading-tight">{item.title}</span>}
+      </div>
       {local && <span title="In Library" className="absolute right-2 top-2 rounded-full bg-black/75 p-1"><Check size={14} /></span>}
     </div>
-    <p className="mt-1.5 truncate text-sm font-semibold">{item.title}</p>
-    <p className="truncate text-xs text-white/60">{[item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ')}</p>
+    <p className="mt-1.5 truncate text-sm font-semibold lg:hidden">{item.title}</p>
+    <p className="truncate text-xs text-white/60 lg:hidden">{[item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ')}</p>
   </button>;
 }
 
@@ -275,21 +441,22 @@ function CatalogRail({ title, items, select }: { title: string; items: Card[]; s
         <ChevronRight size={16} className={dir < 0 ? 'rotate-180' : ''} /></button>)}
     </div>
     <div ref={rail} className="no-scrollbar -mx-1 grid auto-cols-[19%] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain px-1 py-3 2xl:auto-cols-[16%]">
-      {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} aria-hidden className="pb-[42px]"><div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
+      {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} aria-hidden className="pb-[42px] lg:pb-0"><div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
       {items.map(i => <Tile key={i.id} item={i} select={select} />)}
     </div>
   </section>;
 }
 
-function TransferList({ rows, library, open }: { rows: Status['transfers']; library: Map<string, RemoteItem>; open: (key: string) => void }) {
+function TransferList({ rows, library, open, fallback }: { fallback?: Card; rows: Status['transfers']; library: Map<string, RemoteItem>; open: (key: string) => void }) {
   return <ul className="divide-y divide-white/10">{rows.map((t, i) => {
     const local = library.get(t.kind + ':' + t.tmdbId);
+    const poster = local?.poster || fallback?.poster;
     const more = t.status === 'Complete' && local;
     return <li key={i} className="flex items-center gap-3 py-3">
-      {local?.poster ? <img src={local.poster} alt="" className="h-[72px] w-12 rounded object-cover" /> :
+      {poster ? <img src={poster} alt="" className="h-[72px] w-12 rounded object-cover" /> :
         <div className="grid h-[72px] w-12 place-items-center rounded bg-white/10"><Film size={20} /></div>}
       <div className="min-w-0 flex-1">
-        <div className="flex justify-between gap-2"><span className="truncate font-semibold">{t.title || local?.title || 'Video'}</span>
+        <div className="flex justify-between gap-2"><span className="truncate font-semibold">{t.title || local?.title || fallback?.title || 'Video'}</span>
           <span className="text-xs tabular-nums">{t.percent}%</span></div>
         <ProgressBar label={t.title || 'Download'} value={t.percent / 100} height={4} rounded className="my-2" />
         <p className="text-xs text-white/65">{[t.status, t.total > 0 && formatBytes(t.bytes) + ' / ' + formatBytes(t.total),

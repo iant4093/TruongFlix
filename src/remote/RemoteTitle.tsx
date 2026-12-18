@@ -1,3 +1,4 @@
+import { TitleFacts } from '../components/common/TitleSummary';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Monitor, Play, Star } from 'lucide-react';
 import ProgressBar from '../components/common/ProgressBar';
@@ -28,6 +29,7 @@ export default function TitlePage({
   openRemote,
   openDownloads,
   onListChange,
+  searchPerson,
 }: {
   who: Who;
   itemKey: string;
@@ -39,6 +41,7 @@ export default function TitlePage({
   pad: string;
   openRemote: () => void;
   openDownloads: () => void;
+  searchPerson?: (name: string) => void;
   onListChange: (item: RemoteItem, added: boolean) => void;
 }) {
   const [data, setData] = useState<RemoteTitle | null>(null);
@@ -102,21 +105,21 @@ export default function TitlePage({
 
   return (
     <div key={itemKey} className={`nf-push min-h-[100dvh] ${pad}`}>
-      <div className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[70vh]">
-        {item.backdrop && <img src={item.backdrop} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in h-full w-full object-cover object-top" />}
+      <div className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[56vh]">
+        {(item.backdrop || item.poster) && <img src={item.backdrop || item.poster!} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in h-full w-full object-cover object-top" />}
         <div className="absolute inset-0 bg-gradient-to-t from-nf-bg via-nf-bg/10 to-black/30" />
         <button onClick={back} aria-label="Back" className="nf-press absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] rounded-full bg-black/60 p-2 backdrop-blur-sm">
           <ArrowLeft className="h-6 w-6" />
         </button>
       </div>
 
-      <div className="relative mx-auto -mt-16 max-w-4xl space-y-4 px-4 md:-mt-28">
+      <div className="relative mx-auto -mt-16 max-w-5xl space-y-4 px-4 md:-mt-32 md:px-8">
         <div className="nf-rise" style={delay(0)}>
           {item.logo ? <img src={item.logo} alt={item.title} className="max-h-24 max-w-[75%] object-contain object-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-h-32" /> : <h1 className="text-4xl font-black">{item.title}</h1>}
         </div>
 
         <div className="nf-rise space-y-1.5" style={delay(1)}>
-          <MetaLine item={item} />
+          <MetaLine who={who} item={item} />
           {item.kind === 'tv' && (item.status || item.nextAir) && (
             <p className="text-sm text-white/65">
               {item.status}
@@ -129,20 +132,20 @@ export default function TitlePage({
 
         {data.play && (
           <div className="nf-rise space-y-2" style={delay(2)}>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="flex flex-wrap items-center gap-2">
               <button onClick={() => play(data.play!)} className="nf-press nf-btn-play w-full justify-center py-3 text-lg sm:w-auto sm:px-10">
                 <Play className="h-6 w-6 fill-black" strokeWidth={0} />
                 {resume ? 'Resume' : 'Play'}
                 {item.kind === 'tv' && <span className="text-base font-medium text-black/60">{data.play.label.match(/S\d+:E\d+/)?.[0]}</span>}
               </button>
-              <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info w-full justify-center py-3 text-lg disabled:opacity-60 sm:w-auto sm:px-8">
-                <Monitor className="h-6 w-6" />
-                {pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}
+              <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info min-h-12 min-w-0 flex-1 justify-center px-3 py-3 disabled:opacity-60 sm:flex-none sm:px-6">
+                <Monitor className="h-5 w-5 shrink-0" />
+                <span className="truncate">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
               </button>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <MyListButton who={who} item={item} labelled onChange={(added) => onListChange(item, added)} />
+              <div className="flex flex-wrap items-center gap-2">
+                <MyListButton who={who} item={item} onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
-                  <DownloadButton who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />
+                  <DownloadButton compact who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />
                 )}
               </div>
             </div>
@@ -156,27 +159,19 @@ export default function TitlePage({
         )}
         {pcError && <p className="text-sm text-nf-red">{pcError}</p>}
 
-        <div className="nf-rise space-y-2" style={delay(3)}>
-          {item.tagline && <p className="italic text-white/70">{item.tagline}</p>}
-          <p className="leading-relaxed text-white/90">{item.overview}</p>
-          {crew.length > 0 && (
-            <p className="text-sm text-white/60">
-              <span className="text-white/45">{crew[0].role === 'Creator' ? 'Created by' : 'Directed by'} </span>
-              {crew.map((c) => c.name).join(', ')}
-            </p>
-          )}
-          {item.genres.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {item.genres.map((g) => (
-                <span key={g} className="rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white/80">
-                  {g}
-                </span>
-              ))}
-            </div>
-          )}
+        <div className="grid gap-4 pt-2 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] md:gap-8">
+          <div className="space-y-2">
+            {item.tagline && <p className="text-sm italic text-white/65">{item.tagline}</p>}
+            <p className="text-[15px] leading-relaxed text-white/90">{item.overview}</p>
+          </div>
+          <TitleFacts rows={[
+            ['Genres', item.genres.join(', ')],
+            ['Cast', people.slice(0, 3).map(p => p.name).join(', ')],
+            [crew[0]?.role === 'Creator' ? 'Creator' : 'Director', crew.map(c => c.name).join(', ')],
+          ]} />
         </div>
 
-        {people.length > 0 && <Cast people={people} style={delay(4)} />}
+        {people.length > 0 && <Cast people={people} style={delay(4)} searchPerson={searchPerson} />}
 
         {seasons.length > 0 && (
           <section className="nf-rise pt-2" style={delay(5)}>
@@ -223,7 +218,7 @@ export default function TitlePage({
         {data.similar && data.similar.length > 0 && (
           <section className="nf-rise pb-4 pt-4" style={delay(7)}>
             <h2 className="mb-3 text-xl font-bold">More Like This</h2>
-            <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
+            <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-3">
               {data.similar.map((i) => (
                 <Poster key={i.key} item={i} onClick={() => open(i.key)} className="w-full" />
               ))}
@@ -245,19 +240,20 @@ function initials(name: string) {
     .toUpperCase();
 }
 
-function Cast({ people, style }: { people: RemotePerson[]; style: React.CSSProperties }) {
+function Cast({ people, style, searchPerson }: { searchPerson?: (name: string) => void; people: RemotePerson[]; style: React.CSSProperties }) {
   return (
     <section className="nf-rise pt-2" style={style}>
       <h2 className="mb-3 text-xl font-bold">Cast</h2>
-      <div className="-mx-4 flex gap-4 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+      <div className="-mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:grid md:grid-cols-5">
         {people.map((p) => (
-          <div key={`${p.name}-${p.role}`} className="w-20 shrink-0 text-center">
-            <div className="mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-full bg-white/10 text-lg font-semibold text-white/60">
+          <button key={`${p.name}-${p.role}`} disabled={!searchPerson} onClick={() => searchPerson?.(p.name)}
+            className="group w-24 shrink-0 self-start rounded-md text-left md:w-full">
+            <div className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-lg bg-white/10 text-lg font-semibold text-white/60 group-enabled:group-hover:ring-2 group-enabled:group-hover:ring-white">
               {p.photo ? <Img src={p.photo} alt="" className="h-full w-full object-cover" /> : initials(p.name)}
             </div>
             <div className="mt-1.5 line-clamp-2 text-xs font-medium leading-tight">{p.name}</div>
             {p.role && <div className="mt-0.5 line-clamp-2 text-[11px] leading-tight text-white/50">{p.role}</div>}
-          </div>
+          </button>
         ))}
       </div>
     </section>

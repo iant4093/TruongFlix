@@ -27,6 +27,9 @@ import { parseMediaInfo, parseSegments } from './mediainfo';
 import { playLive, subtitleOptions } from './player';
 import { holdMediaSource } from './mediaUse';
 import { PROFILE_LOCKED } from '../remote/types';
+import { lookupPublicScores } from '../hooks/usePublicScores';
+import { getImdbId } from './tmdb';
+import { cachedTitleRating } from './imdb';
 import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLimit, startOnPc, type Caller } from './remotecontrol';
 import { eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
 import type { LiveChannel, LivePlaylist, LivePreferences } from '../types/live';
@@ -1175,6 +1178,29 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'GET' && path === '/profile/access') {
     const profile = p(403);
     return { maturity: profile.maturity, offlineAllowed: !profile.pin && !profile.daily_limit && !profile.bedtime };
+  }
+  if (method === 'GET' && path === '/scores') {
+    const profile = p(403);
+    const id = Number(query.id);
+    const kind = query.kind;
+    if ((kind !== 'movie' && kind !== 'tv') || !Number.isSafeInteger(id) || id < 1 || id > 2147483647)
+      throw new ApiError(400, 'Invalid title');
+    rateLimit(caller, 'scores', 40, 60_000);
+    if (profile.maturity !== 'all') {
+      const local = /^(movie|tv)-(\d+)$/.exec(query.item);
+      if (!local || local[1] !== kind) throw new ApiError(404, 'Not found');
+      const { items } = await libraryFor(profile, { type: kind, id: Number(local[2]) });
+      if (!items.some(i => i.key === query.item && i.tmdbId === id)) throw new ApiError(404, 'Not found');
+    }
+    // Shared with desktop cards. Both lookups coalesce their TMDB external-ID request.
+    const { settings } = useLibraryStore.getState();
+    const [scores, imdb] = await Promise.all([
+      lookupPublicScores(kind, id),
+      settings.imdb_enabled && query.imdb === '1'
+        ? getImdbId(kind, id).then(key => key ? cachedTitleRating(key) : null).catch(() => null)
+        : null,
+    ]);
+    return { ...scores, imdb: imdb?.rating ?? null };
   }
   if (method === 'GET' && path === '/library') return library(p());
   if (method === 'GET' && path === '/title') return title(p(), query.item);

@@ -27,9 +27,9 @@ type Tab = 'catalog' | 'home' | 'tv' | 'movies' | 'live' | 'music' | 'mylist';
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'catalog', label: 'Home' },
   { tab: 'home', label: 'Library' },
+  { tab: 'mylist', label: 'My List' },
   { tab: 'music', label: 'Music' },
   { tab: 'live', label: 'Live TV' },
-  { tab: 'mylist', label: 'My List' },
 ];
 
 /** Rows for the TV Shows or Movies section, built from the library the PC sent. */
@@ -484,6 +484,7 @@ function Browse({
   onAuthError: (e: unknown) => void;
 }) {
   const [lib, setLib] = useState<RemoteLibrary | null>(null);
+  const [retry, refreshLibrary] = useState(0);
   const [error, setError] = useState('');
   const [query, setQuery] = useState<string | null>(null);
   // Picks each section's billboard once per visit.
@@ -595,6 +596,7 @@ function Browse({
   useEffect(() => {
     const stale = fetchedAt.current.who !== who || (screen.name === 'home' && Date.now() - fetchedAt.current.at > 20_000);
     if (!stale) return;
+    setError('');
     const sent = new Map(listChanges.current);
     fetchedAt.current = { who, at: Date.now() };
     api<RemoteLibrary>(`/library${qs({ profile: who.id, key: who.key })}`)
@@ -609,7 +611,7 @@ function Browse({
         onAuthError(e);
         setError(errorMessage(e));
       });
-  }, [who, screen.name, onAuthError]);
+  }, [who, screen.name, onAuthError, retry]);
 
   // Every word must match the title, year or a genre; accents and case don't matter ("amelie 2001").
   // Typed ahead of the results (deferred), title matches first, and shown 60 at a time: one letter
@@ -645,7 +647,8 @@ function Browse({
   if (screen.name === 'title')
     return (
       <>
-        <TitlePage who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList} />
+        <TitlePage who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList}
+          searchPerson={catalog ? name => { setQuery(name); back(); } : undefined} />
         {remote}
       </>
     );
@@ -653,8 +656,8 @@ function Browse({
   return (
     <div className={`min-h-[100dvh] ${pad}`}>
       <header
-        className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-6 gap-y-2 px-4 pt-[max(1rem,env(safe-area-inset-top))] transition-[background-color,padding,box-shadow] duration-300 ${
-          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : 'bg-gradient-to-b from-black/90 via-black/60 to-transparent pb-3'
+        className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pt-[max(.75rem,env(safe-area-inset-top))] md:gap-x-5 lg:gap-x-7 lg:px-[4%] transition-[background-color,padding,box-shadow] duration-300 ${
+          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : 'bg-nf-bg pb-3'
         }`}
       >
         <button onClick={() => { setTab(catalog ? 'catalog' : 'home'); resetHome(n => n + 1); }} aria-label="TruongFlix home" >
@@ -664,11 +667,11 @@ function Browse({
         <nav
           ref={tabsRef}
           aria-label="Sections"
-          className="relative order-last -mx-4 flex w-[calc(100%+2rem)] scroll-px-4 gap-2 overflow-x-auto px-4 pr-8 [scrollbar-width:none] max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)] md:order-none md:mx-0 md:w-auto md:gap-5 md:px-0"
+          className="relative order-last -mx-4 flex w-[calc(100%+2rem)] scroll-px-4 gap-2 overflow-x-auto px-4 pr-8 [scrollbar-width:none] max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)] md:order-none md:mx-0 md:w-auto md:gap-5 md:px-0 lg:gap-7"
         >
           {/* The current section's highlight slides sideways from tab to tab (a pill on phones, a line on wider screens). */}
           <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} className="rounded-full border border-white bg-white/15 md:hidden" />
-          <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} line className="hidden bg-white md:block" />
+          <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} line className="hidden bg-nf-red md:block" />
           {TABS.filter(t => t.tab !== 'catalog' || catalog).map(({ tab: t, label }) => (
             <button
               key={t}
@@ -687,7 +690,7 @@ function Browse({
         <button onClick={() => setQuery(query == null ? '' : null)} aria-label={query == null ? 'Search' : 'Close search'} className="p-2">
           {query == null ? <Search className="h-6 w-6" /> : <X className="h-6 w-6" />}
         </button>
-        <button onClick={openDownloads} aria-label="Downloads" title="Downloads" className="p-2">
+        <button onClick={openDownloads} aria-label="Downloads" title="Offline downloads" className="p-2">
           <Download className="h-6 w-6" />
         </button>
         <button onClick={switchProfile} title="Switch profile" aria-label="Switch profile">
@@ -695,7 +698,7 @@ function Browse({
         </button>
       </header>
       {query != null && (
-        <div className="nf-fade px-4">
+        <div className="nf-fade mb-6 px-4 md:px-[4%]">
           <input
             autoFocus
             type="search"
@@ -705,9 +708,10 @@ function Browse({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === 'Escape' && setQuery(null)}
             placeholder={catalog ? "Search Library and Home" : "Titles, years, genres"}
-            className="w-full rounded bg-white/10 px-4 py-3 outline-none placeholder:text-white/50"
+            className="w-full rounded-lg border border-white/15 bg-white/[.06] px-4 py-3 outline-none placeholder:text-white/50 focus:border-white/60"
           />
-          <div className="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-7">
+          {!!results.length && <h2 className="mt-6 text-lg font-bold">In your library</h2>}
+          <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {results.slice(0, shownResults).map((i) => (
               <Poster key={i.key} item={i} onClick={() => open(i.key)} className="w-full" />
             ))}
@@ -717,16 +721,20 @@ function Browse({
               Show more ({results.length - shownResults})
             </button>
           )}
-          {query.trim() && lib && !results.length && <p className="py-10 text-center text-nf-secondary">Nothing in your library matches “{query.trim()}”.</p>}
+          {!catalog && query.trim() && lib && !results.length && <p className="py-10 text-center text-nf-secondary">Nothing in your library matches “{query.trim()}”.</p>}
         </div>
       )}
-      {error && <p className="px-4 text-nf-red">{error}</p>}
+      {error && <div role="alert" className="mx-4 mb-4 flex items-center gap-3 text-sm text-red-200 md:mx-[4%]">{error}
+        <button className="nf-btn-ghost" onClick={() => { fetchedAt.current.at = 0; refreshLibrary(n => n + 1); }}>Retry</button>
+      </div>}
+      {!lib && !error && ['home', 'movies', 'tv', 'mylist'].includes(tab) &&
+        <div role="status" aria-label="Loading library" className="mx-4 h-[46vh] rounded-xl bg-white/5 motion-safe:animate-pulse md:mx-[4%]" />}
       {catalog && query?.trim() && <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
       <Entrance key={query == null ? tab + homeRevision : 'search'} back={cameBack}>
       {query == null && tab === 'catalog' && catalog &&
         <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && (tab === 'home' || tab === 'movies' || tab === 'tv') &&
-        <div className="mb-3 flex gap-2 px-4">{(['home', 'movies', 'tv'] as const).map(id =>
+        <div className="mb-4 flex gap-2 px-4 md:px-[4%]">{(['home', 'movies', 'tv'] as const).map(id =>
           <button key={id} className={'rounded-full px-4 py-2 text-sm font-semibold ' + (tab === id ? 'bg-white text-black' : 'bg-white/10')}
             onClick={() => setTab(id)}>{id === 'home' ? 'All' : id === 'movies' ? 'Movies' : 'TV Shows'}</button>)}</div>}
       {query == null && tab === 'live' && (
@@ -734,10 +742,10 @@ function Browse({
       )}
       {query == null && tab === 'music' && <RemoteMusicSection />}
       {query == null && lib && tab === 'mylist' && (
-        <div className="px-4">
+        <div className="px-4 md:px-[4%]">
           <h1 className="mb-4 text-2xl font-bold">My List</h1>
           {(lib.rows.find((r) => r.title === 'My List')?.items.length ?? 0) > 0 ? (
-            <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-7">
+            <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {lib.rows.find((r) => r.title === 'My List')!.items.map((i) => <Poster key={i.key} item={i} onClick={() => open(i.key)} className="w-full" />)}
             </div>
           ) : (
@@ -759,9 +767,9 @@ function Browse({
             {!featured && <h1 className="mb-4 px-4 text-2xl font-bold">{tab === 'tv' ? 'TV Shows' : 'Movies'}</h1>}
             {section.rows.map((row, i) => <Row key={row.title} row={row} open={open} scope={tab} index={i} />)}
             {!!pageCount && (
-              <section ref={catalogRef} className="scroll-mt-32 px-4">
+              <section ref={catalogRef} className="scroll-mt-32 px-4 md:px-[4%]">
                 <h2 className="mb-3 text-lg font-bold">{kind === 'tv' ? 'All TV Shows' : 'All Movies'}</h2>
-                <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-7">
+                <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                   {section.all.slice(catalogPage * SECTION_PAGE_SIZE, (catalogPage + 1) * SECTION_PAGE_SIZE).map((item) => (
                     <Poster key={item.key} item={item} onClick={() => open(item.key)} className="w-full" />
                   ))}

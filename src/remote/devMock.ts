@@ -131,6 +131,9 @@ function answer(method: string, path: string, body: Record<string, unknown>): [n
   if (path === '/login') return [200, { token: 'dev' }];
   if (path === '/profiles') return [200, profiles];
   if (path === '/profile/access') return [200, profiles.find((p) => p.id === Number(body.profile)) ?? profiles[0]];
+  if (path === '/scores') return [200, { imdb: 8.1, rt: 94, metacritic: 81, letterboxd: body.kind === 'movie' ? 4.12 : null }];
+  if (path === '/catalog/people') return [200, [{ id: 42, name: 'Keanu Reeves' }]];
+  if (path === '/catalog/credits') return [200, items.map(i => ({ ...i, id: Number(i.key.split('-')[1]) }))];
   if (path === '/catalog/status') return [200, { job: null, transfers: [] }];
   if (path === '/catalog' || path === '/catalog/title') {
     const matches = items.filter(i => i.kind === body.kind && i.title.toLowerCase().includes(String(body.q ?? '').toLowerCase()))

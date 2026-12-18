@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Check, ChevronRight, Info, Play, Plus } from 'lucide-react';
-import CriticScores from '../components/common/CriticScores';
+import { Check, ChevronLeft, ChevronRight, Info, Play, Plus } from 'lucide-react';
+import { RemoteScores } from './RemoteScores';
 import ProgressBar from '../components/common/ProgressBar';
 import { backdropSrcSet } from '../lib/images';
 import { useRowScroll } from './scrollMemory';
@@ -45,16 +45,10 @@ export function runtimeLabel(item: RemoteItem): string | null {
 }
 
 /** Year · rating · length · scores · picture and sound badges, like the desktop's detail line. */
-export function MetaLine({ item, className = '', badges = true }: { item: RemoteItem; className?: string; badges?: boolean }) {
+export function MetaLine({ who, item, className = '', badges = true }: { who: RemoteWho; item: RemoteItem; className?: string; badges?: boolean }) {
   return (
     <div className={`flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm text-white/75 ${className}`}>
-      {item.imdbRating != null && (
-        <span className="flex items-center gap-1">
-          <span className="rounded-[3px] bg-[#f5c518] px-1 text-[10px] font-black leading-[15px] text-black">IMDb</span>
-          <span className="font-semibold text-white">{item.imdbRating.toFixed(1)}</span>
-        </span>
-      )}
-      <CriticScores rt={item.rtScore ?? null} metacritic={item.metacritic ?? null} />
+      <RemoteScores who={who} kind={item.kind} id={item.tmdbId} item={item} />
       {item.year && <span>{item.year}</span>}
       {item.certification && <span className="rounded-[3px] border border-white/40 px-1 text-xs leading-4">{item.certification}</span>}
       {runtimeLabel(item) && <span>{runtimeLabel(item)}</span>}
@@ -114,13 +108,20 @@ export function MyListButton({ who, item, round = false, labelled = false, onCha
   );
 }
 
-/** A poster card: fades in, dips when pressed, shows how far through you are. */
-export function Poster({ item, onClick, className = 'w-28 sm:w-36' }: { item: RemoteItem; onClick: () => void; className?: string }) {
+/** Compact posters on phones, landscape title art on desktop. */
+export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[clamp(13rem,17vw,21rem)]' }: { item: RemoteItem; onClick: () => void; className?: string }) {
   const art = item.poster ?? item.backdrop;
   return (
-    <button onClick={onClick} className={`nf-press shrink-0 text-left ${className}`} aria-label={item.title}>
-      <div className="relative aspect-[2/3] overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
-        {art ? <Img src={art} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-end p-2 text-sm font-bold">{item.title}</div>}
+    <button onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
+      <div className="relative aspect-[2/3] overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 md:aspect-video">
+        {art && <picture>
+          {item.backdrop && <source media="(min-width: 768px)" sizes="(min-width: 1280px) 20vw, 33vw" srcSet={backdropSrcSet(item.backdrop) ?? item.backdrop} />}
+          <img src={art} loading="lazy" decoding="async" alt="" className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-105" />
+        </picture>}
+        <div className={`absolute inset-0 items-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-3 ${art ? 'hidden md:flex' : 'flex'}`}>
+          {item.logo && art ? <Img src={item.logo} alt={item.title} className="max-h-[40%] max-w-[66%] object-contain object-left drop-shadow-lg" />
+            : <span className="text-shadow line-clamp-2 text-sm font-bold">{item.title}</span>}
+        </div>
         {item.progress != null && <ProgressBar value={item.progress} height={3} className="absolute inset-x-0 bottom-0" />}
       </div>
       {item.hint && <div className="mt-1 truncate text-xs text-nf-secondary">{item.hint}</div>}
@@ -132,7 +133,7 @@ export function Poster({ item, onClick, className = 'w-28 sm:w-36' }: { item: Re
 export function WideCard({ item, onClick }: { item: RemoteItem; onClick: () => void }) {
   const art = item.backdrop ?? item.poster;
   return (
-    <button onClick={onClick} className="nf-press w-64 shrink-0 text-left sm:w-72" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
+    <button onClick={onClick} className="nf-press w-64 shrink-0 rounded-md text-left transition-shadow hover:ring-2 hover:ring-white/80 sm:w-72 md:w-[clamp(13rem,17vw,21rem)]" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
       <div className="relative aspect-video overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
         {art && <Img src={art} srcSet={backdropSrcSet(item.backdrop)} sizes="(max-width: 640px) 70vw, 300px" alt="" className="h-full w-full object-cover" />}
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
@@ -155,14 +156,39 @@ export function WideCard({ item, onClick }: { item: RemoteItem; onClick: () => v
 export function Row({ row, open, scope, index = 0 }: { row: RemoteRow; open: (key: string) => void; scope: string; index?: number }) {
   const memory = useRowScroll(`${scope}:${row.title}`);
   const wide = row.title === 'Continue Watching';
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = () => {
+    const el = memory.ref.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdges(prev => prev.left === left && prev.right === right ? prev : { left, right });
+  };
+  useEffect(() => {
+    measure();
+    if (!memory.ref.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(memory.ref.current);
+    return () => observer.disconnect();
+  }, [row.items]);
+  const move = (direction: number) => {
+    const el = memory.ref.current;
+    if (el) el.scrollBy({ left: direction * el.clientWidth * .9,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  };
   return (
-    <section className="nf-rise mb-7" style={{ animationDelay: `${Math.min(index, 6) * 60}ms` }}>
-      <h2 className="mb-2 flex items-center gap-1 px-4 text-lg font-bold">
-        {row.title}
-        <ChevronRight className="h-5 w-5 text-white/40" />
-      </h2>
-      <div ref={memory.ref} onScroll={memory.onScroll} className="flex snap-x gap-2.5 overflow-x-auto scroll-px-4 px-4 pb-1 [scrollbar-width:none] [&>*]:snap-start">
-        {row.items.map((i) => (wide ? <WideCard key={`${row.title}-${i.key}`} item={i} onClick={() => open(i.key)} /> : <Poster key={`${row.title}-${i.key}`} item={i} onClick={() => open(i.key)} />))}
+    <section className="nf-rise mb-6 md:mb-9" style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}>
+      <h2 className="mb-1 px-4 text-lg font-bold md:px-[4%] md:text-xl">{row.title}</h2>
+      <div className="relative">
+        <div ref={memory.ref} onScroll={() => { memory.onScroll(); measure(); }}
+          className="flex gap-2 overflow-x-auto scroll-px-4 px-4 py-1 [scrollbar-width:none] max-md:snap-x md:scroll-px-[4%] md:px-[4%] [&>*]:snap-start">
+          {row.items.map(i => wide ? <WideCard key={i.key} item={i} onClick={() => open(i.key)} /> : <Poster key={i.key} item={i} onClick={() => open(i.key)} />)}
+        </div>
+        {(['left', 'right'] as const).map(side => edges[side] && <button type="button" key={side}
+          aria-label={`${side === 'left' ? 'Previous' : 'Next'} titles in ${row.title}`}
+          onClick={() => move(side === 'left' ? -1 : 1)}
+          className={`absolute inset-y-1 hidden w-[4%] min-w-10 place-items-center bg-black/60 opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100 md:grid ${side === 'left' ? 'left-0' : 'right-0'}`}>
+          {side === 'left' ? <ChevronLeft /> : <ChevronRight />}
+        </button>)}
       </div>
     </section>
   );
@@ -173,24 +199,25 @@ export function Row({ row, open, scope, index = 0 }: { row: RemoteRow; open: (ke
  * get the poster (a widescreen still cropped to a phone looks odd); wider screens the backdrop.
  */
 export function Featured({ who, item, open, play }: { who: RemoteWho; item: RemoteItem; open: (key: string) => void; play: (key: string) => void }) {
+  const [failedLogo, fail] = useState<string>();
   const wide = item.backdrop ?? item.poster ?? '';
   return (
-    <section className="relative -mt-36 mb-6 aspect-[2/3] max-h-[82vh] min-h-[28rem] w-full overflow-hidden sm:aspect-video md:-mt-[5.5rem] md:max-h-[85vh] md:min-h-[30rem]">
+    <section className="relative mx-4 mb-6 w-[calc(100%-2rem)] md:w-[92%] aspect-[4/5] max-h-[68vh] min-h-[24rem] overflow-hidden rounded-xl sm:aspect-video md:mx-[4%] md:min-h-[28rem] md:max-h-[64vh]">
       <picture>
         {item.poster && <source media="(max-aspect-ratio: 4/5)" srcSet={item.poster} />}
-        <img src={wide} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in absolute inset-0 h-full w-full object-cover object-top" />
+        <Img eager src={wide} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in absolute inset-0 h-full w-full object-cover object-top" />
       </picture>
       <div className="absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-black/70 to-transparent" />
       <div className="absolute inset-0 bg-gradient-to-t from-nf-bg via-nf-bg/20 to-transparent" />
       <div className="absolute inset-0 hidden bg-gradient-to-r from-black/60 via-transparent to-transparent md:block" />
-      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 px-6 pb-6 text-center md:items-start md:px-[4%] md:pb-[8%] md:text-left">
+      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 px-6 pb-6 text-center md:items-start md:px-[4%] md:pb-[4%] md:text-left">
         <div className="nf-rise" style={{ animationDelay: '150ms' }}>
-          {item.logo ? <img src={item.logo} alt={item.title} className="max-h-[min(7rem,16vh)] max-w-[75vw] object-contain drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-w-[38vw]" /> : <h1 className="text-4xl font-black md:text-6xl">{item.title}</h1>}
+          {item.logo && failedLogo !== item.logo ? <img onError={() => fail(item.logo!)} src={item.logo} alt={item.title} className="max-h-[min(7rem,16vh)] max-w-[75vw] object-contain drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-w-[38vw]" /> : <h1 className="text-4xl font-black md:text-6xl">{item.title}</h1>}
         </div>
         <div className="nf-rise flex flex-col items-center gap-2 md:items-start" style={{ animationDelay: '260ms' }}>
-          <MetaLine item={item} className="justify-center md:justify-start" />
+          <MetaLine who={who} item={item} className="justify-center md:justify-start" />
           {item.genres.length > 0 && <p className="text-sm text-white/80">{item.genres.slice(0, 3).join(' • ')}</p>}
-          {item.overview && <p className="hidden max-w-xl text-base leading-snug text-white/90 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)] md:line-clamp-3">{item.overview}</p>}
+          {item.overview && <p className="hidden max-w-[min(42vw,32rem)] text-base leading-snug text-white/90 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)] md:line-clamp-3">{item.overview}</p>}
         </div>
         {/* Phones: My List · Play · Info, like the Netflix app. Wider screens: Play and More Info. */}
         <div className="nf-rise flex w-full max-w-sm items-center justify-between md:hidden" style={{ animationDelay: '360ms' }}>
