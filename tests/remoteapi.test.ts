@@ -476,6 +476,20 @@ describe('browser quality and downloads', () => {
     vi.mocked(db.loadLibrary).mockResolvedValue({ movies: mediaRows, series: [], episodes: [] } as never);
   });
 
+  it('forces a server conversion on a decoder retry and when the first frame reveals HDR', async () => {
+    await remote.route(A, 'POST', '/play', {}, { profile: 1, type: 'movie', id: 2, forceConversion: true });
+    expect(vi.mocked(streaming.planStream).mock.calls.at(-1)?.[2]?.forceConvert).toBe(true);
+    vi.mocked(streaming.probeStream).mockResolvedValueOnce({ duration: 100, fps: 24, colour: 'hdr', audio: [], subs: [], chapters: [] });
+    await play(B);
+    expect(vi.mocked(streaming.planStream).mock.calls.at(-1)?.[2]?.forceConvert).toBe(true);
+  });
+
+  it('reports missing Dolby Vision conversion without leaving an occupied slot', async () => {
+    vi.mocked(streaming.registerStream).mockRejectedValueOnce('Dolby Vision reshaping unavailable');
+    await expect(play()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Profile 5') });
+    await expect(play()).resolves.toMatchObject({ mode: 'direct' });
+  });
+
   it('only accepts known quality values', async () => {
     for (const quality of [{ res: '1440' }, { res: '1080', level: 'max' }, 'high', { res: ['1080'] }]) {
       await expect(remote.route(A, 'POST', '/play', {}, { profile: 1, type: 'movie', id: 2, quality })).rejects.toMatchObject({ status: 400 });

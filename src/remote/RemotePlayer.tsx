@@ -1,3 +1,4 @@
+import './remoteVideo.css';
 import { leavingClass, useLeaving } from '../lib/leaving';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
@@ -178,13 +179,22 @@ export default function RemotePlayer({
     }
   }, []);
 
-  const playbackFailed = useCallback(() => {
+  const forceConversion = useRef(false);
+  const currentSource = useRef<RemoteStream | null>(null);
+  const restart = useRef<(safe: boolean) => void>(() => {});
+  const playbackFailed = useCallback((decodeFailure = false) => {
     if (!mounted.current || leaving.current || attached.current !== loadSeq.current) return;
+    // canPlayType reports codec families, but actual profiles, bit depths and
+    // resolutions can exceed the hardware decoder. Retry once for this file.
+    if (decodeFailure && !forceConversion.current && currentSource.current?.mode === 'direct' && !offline) {
+      restart.current(true);
+      return;
+    }
     void retireRef.current();
     setLoading(false);
     setPaused(true);
     setError('Playback failed. Try again.');
-  }, []);
+  }, [offline]);
 
   /** Points `<video>` at a stream URL (native HLS on Apple WebKit; hls.js elsewhere). */
   const attach = useCallback((source: RemoteStream, startAt: number) => {
@@ -192,6 +202,7 @@ export default function RemotePlayer({
     if (!el) return;
     const url = source.url;
     const seq = loadSeq.current;
+    currentSource.current = source;
     attached.current = seq;
     initialPosition.current = startAt > 0.5 ? startAt : null;
     setPreview(null);
@@ -225,7 +236,11 @@ export default function RemotePlayer({
         if (hls.current !== h) return;
         manifestReady = true;
         el.playbackRate = speedRef.current;
-        void el.play().catch(() => { if (hls.current === h) setPaused(true); });
+        void el.play().catch(reason => {
+          if (hls.current !== h) return;
+          setPaused(true);
+          if (reason?.name === 'NotAllowedError') setLoading(false);
+        });
       });
       h.on(Hls.Events.ERROR, (_, d) => {
         if (!d.fatal || hls.current !== h) return;
@@ -253,8 +268,11 @@ export default function RemotePlayer({
     el.playbackRate = speedRef.current;
     void el.play().catch((reason) => {
       if (attached.current !== seq) return;
-      if (reason?.name === 'NotSupportedError') playbackFailed();
-      else setPaused(true); // Autoplay denial can be resolved with a tap.
+      if (reason?.name === 'NotSupportedError') playbackFailed(true);
+      else {
+        setPaused(true);
+        if (reason?.name === 'NotAllowedError') setLoading(false);
+      }
     });
   }, [playbackFailed]);
 
@@ -293,6 +311,7 @@ export default function RemotePlayer({
               ...base,
               operation,
               formats: browserVideoFormats(),
+              forceConversion: forceConversion.current,
               type: target.type,
               id: target.id,
               start: opts.start,
@@ -416,9 +435,28 @@ export default function RemotePlayer({
     return s;
   }
 
+  restart.current = (safe) => {
+    const source = currentSource.current;
+    let start = target.resume >= 0 ? target.resume : undefined;
+    if (source) start = initialPosition.current != null ? source.offset + initialPosition.current : lastPos.current ?? source.start;
+    const prevToken = streamToken.current ?? undefined;
+    streamToken.current = null;
+    leaving.current = false;
+    if (safe) {
+      forceConversion.current = true;
+      qualityRef.current = { res: '720', level: 'medium' };
+    }
+    const choice = choiceRef.current;
+    void loadStream({ start, prevToken, aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle });
+  };
+
   // Start playback when target changes.
   useEffect(() => {
     leaving.current = false;
+    currentSource.current = null;
+    choiceRef.current = null;
+    qualityRef.current = savedQuality();
+    forceConversion.current = false;
     setDismissedSeg(null);
     setCreditsDismissed(false);
     setCountdown(null);
@@ -456,13 +494,15 @@ export default function RemotePlayer({
         /* unsupported action */
       }
     };
-    set('play', () => void video.current?.play());
+    set('play', () => void video.current?.play().catch(() => {}));
+    set('stop', () => exitRef.current());
     set('pause', () => video.current?.pause());
     set('seekto', (d) => d.seekTime != null && seekRef.current(d.seekTime));
     set('seekbackward', (d) => seekRef.current(offset + (video.current?.currentTime ?? 0) - (d.seekOffset ?? 10)));
     set('seekforward', (d) => seekRef.current(offset + (video.current?.currentTime ?? 0) + (d.seekOffset ?? 10)));
     set('previoustrack', null);
     set('nexttrack', stream.next ? () => void playNextRef.current() : null);
+    return () => set('stop', null);
   }, [stream, offset]);
   useEffect(() => () => setVideoOwnsMediaSession(false), []);
 
@@ -582,6 +622,9 @@ export default function RemotePlayer({
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     onExit();
   }, [retire, onExit]);
+
+  const exitRef = useRef(exit);
+  exitRef.current = exit;
 
   const seekTo = useCallback(
     (t: number) => {
@@ -863,6 +906,7 @@ export default function RemotePlayer({
         poke();
         return;
       }
+      if (!side && paused) { toggle(); return; }
       if (side) lastTap.current = { at: now, side };
       if (controls) setControls(false);
       else poke();
@@ -888,12 +932,13 @@ export default function RemotePlayer({
       <video
         ref={video}
         playsInline
-        className="h-full w-full"
+        controls={false}
+        className="tf-inline-video h-full w-full"
         onError={(e) => {
           // hls.js owns recovery for its media element. Native HLS and direct files
           // report terminal failures through the video element itself.
           const failure = e.currentTarget.error;
-          if (!hls.current && failure && failure.code !== 1) playbackFailed();
+          if (!hls.current && failure && failure.code !== 1) playbackFailed(failure.code === 3 || failure.code === 4);
         }}
         onLoadedMetadata={(e) => {
           if (attached.current !== loadSeq.current) return;
@@ -967,6 +1012,12 @@ export default function RemotePlayer({
         </div>
       )}
 
+      {paused && !loading && !error && !ended && !panel && stream && (
+        <button aria-label="Resume playback" onClick={toggle}
+          className="absolute left-1/2 top-1/2 hidden h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 [@media(pointer:coarse)]:flex">
+          <Play className="ml-1 h-8 w-8 fill-white" />
+        </button>
+      )}
       {loading && !error && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <Loader2 className="h-12 w-12 animate-spin text-nf-red" />
@@ -976,7 +1027,11 @@ export default function RemotePlayer({
       {error && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 bg-black/85 px-6 text-center">
           <p className="max-w-md text-lg">{error}</p>
-          <button onClick={() => void exit()} className="nf-btn-red px-6 py-2">
+          <div className="flex flex-wrap justify-center gap-3">
+            <button onClick={() => restart.current(false)} className="nf-btn-play px-5 py-2">Retry</button>
+            {!offline && stream && <button onClick={() => restart.current(true)} className="nf-btn-info px-5 py-2">Try compatible playback</button>}
+          </div>
+          <button onClick={() => void exit()} className="nf-btn-ghost px-6 py-2">
             Back
           </button>
         </div>
@@ -1255,6 +1310,7 @@ export default function RemotePlayer({
             <div className="truncate font-semibold sm:text-lg">{stream?.title}</div>
             {stream?.subtitle && <div className="truncate text-xs text-nf-secondary sm:text-sm">{stream.subtitle}</div>}
           </div>
+          {stream?.quality && stream.quality.res !== 'original' && <span className="rounded border border-white/50 px-1.5 text-xs font-semibold">{resLabel(stream.quality.res)}</span>}
           {!offline && <WatchTogether who={who} target={target} video={video} offset={offset} seek={seekTo} onSwitch={onPlay} />}
         </div>
 
@@ -1262,7 +1318,7 @@ export default function RemotePlayer({
           {/* Timeline scrubber with buffer bar & chapter ticks */}
           <div className="flex items-center gap-3">
             <span className="w-12 text-right font-mono text-xs tabular-nums sm:w-14">{formatClock(shown)}</span>
-            <div className="group relative flex h-5 flex-1 items-center">
+            <div className="group relative flex h-9 flex-1 items-center">
               <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-1.5">
                 <div className="absolute inset-y-0 left-0 bg-white/35" style={{ width: `${bufferedPct}%` }} />
                 <div className="absolute inset-y-0 left-0 bg-nf-red" style={{ width: `${progressPct}%` }} />
@@ -1277,6 +1333,7 @@ export default function RemotePlayer({
                     ) : null,
                   )}
               </div>
+              <span className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 rounded-full bg-nf-red" style={{ left: progressPct + '%' }} />
               <input
                 ref={timeline}
                 type="range"
@@ -1377,7 +1434,7 @@ export default function RemotePlayer({
                   className={`flex items-center gap-1 rounded-full px-2 py-1.5 text-xs font-semibold hover:bg-white/10 ${panel === 'quality' ? 'bg-white/15' : ''}`}
                 >
                   <Settings2 className="h-5 w-5 sm:h-6 sm:w-6" />
-                  <span className="hidden sm:inline">{resLabel(stream.quality.res)}</span>
+                  {stream.quality.res === 'original' && <span className="hidden sm:inline">Original</span>}
                 </button>
               )}
               {!offline && (

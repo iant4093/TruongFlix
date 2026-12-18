@@ -260,6 +260,13 @@ function parseFormats(value: unknown): string[] {
   return formats.filter((format) => typeof format === 'string' && /^(mp4|webm):(h264|vp9|av1)(:(aac|mp3|opus|vorbis))?$/.test(format)).slice(0, 40);
 }
 
+function conversionError(error: unknown): never {
+  if (error === 'Dolby Vision reshaping unavailable') {
+    throw new ApiError(409, 'This server cannot convert Dolby Vision Profile 5. Choose an HDR10 or SDR version.');
+  }
+  throw error;
+}
+
 function requireConversionSupport(formats: string[], options: { format: string }) {
   if (options.format !== 'direct' && !formats.includes('mp4:h264:aac')) {
     throw new ApiError(409, 'This browser cannot play the video format this PC can provide.');
@@ -618,6 +625,7 @@ function channelTag(channels: number | null): string | null {
 }
 
 interface PlayOptions {
+  forceConversion?: boolean;
   start?: number;
   aid?: number;
   sid?: number;
@@ -693,11 +701,14 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const mpvSubStyle = subtitleOptions({ ...settings.subtitle_style, ...subStyle });
 
   const defaultAid = defaultAudio?.id ?? null;
-  const needsConversion = chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
+  // Direct-play metadata may be stale or omit the transfer function entirely.
+  const forceConvert = opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
+  const needsConversion = forceConvert || chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
   const choices = qualityChoices(row, needsConversion, opts.formats);
   const quality = resolveQuality(opts.quality, choices);
   const plan = planStream(row, 'browser', {
     formats: opts.formats,
+    forceConvert,
     aid: chosenAid,
     defaultAid,
     sid: chosenSid,
@@ -715,7 +726,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const convert = plan.format !== 'direct';
   if (convert) await refreshConversions();
   check(convert ? 'conversion' : undefined);
-  const token = await registerStream(row.file_path, plan, caller.session);
+  const token = await registerStream(row.file_path, plan, caller.session).catch(conversionError);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
   let url: Awaited<ReturnType<typeof streamUrl>>;
   try {
@@ -779,7 +790,7 @@ async function qualities(profile: Profile, type: 'movie' | 'episode', id: number
   const { movies, episodes, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
-  const hasSubtitles = Boolean(await db.getSelectedSubtitlePath(type, id)) || Boolean(parseMediaInfo(row.media_info)?.subs.some((track) => track.forced));
+  const hasSubtitles = Boolean(await db.getSelectedSubtitlePath(type, id)) || Boolean(parseMediaInfo(row.media_info)?.subs?.some((track) => track.forced));
   const choices = qualityChoices(row, hasSubtitles, formats);
   return { options: qualityOptions(row, choices), default: choices.default };
 }
@@ -815,17 +826,21 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   if (subtitlePath) {
     const [exists] = await invoke<boolean[]>('check_paths', { paths: [subtitlePath] }).catch(() => []);
     if (!exists) throw new ApiError(409, 'The selected subtitles are unavailable. Choose them again on the PC before downloading.');
-  } else if (parseMediaInfo(row.media_info)?.subs.some((track) => track.forced)) {
+  } else if (parseMediaInfo(row.media_info)?.subs?.some((track) => track.forced)) {
     const tracks = (await probeStream(row.file_path).catch(() => null))?.subs ?? [];
     subtitleId = tracks.find((track) => track.forced && (track.selected || track.default))?.id ?? tracks.find((track) => track.forced)?.id ?? null;
     if (subtitleId == null) throw new ApiError(409, 'The PC couldn’t read the forced subtitles for this video.');
   }
   check();
-  const { options, quality } = planDownload(row, requested, formats, { sid: subtitleId, path: subtitlePath, style });
+  const colour = qualityChoices(row, false, formats).asIs
+    ? (await probeStream(row.file_path).catch(() => null))?.colour : null;
+  check();
+  const compatible = colour === 'hdr' || colour === 'dolbyvision' ? [] : formats;
+  const { options, quality } = planDownload(row, requested, compatible, { sid: subtitleId, path: subtitlePath, style });
   requireConversionSupport(formats, options);
   if (options.format !== 'direct') await refreshConversions();
   check(options.format !== 'direct' ? 'conversion' : undefined);
-  const token = await registerStream(row.file_path, options, caller.session);
+  const token = await registerStream(row.file_path, options, caller.session).catch(conversionError);
   let path: string;
   try {
     check();
@@ -1173,6 +1188,7 @@ export async function route(caller: Caller, method: string, path: string, query:
       subStyle: (body.subStyle as Partial<RemoteSubStyle> | undefined) ?? undefined,
       quality: parseQuality(body.quality),
       formats: parseFormats(body.formats),
+      forceConversion: body.forceConversion === true,
       operation,
     }, check, holdSource));
   }

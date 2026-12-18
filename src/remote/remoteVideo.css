@@ -1,0 +1,8 @@
+/* Safari may paint a second transport layer when inline autoplay is denied.
+   Leave Apple's native fullscreen and picture-in-picture controls intact. */
+.tf-inline-video[playsinline]:not([controls]):not(:fullscreen)::-webkit-media-controls {
+  display: none !important;
+}
+.tf-inline-video[playsinline]:not([controls]):not(:fullscreen)::-webkit-media-controls-start-playback-button {
+  display: none !important;
+}

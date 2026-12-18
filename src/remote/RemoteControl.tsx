@@ -130,6 +130,13 @@ export function useNowPlaying(who: Who, enabled: boolean, onAuthError: (e: unkno
       try {
         const cur = npRef.current;
         await api(`/remote/command`, { body: { profile: who.id, key: who.key, action, value, expect: cur ? { type: cur.type, id: cur.id } : undefined } });
+        if (action === 'stop' && lifecycle.current === owner) {
+          // Discard in-flight polls started while the server was stopping.
+          run.current++;
+          if (timer.current) window.clearTimeout(timer.current);
+          active.current = false;
+          setNp(null);
+        }
       } catch (e) {
         if (lifecycle.current !== owner) return;
         onAuthError(e);
@@ -366,6 +373,7 @@ export function RemoteSheet({ now, onClose, closing = false }: { now: NowPlaying
     const t = window.setTimeout(onClose, 12_000);
     return () => window.clearTimeout(t);
   }, [np, onClose]);
+  if (!np && seen.current) return null;
   if (!np)
     return (
       <div className={`nf-fade fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-black/90 ${leavingClass(closing)}`} onClick={onClose}>

@@ -14,6 +14,7 @@ export interface StreamOptions {
   width: number;
   height: number;
   tone_map: boolean;
+  reshape_dv?: boolean;
   aid: number | null;
   sid: number | null;
   subtitle_file?: string;
@@ -52,6 +53,7 @@ export interface StreamChapter {
 }
 
 export interface StreamProbe {
+  colour?: 'sdr' | 'hdr' | 'dolbyvision' | null;
   duration: number;
   fps: number;
   audio: StreamAudioTrack[];
@@ -60,6 +62,7 @@ export interface StreamProbe {
 }
 
 export interface StreamChoice {
+  forceConvert?: boolean;
   aid?: number | null;
   defaultAid?: number | null;
   sid?: number | null;
@@ -72,7 +75,7 @@ export interface StreamChoice {
 const ext = (path: string) => path.split('.').pop()?.toLowerCase() ?? '';
 
 export function videoFormat(path: string, info: MediaInfo | null): string | null {
-  if (!info?.video_codec) return null;
+  if (!info?.video_codec || !Array.isArray(info.audio)) return null;
   const container = ext(path) === 'm4v' ? 'mp4' : ext(path);
   const audio = info.audio.find((track) => track.default) ?? info.audio[0];
   if (info.video_codec === 'h264' && /high\s*(10|4:)/i.test(info.video_profile ?? '')) return null;
@@ -81,14 +84,14 @@ export function videoFormat(path: string, info: MediaInfo | null): string | null
 }
 
 /** Plays as-is in browsers and on Chromecast: MP4/WebM with H.264/VP9/AV1 and AAC/MP3/Opus, SDR. */
-function webCompatible(path: string, info: MediaInfo | null, formats?: string[]): boolean {
-  if (!info) return false;
+function webCompatible(row: MovieRow | EpisodeRow, info: MediaInfo | null, formats?: string[]): boolean {
+  if (!info || !Array.isArray(info.audio) || colorOptions(row, info).tone_map) return false;
+  const path = row.file_path;
   const container = ['mp4', 'm4v', 'webm'].includes(ext(path));
   const video = ['h264', 'vp9', 'av1'].includes(info.video_codec ?? '');
   const audio = info.audio.length === 0 || ['aac', 'mp3', 'opus', 'vorbis'].includes(info.audio.find((a) => a.default)?.codec ?? info.audio[0].codec ?? '');
-  const sdr = info.gamma !== 'pq' && info.gamma !== 'hlg';
   const format = videoFormat(path, info);
-  return container && video && audio && sdr && format != null && (formats == null || formats.includes(format));
+  return container && video && audio && format != null && (formats == null || formats.includes(format));
 }
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
@@ -125,7 +128,7 @@ export interface QualityChoices {
 /** What the browser may pick for this file. `needsConversion`: burned-in subtitles or another audio track. */
 export function qualityChoices(row: MovieRow | EpisodeRow, needsConversion = false, formats?: string[]): QualityChoices {
   const info = parseMediaInfo(row.media_info);
-  const asIs = !needsConversion && webCompatible(row.file_path, info, formats);
+  const asIs = !needsConversion && webCompatible(row, info, formats);
   const steps = qualitySteps(info);
   const original: Quality = { res: 'original', level: 'high' };
   const fallback: Quality = steps.includes('1080') ? DEFAULT_CONVERTED : steps.length ? { res: steps[0], level: 'high' } : original;
@@ -156,7 +159,17 @@ function conversionFor(info: MediaInfo | null, q: Quality): { width: number; hei
   return { ...sizeFor(info, Number(q.res)), bitrate, maxrate: peak(bitrate) };
 }
 
-const isHdr = (info: MediaInfo | null) => info?.gamma === 'pq' || info?.gamma === 'hlg';
+// Older scans may have only a Dolby Vision profile, or just a filename HDR badge.
+function colorOptions(row: MovieRow | EpisodeRow, info: MediaInfo | null) {
+  const profile = info?.dv_profile;
+  const gamma = info?.gamma?.toLowerCase();
+  const hdr = /^(pq|hlg|st2084|smpte2084|arib-std-b67)$/.test(gamma ?? '');
+  const inferred = !gamma && /^(hdr|hlg|dolby vision|dv)/i.test(row.hdr_format ?? '');
+  return {
+    tone_map: hdr || inferred || profile === 5 || profile === 7 || (profile === 8 && !gamma),
+    ...(profile === 5 && { reshape_dv: true }),
+  };
+}
 
 /**
  * How a device should get this file: as-is when it can play it, otherwise converted on the fly.
@@ -171,21 +184,21 @@ export function planStream(row: MovieRow | EpisodeRow, client: StreamClient, cho
   const convert = (format: 'hls' | 'ts'): StreamOptions => ({
     format,
     ...sizeFor(info, 1080),
-    tone_map: isHdr(info),
+    ...colorOptions(row, info),
     aid,
     sid,
     sub_style,
   });
   if (client === 'dlna') return { ...DIRECT };
   if (client === 'dlna-compat') return convert('ts');
-  const needsBurnOrTrack = sid !== null || (aid !== null && choice.defaultAid != null && aid !== choice.defaultAid);
+  const needsBurnOrTrack = !!choice.forceConvert || sid !== null || (aid !== null && choice.defaultAid != null && aid !== choice.defaultAid);
   if (client === 'browser' && choice.quality) {
     const choices = qualityChoices(row, needsBurnOrTrack, choice.formats);
     const q = resolveQuality(choice.quality, choices);
     if (q.res === 'original' && choices.asIs) return { ...DIRECT };
-    return { format: 'hls', ...conversionFor(info, q), tone_map: isHdr(info), aid, sid, sub_style };
+    return { format: 'hls', ...conversionFor(info, q), ...colorOptions(row, info), aid, sid, sub_style };
   }
-  return !needsBurnOrTrack && webCompatible(row.file_path, info, choice.formats) ? { ...DIRECT } : convert('hls');
+  return !needsBurnOrTrack && webCompatible(row, info, choice.formats) ? { ...DIRECT } : convert('hls');
 }
 
 /** Saving offline: the file itself when browsers play it as it is, otherwise one MP4 converted on the PC. */
@@ -197,7 +210,7 @@ export function planDownload(row: MovieRow | EpisodeRow, requested?: Partial<Qua
   if (quality.res === 'original' && choices.asIs) return { options: { ...DIRECT }, quality };
   return {
     options: {
-      format: 'mp4', ...conversionFor(info, quality), tone_map: isHdr(info), aid: null,
+      format: 'mp4', ...conversionFor(info, quality), ...colorOptions(row, info), aid: null,
       sid: subtitles?.sid ?? null, ...(subtitles?.path && { subtitle_file: subtitles.path }),
       sub_style: needsSubtitles ? subtitles?.style ?? [] : [],
     },

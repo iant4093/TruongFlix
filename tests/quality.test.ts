@@ -115,6 +115,22 @@ describe('planDownload', () => {
   });
 });
 
+it('forces a compatible HLS rendition after the browser rejects direct playback', () => {
+  expect(planStream(web1080, 'browser', { forceConvert: true, quality: { res: 'original' } }))
+    .toMatchObject({ format: 'hls', width: 1920, height: 1080 });
+});
+
+it('handles Dolby Vision profiles and transfer names even without a PQ tag', () => {
+  const dv = file('/Movies/DV.mp4', 3840, 2160, { dv_profile: 5 });
+  expect(qualityChoices(dv).asIs).toBe(false);
+  expect(planStream(dv, 'browser')).toMatchObject({ format: 'hls', tone_map: true, reshape_dv: true });
+  expect(planDownload(dv).options).toMatchObject({ format: 'mp4', tone_map: true, reshape_dv: true });
+  for (const patch of [{ dv_profile: 8 }, { gamma: 'smpte2084' }, { gamma: 'arib-std-b67' }]) {
+    expect(planStream(file('/hdr.mp4', 1920, 1080, patch), 'browser').tone_map).toBe(true);
+  }
+  expect(planDownload({ ...unknown, hdr_format: 'HDR10+' }).options.tone_map).toBe(true);
+});
+
 describe('quality labels and checks', () => {
   it('names qualities without numbers and only accepts known values', () => {
     expect(qualityLabel({ res: '2160', level: 'low' })).toBe('4K · Low');

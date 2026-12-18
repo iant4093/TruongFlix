@@ -188,3 +188,45 @@ it('keeps the requested resume point when changing quality before the first fram
   await vi.waitFor(() => expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')).toHaveLength(2));
   expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')[1][1]?.body).toMatchObject({ start: 540 });
 });
+
+it('retries direct decoder failures once with conversion, retaining the resume point and tracks', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const starts: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path !== '/play') return {};
+    starts.push(init?.body);
+    return { token: 'movie' + starts.length, mode: 'direct', url: '/file' + starts.length, offset: 0,
+      duration: 1200, title: 'Movie', start: 240, aid: 3, sid: 0,
+      chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [] };
+  });
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 240 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.getAttribute('src')).toBe('/file1'));
+  Object.defineProperty(video, 'error', { value: { code: 4 } });
+  await act(async () => fireEvent.error(video));
+  expect(starts[1]).toMatchObject({ start: 240, aid: 3, sid: 0, forceConversion: true, quality: { res: '720' } });
+  await act(async () => fireEvent.error(video));
+  expect(starts).toHaveLength(2);
+  expect(screen.getByText('Retry')).toBeTruthy();
+});
+
+it('clears the remote immediately after a successful stop, ignoring a stale poll', async () => {
+  const { useNowPlaying } = await import('../src/remote/RemoteControl');
+  const { renderHook } = await import('@testing-library/react');
+  const who = { id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all' as const, locked: false } };
+  const auth = vi.fn();
+  const np = { active: true, type: 'movie', id: 1 };
+  let finish!: (value: unknown) => void;
+  vi.mocked(api).mockResolvedValueOnce(np).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce({ ok: true });
+  const { result } = renderHook(() => useNowPlaying(who, true, auth));
+  await vi.waitFor(() => expect(result.current.np?.active).toBe(true));
+  result.current.refresh();
+  await act(async () => result.current.send('stop'));
+  expect(result.current.np).toBeNull();
+  await act(async () => finish(np));
+  expect(result.current.np).toBeNull();
+});

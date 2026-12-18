@@ -72,6 +72,9 @@ pub struct StreamOptions {
     /// Source is HDR (PQ/HLG): tone-map to SDR while converting.
     #[serde(default)]
     pub tone_map: bool,
+    /// Profile 5 has no HDR10 base layer and requires Dolby Vision reshaping.
+    #[serde(default)]
+    pub reshape_dv: bool,
     /// mpv audio track id to use (None = default).
     #[serde(default)]
     pub aid: Option<i64>,
@@ -93,6 +96,14 @@ pub struct StreamOptions {
     /// Converts only this many seconds (0 = the whole file). Tests only; never sent by the app.
     #[serde(skip)]
     pub length: f64,
+}
+
+impl StreamOptions {
+    fn apply_colour(&mut self, colour: Option<crate::media::FrameColour>) {
+        use crate::media::FrameColour;
+        self.reshape_dv |= colour == Some(FrameColour::DolbyVision);
+        self.tone_map |= self.reshape_dv || colour == Some(FrameColour::Hdr);
+    }
 }
 
 const FORMATS: [&str; 6] = ["direct", "hls", "ts", "mp4", "aac", "alac"];
@@ -185,6 +196,7 @@ pub struct StreamChapter {
 pub struct StreamProbe {
     pub duration: f64,
     pub fps: f64,
+    colour: Option<crate::media::FrameColour>,
     pub audio: Vec<StreamAudioTrack>,
     pub subs: Vec<StreamSubTrack>,
     pub chapters: Vec<StreamChapter>,
@@ -487,11 +499,11 @@ static ENCODER_FAST: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Convert {
-    /// mpv's GPU renderer tone-maps (macOS).
-    Gpu,
-    /// FFmpeg's software filters tone-map on the CPU (Windows, or when the GPU path fails).
+    /// FFmpeg libplacebo applies the Dolby Vision RPU before converting to BT.709.
+    DolbyVision,
+    /// Use FFmpeg to scale and tone-map HDR10 or HLG in one graph.
     Filters,
-    /// Copy colours as they are: HDR looks washed out, but it plays.
+    /// SDR inputs only.
     Plain,
 }
 
@@ -504,7 +516,10 @@ enum Convert {
 fn video_filter(mode: Convert, w: u32, h: u32) -> String {
     let size = |sep: &str| if w > 0 { format!("{sep}w={w}:h={h}") } else { String::new() };
     match mode {
-        Convert::Gpu => format!("gpu{},format=yuv420p", if w > 0 { format!("=w={w}:h={h}") } else { String::new() }),
+        Convert::DolbyVision => format!(
+            "lavfi=[libplacebo={}apply_dolbyvision=1:tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p]",
+            if w > 0 { format!("{}:", size("")) } else { String::new() }
+        ),
         // The Mac bundle uses FFmpeg 9 without zscale. Perceptual mapping
         // compresses HDR highlights instead of clipping them at SDR white.
         Convert::Filters if cfg!(target_os = "macos") => format!(
@@ -1497,7 +1512,7 @@ async fn serve_file_range(conn: &mut TcpStream, path: &Path, range: Option<&str>
 }
 
 async fn send_file_bytes(conn: &mut TcpStream, file: &mut tokio::fs::File, mut remaining: u64, idle: Duration) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 256 * 1024];
+    let mut buf = vec![0u8; remaining.min(256 * 1024) as usize];
     while remaining > 0 {
         let want = remaining.min(buf.len() as u64) as usize;
         let n = file.read(&mut buf[..want]).await?;
@@ -1730,6 +1745,14 @@ fn probe_cached(path: &Path) -> Result<StreamProbe, String> {
         .filter(|f| *f > 1.0 && *f < 240.0)
         .unwrap_or(24.0);
 
+    // Container metadata can omit PQ/HLG. The paused decoder reports the actual
+    // transfer function only on its first frame. This work is shared by probe_file.
+    let colour = video.and_then(|track| {
+        core.wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(2))?;
+        let gamma = core.get("video-params/gamma");
+        let matrix = core.get("video-params/colormatrix");
+        Some(crate::media::frame_colour(gamma.as_deref(), matrix.as_deref(), track["dolby-vision-profile"].as_i64()))
+    });
     let mut audio = Vec::new();
     let mut subs = Vec::new();
     for t in &tracks {
@@ -1764,7 +1787,7 @@ fn probe_cached(path: &Path) -> Result<StreamProbe, String> {
         .collect();
     drop(core);
 
-    let probe = StreamProbe { duration, fps, audio, subs, chapters };
+    let probe = StreamProbe { duration, fps, colour, audio, subs, chapters };
     let mut cache = cache.lock().unwrap();
     cache.retain(|_, (at, _)| at.elapsed() < PROBE_TTL);
     while cache.len() >= PROBE_CACHE_MAX {
@@ -2089,17 +2112,15 @@ fn run_encode(
         }
     };
 
-    // Headless vf=gpu works via CGL on macOS; on Windows shinchiro's libmpv-2.dll segfaults
-    // (0xc0000005) when vf=gpu initializes inside vo=lavc without a swapchain, so use swscale there.
-    let mut attempts = Vec::new();
-    if opts.tone_map {
-        if cfg!(target_os = "macos") {
-            attempts.push(Convert::Gpu);
-        }
-        attempts.push(Convert::Filters);
+    // The bundled macOS player has a GPU output renderer but no headless vf=gpu.
+    // Asking for it silently removed the entire filter chain, including scaling.
+    let attempts: &[Convert] = if opts.reshape_dv {
+        &[Convert::DolbyVision]
+    } else if opts.tone_map {
+        &[Convert::Filters, Convert::DolbyVision]
     } else {
-        attempts.push(Convert::Plain);
-    }
+        &[Convert::Plain]
+    };
     // The muxer derives seg0.ts, seg1.ts, etc. from this playlist's stem.
     let m3u8 = dir.join("seg.m3u8");
     let mp4_part = dir.join(MP4_PART);
@@ -2114,7 +2135,6 @@ fn run_encode(
     };
 
     for (attempt_idx, &mode) in attempts.iter().enumerate() {
-        let use_gpu = mode == Convert::Gpu;
         let retry = attempt_idx + 1 < attempts.len();
         let _ = std::fs::remove_file(&m3u8);
         match output {
@@ -2170,7 +2190,7 @@ fn run_encode(
             ("aid", &aid),
             ("sid", &sid),
             ("vf", &vf),
-            ("hwdec", "auto-copy-safe"),
+            ("hwdec", if mode == Convert::DolbyVision { "no" } else { "auto-copy-safe" }),
             // Pixel-format conversions (10-bit to 8-bit and the like) take the quick path.
             ("sws-fast", "yes"),
             ("keep-open", "no"),
@@ -2197,9 +2217,6 @@ fn run_encode(
         if opts.length > 0.0 {
             options.push(("length", &length));
         }
-        if use_gpu {
-            options.extend([("target-prim", "bt.709"), ("target-trc", "bt.1886"), ("tone-mapping", "bt.2390")]);
-        }
 
         let core = match Core::new(&options) {
             Ok(c) => c,
@@ -2213,6 +2230,13 @@ fn run_encode(
         };
 
         let file = path.to_string_lossy().into_owned();
+        // Core accepts optional player settings best-effort. A rejected conversion
+        // filter must never send full-size HDR pixels down an SDR stream.
+        if core.get("vf").unwrap_or_default().is_empty() {
+            if retry { continue; }
+            *error.lock().unwrap() = Some("The video conversion filter is unavailable".into());
+            break;
+        }
         let mut video_ok = false;
         let mut reached_eof = false;
         let mut end_err = false;
@@ -2400,7 +2424,7 @@ pub async fn stream_encoder() -> Result<String, String> {
 #[tauri::command]
 pub async fn stream_register(path: String, options: StreamOptions, owner: Option<String>) -> Result<String, String> {
     // Validating an external subtitle can also involve a sleeping network drive.
-    let options = tauri::async_runtime::spawn_blocking(move || sanitize_options(options))
+    let mut options = tauri::async_runtime::spawn_blocking(move || sanitize_options(options))
         .await
         .map_err(|e| e.to_string())??;
     ensure_server(0).await?;
@@ -2409,12 +2433,25 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
     if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("File not found: {path}"));
     }
-    let hls = if options.format == "hls" {
+    let hls = if matches!(options.format.as_str(), "hls" | "mp4" | "ts") {
         let probe_path = p.clone();
         let probe = tauri::async_runtime::spawn_blocking(move || probe_file(&probe_path))
             .await
-            .map_err(|e| e.to_string())??;
-        Some(HlsPlan::from_probe(probe.duration, probe.fps))
+            .map_err(|e| e.to_string())?;
+        if let Ok(probe) = &probe {
+            options.apply_colour(probe.colour);
+        }
+        if options.reshape_dv && !tauri::async_runtime::spawn_blocking(crate::media::placebo_available)
+            .await.map_err(|e| e.to_string())?
+        {
+            return Err("Dolby Vision reshaping unavailable".into());
+        }
+        if options.format == "hls" {
+            let probe = probe?;
+            Some(HlsPlan::from_probe(probe.duration, probe.fps))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -2819,7 +2856,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let mut clients = Vec::new();
-            for idx in 0..8 {
+            for idx in 0..32 {
                 clients.push(tauri::async_runtime::spawn(async move {
                     let mut client = TcpStream::connect(addr).await.unwrap();
                     let start = idx * 1024;
@@ -3151,6 +3188,20 @@ mod tests {
         // At most the peak video rate plus audio, with headroom for the container.
         assert!(data.len() > 50_000 && kbps < (opts.maxrate + 192) as f64 * 1.3, "unexpected size {}", data.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decoded_colour_corrects_missing_tags_without_losing_known_dolby_vision() {
+        use crate::media::FrameColour;
+        let mut options = StreamOptions::default();
+        options.apply_colour(Some(FrameColour::Hdr));
+        assert!(options.tone_map && !options.reshape_dv);
+        options.apply_colour(Some(FrameColour::DolbyVision));
+        options.apply_colour(None);
+        assert!(options.reshape_dv && options.tone_map);
+        let graph = video_filter(Convert::DolbyVision, 1280, 720);
+        assert!(graph.contains("w=1280:h=720:apply_dolbyvision=1"));
+        assert!(graph.contains("color_trc=bt709"));
     }
 
     #[test]

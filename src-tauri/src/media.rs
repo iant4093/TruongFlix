@@ -354,7 +354,8 @@ fn seek_frame(core: &Core, time: f64, tmp: &Path, dest: &Path) -> bool {
 // ---------------------------------------------------------------------------
 
 /// What a file's pictures need to come out as normal-coloured SDR stills.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum FrameColour {
     /// SDR: only scaled.
     Sdr,
@@ -439,7 +440,7 @@ pub(crate) fn frame_filter(tone: FrameTone, width: u32) -> String {
 }
 
 /// Whether FFmpeg's libplacebo filter works here (it needs Vulkan). Tried once, on a test picture.
-fn placebo_available() -> bool {
+pub(crate) fn placebo_available() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("truongflix-placebo-{}", std::process::id()));
