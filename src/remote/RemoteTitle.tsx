@@ -142,7 +142,7 @@ export default function TitlePage({
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <MyListButton who={who} item={item} labelled onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
-                  <DownloadButton who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, itemKey: item.key }} onOpenDownloads={openDownloads} />
+                  <DownloadButton who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />
                 )}
               </div>
             </div>
@@ -312,7 +312,7 @@ function EpisodeRow({
           {e.overview && <p className="mt-1 line-clamp-2 text-sm text-nf-secondary">{e.overview}</p>}
         </div>
       </button>
-      <DownloadButton key={e.id} compact who={who} target={{ type: 'episode', id: e.id, title: itemTitle, subtitle: target.label, itemKey }} onOpenDownloads={openDownloads} />
+      <DownloadButton key={e.id} compact who={who} target={{ type: 'episode', id: e.id, title: itemTitle, subtitle: target.label, artwork: e.still, itemKey }} onOpenDownloads={openDownloads} />
       <button
         onClick={() => void playOnPc(target)}
         disabled={busy}

@@ -493,6 +493,7 @@ function Browse({
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
     return saved && (saved !== 'catalog' || catalog) ? saved : catalog ? 'catalog' : 'home';
   });
+  const [homeRevision, resetHome] = useState(0);
   const [sectionPage, setSectionPage] = useState(0);
   const section = useMemo(() => lib && (tab === 'movies' || tab === 'tv') ? videoSection(lib, tab === 'tv' ? 'tv' : 'movie') : null, [lib, tab]);
   const catalogRef = useRef<HTMLElement>(null);
@@ -512,6 +513,7 @@ function Browse({
   useLayoutEffect(() => {
     if (screen.name === 'home') restoreScroll(page);
   }, [screen.name, page]);
+  useLayoutEffect(() => { if (homeRevision) window.scrollTo({ top: 0, behavior: 'instant' }); }, [homeRevision]);
   const open = (key: string) => {
     if (screen.name === 'home') saveScroll(page);
     openTitle(key);
@@ -652,10 +654,10 @@ function Browse({
     <div className={`min-h-[100dvh] ${pad}`}>
       <header
         className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-6 gap-y-2 px-4 pt-[max(1rem,env(safe-area-inset-top))] transition-[background-color,padding,box-shadow] duration-300 ${
-          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : 'bg-gradient-to-b from-black/90 via-black/60 to-transparent pb-6'
+          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : 'bg-gradient-to-b from-black/90 via-black/60 to-transparent pb-3'
         }`}
       >
-        <button onClick={() => setTab('home')} aria-label="TruongFlix home">
+        <button onClick={() => { setTab(catalog ? 'catalog' : 'home'); resetHome(n => n + 1); }} aria-label="TruongFlix home" >
           <Wordmark className="text-3xl" />
         </button>
         {/* On phones the sections wrap onto their own scrolling line under the logo. */}
@@ -719,10 +721,10 @@ function Browse({
         </div>
       )}
       {error && <p className="px-4 text-nf-red">{error}</p>}
-      {catalog && query?.trim() && <RemoteCatalog who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
-      <Entrance key={query == null ? tab : 'search'} back={cameBack}>
+      {catalog && query?.trim() && <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
+      <Entrance key={query == null ? tab + homeRevision : 'search'} back={cameBack}>
       {query == null && tab === 'catalog' && catalog &&
-        <RemoteCatalog who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
+        <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && (tab === 'home' || tab === 'movies' || tab === 'tv') &&
         <div className="mb-3 flex gap-2 px-4">{(['home', 'movies', 'tv'] as const).map(id =>
           <button key={id} className={'rounded-full px-4 py-2 text-sm font-semibold ' + (tab === id ? 'bg-white text-black' : 'bg-white/10')}

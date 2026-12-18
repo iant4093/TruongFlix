@@ -19,6 +19,7 @@ export interface DownloadTarget {
   title: string;
   subtitle: string | null;
   itemKey: string | null;
+  artwork?: string | null;
 }
 
 /** The saved copy of a title for this profile, if any. */
@@ -64,7 +65,7 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
       <div
         role="dialog"
         aria-label="Download"
-        className="nf-sheet-up w-full max-w-md rounded-t-2xl border border-white/15 bg-[#181818] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl"
+        className="nf-sheet-up max-h-[92dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-white/15 bg-[#181818] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-1 flex items-center justify-between">
@@ -73,7 +74,12 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
             <X className="h-5 w-5" />
           </button>
         </div>
-        <p className="mb-4 truncate text-sm text-nf-secondary">{target.subtitle ? `${target.title} · ${target.subtitle}` : target.title}</p>
+        <div className="mb-5 flex items-center gap-3">
+          {target.artwork && <img alt="" src={target.artwork} className="aspect-video w-24 rounded-md object-cover" />}
+          <div className="min-w-0"><p className="truncate font-semibold">{target.title}</p>
+            {target.subtitle && <p className="truncate text-sm text-nf-secondary">{target.subtitle}</p>}
+          </div>
+        </div>
         {!data && !error && <Loader2 className="mx-auto my-6 h-8 w-8 animate-spin text-nf-red" />}
         {data && pick && (
           <div className="space-y-1">
@@ -202,13 +208,18 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
         {!offlineEntry && window.isSecureContext && allowReopen && <a href="/offline" className="mb-4 inline-block text-sm underline">Open the page you can bookmark for offline downloads</a>}
         {!online && <p className="mb-4 rounded bg-white/10 px-3 py-2 text-sm text-nf-secondary">You’re offline. Downloaded titles still play.</p>}
         {space?.quota != null && (
-          <p className="mb-4 text-xs text-nf-muted">
-            {formatBytes(space.usage ?? 0)} used · {formatBytes(Math.max(0, space.quota - (space.usage ?? 0)))} free in this browser
-          </p>
+          <div className="mb-5 rounded-xl bg-white/5 p-4">
+            <div className="mb-2 flex items-center justify-between text-sm">
+              <span className="font-semibold">On this device</span>
+              <span className="text-white/60">{formatBytes(Math.max(0, space.quota - (space.usage ?? 0)))} free</span>
+            </div>
+            <ProgressBar label="Browser storage" rounded height={5} value={(space.usage ?? 0) / Math.max(space.quota, 1)} />
+            <p className="mt-2 text-xs text-white/60">{formatBytes(space.usage ?? 0)} used in this browser</p>
+          </div>
         )}
         {storageBlocked && <p role="status" className="mb-4 rounded bg-white/10 px-3 py-2 text-sm">Close other TruongFlix tabs and windows to finish updating your downloads. They’ll appear here when the update finishes.</p>}
         {!storageBlocked && items.length === 0 && <p className="py-10 text-center text-nf-secondary">Titles you download show up here and play without a connection to your PC.</p>}
-        <ul className="divide-y divide-white/10">
+        <ul className="space-y-3">
           {items.map((item) => (
             <DownloadRow key={item.id} item={item} play={play} />
           ))}
@@ -242,20 +253,24 @@ function DownloadRow({ item, play }: { item: OfflineItem; play: (item: OfflineIt
   const canResume = item.state === 'paused' || item.state === 'failed';
   const problem = (item.state === 'paused' || item.state === 'failed') && item.error;
   return (
-    <li className="flex items-center gap-3 py-3">
+    <li className="flex items-center gap-1 rounded-xl bg-white/[.055] p-3 sm:gap-3">
       <button
         onClick={() => item.state === 'done' && play(item)}
         disabled={item.state !== 'done'}
         aria-label={item.state === 'done' ? `Play ${item.title}` : undefined}
         className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default"
       >
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded bg-white/10">
+        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/10 sm:w-24">
+          {item.artwork && <img alt="" loading="lazy" src={item.artwork} className="absolute inset-0 h-full w-full object-cover opacity-55"
+            onError={e => { e.currentTarget.hidden = true; }} />}
+          <span className="relative rounded-full bg-black/50 p-2">
           {item.state === 'done' ? <Play className="h-6 w-6 fill-white" strokeWidth={0} /> : <Download className="h-5 w-5 text-nf-secondary" />}
+          </span>
         </div>
         <div className="min-w-0 flex-1">
           <div className="truncate font-semibold">{item.title}</div>
           {item.subtitle && <div className="truncate text-xs text-nf-secondary">{item.subtitle}</div>}
-          <div className={`truncate text-xs ${problem ? 'text-nf-red' : 'text-nf-muted'}`}>
+          <div className={`mt-1 text-xs ${problem ? 'text-nf-red' : 'text-nf-muted'}`}>
             {item.quality ? `${qualityLabel(item.quality)} · ` : ''}
             {statusText(item)}
           </div>

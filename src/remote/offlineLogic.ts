@@ -25,6 +25,7 @@ export interface OfflineItem {
   type: 'movie' | 'episode';
   mediaId: number;
   itemKey: string | null;
+  artwork?: string | null;
   title: string;
   subtitle: string | null;
   /** What was asked for; `quality` is what the PC is sending. */
@@ -82,7 +83,7 @@ export const downloadId = (profile: number, type: 'movie' | 'episode', id: numbe
 export const progressKey = (p: Pick<PendingProgress, 'generation' | 'profile' | 'type' | 'id' | 'mediaVersion' | 'sourceVersion'>) =>
   `${downloadId(p.profile, p.type, p.id, p.generation)}${p.mediaVersion ? `:${p.mediaVersion}` : ''}${p.sourceVersion ? `:${p.sourceVersion}` : ''}`;
 
-export function newItem(fields: Pick<OfflineItem, 'generation' | 'profile' | 'profileKey' | 'type' | 'mediaId' | 'title' | 'subtitle' | 'requested'> & { itemKey?: string | null }): OfflineItem {
+export function newItem(fields: Pick<OfflineItem, 'generation' | 'profile' | 'profileKey' | 'type' | 'mediaId' | 'title' | 'subtitle' | 'requested'> & { itemKey?: string | null; artwork?: string | null }): OfflineItem {
   return {
     id: downloadId(fields.profile, fields.type, fields.mediaId, fields.generation),
     itemKey: null,

@@ -1,8 +1,9 @@
+import { cachedLogo } from './catalogArtwork';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { canDownload } from '../lib/downloadAccess';
 import { localDateKey } from './airdates';
 import { ApiError, rateLimit, type Caller } from './remotecontrol';
-import { getCatalog, getCatalogDetail, getCatalogSeason } from './tmdb';
+import { getCatalog, getCatalogDetail, getCatalogSeason, getRecommendations } from './tmdb';
 import type { Profile } from '../types/media';
 import type { BrowseTarget } from '../types/browse';
 
@@ -34,7 +35,9 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
     rateLimit(caller, 'catalog-status', 90, 60000);
     const job = pending?.session === session && pending.profile === profile.id ? pending : null;
     const transfers = state.torrents.filter(t => t.requestedBy === profile.id && t.mode === 'download' && t.tmdbId && t.mediaKind && t.purpose !== 'game')
-      .slice(0, 30).map(t => ({ title: t.displayTitle, percent: Math.floor(t.progressPct),
+      .sort((a, b) => Number(a.finished) - Number(b.finished) || b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 30).map(t => ({ title: t.displayTitle, percent: Math.floor(t.progressPct), kind: t.mediaKind,
+        tmdbId: t.tmdbId, bytes: t.progressBytes, total: t.totalBytes, speed: t.downloadSpeedBps, eta: t.etaSecs,
         status: t.finished ? 'Complete' : t.error ? 'Needs attention' : t.paused ? 'Paused' : 'Downloading' }));
     return { job: job && { id: job.id, message: job.message, confirm: !!job.confirm, done: job.done }, transfers };
   }
@@ -58,8 +61,11 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
     const query = String(input.q ?? '').trim();
     if (page > 500 || query.length > 120) throw new ApiError(400, 'Invalid search');
     const list = input.list === 'top' || input.list === 'new' ? input.list : 'trending';
-    const result = await getCatalog(kind, list, page, query);
-    return { ...result, items: result.items.filter(i => i.title && (i.poster || i.backdrop)) };
+    const result = input.similar && !query ? await getRecommendations(kind, positive(input.similar), page)
+      : await getCatalog(kind, list, page, query);
+    return { ...result, items: result.items.filter(i => i.title && (i.poster || i.backdrop)).map(i => ({
+      ...i, logo: cachedLogo(i.kind + ':' + i.id)?.logo ?? null,
+    })) };
   }
   if (!(method === 'POST' && path === '/catalog/request') && !(method === 'GET' && path === '/catalog/title')) throw new ApiError(404, 'Unknown action');
   if (method === 'POST') {

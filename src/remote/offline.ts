@@ -506,13 +506,13 @@ export async function initOffline() {
 /** Adds a title to the download line. */
 export async function saveForOffline(
   who: { id: number; key?: string; profile: { generation?: string } },
-  target: { type: 'movie' | 'episode'; id: number; title: string; subtitle: string | null; itemKey: string | null },
+  target: { type: 'movie' | 'episode'; id: number; title: string; subtitle: string | null; itemKey: string | null; artwork?: string | null },
   requested: Partial<Quality>,
 ) {
   if (!who.profile.generation) throw new Error('Open this profile again on the PC connection before downloading.');
   await requireOfflineShell();
   void navigator.storage?.persist?.().catch(() => false);
-  const item = newItem({ profile: who.id, profileKey: who.key, generation: who.profile.generation, type: target.type, mediaId: target.id, title: target.title, subtitle: target.subtitle, itemKey: target.itemKey, requested });
+  const item = newItem({ profile: who.id, profileKey: who.key, generation: who.profile.generation, type: target.type, mediaId: target.id, title: target.title, subtitle: target.subtitle, itemKey: target.itemKey, artwork: target.artwork, requested });
   const existing = items.find((i) => i.id === item.id);
   if (existing && existing.state !== 'failed') return existing;
   if (existing) await deleteDownload(existing.id);
