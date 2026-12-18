@@ -9,6 +9,7 @@ import TrackList from '../../../music/components/TrackList';
 import { setMusicQuery, openTab } from '../../../music/nav';
 import { useMusicPlayer } from '../../../music/player';
 import {
+  albumDetail,
   albumKey,
   albumsByName,
   topSongs,
@@ -24,7 +25,8 @@ import {
   type CatalogAlbum,
   type CatalogArtist, type ChartSong,
 } from '../../../services/musicCatalog';
-import { initMusicDownloads, isActive, useMusicDownloads } from '../../../services/musicDownloads';
+import { errorMessage } from '../../../lib/errors';
+import { downloadTrack, initMusicDownloads, isActive, useMusicDownloads } from '../../../services/musicDownloads';
 import { profileCanManageImport, usePlaylistImports } from '../../../services/playlistImport';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import { BrowseTabs } from '../BrowseNav';
@@ -78,7 +80,10 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
     const entry = s.imports[id];
     return entry?.running && profileCanManageImport(entry, profile);
   }).length);
-  const activeJobs = Object.values(jobs).filter(isActive).length + activeImports;
+  const transfers = useMemo(() => Object.values(jobs).filter(isActive), [jobs]);
+  const activeJobs = transfers.length + activeImports;
+  const activeMusic = useMemo(() => new Set(transfers.map(j => j.kind === 'song'
+    ? albumKey(j.album, j.artist) : j.releaseId)), [transfers]);
   const hiddenKey = 'music:hidden-artists:' + profile?.id;
   const [hidden, setHidden] = useState<string[]>(() => {
     try {
@@ -252,7 +257,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
             : <p className="py-16 text-center text-nf-secondary">Open a release and choose Save album to find it here.</p>}
         </section>
       ) : (
-        <Home page={page} blocked={blocked} owned={owned} onMore={openCollection} {...actions} />
+        <Home activeMusic={activeMusic} page={page} blocked={blocked} owned={owned} onMore={openCollection} {...actions} />
       )}
       {album && <MusicAlbumDialog saved={saved.some(a => a.id === album.id)} onSave={toggleAlbum}
         hidden={blocked.has(artistKey(album.artist))} onToggleArtist={() => toggleArtist(album.artist)}
@@ -293,18 +298,44 @@ interface ViewProps {
   tileState: (album: CatalogAlbum) => TileState;
 }
 
-function SongRow({ song, onAlbum }: { song: ChartSong; onAlbum: ViewProps['onAlbum'] }) {
-  return <button data-tv-card-host="" className="flex w-full items-center gap-3 rounded-lg py-2 pr-2 text-left hover:bg-white/10 [html.tv-focus_&:focus]:ring-[3px] [html.tv-focus_&:focus]:ring-inset [html.tv-focus_&:focus]:ring-white" type="button"
+export function SongRow({ song, onAlbum, activeMusic }: { activeMusic: Set<string>; song: ChartSong; onAlbum: ViewProps['onAlbum'] }) {
+  const allowed = useLibraryStore(s => canDownload(s.activeProfile, 'music') && !!s.settings.music_directories.length);
+  const [pending, setPending] = useState(false);
+  const downloading = activeMusic.has('itunes:' + song.albumId) || activeMusic.has(albumKey(song.title, song.artist));
+  async function download() {
+    const { activeProfile, settings, toast } = useLibraryStore.getState();
+    setPending(true);
+    try {
+      const release = await albumDetail(song.albumId);
+      const track = release.tracks.find(t => t.id === song.id);
+      if (!track) throw new Error('This song is no longer listed on that album.');
+      if (activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
+      await downloadTrack(release, track, settings.soulseek_quality);
+      toast('Downloading ' + track.title, 'success');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setPending(false);
+    }
+  }
+  return <div className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
+    <button data-tv-card-host="" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pr-2 text-left [html.tv-focus_&:focus]:ring-[3px] [html.tv-focus_&:focus]:ring-inset [html.tv-focus_&:focus]:ring-white" type="button"
     onClick={() => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null })}>
     <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.rank}</span>
     <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />
     <span className="min-w-0"><span className="block truncate text-sm font-semibold">{song.title}</span>
       <span className="block truncate text-sm text-white/55">{song.artist}</span></span>
-  </button>;
+    </button>
+    {allowed && <button type="button" aria-label={'Download ' + song.title} title="Download song" disabled={pending || downloading}
+      onClick={download}
+      className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-opacity hover:bg-white/15 focus-visible:ring-inset ${pending || downloading ? '' : '[@media(hover:hover)]:opacity-0 group-hover/song:!opacity-100 group-focus-within/song:!opacity-100'}`}>
+      {pending || downloading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-5 w-5" />}
+    </button>}
+  </div>;
 }
 
-function Home({ page, blocked, owned, onAlbum, onArtist, onMore, tileState }: ViewProps & {
-  page: string; blocked: Set<string>; owned: Set<string>; onArtist: (a: CatalogArtist) => void; onMore: (key: string) => void;
+function Home({ activeMusic, page, blocked, owned, onAlbum, onArtist, onMore, tileState }: ViewProps & {
+  activeMusic: Set<string>; page: string; blocked: Set<string>; owned: Set<string>; onArtist: (a: CatalogArtist) => void; onMore: (key: string) => void;
 }) {
   const discover = page === 'discover';
   const charts = useCatalogQuery(discover || page === 'albums' ? 'top-albums' : null, topAlbums, CHART_TTL);
@@ -341,7 +372,7 @@ function Home({ page, blocked, owned, onAlbum, onArtist, onMore, tileState }: Vi
         page === 'picks' ? 'From your plays and favorites' : page === 'more' ? 'Releases outside your library' : 'Across Apple Music charts'}</p>
       {query.error ? <ShelfError message={query.error} retry={query.retry} /> : query.loading ? <GridSkeleton /> :
         page === 'songs' && hits?.length ? <ol className="grid gap-x-10 md:grid-cols-2 xl:grid-cols-3">
-          {hits.map(song => <li key={song.rank}><SongRow song={song} onAlbum={onAlbum} /></li>)}
+          {hits.map(song => <li key={song.rank}><SongRow song={song} activeMusic={activeMusic} onAlbum={onAlbum} /></li>)}
         </ol> : list.length ? <MusicGrid key={page} name={page} items={list} artists={page === 'artists'} /> :
           <p className="py-16 text-center text-white/50">Nothing here right now.</p>}
     </section>;
@@ -393,7 +424,7 @@ function Home({ page, blocked, owned, onAlbum, onArtist, onMore, tileState }: Vi
       {songs.error ? <ShelfError message={songs.error} retry={songs.retry} /> :
         <Shelf title="Top songs" subtitle={'Apple Music · ' + COUNTRY} loading={songs.loading} songs onSeeAll={see('songs', hits)}>
           {Array.from({ length: Math.ceil(Math.min(hits?.length ?? 0, 24) / 3) }, (_, i) => (
-            <div key={i}>{hits!.slice(i * 3, i * 3 + 3).map(song => <SongRow key={song.rank} song={song} onAlbum={onAlbum} />)}</div>
+            <div key={i}>{hits!.slice(i * 3, i * 3 + 3).map(song => <SongRow key={song.rank} song={song} activeMusic={activeMusic} onAlbum={onAlbum} />)}</div>
           ))}
         </Shelf>}
       {charts.error ? <ShelfError message={charts.error} retry={charts.retry} /> :

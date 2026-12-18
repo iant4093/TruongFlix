@@ -30,6 +30,7 @@ import {
 } from '../src/services/musicCatalog';
 import { useMusicDownloads } from '../src/services/musicDownloads';
 import { useLibraryStore } from '../src/store/useLibraryStore';
+import { SongRow } from '../src/components/browse/music/MusicBrowse';
 import MusicAlbumDialog from '../src/components/browse/music/MusicAlbumDialog';
 import MusicDownloadsDialog from '../src/components/browse/music/MusicDownloadsDialog';
 import { albumQuery } from '../src/components/browse/music/SoulseekSearchDialog';
@@ -330,4 +331,22 @@ it('an empty search naming the artist can be tried again without the name', asyn
   // Nothing to drop, or too little left to search.
   expect(withoutArtist('Beauty Behind the Madness', ['The Weeknd'])).toBeNull();
   expect(withoutArtist('SZA SOS', ['SZA'])).toBeNull();
+});
+
+it('queues just the chart song by track id without opening its album', async () => {
+  const onAlbum = vi.fn();
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, music_directories: ['C:/Music'], soulseek_username: 'me', soulseek_password: 'pw' } }));
+  vi.mocked(invoke).mockImplementation(async cmd => {
+    if (cmd === 'music_catalog') return { results: LOOKUP.results.map(r => ({ ...r, trackId: r.trackName === 'Airbag' ? 123 : 456 })) };
+    if (cmd === 'slsk_connect' || cmd === 'slsk_status') return { state: 'online', username: 'me', message: '' };
+    if (cmd === 'slsk_jobs') return [];
+    if (cmd === 'slsk_download_song') return { id: 'job', kind: 'song', album: 'Airbag', artist: 'Radiohead', state: 'searching' };
+  });
+  render(<SongRow activeMusic={new Set()} song={{ id: '123', rank: 1, title: 'Airbag', artist: 'Radiohead', cover: null, albumId: '1097861387' }} onAlbum={onAlbum} />);
+  const btn = screen.getByRole('button', { name: 'Download Airbag' });
+  await act(async () => fireEvent.click(btn));
+  expect(onAlbum).not.toHaveBeenCalled();
+  expect(vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'slsk_download_song')?.[1]).toMatchObject({ request: { title: 'Airbag', track: 1, disc: 1 } });
+  act(() => useLibraryStore.setState(s => ({ activeProfile: { ...s.activeProfile!, role: 'user', download_mask: 1 } })));
+  expect(screen.queryByRole('button', { name: 'Download Airbag' })).toBeNull();
 });
