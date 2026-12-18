@@ -50,7 +50,7 @@ import {
   syncAudioFilters,
   toggleFullscreen,
 } from '../../services/player';
-import { parseMediaInfo, parseSegments } from '../../services/mediainfo';
+import { parseMediaInfo, parseSegments, resolutionLabel } from '../../services/mediainfo';
 import { setSegments, subtitleUsedByAnotherTitle } from '../../services/db';
 import { cancelFrames, coarseToFine, extractFrames } from '../../services/frames';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -280,10 +280,9 @@ function Scrubber({
   const inSegment = preview != null ? bands.find((s) => previewTime >= s.start && previewTime < s.end) : undefined;
   const label = inSegment ? SEGMENT_NAMES[inSegment.kind] : chapter?.title;
   const thumb = preview != null ? thumbAt(previewTime) : null;
-  // Keep the preview inside the window.
-  const width = ref.current?.getBoundingClientRect().width ?? 1;
-  const half = (thumb ? 128 : 40) / width;
-  const left = preview != null ? Math.min(1 - half, Math.max(half, preview)) : 0;
+  // Clamp the centre, never the preview width. Absolute auto-width boxes
+  // otherwise shrink as the space to the right of the pointer runs out.
+  const half = thumb || label ? '8rem' : '3rem';
 
   return (
     <div
@@ -338,11 +337,12 @@ function Scrubber({
         />
       </div>
       {preview != null && duration > 0 && (
-        <div className="pointer-events-none absolute bottom-7 flex -translate-x-1/2 flex-col items-center gap-1" style={{ left: `${left * 100}%` }}>
+        <div className="pointer-events-none absolute bottom-7 flex w-64 max-w-full -translate-x-1/2 flex-col items-center gap-1"
+          style={{ left: `clamp(min(50%, ${half}), ${preview * 100}%, max(50%, 100% - ${half}))` }}>
           {thumb && (
-            <img src={thumb} alt="" className="aspect-video w-64 rounded-sm bg-black object-cover shadow-2xl ring-2 ring-white/90" />
+            <img src={thumb} alt="" className="aspect-video w-full rounded-sm bg-black object-cover shadow-2xl ring-2 ring-white/90" />
           )}
-          {label && <div className="max-w-64 truncate text-sm font-semibold text-white drop-shadow">{label}</div>}
+          {label && <div className="max-w-full truncate text-sm font-semibold text-white drop-shadow">{label}</div>}
           <div className="rounded bg-black/85 px-2 py-1 text-sm font-semibold tabular-nums text-white">{formatClock(previewTime)}</div>
         </div>
       )}
@@ -950,10 +950,13 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const sleepLeft = useCountdown(sleepTimer?.mode === 'minutes' ? sleepTimer.endsAt : null);
   const row = usePlayingRow(session);
   const segments = useMemo(() => parseSegments(row?.segments), [row?.segments]);
-  const chapters = useMemo(
-    () => (liveChapters.length ? liveChapters : (parseMediaInfo(row?.media_info)?.chapters ?? [])),
-    [liveChapters, row?.media_info],
-  );
+  const info = useMemo(() => parseMediaInfo(row?.media_info), [row?.media_info]);
+  const chapters = useMemo(() => liveChapters.length ? liveChapters : info?.chapters ?? [], [liveChapters, info]);
+  const video = tracks.find(t => t.type === 'video' && t.selected && !t.image);
+  const width = video?.['demux-w'] || info?.width || 0;
+  const height = video?.['demux-h'] || info?.height || 0;
+  const quality = width >= 7000 || height >= 4000 ? '8K'
+    : height === 1440 ? '1440p' : resolutionLabel(width, height) ?? row?.resolution;
   const [visible, setVisible] = useState(true);
   const [panel, setPanel] = useState<Panel>(null);
   // Using a TV remote, keyboard or gamepad: Skip Intro and Next Episode take focus when they appear.
@@ -1292,9 +1295,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                 {sleepTimer.mode === 'minutes' ? `Sleep in ${formatClock(sleepLeft)}` : `Stopping after this ${session.target.type === 'episode' ? 'episode' : 'movie'}`}
               </button>
             )}
-            {isHdr && (
-              <span className="rounded-[3px] border border-white/50 px-1.5 py-[1px] text-xs font-semibold tracking-wide">HDR</span>
-            )}
+            {[quality === 'HD' ? '1080p' : quality, isHdr && 'HDR'].map(badge => badge && (
+              <span key={badge} className="rounded-[3px] border border-white/50 px-1.5 py-[1px] text-xs font-semibold tracking-wide">{badge}</span>
+            ))}
             <button
               type="button"
               onClick={() => useLibraryStore.getState().setCastPicker({ target: session.target, start: time })}

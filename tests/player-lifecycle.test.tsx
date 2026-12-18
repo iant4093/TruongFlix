@@ -173,3 +173,19 @@ it('keeps the latest seek visible through stale time updates and releases a fail
   act(() => vi.advanceTimersByTime(3100));
   expect(slider.getAttribute('aria-valuenow')).toBe('32');
 });
+
+it('shows active video resolution beside HDR and falls back to the indexed file', () => {
+  useLibraryStore.setState({
+    playerMini: false,
+    movies: [{ ...movie, resolution: 'HD' }],
+    playerState: { loaded: true, time: 5, duration: 100, gamma: 'pq' } as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  expect(screen.getByText('1080p')).toBeTruthy();
+  act(() => useLibraryStore.setState({ playerTracks: [
+    { id: 1, type: 'video', selected: true, 'demux-w': 3840, 'demux-h': 1600 },
+  ] }));
+  expect(screen.queryByText('1080p')).toBeNull();
+  expect(screen.getByText('4K')).toBeTruthy();
+  expect(screen.getByText('HDR')).toBeTruthy();
+});

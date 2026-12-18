@@ -49,6 +49,24 @@ describe('the page over the video at playback start', () => {
     vi.useRealTimers();
   });
 
+  it('keeps the library covered until the macOS fullscreen exit settles', async () => {
+    const platform = await import('../src/lib/platform');
+    const mac = vi.spyOn(platform, 'IS_MAC', 'get').mockReturnValue(true);
+    try {
+      await playBuiltin(target);
+      await toggleFullscreen();
+      resizeSettle.end();
+      await closeBuiltin();
+      expect(document.documentElement.classList.contains('player-restoring')).toBe(true);
+      expect(fullscreenCalls.slice(-2)).toEqual([true, false]);
+      resizeSettle.end();
+      expect(document.documentElement.classList.contains('player-restoring')).toBe(false);
+    } finally {
+      resizeSettle.end();
+      mac.mockRestore();
+    }
+  });
+
   it('stays opaque until the video’s first frame is on screen', async () => {
     await playBuiltin(target);
     expect(invoke).toHaveBeenCalledWith('player_open', expect.anything());

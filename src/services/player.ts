@@ -975,6 +975,18 @@ function finishSession(reload = true, deferFullscreen = false) {
   stopOutputWatch();
   store.setPlayerPrompt(null);
   store.setPlayerMini(false);
+  // macOS returns to the original Space asynchronously. Cover the library
+  // before React restores it and keep the cover until the window settles.
+  if (IS_MAC && enteredFullscreen) {
+    document.documentElement.classList.add('player-restoring');
+    resizeSettle.begin();
+    const unsubscribe = resizeSettle.subscribe(() => {
+      if (resizeSettle.settling()) return;
+      unsubscribe();
+      document.documentElement.classList.remove('player-restoring');
+    });
+    leavePlayerFullscreen();
+  }
   setVideoSurface(false);
   store.setPlayerSession(null);
   store.setPlayerState(null);

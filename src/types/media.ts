@@ -690,6 +690,8 @@ export interface PlayerTrack {
   codec?: string;
   'codec-desc'?: string;
   'demux-channel-count'?: number;
+  'demux-w'?: number;
+  'demux-h'?: number;
   'audio-channels'?: number;
   default?: boolean;
   forced?: boolean;
