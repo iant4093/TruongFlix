@@ -25,19 +25,22 @@ export default function ExploreFilters({ searching, kind, filters, setFilters, l
 }) {
   const [draft, edit] = useState<CatalogFilters | null>(null);
   const [rating, setRating] = useState('');
-  const scores = [
-    { value: '', label: 'Any critic score' },
-    ...[60, 75, 90].map(n => ({ value: 'rt:' + n, label: 'Rotten Tomatoes ≥ ' + n + '%' })),
-    ...[60, 75, 90].map(n => ({ value: 'metacritic:' + n, label: 'Metacritic ≥ ' + n })),
-    ...(kind === 'movie' ? [3, 3.5, 4, 4.5].map(n => ({ value: 'letterboxd:' + n, label: 'Letterboxd ≥ ' + n })) : []),
+  const sources = [
+    { key: 'rt', name: 'Rotten Tomatoes', levels: [60, 75, 90], unit: '%' },
+    { key: 'metacritic', name: 'Metacritic', levels: [60, 75, 90], unit: '' },
+    ...(kind === 'movie' ? [{ key: 'letterboxd', name: 'Letterboxd', levels: [3, 3.5, 4, 4.5], unit: ' ★' }] : []),
   ];
-  const chips: [string | undefined, keyof CatalogFilters | 'score'][] = [
+  const without = (value: string, key: string) => value.split(',').filter(v => v && !v.startsWith(key + ':'));
+  const chips: [string | undefined, keyof CatalogFilters | 'score', string?][] = [
     [filters.genre, 'genre'], [filters.year?.toString(), 'year'],
     [languages.find(l => l.value && l.value === filters.language)?.label, 'language'],
     [filters.rating ? 'TMDB ≥ ' + filters.rating : undefined, 'rating'],
     [filters.limited ? 'Limited series' : undefined, 'limited'],
-    [scores.find(s => s.value && s.value === score)?.label, 'score'],
   ];
+  for (const { key, name, unit } of sources) {
+    const value = score?.split(',').find(v => v.startsWith(key + ':'));
+    if (value) chips.push([name + ' ≥ ' + value.split(':')[1] + unit, 'score', key]);
+  }
   const active = chips.filter(([label]) => label);
   const apply = (values: CatalogFilters, critic: string) => {
     const next = Object.fromEntries(Object.entries(values).filter(([, v]) => !!v));
@@ -59,9 +62,9 @@ export default function ExploreFilters({ searching, kind, filters, setFilters, l
       </button>
     </div>
     {!!active.length && <div className="tf-enter flex flex-wrap items-center gap-2">
-      {active.map(([label, field]) => <button type="button" key={field} aria-label={'Remove ' + label}
+      {active.map(([label, field, source]) => <button type="button" key={source ?? field} aria-label={'Remove ' + label}
         className="inline-flex items-center gap-2 rounded-full border border-white/20 px-3 py-1 text-xs hover:bg-white/10"
-        onClick={() => field === 'score' ? setScore('') : apply({ ...filters, [field]: undefined }, score ?? '')}>
+        onClick={() => field === 'score' ? setScore(without(score ?? '', source!).join(',')) : apply({ ...filters, [field]: undefined }, score ?? '')}>
         {label}{searching && field === 'limited' && ' (paused)'}<X size={13} />
       </button>)}
       <button type="button" className="px-2 py-1 text-sm text-white/65 hover:text-white" onClick={() => apply({}, '')}>Clear filters</button>
@@ -88,7 +91,25 @@ export default function ExploreFilters({ searching, kind, filters, setFilters, l
             <button key={n} className={pill((draft.rating ?? 0) === n)} aria-pressed={(draft.rating ?? 0) === n}
               onClick={() => edit({ ...draft, rating: n })}>{n ? n + '+' : 'Any'}</button>)}</div>
         </fieldset>
-        {score !== undefined && <Dropdown ariaLabel="Minimum critic score" value={rating} onChange={setRating} options={scores} />}
+        {score !== undefined && <fieldset>
+          <legend className="mb-3 font-semibold">Minimum scores</legend>
+          <div className="space-y-3">
+            {sources.map(({ key, name, levels, unit }) => {
+              const chosen = rating.split(',').find(v => v.startsWith(key + ':'));
+              return <div key={key} className="flex flex-wrap items-center gap-2">
+                <span className="w-36 text-sm text-nf-secondary">{name}</span>
+                {[0, ...levels].map(n => {
+                  const selected = n ? chosen === key + ':' + n : !chosen;
+                  return <button key={n} type="button" aria-pressed={selected} className={pill(selected)}
+                    aria-label={name + (n ? ' ≥ ' + n + unit : ' any score')}
+                    onClick={() => setRating([...without(rating, key), ...(n ? [key + ':' + n] : [])].join(','))}>
+                    {n ? n + unit : 'Any'}
+                  </button>;
+                })}
+              </div>;
+            })}
+          </div>
+        </fieldset>}
       </div>
     </Dialog>}
   </div>;

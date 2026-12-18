@@ -6,13 +6,8 @@ export default function CriticScores({ rt, metacritic, letterboxd, size = 'sm' }
   const metaColor = metacritic == null ? '' : metacritic >= 61 ? 'bg-[#00ce7a] text-black' : metacritic >= 40 ? 'bg-[#ffbd3f] text-black' : 'bg-[#ff6874] text-black';
   return (
     <span className={`inline-flex items-center gap-2.5 font-semibold ${text}`}>
-      {letterboxd != null && <span className="inline-flex items-center gap-1.5" title={`Letterboxd · ${letterboxd}/5`}>
-        <span className="flex -space-x-0.5" aria-hidden>{['#ff8000', '#00e054', '#40bcf4'].map(color =>
-          <span key={color} className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />)}</span>
-        <span aria-label="Letterboxd">{letterboxd.toFixed(2)}</span>
-      </span>}
       {rt != null && (
-        <span className="inline-flex items-center gap-1" title={`Rotten Tomatoes: ${rt}% of critics`}>
+        <span className="tf-logo-in inline-flex items-center gap-1" title={`Rotten Tomatoes: ${rt}% of critics`}>
           {rt >= 60 ? (
             <svg viewBox="0 0 24 24" className={icon} aria-hidden>
               <path d="M12 7c5 0 9 3.2 9 7.6S17.2 22 12 22 3 19.4 3 14.6 7 7 12 7z" fill="#FA320A" />
@@ -28,11 +23,16 @@ export default function CriticScores({ rt, metacritic, letterboxd, size = 'sm' }
         </span>
       )}
       {metacritic != null && (
-        <span className="inline-flex items-center gap-1" title={`Metacritic: ${metacritic}/100`}>
+        <span className="tf-logo-in inline-flex items-center gap-1" title={`Metacritic: ${metacritic}/100`}>
           <span className={`inline-flex min-w-[1.6em] items-center justify-center rounded-[3px] px-1 font-bold leading-tight ${metaColor}`}>{metacritic}</span>
           <span className="sr-only">Metacritic</span>
         </span>
       )}
+      {letterboxd != null && <span className="tf-logo-in inline-flex items-center gap-1.5" title={`Letterboxd · ${letterboxd}/5`}>
+        <span className="flex -space-x-0.5" aria-hidden>{['#ff8000', '#00e054', '#40bcf4'].map(color =>
+          <span key={color} className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />)}</span>
+        <span aria-label="Letterboxd">{letterboxd.toFixed(2)}</span>
+      </span>}
     </span>
   );
 }

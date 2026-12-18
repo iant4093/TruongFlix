@@ -181,19 +181,42 @@ it('filters Explore by Letterboxd without paging through the catalog or treating
   const { getWikidataId } = await import('../src/services/tmdb');
   vi.mocked(getWikidataId).mockImplementation(async (_, id) => 'Q' + id);
   vi.mocked(invoke).mockImplementation(async (command, args) => command === 'public_scores' ?
-    { letterboxd: (args as { tmdb: number }).tmdb === 753 ? 4.1 : null } : null);
+    { rt: 88, letterboxd: (args as { tmdb: number }).tmdb === 753 ? 4.1 : null } : null);
   vi.mocked(getCatalog).mockResolvedValue({ items: [title(753), title(754)], pages: 12 });
   render(<Discover />);
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 754' });
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Minimum critic score' }));
-  fireEvent.click(screen.getByRole('option', { name: 'Letterboxd ≥ 4' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Letterboxd ≥ 4 ★' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rotten Tomatoes ≥ 75%' }));
   fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
   await screen.findByText('1 with no available score');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove Rotten Tomatoes ≥ 75%' }));
   expect(screen.queryByRole('button', { name: 'View Title 754' })).toBeNull();
   expect(screen.getByRole('button', { name: 'View Title 753' })).toBeTruthy();
   expect(getCatalog).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
   expect(screen.getByRole('button', { name: 'View Title 754' })).toBeTruthy();
+});
+
+it('shares hover and detail requests and keeps good ratings through a failed refresh', async () => {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { getWikidataId } = await import('../src/services/tmdb');
+  const { warmScores, usePublicScores } = await import('../src/hooks/usePublicScores');
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  vi.mocked(getWikidataId).mockResolvedValue('Q123');
+  vi.mocked(invoke).mockResolvedValueOnce({ rt: 90, metacritic: 78, letterboxd: 4.1 }).mockRejectedValueOnce(new Error('offline'));
+  function Badge() {
+    return <span>{usePublicScores('movie', 8198)?.letterboxd}</span>;
+  }
+  warmScores('movie', 8198);
+  const first = render(<Badge />);
+  await screen.findByText('4.1');
+  first.unmount();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(now + 13 * 3600_000);
+  await act(async () => { render(<Badge />); });
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('4.1')).toBeTruthy();
 });

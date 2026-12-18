@@ -1,3 +1,4 @@
+import { warmScores } from '../../hooks/usePublicScores';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { Clock, Download } from 'lucide-react';
 import type { ContinueEntry, MediaItem } from '../../types/media';
@@ -20,7 +21,10 @@ export function useHoverIntent(build: () => Omit<HoverState, 'rect'>) {
     setHover({ ...build(), rect });
   }, [build, setHover]);
   // Scroll/reloads can dismiss a preview without a new mouseenter on the underlying card.
-  return useHoverIntentCore(open, () => !!useLibraryStore.getState().hover);
+  return useHoverIntentCore(open, () => !!useLibraryStore.getState().hover, () => {
+    const { item } = build();
+    warmScores(item.kind, item.tmdbId);
+  });
 }
 
 /** Small ClearLogo (or title) overlaid on 16:9 boxart, like Netflix title treatments. */

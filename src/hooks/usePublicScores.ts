@@ -5,19 +5,21 @@ import { useLibraryStore } from '../store/useLibraryStore';
 
 type Kind = SearchResult['kind'];
 type Scores = { rt: number | null; metacritic: number | null; letterboxd: number | null };
-const cache = new Map<string, { time: number; scores: Scores | null }>();
+const cache = new Map<string, { time: number; retry?: number; scores: Scores | null }>();
 const pending = new Map<string, Promise<Scores | null>>();
 // Only bounded, public numeric scores are reusable between launches.
 const storageKey = 'tf:public-scores:v1';
-const freshFor = 6 * 3600_000;
+const maxAge = 7 * 86400_000;
+const complete = (kind: Kind, scores: Scores) =>
+  scores.rt != null && scores.metacritic != null && (kind === 'tv' || scores.letterboxd != null);
 let flush: ReturnType<typeof setTimeout> | undefined;
 try {
   for (const [id, entry] of JSON.parse(localStorage.getItem(storageKey) ?? '[]').slice(-500)) {
     const age = Date.now() - entry.time;
-    if (!/^(movie|tv):\d+$/.test(id) || age < 0 || age >= freshFor || !entry.scores) continue;
+    if (!/^(movie|tv):\d+$/.test(id) || age < 0 || age >= maxAge || !entry.scores) continue;
     const { rt, metacritic, letterboxd } = entry.scores;
     if ([rt, metacritic, letterboxd].every(n => n === null || (Number.isFinite(n) && n >= 0 && n <= 100)) && (letterboxd === null || letterboxd <= 5))
-      cache.set(id, entry);
+      cache.set(id, { ...entry, retry: Math.min(entry.retry ?? 0, entry.time + 12 * 3600_000) });
   }
 } catch { /* Storage is optional. */ }
 
@@ -26,7 +28,7 @@ const identity = (kind: Kind, id: number) => kind + ':' + id;
 function lookup(kind: Kind, id: number) {
   const key = identity(kind, id);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.time < (hit.scores ? freshFor : 300_000)) return Promise.resolve(hit.scores);
+  if (hit && Date.now() < (hit.retry ?? 0) && Date.now() - hit.time < maxAge) return Promise.resolve(hit.scores);
   const existing = pending.get(key);
   if (existing) return existing;
   const task = Promise.resolve().then(async () => {
@@ -34,19 +36,35 @@ function lookup(kind: Kind, id: number) {
     if (!entity || !useLibraryStore.getState().settings.public_scores) return null;
     return invoke<Scores | null>('public_scores', { entity, tmdb: id, movie: kind === 'movie' });
   }).catch(() => null).then(scores => {
-    cache.set(key, { time: Date.now(), scores });
+    const now = Date.now();
+    const old = hit && now - hit.time < maxAge ? hit.scores : null;
+    const full = scores && complete(kind, scores);
+    const any = scores && Object.values(scores).some(n => n != null);
+    // A partial response must not erase a still-usable score or extend its lifetime.
+    const merged = any || old ? {
+      rt: scores?.rt ?? old?.rt ?? null,
+      metacritic: scores?.metacritic ?? old?.metacritic ?? null,
+      letterboxd: scores?.letterboxd ?? old?.letterboxd ?? null,
+    } : null;
+    const retry = now + (full ? 720 : any ? 30 : 5) * 60_000;
+    cache.delete(key);
+    cache.set(key, { time: old && !full ? hit!.time : now, retry, scores: merged });
     if (cache.size > 500) cache.delete(cache.keys().next().value!);
-    if (scores && !flush) {
+    if (merged && !flush) {
       flush = setTimeout(() => {
         flush = undefined;
         try { localStorage.setItem(storageKey, JSON.stringify([...cache].filter(([, row]) => row.scores))); } catch { /* Optional. */ }
       }, 900);
     }
     pending.delete(key);
-    return scores;
+    return merged;
   });
   pending.set(key, task);
   return task;
+}
+
+export function warmScores(kind: Kind, id: number | null) {
+  if (id && id > 0 && useLibraryStore.getState().settings.public_scores) void lookup(kind, id);
 }
 
 export function usePublicScores(kind: Kind, id: number | null) {
@@ -55,15 +73,13 @@ export function usePublicScores(kind: Kind, id: number | null) {
   useEffect(() => {
     if (!enabled || !id || id <= 0) return;
     let alive = true;
-    const timer = setTimeout(() => {
-      void lookup(kind, id).then(scores => { if (alive) setResult({ key: identity(kind, id), scores }); });
-    }, 250);
-    return () => { alive = false; clearTimeout(timer); };
+    void lookup(kind, id).then(scores => { if (alive) setResult({ key: identity(kind, id), scores }); });
+    return () => { alive = false; };
   }, [enabled, kind, id]);
   if (!enabled || !id) return null;
   const key = identity(kind, id);
   const cached = cache.get(key);
-  if (cached && Date.now() - cached.time < freshFor) return cached.scores;
+  if (cached && Date.now() - cached.time < maxAge) return cached.scores;
   return result?.key === key ? result.scores : null;
 }
 
@@ -91,14 +107,18 @@ export function useScoreFilter(items: SearchResult[], filter: string) {
     return () => { alive = false; clearTimeout(timer); };
   }, [items, active]);
   if (!active) return { matches: items, checking: false, missing: 0 };
-  const [metric, min] = filter.split(':');
+  const criteria = filter.split(',').map(pair => pair.split(':'));
   let checking = false, missing = 0;
   const matches = items.filter(item => {
     const key = identity(item.kind, item.id);
     if (!results.has(key)) { checking = true; return false; }
-    const score = results.get(key)?.[metric as keyof Scores];
-    if (score == null) { missing++; return false; }
-    return score >= Number(min);
+    const scores = results.get(key);
+    for (const [metric, min] of criteria) {
+      const score = scores?.[metric as keyof Scores];
+      if (score == null) { missing++; return false; }
+      if (score < Number(min)) return false;
+    }
+    return true;
   });
   return { matches, checking, missing };
 }

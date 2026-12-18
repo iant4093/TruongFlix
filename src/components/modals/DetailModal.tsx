@@ -452,7 +452,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
       {/* Two-column body */}
       <div className="grid grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
         <div className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-h-6">
             <ImdbRating rating={item.imdbRating} votes={item.imdbVotes} imdbId={item.imdbId} showVotes size="md" />
             <CriticScores rt={item.rtScore ?? publicScores?.rt ?? null} metacritic={item.metacritic ?? publicScores?.metacritic ?? null} letterboxd={publicScores?.letterboxd} size="md" />
           </div>

@@ -19,7 +19,10 @@ const navHeight = () => Math.max(68, document.querySelector('[data-media-tabs]')
 
 /** A moving carousel or scrolling page can bring a card under a stationary
  * cursor. Only start a pointer preview on movement over a settled card. */
-export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () => boolean) {
+export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () => boolean, warm?: () => void) {
+  const prepare = useRef(warm);
+  prepare.current = warm;
+  const early = useRef<number>();
   const ref = useRef<HTMLDivElement>(null);
   const timer = useRef<number | null>(null);
   const openRef = useRef(open);
@@ -29,6 +32,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
   const onWheel = useContext(RowWheel);
 
   const cancel = useCallback(function clearIntent() {
+    window.clearTimeout(early.current);
     if (timer.current == null) return;
     window.clearTimeout(timer.current);
     timer.current = null;
@@ -42,6 +46,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
     if (!el || el.closest('[inert]')) return;
     const first = el.getBoundingClientRect();
     // Listen only while a pointer preview is pending, even on a large grid.
+    early.current = window.setTimeout(() => prepare.current?.(), 150);
     window.addEventListener('wheel', cancel, { passive: true, capture: true });
     window.addEventListener('scroll', cancel, { passive: true, capture: true });
     timer.current = window.setTimeout(() => {
@@ -79,6 +84,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
         }, 80);
       }, delay);
     };
+    early.current = window.setTimeout(() => prepare.current?.(), 180);
     settle(FOCUS_HOVER_DELAY_MS);
   }, [cancel, onWheel]);
 
@@ -149,7 +155,7 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
 
   const layout = useMemo(() => {
     const vw = window.innerWidth;
-    const width = Math.min(rect.width * HOVER_SCALE, vw - 16);
+    const width = Math.min(Math.max(280, rect.width * HOVER_SCALE), vw - 16);
     const imgH = (width * 9) / 16;
     const center = rect.left + rect.width / 2;
     let left = center - width / 2;

@@ -1,3 +1,4 @@
+import { usePublicScores } from '../../hooks/usePublicScores';
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { Check, Clock, Download, Play, Plus } from 'lucide-react';
@@ -81,6 +82,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
   const liveItem = useLibraryStore((s) => s.items.find((i) => i.key === hover.item.key));
   const item = liveItem ?? hover.item;
+  const scores = usePublicScores(item.kind, item.tmdbId);
   const torrent = useItemTorrent(item);
   const blockingDownload = useLibraryStore((s) => {
     const target = playTargetFor(item, s.episodesBySeries, s.blockedDownloads);
@@ -154,7 +156,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
         <ImdbRating rating={item.imdbRating} />
-        <CriticScores rt={item.rtScore} metacritic={item.metacritic} />
+        <CriticScores rt={item.rtScore ?? scores?.rt ?? null} metacritic={item.metacritic ?? scores?.metacritic ?? null} letterboxd={scores?.letterboxd} />
         <MaturityRating rating={item.certification} />
         {meta && <span className="text-nf-secondary">{meta}</span>}
       </div>
