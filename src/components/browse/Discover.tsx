@@ -1,3 +1,4 @@
+import type { TorrentMode } from '../../types/media';
 import { titleMatches } from '../../lib/titleMatches';
 import { useScoreFilter } from '../../hooks/usePublicScores';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -122,7 +123,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const perPage = useItemsPerRow();
   const resume = useMemo(() => home ? continueWatching(items, episodes, blocked).map(entry => ({ item: entry.item, entry })) : [], [home, items, episodes, blocked]);
   const { savedTitles, isSaved, saving, savedError, toggleSave } = useMyList(profileId, savedRetry);
-  const [selected, setSelected] = useState<BrowseEntry | null>(null);
+  const [selected, setSelected] = useState<(BrowseEntry & { quick?: TorrentMode }) | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
   const sentinel = useRef<HTMLDivElement>(null);
   const canDiscover = !!settings.tmdb_api_key;
@@ -182,6 +183,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const selectedRow = home && selected ? discovery.rows.find(row => row.items.some(item => titleKey(item) === titleKey(selected.item))) : undefined;
   const firstLoad = visibleFeed && loading && !data.length && !other.length;
   const cardActions = useMemo<CatalogCardActions>(() => ({
+    onQuick: (item, quick) => setSelected({ item, quick }),
     onOpen: (item, episode) => setSelected({ item, episode }),
     onSave: savedTitles && !saving ? toggleSave : undefined,
   }), [savedTitles, saving, toggleSave]);
@@ -276,7 +278,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
       </motion.div>
     </section>
     </>}
-    {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialEpisode={selected.episode} suspended={sourceOpen}
+    {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialAction={selected.quick} initialEpisode={selected.episode} suspended={sourceOpen}
       save={{ isSaved: (selection) => isSaved(selected.item, selection), pending: savedTitles === null || saving, onToggle: (item, selection) => void toggleSave(item, selection) }}
       onClose={() => setSelected(null)} onSource={() => setSourceOpen(true)} />}
     {admin && sourceOpen && <SourceSettings onClose={() => setSourceOpen(false)} />}

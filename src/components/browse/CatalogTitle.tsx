@@ -34,8 +34,9 @@ import { errorMessage } from '../../lib/errors';
 import { focusAndReveal, reveal } from '../../lib/scroll';
 import Spinner from '../common/Spinner';
 
-export default function CatalogTitle({ item, reason, initialEpisode, onClose, onSource, suspended = false, save }: {
+export default function CatalogTitle({ item, reason, initialAction, initialEpisode, onClose, onSource, suspended = false, save }: {
   item: SearchResult;
+  initialAction?: TorrentMode;
   initialEpisode?: BrowseEpisodeSelection;
   reason?: string;
   onClose: () => void;
@@ -73,7 +74,8 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   const [always, setAlways] = useState(() => {
     try { return localStorage.getItem(preference) === 'true'; } catch { return false; }
   });
-  const [pickerOpen, setPickerOpen] = useState(admin && always);
+  const requested = useRef(initialAction);
+  const [pickerOpen, setPickerOpen] = useState(admin && always && !initialAction);
   const [quality, setQuality] = useState<Quality>('Auto');
   const [whole, setWhole] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -143,6 +145,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   }, [busy, error, verification]);
   const pendingSetup = useRef<{ mode: TorrentMode; scope: BrowseScope; quality: Quality } | null>(null);
   const run = async (mode: TorrentMode, subject: BrowseScope, q: Quality, release?: SourceRelease) => {
+    requested.current = undefined;
     if (controller.current) return;
     clear();
     search.cancel();
@@ -220,6 +223,19 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   const transfers = () => { onClose(); useLibraryStore.getState().setDownloadsOpen(true); };
   const resume = !!local.target && local.target.startTime > 0;
   const inLibrary = !!local.target && !local.cached && !local.download;
+  // Consume an explicit hover action once, after resolving the same selection as the dialog.
+  useEffect(() => {
+    const mode = requested.current;
+    if (!mode) return;
+    if (pickedSeason != null || pickedEpisode != null || suspended || pickerOpen || busy || detailError || seasonError) {
+      requested.current = undefined;
+      return;
+    }
+    if (library.checking || !ready) return;
+    requested.current = undefined;
+    if (local.download || (mode === 'download' && (!allowed || inLibrary))) return;
+    void run(mode, scope, 'Auto');
+  });
   const missing = entries.filter(e => {
     const copy = library.episode(season, e.episode_number);
     return !copy.target || copy.cached;
@@ -312,7 +328,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
       </div>
       <div className="grid gap-6 md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] md:gap-8">
         <div className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-h-6">
             <ImdbRating rating={imdbRating} votes={imdbVotes} imdbId={detail?.imdbId} showVotes size="md" />
             {imdbRating == null && tmdbRating > 0 && <span className="inline-flex items-center gap-1.5"><Star className="h-3.5 w-3.5 fill-current text-amber-300" />{tmdbRating.toFixed(1)}<span className="text-xs text-nf-muted">TMDB</span></span>}
             <CriticScores rt={rtScore ?? publicScores?.rt ?? null} metacritic={metacritic ?? publicScores?.metacritic ?? null} letterboxd={publicScores?.letterboxd} size="md" />

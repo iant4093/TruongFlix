@@ -1,18 +1,27 @@
+import { canDownload } from '../../lib/downloadAccess';
+import { localDateKey } from '../../services/airdates';
+import { usePublicScores, warmScores } from '../../hooks/usePublicScores';
+import useCatalogRatings from '../../hooks/useCatalogRatings';
+import { formatRuntime } from '../../store/selectors';
+import ImdbRating from '../common/ImdbRating';
+import CriticScores from '../common/CriticScores';
+import MaturityRating from '../common/MaturityRating';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence } from 'framer-motion';
-import { Check, Info, Play, Plus } from 'lucide-react';
-import { resize, type SearchResult } from '../../services/tmdb';
+import { Check, Download, Info, Play, Plus } from 'lucide-react';
+import { getCatalogDetail, resize, type SearchResult } from '../../services/tmdb';
 import { playItem } from '../../services/player';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import useCatalogLogo from '../../hooks/useCatalogLogo';
-import type { BrowseEpisodeSelection } from '../../types/browse';
-import type { MediaItem } from '../../types/media';
+import type { CatalogDetail, BrowseEpisodeSelection } from '../../types/browse';
+import type { TorrentMode, MediaItem } from '../../types/media';
 import { FadeImage } from '../common/Artwork';
-import { HoverButton, HoverCardFrame, MoreInfoButton, useHoverIntentCore } from '../common/HoverCard';
+import { GenreDots, HoverButton, HoverCardFrame, MoreInfoButton, useHoverIntentCore } from '../common/HoverCard';
 import { CardTitleOverlay } from '../home/MediaCard';
 
 export interface CatalogCardActions {
+  onQuick?: (item: SearchResult, mode: TorrentMode) => void;
   onOpen: (item: SearchResult, selection?: BrowseEpisodeSelection) => void;
   onSave?: (item: SearchResult, selection?: BrowseEpisodeSelection) => void;
 }
@@ -38,7 +47,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
   const intent = useHoverIntentCore(rect => {
     setMounted(true);
     useLibraryStore.getState().setHover({ catalog: token, rect });
-  }, () => !!useLibraryStore.getState().hover);
+  }, () => !!useLibraryStore.getState().hover, () => warmScores(item.kind, item.id));
   const logo = useCatalogLogo(item, owned?.logo, intent.ref);
   const [failed, setFailed] = useState<string[]>([]);
   const image = [resize(owned?.backdrop, 'w780'), resize(item.backdrop, 'w780'), item.poster]
@@ -49,6 +58,9 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
       alt="" className="absolute inset-0 h-full w-full" />}
     <CardTitleOverlay key={item.title} item={{ title: item.title, logo }} />
   </>;
+  const allowed = useLibraryStore(s => canDownload(s.activeProfile, item.kind));
+  const quick = !inLibrary && actions.onQuick && !selection && (!item.releaseDate || item.releaseDate <= localDateKey());
+  const start = (mode: TorrentMode) => { close(); actions.onQuick?.(item, mode); };
   const playable = owned && inLibrary && !selection;
   const hover = useLibraryStore(s => s.hover && 'catalog' in s.hover && s.hover.catalog === token ? s.hover.rect : null);
   return <>
@@ -66,17 +78,49 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
         actions={<>
           {playable ? <HoverButton primary caption="Play" label="Play" onClick={() => { close(); void playItem(owned); }}>
             <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />
-          </HoverButton> : <HoverButton primary caption="Details" label="View title" onClick={open}><Info className="h-5 w-5" /></HoverButton>}
+          </HoverButton> : quick ? <>
+            <HoverButton primary caption="Play" label={item.kind === 'tv' ? 'Play first episode' : 'Play'} onClick={() => start('stream')}>
+              <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />
+            </HoverButton>
+            {allowed && <HoverButton label={item.kind === 'tv' ? 'Download first episode' : 'Download'} onClick={() => start('download')}>
+              <Download className="h-4 w-4" />
+            </HoverButton>}
+          </> : <HoverButton primary caption="Details" label="View title" onClick={open}><Info className="h-5 w-5" /></HoverButton>}
           <HoverButton label={saved ? 'Remove from My List' : 'Add to My List'} pressed={saved} disabled={!actions.onSave}
             onClick={() => actions.onSave?.(item, selection)}>
             {saved ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
           </HoverButton>
-          {playable && <MoreInfoButton onClick={open} />}
+          {(playable || quick) && <MoreInfoButton onClick={open} />}
         </>}>
         <p className="truncate text-sm font-semibold">{item.title}</p>
-        {meta && <p className="text-xs text-nf-secondary">{meta}</p>}
+        <PreviewInfo key={item.kind + item.id} item={item} owned={owned} meta={meta} />
         {inLibrary && <p className="text-xs text-nf-secondary">In Library</p>}
       </HoverCardFrame>}
     </AnimatePresence>, document.getElementById('app-shell') ?? document.body)}
   </>;
 });
+
+function PreviewInfo({ item, owned, meta }: { item: SearchResult; owned?: MediaItem; meta: string }) {
+  const [detail, setDetail] = useState<CatalogDetail>();
+  const scores = usePublicScores(item.kind, item.id);
+  const { imdbRating, rtScore, metacritic } = useCatalogRatings(detail?.imdbId, owned);
+  useEffect(() => {
+    let active = true;
+    void getCatalogDetail(item).then(value => { if (active) setDetail(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [item]);
+  const genres = detail?.genres ?? item.genres ?? [];
+  return <>
+    <div className="flex min-h-5 flex-wrap items-center gap-2 text-xs font-medium">
+      {imdbRating != null ? <ImdbRating rating={imdbRating} /> : item.voteAverage > 0 && <span>TMDB {item.voteAverage.toFixed(1)}</span>}
+      <CriticScores rt={rtScore ?? scores?.rt ?? null} metacritic={metacritic ?? scores?.metacritic ?? null} letterboxd={scores?.letterboxd} />
+    </div>
+    <div className="flex items-center gap-2 text-xs text-nf-secondary">
+      {item.year}
+      {detail?.certification && <MaturityRating rating={detail.certification} />}
+      {detail?.runtime ? formatRuntime(detail.runtime) : null}
+      {!item.year && !genres.length && !detail && meta}
+    </div>
+    <GenreDots genres={genres.slice(0, 3)} />
+  </>;
+}

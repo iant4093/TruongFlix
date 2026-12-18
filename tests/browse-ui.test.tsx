@@ -625,3 +625,11 @@ it('continues the requested episode download after connecting a source', async (
     mode: 'download', target: expect.objectContaining({ episode: 2 }), sourceUrl: 'https://source.example',
   })));
 });
+
+it.each(['stream', 'download'] as const)('runs a hover %s once after resolving the first episode', async mode => {
+  render(<CatalogTitle initialAction={mode} item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  await waitFor(() => expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({
+    mode, autoQuality: true, target: expect.objectContaining({ kind: 'episode', season: 1, episode: 1 }),
+  })));
+  expect(quickTorrent).toHaveBeenCalledTimes(1);
+});
