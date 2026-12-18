@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type Ref } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Info, Play } from 'lucide-react';
 import type { MediaItem } from '../../types/media';
 import CriticScores from '../common/CriticScores';
@@ -36,59 +36,54 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
       animate="animate"
       className="nf-billboard-copy" data-playing={trailerActive || undefined}
     >
-      {reason && !trailerActive && <div className="text-shadow flex min-w-0 items-center gap-2 text-sm font-semibold text-white/90">
-        <span aria-hidden className="h-4 w-1 shrink-0 rounded-full bg-nf-red" />
-        <span className="truncate">{reason}</span>
-      </div>}
-      {logoPending ? (
-        <>
-          <h1 className="sr-only">{item.title}</h1>
-          <div aria-hidden className="h-[100px]" />
-        </>
-      ) : logo ? (
-        <h1 className={`max-w-full self-start ${reserve ? 'flex h-[100px] items-end' : ''}`}>
-          {/* Faded in once it has loaded, rather than drawn in as it arrives. */}
-          <img
-            key={logo}
-            src={logo}
-            alt={item.title}
-            draggable={false}
-            onLoad={() => setLoadedLogo(logo)}
-            onError={() => setFailedLogo(logo)}
-            className={`max-h-[100px] max-w-full object-contain object-left drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)] transition-opacity duration-300 ${loadedLogo === logo ? 'opacity-100' : 'opacity-0'}`}
-          />
-        </h1>
-      ) : (
-        <div className={reserve ? 'flex h-[100px] items-end' : undefined}>
-          <h1 className="nf-billboard-title line-clamp-2 break-words">{item.title}</h1>
+      <div className="nf-billboard-heading flex min-w-0 flex-col gap-3">
+        {reason && <div aria-hidden={trailerActive} className="nf-billboard-reason text-shadow flex min-w-0 items-center gap-2 text-sm font-semibold text-white/90">
+          <span aria-hidden className="h-4 w-1 shrink-0 rounded-full bg-nf-red" />
+          <span className="truncate">{reason}</span>
+        </div>}
+        {logoPending ? (
+          <>
+            <h1 className="sr-only">{item.title}</h1>
+            <div aria-hidden className="h-[100px]" />
+          </>
+        ) : logo ? (
+          <h1 className={`max-w-full self-start ${reserve ? 'flex h-[100px] items-end' : ''}`}>
+            {/* Faded in once it has loaded, rather than drawn in as it arrives. */}
+            <img
+              key={logo}
+              src={logo}
+              alt={item.title}
+              draggable={false}
+              onLoad={() => setLoadedLogo(logo)}
+              onError={() => setFailedLogo(logo)}
+              className={`max-h-[100px] max-w-full object-contain object-left drop-shadow-[0_2px_12px_rgba(0,0,0,0.6)] transition-opacity duration-300 ${loadedLogo === logo ? 'opacity-100' : 'opacity-0'}`}
+            />
+          </h1>
+        ) : (
+          <div className={reserve ? 'flex h-[100px] items-end' : undefined}>
+            <h1 className="nf-billboard-title line-clamp-2 break-words">{item.title}</h1>
+          </div>
+        )}
+
+        <div className="text-shadow flex flex-wrap items-center gap-x-3 gap-y-1 text-[clamp(0.8rem,1vw,1rem)] font-medium">
+          <ImdbRating rating={item.imdbRating} size="md" />
+          <CriticScores rt={item.rtScore} metacritic={item.metacritic} size="md" />
+          {item.year && <span className="text-[#e5e5e5]">{item.year}</span>}
+          {item.kind === 'tv' && item.seasonCount > 0 && (
+            <span className="text-[#e5e5e5]">
+              {item.seasonCount} Season{item.seasonCount > 1 ? 's' : ''}
+            </span>
+          )}
+          {item.tech && <TechBadges tech={item.tech} showCodec={false} size="md" />}
+        </div>
+      </div>
+      {item.overview && (
+        <div className="nf-billboard-description" aria-hidden={trailerActive}>
+          <div className="min-h-0 overflow-hidden">
+            <p className="nf-billboard-overview mt-3">{item.overview}</p>
+          </div>
         </div>
       )}
-
-      <div className="text-shadow flex flex-wrap items-center gap-x-3 gap-y-1 text-[clamp(0.8rem,1vw,1rem)] font-medium">
-        <ImdbRating rating={item.imdbRating} size="md" />
-        <CriticScores rt={item.rtScore} metacritic={item.metacritic} size="md" />
-        {item.year && <span className="text-[#e5e5e5]">{item.year}</span>}
-        {item.kind === 'tv' && item.seasonCount > 0 && (
-          <span className="text-[#e5e5e5]">
-            {item.seasonCount} Season{item.seasonCount > 1 ? 's' : ''}
-          </span>
-        )}
-        {item.tech && <TechBadges tech={item.tech} showCodec={false} size="md" />}
-      </div>
-
-      <AnimatePresence initial={false}>
-        {item.overview && !trailerActive && (
-          <motion.p
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.6 }}
-            className="nf-billboard-overview"
-          >
-            {item.overview}
-          </motion.p>
-        )}
-      </AnimatePresence>
 
       <div className="mt-1 flex w-max items-center gap-3">
         {play && (

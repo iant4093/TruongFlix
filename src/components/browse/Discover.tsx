@@ -56,10 +56,11 @@ type ListFilter = 'all' | 'movie' | 'tv' | 'local' | 'music';
 
 function BrowseCatalog({ profileId }: { profileId: number }) {
   const kind = useLibraryStore(s => s.browseKind);
-  const myList = useLibraryStore(s => s.view === 'mylist');
+  const view = useLibraryStore(s => s.view);
   const [filter, setFilter] = useSectionState<ListFilter>('listFilter', 'all');
   const memory = useSection();
-  if (myList) return <section className="pt-24">
+  if (view !== 'browse' && view !== 'mylist') return null;
+  if (view === 'mylist') return <section className="pt-24">
     <div className="flex flex-wrap items-center justify-between gap-4 px-[4%]">
       <h1 className="text-3xl font-bold tracking-tight">My List</h1>
       <BrowseTabs<ListFilter> ariaLabel="Filter My List" value={filter} onChange={setFilter} options={[

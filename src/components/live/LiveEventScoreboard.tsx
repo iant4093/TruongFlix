@@ -7,7 +7,7 @@ export default function EventScoreboard({ event, compact = false }: { event: Spo
   const showScores = event.status !== 'upcoming' && !/cancel|postpon/i.test(event.detail);
   return (
     // `isolate`: the glows sit behind the team names but above this background.
-    <div className={`relative isolate flex items-center justify-center overflow-hidden bg-gradient-to-br from-white/5 to-black/50 ${compact ? 'h-20' : 'h-44'}`}>
+    <div className={`relative isolate flex items-center justify-center overflow-hidden ${compact ? 'h-20' : 'h-44 bg-gradient-to-br from-white/5 to-black/50'}`}>
       <div className="relative grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-6">
         {teams.map((team, index) => (
           <Fragment key={team.id}>

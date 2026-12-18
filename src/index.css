@@ -495,9 +495,23 @@ html.player-mode [data-hover-card] {
     background: linear-gradient(to bottom, rgba(0,0,0,.85), rgba(0,0,0,.52) 55%, transparent);
   }
 }
-.nf-billboard-copy[data-playing] { max-width: min(30%, 430px); }
-.nf-billboard-copy[data-playing] h1 img { max-height: 74px; }
-.nf-billboard-copy[data-playing] .nf-billboard-title { font-size: clamp(1.6rem, 2.7vw, 2.9rem); }
+/* Keep the same line breaks and button position throughout autoplay. The
+   collapsing track includes its own spacing so no flex gap snaps away. */
+.nf-billboard-heading { transform-origin: bottom left; }
+.nf-billboard-description { display: grid; grid-template-rows: 1fr; margin-top: -0.75rem; }
+.nf-billboard-copy[data-playing] .nf-billboard-heading { transform: scale(.82); }
+.nf-billboard-copy[data-playing] .nf-billboard-description { grid-template-rows: 0fr; }
+.nf-billboard-copy[data-playing] :is(.nf-billboard-description, .nf-billboard-reason) { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .nf-billboard-heading { transition: transform 420ms cubic-bezier(.25, .7, .25, 1); }
+  .nf-billboard-description { transition: grid-template-rows 420ms cubic-bezier(.25, .7, .25, 1), opacity 180ms 240ms; }
+  .nf-billboard-reason { transition: opacity 180ms 240ms; }
+  .nf-billboard-copy[data-playing] :is(.nf-billboard-description, .nf-billboard-reason) {
+    transition-delay: 120ms, 0ms;
+  }
+  .nf-billboard-copy[data-playing] .nf-billboard-reason { transition-delay: 0ms; }
+  .nf-billboard-copy[data-playing] .nf-billboard-heading { transition-delay: 120ms; }
+}
 @media (max-height: 800px) {
   .nf-billboard-copy h1 img, .nf-billboard-copy h1 { max-height: 74px; }
   .nf-billboard-copy .nf-billboard-overview { -webkit-line-clamp: 2; }

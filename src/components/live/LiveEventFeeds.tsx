@@ -51,9 +51,9 @@ export default function EventFeeds({
   return (
     <Modal title={event.name} onClose={onClose}>
       <p className="mb-2 text-sm text-nf-secondary">
-        {leagueLabel(event.league)} · {new Date(event.date).toLocaleString()}
+        {leagueLabel(event.league)} · {new Date(event.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
       </p>
-      <div className="mb-4 overflow-hidden rounded-lg border border-white/10">
+      <div className="mb-4 overflow-hidden rounded-lg border border-white/10 bg-gradient-to-br from-white/5 to-black/50">
         <EventScoreboard event={event} compact />
         <p className={`px-4 pb-3 text-center text-sm font-semibold ${event.status === 'live' ? 'text-red-400' : 'text-nf-secondary'}`}>
           {eventStatusLabel(event)}

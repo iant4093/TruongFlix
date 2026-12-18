@@ -81,25 +81,29 @@ export default function Downloads() {
     <p className="mb-3 text-sm text-nf-secondary">{count ? count + ' in progress' : 'No downloads in progress'}{paused ? ' · ' + paused + ' paused' : ''} · {rows.filter(r => r.done).length} complete</p>
     <div className="space-y-2">{rows.map(row => {
       const { key, icon: Icon, title, progress, done, status, video } = row;
+      const item = video && video.purpose !== 'game' && titles.get(video.mediaKind + ':' + video.tmdbId);
       const manage = !done && (admin || (!!profile && row.owner === profile.id)) && !video?.deletingFiles && video?.purpose !== 'game';
       const button = 'nf-circle-btn h-9 w-9 disabled:opacity-40';
       const playable = video && video.purpose !== 'game' && !video.deletingFiles && profile?.maturity === 'all'
         && (done || canStreamTorrent(video));
-      return <div key={key} className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto_5.5rem] items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
+      return <div key={key} className="relative grid grid-cols-[3.5rem_minmax(0,1fr)_auto_5.5rem] items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
         <div className={`relative grid w-14 shrink-0 place-items-center overflow-hidden rounded-md bg-white/[.07] text-white/75 ${video ? 'aspect-[2/3]' : 'aspect-square'}`}>
           <Icon size={21} />
           {row.cover && <img key={row.cover} className="absolute inset-0 h-full w-full object-cover" loading="lazy"
             src={row.cover} alt="" onError={event => { event.currentTarget.hidden = true; }} />}
         </div>
         <div className="min-w-0">
-          <p title={title} className="truncate font-semibold">{title}</p>
+          {item ? <button type="button" title={title} aria-label={'Open ' + title + ' in Library'}
+            className="block w-full truncate text-left font-semibold after:absolute after:inset-0 after:z-[1] after:rounded-xl hover:underline focus-visible:after:ring-2"
+            onClick={() => { close(); useLibraryStore.getState().openDetail(item.key); }}>{title}</button>
+            : <p title={title} className="truncate font-semibold">{title}</p>}
           {!done && <ProgressBar label={title} className="mt-2" value={progress} rounded animated />}
           <p className="mt-1.5 text-xs tabular-nums text-white/60">{[row.detail, row.total > 0 && (done ? formatBytes(row.total) : formatBytes(row.bytes) + ' of ' + formatBytes(row.total))].filter(Boolean).join(' · ')}</p>
         </div>
         <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap text-sm tabular-nums text-white/75">
           {done && <Check size={15} aria-hidden />}{status}{!done && progress > 0 && ' · ' + Math.floor(progress * 100) + '%'}
         </span>
-        <div className="flex flex-col items-center justify-center gap-2">
+        <div className="relative z-[2] flex flex-col items-center justify-center gap-2 empty:pointer-events-none">
           {playable && <button type="button" aria-label={'Play ' + title} className="nf-btn-play h-9 w-full justify-center rounded-full px-3 py-0 text-sm"
             onClick={() => { close(); void playTorrentByHash(video.infoHash); }}>
             <Play className="h-4 w-4 fill-current" />Play
