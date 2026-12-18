@@ -362,7 +362,11 @@ export function ensureVisible(el: HTMLElement) {
   else if (bottom > window.innerHeight - SCROLL_MARGIN) delta = Math.min(bottom - window.innerHeight + SCROLL_MARGIN, top - inset - 8);
   // At the top of the page, show the billboard rather than stopping just under the navbar.
   if (delta && window.scrollY + delta < window.innerHeight * 0.35 && delta < 0) delta = -window.scrollY;
-  if (delta) window.scrollTo({ top: window.scrollY + delta, behavior });
+  if (delta) {
+    const last = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const destination = Math.max(0, Math.min(last, window.scrollY + delta));
+    if (destination !== window.scrollY) window.scrollTo({ top: destination, behavior });
+  }
 }
 
 /** Should an arrow key on this element move focus, or does the element need it (text caret, sliders…)? */

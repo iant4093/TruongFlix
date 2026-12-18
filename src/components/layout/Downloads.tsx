@@ -85,33 +85,35 @@ export default function Downloads() {
       const button = 'nf-circle-btn h-9 w-9 disabled:opacity-40';
       const playable = video && video.purpose !== 'game' && !video.deletingFiles && profile?.maturity === 'all'
         && (done || canStreamTorrent(video));
-      return <div key={key} className="flex items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
+      return <div key={key} className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto_5.5rem] items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
         <div className={`relative grid w-14 shrink-0 place-items-center overflow-hidden rounded-md bg-white/[.07] text-white/75 ${video ? 'aspect-[2/3]' : 'aspect-square'}`}>
           <Icon size={21} />
           {row.cover && <img key={row.cover} className="absolute inset-0 h-full w-full object-cover" loading="lazy"
             src={row.cover} alt="" onError={event => { event.currentTarget.hidden = true; }} />}
         </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-3">
-            <p title={title} className="flex-1 truncate font-semibold">{title}</p>
-            <span className="flex items-center gap-1 text-sm tabular-nums text-white/75">{done && <Check size={14} />}{status}{!done && progress > 0 && ' · ' + Math.floor(progress * 100) + '%'}</span>
-          </div>
+        <div className="min-w-0">
+          <p title={title} className="truncate font-semibold">{title}</p>
           {!done && <ProgressBar label={title} className="mt-2" value={progress} rounded animated />}
           <p className="mt-1.5 text-xs tabular-nums text-white/60">{[row.detail, row.total > 0 && (done ? formatBytes(row.total) : formatBytes(row.bytes) + ' of ' + formatBytes(row.total))].filter(Boolean).join(' · ')}</p>
         </div>
-        {playable && <button type="button" aria-label={'Play ' + title} className="nf-btn-play rounded-full px-4 py-2 text-sm"
-          onClick={() => { close(); void playTorrentByHash(video.infoHash); }}>
-          <Play className="h-4 w-4 fill-current" />Play
-        </button>}
-        {manage && <div className="flex gap-2">
-          {video && (video.inSession || video.pendingPaused) && <button className={button} disabled={!!busy}
-            aria-label={(video.paused || video.error ? 'Resume ' : 'Pause ') + title} title={video.paused || video.error ? 'Resume' : 'Pause'}
-            onClick={() => void control(row, video.paused || video.error ? 'resume' : 'pause')}>
-            {video.paused || video.error ? <Play size={15} /> : <Pause size={15} />}
+        <span className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap text-sm tabular-nums text-white/75">
+          {done && <Check size={15} aria-hidden />}{status}{!done && progress > 0 && ' · ' + Math.floor(progress * 100) + '%'}
+        </span>
+        <div className="flex flex-col items-center justify-center gap-2">
+          {playable && <button type="button" aria-label={'Play ' + title} className="nf-btn-play h-9 w-full justify-center rounded-full px-3 py-0 text-sm"
+            onClick={() => { close(); void playTorrentByHash(video.infoHash); }}>
+            <Play className="h-4 w-4 fill-current" />Play
           </button>}
-          {(video ? canCancelDownload(video) : isActive(jobs[key])) && <button className={button} disabled={!!busy}
-            aria-label={'Cancel ' + title} title="Cancel download" onClick={() => void control(row, 'cancel')}><X size={16} /></button>}
-        </div>}
+          {manage && <div className="flex gap-2">
+            {video && (video.inSession || video.pendingPaused) && <button className={button} disabled={!!busy}
+              aria-label={(video.paused || video.error ? 'Resume ' : 'Pause ') + title} title={video.paused || video.error ? 'Resume' : 'Pause'}
+              onClick={() => void control(row, video.paused || video.error ? 'resume' : 'pause')}>
+              {video.paused || video.error ? <Play size={15} /> : <Pause size={15} />}
+            </button>}
+            {(video ? canCancelDownload(video) : isActive(jobs[key])) && <button className={button} disabled={!!busy}
+              aria-label={'Cancel ' + title} title="Cancel download" onClick={() => void control(row, 'cancel')}><X size={16} /></button>}
+          </div>}
+        </div>
       </div>;
     })}</div>
     <div className="mt-6 flex flex-wrap items-center gap-4">

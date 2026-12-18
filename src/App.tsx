@@ -1,8 +1,7 @@
 import { isAdmin } from './services/profilelock';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
-import { AnimatePresence, MotionConfig, motion, useIsPresent } from 'framer-motion';
+import { AnimatePresence, MotionConfig } from 'framer-motion';
 import { SectionMemory } from './lib/sectionMemory';
-import { fade } from './lib/motion';
 import { useLibraryStore } from './store/useLibraryStore';
 import Downloads from './components/layout/Downloads';
 import { BrowseTabs } from './components/browse/BrowseNav';
@@ -114,18 +113,16 @@ function UnifiedSearch({ query }: { query: string }) {
 }
 
 function SectionFrame({ section, children }: { section: string; children: ReactNode }) {
-  const present = useIsPresent();
-  return (
-    <motion.div variants={fade} initial="initial" animate="animate" exit="exit" className={present ? '' : 'pointer-events-none'}>
-      <SectionMemory section={section} active={present && section !== 'browse'}>{children}</SectionMemory>
-    </motion.div>
-  );
+  return <div className={section === 'browse' ? '' : 'tf-section'}>
+    <SectionMemory section={section} active={section !== 'browse'}>{children}</SectionMemory>
+  </div>;
 }
 
 export default function App() {
   const ready = useLibraryStore((s) => s.ready);
   const init = useLibraryStore((s) => s.init);
   const view = useLibraryStore((s) => s.view);
+  const homeRevision = useLibraryStore(s => s.homeRevision);
   const search = useLibraryStore((s) => s.search);
   const detailKey = useLibraryStore((s) => s.detailKey);
   const fixMatchKey = useLibraryStore((s) => s.fixMatchKey);
@@ -351,8 +348,7 @@ export default function App() {
           {/* Pages scroll clear of the music bar while it shows. */}
           <main className={section === 'browse' || section === 'mylist' || section === 'search' ? '' : 'pt-12 xl:pt-0'} style={{ paddingBottom: 'var(--tf-music-bar, 0px)' }}>
             {/* One short fade between sections; each section restores where you left it. */}
-            <AnimatePresence mode="wait" initial={false}>
-              <SectionFrame key={section} section={section}>
+              <SectionFrame key={section + homeRevision} section={section}>
                 {search.trim() ? <UnifiedSearch query={search} /> : view === 'browse' || (view === 'mylist' && unrestricted) ? (
                   <Suspense fallback={null}><Discover /></Suspense>
                 ) : view === 'games' || view === 'gameLibrary' ? (
@@ -367,7 +363,6 @@ export default function App() {
                   <BrowseView view={view} />
                 )}
               </SectionFrame>
-            </AnimatePresence>
           </main>
 
           <HoverPreview />

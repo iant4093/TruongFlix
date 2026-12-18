@@ -1,6 +1,4 @@
-import { useId, type ReactNode } from 'react';
-import { motion } from 'framer-motion';
-import { spring } from '../../lib/motion';
+import type { ReactNode } from 'react';
 
 export interface Segment<T> {
   value: T;
@@ -10,7 +8,7 @@ export interface Segment<T> {
 
 /**
  * Pill toggle between a few views (Movies / TV shows). Uses aria-pressed buttons in a labelled
- * group; the white highlight slides between options instead of jumping.
+ * group; the highlight fades in place even when a page scrolls.
  */
 export default function SegmentedControl<T extends string | number | boolean>({
   value,
@@ -29,7 +27,6 @@ export default function SegmentedControl<T extends string | number | boolean>({
   className?: string;
   slide?: boolean;
 }) {
-  const highlight = useId();
   return (
     <div role="group" aria-label={ariaLabel} className={`flex shrink-0 rounded border border-white/20 bg-black/30 p-1 ${className}`}>
       {options.map((option) => {
@@ -44,14 +41,7 @@ export default function SegmentedControl<T extends string | number | boolean>({
               selected ? (slide ? 'text-black' : 'bg-white text-black') : 'text-white/65 hover:text-white'
             }`}
           >
-            {slide && selected && (
-              <motion.span
-                aria-hidden="true"
-                layoutId={highlight}
-                transition={spring.highlight}
-                className="absolute inset-0 rounded bg-white"
-              />
-            )}
+            {slide && <span aria-hidden className={`absolute inset-0 rounded bg-white transition-opacity duration-150 motion-reduce:transition-none ${selected ? 'opacity-100' : 'opacity-0'}`} />}
             <span className="relative flex items-center gap-1.5">
               {option.icon}
               {option.label}

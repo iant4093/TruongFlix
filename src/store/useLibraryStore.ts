@@ -112,6 +112,8 @@ interface LibraryState {
   analysis: AnalysisState;
 
   view: View;
+  homeRevision: number;
+  returnHome: () => void;
   browseKind: 'movie' | 'tv' | 'music';
   downloadsOpen: boolean;
   setDownloadsOpen: (open: boolean) => void;
@@ -293,6 +295,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   analysis: { running: false, message: '' },
 
   view: 'browse',
+  homeRevision: 0,
+  returnHome: () => {
+    const full = get().activeProfile?.maturity === 'all';
+    forgetSection(full ? 'browse:' + get().activeProfile?.id + ':movie' : 'home');
+    set(s => ({ view: full ? 'browse' : 'home', browseKind: 'movie', search: '', hover: null,
+      browseEntry: null, homeRevision: s.homeRevision + 1 }));
+  },
   browseKind: 'movie',
   downloadsOpen: false,
   setDownloadsOpen: open => set({ downloadsOpen: open && get().activeProfile?.maturity === 'all' && !get().profileGate, hover: null }),

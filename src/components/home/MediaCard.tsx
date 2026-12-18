@@ -27,6 +27,11 @@ export function useHoverIntent(build: () => Omit<HoverState, 'rect'>) {
   });
 }
 
+// Once a slow lookup has fallen back to text, keep it until the tile leaves
+// the viewport. Decoding the logo in the meantime makes the next visit instant.
+const visibility = new WeakMap<Element, (visible: boolean) => void>();
+let logoObserver: IntersectionObserver | undefined;
+
 /** Small ClearLogo (or title) overlaid on 16:9 boxart, like Netflix title treatments. */
 export function CardTitleOverlay({ item, preview = false }: { preview?: boolean; item: { title: string; logo?: string | null } }) {
   const [ready, setReady] = useState<string | null>(null);
@@ -38,14 +43,43 @@ export function CardTitleOverlay({ item, preview = false }: { preview?: boolean;
   useLayoutEffect(() => {
     if (logo && image.current?.complete && image.current.naturalWidth) setReady(logo);
   }, [logo]);
-  const visible = logo && ready === logo;
+  const host = useRef<HTMLDivElement>(null);
+  const [fallback, setFallback] = useState(false);
+  const decoded = !!logo && ready === logo;
+  const loaded = useRef(decoded);
+  loaded.current = decoded;
+  useEffect(() => {
+    const node = host.current;
+    if (!node) return;
+    let timer: number | undefined;
+    const changed = (visible: boolean) => {
+      window.clearTimeout(timer);
+      if (!visible) setFallback(false);
+      else if (!loaded.current) timer = window.setTimeout(() => {
+        if (!loaded.current) setFallback(true);
+      }, 1000);
+    };
+    if (typeof IntersectionObserver !== 'undefined') {
+      logoObserver ??= new IntersectionObserver(entries => {
+        for (const e of entries) visibility.get(e.target)?.(e.isIntersecting);
+      });
+      visibility.set(node, changed);
+      logoObserver.observe(node);
+    } else changed(true);
+    return () => {
+      window.clearTimeout(timer);
+      visibility.delete(node);
+      logoObserver?.unobserve(node);
+    };
+  }, [item.title]);
+  const visible = decoded && !fallback;
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/60 to-transparent">
+    <div ref={host} className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/60 to-transparent">
       <div className="absolute inset-x-[6%] bottom-[21%] flex h-[58%] items-end">
         {logo && failed !== logo && <img ref={image} src={logo} alt="" draggable={false} loading={preview ? 'eager' : 'lazy'} decoding="async"
           onLoad={() => setReady(logo)} onError={() => setFailed(logo)}
           className={`absolute bottom-0 max-h-full max-w-[60%] object-contain object-left-bottom drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)] ${preview ? '' : 'transition-opacity duration-300 motion-reduce:transition-none'} ${visible ? 'opacity-100' : 'opacity-0'}`} />}
-        <span aria-hidden className={`line-clamp-2 text-[clamp(0.7rem,1vw,1rem)] font-bold uppercase leading-tight tracking-tight text-white drop-shadow ${visible ? 'opacity-0 transition-opacity duration-150' : logo === null || failed === logo ? '' : 'tf-await-logo'}`}>
+        <span aria-hidden className={`line-clamp-2 text-[clamp(0.7rem,1vw,1rem)] font-bold uppercase leading-tight tracking-tight text-white drop-shadow ${fallback || logo === null || (logo && failed === logo) ? 'tf-logo-in' : 'opacity-0'}`}>
           {item.title}
         </span>
       </div>

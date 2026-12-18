@@ -1,3 +1,4 @@
+import { IS_MAC } from '../../lib/platform';
 import { useEffect } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { topDialogRoot } from '../../hooks/useModalDialog';
@@ -215,6 +216,40 @@ export default function TvNavigation() {
     };
   }, []);
 
+  // WKWebView can rubber-band the entire native surface even with CSS
+  // overscroll disabled. Intercept only outward gestures at document edges.
+  useEffect(() => {
+    if (!IS_MAC) return;
+    const stopBounce = (event: WheelEvent) => {
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.shiftKey ||
+          Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const up = event.deltaY < 0;
+      if (up ? window.scrollY > 0 : window.scrollY + innerHeight < document.documentElement.scrollHeight - 1) return;
+      for (let el = event.target instanceof Element ? event.target : null; el && el !== document.body; el = el.parentElement) {
+        if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY) &&
+            (up ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1)) return;
+      }
+      event.preventDefault();
+    };
+    // Avoid a blocking wheel listener during ordinary scrolling.
+    let listening = false;
+    const sync = () => {
+      const edge = scrollY <= 0 || scrollY + innerHeight >= document.documentElement.scrollHeight - 1;
+      if (edge === listening) return;
+      listening = edge;
+      if (edge) window.addEventListener('wheel', stopBounce, { passive: false });
+      else window.removeEventListener('wheel', stopBounce);
+    };
+    sync();
+    window.addEventListener('scroll', sync, { passive: true });
+    window.addEventListener('resize', sync);
+    return () => {
+      window.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('wheel', stopBounce);
+    };
+  }, []);
+
   // Keyboard: arrows move focus, synthetic Enter clicks, Backspace = Back, Escape falls back to the navbar/Home.
   useEffect(() => {
     if (setting === 'off') return;
@@ -232,9 +267,11 @@ export default function TvNavigation() {
           lastFocused.focus({ preventScroll: true });
           return;
         }
+        // Consume a navigation key even at the last control. Native arrow scrolling
+        // otherwise moves the page after the focus engine has hit a boundary.
+        e.preventDefault();
         const result = moveFocus(dir);
         if (result.moved || ('paged' in result && result.paged)) {
-          e.preventDefault();
           engageAuto();
           hideCursor();
         }

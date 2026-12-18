@@ -328,10 +328,10 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
               <SlidersHorizontal className="h-5 w-5" />
             </button>}
           </div>
-          <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/70">
+          <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/70 empty:hidden">
             {upcoming ? <span>Coming {date(releaseDate)}</span> : local.download ? <span>{local.download.canPlay ? 'Ready to play' : 'Available when the download finishes'}</span>
               : library.checking ? 'Checking your library…' : inLibrary ? <span>In your library{resume && local.progress > 0 ? ' · ' + Math.floor(100 * local.progress) + '% watched' : ''}</span>
-              : local.cached ? 'Temporary copy on this device' : <span>{quality === 'Auto' ? '1080p first, then 4K' : quality} · {allowed ? 'Download to keep' : 'Temporary playback'}</span>}
+              : local.cached ? 'Temporary copy on this device' : null}
             {owned && <button className="text-white/85 underline-offset-4 hover:underline" onClick={() => { onClose(); useLibraryStore.getState().openDetail(owned.key); }}>Open {tv ? 'series' : 'movie'} in Library</button>}
           </div>
         </div>

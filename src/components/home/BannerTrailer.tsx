@@ -80,14 +80,14 @@ export function BillboardControls({ trailer, certification, controlsRef }: {
   controlsRef?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div ref={controlsRef} className="nf-billboard-controls">
-      <TrailerControl trailer={trailer} />
-      {certification && (
-        <div className="flex h-9 items-center border-l-[3px] border-[#dcdcdc] bg-[rgba(51,51,51,0.6)] pl-3 pr-[4vw] text-lg">
-          {certification}
-        </div>
-      )}
-    </div>
+    <>
+      {certification && <span className="absolute bottom-[calc(var(--hero-inset)+3rem)] right-[4%] z-10 rounded border border-white/50 bg-black/35 px-2 py-0.5 text-sm font-semibold">
+        {certification}
+      </span>}
+      <div ref={controlsRef} className="relative z-10 flex items-center empty:hidden">
+        <TrailerControl trailer={trailer} />
+      </div>
+    </>
   );
 }
 
@@ -101,9 +101,9 @@ function TrailerControl({ trailer }: { trailer: Trailer }) {
       onClick={toggleMute}
       aria-label={label}
       title={source ? `${label} · ${source.height}p` : label}
-      className="flex h-11 w-11 items-center justify-center rounded-full border border-white/60 bg-black/20 transition hover:bg-white/10"
+      className="nf-trailer-button"
     >
-      <Icon className="h-5 w-5" />
+      <Icon className="h-4 w-4" />
     </button>
   );
 }

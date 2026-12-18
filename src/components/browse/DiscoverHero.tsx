@@ -14,7 +14,7 @@ import { useBannerTrailer, useBannerVisibility } from '../home/useBannerTrailer'
 
 const ARTWORK_DURATION = 12_000;
 const TRAILER_LOAD_LIMIT = 45_000;
-const navButton = 'flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-black/35 hover:bg-white/15';
+const navButton = 'nf-trailer-button';
 
 interface Watchlist {
   isSaved: (item: SearchResult) => boolean;
@@ -39,16 +39,16 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
   const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
 
   return (
-    <section aria-label="Featured titles" className="nf-billboard browse-hero">
+    <section aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero">
       <FeaturedSlide watchlist={watchlist} key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
         multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
       {count > 1 && (
-        <div className="nf-billboard-controls bottom-[calc(32%+3.5rem)] right-[4%] gap-2" role="group" aria-label="Featured title controls">
+        <div className="relative z-10 flex items-center gap-1" role="group" aria-label="Featured title controls">
           <button className={navButton} aria-label={rotating ? 'Pause title rotation' : 'Resume title rotation'} onClick={() => setRotation(!rotating)}>
             {rotating ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
           <button className={navButton} aria-label="Previous featured title" onClick={() => move(-1)}><ChevronLeft className="h-4 w-4" /></button>
-          <span className="w-9 text-center text-xs tabular-nums text-white/75">{position + 1} / {count}</span>
+          <span className="w-10 text-center text-xs font-medium tabular-nums text-white/85">{position + 1} / {count}</span>
           <button className={navButton} aria-label="Next featured title" onClick={() => move(1)}><ChevronRight className="h-4 w-4" /></button>
         </div>
       )}

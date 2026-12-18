@@ -296,9 +296,33 @@ html.tv-focus [data-hover-card] {
   }
 }
 
+/* Inner rings stay visible at either end of a clipped horizontal rail. */
+html.tv-focus :is([data-nav-fixed], [role="group"], .overflow-x-auto) button:focus:not([data-tv-card-host]) {
+  outline-offset: -3px;
+  scale: none;
+}
+html.tv-focus .app-nav button:focus { border-radius: 999px; }
+html.tv-focus .app-nav [data-nav-tabs] button:focus { border-radius: 6px; outline-offset: 3px; }
+html.tv-focus [data-tv-card]:focus-within, html.tv-focus :focus > [data-tv-card] {
+  scale: none;
+  outline: 3px solid white !important;
+  outline-offset: -3px;
+  box-shadow: none;
+}
+#app-shell :is(.overflow-y-auto, .overflow-auto) { overscroll-behavior-y: none; }
+#app-shell .overflow-x-auto { overscroll-behavior-x: none; }
+@keyframes tf-section-in { from { opacity: .84; } to { opacity: 1; } }
+
 /* Built-in player: the page turns transparent so the native video view underneath shows through,
    but only once that view exists (`player-surface`). Until then it's black: a transparent page
    before the video window was ready showed the desktop through the window on Windows. */
+html.player-restoring::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: #000;
+  z-index: 2147483647;
+}
 html.player-mode,
 html.player-mode body,
 html.player-mode #app-root {
@@ -379,6 +403,16 @@ html.player-mode [data-hover-card] {
   }
   .nf-billboard-overview {
     @apply text-shadow line-clamp-3 text-[clamp(0.88rem,1.1vw,1.05rem)] leading-snug text-white drop-shadow-lg;
+  }
+  /* The first shelf overlaps Library by 8rem and Discover by 6rem. */
+  .nf-video-hero {
+    --hero-inset: 9.25rem;
+    @apply flex items-end justify-end gap-1 pr-[4%];
+    padding-bottom: var(--hero-inset);
+  }
+  .nf-video-hero.browse-hero { --hero-inset: 7.25rem; }
+  .nf-trailer-button {
+    @apply flex h-9 w-9 items-center justify-center rounded-full bg-black/35 text-white/85 transition-colors hover:bg-white/20 hover:text-white;
   }
   .nf-billboard-controls {
     @apply absolute bottom-[32%] right-0 z-10 flex items-center gap-3;
@@ -480,10 +514,10 @@ html.player-mode [data-hover-card] {
   20%, 65% { background: rgb(255 255 255 / 7%); box-shadow: inset 3px 0 #e50914; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .tf-await-logo { animation: tf-reveal 250ms ease 950ms backwards; }
+  .tf-section { animation: tf-section-in 160ms ease-out; }
   .tf-logo-in { animation: tf-reveal 260ms ease; }
   .tf-indicator { transition: transform 220ms ease, opacity 180ms ease; }
-  .tf-enter, [data-media-tabs] > button { animation: tf-arrive 220ms ease-out; }
+  .tf-enter { animation: tf-arrive 220ms ease-out; }
   .tf-setting-match { animation: tf-match 2.2s ease both; }
   [data-tv-card-host] { transition: transform 150ms ease; }
   [data-tv-card-host]:active { transform: scale(.98); }

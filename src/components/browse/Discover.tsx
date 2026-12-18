@@ -69,7 +69,7 @@ function BrowseCatalog({ profileId }: { profileId: number }) {
     </div>
     {filter === 'music' ? <MusicBrowse savedOnly /> : <VideoCatalog profileId={profileId} kind="movie" listFilter={filter} />}
   </section>;
-  const page = <motion.div key={kind} variants={fade} initial="initial" animate="animate">
+  const page = <motion.div key={kind} className="tf-section">
     {kind === 'music' ? <MusicBrowse /> : <VideoCatalog profileId={profileId} kind={kind} />}
   </motion.div>;
   return <div className="catalog-page pt-[116px] xl:pt-[68px]">
@@ -226,7 +226,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
         <p className="my-5 text-nf-secondary">{admin ? 'Connect TMDB under Ratings & Data in Settings to discover movies and TV shows.' : 'Ask an admin to connect the movie and TV catalog.'}</p>
         {admin && <button className="nf-btn-red" onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'ratings')}>Connect TMDB</button>}
       </div>}
-      <motion.div key={view} variants={fade} initial="initial" animate="animate">
+      <motion.div key={view} className="tf-section">
         {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList}
           score={settings.public_scores ? score : undefined} setScore={setScore} />}
         {scoring && (checking || missing > 0) && <p className="mb-4 text-sm text-nf-secondary" role="status">
