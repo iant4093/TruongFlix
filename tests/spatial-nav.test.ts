@@ -107,14 +107,17 @@ describe('DOM navigation', () => {
     expect(document.activeElement?.textContent).toBe('Home');
   });
 
-  it('remembers each row’s card when coming back to it', () => {
+  it('keeps the current column even on previously visited rows', () => {
     const { grid } = rows();
     grid[1][3].focus();
     noteFocus(grid[1][3]);
     grid[0][0].focus();
     noteFocus(grid[0][0]);
     moveFocus('down');
-    expect(document.activeElement).toBe(grid[1][3]);
+    expect(document.activeElement).toBe(grid[1][0]);
+    moveFocus('right');
+    moveFocus('up');
+    expect(document.activeElement).toBe(grid[0][1]);
   });
 
   it('keeps horizontal moves inside a row and asks the row to page at its edge', () => {

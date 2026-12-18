@@ -1,7 +1,7 @@
 /**
  * Spatial navigation for TV mode: arrow keys / D-pad move focus to the nearest focusable element
  * in that direction, confined to the top dialog layer. Rows (`data-nav-row`) keep horizontal moves
- * inside the row and page it at the edges; each row remembers its last focused card.
+ * inside the row and page it at the edges. Vertical moves preserve the current column.
  *
  * Markup hooks:
  * - `data-nav-row`      a carousel/row; receives a cancelable `spatialnav:edge` event at its ends.
@@ -123,11 +123,10 @@ export function configureSpatialNav(next: Partial<NavHooks>) {
   hooks = { ...hooks, ...next };
 }
 
-const rowMemory = new WeakMap<Element, HTMLElement>();
 let column: { x: number; origin: HTMLElement } | null = null;
 let hoverOrigin: HTMLElement | null = null;
 
-/** Forget remembered rows/columns (tests). */
+/** Forget the current column and hover origin (tests). */
 export function resetSpatialNav() {
   column = null;
   hoverOrigin = null;
@@ -196,17 +195,10 @@ function rowOf(el: Element | null) {
   return el?.closest<HTMLElement>('[data-nav-row]') ?? null;
 }
 
-/** Remember an element as its row's position (called whenever focus lands in a row). */
-export function rememberFocus(el: HTMLElement) {
-  const row = rowOf(el);
-  if (row) rowMemory.set(row, el);
-}
-
 export type MoveResult = { moved: true; target: HTMLElement } | { moved: false; paged?: boolean };
 
 function focusTarget(target: HTMLElement) {
   target.focus({ preventScroll: true });
-  rememberFocus(target);
   ensureVisible(target);
 }
 
@@ -304,16 +296,8 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   let target = pickNearest(fromBox, candidates, dir, anchor, !!row);
   if (!target) return { moved: false };
 
-  // Entering another row: return to the card you last had there, when it's still on screen.
-  const targetRow = rowOf(target);
-  let x = anchor ?? cx(fromBox);
-  if (!horizontal(dir) && targetRow && targetRow !== row) {
-    const remembered = rowMemory.get(targetRow);
-    if (remembered && remembered !== target && targetRow.contains(remembered) && isNavigable(remembered)) {
-      target = remembered;
-      x = cx(boxOf(remembered, pageScope));
-    }
-  }
+  // Retain the intended column even when crossing a shorter row.
+  const x = anchor ?? cx(fromBox);
 
   // Entering a tab list (navbar, settings sidebar) lands on the current tab.
   const tabs = target.closest<HTMLElement>('[data-nav-tabs]');
@@ -333,7 +317,6 @@ let lastContent: HTMLElement | null = null;
 /** Track the last focused element outside fixed chrome, for coming back down from the navbar. */
 export function noteFocus(el: HTMLElement) {
   if (!el.closest('[data-nav-fixed], [data-hover-card]') && el !== document.body) lastContent = el;
-  rememberFocus(el);
 }
 
 const SCROLL_MARGIN = 48;

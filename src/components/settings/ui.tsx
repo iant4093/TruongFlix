@@ -64,6 +64,15 @@ export function Block({ children, className = '' }: { children: ReactNode; class
   return <div className={`px-4 py-3.5 ${className}`}>{children}</div>;
 }
 
+export function Advanced({ label, children }: { label: string; children: ReactNode }) {
+  return <details className="group">
+    <summary className="cursor-pointer rounded-md bg-white/5 px-4 py-3 text-sm font-semibold hover:bg-white/10">
+      Advanced <span className="ml-2 font-normal text-nf-secondary">{label}</span>
+    </summary>
+    <div className="tf-enter mt-5 space-y-6">{children}</div>
+  </details>;
+}
+
 export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <button
@@ -74,7 +83,7 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
       onClick={() => onChange(!checked)}
       className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${checked ? 'bg-nf-red' : 'bg-nf-track'}`}
     >
-      <span className={`absolute left-0 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+      <span className={`absolute inset-y-[3px] left-[3px] aspect-square rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[1.25rem]' : 'translate-x-0'}`} />
     </button>
   );
 }

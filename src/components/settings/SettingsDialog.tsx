@@ -61,6 +61,8 @@ export default function SettingsDialog() {
     const match = [...scroller.current.querySelectorAll<HTMLElement>('[data-setting], h3, h2')].find(el =>
       el.textContent?.toLowerCase().includes(target.toLowerCase()));
     if (!match) return;
+    const advanced = match.closest('details');
+    if (advanced) advanced.open = true;
     match.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
     match.classList.add('tf-setting-match');
     const timer = window.setTimeout(() => match.classList.remove('tf-setting-match'), 2200);

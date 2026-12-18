@@ -41,7 +41,7 @@ import Dropdown from '../common/Dropdown';
 import { formatBytes, formatPercent, formatSpeed } from '../../lib/format';
 import { errorMessage } from '../../lib/errors';
 import { basename } from '../../lib/path';
-import { Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, NumberField, Page, Row, Segmented, StatusText, Switch, ToggleRow } from './ui';
+import { Advanced, Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, NumberField, Page, Row, Segmented, StatusText, Switch, ToggleRow } from './ui';
 
 type TransferFilter = 'all' | 'downloading' | 'streams' | 'seeding' | 'completed';
 
@@ -586,7 +586,7 @@ export default function TorrentsPage() {
 
       {/* 3. Speed Limits & Connection (qBittorrent-level control) */}
       <Group
-        title="Speed & connection"
+        title="Speed limits"
         description="Speed limits apply to all torrents. Use 0 for unlimited."
       >
         <Row
@@ -626,111 +626,116 @@ export default function TorrentsPage() {
           </div>
         </Row>
 
-        <Row
-          label="Incoming listening port"
-          description={
-            <>
-              Port used for incoming peer connections (<code className="text-white/80">0</code> selects an available port automatically
-              {totals.boundPort ? `; currently listening on port ${totals.boundPort}` : ''}).
-            </>
-          }
-        >
-          <NumberField value={settings.torrent_listen_port} min={0} max={65535} label="Listening port" onCommit={(n) => void update({ torrent_listen_port: n })} className={`${INPUT} w-28 text-right tabular-nums`} />
-          <button
-            type="button"
-            onClick={() => {
-              const randomPort = Math.floor(15000 + Math.random() * 45000);
-              void update({ torrent_listen_port: randomPort });
-            }}
-            className={BTN}
+      </Group>
+
+      <Advanced label="Network, peer discovery and system integration">
+        <Group title="Peer connections">
+          <Row
+            label="Incoming listening port"
+            description={
+              <>
+                Port used for incoming peer connections (<code className="text-white/80">0</code> selects an available port automatically
+                {totals.boundPort ? `; currently listening on port ${totals.boundPort}` : ''}).
+              </>
+            }
           >
-            <Shuffle className="h-3.5 w-3.5" /> Random
-          </button>
-        </Row>
+            <NumberField value={settings.torrent_listen_port} min={0} max={65535} label="Listening port" onCommit={(n) => void update({ torrent_listen_port: n })} className={`${INPUT} w-28 text-right tabular-nums`} />
+            <button
+              type="button"
+              onClick={() => {
+                const randomPort = Math.floor(15000 + Math.random() * 45000);
+                void update({ torrent_listen_port: randomPort });
+              }}
+              className={BTN}
+            >
+              <Shuffle className="h-3.5 w-3.5" /> Random
+            </button>
+          </Row>
 
-        <ToggleRow
-          label="Use UPnP / NAT-PMP port forwarding"
-          description="Automatically forward the listening port on your router for faster peer connections."
-          checked={settings.torrent_upnp}
-          onChange={(v) => void update({ torrent_upnp: v })}
-        />
-
-        <Row
-          label="Maximum peers per torrent"
-        >
-          <NumberField value={settings.torrent_peer_limit} min={10} max={500} empty={128} label="Max peers per torrent" onCommit={(n) => void update({ torrent_peer_limit: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
-        </Row>
-      </Group>
-
-      {/* 4. BitTorrent Protocol & Discovery */}
-      <Group
-        title="BitTorrent protocol & discovery"
-      >
-        <ToggleRow
-          label="Enable DHT (distributed hash table)"
-          description="Find peers and resolve magnet links without relying on centralized trackers."
-          checked={settings.torrent_dht}
-          onChange={(v) => void update({ torrent_dht: v })}
-        />
-        <ToggleRow
-          label="Enable local peer discovery (LSD)"
-          description="Discover BitTorrent peers on your local network to transfer at LAN speeds."
-          checked={settings.torrent_lsd}
-          onChange={(v) => void update({ torrent_lsd: v })}
-        />
-        <ToggleRow
-          label="Enable BitTorrent trackers"
-          description="Announce to HTTP and UDP trackers embedded in magnets and .torrent files."
-          checked={settings.torrent_trackers}
-          onChange={(v) => void update({ torrent_trackers: v })}
-        />
-      </Group>
-
-      {/* 5. System & Browser Integration */}
-      <Group
-        title="System & browser integration"
-        description="Open magnet links from your browser and double-click .torrent files directly in TruongFlix."
-      >
-        <Row
-          label="Default torrent & magnet application"
-          description={
-            osStatus ? (
-              osStatus.magnet_registered && osStatus.torrent_file_registered ? (
-                <StatusText tone="good">
-                  <span className="inline-flex items-center gap-1">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> TruongFlix is your default handler for magnet: links and .torrent files.
-                  </span>
-                </StatusText>
-              ) : (
-                <StatusText tone="muted">
-                  Magnet links: {osStatus.magnet_registered ? 'Default' : 'Not default'} · .torrent files:{' '}
-                  {osStatus.torrent_file_registered ? 'Default' : 'Not default'}
-                </StatusText>
-              )
-            ) : (
-              'Register TruongFlix to handle magnet: URLs and .torrent files across your system.'
-            )
-          }
-        >
-          <Switch
-            checked={Boolean(osStatus?.magnet_registered && osStatus?.torrent_file_registered)}
-            onChange={() => void handleSetDefaultHandler()}
-            label="Default magnet and torrent handler"
+          <ToggleRow
+            label="Use UPnP / NAT-PMP port forwarding"
+            description="Automatically forward the listening port on your router for faster peer connections."
+            checked={settings.torrent_upnp}
+            onChange={(v) => void update({ torrent_upnp: v })}
           />
-          <button
-            type="button"
-            disabled={registeringOs}
-            onClick={() => void handleSetDefaultHandler()}
-            className={BTN_PRIMARY}
+
+          <Row
+            label="Maximum peers per torrent"
           >
-            {registeringOs
-              ? 'Registering…'
-              : osStatus?.magnet_registered && osStatus?.torrent_file_registered
-                ? 'Re-apply Default'
-                : 'Set as Default'}
-          </button>
-        </Row>
-      </Group>
+            <NumberField value={settings.torrent_peer_limit} min={10} max={500} empty={128} label="Max peers per torrent" onCommit={(n) => void update({ torrent_peer_limit: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
+          </Row>
+        </Group>
+
+        {/* 4. BitTorrent Protocol & Discovery */}
+        <Group
+          title="BitTorrent protocol & discovery"
+        >
+          <ToggleRow
+            label="Enable DHT (distributed hash table)"
+            description="Find peers and resolve magnet links without relying on centralized trackers."
+            checked={settings.torrent_dht}
+            onChange={(v) => void update({ torrent_dht: v })}
+          />
+          <ToggleRow
+            label="Enable local peer discovery (LSD)"
+            description="Discover BitTorrent peers on your local network to transfer at LAN speeds."
+            checked={settings.torrent_lsd}
+            onChange={(v) => void update({ torrent_lsd: v })}
+          />
+          <ToggleRow
+            label="Enable BitTorrent trackers"
+            description="Announce to HTTP and UDP trackers embedded in magnets and .torrent files."
+            checked={settings.torrent_trackers}
+            onChange={(v) => void update({ torrent_trackers: v })}
+          />
+        </Group>
+
+        {/* 5. System & Browser Integration */}
+        <Group
+          title="System & browser integration"
+          description="Open magnet links from your browser and double-click .torrent files directly in TruongFlix."
+        >
+          <Row
+            label="Default torrent & magnet application"
+            description={
+              osStatus ? (
+                osStatus.magnet_registered && osStatus.torrent_file_registered ? (
+                  <StatusText tone="good">
+                    <span className="inline-flex items-center gap-1">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> TruongFlix is your default handler for magnet: links and .torrent files.
+                    </span>
+                  </StatusText>
+                ) : (
+                  <StatusText tone="muted">
+                    Magnet links: {osStatus.magnet_registered ? 'Default' : 'Not default'} · .torrent files:{' '}
+                    {osStatus.torrent_file_registered ? 'Default' : 'Not default'}
+                  </StatusText>
+                )
+              ) : (
+                'Register TruongFlix to handle magnet: URLs and .torrent files across your system.'
+              )
+            }
+          >
+            <Switch
+              checked={Boolean(osStatus?.magnet_registered && osStatus?.torrent_file_registered)}
+              onChange={() => void handleSetDefaultHandler()}
+              label="Default magnet and torrent handler"
+            />
+            <button
+              type="button"
+              disabled={registeringOs}
+              onClick={() => void handleSetDefaultHandler()}
+              className={BTN_PRIMARY}
+            >
+              {registeringOs
+                ? 'Registering…'
+                : osStatus?.magnet_registered && osStatus?.torrent_file_registered
+                  ? 'Re-apply Default'
+                  : 'Set as Default'}
+            </button>
+          </Row>
+        </Group>
+      </Advanced>
     </Page>
   );
 }

@@ -8,7 +8,7 @@ import { refreshCriticScores } from '../../services/enrich';
 import { verifyOmdbKey } from '../../services/omdb';
 import ProviderCredits from './ProviderCredits';
 import { TmdbKeyField } from '../common/SetupControls';
-import { BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, ToggleRow } from './ui';
+import { Advanced, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, ToggleRow } from './ui';
 import Spinner from '../common/Spinner';
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -71,10 +71,10 @@ export default function RatingsPage() {
 
       <Group title="Critic scores">
         <ToggleRow label="Look up public ratings" checked={settings.public_scores}
-          description="Look up titles on Wikidata and Letterboxd when opening details or filtering Explore. Coverage varies."
+          description="Previews, details and filters use Wikidata, Letterboxd, Rotten Tomatoes and Metacritic when available."
           onChange={value => void updateSettings({ public_scores: value })} />
       </Group>
-      <CriticScores />
+      <Advanced label="Optional OMDb sync"><CriticScores /></Advanced>
       <ProviderCredits />
     </Page>
   );

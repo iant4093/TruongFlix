@@ -7,7 +7,7 @@ import { runScan } from '../../services/scanner';
 import { clearLibrary, rememberRemovedMediaFolders } from '../../services/db';
 import { connectShare, refreshShares } from '../../services/nas';
 import { FolderList } from '../common/SetupControls';
-import { Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, ToggleRow } from './ui';
+import { Advanced, Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, ToggleRow } from './ui';
 
 /**
  * An added folder is scanned straight away (its titles appear, and files from a folder just
@@ -102,26 +102,28 @@ export default function LibraryPage() {
         />
       </Group>
 
-      <Group title="Tools">
-        <Row label="Library health" description="Disk use, duplicate copies, broken or incomplete files, upgrade candidates and missing subtitles.">
-          <button onClick={() => closeSettingsAnd(() => useLibraryStore.getState().setOverlay('health'))} className={BTN}>
-            <HeartPulse className="h-4 w-4" /> Open
-          </button>
-        </Row>
-        <Row label="Rename files Plex-style" description="Movie (Year)/Movie (Year).mkv and Show/Season 01/Show - S01E01.mkv, with a preview and undo.">
-          <button onClick={() => closeSettingsAnd(() => useLibraryStore.getState().setOverlay('rename'))} disabled={scanning} className={BTN}>
-            <FilePen className="h-4 w-4" /> Open
-          </button>
-        </Row>
-      </Group>
+      <Advanced label="Library health, renaming and reset">
+        <Group title="Tools">
+          <Row label="Library health" description="Disk use, duplicate copies, broken or incomplete files, upgrade candidates and missing subtitles.">
+            <button onClick={() => closeSettingsAnd(() => useLibraryStore.getState().setOverlay('health'))} className={BTN}>
+              <HeartPulse className="h-4 w-4" /> Open
+            </button>
+          </Row>
+          <Row label="Rename files Plex-style" description="Movie (Year)/Movie (Year).mkv and Show/Season 01/Show - S01E01.mkv, with a preview and undo.">
+            <button onClick={() => closeSettingsAnd(() => useLibraryStore.getState().setOverlay('rename'))} disabled={scanning} className={BTN}>
+              <FilePen className="h-4 w-4" /> Open
+            </button>
+          </Row>
+        </Group>
 
-      <Group title="Danger zone">
-        <Row label="Clear library" description="Removes every title and all watch progress from TruongFlix. Your files stay on disk.">
-          <button onClick={() => void wipe()} disabled={scanning} className={BTN_DANGER}>
-            <Trash2 className="h-4 w-4" /> Clear
-          </button>
-        </Row>
-      </Group>
+        <Group title="Danger zone">
+          <Row label="Clear library" description="Removes every title and all watch progress from TruongFlix. Your files stay on disk.">
+            <button onClick={() => void wipe()} disabled={scanning} className={BTN_DANGER}>
+              <Trash2 className="h-4 w-4" /> Clear
+            </button>
+          </Row>
+        </Group>
+      </Advanced>
     </Page>
   );
 }

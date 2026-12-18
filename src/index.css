@@ -266,7 +266,7 @@ html.tv-focus :focus {
   outline: 3px solid #fff !important;
   outline-offset: 2px;
 }
-html.tv-focus :is(button, a[href], [role="button"], [role="switch"], [role="tab"]):focus:not([data-tv-card-host]) {
+html.tv-focus :is(button, summary, a[href], [role="button"], [role="switch"], [role="tab"]):focus:not([data-tv-card-host]) {
   scale: 1.03;
 }
 html.tv-focus [role="dialog"]:focus,
