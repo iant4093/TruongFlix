@@ -258,14 +258,19 @@ describe('arrow-only controls', () => {
   });
 
   it('reveals the next card immediately during repeated arrow presses', () => {
-    const { grid } = rows();
+    const { grid, rowEls } = rows();
+    place(rowEls[1], 0, window.innerHeight + 150, 700, 120);
     place(grid[1][1], 150, window.innerHeight + 200);
     const html = document.documentElement;
+    Object.defineProperty(html, 'scrollHeight', { configurable: true, value: window.innerHeight + 900 });
     html.classList.add('tv-focus');
     try {
       ensureVisible(grid[1][1]);
       expect(window.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'instant' }));
-    } finally { html.classList.remove('tv-focus'); }
+    } finally {
+      html.classList.remove('tv-focus');
+      Reflect.deleteProperty(html, 'scrollHeight');
+    }
   });
 
   it('keeps browser arrows in the active sheet, then resumes navigation on the page', async () => {

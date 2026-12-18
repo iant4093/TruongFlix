@@ -31,6 +31,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Check TV focus in Chrome
+        run: |
+          node_modules/.bin/vite --host 127.0.0.1 --port 14588 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          url=http://127.0.0.1:14588/tests/tv-focus.html
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$url" >/dev/null
+          google-chrome --headless --disable-gpu --window-size=1280,720 --virtual-time-budget=10000 --dump-dom "$url" > "$RUNNER_TEMP/tv-focus.html"
+          grep -o '<output[^>]*>[^<]*' "$RUNNER_TEMP/tv-focus.html"
+          grep -q '<output>Passed</output>' "$RUNNER_TEMP/tv-focus.html"
       - run: npm run build
         env:
           VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
