@@ -85,7 +85,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
         </div>
       )}
 
-      <div className="mt-1 flex w-max items-center gap-3">
+      <div className="mt-2 flex h-9 w-max items-center gap-3">
         {play && (
           <button onClick={play.onClick} data-nav-autofocus="" className="nf-btn-play text-lg">
             <Play className="h-7 w-7 fill-black" strokeWidth={0} />

@@ -83,7 +83,7 @@ export default function Navbar() {
   return (
     <>
     <header ref={header} data-nav-fixed="" className="app-nav fixed inset-x-0 top-0 z-50 flex h-[68px] items-center border-b border-white/[.06] bg-nf-bg px-[4%]">
-      <button onClick={() => { setSearchOpen(false); useLibraryStore.getState().returnHome(); }} className="mr-6 shrink-0 xl:mr-8" aria-label="TruongFlix home">
+      <button onClick={() => { setSearchOpen(false); useLibraryStore.getState().returnHome(); }} className="app-wordmark mr-6 shrink-0 xl:mr-8" aria-label="TruongFlix home">
         <Wordmark className="text-[1.9rem]" />
       </button>
 

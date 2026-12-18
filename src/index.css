@@ -388,7 +388,6 @@ html.player-mode [data-hover-card] {
     min-height: 490px;
   }
   .browse-hero .nf-billboard-copy {
-    bottom: max(24%, 134px);
     max-width: min(37%, 520px);
     gap: 0.75rem;
   }
@@ -411,6 +410,7 @@ html.player-mode [data-hover-card] {
     padding-bottom: var(--hero-inset);
   }
   .nf-video-hero.browse-hero { --hero-inset: 7.25rem; }
+  .nf-video-hero .nf-billboard-copy { bottom: var(--hero-inset); }
   .nf-trailer-button {
     @apply flex h-9 w-9 items-center justify-center rounded-full bg-black/35 text-white/85 transition-colors hover:bg-white/20 hover:text-white;
   }
@@ -538,7 +538,7 @@ html.player-mode [data-hover-card] {
   [data-tv-card-host] { transition: transform 150ms ease; }
   [data-tv-card-host]:active { transform: scale(.98); }
   .app-nav button, [data-hover-card] button { transition: color 160ms, background-color 160ms, border-color 160ms, transform 160ms; }
-  .app-nav button:active, [data-hover-card] button:active { transform: scale(.95); }
+  .app-nav button:not(.app-wordmark):active, [data-hover-card] button:active { transform: scale(.95); }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-nav, .app-nav::before, .app-nav [data-media-tabs] { transition: none; }
