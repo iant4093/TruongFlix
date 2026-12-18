@@ -113,7 +113,7 @@ function LibraryRows({ query, openers }: { query: string; openers: GameOpeners }
   }, [games, jobs]);
 
   const q = query.trim().toLowerCase();
-  const { selected, showAll, back, goBack } = useRowCategory('games', rows, useCategoryLocation('libraryCategory'), !!q);
+  const { selected, showAll, back, goBack } = useRowCategory('gameLibrary', rows, useCategoryLocation('libraryCategory'), !!q);
   if (q) {
     const matches = games.filter((g) => g.title.toLowerCase().includes(q)).sort((a, b) => a.title.localeCompare(b.title));
     return (

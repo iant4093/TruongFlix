@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { fade, spring } from '../../lib/motion';
-import { useSectionState } from '../../lib/sectionMemory';
-import { scrollBehavior } from '../../lib/scroll';
+import { fade } from '../../lib/motion';
+import { isAdmin } from '../../services/profilelock';
 import { SkeletonStatus } from '../../components/common/Skeleton';
-import { FolderOpen, Gamepad2, Loader2, Search, Settings2, ShieldCheck, X } from 'lucide-react';
+import { FolderOpen, Gamepad2, Loader2, Settings2, ShieldCheck } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { validateSourceUrl } from '../../services/browse';
 import { errorMessage } from '../../lib/errors';
-import Badge from '../../components/common/Badge';
 import { ErrorBanner, RestrictedProfileNotice } from '../../components/common/States';
 import { Switch } from '../../components/settings/ui';
 import { initGames, updateGameSettings, useGamesStore } from '../jobs';
@@ -108,58 +106,15 @@ export function GameSettingsDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Netflix-style secondary navigation over the billboard: section title, Browse/Library, search and settings. */
-function SubNav({ tab, onTab, query, onQuery, searching, onSettings }: {
-  tab: Tab;
-  onTab: (tab: Tab) => void;
-  query: string;
-  onQuery: (q: string) => void;
-  searching: boolean;
-  onSettings: () => void;
-}) {
-  const activeCount = useGamesStore((s) => s.games.filter((g) => g.status === 'downloading' || g.status === 'installing' || g.status === 'verifying').length);
-  return (
-    <div className="absolute inset-x-0 top-[68px] z-20 flex items-center gap-x-8 px-[4%] py-3">
-      <h1 className="text-shadow text-[clamp(1.5rem,2.4vw,2.4rem)] font-bold leading-none">Games</h1>
-      <nav aria-label="Games" className="flex items-center gap-5 text-[15px]">
-        {(['browse', 'library'] as const).map((t) => (
-          <button key={t} aria-current={tab === t ? 'page' : undefined} onClick={() => onTab(t)}
-            className={`text-shadow relative flex items-center gap-1.5 whitespace-nowrap py-1 transition-colors duration-300 ${tab === t ? 'text-white' : 'text-[#e5e5e5] hover:text-[#b3b3b3]'}`}>
-            {/* Bold text is laid out for both states so switching never shifts the row. */}
-            <span className="grid">
-              <span aria-hidden="true" className="invisible col-start-1 row-start-1 font-semibold">{t === 'browse' ? 'Browse' : 'Library'}</span>
-              <span className={`col-start-1 row-start-1 ${tab === t ? 'font-semibold' : ''}`}>{t === 'browse' ? 'Browse' : 'Library'}</span>
-            </span>
-            {t === 'library' && activeCount > 0 && <Badge tone="download" pill label={`${activeCount} in progress`}>{activeCount}</Badge>}
-            {tab === t && <motion.span aria-hidden="true" layoutId="games-tab" transition={spring.highlight} className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-nf-red" />}
-          </button>
-        ))}
-      </nav>
-      <div className="ml-auto flex items-center gap-3">
-        {tab === 'library' && <LibraryLayoutToggle />}
-        <label className="flex h-9 w-[min(260px,32vw)] items-center gap-2 rounded border border-white/25 bg-black/60 px-3 transition-colors focus-within:border-white">
-          {searching ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-nf-secondary" /> : <Search className="h-4 w-4 shrink-0 text-nf-secondary" />}
-          <input aria-label="Search games" value={query} onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); onQuery(''); } }}
-            placeholder={tab === 'browse' ? 'Search games' : 'Search your games'} className="min-w-0 flex-1 scroll-mt-24 bg-transparent text-sm text-white outline-none placeholder:text-nf-muted" />
-          {query && <button type="button" aria-label="Clear search" onClick={() => onQuery('')} className="p-0.5 text-white/70 hover:text-white"><X className="h-4 w-4" /></button>}
-        </label>
-        <button onClick={onSettings} aria-label="Games settings" title="Games settings"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-[#e5e5e5] transition-colors hover:bg-white/10 hover:text-white">
-          <Settings2 className="h-5 w-5" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export default function GamesView() {
-  const profile = useLibraryStore((s) => s.activeProfile);
-  const profileGate = useLibraryStore((s) => s.profileGate);
+/** Games on Home, installed titles in Library and both in search. */
+export default function GamesView({ library = false, searchQuery }: { library?: boolean; searchQuery?: string }) {
+  const profile = useLibraryStore(s => s.activeProfile);
+  const profileGate = useLibraryStore(s => s.profileGate);
+  const admin = isAdmin(profile);
   const ready = useGamesStore((s) => s.ready);
   const source = useGamesStore((s) => s.settings.sourceUrl);
-  const [tab, setTab] = useSectionState<Tab>('tab', 'browse');
-  const [query, setQuery] = useSectionState('query', '');
+  const tab: Tab = library ? 'library' : 'browse';
+  const query = searchQuery ?? '';
   const [searching, setSearching] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<GameCard | null>(null);
@@ -172,10 +127,7 @@ export default function GamesView() {
   }, []);
 
   const switchTab = useCallback((next: Tab) => {
-    setTab(next);
-    setQuery('');
-    setSearching(false);
-    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+    useLibraryStore.getState().setView(next === 'browse' ? 'games' : 'gameLibrary');
   }, []);
   const openLibrary = useCallback(() => switchTab('library'), [switchTab]);
   const openers = { onOpen: setSelected, onDownload: setDownloading, onInstall: setInstalling };
@@ -186,7 +138,12 @@ export default function GamesView() {
 
   return (
     <div className="relative min-h-screen">
-      <SubNav tab={tab} onTab={switchTab} query={query} onQuery={setQuery} searching={searching} onSettings={() => setSettingsOpen(true)} />
+      {!query && <div className="absolute inset-x-0 top-[68px] z-20 flex items-center gap-4 px-[4%] py-4">
+        <h1 className="text-shadow mr-auto text-2xl font-bold">{library ? 'Your games' : 'Games'}</h1>
+        {library && <LibraryLayoutToggle />}
+        {admin && <button onClick={() => setSettingsOpen(true)} aria-label="Games settings" className="rounded-full bg-black/40 p-2 hover:bg-white/20"><Settings2 className="h-5 w-5" /></button>}
+      </div>}
+      {searching && <Loader2 className="absolute right-[4%] top-8 h-5 w-5 animate-spin" />}
       {error && <ErrorBanner className="relative z-20 mx-[4%] mb-6 mt-[136px]">{error}</ErrorBanner>}
       {!ready && !error
         ? <SkeletonStatus label="Loading games">
@@ -208,9 +165,9 @@ export default function GamesView() {
       <AnimatePresence>
         {selected && <GameDetailDialog key={selected.slug} origin={source} game={selected} onClose={() => setSelected(null)} onOpenLibrary={openLibrary} />}
       </AnimatePresence>
-      {downloading && <DownloadDialog detail={downloading} onClose={() => setDownloading(null)} onStarted={openLibrary} />}
-      {installing && <InstallDialog game={installing} onClose={() => setInstalling(null)} />}
-      {settingsOpen && <GameSettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {admin && downloading && <DownloadDialog detail={downloading} onClose={() => setDownloading(null)} onStarted={openLibrary} />}
+      {admin && installing && <InstallDialog game={installing} onClose={() => setInstalling(null)} />}
+      {admin && settingsOpen && <GameSettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

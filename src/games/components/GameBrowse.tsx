@@ -1,3 +1,7 @@
+import { useGamesStore } from '../jobs';
+import { libraryCard } from './LibraryViews';
+import { isAdmin } from '../../services/profilelock';
+import { useLibraryStore } from '../../store/useLibraryStore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Gamepad2, Info, Loader2, Pause, Play, RefreshCw, Settings2 } from 'lucide-react';
@@ -224,22 +228,29 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     return () => observer.disconnect();
   }, [selected, nextPage, blocked, loadingPage, pageError, query]);
 
-  if (!origin) return <NoSource onOpenSettings={onOpenSettings} />;
+  const games = useGamesStore(s => s.games);
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
+  if (!origin && !query.trim() && !admin) return <p className="px-[4%] pt-48">Ask an admin to connect a games source.</p>;
+  if (!origin && !query.trim()) return <NoSource onOpenSettings={onOpenSettings} />;
   const retry = () => { setError(''); setReload((n) => n + 1); };
 
   if (query.trim()) {
+    const matches = games.filter(g => g.title.toLowerCase().includes(query.trim().toLowerCase())).map(libraryCard);
+    const local = new Set(matches.map(g => g.slug));
+    const online = results?.query === query.trim() ? results.games.filter(g => !local.has(g.slug)) : [];
     return (
-      <section className="min-h-screen px-[4%] pb-16 pt-[148px]">
+      <section className="min-h-screen px-[4%] pb-16 pt-7">
         {searchError && <ErrorBar error={searchError} onRetry={() => results ? void loadMore() : setSearchRetry(n => n + 1)} />}
         <h2 className="mb-6 text-[clamp(1.4rem,2.2vw,2.2rem)] font-semibold">
-          {results ? <>Results for “{results.query}”</> : <>Searching for “{query.trim()}”…</>}
+          Games matching “{query.trim()}”
         </h2>
-        {results && results.games.length === 0 && !searching
-          ? <p className="pt-10 text-center text-lg text-nf-secondary">Your search for “{results.query}” did not match any games.</p>
-          : results && (
-            <GameGrid games={results.games} openers={openers} />
+        {!!matches.length && <GameGrid games={matches} openers={openers} />}
+        {!matches.length && (!origin || results && !online.length) && !searching
+          ? <p className="pt-10 text-center text-lg text-nf-secondary">Your search for “{query.trim()}” did not match any games.</p>
+          : !!online.length && (
+            <div className="mt-6"><GameGrid games={online} openers={openers} /></div>
           )}
-        {!results && !searchError && <SkeletonStatus label="Searching games…"><PosterGridSkeleton count={14} className={POSTER_GRID} /></SkeletonStatus>}
+        {origin && !results && !searchError && <SkeletonStatus label="Searching games…"><PosterGridSkeleton count={14} className={POSTER_GRID} /></SkeletonStatus>}
         {results && results.page < results.pages && (
           <div className="mt-10 flex justify-center">
             <button className="nf-btn-ghost" disabled={searching} onClick={() => void loadMore()}>{searching && <Loader2 className="h-4 w-4 animate-spin" />}Load more</button>

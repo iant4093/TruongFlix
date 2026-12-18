@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import { useState } from 'react';
 import { Download, Gamepad2, Loader2, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -44,6 +45,10 @@ export function PrimaryAction({ slug, detail, onDownload, onInstall, size = 'lg'
   const play = `nf-btn-play text-lg disabled:cursor-not-allowed disabled:opacity-50 ${size === 'lg' ? 'px-8' : ''}`;
   const info = `nf-btn-info text-lg disabled:cursor-not-allowed disabled:opacity-50 ${size === 'lg' ? 'px-8' : ''}`;
 
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
+  if (!admin && (!owned || !isInstalled(owned) || job || owned.status === 'uninstall_cleanup')) {
+    return <span className="text-sm text-nf-secondary">Ask an admin to install this game.</span>;
+  }
   if (owned && job) {
     return <button className={info} disabled={busy || !['starting', 'installing', 'finalizing'].includes(job.phase)} onClick={() => void run(() => cancelJob(owned.id))}>
       <X className={icon} />Cancel install

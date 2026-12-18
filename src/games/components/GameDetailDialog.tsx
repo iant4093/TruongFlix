@@ -1,3 +1,4 @@
+import { isAdmin } from '../../services/profilelock';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'framer-motion';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -199,6 +200,7 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
   const backdrop = useCachedImage(shots[0]?.full ?? null, shots[0]?.thumb);
   const cover = useCachedImage(shots.length ? null : info.cover);
   const features = detail?.features ?? [];
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const installed = !!owned && isInstalled(owned);
   const description = detail?.description ?? '';
   const longText = description.length > 420;
@@ -226,9 +228,9 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
   if (detail?.repackSize) about.push(['Download size', detail.repackSize + (detail.selective ? ' · some files optional' : '')]);
   if (owned && installed) {
     if (owned.installedAt) about.push(['Installed', longDate(owned.installedAt)]);
-    if (owned.installDir) about.push(['Location', <span className="selectable break-all">{owned.installDir}</span>]);
+    if (admin && owned.installDir) about.push(['Location', <span className="selectable break-all">{owned.installDir}</span>]);
   }
-  if (owned && hasInstaller(owned) && owned.installerDir) about.push(['Installer', <span className="selectable break-all">{owned.installerDir}</span>]);
+  if (admin && owned && hasInstaller(owned) && owned.installerDir) about.push(['Installer', <span className="selectable break-all">{owned.installerDir}</span>]);
 
   return (
     <>
@@ -259,7 +261,7 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
             </div>
             <div className="flex items-center gap-2.5">
               <PrimaryAction slug={game.slug} detail={detail} onDownload={() => setDownloading(true)} onInstall={setInstalling} />
-              {owned && installed && owned.installDir && (
+              {admin && owned && installed && owned.installDir && (
                 <button onClick={() => void revealInFileManager(owned.installDir!).catch(toastError)} title="Open install folder" aria-label="Open install folder" className="nf-circle-btn h-11 w-11">
                   <FolderOpen className="h-4 w-4" />
                 </button>
@@ -268,7 +270,7 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
           </div>
         </div>
 
-        {owned && <StatusPanels game={owned} />}
+        {admin && owned && <StatusPanels game={owned} />}
 
         <div className="grid grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
           <div className="min-w-0 space-y-4">
@@ -332,13 +334,13 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
           <section className="space-y-2 px-12 pb-12 text-sm">
             <h3 className="mb-4 text-2xl">About <span className="font-bold">{info.title}</span></h3>
             {about.map(([label, value]) => <Fact key={label} label={label}>{value}</Fact>)}
-            {owned && !job && <Manage game={owned} onRemoved={onClose} onReinstall={() => setInstalling(owned)} />}
+            {admin && owned && !job && <Manage game={owned} onRemoved={onClose} onReinstall={() => setInstalling(owned)} />}
           </section>
         )}
       </Dialog>
 
-      {downloading && detail && <DownloadDialog detail={detail} onClose={() => setDownloading(false)} onStarted={() => { onClose(); onOpenLibrary(); }} />}
-      {installing && <InstallDialog game={installing} onClose={() => setInstalling(null)} />}
+      {admin && downloading && detail && <DownloadDialog detail={detail} onClose={() => setDownloading(false)} onStarted={() => { onClose(); onOpenLibrary(); }} />}
+      {admin && installing && <InstallDialog game={installing} onClose={() => setInstalling(null)} />}
       {shot != null && shots[shot] && <Lightbox shots={shots} index={shot} onIndex={setShot} onClose={() => setShot(null)} />}
     </>
   );
