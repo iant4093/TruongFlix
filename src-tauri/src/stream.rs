@@ -2632,7 +2632,8 @@ impl BrowserAdvertisement {
         ).ok()?.enable_addr_auto();
         let name = service.get_fullname().to_string();
         let daemon = mdns_sd::ServiceDaemon::new().ok()?;
-        if daemon.register(service).is_err() {
+        // Advertise only addresses accepted by the IPv4 listener in ensure_server.
+        if daemon.disable_interface(mdns_sd::IfKind::IPv6).is_err() || daemon.register(service).is_err() {
             let _ = daemon.shutdown();
             return None;
         }

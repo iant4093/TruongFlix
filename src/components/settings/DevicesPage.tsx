@@ -89,7 +89,7 @@ export default function DevicesPage() {
     };
   }, []);
 
-  const localHost = info?.local_name || info?.addresses[0];
+  const localHost = info?.addresses[0] || info?.local_name;
   const localUrl = info && localHost ? `http://${localHost}:${info.port}` : null;
   const httpsUrl = tailscale?.state === 'Running' && tailscale.serving && tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
   const url = localHttp ? localUrl : httpsUrl;
@@ -136,7 +136,7 @@ export default function DevicesPage() {
                   <div className="font-mono text-3xl tracking-[0.3em]">{settings.remote_code || '······'}</div>
                 </div>
                 {localHttp && info?.local_name && info.addresses[0] && (
-                  <p className="selectable text-sm text-nf-secondary">If the local name doesn’t work, try http://{info.addresses[0]}:{info.port}</p>
+                  <p className="selectable text-sm text-nf-secondary">Local network name · http://{info.local_name}:{info.port}</p>
                 )}
                 {url && <p className="text-xs text-nf-muted">Scan the code with your phone’s camera, or type the address into a browser.</p>}
                 {localHttp && <p className="text-xs text-amber-200">On local HTTP, devices that can observe your network may see the access code and profile PINs.</p>}
@@ -145,6 +145,9 @@ export default function DevicesPage() {
                 </button>
               </div>
             </Block>
+            <ToggleRow label="Server downloads from browsers"
+              description="Let eligible profiles add movies and TV episodes to this computer. Each profile’s download permissions still apply."
+              checked={settings.remote_downloads} onChange={v => void updateSettings({ remote_downloads: v })} />
             <Row label="New access code" description="Signs out every browser that used the old code.">
               <button
                 onClick={() => void updateSettings({ remote_code: String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000)) })}

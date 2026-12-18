@@ -33,6 +33,7 @@
       "subtitles_auto_sync",
       "subtitles_auto_paused",
       "remote_access",
+      "remote_downloads",
       "remote_port",
       "torrent_default_mode",
       "torrent_delete_after_complete",

@@ -405,3 +405,23 @@ it('rejects an automatic download when a family profile cannot download movies',
     signal: new AbortController().signal, progress: vi.fn() })).rejects.toMatchObject({ name: 'AbortError' });
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it('asks the phone for confirmation and attributes the verified transfer to its profile while the desktop is locked', async () => {
+  const sourceUrl = 'https://source.example';
+  useLibraryStore.setState(s => ({ profileGate: true, settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  const confirm = vi.fn(async () => true);
+  await quickTorrent({ item, target, mode: 'download', sourceUrl, signal: new AbortController().signal, progress: vi.fn(),
+    remote: { authorize: () => 8, confirm } });
+  expect(confirm).toHaveBeenCalledWith('1080p', 100);
+  expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ requestedBy: 8, onlyFiles: [0], playImmediately: false }));
+});
+
+it('checks phone permissions again after confirmation', async () => {
+  const sourceUrl = 'https://source.example';
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  let authorized = true;
+  await expect(quickTorrent({ item, target, mode: 'download', sourceUrl, signal: new AbortController().signal, progress: vi.fn(),
+    remote: { authorize: () => { if (!authorized) throw new Error('Revoked'); return 8; },
+      confirm: async () => { authorized = false; return true; } } })).rejects.toThrow('Revoked');
+  expect(initiateTorrent).not.toHaveBeenCalled();
+});

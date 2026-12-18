@@ -1,3 +1,4 @@
+import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -303,6 +304,7 @@ function samePermissions(before: Profile, after: Profile | undefined) {
 }
 
 function revokeProfile(profile: number) {
+  revokeCatalogRequest({ profile });
   void invoke('music_revoke_private_cover_grants', { profile }).catch(() => {});
   for (const [token, s] of sessions) if (s.profile === profile) stopStream(token);
   for (const [session, pending] of preparingStreams) {
@@ -439,6 +441,7 @@ export function sweepIdleStreams(now = Date.now()) {
 
 /** Ends playback that belonged to a browser that was signed out. */
 export function endRemoteSession(session: string) {
+  revokeCatalogRequest({ session });
   unlocked.delete(session);
   for (const grant of preparingStreams.get(session)?.values() ?? []) grant.releaseSource?.();
   preparingStreams.delete(session);
@@ -462,6 +465,7 @@ function nextAirLabel(i: MediaItem): string | null {
 function lite(i: MediaItem, extra: Partial<RemoteItem> = {}): RemoteItem {
   return {
     key: i.key,
+    tmdbId: i.tmdbId,
     kind: i.kind,
     title: i.title,
     year: i.year,
@@ -1145,6 +1149,9 @@ async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: st
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
   const p = (missingStatus = 404) => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, missingStatus);
+  if (path === '/catalog' || path.startsWith('/catalog/')) {
+    return serverCatalog(caller, () => p(403), method, path, method === 'GET' ? query : body);
+  }
   if (method === 'GET' && path === '/profiles') {
     const generation = await db.recoveryGeneration();
     return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime, generation }));
@@ -1253,6 +1260,8 @@ export async function initRemoteApi() {
   if (started) return;
   started = true;
   useLibraryStore.subscribe((state, previous) => {
+    if (state.settings.remote_downloads !== previous.settings.remote_downloads ||
+        state.settings.browse_source_url !== previous.settings.browse_source_url) revokeCatalogRequest({});
     if (state.profiles === previous.profiles) return;
     const current = new Map(state.profiles.map((profile) => [profile.id, profile]));
     for (const profile of previous.profiles) if (!samePermissions(profile, current.get(profile.id))) revokeProfile(profile.id);

@@ -1,3 +1,4 @@
+import { IS_MAC } from '../../lib/platform';
 import type { SettingsTab } from '../../store/useLibraryStore';
 
 // Search labels and common descriptions of the task, without mounting background settings pages.
@@ -7,9 +8,9 @@ const topics: Record<SettingsTab, string[]> = {
   torrents: ['Torrent source|browse provider url', 'Default mode when opening torrents|stream download', 'Automatically clear torrent history', 'Stream cache retention|temporary space', 'Maximum share ratio|seed', 'Maximum seeding time', 'Default movies library folder|download location', 'Default TV shows library folder|download location', 'Global download rate limit|speed bandwidth slow', 'Global upload rate limit|speed bandwidth slow', 'Incoming listening port|network', 'Use UPnP|port forwarding', 'Maximum peers per torrent|connections', 'Enable DHT', 'Enable local peer discovery', 'Enable BitTorrent trackers', 'Default torrent & magnet application'],
   playback: ['Play with|player vlc mpv', 'Find intros automatically', 'Skip intros automatically|auto skip intro', 'Between episodes|autoplay next episode', 'Are you still watching', 'Pause when the screen locks'],
   audio: ['Speaker|output sound device', 'Receiver passthrough|surround atmos hdmi', 'Dialogue boost|quiet voices', 'Night mode|volume loud', 'Audio timing per speaker|sync offset delay'],
-  subtitles: ['Appearance|captions font size color background style', 'Account|opensubtitles login password', 'Download missing subtitles automatically', 'Fix the timing of inexact matches|sync delay offset'],
+  subtitles: ['Appearance|captions size color background style', 'Font|import custom ttf otf', 'Position|subtitle height', 'Text style|bold italic', ...(IS_MAC ? ['Classic subtitle overlay|flicker'] : []), 'Account|opensubtitles login password', 'Download missing subtitles automatically', 'Fix the timing of inexact matches|sync delay offset'],
   ratings: ['TMDB|metadata api key posters', 'Show IMDb ratings|scores', 'Critic scores|rotten tomatoes metacritic letterboxd', 'Optional OMDb sync|omdb api key'],
-  devices: ['Browser access|media server remote phone web code', 'Port|server network', 'Video conversion|transcode streaming quality', 'Keep running when closed|background', 'Signed-in browsers|sign out', 'Tailscale|https remote access', 'TVs on your network|cast chromecast'],
+  devices: ['Browser access|media server remote phone web code', 'Server downloads from browsers|remote phone movie episode', 'Port|server network', 'Video conversion|transcode streaming quality', 'Keep running when closed|background', 'Signed-in browsers|sign out', 'Tailscale|https remote access', 'TVs on your network|cast chromecast'],
   home: ['Play trailers on the banner|autoplay previews', 'Preview stills on hover|cards', 'TV mode|remote controller keyboard', 'Launch animation|startup intro', 'Launch sound|startup mute'],
   profiles: ['Add or edit profiles|admin family members kids teens parental controls pin age rating limits bedtime permissions allow downloads', 'Ask who’s watching|startup switch'],
   trash: ['Recently deleted|restore recover trash remove permanently'],

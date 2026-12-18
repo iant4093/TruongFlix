@@ -29,7 +29,7 @@ const art: Record<string, [string, string, string]> = {
 const item = (n: number, kind: 'movie' | 'tv', title: string, extra: Partial<RemoteItem> = {}): RemoteItem => {
   const a = art[title];
   return {
-    key: `${kind}-${n}`,
+    tmdbId: n, key: `${kind}-${n}`,
     kind,
     title,
     year: 2010 + n,
@@ -131,6 +131,13 @@ function answer(method: string, path: string, body: Record<string, unknown>): [n
   if (path === '/login') return [200, { token: 'dev' }];
   if (path === '/profiles') return [200, profiles];
   if (path === '/profile/access') return [200, profiles.find((p) => p.id === Number(body.profile)) ?? profiles[0]];
+  if (path === '/catalog/status') return [200, { job: null, transfers: [] }];
+  if (path === '/catalog' || path === '/catalog/title') {
+    const matches = items.filter(i => i.kind === body.kind && i.title.toLowerCase().includes(String(body.q ?? '').toLowerCase()))
+      .map(i => ({ ...i, id: Number(i.key.split('-')[1]) }));
+    if (path === '/catalog') return [200, { items: matches, pages: 1 }];
+    return [200, { detail: matches.find(i => i.id === Number(body.id)), allowed: false, episodes: [] }];
+  }
   if (path === '/library') {
     const lib: RemoteLibrary = {
       featured: items[0],

@@ -1,3 +1,4 @@
+import RemoteCatalog from './RemoteCatalog';
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { restoreScroll, saveScroll } from './scrollMemory';
 import { leavingClass, useLeaving } from '../lib/leaving';
@@ -22,11 +23,10 @@ import { flushProgress, initOffline, rekeyProgress, selectOfflineLibrary } from 
 import type { OfflineItem } from './offlineLogic';
 import { consumeBack, useBackToClose } from './backStack';
 
-type Tab = 'home' | 'tv' | 'movies' | 'live' | 'music' | 'mylist';
+type Tab = 'catalog' | 'home' | 'tv' | 'movies' | 'live' | 'music' | 'mylist';
 const TABS: { tab: Tab; label: string }[] = [
-  { tab: 'home', label: 'Home' },
-  { tab: 'tv', label: 'TV Shows' },
-  { tab: 'movies', label: 'Movies' },
+  { tab: 'catalog', label: 'Home' },
+  { tab: 'home', label: 'Library' },
   { tab: 'music', label: 'Music' },
   { tab: 'live', label: 'Live TV' },
   { tab: 'mylist', label: 'My List' },
@@ -400,7 +400,7 @@ function Profiles({ onPick, onAuthError }: { onPick: (w: Who) => void; onAuthErr
   const [tries, setTries] = useState(0);
   useEffect(() => {
     setFailed('');
-    api<RemoteProfile[]>('/profiles')
+    api<RemoteProfile[]>('/profiles', { timeout: 12000 })
       .then(setProfiles)
       .catch((e) => {
         onAuthError(e);
@@ -488,7 +488,11 @@ function Browse({
   const [query, setQuery] = useState<string | null>(null);
   // Picks each section's billboard once per visit.
   const [featuredSeed] = useState(() => Math.floor(Math.random() * 1e6));
-  const [tab, setTabState] = useState<Tab>(() => (sessionStorage.getItem('tf-remote-tab') as Tab | null) ?? 'home');
+  const catalog = who.profile.maturity === 'all';
+  const [tab, setTabState] = useState<Tab>(() => {
+    const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
+    return saved && (saved !== 'catalog' || catalog) ? saved : catalog ? 'catalog' : 'home';
+  });
   const [sectionPage, setSectionPage] = useState(0);
   const section = useMemo(() => lib && (tab === 'movies' || tab === 'tv') ? videoSection(lib, tab === 'tv' ? 'tv' : 'movie') : null, [lib, tab]);
   const catalogRef = useRef<HTMLElement>(null);
@@ -502,7 +506,7 @@ function Browse({
     saveScroll(page);
     setTabState(next);
     setSectionPage(0);
-    sessionStorage.setItem('tf-remote-tab', next);
+    sessionStorage.setItem('tf-remote-tab:' + who.id, next);
     setQuery(null);
   };
   useLayoutEffect(() => {
@@ -663,13 +667,13 @@ function Browse({
           {/* The current section's highlight slides sideways from tab to tab (a pill on phones, a line on wider screens). */}
           <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} className="rounded-full border border-white bg-white/15 md:hidden" />
           <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} line className="hidden bg-white md:block" />
-          {TABS.map(({ tab: t, label }) => (
+          {TABS.filter(t => t.tab !== 'catalog' || catalog).map(({ tab: t, label }) => (
             <button
               key={t}
               onClick={() => setTab(t)}
-              aria-current={tab === t && query == null ? 'page' : undefined}
+              aria-current={(tab === t || (t === 'home' && !!section)) && query == null ? 'page' : undefined}
               className={`relative shrink-0 whitespace-nowrap text-sm transition-colors [-webkit-tap-highlight-color:transparent] max-md:rounded-full max-md:border max-md:px-3 max-md:py-1 ${
-                tab === t && query == null ? 'font-semibold text-white max-md:border-transparent' : 'text-white/70 hover:text-white max-md:border-white/30'
+                (tab === t || (t === 'home' && !!section)) && query == null ? 'font-semibold text-white max-md:border-transparent' : 'text-white/70 hover:text-white max-md:border-white/30'
               }`}
             >
               <span className="relative">{label}</span>
@@ -694,11 +698,11 @@ function Browse({
             autoFocus
             type="search"
             enterKeyHint="search"
-            aria-label="Search your library"
+            aria-label={catalog ? "Search Library and Home" : "Search your library"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === 'Escape' && setQuery(null)}
-            placeholder="Titles, years, genres"
+            placeholder={catalog ? "Search Library and Home" : "Titles, years, genres"}
             className="w-full rounded bg-white/10 px-4 py-3 outline-none placeholder:text-white/50"
           />
           <div className="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-7">
@@ -715,7 +719,14 @@ function Browse({
         </div>
       )}
       {error && <p className="px-4 text-nf-red">{error}</p>}
+      {catalog && query?.trim() && <RemoteCatalog who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
       <Entrance key={query == null ? tab : 'search'} back={cameBack}>
+      {query == null && tab === 'catalog' && catalog &&
+        <RemoteCatalog who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
+      {query == null && (tab === 'home' || tab === 'movies' || tab === 'tv') &&
+        <div className="mb-3 flex gap-2 px-4">{(['home', 'movies', 'tv'] as const).map(id =>
+          <button key={id} className={'rounded-full px-4 py-2 text-sm font-semibold ' + (tab === id ? 'bg-white text-black' : 'bg-white/10')}
+            onClick={() => setTab(id)}>{id === 'home' ? 'All' : id === 'movies' ? 'Movies' : 'TV Shows'}</button>)}</div>}
       {query == null && tab === 'live' && (
         <RemoteLiveSection who={who} onAuthError={onAuthError} onPlayedOnPc={() => { now.refresh(); setRemoteOpen(true); }} />
       )}

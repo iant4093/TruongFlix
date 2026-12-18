@@ -238,6 +238,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     subtitles_auto: false,
     subtitles_auto_sync: true,
     subtitles_auto_paused: '',
+    remote_downloads: false,
     remote_access: false,
     remote_code: '',
     remote_port: 8732,

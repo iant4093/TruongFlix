@@ -8,6 +8,7 @@ it('matches settings by synonyms, typos, and related tasks', () => {
   expect(searchSettings('subtitels color')[0].tab).toBe('subtitles');
   expect(searchSettings('kids downloads')[0].tab).toBe('profiles');
   expect(searchSettings('tv remote')[0].tab).toBe('home');
+  expect(searchSettings('phone downloads')[0].tab).toBe('devices');
 });
 
 it('steps by the configured decimal amount, respects limits and keeps direct entry', () => {

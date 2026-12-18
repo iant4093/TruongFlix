@@ -13,6 +13,7 @@ export interface RemoteProfile {
 }
 
 export interface RemoteItem {
+  tmdbId?: number | null;
   key: string;
   kind: 'movie' | 'tv';
   title: string;

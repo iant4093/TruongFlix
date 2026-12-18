@@ -101,7 +101,14 @@ class SourceSession {
 }
 
 let activeController: AbortController | null = null;
-export function cancelSourceBrowser() { activeController?.abort(); activeController = null; }
+// Dismissing a desktop view should never cancel a phone's pending confirmation.
+let remoteController: AbortController | null = null;
+export function cancelSourceBrowser() {
+  if (activeController && activeController !== remoteController) {
+    activeController.abort();
+    activeController = null;
+  }
+}
 export interface SourceBrowserSession {
   requestId: string;
   control: (action: 'back' | 'forward' | 'reload') => Promise<unknown>;
@@ -117,6 +124,7 @@ export async function browseSource(item: SearchResult, imdbId: string, sourceUrl
   const profile = useLibraryStore.getState().activeProfile?.id;
   const permitted = () => { const state = useLibraryStore.getState(); return !!profile && state.activeProfile?.id === profile && isAdmin(state.activeProfile) && !state.profileGate; };
   if (!permitted()) throw canceled();
+  if (remoteController) throw new Error('A browser is checking a download. Try again shortly.');
   cancelSourceBrowser();
   const controller = new AbortController(); activeController = controller;
   const cancel = () => controller.abort();
@@ -176,7 +184,7 @@ export function candidateMatches(target: BrowseTarget, row: SourceRelease) {
 }
 
 
-async function ownedFiles(item: SearchResult, target: BrowseTarget, mode: TorrentMode, signal: AbortSignal, anyQuality: boolean) {
+async function ownedFiles(item: SearchResult, target: BrowseTarget, mode: TorrentMode, signal: AbortSignal, anyQuality: boolean, remote?: QuickOptions['remote']) {
   const state = useLibraryStore.getState();
   const eligible = (row: { raw_filename: string; media_info: string | null; file_path: string }) => {
     if (state.blockedDownloads.has(row.file_path)) return false;
@@ -200,7 +208,8 @@ async function ownedFiles(item: SearchResult, target: BrowseTarget, mode: Torren
   const accessible = paths.length ? await abortable(invoke<boolean[]>('check_paths', { paths }).catch(() => []), signal) : [];
   abort(signal);
   const current = useLibraryStore.getState();
-  if (current.activeProfile?.id !== state.activeProfile?.id || current.activeProfile?.maturity !== 'all' || current.profileGate) throw canceled();
+  if (remote) remote.authorize();
+  else if (current.activeProfile?.id !== state.activeProfile?.id || current.activeProfile?.maturity !== 'all' || current.profileGate) throw canceled();
   return { movies: movies.filter((_, i) => accessible?.[i]), episodes: episodes.filter((_, i) => accessible?.[i + movies.length]) };
 }
 
@@ -222,6 +231,8 @@ export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mo
 }
 
 export interface ReleaseSearchOptions {
+  /** Supplied only by the authenticated server route. Never deserialize from HTTP. */
+  remote?: { authorize: () => number; confirm: (quality: string, bytes: number) => Promise<boolean> };
   autoQuality?: boolean;
   target: BrowseTarget; sourceUrl: string;
   signal: AbortSignal; progress: (message: string) => void;
@@ -239,8 +250,11 @@ const SOURCE_PAGE_SIZE = 50;
 const RELEASE_PICKER_LIMIT = 5;
 
 async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSession, signal: AbortSignal, valid: () => void) => Promise<T>) {
+  if (remoteController) throw new Error('A browser is checking a download. Try again shortly.');
+  if (opts.remote && activeController) throw new Error('Source busy');
   cancelSourceBrowser();
   const controller = new AbortController(); activeController = controller;
+  if (opts.remote) remoteController = controller;
   const cancel = () => controller.abort(); opts.signal.addEventListener('abort', cancel, { once: true });
   if (opts.signal.aborted) controller.abort();
   const signal = controller.signal;
@@ -248,6 +262,7 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
   const valid = () => {
     abort(signal);
     const s = useLibraryStore.getState();
+    if (opts.remote) { opts.remote.authorize(); return; }
     if (s.activeProfile?.id !== profile || s.activeProfile?.maturity !== 'all' || s.profileGate) throw canceled();
   };
   const session = new SourceSession(signal, (event) => {
@@ -256,6 +271,7 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
   });
   try { return await run(session, signal, valid); }
   finally {
+    if (remoteController === controller) remoteController = null;
     opts.verification?.(null); session.close(); opts.signal.removeEventListener('abort', cancel);
     if (activeController === controller) activeController = null;
   }
@@ -312,8 +328,11 @@ export async function searchTorrentReleases(opts: ReleaseSearchOptions): Promise
 /** Metadata verification is bounded and never starts a payload transfer after cancellation. */
 export async function quickTorrent(opts: QuickOptions) {
   const { activeProfile, settings } = useLibraryStore.getState();
-  if (opts.mode === 'download' && !canDownload(activeProfile, opts.item.kind)) throw canceled();
-  if (!isAdmin(activeProfile) && (opts.release || !opts.autoQuality || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url)) throw canceled();
+  if (opts.remote) {
+    opts.remote.authorize();
+    if (opts.mode !== 'download' || opts.release || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url || opts.target.kind === 'season') throw canceled();
+  } else if (opts.mode === 'download' && !canDownload(activeProfile, opts.item.kind)) throw canceled();
+  if (!opts.remote && !isAdmin(activeProfile) && (opts.release || (!opts.autoQuality && !['1080p', '4K'].includes(opts.target.quality)) || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url)) throw canceled();
   if (opts.release || !opts.autoQuality) return startVerified(opts);
   try {
     await startVerified({ ...opts, target: { ...opts.target, quality: '1080p' } });
@@ -329,7 +348,11 @@ async function startVerified(opts: QuickOptions) {
   return withSource(opts, async (session, signal, valid) => {
     valid();
     const seasonDownload = opts.target.kind === 'season' && opts.mode === 'download';
-    if (!opts.release && !seasonDownload && await useOwnedTitle(opts.item, opts.target, opts.mode, signal, opts.autoQuality)) return;
+    if (opts.remote) {
+      const owned = await ownedFiles(opts.item, opts.target, opts.mode, signal, opts.autoQuality ?? false, opts.remote);
+      valid();
+      if (owned.movies.length || owned.episodes.length) throw new Error('Already available');
+    } else if (!opts.release && !seasonDownload && await useOwnedTitle(opts.item, opts.target, opts.mode, signal, opts.autoQuality)) return;
     valid();
     const settings = useLibraryStore.getState().settings;
     const destination = pickDestinationFolder(opts.item.kind, settings);
@@ -405,6 +428,7 @@ async function startVerified(opts: QuickOptions) {
         const extend = seasonDownload && existing?.mode === 'download' && existing.inSession
           && existing.files.some(f => !f.included && verified.indices.includes(f.index));
         if (existing && !extend) {
+          if (opts.remote) throw new Error('Already transferring');
           session.close();
           if (opts.mode === 'stream' && !existing.finished && !canStreamTorrent(existing)) {
             useLibraryStore.getState().toast(`“${opts.item.title}” is already downloading — it will be playable when the download finishes.`, 'info');
@@ -422,27 +446,32 @@ async function startVerified(opts: QuickOptions) {
             ? await abortable(invoke<number | null>('download_free_bytes', { path: folder }).catch(() => null), signal) : null;
           valid();
           if (space != null && bytes > space) throw new Error(`This download needs ${formatBytes(bytes)}. Only ${formatBytes(space)} is available in ${folder}.`);
-          const subject = opts.target.kind === 'season' ? 'Season ' + opts.target.season
-            : opts.target.kind === 'episode' ? opts.item.title + ' · S' + opts.target.season + ' E' + opts.target.episode : opts.item.title;
-          const summary = opts.target.kind === 'season' ? selected.size + (selected.size === 1 ? ' episode' : ' episodes') + ' · ' : '';
-          const location = opts.mode === 'stream' ? 'Uses temporary storage.' : !isAdmin(useLibraryStore.getState().activeProfile) ? 'Saves to Library.' : 'Save to ' + folder + (space != null ? '\n' + formatBytes(space) + ' available' : '');
-          const pending = useLibraryStore.getState().confirm({
-            title: (opts.mode === 'download' ? 'Download ' : 'Play ') + subject + '?',
-            message: summary + opts.target.quality + ' · ' + formatBytes(bytes) + (skip.size ? '\nSkipping ' + skip.size + ' already in your library.' : '') + '\n' + location,
-            confirmLabel: opts.mode === 'stream' ? 'Play season' : 'Download',
-          });
-          const request = useLibraryStore.getState().confirmRequest;
-          const dismiss = () => { const store = useLibraryStore.getState(); if (store.confirmRequest === request) store.resolveConfirm(false); };
-          signal.addEventListener('abort', dismiss, { once: true });
-          let ok: boolean;
-          try { ok = await abortable(pending, signal); }
-          finally { signal.removeEventListener('abort', dismiss); }
-          valid(); if (!ok) throw canceled();
+          if (opts.remote) {
+            if (!await abortable(opts.remote.confirm(opts.target.quality, bytes), signal)) throw canceled();
+            valid();
+          } else {
+            const subject = opts.target.kind === 'season' ? 'Season ' + opts.target.season
+              : opts.target.kind === 'episode' ? opts.item.title + ' · S' + opts.target.season + ' E' + opts.target.episode : opts.item.title;
+            const summary = opts.target.kind === 'season' ? selected.size + (selected.size === 1 ? ' episode' : ' episodes') + ' · ' : '';
+            const location = opts.mode === 'stream' ? 'Uses temporary storage.' : !isAdmin(useLibraryStore.getState().activeProfile) ? 'Saves to Library.' : 'Save to ' + folder + (space != null ? '\n' + formatBytes(space) + ' available' : '');
+            const pending = useLibraryStore.getState().confirm({
+              title: (opts.mode === 'download' ? 'Download ' : 'Play ') + subject + '?',
+              message: summary + opts.target.quality + ' · ' + formatBytes(bytes) + (skip.size ? '\nSkipping ' + skip.size + ' already in your library.' : '') + '\n' + location,
+              confirmLabel: opts.mode === 'stream' ? 'Play season' : 'Download',
+            });
+            const request = useLibraryStore.getState().confirmRequest;
+            const dismiss = () => { const store = useLibraryStore.getState(); if (store.confirmRequest === request) store.resolveConfirm(false); };
+            signal.addEventListener('abort', dismiss, { once: true });
+            let ok: boolean;
+            try { ok = await abortable(pending, signal); }
+            finally { signal.removeEventListener('abort', dismiss); }
+            valid(); if (!ok) throw canceled();
+          }
         }
         opts.progress(opts.mode === 'stream' ? 'Preparing playback…' : 'Starting download…');
         valid();
-        if (opts.mode === 'download' && !canDownload(useLibraryStore.getState().activeProfile, opts.item.kind)) throw canceled();
-        await initiateTorrent({ requestedBy: useLibraryStore.getState().activeProfile?.id, source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
+        if (!opts.remote && opts.mode === 'download' && !canDownload(useLibraryStore.getState().activeProfile, opts.item.kind)) throw canceled();
+        await initiateTorrent({ requestedBy: opts.remote?.authorize() ?? useLibraryStore.getState().activeProfile?.id, source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
           deleteOnComplete: settings.torrent_delete_after_complete, cacheHours: settings.torrent_stream_cache_hours,
           onlyFiles: verified.indices, match: opts.item, fallbackKind: opts.item.kind, fallbackTitle: opts.item.title,
           fallbackYear: opts.item.year, abortSignal: signal, playImmediately: opts.mode === 'stream' });

@@ -686,6 +686,7 @@ export async function getSettings(): Promise<Settings> {
     subtitles_auto: map.subtitles_auto === 'true',
     subtitles_auto_sync: map.subtitles_auto_sync !== 'false',
     subtitles_auto_paused: map.subtitles_auto_paused ?? '',
+    remote_downloads: map.remote_downloads === 'true',
     remote_access: map.remote_access === 'true',
     remote_code: map.remote_code ?? '',
     remote_port: Number(map.remote_port) || 8732,

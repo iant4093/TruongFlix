@@ -661,3 +661,47 @@ describe('browser quality and downloads', () => {
     await expect(status(A, current.token)).resolves.toBeTruthy();
   });
 });
+
+describe('phone catalog', () => {
+  it('checks profile access before looking up a title and enforces per-kind permissions', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    await expect(remote.route(A, 'POST', '/catalog/request', {}, { profile: 1, kind: 'movie', id: 1 })).rejects.toMatchObject({ status: 403 });
+    useLibraryStore.setState({ settings: { ...useLibraryStore.getState().settings, remote_downloads: true }, profiles: [{ ...adult, role: 'user', download_mask: 1 }, kid, locked] as never });
+    for (const profile of ['2', '3']) {
+      await expect(remote.route(A, 'GET', '/catalog', { profile, kind: 'movie' }, {})).rejects.toMatchObject({ status: 403 });
+    }
+    await expect(remote.route(A, 'POST', '/catalog/request', {}, { profile: 1, kind: 'tv', id: 1 })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'GET', '/catalog/title', { profile: '1', kind: 'movie', id: '../' }, {})).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('uses the configured source and canonical title, and binds confirmation to the initiating browser', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const store = useLibraryStore.getState();
+    useLibraryStore.setState({ settings: { ...store.settings, remote_downloads: true, browse_source_url: 'https://source.example' } });
+    const tmdb = await import('../src/services/tmdb');
+    const fetch = vi.spyOn(tmdb, 'getCatalogDetail').mockResolvedValue({ id: 123, title: 'Server title', kind: 'movie', year: 2021,
+      releaseDate: '2021-01-01', imdbId: 'tt1234567', seasons: [] } as never);
+    const browser = await import('../src/services/browse');
+    const begin = vi.spyOn(browser, 'quickTorrent').mockImplementation(async opts => {
+      expect(opts.remote?.authorize()).toBe(1);
+      await opts.remote!.confirm('4K', 1024);
+      opts.remote!.authorize();
+    });
+    try {
+      await remote.route(A, 'POST', '/catalog/request', {}, { profile: 1, kind: 'movie', id: 123, quality: '4K', sourceUrl: 'https://other.example', release: 'manual' });
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledWith(expect.objectContaining({ sourceUrl: 'https://source.example',
+        target: expect.objectContaining({ imdbId: 'tt1234567', title: 'Server title' }), mode: 'download' })));
+      expect(begin.mock.calls[0][0].release).toBeUndefined();
+      const view = await remote.route(A, 'GET', '/catalog/status', { profile: '1' }, {}) as { job: { id: string; confirm: boolean } };
+      expect(view.job.confirm).toBe(true);
+      const body = { profile: 1, request: view.job.id, accept: true };
+      await expect(remote.route(B, 'POST', '/catalog/decision', {}, body)).rejects.toMatchObject({ status: 409 });
+      await expect(remote.route(A, 'POST', '/catalog/decision', {}, body)).resolves.toEqual({ ok: true });
+      await expect(remote.route(A, 'POST', '/catalog/decision', {}, body)).rejects.toMatchObject({ status: 409 });
+    } finally {
+      remote.endRemoteSession(A.session);
+      fetch.mockRestore();
+      begin.mockRestore();
+    }
+  });
+});

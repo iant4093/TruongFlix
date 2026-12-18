@@ -61,7 +61,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
 }
 
 export async function login(code: string) {
-  const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+  const res = await fetch('/api/login', { signal: timeoutSignal(12000), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error ?? 'Wrong code');
   setToken(data.token);
