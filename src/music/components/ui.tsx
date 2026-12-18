@@ -248,7 +248,7 @@ export function RoundButton({ label, onClick, children, className = '', active =
       aria-pressed={active || undefined}
       disabled={disabled}
       onClick={onClick}
-      className={`flex items-center justify-center rounded-full transition active:scale-90 disabled:opacity-30 ${className}`}
+      className={`nf-glass active:scale-95 disabled:opacity-30 ${className}`}
     >
       {children}
     </button>

@@ -190,6 +190,7 @@ html.nf-scroll-locked [data-music-bar] { right: var(--nf-scroll-gap, 0px); }
     rgb(var(--nf-fade-rgb) / 0.049) 84.5%, rgb(var(--nf-fade-rgb) / 0.013) 91.9%,
     rgb(var(--nf-fade-rgb) / 0) 100%);
 }
+@media (prefers-reduced-motion: no-preference) { .nf-video-hero .nf-fade-page { transition: height 500ms ease; } }
 .nf-backdrop-fade.nf-fade-page { --nf-fade-rgb: 20 20 20; /* nf-bg: the page behind billboards */ }
 /* The same curve as a mask, for a layer that should just thin out (a blurred cover). */
 .nf-fade-mask {
@@ -261,54 +262,46 @@ button:focus-visible > .nf-poster::after, .nf-poster:focus-within::after {
   opacity: 1;
 }
 
-/* Arrow-key / controller focus: Netflix's white ring with a slight lift. Mouse users never see it. */
+/* Put the focus stroke above the image, including when the image has its own
+   composited layer. Neither the card nor its hit box moves on focus. */
 html.tv-focus :focus {
-  outline: 3px solid #fff !important;
+  outline: 3px solid white !important;
   outline-offset: 2px;
 }
-html.tv-focus :is(button, summary, a[href], [role="button"], [role="switch"], [role="tab"]):focus:not([data-tv-card-host]) {
-  scale: 1.03;
-}
-html.tv-focus [role="dialog"]:focus,
-html.tv-focus [data-tv-card] :focus,
-html.tv-focus [data-tv-card-host]:focus {
+html.tv-focus :is([role="dialog"],dialog):focus,
+html.tv-focus :focus:has(> [data-tv-card]),
+html.tv-focus [data-tv-card] > button.absolute.inset-0:focus {
   outline: none !important;
 }
-html.tv-focus [data-tv-card] :focus {
-  scale: none;
+html.tv-focus :focus > [data-tv-card]::before,
+html.tv-focus [data-tv-card]:has(> button.absolute.inset-0:focus)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px white, inset 0 0 0 5px rgb(0 0 0 / .48);
 }
-html.tv-focus [data-tv-card]:focus-within,
-html.tv-focus :focus > [data-tv-card] {
-  position: relative;
-  z-index: 1;
-  scale: 1.05;
-  box-shadow: 0 0 0 3px #fff, 0 8px 24px rgba(0, 0, 0, 0.6);
-  transition: scale 0.15s ease-out;
-}
-html.tv-focus [data-hover-card] {
-  box-shadow: 0 0 0 3px #fff, 0 14px 36px rgba(0, 0, 0, 0.75);
-}
-@media (prefers-reduced-motion: reduce) {
-  html.tv-focus :focus,
-  html.tv-focus [data-tv-card]:focus-within,
-  html.tv-focus :focus > [data-tv-card] {
-    scale: none;
-  }
-}
-
-/* Inner rings stay visible at either end of a clipped horizontal rail. */
-html.tv-focus :is([data-nav-fixed], [role="group"], .overflow-x-auto) button:focus:not([data-tv-card-host]) {
+html.tv-focus [data-tv-card].nf-poster::after { opacity: 0; }
+html.tv-focus [data-hover-card] { box-shadow: 0 0 0 3px white, 0 14px 36px #000b; }
+html.tv-focus :is([data-nav-fixed], [role="group"], .overflow-x-auto, .overflow-y-auto, [data-track], [data-player-menu]) :is(button, summary, [role="button"]):focus {
   outline-offset: -3px;
-  scale: none;
 }
-html.tv-focus .app-nav button:focus { border-radius: 999px; }
 html.tv-focus .app-nav [data-nav-tabs] button:focus { border-radius: 6px; outline-offset: 3px; }
-html.tv-focus [data-tv-card]:focus-within, html.tv-focus :focus > [data-tv-card] {
-  scale: none;
-  outline: 3px solid white !important;
-  outline-offset: -3px;
-  box-shadow: none;
+html.tv-focus button[data-browse-tab]:focus {
+  background: rgb(255 255 255 / .15);
+  color: white;
 }
+html.tv-focus button[data-browse-tab]:focus .tf-indicator { opacity: 0; }
+html.tv-focus button[data-cast]:focus { outline-offset: 3px; }
+html.tv-focus [data-tv-player] :is(.group\/player-chrome,.group\/live-chrome):focus-within {
+  opacity: 1;
+}
+html.tv-focus [data-tv-player] :is(.group\/player-chrome,.group\/live-chrome) :is(button,input,[tabindex]) {
+  pointer-events: auto;
+}
+html.tv-focus button:focus { transition-property: background-color, color; }
 #app-shell :is(.overflow-y-auto, .overflow-auto) { overscroll-behavior-y: none; }
 #app-shell .overflow-x-auto { overscroll-behavior-x: none; }
 @keyframes tf-section-in { from { opacity: .84; } to { opacity: 1; } }
@@ -411,33 +404,35 @@ html.player-mode [data-hover-card] {
   }
   .nf-video-hero.browse-hero { --hero-inset: 7.25rem; }
   .nf-video-hero .nf-billboard-copy { bottom: var(--hero-inset); }
-  .nf-trailer-button {
-    @apply flex h-11 w-11 items-center justify-center rounded-full border border-white/50 bg-black/45 text-white transition-colors hover:border-white hover:bg-white/20;
-  }
   .nf-billboard-controls {
     @apply absolute bottom-[32%] right-0 z-10 flex items-center gap-3;
   }
-  .nf-btn-play {
-    @apply inline-flex items-center justify-center gap-2 rounded bg-white px-7 py-2.5 font-semibold text-black transition-colors hover:bg-white/80;
+  /* Shared button surface across both clients. Keep shapes independent of
+     placement, with a subtle inner edge for dark backdrops. */
+  .nf-glass, .nf-trailer-button, .nf-circle-btn, .nf-btn-play, .nf-btn-info, .nf-btn-red, .nf-btn-ghost {
+    @apply inline-flex items-center justify-center rounded-full bg-black/40 text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / .17);
+    text-shadow: 0 1px 3px #0008;
   }
-  .nf-btn-info {
-    @apply inline-flex items-center justify-center gap-2 rounded px-7 py-2.5 font-semibold text-white transition-colors;
-    background: rgba(109, 109, 110, 0.7);
+  :is(.nf-glass,.nf-trailer-button,.nf-circle-btn,.nf-btn-play,.nf-btn-info,.nf-btn-red,.nf-btn-ghost):enabled:hover {
+    background-color: rgb(50 50 50 / .74);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / .48);
   }
-  .nf-btn-info:hover {
-    background: rgba(109, 109, 110, 0.4);
+  :is(.nf-glass,.nf-trailer-button,.nf-circle-btn,.nf-btn-play,.nf-btn-info,.nf-btn-red,.nf-btn-ghost):enabled:active {
+    background-color: rgb(0 0 0 / .68);
   }
-  .nf-circle-btn {
-    @apply inline-flex shrink-0 items-center justify-center rounded-full border-2 border-white/50 bg-[rgba(42,42,42,0.6)] text-white transition-colors hover:border-white hover:bg-white/10;
+  .nf-trailer-button { @apply h-11 w-11 shrink-0; }
+  .nf-circle-btn { @apply shrink-0; }
+  .nf-btn-play, .nf-btn-info, .nf-btn-red { @apply gap-2 px-6 py-2.5 font-semibold; }
+  .nf-btn-play, .nf-btn-red { @apply bg-black/55; }
+  .nf-btn-ghost { @apply gap-2 px-4 py-2 text-sm font-medium; }
+  :is(.nf-circle-btn,.nf-glass):is([aria-pressed="true"],[aria-expanded="true"]) {
+    box-shadow: inset 0 0 0 2px rgb(255 255 255 / .8);
   }
+  :is(.nf-btn-play,.nf-btn-info,.nf-btn-red,.nf-circle-btn,.nf-glass) .fill-black { fill: currentColor; }
+  .nf-billboard-copy :is(.nf-btn-play,.nf-btn-info) { height: 2.75rem; }
   .nf-input {
     @apply w-full rounded border border-[#5a5a5a] bg-[#161616]/80 px-4 py-3 text-white placeholder:text-[#8c8c8c] outline-none transition focus:border-white focus:ring-1 focus:ring-white/40;
-  }
-  .nf-btn-red {
-    @apply inline-flex items-center justify-center gap-2 rounded bg-nf-red px-6 py-2.5 font-semibold text-white transition-colors hover:bg-nf-redHover disabled:cursor-not-allowed disabled:opacity-50;
-  }
-  .nf-btn-ghost {
-    @apply inline-flex items-center justify-center gap-2 rounded border border-white/25 bg-white/5 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-50;
   }
   /* Settings window: shared setup controls at the same compact size as the rest of the page. */
   .settings-compact .nf-input {

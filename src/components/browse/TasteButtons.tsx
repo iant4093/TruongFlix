@@ -48,7 +48,7 @@ function Rating({ profileId, item, compact }: { profileId: number; item: SearchR
   const Current = choices.find(([choice]) => choice === value)?.[1] ?? ThumbsUp;
   const label = value ? { love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' }[value] : 'Rate';
   return <TitleMenu label={value ? `Change rating (${label})` : 'Rate this title'} disabled={busy || value === undefined}
-    className={compact ? `nf-circle-btn h-11 w-11 ${value ? '!border-white !bg-white !text-black' : ''}`
+    className={compact ? `nf-circle-btn h-11 w-11 ${value ? '!bg-white/25 !text-white' : ''}`
       : 'inline-flex h-8 items-center gap-1.5 rounded-full bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20'}
     trigger={<><Current aria-hidden className={compact ? 'h-5 w-5' : 'h-4 w-4'} fill={value && value !== 'hide' ? 'currentColor' : 'none'} />
       {!compact && <>{label}<ChevronDown className="h-3.5 w-3.5" aria-hidden /></>}</>}>

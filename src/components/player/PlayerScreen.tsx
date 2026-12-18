@@ -227,14 +227,15 @@ function ControlButton({ label, onClick, children, active }: { label: string; on
       type="button"
       title={label}
       aria-label={label}
+      data-nav-autofocus={label === playerControlTitles.pause || label === playerControlTitles.play ? '' : undefined}
       aria-expanded={active}
       onClick={(e) => {
         e.stopPropagation();
         noteUserActivity();
         onClick();
       }}
-      className={`flex h-12 w-12 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-125 ${
-        active ? 'scale-110' : ''
+      className={`nf-glass h-12 w-12 shrink-0 ${
+        active ? 'bg-white/20' : ''
       }`}
     >
       {children}
@@ -289,6 +290,12 @@ function Scrubber({
     <div
       ref={ref}
       role="slider"
+      tabIndex={duration ? 0 : -1}
+      onKeyDown={e => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        onSeek(Math.min(duration, Math.max(0, time + (e.key === 'ArrowRight' ? 10 : -10))));
+      }}
       aria-label="Seek"
       aria-valuemin={0}
       aria-valuemax={Math.round(duration)}
@@ -371,7 +378,17 @@ function VolumeControl({ volume, muted }: { volume: number; muted: boolean }) {
   const level = muted ? 0 : volume / 100;
 
   return (
-    <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => !dragging.current && setOpen(false)}>
+    <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => !dragging.current && setOpen(false)}
+      onFocus={() => { if (useTvMode.getState().keyboard) setOpen(true); }}
+      onBlur={() => setOpen(false)}
+      onKeyDown={e => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        setOpen(true);
+        const next = Math.max(0, Math.min(100, volume + (e.key === 'ArrowUp' ? 5 : -5)));
+        void playerSet('volume', next);
+        if (muted && next > 0) void playerSet('mute', 'no');
+      }}>
       <ControlButton label={muted ? playerControlTitles.unmute : playerControlTitles.mute} onClick={() => void playerCommand('cycle', 'mute')}>
         <Icon className="h-8 w-8" />
       </ControlButton>
@@ -792,7 +809,7 @@ function PlayerPrompt({ session }: { session: PlayerSession }) {
                   type="button"
                   autoFocus
                   onClick={dismissPrompt}
-                  className="flex items-center justify-center gap-2 rounded bg-white px-6 py-3 text-lg font-semibold text-black hover:bg-white/80"
+                  className="nf-btn-play py-3 text-lg"
                 >
                   <Play className="h-5 w-5 fill-black" strokeWidth={0} />
                   {prompt === 'still-watching' ? 'Continue Watching' : 'Resume'}
@@ -960,12 +977,20 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     : height === 1440 ? '1440p' : resolutionLabel(width, height) ?? row?.resolution;
   const [visible, setVisible] = useState(true);
   const [panel, setPanel] = useState<Panel>(null);
+  const menuOpener = useRef<HTMLElement | null>(null);
   // Using a TV remote, keyboard or gamepad: Skip Intro and Next Episode take focus when they appear.
   // (Only with a game controller: on a keyboard, Space must keep pausing rather than press the button.)
   const tvKeys = useTvMode((s) => s.controller);
   // A menu opened from the remote starts on its current choice.
   useEffect(() => {
-    if (!panel || !useTvMode.getState().keyboard) return;
+    if (!useTvMode.getState().keyboard) return;
+    if (!panel) {
+      menuOpener.current?.focus({ preventScroll: true });
+      menuOpener.current = null;
+      return;
+    }
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-controls]'))
+      menuOpener.current = document.activeElement;
     const id = requestAnimationFrame(() => {
       const menu = document.querySelector<HTMLElement>('[data-player-menu]');
       (menu?.querySelector<HTMLElement>('[aria-pressed="true"], [aria-checked="true"]') ?? menu?.querySelector<HTMLElement>('button'))?.focus();
@@ -1130,7 +1155,11 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         return;
       }
       // With a menu open, arrows move between its options (TV remotes and gamepads have no mouse).
-      if (useTvMode.getState().keyboard && document.querySelector('[data-player-menu]') && e.key.startsWith('Arrow')) return;
+      if (useTvMode.getState().setting !== 'off' && e.key.startsWith('Arrow')
+        && (panel || e.key === 'ArrowDown' || document.activeElement?.closest('[data-tv-player]'))) {
+        poke();
+        return;
+      }
       let handled = true;
       switch (e.key) {
         case ' ':
@@ -1208,6 +1237,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.25 }}
+      data-tv-player=""
       onMouseMove={poke}
       onClick={() => {
         noteUserActivity();
@@ -1453,7 +1483,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               e.stopPropagation();
               skipTo(skippable);
             }}
-            className={`absolute right-8 border-2 border-white/80 bg-black/40 px-7 py-3 text-lg font-semibold text-white backdrop-blur-sm transition-[bottom,background-color] hover:bg-white hover:text-black ${
+            className={`nf-btn-info absolute right-8 px-7 py-3 text-lg transition-[bottom,background-color] ${
               controlsShown ? 'bottom-36' : 'bottom-12'
             }`}
           >
@@ -1487,10 +1517,10 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                 noteUserActivity();
                 void playBuiltin(session.next!);
               }}
-              className="relative overflow-hidden rounded bg-white/40 px-6 py-3 text-lg font-semibold text-black"
+              className="nf-btn-play relative overflow-hidden py-3 text-lg"
             >
               <span
-                className="absolute inset-y-0 left-0 bg-white transition-[width] duration-200 ease-linear"
+                className="absolute inset-y-0 left-0 bg-white/20 transition-[width] duration-200 ease-linear"
                 style={{ width: `${nextProgress * 100}%` }}
               />
               <span className="relative flex items-center gap-2">

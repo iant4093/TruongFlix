@@ -165,7 +165,7 @@ export function DownloadButton({
           onClick={onClick}
           aria-label={`${label}: ${target.subtitle ?? target.title}`}
           title={label}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-nf-secondary active:bg-white/10"
+          className="nf-circle-btn h-11 w-11"
         >
           {busy ? <span className="text-[11px] font-semibold">{pct}%</span> : <Icon className={`h-5 w-5 ${item?.state === 'done' ? 'text-white' : ''}`} />}
         </button>
@@ -287,12 +287,12 @@ function DownloadRow({ item, play }: { item: OfflineItem; play: (item: OfflineIt
         </div>
       </button>
       {active && (
-        <button onClick={() => void pauseDownload(item.id)} aria-label="Pause download" className="rounded-full p-2 text-nf-secondary hover:bg-white/10 hover:text-white">
+        <button onClick={() => void pauseDownload(item.id)} aria-label="Pause download" className="nf-glass p-2">
           <Pause className="h-5 w-5" />
         </button>
       )}
       {canResume && (
-        <button onClick={() => void resumeDownload(item.id)} aria-label="Resume download" className="rounded-full p-2 text-nf-secondary hover:bg-white/10 hover:text-white">
+        <button onClick={() => void resumeDownload(item.id)} aria-label="Resume download" className="nf-glass p-2">
           <RotateCcw className="h-5 w-5" />
         </button>
       )}
@@ -301,7 +301,7 @@ function DownloadRow({ item, play }: { item: OfflineItem; play: (item: OfflineIt
           if (window.confirm(`Delete the download of ${item.subtitle ?? item.title}?`)) void deleteDownload(item.id);
         }}
         aria-label="Delete download"
-        className="rounded-full p-2 text-nf-secondary hover:bg-white/10 hover:text-white"
+        className="nf-glass p-2"
       >
         <Trash2 className="h-5 w-5" />
       </button>

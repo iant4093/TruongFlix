@@ -211,6 +211,29 @@ function ProfileMenu() {
   const setGate = useLibraryStore((s) => s.setProfileGate);
   const setOverlay = useLibraryStore((s) => s.setOverlay);
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open || !document.documentElement.classList.contains('tv-focus')) return;
+    const items = () => Array.from(menu.current?.querySelectorAll('button:enabled') ?? []) as HTMLButtonElement[];
+    items()[0]?.focus({ preventScroll: true });
+    const key = (e: KeyboardEvent) => {
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const list = items();
+      const at = list.indexOf(document.activeElement as HTMLButtonElement);
+      const next = at + (e.key === 'ArrowDown' ? 1 : -1);
+      if (e.key === 'ArrowDown' || (e.key === 'ArrowUp' && next >= 0)) {
+        list[Math.min(next, list.length - 1)]?.focus({ preventScroll: true });
+      } else {
+        setOpen(false);
+        trigger.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [open]);
   const [timeLeft, setTimeLeft] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
   useEffect(() => {
@@ -244,8 +267,9 @@ function ProfileMenu() {
   };
 
   return (
-    <div className="relative" onMouseEnter={show} onMouseLeave={hide}>
-      <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5" aria-label={active.name} title={active.name}>
+    <div className="relative" onMouseEnter={() => { if (!document.documentElement.classList.contains('tv-focus')) show(); }}
+      onMouseLeave={() => { if (!menu.current?.contains(document.activeElement)) hide(); }}>
+      <button ref={trigger} aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5" aria-label={active.name} title={active.name}>
         <ProfileAvatar color={active.color} maturity={active.maturity} size={32} />
         <ChevronDown className={`h-4 w-4 transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -256,7 +280,7 @@ function ProfileMenu() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.15 }}
-            className="absolute right-0 top-full mt-4 w-56 border border-white/15 bg-black/90 py-2 text-sm shadow-2xl backdrop-blur"
+            ref={menu} className="absolute right-0 top-full mt-4 w-56 border border-white/15 bg-black/90 py-2 text-sm shadow-2xl backdrop-blur"
           >
             {timeLeft && <div className="border-b border-white/15 px-4 pb-2 text-xs text-nf-secondary">{timeLeft}</div>}
             {profiles

@@ -48,10 +48,10 @@ function ReleaseRow({ release, busy, onSelect }: {
 export function QualitySwitch({ quality, busy, onQuality, buttons }: {
   quality: Quality; busy: boolean; onQuality: (value: Quality) => void; buttons?: React.RefObject<HTMLDivElement>;
 }) {
-  return <div ref={buttons} className="flex gap-1 rounded-lg border border-white/20 bg-black/50 p-1" aria-label="Preferred quality" role="group">
+  return <div ref={buttons} className="flex gap-1 rounded-full border border-white/15 bg-black/40 p-1" aria-label="Preferred quality" role="group">
     {(['Auto', '1080p', '4K'] as const).map(value => <button key={value} type="button" aria-pressed={quality === value}
       disabled={busy} onClick={() => onQuality(value)}
-      className={`rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quality === value ? 'bg-white text-black' : 'text-white/70 hover:bg-white/10'}`}>{value}</button>)}
+      className={`rounded-full px-2.5 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quality === value ? 'bg-white/25 text-white' : 'text-white/70 hover:bg-white/10'}`}>{value}</button>)}
   </div>;
 }
 

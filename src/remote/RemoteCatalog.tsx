@@ -225,7 +225,7 @@ function JobPanel({ job, who, refreshJobs, onAuthError }: Actions & { job: Job }
     {!job.done && <div className="flex flex-wrap items-center gap-2">
       {job.confirm && <button className="nf-btn-play min-h-11 min-w-fit flex-1 px-3 text-sm disabled:opacity-60" disabled={busy}
         onClick={() => void decision(true)}><Download size={17} />Download to Library</button>}
-      <button className="min-h-11 rounded-md bg-white/10 px-4 font-semibold hover:bg-white/20" disabled={busy} onClick={() => void decision(false)}>Cancel</button>
+      <button className="nf-btn-ghost min-h-11" disabled={busy} onClick={() => void decision(false)}>Cancel</button>
     </div>}
     {error && !job.done && <p role="alert" className="text-red-300">{error}</p>}
   </div>;
@@ -286,7 +286,7 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
   return <dialog ref={dialog} aria-label={item.title} onCancel={close} style={{ margin: 'auto' }}
     className="nf-dialog-enter max-h-[92dvh] w-[95vw] max-w-3xl overflow-y-auto overscroll-contain rounded-2xl bg-[#191919] text-white backdrop:bg-black/80">
     <div className="sticky top-0 z-10 flex h-0 justify-end">
-      <button aria-label="Close" className="mr-3 mt-3 grid h-10 w-10 place-items-center rounded-full bg-black/80 hover:bg-black" onClick={close}><X /></button>
+      <button aria-label="Close" className="mr-3 mt-3 grid h-10 w-10 place-items-center nf-glass" onClick={close}><X /></button>
     </div>
     <div className="relative aspect-video max-h-[40vh] w-full overflow-hidden">
       <img alt="" src={detail?.backdrop || item.backdrop || item.poster || ''} className="absolute inset-0 h-full w-full object-cover object-top" />
@@ -413,7 +413,7 @@ function People({ who, library, select, query, cast }: {
 
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
   return <button className="nf-press group min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
-    <div className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
+    <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
       <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
         src={(item.backdrop || item.poster || '').replace('/w1280/', '/w500/')} />
       <div className="absolute inset-0 hidden bg-gradient-to-t from-black/80 via-transparent to-transparent lg:block">
@@ -436,11 +436,11 @@ function CatalogRail({ title, items, select }: { title: string; items: Card[]; s
   return <section className="tf-section pt-3">
     <div className="flex items-center gap-2">
       <h2 className="mr-auto text-xl font-semibold">{title}</h2>
-      {[-1, 1].map(dir => <button key={dir} className="rounded-full bg-white/10 p-2 hover:bg-white/25"
+      {[-1, 1].map(dir => <button key={dir} className="nf-glass p-2"
         aria-label={(dir < 0 ? 'Previous ' : 'Next ') + title} onClick={() => move(dir)}>
         <ChevronRight size={16} className={dir < 0 ? 'rotate-180' : ''} /></button>)}
     </div>
-    <div ref={rail} className="no-scrollbar -mx-1 grid auto-cols-[19%] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain px-1 py-3 2xl:auto-cols-[16%]">
+    <div data-nav-row="" ref={rail} className="no-scrollbar -mx-1 grid auto-cols-[19%] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain px-1 py-3 2xl:auto-cols-[16%]">
       {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} aria-hidden className="pb-[42px] lg:pb-0"><div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
       {items.map(i => <Tile key={i.id} item={i} select={select} />)}
     </div>

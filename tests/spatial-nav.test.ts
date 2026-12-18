@@ -240,3 +240,57 @@ describe('DOM navigation', () => {
     expect(document.activeElement).toBe(grid[1][2]);
   });
 });
+
+describe('arrow-only controls', () => {
+  it('can leave native and custom sliders vertically, and selects horizontally', () => {
+    const range = document.createElement('input');
+    range.type = 'range';
+    const slider = document.createElement('div');
+    slider.setAttribute('role', 'slider');
+    for (const control of [range, slider]) {
+      expect(arrowLeavesElement(control, 'right')).toBe(false);
+      expect(arrowLeavesElement(control, 'up')).toBe(true);
+      expect(arrowLeavesElement(control, 'down')).toBe(true);
+    }
+    const select = document.createElement('select');
+    expect(arrowLeavesElement(select, 'right')).toBe(true);
+    expect(arrowLeavesElement(select, 'down')).toBe(false);
+  });
+
+  it('reveals the next card immediately during repeated arrow presses', () => {
+    const { grid } = rows();
+    place(grid[1][1], 150, window.innerHeight + 200);
+    const html = document.documentElement;
+    html.classList.add('tv-focus');
+    try {
+      ensureVisible(grid[1][1]);
+      expect(window.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'instant' }));
+    } finally { html.classList.remove('tv-focus'); }
+  });
+
+  it('keeps browser arrows in the active sheet, then resumes navigation on the page', async () => {
+    const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
+    const dispose = installArrowNavigation();
+    const arrow = (key: string) => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    try {
+      const { grid } = rows();
+      grid[0][1].focus();
+      arrow('ArrowDown');
+      expect(document.activeElement).toBe(grid[1][1]);
+      const dialog = document.createElement('dialog');
+      dialog.open = true;
+      document.body.appendChild(dialog);
+      const play = button(dialog, 'Play', 100, 150);
+      const save = button(dialog, 'Save', 250, 150);
+      arrow('ArrowRight');
+      expect(document.activeElement).toBe(play);
+      arrow('ArrowRight');
+      arrow('ArrowDown');
+      expect(document.activeElement).toBe(save);
+      dialog.remove();
+      grid[1][1].focus();
+      arrow('ArrowUp');
+      expect(document.activeElement).toBe(grid[0][1]);
+    } finally { dispose(); }
+  });
+});

@@ -113,7 +113,7 @@ export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[clamp(13
   const art = item.poster ?? item.backdrop;
   return (
     <button onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
-      <div className="relative aspect-[2/3] overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 md:aspect-video">
+      <div data-tv-card="" className="relative aspect-[2/3] overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 md:aspect-video">
         {art && <picture>
           {item.backdrop && <source media="(min-width: 768px)" sizes="(min-width: 1280px) 20vw, 33vw" srcSet={backdropSrcSet(item.backdrop) ?? item.backdrop} />}
           <img src={art} loading="lazy" decoding="async" alt="" className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-105" />
@@ -134,7 +134,7 @@ export function WideCard({ item, onClick }: { item: RemoteItem; onClick: () => v
   const art = item.backdrop ?? item.poster;
   return (
     <button onClick={onClick} className="nf-press w-64 shrink-0 rounded-md text-left transition-shadow hover:ring-2 hover:ring-white/80 sm:w-72 md:w-[clamp(13rem,17vw,21rem)]" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
-      <div className="relative aspect-video overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
+      <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
         {art && <Img src={art} srcSet={backdropSrcSet(item.backdrop)} sizes="(max-width: 640px) 70vw, 300px" alt="" className="h-full w-full object-cover" />}
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
         {item.logo ? (
@@ -180,7 +180,7 @@ export function Row({ row, open, scope, index = 0 }: { row: RemoteRow; open: (ke
       <h2 className="mb-1 px-4 text-lg font-bold md:px-[4%] md:text-xl">{row.title}</h2>
       <div className="relative">
         <div ref={memory.ref} onScroll={() => { memory.onScroll(); measure(); }}
-          className="flex gap-2 overflow-x-auto scroll-px-4 px-4 py-1 [scrollbar-width:none] max-md:snap-x md:scroll-px-[4%] md:px-[4%] [&>*]:snap-start">
+          data-nav-row="" className="flex gap-2 overflow-x-auto scroll-px-4 px-4 py-1 [scrollbar-width:none] max-md:snap-x md:scroll-px-[4%] md:px-[4%] [&>*]:snap-start">
           {row.items.map(i => wide ? <WideCard key={i.key} item={i} onClick={() => open(i.key)} /> : <Poster key={i.key} item={i} onClick={() => open(i.key)} />)}
         </div>
         {(['left', 'right'] as const).map(side => edges[side] && <button type="button" key={side}

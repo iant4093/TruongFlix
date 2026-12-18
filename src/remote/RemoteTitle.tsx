@@ -244,10 +244,10 @@ function Cast({ people, style, searchPerson }: { searchPerson?: (name: string) =
   return (
     <section className="nf-rise pt-2" style={style}>
       <h2 className="mb-3 text-xl font-bold">Cast</h2>
-      <div className="-mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:grid md:grid-cols-5">
+      <div className="-mx-4 flex gap-4 overflow-x-auto px-4 py-2 md:grid md:grid-cols-5">
         {people.map((p) => (
           <button key={`${p.name}-${p.role}`} disabled={!searchPerson} onClick={() => searchPerson?.(p.name)}
-            className="group w-24 shrink-0 self-start rounded-md text-left md:w-full">
+            data-cast="" className="group w-24 shrink-0 self-start rounded-md text-left md:w-full">
             <div className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-lg bg-white/10 text-lg font-semibold text-white/60 group-enabled:group-hover:ring-2 group-enabled:group-hover:ring-white">
               {p.photo ? <Img src={p.photo} alt="" className="h-full w-full object-cover" /> : initials(p.name)}
             </div>

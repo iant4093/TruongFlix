@@ -34,6 +34,8 @@ const playerOpen = () => {
  * or gamepad's arrows move between its options instead of seeking or changing the volume.
  */
 const playerMenu = () => (playerOpen() ? document.querySelector<HTMLElement>('[data-player-menu]') : null);
+const playerRoot = () => playerOpen() ? document.querySelector<HTMLElement>('[data-tv-player]') : null;
+const playerControl = () => document.activeElement?.closest('[data-tv-player]');
 
 /** Keydown as if from a keyboard, so every existing shortcut and dialog handles controller input too. */
 export function sendKey(key: string, target: EventTarget = document.activeElement ?? document.body) {
@@ -62,6 +64,7 @@ function restoreFocus() {
   const candidates = [hoverOrigin, lastFocused].filter((el): el is HTMLElement => !!el && scope.contains(el) && isNavigable(el));
   const target = candidates[0] ?? initialTarget(scope);
   target?.focus({ preventScroll: true });
+  if (target) ensureVisible(target);
 }
 
 /** Back with nothing left to close: up to the navbar, then Home. */
@@ -169,11 +172,15 @@ function handlePlayerPad(action: PadAction) {
 function handlePad(action: PadAction) {
   useTvMode.setState({ keyboard: true, controller: true });
   engageAuto();
-  if (playerOpen() && !playerMenu()) {
+  if (playerOpen() && !playerMenu() && (!playerControl() || action === 'start')
+    && !playerRoot()?.querySelector('[role="dialog"]')) {
     handlePlayerPad(action);
     return;
   }
   switch (action) {
+    case 'seekBack': case 'seekForward':
+      if (playerOpen()) sendKey(action === 'seekBack' ? 'j' : 'l', document.body);
+      break;
     case 'up': sendKey('ArrowUp'); break;
     case 'down': sendKey('ArrowDown'); break;
     case 'left': sendKey('ArrowLeft'); break;
@@ -209,7 +216,7 @@ export default function TvNavigation() {
   useEffect(() => {
     applyClasses();
     const unsubscribe = useTvMode.subscribe(applyClasses);
-    configureSpatialNav({ scope: () => playerMenu() ?? topDialogRoot(), closeHover: closeHovers });
+    configureSpatialNav({ scope: () => playerMenu() ?? playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ?? playerRoot() ?? topDialogRoot(), closeHover: closeHovers });
     return () => {
       unsubscribe();
       root().classList.remove('tv-mode', 'tv-focus', 'tv-cursor-hidden');
@@ -258,13 +265,15 @@ export default function TvNavigation() {
       const target = e.target instanceof Element ? e.target : null;
       const dir = ARROWS[e.key];
       if (dir) {
-        if (e.defaultPrevented || (playerOpen() && !playerMenu()) || !arrowLeavesElement(document.activeElement, dir)) return;
+        if (e.defaultPrevented || (playerOpen() && !playerMenu() && !playerRoot() && !topDialogRoot())) return;
+        if (!arrowLeavesElement(document.activeElement, dir)) return;
         if (!useTvMode.getState().keyboard) useTvMode.setState({ keyboard: true });
         const current = document.activeElement;
         if ((!current || current === document.body) && lastFocused && scopeRoot().contains(lastFocused) && isNavigable(lastFocused)) {
           // Nothing focused (e.g. back from the player): pick up where you were.
           e.preventDefault();
           lastFocused.focus({ preventScroll: true });
+          ensureVisible(lastFocused);
           return;
         }
         // Consume a navigation key even at the last control. Native arrow scrolling
@@ -277,7 +286,7 @@ export default function TvNavigation() {
         }
         return;
       }
-      if (e.key === 'Enter' && !e.isTrusted && !e.defaultPrevented && isActivatable(target)) {
+      if (e.key === 'Enter' && (target instanceof HTMLInputElement && ['checkbox', 'radio'].includes(target.type) || !e.isTrusted) && !e.defaultPrevented && isActivatable(target)) {
         e.preventDefault();
         target.click();
         return;
@@ -346,7 +355,7 @@ export default function TvNavigation() {
     const onMove = (e: MouseEvent) => {
       const moved = !last || Math.abs(e.screenX - last.x) + Math.abs(e.screenY - last.y) > 3;
       last = { x: e.screenX, y: e.screenY };
-      if (!moved) return;
+      if (!moved || (!e.movementX && !e.movementY && useTvMode.getState().keyboard)) return;
       root().classList.remove('tv-cursor-hidden');
       if (useTvMode.getState().keyboard) useTvMode.setState({ keyboard: false });
       if (isTvActive(useTvMode.getState())) scheduleHide();

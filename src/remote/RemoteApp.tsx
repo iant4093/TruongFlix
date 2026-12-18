@@ -433,13 +433,13 @@ function Profiles({ onPick, onAuthError }: { onPick: (w: Who) => void; onAuthErr
       {failed && !profiles && (
         <div className="nf-fade mt-2 flex flex-col items-center gap-4 text-center">
           <p className="text-nf-secondary">{failed}</p>
-          <button type="button" onClick={() => setTries((n) => n + 1)} className="nf-press rounded-full bg-white px-5 py-2 text-sm font-semibold text-black">
+          <button type="button" onClick={() => setTries((n) => n + 1)} className="nf-press nf-btn-play px-5 py-2 text-sm">
             Try again
           </button>
         </div>
       )}
       {pinFor.shown && (
-        <div className={`nf-fade fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-6 ${leavingClass(pinFor.closing)}`} onClick={() => setLocked(null)}>
+        <div role="dialog" className={`nf-fade fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-6 ${leavingClass(pinFor.closing)}`} onClick={() => setLocked(null)}>
           <div className="nf-pop-in w-full max-w-xs text-center" onClick={(e) => e.stopPropagation()}>
             <h2 className="text-2xl font-medium">Enter {pinFor.shown.name}’s PIN</h2>
             <input
@@ -655,7 +655,7 @@ function Browse({
 
   return (
     <div className={`min-h-[100dvh] ${pad}`}>
-      <header
+      <header data-nav-fixed=""
         className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pt-[max(.75rem,env(safe-area-inset-top))] md:gap-x-5 lg:gap-x-7 lg:px-[4%] transition-[background-color,padding,box-shadow] duration-300 ${
           scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : 'bg-nf-bg pb-3'
         }`}

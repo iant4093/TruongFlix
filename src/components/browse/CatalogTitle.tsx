@@ -15,7 +15,7 @@ import { advertisedQuality } from '../../services/browseSelection';
 import useReleaseSearch from '../../hooks/useReleaseSearch';
 import useBrowseLibrary from '../../hooks/useBrowseLibrary';
 import ProgressBar from '../common/ProgressBar';
-import { getCatalogDetail, getCatalogSeason, type SearchResult } from '../../services/tmdb';
+import { getCatalogDetail, getCatalogSeason, resize, type SearchResult } from '../../services/tmdb';
 import { cancelSourceBrowser, quickTorrent } from '../../services/browse';
 import type { BrowseEpisodeSelection, BrowseScope, BrowseTarget, CatalogDetail, CatalogSeason, SourceRelease } from '../../types/browse';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -286,7 +286,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
     return Number.isFinite(value.getTime()) ? value.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '';
   };
   const selected = episodeOpen ? entry : null;
-  const cover = selected?.still_path || detail?.backdrop || item.backdrop || item.poster;
+  const cover = resize(selected?.still_path, 'original') || detail?.backdrop || item.backdrop || item.poster;
   return <CatalogDialog title={item.title} onClose={onClose} onEscape={browsing ? closeManual : selected && !busy ? backToSeries : undefined} active={!suspended}>
     <div className="relative grid items-end rounded-t-xl bg-nf-surface before:col-start-1 before:row-start-1 before:aspect-video before:min-h-[280px] before:w-full">
       <div className="absolute inset-0 overflow-hidden rounded-t-xl">
@@ -313,7 +313,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
               aria-label={(resume ? 'Resume' : 'Play') + (tv ? ' E' + episode : '')}
               disabled={busy || library.checking || (!local.target && !ready)} className="nf-btn-play px-5 disabled:opacity-50"
               onClick={() => void run('stream', scope, quality)}>
-              <Play className="h-5 w-5 fill-current" strokeWidth={0} />{resume ? 'Resume' : 'Play'}{tv && <span className="text-black/60">E{episode}</span>}
+              <Play className="h-5 w-5 fill-current" strokeWidth={0} />{resume ? 'Resume' : 'Play'}{tv && <span className="text-white/75">E{episode}</span>}
             </button>}
             {local.download ? <button type="button" className="nf-btn-info px-4" onClick={transfers}>
               <Download className="h-4 w-4" />{local.download.paused ? 'Paused' : 'View progress'} · {Math.floor(100 * local.download.progress)}%
@@ -471,7 +471,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
       </section>}
       {!!people.length && <section aria-label="Cast" className="mt-9"><h2 className="mb-5 text-lg font-semibold">Cast</h2><div className="grid grid-cols-3 gap-4 sm:grid-cols-4 md:grid-cols-5">
         {people.map((person) => <button type="button" onClick={() => openCast(person)} key={person.id ?? person.name}
-          className="min-w-0 rounded-lg text-left transition-colors hover:bg-white/10">{person.profile_path ? <Artwork src={person.profile_path} alt={person.name} className="aspect-[3/4] w-full rounded-lg" /> : <div className="flex aspect-[3/4] items-center justify-center rounded-lg bg-white/5"><UserRound className="h-12 w-12 text-white/20" /></div>}<p className="mt-2 truncate text-sm font-medium">{person.name}</p>{person.character && <p className="mt-1 truncate text-xs text-white/40">{person.character}</p>}</button>)}
+          data-cast="" className="group min-w-0 self-start rounded-lg text-left">{person.profile_path ? <Artwork src={person.profile_path} alt={person.name} className="aspect-[3/4] w-full rounded-lg" /> : <div className="flex aspect-[3/4] items-center justify-center rounded-lg bg-white/5"><UserRound className="h-12 w-12 text-white/20" /></div>}<p className="mt-2 truncate text-sm font-medium group-hover:underline">{person.name}</p>{person.character && <p className="mt-1 truncate text-xs text-white/40">{person.character}</p>}</button>)}
       </div></section>}
     </div>
     {trailer && <TrailerPlayer item={item} onClose={() => setTrailer(false)} />}

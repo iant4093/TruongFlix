@@ -122,7 +122,7 @@ export function CastBar() {
             disabled={busy || cast.state === 'error'}
             title={cast.state === 'playing' ? 'Pause' : 'Play'}
             aria-label={cast.state === 'playing' ? 'Pause' : 'Play'}
-            className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-black hover:bg-white/80 disabled:opacity-40"
+            className="nf-circle-btn h-11 w-11 disabled:opacity-40"
           >
             {busy ? <Spinner className="h-5 w-5" tone="inherit" /> : cast.state === 'playing' ? <Pause className="h-5 w-5 fill-black" strokeWidth={0} /> : <Play className="ml-0.5 h-5 w-5 fill-black" strokeWidth={0} />}
           </button>

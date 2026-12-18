@@ -280,7 +280,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             <button onClick={() => target && play(target)} disabled={!target || !!blockingDownload} data-nav-autofocus="" className="nf-btn-play px-8 text-lg disabled:opacity-50">
               {blockingDownload ? <Download className="h-6 w-6" /> : <Play className="h-6 w-6 fill-black" strokeWidth={0} />}
               {playLabel}
-              {epHint && <span className="text-base font-medium text-black/60">{epHint}</span>}
+              {epHint && <span className="text-base font-medium text-white/75">{epHint}</span>}
             </button>
             <button
               onClick={() => toggleMyList(item)}
@@ -342,7 +342,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
                 {canDownload(viewer, item.kind) && <button
                   type="button"
                   onClick={() => void keepStreamPermanently(torrent.infoHash)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded bg-white px-3 text-xs font-semibold text-black transition-colors hover:bg-white/85"
+                  className="nf-btn-play h-8 gap-1.5 px-3 py-0 text-xs"
                 >
                   <HardDriveDownload className="h-3.5 w-3.5" /> Keep in Library
                 </button>}

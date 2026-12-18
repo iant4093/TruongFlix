@@ -39,7 +39,11 @@ export function TogetherPanel({
       aria-label="Watch together"
       className={desktop ? "max-h-[calc(100vh-9rem)] w-[min(480px,90vw)] overflow-y-auto overscroll-contain rounded-md bg-nf-panel/95 p-5 text-left text-white shadow-2xl backdrop-blur" : "max-h-[calc(100dvh-6rem)] w-[min(360px,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-nf-surface/95 p-4 text-left text-white shadow-2xl backdrop-blur"}
       onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={e => {
+        if (e.key.startsWith('Arrow')) return;
+        if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+        e.stopPropagation();
+      }}
     >
       <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
         <h3 className={desktop ? "text-lg font-bold" : "flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-white/90"}>

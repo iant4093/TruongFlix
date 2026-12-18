@@ -40,10 +40,11 @@ import { usePictureDoubleClick } from '../player/pictureDoubleClick';
 import { useResizeSettling } from '../../services/resizeSettle';
 import LiveMultiview from './LiveMultiview';
 import MultiviewPicker from './LiveMultiviewPicker';
+import { useTvMode } from '../../lib/tvMode';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 const control =
-  'flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition hover:bg-white/15 disabled:opacity-30';
+  'nf-circle-btn h-10 w-10 disabled:opacity-30';
 
 export default function LivePlayer({ session }: { session: LivePlayerSession }) {
   if (session.multiview) {
@@ -149,6 +150,8 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
       }
       reveal();
       if (blocked) return;
+      if (useTvMode.getState().setting !== 'off' && event.key.startsWith('Arrow')
+        && (settings || event.key === 'ArrowDown' || document.activeElement?.closest('[data-tv-player]'))) return;
       if (event.code === 'Space') {
         event.preventDefault();
         void playerCommand('cycle', 'pause');
@@ -187,6 +190,7 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
     <div
       className={`fixed inset-0 z-[110] text-white ${show ? '' : 'cursor-none has-[:focus-visible]:cursor-auto'}`}
       style={settling ? { visibility: 'hidden' } : undefined}
+      data-tv-player=""
       onMouseMove={reveal}
       onClick={reveal}
       // Double-click the picture for full screen, like the movie player.
@@ -272,7 +276,7 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
         className={`group/live-chrome pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-[4%] pb-7 pt-20 transition-opacity ${blocked ? 'hidden' : chromeOpacity}`}
       >
         {!blocked && settings && (
-          <div className="pointer-events-auto ml-auto mb-5 w-96 max-w-full space-y-4 rounded-lg border border-white/15 bg-nf-surface p-5 shadow-xl">
+          <div data-player-menu="" className="pointer-events-auto ml-auto mb-5 w-96 max-w-full space-y-4 rounded-lg border border-white/15 bg-nf-surface p-5 shadow-xl">
             <div className="flex items-center justify-between font-bold">
               Live playback
               <button aria-label="Close playback settings" onClick={() => setSettings(false)}>
@@ -378,6 +382,7 @@ function SingleLivePlayer({ session }: { session: LivePlayerSession }) {
           <button
             className={control}
             disabled={blocked}
+            data-nav-autofocus=""
             aria-label={state?.paused ? 'Resume live TV' : 'Pause live TV'}
             title={state?.paused ? playerControlTitles.play : playerControlTitles.pause}
             onClick={() => void playerCommand('cycle', 'pause')}

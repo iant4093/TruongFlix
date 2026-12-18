@@ -236,6 +236,7 @@ function Scrubber({ time, duration, onSeek }: { time: number; duration: number; 
         tabIndex={0}
         // Keyboards and screen readers (VoiceOver swipes up/down) step 10 seconds at a time.
         onKeyDown={(e) => {
+          if (document.documentElement.classList.contains('tv-focus') && ['ArrowUp', 'ArrowDown'].includes(e.key)) return;
           const step = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 10 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -10 : 0;
           if (!step || !duration) return;
           e.preventDefault();
@@ -336,7 +337,7 @@ function TrackSheet({ np, send, onClose, closing = false }: { np: RemoteNowPlayi
   );
   const subsOff = !np.subTracks?.some((s) => s.selected);
   return (
-    <div className={`nf-fade fixed inset-0 z-[60] flex items-end bg-black/60 ${leavingClass(closing)}`} onClick={onClose}>
+    <div role="dialog" className={`nf-fade fixed inset-0 z-[60] flex items-end bg-black/60 ${leavingClass(closing)}`} onClick={onClose}>
       <div
         className="nf-sheet-up max-h-[80dvh] w-full overflow-y-auto rounded-t-2xl border-t border-white/10 bg-[#181818] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:mx-auto sm:max-w-xl"
         onClick={(e) => e.stopPropagation()}
@@ -376,7 +377,7 @@ export function RemoteSheet({ now, onClose, closing = false }: { now: NowPlaying
   if (!np && seen.current) return null;
   if (!np)
     return (
-      <div className={`nf-fade fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-black/90 ${leavingClass(closing)}`} onClick={onClose}>
+      <div role="dialog" className={`nf-fade fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-black/90 ${leavingClass(closing)}`} onClick={onClose}>
         <span className="h-8 w-8 animate-spin rounded-full border-2 border-white/25 border-t-white" aria-hidden />
         <p className="text-sm text-white/70">Starting on your computer…</p>
       </div>
@@ -408,7 +409,7 @@ function Sheet({
   const can = np.can ?? { seek: false, skip: false, volume: false, tracks: false, next: false, fullscreen: false };
   const hasTracks = can.tracks && ((np.audioTracks?.length ?? 0) > 1 || (np.subTracks?.length ?? 0) > 0);
   return (
-    <div className={`nf-sheet-up fixed inset-0 z-50 flex flex-col overflow-y-auto bg-nf-bg ${leavingClass(closing)}`}>
+    <div role="dialog" className={`nf-sheet-up fixed inset-0 z-50 flex flex-col overflow-y-auto bg-nf-bg ${leavingClass(closing)}`}>
       {np.art && <img src={np.art} alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-2xl" />}
       <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-nf-bg/80 to-nf-bg" />
       <div className="relative mx-auto flex w-full max-w-xl flex-1 flex-col px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))]">
@@ -449,7 +450,7 @@ function Sheet({
             <button
               onClick={() => void send('toggle')}
               aria-label={np.paused ? 'Play' : 'Pause'}
-              className="flex h-20 w-20 items-center justify-center rounded-full bg-white text-black active:scale-95"
+              className="nf-circle-btn h-20 w-20 active:scale-95"
             >
               {np.buffering && !np.paused ? <Loader2 className="h-9 w-9 animate-spin" /> : np.paused ? <Play className="ml-1 h-10 w-10 fill-black" strokeWidth={0} /> : <Pause className="h-10 w-10 fill-black" strokeWidth={0} />}
             </button>

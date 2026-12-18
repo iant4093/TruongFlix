@@ -130,6 +130,7 @@ let hoverOrigin: HTMLElement | null = null;
 export function resetSpatialNav() {
   column = null;
   hoverOrigin = null;
+  lastContent = null;
 }
 
 export function scopeRoot(): HTMLElement {
@@ -140,10 +141,10 @@ export function isNavigable(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el.tabIndex < 0 && !el.matches('a[href], button, input, select, textarea, summary')) return false;
   if (el.getAttribute('tabindex') === '-1') return false;
-  if ((el as HTMLButtonElement).disabled) return false;
+  if ((el as HTMLButtonElement).disabled || el.matches(':disabled')) return false;
   if (el.closest('[inert], [hidden], [aria-hidden="true"], [data-nav-skip]')) return false;
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 && rect.height <= 0) return false;
+  if (rect.width <= 0 || rect.height <= 0) return false;
   const style = getComputedStyle(el);
   if (style.visibility === 'hidden' || style.visibility === 'collapse' || style.pointerEvents === 'none') return false;
   return true;
@@ -271,10 +272,13 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   // Leaving fixed chrome downwards: go back to where you were on the page if it's still in view.
   if (dir === 'down' && pageScope && from.closest('[data-nav-fixed]')) {
     const tabs = document.querySelector<HTMLElement>('[data-media-tabs]');
-    if (tabs && !tabs.contains(from)) {
+    if (tabs && !tabs.contains(from) && tabs.getBoundingClientRect().top > fromBox.top + 10) {
       const target = navigableIn(tabs).find(el => el.matches('[aria-current="page"],[aria-pressed="true"],[aria-selected="true"]')) ?? navigableIn(tabs)[0];
       if (target) { focusTarget(target); return { moved: true, target }; }
     }
+    const below = pool.filter(el => el.closest('[data-nav-fixed]') && el.getBoundingClientRect().top >= fromBox.bottom - 1);
+    const nextLine = pickNearest(fromBox, below.map(item => ({ item, box: boxOf(item, pageScope) })), dir);
+    if (nextLine) { focusTarget(nextLine); return { moved: true, target: nextLine }; }
     const back = lastContent && lastContent.isConnected && isNavigable(lastContent) && inViewport(lastContent) ? lastContent : null;
     if (back) {
       hooks.closeHover();
@@ -291,9 +295,24 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
     if (visible.length) pool = visible.concat(pool.filter((el) => el.closest('[data-nav-fixed]')));
   }
 
+  // Cards hidden beyond a horizontal viewport are reachable by moving
+  // sideways, but should never steal Down from a visible card.
+  if (!horizontal(dir)) pool = pool.filter(el => {
+    const rect = el.getBoundingClientRect();
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
+    const rail = el.closest('[data-track], .overflow-x-auto');
+    if (!rail) return true;
+    const bounds = rail.getBoundingClientRect();
+    return !bounds.width || (rect.right > bounds.left && rect.left < bounds.right);
+  });
   const anchor = !horizontal(dir) && column && column.origin === from ? column.x : undefined;
   const candidates = pool.map((item) => ({ item, box: boxOf(item, pageScope) }));
   let target = pickNearest(fromBox, candidates, dir, anchor, !!row);
+  // Native selects and number inputs use Up/Down for their values. A lone
+  // selector in a column still needs a route out to the controls above/below.
+  if (!target && horizontal(dir) && from.matches('select, input[type="number"]')) {
+    return moveFocus(dir === 'left' ? 'up' : 'down', from);
+  }
   if (!target) return { moved: false };
 
   // Retain the intended column even when crossing a shorter row.
@@ -330,7 +349,9 @@ function scrollable(el: HTMLElement) {
 /** Scroll just enough (vertically) to show `el`, below the fixed navbar on the page. */
 export function ensureVisible(el: HTMLElement) {
   if (el.closest('[data-hover-card]')) return;
-  const behavior = scrollBehavior();
+  // A held D-pad can outrun a smooth scroll, repeatedly cancelling it before
+  // the new target ever appears. Reveal the focused control in the same frame.
+  const behavior = document.documentElement.classList.contains('tv-focus') ? 'instant' : scrollBehavior();
   let { top, bottom } = el.getBoundingClientRect();
   for (let parent = el.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
     if (parent.scrollWidth > parent.clientWidth && /auto|scroll/.test(getComputedStyle(parent).overflowX)) {
@@ -355,9 +376,10 @@ export function ensureVisible(el: HTMLElement) {
   if (scopeRoot() !== document.body || el.closest('[data-nav-fixed]')) return;
   // Keep a row's title in view along with its cards.
   const row = rowOf(el);
-  if (row) top = Math.min(top, row.getBoundingClientRect().top);
+  if (row && row.getBoundingClientRect().height < window.innerHeight - NAV_INSET - SCROLL_MARGIN * 2)
+    top = Math.min(top, row.getBoundingClientRect().top);
   let delta = 0;
-  const inset = document.querySelector('[data-media-tabs]')?.getBoundingClientRect().bottom || NAV_INSET;
+  const inset = Math.max(NAV_INSET, ...[...document.querySelectorAll('[data-nav-fixed]')].map(n => n.getBoundingClientRect().bottom));
   if (top < inset + 8) delta = top - inset - SCROLL_MARGIN;
   else if (bottom > window.innerHeight - SCROLL_MARGIN) delta = Math.min(bottom - window.innerHeight + SCROLL_MARGIN, top - inset - 8);
   // At the top of the page, show the billboard rather than stopping just under the navbar.
@@ -372,16 +394,18 @@ export function ensureVisible(el: HTMLElement) {
 /** Should an arrow key on this element move focus, or does the element need it (text caret, sliders…)? */
 export function arrowLeavesElement(el: Element | null, dir: Direction): boolean {
   if (!(el instanceof HTMLElement)) return true;
-  if (el.closest('[role="menu"], [role="listbox"], [role="slider"], [role="grid"], [role="radiogroup"], [role="tree"]')) return false;
-  if (el instanceof HTMLSelectElement) return false;
+  if (el.closest('[role="slider"]')) return !horizontal(dir);
+  if (el.closest('[role="menu"], [role="listbox"], [role="grid"], [role="radiogroup"], [role="tree"]')) return false;
+  if (el instanceof HTMLSelectElement) return horizontal(dir);
   if (el instanceof HTMLTextAreaElement) {
-    if (horizontal(dir)) return false;
+    if (horizontal(dir)) return dir === 'left' ? el.selectionStart === 0 : el.selectionEnd === el.value.length;
     const at = el.selectionStart ?? 0;
     return dir === 'up' ? at === 0 : at === el.value.length;
   }
   if (el instanceof HTMLInputElement) {
     const type = el.type;
-    if (['range', 'number', 'radio', 'date', 'time', 'datetime-local', 'month', 'week', 'color'].includes(type)) return false;
+    if (type === 'number') return horizontal(dir);
+    if (['range', 'radio', 'date', 'time', 'datetime-local', 'month', 'week', 'color'].includes(type)) return !horizontal(dir);
     if (['checkbox', 'button', 'submit', 'reset', 'file', 'image'].includes(type)) return true;
     if (!horizontal(dir)) return true;
     let start: number | null = null;

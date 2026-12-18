@@ -204,7 +204,7 @@ function Mini({ session }: { session: PlaybackSession }) {
             {prompt === 'still-watching' ? 'Still watching?' : prompt === 'limit' ? 'That’s all for today!' : prompt === 'bedtime' ? 'It’s bedtime' : 'Sleep timer ended'}
           </span>
           {prompt !== 'limit' && prompt !== 'bedtime' && (
-            <button type="button" onClick={dismissPrompt} className="rounded bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-white/80">
+            <button type="button" onClick={dismissPrompt} className="nf-btn-play px-3 py-1.5 text-xs">
               {prompt === 'still-watching' ? 'Continue' : 'Resume'}
             </button>
           )}

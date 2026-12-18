@@ -174,7 +174,7 @@ export default function LiveMultiview({ session }: { session: LivePlayerSession 
   return (
     <section
       className={`fixed inset-0 z-[110] overflow-hidden text-white ${show ? '' : 'cursor-none'}`}
-      aria-label="Live TV multiview"
+      data-tv-player="" aria-label="Live TV multiview"
       onMouseMove={wake}
       onClick={wake}
     >

@@ -39,8 +39,8 @@ export function BillboardMedia({ title, backdrop, trailer }: { title: string; ba
       )}
       {trailer && <TrailerLayer title={title} trailer={trailer} />}
       <div className="pointer-events-none absolute inset-0"
-        style={{ background: 'linear-gradient(77deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 85%)' }} />
-      <BackdropFade to="page" side={0} height="55%" />
+        style={{ background: 'linear-gradient(77deg, #000d, transparent 80%)', opacity: trailer?.active ? 0.68 : 1, transition: 'opacity 500ms ease' }} />
+      <BackdropFade to="page" side={0} height={trailer?.active ? '40%' : '55%'} />
     </>
   );
 }

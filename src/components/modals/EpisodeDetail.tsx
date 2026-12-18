@@ -99,7 +99,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
   const seasonRating = series.imdbSeasons[ep.season_number];
   const cast = series.cast.filter((c) => !c.job);
   const airDate = formatAirDate(ep.air_date);
-  const heroImage = ep.still_path ? resize(ep.still_path, 'w1280') : resize(series.backdrop, 'w1280');
+  const heroImage = ep.still_path ? resize(ep.still_path, 'original') : resize(series.backdrop, 'w1280');
 
   const toggleWatched = async () => {
     setBusy(true);
@@ -200,7 +200,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
               {canDownload(viewer, 'tv') && <button
                 type="button"
                 onClick={() => void keepStreamPermanently(torrent.infoHash)}
-                className="inline-flex h-8 items-center gap-1.5 rounded bg-white px-3 text-xs font-semibold text-black hover:bg-white/85"
+                className="nf-btn-play h-8 gap-1.5 px-3 py-0 text-xs"
               >
                 <HardDriveDownload className="h-3.5 w-3.5" /> Keep in library
               </button>}

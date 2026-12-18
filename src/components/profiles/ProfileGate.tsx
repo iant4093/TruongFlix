@@ -160,13 +160,13 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
               </div>
               <div className="mt-14 flex gap-3">
                 {managing ? (
-                  <button onClick={finishManaging} className="bg-white px-8 py-2 text-lg font-semibold text-black hover:bg-nf-red hover:text-white">
+                  <button onClick={finishManaging} className="nf-btn-play px-8 py-2 text-lg">
                     Done
                   </button>
                 ) : (
                   profiles.some(p => isAdmin(p) && p.pin) && <button
                     onClick={() => guardAdult(() => setGate('manage'), { atGate: true })}
-                    className="border border-nf-muted px-8 py-2 text-lg tracking-widest text-nf-muted hover:border-white hover:text-white"
+                    className="nf-btn-info px-8 py-2 text-lg"
                   >
                     MANAGE PROFILES
                   </button>
@@ -384,14 +384,14 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
         </div>
       </div>
       <div className="mt-8 flex gap-3">
-        <button onClick={save} disabled={saving || pinIncomplete} className="bg-white px-8 py-2 text-lg font-semibold text-black hover:bg-nf-red hover:text-white disabled:opacity-50 disabled:hover:bg-white disabled:hover:text-black">
+        <button onClick={save} disabled={saving || pinIncomplete} className="nf-btn-play px-8 py-2 text-lg disabled:opacity-50">
           Save
         </button>
-        <button onClick={onDone} className="border border-nf-muted px-8 py-2 text-lg text-nf-muted hover:border-white hover:text-white">
+        <button onClick={onDone} className="nf-btn-info px-8 py-2 text-lg">
           Cancel
         </button>
         {profile && canDelete && (
-          <button onClick={remove} className="ml-auto border border-nf-muted px-6 py-2 text-lg text-nf-muted hover:border-nf-red hover:text-nf-red">
+          <button onClick={remove} className="nf-btn-info ml-auto py-2 text-lg text-red-300">
             Delete Profile
           </button>
         )}

@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { installArrowNavigation } from './arrowNavigation';
 import RemoteApp from './RemoteApp';
 import { startUpdateCheck } from './updateCheck';
 import { registerOfflineShell } from './offlineShell';
@@ -16,6 +17,8 @@ void ready.then(() =>
   ),
 );
 
+const disposeNav = installArrowNavigation();
+if (import.meta.hot) import.meta.hot.dispose(disposeNav);
 startUpdateCheck();
 
 void registerOfflineShell()?.catch((error) => console.warn('[offline shell]', error));
