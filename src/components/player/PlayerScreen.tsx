@@ -1050,12 +1050,14 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
       if (hideTimer.current) window.clearTimeout(hideTimer.current);
     };
   }, [poke]);
+  const position = useLibraryStore(s => s.settings.subtitle_style.position);
   const controlsShown = visible || !!panel || !state?.loaded;
   useEffect(() => {
     if (!state?.loaded) return;
     // mpv measures text margins in a virtual 720px frame.
+    const margin = position === 'low' ? 30 : position === 'high' ? 94 : 54;
     const update = () => void playerSet('sub-margin-y', controlsShown
-      ? Math.max(54, Math.min(200, Math.ceil(130 * 720 / window.innerHeight))) : 54);
+      ? Math.max(margin, Math.min(200, Math.ceil(130 * 720 / window.innerHeight))) : margin);
     update();
     if (!controlsShown) return;
     let timer: number;
@@ -1068,7 +1070,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
       window.clearTimeout(timer);
       window.removeEventListener('resize', resize);
     };
-  }, [controlsShown, state?.loaded, session.loadId]);
+  }, [controlsShown, state?.loaded, session.loadId, position]);
   const showSkip = useIntroPrompt(
     session.loadId ?? `${session.target.type}:${session.target.id}`,
     skippable?.kind === 'intro' ? skippable.start : undefined,

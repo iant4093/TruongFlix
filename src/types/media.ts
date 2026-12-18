@@ -417,6 +417,7 @@ export interface Settings {
   /** Local date when OpenSubtitles' daily allowance ran out ("" = not paused). */
   subtitles_auto_paused: string;
   /** Library in a web browser on the local network. */
+  remote_downloads: boolean;
   remote_access: boolean;
   remote_code: string;
   remote_port: number;
@@ -640,6 +641,11 @@ export interface SubtitleStyle {
   color: 'white' | 'yellow' | 'cyan' | 'green' | 'magenta';
   background: 'none' | 'shadow' | 'translucent' | 'solid';
   font: 'sans' | 'serif' | 'mono';
+  customFont?: string;
+  classicOverlay?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  position?: 'low' | 'normal' | 'high';
 }
 
 /** Built-in player engine availability (from the Rust `player_status` command). */

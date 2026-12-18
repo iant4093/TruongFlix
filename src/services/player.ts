@@ -138,17 +138,20 @@ const SUB_FONTS: Record<SubtitleStyle['font'], string> = {
 };
 
 /** mpv options for the Netflix-style subtitle settings (applies to plain-text subtitles). */
-export function subtitleOptions(style: SubtitleStyle): [string, string][] {
+export function subtitleOptions(style: SubtitleStyle, desktop = false): [string, string][] {
   const base: [string, string][] = [
     ['sub-font-size', String(SUB_SIZES[style.size])],
     ['sub-color', SUB_COLORS[style.color]],
-    ['sub-font', SUB_FONTS[style.font]],
+    ['sub-font', desktop && style.customFont ? style.customFont : SUB_FONTS[style.font]],
+    ['sub-bold', style.bold ? 'yes' : 'no'],
+    ['sub-italic', style.italic ? 'yes' : 'no'],
   ];
+  if (desktop && IS_MAC) base.push(['blend-subtitles', style.classicOverlay ? 'no' : 'yes']);
   switch (style.background) {
     case 'none':
       return [...base, ['sub-border-style', 'outline-and-shadow'], ['sub-outline-size', '1.2'], ['sub-outline-color', '#000000'], ['sub-shadow-offset', '0']];
     case 'shadow':
-      return [...base, ['sub-border-style', 'outline-and-shadow'], ['sub-outline-size', '2.5'], ['sub-outline-color', '#000000'], ['sub-back-color', '#80000000'], ['sub-shadow-offset', '1.5']];
+      return [...base, ['sub-border-style', 'outline-and-shadow'], ['sub-outline-size', '2.5'], ['sub-outline-color', '#000000'], ['sub-back-color', '#80000000'], ['sub-shadow-offset', '1']];
     case 'translucent':
       return [...base, ['sub-border-style', 'opaque-box'], ['sub-outline-size', '6'], ['sub-outline-color', '#A0000000'], ['sub-shadow-offset', '0']];
     case 'solid':
@@ -194,7 +197,7 @@ export function syncAudioFilters() {
 export function syncSubtitleStyle() {
   const { settings, playerSession } = useLibraryStore.getState();
   if (!playerSession) return;
-  for (const [k, v] of subtitleOptions(settings.subtitle_style)) void playerSet(k, v);
+  for (const [k, v] of subtitleOptions(settings.subtitle_style, true)) void playerSet(k, v);
 }
 
 // ---------------------------------------------------------------------------
@@ -561,7 +564,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
       subLang: langs.subLang,
       options: [
         ...langs.extra,
-        ...subtitleOptions(settings.subtitle_style),
+        ...subtitleOptions(settings.subtitle_style, true),
         ['af', appliedAf],
         ['audio-device', settings.audio_device || 'auto'],
         ...passthroughOptions(settings.audio_passthrough),
@@ -781,7 +784,7 @@ export async function playLive(match: ChannelMatch, event?: SportsEvent, channel
         // Multiview mutes this player while another pane is listened to; a channel opened on its
         // own starts with sound.
         ['mute', 'no'],
-        ...subtitleOptions(settings.subtitle_style),
+        ...subtitleOptions(settings.subtitle_style, true),
         ['audio-device', settings.audio_device || 'auto'],
         ['af', audioFilterChain(settings, 2)],
         ...passthroughOptions(settings.audio_passthrough),

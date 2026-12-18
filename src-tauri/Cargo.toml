@@ -23,6 +23,7 @@ tauri-plugin-sql = { version = "2.7", features = ["sqlite"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite", "runtime-tokio"] }
 libsqlite3-sys = "=0.40.0"
 tempfile = "3"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 libc = "0.2"
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"

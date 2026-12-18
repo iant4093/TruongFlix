@@ -245,7 +245,7 @@ pub async fn player_status() -> EngineStatus {
 
 /// Creates and initializes an mpv core. `video_window` is the HWND mpv renders into on Windows
 /// (`--wid`); on macOS video goes through the render API instead.
-fn create_core(api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: Option<isize>) -> Result<*mut mpv::Handle, String> {
+fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: Option<isize>) -> Result<*mut mpv::Handle, String> {
     let h = unsafe { (api.create)() };
     if h.is_null() {
         return Err("libmpv could not be initialized".into());
@@ -276,6 +276,7 @@ fn create_core(api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: O
         ("input-vo-keyboard", "no"),
         ("osd-level", "0"),
         ("sub-auto", "fuzzy"),
+        ("sub-fix-timing", "yes"),
         ("audio-file-auto", "no"),
         ("alang", audio_lang),
         ("slang", sub_lang),
@@ -284,6 +285,11 @@ fn create_core(api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: O
         ("sub-shadow-offset", "1"),
         ("sub-margin-y", "54"),
     ];
+    if let Some(dir) = app.and_then(|a| crate::subtitle_fonts::directory(a).ok()).filter(|path| path.is_dir()) {
+        if let Err(e) = api.set_option(h, "sub-fonts-dir", &dir.to_string_lossy()) {
+            eprintln!("[player] {e}");
+        }
+    }
     for (k, v) in platform.iter().chain(options).chain(NO_SCRIPTS) {
         if !v.is_empty() {
             if let Err(e) = api.set_option(h, k, v) {
@@ -536,6 +542,9 @@ fn open_blocking(
         return Err(format!("File not found: {file_path}"));
     }
     let subtitle = subtitle_path.filter(|p| std::path::Path::new(p).is_file());
+    // Hold back the automatically selected track until FILE_LOADED attaches
+    // the explicitly selected sidecar, so its first cue cannot flash onscreen.
+    let sid = if subtitle.is_some() { "no" } else { "auto" };
     let _lifecycle = LIFECYCLE.lock().unwrap();
 
     let existing = SESSION.lock().unwrap().as_ref().filter(|s| !s.closing).map(|s| s.handle);
@@ -561,7 +570,7 @@ fn open_blocking(
             #[cfg(not(windows))]
             let video_window = None;
 
-            let h = match create_core(api, audio_lang.as_deref().unwrap_or(""), sub_lang.as_deref().unwrap_or(""), video_window) {
+            let h = match create_core(Some(&app), api, audio_lang.as_deref().unwrap_or(""), sub_lang.as_deref().unwrap_or(""), video_window) {
                 Ok(h) => h,
                 Err(e) => {
                     #[cfg(windows)]
@@ -604,7 +613,7 @@ fn open_blocking(
     for (name, value) in [("http-header-fields", ""), ("referrer", ""), ("user-agent", "mpv"), ("speed", "1"),
         ("start", "none"), ("cache", "auto"), ("cache-on-disk", "no"), ("demuxer-max-bytes", "150MiB"), ("demuxer-max-back-bytes", "50MiB"),
         // Track choice starts fresh for each file ("subtitles off" for one file mustn't stick).
-        ("aid", "auto"), ("sid", "auto"),
+        ("aid", "auto"), ("sid", sid),
         // A subtitle timing fix belongs to that file: the next episode starts in sync.
         ("sub-delay", "0")] {
         let _ = api.set_property(h, name, value);
@@ -644,7 +653,7 @@ pub fn smoke_test(video: &str, seconds: f64) -> Result<String, String> {
     use std::sync::Arc;
 
     let api = mpv::api()?;
-    let h = create_core(api, "", "", None)?;
+    let h = create_core(None, api, "", "", None)?;
     let addr = h as usize;
     macos::attach(macos::test_window(), h)?;
 
@@ -768,7 +777,7 @@ fn audio_filters_allowed(mut value: &str) -> bool {
 /// configs, write files or run programs (`script-opts`, `input-conf`, `stream-record`, …) is refused.
 fn property_allowed(name: &str, value: &str) -> bool {
     match name {
-        "pause" | "mute" | "audio-exclusive" => yes_no(value),
+        "pause" | "mute" | "audio-exclusive" | "blend-subtitles" => yes_no(value),
         "volume" => number_in(value, 0.0, 200.0),
         "speed" => number_in(value, 0.05, 10.0),
         "sub-delay" | "audio-delay" => number_in(value, -600.0, 600.0),

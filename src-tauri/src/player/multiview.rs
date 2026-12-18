@@ -114,7 +114,7 @@ pub async fn player_multiview_open(
     #[cfg(not(windows))]
     let video_window = None;
 
-    let handle = match create_core(api, "", "", video_window) {
+    let handle = match create_core(Some(&app), api, "", "", video_window) {
         Ok(handle) => handle,
         Err(error) => {
             let _ = retire_window(&app, 0, video_window);

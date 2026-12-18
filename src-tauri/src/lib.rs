@@ -27,6 +27,7 @@ mod stream;
 mod disk;
 mod subsync;
 mod subtitles;
+mod subtitle_fonts;
 mod tailscale;
 mod torrent;
 mod trailer;
@@ -316,6 +317,10 @@ pub fn run() {
             vlc::stop_vlc,
             vlc::pause_vlc,
             vlc::control_vlc,
+            subtitle_fonts::subtitle_fonts,
+            subtitle_fonts::import_subtitle_font,
+            subtitle_fonts::preview_subtitle_font,
+            subtitle_fonts::remove_subtitle_font,
             subtitles::subtitle_hash,
             subtitles::opensubtitles_verify,
             subtitles::opensubtitles_search,

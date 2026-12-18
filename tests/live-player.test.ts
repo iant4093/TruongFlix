@@ -11,6 +11,7 @@ import {
   playInVlc,
   seekLive,
   setSleepTimer,
+  subtitleOptions,
 } from '../src/services/player';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import { useLiveStore, type ChannelMatch } from '../src/services/live';
@@ -289,4 +290,12 @@ it('fades and pauses live TV when its sleep timer expires', async () => {
   expect(useLibraryStore.getState().sleepTimer).toBeNull();
   expect(invoke).toHaveBeenCalledWith('player_set', { name: 'pause', value: 'yes' });
   expect(useLibraryStore.getState().playerSession?.target.type).toBe('live');
+});
+
+it('applies imported subtitle fonts only to desktop playback and resets styling', () => {
+  const style = { size: 'medium', background: 'shadow', color: 'white', font: 'serif', customFont: 'Demo Family', bold: true, italic: true } as const;
+  expect(Object.fromEntries(subtitleOptions(style, true))).toMatchObject({ 'sub-font': 'Demo Family', 'sub-bold': 'yes', 'sub-italic': 'yes' });
+  expect(Object.fromEntries(subtitleOptions(style))['sub-font']).toBe('Georgia');
+  expect(Object.fromEntries(subtitleOptions({ ...style, customFont: undefined, bold: false, italic: false }, true)))
+    .toMatchObject({ 'sub-font': 'Georgia', 'sub-bold': 'no', 'sub-italic': 'no' });
 });
