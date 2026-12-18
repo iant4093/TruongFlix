@@ -62,7 +62,7 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 adblock = { version = "=0.13.5", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "content-blocking"] }
 
-mdns-sd = "0.13"
+mdns-sd = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 souvlaki = { version = "0.8", default-features = false }
