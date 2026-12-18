@@ -489,6 +489,11 @@ export async function getPerson(ref: { id?: number; name: string }): Promise<Per
 }
 
 /** IMDb id for a movie or show already in the library (backfill for older rows). */
+export async function getWikidataId(kind: CatalogKind, id: number) {
+  const result = await request<{ wikidata_id?: string }>(`/${kind}/${id}/external_ids`);
+  return result.wikidata_id;
+}
+
 export async function getImdbId(kind: 'movie' | 'tv', tmdbId: number): Promise<string> {
   try {
     const d = await request<{ imdb_id?: string | null }>(`/${kind}/${tmdbId}/external_ids`);
@@ -764,6 +769,16 @@ export async function getPersonTitles(kind: CatalogKind, person: string | { name
 
 const catalogDetails = new Map<string, { detail: CatalogDetail; fetchedAt: number }>();
 const pendingCatalogDetails = new Map<string, Promise<CatalogDetail>>();
+
+export async function getCatalogLogo(kind: CatalogKind, id: number) {
+  const key = JSON.stringify([apiKey, kind, id]);
+  const cached = catalogDetails.get(key);
+  if (cached && Date.now() - cached.fetchedAt < 15 * 60_000) return cached.detail.logo ?? null;
+  const loading = pendingCatalogDetails.get(key);
+  if (loading) return (await loading).logo ?? null;
+  const images = await request<{ logos?: TmdbImage[] }>(`/${kind}/${id}/images`, { include_image_language: 'en,null' });
+  return pickLogo(images.logos);
+}
 
 export function getCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
   const key = JSON.stringify([apiKey, item.kind, item.id]);

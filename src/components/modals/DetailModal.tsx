@@ -1,3 +1,5 @@
+import { usePublicScores } from '../../hooks/usePublicScores';
+import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import TasteButtons from '../browse/TasteButtons';
 import { libraryTitle } from '../../hooks/useDiscovery';
@@ -175,6 +177,8 @@ interface ContentProps {
 }
 
 function DetailContent({ item, season, onSeasonChange }: ContentProps) {
+  const publicScores = usePublicScores(item.kind, item.tmdbId);
+  const viewer = useLibraryStore(s => s.activeProfile);
   const adultTools = useLibraryStore((s) => isAdmin(s.activeProfile));
   const openDetail = useLibraryStore((s) => s.openDetail);
   const openFixMatch = useLibraryStore((s) => s.openFixMatch);
@@ -332,14 +336,14 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
+                {canDownload(viewer, item.kind) && <button
                   type="button"
                   onClick={() => void keepStreamPermanently(torrent.infoHash)}
                   className="inline-flex h-8 items-center gap-1.5 rounded bg-white px-3 text-xs font-semibold text-black transition-colors hover:bg-white/85"
                 >
                   <HardDriveDownload className="h-3.5 w-3.5" /> Keep in Library
-                </button>
-                <button
+                </button>}
+                {adultTools && <button
                   type="button"
                   onClick={async () => {
                     // Deletes the video and its library entry (with your place in it): asked first.
@@ -360,7 +364,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
                   className="nf-btn-ghost h-8 px-2.5 py-0 text-xs"
                 >
                   Clear Now
-                </button>
+                </button>}
               </div>
             </div>
           )}
@@ -446,9 +450,11 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
       {/* Two-column body */}
       <div className="grid grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
         <div className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[15px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
             <ImdbRating rating={item.imdbRating} votes={item.imdbVotes} imdbId={item.imdbId} showVotes size="md" />
-            <CriticScores rt={item.rtScore} metacritic={item.metacritic} size="md" />
+            <CriticScores rt={item.rtScore ?? publicScores?.rt ?? null} metacritic={item.metacritic ?? publicScores?.metacritic ?? null} letterboxd={publicScores?.letterboxd} size="md" />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm font-medium text-nf-secondary">
             {item.stinger && (
               <span className="flex items-center gap-1 text-sm text-nf-gold" title="TMDB lists a scene during or after the credits">
                 <Sparkles className="h-4 w-4" />
@@ -463,7 +469,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
                 {item.seasonCount} Season{item.seasonCount === 1 ? '' : 's'}
               </span>
             )}
-            <TechBadges tech={versionRow ?? item.tech} size="md" />
+            <TechBadges tech={versionRow ?? item.tech} showAudio={false} showCodec={false} />
           </div>
 
           {item.versions.length > 1 && (

@@ -8,7 +8,7 @@ import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { Profile } from '../src/types/media';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
-vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn() }));
+vi.mock('../src/services/tmdb', () => ({ setApiKey: vi.fn(), resize: (value: string) => value, getCatalogLogo: vi.fn(), getWikidataId: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn() }));
 vi.mock('../src/services/browse', () => ({ cancelSourceBrowser: vi.fn(), validateSourceUrl: vi.fn(), quickTorrent: vi.fn(), browseSource: vi.fn() }));
 let counter = 0;
 class Observer {
@@ -16,6 +16,7 @@ class Observer {
   connected = false;
   constructor(private callback: IntersectionObserverCallback) { Observer.all.push(this); }
   observe() { this.connected = true; }
+  unobserve() {}
   disconnect() { this.connected = false; }
   enter() { this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
 }
@@ -171,4 +172,24 @@ it('fills category rows across pages, skips a duplicate page and releases the fi
   expect(screen.getAllByText(/^Title /).map(el => el.textContent)).toEqual(
     Array.from({ length: 7 }, (_, i) => 'Title ' + (i + 1)));
   expect(Observer.all.some(o => o.connected)).toBe(false);
+});
+
+it('filters Explore by Letterboxd without paging through the catalog or treating absent scores as matches', async () => {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { getWikidataId } = await import('../src/services/tmdb');
+  vi.mocked(getWikidataId).mockImplementation(async (_, id) => 'Q' + id);
+  vi.mocked(invoke).mockImplementation(async (command, args) => command === 'public_scores' ?
+    { letterboxd: (args as { tmdb: number }).tmdb === 753 ? 4.1 : null } : null);
+  vi.mocked(getCatalog).mockResolvedValue({ items: [title(753), title(754)], pages: 12 });
+  render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  await screen.findByRole('button', { name: 'View Title 754' });
+  fireEvent.click(screen.getByRole('button', { name: 'Minimum critic score' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Letterboxd ≥ 4' }));
+  await screen.findByText('1 with no available score');
+  expect(screen.queryByRole('button', { name: 'View Title 754' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'View Title 753' })).toBeTruthy();
+  expect(getCatalog).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+  expect(screen.getByRole('button', { name: 'View Title 754' })).toBeTruthy();
 });

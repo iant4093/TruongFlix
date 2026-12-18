@@ -6,6 +6,7 @@ mod files;
 #[cfg(windows)]
 mod games;
 mod imdb;
+mod ratings;
 mod live;
 mod media;
 mod music;
@@ -333,6 +334,7 @@ pub fn run() {
             files::purge_trash,
             files::reveal_in_file_manager,
             imdb::imdb_lookup,
+            ratings::public_scores,
             player::player_status,
             player::player_open,
             player::player_command,

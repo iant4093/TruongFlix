@@ -1,11 +1,16 @@
 /** Rotten Tomatoes (fresh tomato ≥ 60%, splat below) and Metacritic badges. */
-export default function CriticScores({ rt, metacritic, size = 'sm' }: { rt: number | null; metacritic: number | null; size?: 'sm' | 'md' }) {
-  if (rt == null && metacritic == null) return null;
+export default function CriticScores({ rt, metacritic, letterboxd, size = 'sm' }: { rt: number | null; metacritic: number | null; letterboxd?: number | null; size?: 'sm' | 'md' }) {
+  if (rt == null && metacritic == null && letterboxd == null) return null;
   const icon = size === 'md' ? 'h-[18px] w-[18px]' : 'h-3.5 w-3.5';
   const text = size === 'md' ? 'text-[15px]' : 'text-xs';
   const metaColor = metacritic == null ? '' : metacritic >= 61 ? 'bg-[#00ce7a] text-black' : metacritic >= 40 ? 'bg-[#ffbd3f] text-black' : 'bg-[#ff6874] text-black';
   return (
     <span className={`inline-flex items-center gap-2.5 font-semibold ${text}`}>
+      {letterboxd != null && <span className="inline-flex items-center gap-1.5" title={`Letterboxd · ${letterboxd}/5`}>
+        <span className="flex -space-x-0.5" aria-hidden>{['#ff8000', '#00e054', '#40bcf4'].map(color =>
+          <span key={color} className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />)}</span>
+        <span aria-label="Letterboxd">{letterboxd.toFixed(2)}</span>
+      </span>}
       {rt != null && (
         <span className="inline-flex items-center gap-1" title={`Rotten Tomatoes: ${rt}% of critics`}>
           {rt >= 60 ? (
@@ -25,7 +30,7 @@ export default function CriticScores({ rt, metacritic, size = 'sm' }: { rt: numb
       {metacritic != null && (
         <span className="inline-flex items-center gap-1" title={`Metacritic: ${metacritic}/100`}>
           <span className={`inline-flex min-w-[1.6em] items-center justify-center rounded-[3px] px-1 font-bold leading-tight ${metaColor}`}>{metacritic}</span>
-          {size === 'md' && <span className="font-normal text-nf-secondary">Metacritic</span>}
+          <span className="sr-only">Metacritic</span>
         </span>
       )}
     </span>

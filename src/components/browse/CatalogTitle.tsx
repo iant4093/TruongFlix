@@ -1,3 +1,5 @@
+import { usePublicScores } from '../../hooks/usePublicScores';
+import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import TasteButtons from './TasteButtons';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -40,6 +42,8 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
   suspended?: boolean;
   save?: { isSaved: (selection?: BrowseEpisodeSelection) => boolean; pending: boolean; onToggle: (item: SearchResult, selection?: BrowseEpisodeSelection) => void };
 }) {
+  const allowed = useLibraryStore(s => canDownload(s.activeProfile, item.kind));
+  const publicScores = usePublicScores(item.kind, item.id);
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const sourceUrl = useLibraryStore((s) => s.settings.browse_source_url);
   const [detail, setDetail] = useState<CatalogDetail | null>(null);
@@ -252,13 +256,14 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
             </button>}
             {local.download ? <button type="button" className="nf-btn-info px-4" onClick={transfers}>
               <Download className="h-4 w-4" />{local.download.paused ? 'Paused' : 'View progress'} · {Math.floor(100 * local.download.progress)}%
-            </button> : !upcoming && !inLibrary && <button type="button" className="nf-btn-info px-4 disabled:opacity-50" disabled={(!ready && !local.cached) || busy || library.checking}
+            </button> : allowed && !upcoming && !inLibrary && <button type="button" className="nf-btn-info px-4 disabled:opacity-50" disabled={(!ready && !local.cached) || busy || library.checking}
               onClick={() => void run('download', scope, quality)}><Download className="h-4 w-4" />{local.cached ? 'Keep in Library' : 'Download'}</button>}
             {save && <button type="button" className={upcoming ? 'nf-btn-play px-4' : 'nf-btn-ghost disabled:opacity-50'}
               aria-label={saveSelection ? 'Save ' + selection + ' to My List' : 'Save to My List'} aria-pressed={saved} disabled={save.pending}
               onClick={() => save.onToggle(detail ?? item, saveSelection)}>
               <Bookmark className={`h-4 w-4 ${saved ? 'fill-current' : ''}`} />{saved ? 'Saved' : 'My List'}
             </button>}
+            <TasteButtons item={detail ?? item} compact />
             {admin && <button ref={pickerButton} type="button" className="nf-btn-ghost disabled:opacity-50" aria-expanded={pickerOpen}
               aria-controls={pickerOpen ? pickerId : undefined} disabled={busy} onClick={pickerOpen ? closeOptions : openOptions}>
               <SlidersHorizontal className="h-4 w-4" />Options<ChevronDown className={`h-4 w-4 ${pickerOpen ? 'rotate-180' : ''}`} />
@@ -267,7 +272,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/70">
             {upcoming ? <span>Coming {date(releaseDate)}</span> : local.download ? <span>{local.download.canPlay ? 'Ready to play' : 'Available when the download finishes'}</span>
               : library.checking ? 'Checking your library…' : inLibrary ? <span>In your library{resume && local.progress > 0 ? ' · ' + Math.floor(100 * local.progress) + '% watched' : ''}</span>
-              : local.cached ? 'Temporary copy on this device' : ready && <span>{quality} · Play uses temporary storage. Download keeps a copy.</span>}
+              : local.cached ? 'Temporary copy on this device' : ready && <span>{quality} · Play uses temporary storage.{allowed && ' Download keeps a copy.'}</span>}
             {owned && <button className="text-white/85 underline-offset-4 hover:underline" onClick={() => { onClose(); useLibraryStore.getState().openDetail(owned.key); }}>Open {tv ? 'series' : 'movie'} in Library</button>}
           </div>
         </div>
@@ -305,15 +310,16 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
       </div>
       <div className="grid gap-6 md:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] md:gap-8">
         <div className="min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[15px] text-nf-secondary">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
             <ImdbRating rating={imdbRating} votes={imdbVotes} imdbId={detail?.imdbId} showVotes size="md" />
             {imdbRating == null && tmdbRating > 0 && <span className="inline-flex items-center gap-1.5"><Star className="h-3.5 w-3.5 fill-current text-amber-300" />{tmdbRating.toFixed(1)}<span className="text-xs text-nf-muted">TMDB</span></span>}
-            <CriticScores rt={rtScore} metacritic={metacritic} size="md" />
+            <CriticScores rt={rtScore ?? publicScores?.rt ?? null} metacritic={metacritic ?? publicScores?.metacritic ?? null} letterboxd={publicScores?.letterboxd} size="md" />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm font-medium text-nf-secondary">
             <span>{detail?.year ?? item.year}</span>
             <MaturityRating rating={detail?.certification ?? null} size="md" />
             {!!detail?.runtime && <span>{formatRuntime(detail.runtime)}{item.kind === 'tv' ? ' / episode' : ''}</span>}
             {!!detail?.seasons.length && <span>{detail.seasons.length} Season{detail.seasons.length === 1 ? '' : 's'}</span>}
-            <TasteButtons item={detail ?? item} />
           </div>
           {reason && <p className="text-sm font-medium text-nf-secondary">{reason}</p>}
           {detail?.tagline && <p className="text-base italic text-white/70">{detail.tagline}</p>}
@@ -341,7 +347,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
               if (value !== season) { clear(); setWhole(false); setSeasonError(''); setPickedSeason(value); setPickedEpisode(null); }
             }} ariaLabel="Choose season" />
           </fieldset>
-          {seasonData && <button type="button" className="nf-btn-ghost text-sm disabled:opacity-50"
+          {allowed && seasonData && <button type="button" className="nf-btn-ghost text-sm disabled:opacity-50"
             disabled={!complete || !detail.imdbId || busy || library.checking || downloading || !missing.length}
             onClick={() => void run('download', pack, quality)}><Download className="h-4 w-4" />
             {!missing.length && entries.length ? 'Season downloaded' : 'Download season'}</button>}
@@ -374,7 +380,7 @@ export default function CatalogTitle({ item, reason, initialEpisode, onClose, on
                 </span>
               </button>
               {!future && (copy.download ? <button type="button" className="nf-btn-ghost text-xs" onClick={transfers}>View progress</button>
-                : (!copy.target || copy.cached) && <button type="button" disabled={busy || !detail.imdbId || library.checking} title={'Download episode ' + n}
+                : allowed && (!copy.target || copy.cached) && <button type="button" disabled={busy || !detail.imdbId || library.checking} title={'Download episode ' + n}
                   aria-label={'Download episode ' + n} className="rounded-full p-3 text-white/70 hover:bg-white/10 hover:text-white disabled:opacity-40"
                   onClick={() => { setPickedSeason(season); setPickedEpisode(n); setWhole(false); void run('download', { kind: 'episode', season, episode: n }, quality); }}><Download className="h-5 w-5" /></button>)}
             </li>;
