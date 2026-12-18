@@ -81,7 +81,7 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
           ) : null}
           <h1 className={`font-bold tracking-tight ${phone ? 'text-3xl' : 'text-4xl'}`}>Music</h1>
           <div className="flex-1" />
-          <SearchBox phone={phone} />
+          {(phone || !!query) && <SearchBox phone={phone} />}
           {headerExtra}
         </div>
         {/* On narrow screens the row scrolls; its right edge fades so the hidden tabs read as more. */}

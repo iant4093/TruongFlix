@@ -278,6 +278,11 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
 
   // Leaving fixed chrome downwards: go back to where you were on the page if it's still in view.
   if (dir === 'down' && pageScope && from.closest('[data-nav-fixed]')) {
+    const tabs = document.querySelector<HTMLElement>('[data-media-tabs]');
+    if (tabs && !tabs.contains(from)) {
+      const target = navigableIn(tabs).find(el => el.matches('[aria-current="page"],[aria-pressed="true"],[aria-selected="true"]')) ?? navigableIn(tabs)[0];
+      if (target) { focusTarget(target); return { moved: true, target }; }
+    }
     const back = lastContent && lastContent.isConnected && isNavigable(lastContent) && inViewport(lastContent) ? lastContent : null;
     if (back) {
       hooks.closeHover();
@@ -345,6 +350,12 @@ export function ensureVisible(el: HTMLElement) {
   const behavior = scrollBehavior();
   let { top, bottom } = el.getBoundingClientRect();
   for (let parent = el.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
+    if (parent.scrollWidth > parent.clientWidth && /auto|scroll/.test(getComputedStyle(parent).overflowX)) {
+      const bounds = parent.getBoundingClientRect();
+      const item = el.getBoundingClientRect();
+      const dx = item.left < bounds.left ? item.left - bounds.left - 12 : item.right > bounds.right ? item.right - bounds.right + 12 : 0;
+      if (dx) parent.scrollTo({ left: parent.scrollLeft + dx, behavior });
+    }
     if (!scrollable(parent)) continue;
     const box = parent.getBoundingClientRect();
     const margin = Math.min(SCROLL_MARGIN, box.height / 6);
@@ -363,8 +374,9 @@ export function ensureVisible(el: HTMLElement) {
   const row = rowOf(el);
   if (row) top = Math.min(top, row.getBoundingClientRect().top);
   let delta = 0;
-  if (top < NAV_INSET + 8) delta = top - NAV_INSET - SCROLL_MARGIN;
-  else if (bottom > window.innerHeight - SCROLL_MARGIN) delta = Math.min(bottom - window.innerHeight + SCROLL_MARGIN, top - NAV_INSET - 8);
+  const inset = document.querySelector('[data-media-tabs]')?.getBoundingClientRect().bottom || NAV_INSET;
+  if (top < inset + 8) delta = top - inset - SCROLL_MARGIN;
+  else if (bottom > window.innerHeight - SCROLL_MARGIN) delta = Math.min(bottom - window.innerHeight + SCROLL_MARGIN, top - inset - 8);
   // At the top of the page, show the billboard rather than stopping just under the navbar.
   if (delta && window.scrollY + delta < window.innerHeight * 0.35 && delta < 0) delta = -window.scrollY;
   if (delta) window.scrollTo({ top: window.scrollY + delta, behavior });

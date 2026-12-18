@@ -68,7 +68,7 @@ export default function TrackList({ tracks, lead = 'art', showAlbum = true, show
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className={`truncate text-[15px] ${isCurrent ? 'font-semibold' : 'text-white'}`}>{t.title}</div>
+                <button type="button" className={`block w-full truncate text-left text-[15px] ${isCurrent ? 'font-semibold' : 'text-white'}`}>{t.title}</button>
                 {(showArtist || showAlbum) && (
                   <div className="truncate text-[13px] text-white/50">{[showArtist ? t.artist : null, showAlbum ? t.album : null].filter(Boolean).join(' · ')}</div>
                 )}

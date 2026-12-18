@@ -102,6 +102,24 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
     setPos({ top, left: Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) });
   }, [anchor, point, sheet, page, ref]);
 
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    if (!menu || closing || (!sheet && !pos)) return;
+    const buttons = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:enabled'));
+    if (document.documentElement.classList.contains('tv-focus')) buttons[0]?.focus({ preventScroll: true });
+    const move = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { anchor?.focus({ preventScroll: true }); return; }
+      if (!buttons.length || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const index = buttons.findIndex(b => b === document.activeElement);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (index + (e.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
+      buttons[next].focus();
+    };
+    document.addEventListener('keydown', move, true);
+    return () => document.removeEventListener('keydown', move, true);
+  }, [anchor, ref, page, closing, sheet, pos]);
+
   const run = (fn: () => void | Promise<unknown>) => () => {
     close();
     void Promise.resolve()

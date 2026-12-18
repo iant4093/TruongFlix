@@ -80,8 +80,11 @@ function goBack() {
     return;
   }
   const s = useLibraryStore.getState();
-  if (s.view !== 'home' || s.search) {
-    s.setView('home');
+  const home = s.activeProfile?.maturity === 'all' ? 'browse' : 'home';
+  if (s.search) { s.setSearch(''); return; }
+  if (s.view !== home || (home === 'browse' && s.browseKind !== 'movie')) {
+    if (home === 'browse') s.setBrowseKind('movie');
+    else s.setView(home);
     nav.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }
 }
@@ -89,7 +92,7 @@ function goBack() {
 /** LB/RB: the open dialog's tabs (e.g. the Settings sidebar), else the navbar sections. */
 function cycleTabs(step: 1 | -1) {
   const scope = topDialogRoot();
-  const container = scope ? scope.querySelector<HTMLElement>('[data-nav-tabs]') : document.querySelector<HTMLElement>('header [data-nav-tabs]');
+  const container = scope ? scope.querySelector<HTMLElement>('[data-nav-tabs]') : document.activeElement?.closest<HTMLElement>('[data-media-tabs]') ?? document.querySelector<HTMLElement>('header [data-nav-tabs]');
   if (!container) return;
   const items = navigableIn(container);
   if (!items.length) return;
