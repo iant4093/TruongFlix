@@ -412,6 +412,7 @@ async function ingestTorrentFilesIntoLibrary(opts: {
 }
 
 export interface InitiateTorrentOptions {
+  requestedBy?: number;
   source: string;
   name: string;
   mode: TorrentMode;
@@ -511,6 +512,8 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
 
   const videos = status.files.filter((file) => file.included && file.is_video);
   const transfer: db.UpsertTorrentInput = {
+    requested_by: opts.requestedBy ?? null,
+    display_title: opts.match?.title ?? null,
     info_hash: status.info_hash,
     name: status.name || opts.name,
     source: opts.source,
@@ -648,6 +651,8 @@ export async function pauseTorrent(infoHash: string) {
   const item = useLibraryStore.getState().torrents.find((t) => t.infoHash === infoHash);
   const record = item?.state === 'resolving' ? (await db.listTorrentRecords()).find((t) => t.info_hash === infoHash) : undefined;
   await pauseTransfer(infoHash, item, record);
+  // A poll started before the pause may still report a running transfer.
+  await pollInFlight?.catch(() => {});
   await pollTorrents();
 }
 
@@ -725,10 +730,17 @@ export function needsDownloadProtection(item: TorrentItem) {
     && !item.deletingFiles && (item.files.length > 0 || item.state === 'downloading' || item.state === 'initializing');
 }
 
+// Basic cancellation must never discard a completed episode of a partial season.
+export function canCancelDownload(item: TorrentItem) {
+  return item.mode === 'download' && item.purpose !== 'game' && !item.finished && !item.completedAt &&
+    !item.deletingFiles && (item.inSession || item.pendingPaused) &&
+    !item.files.some(file => file.is_video && file.size > 0 && file.downloaded_bytes >= file.size);
+}
+
 const removalsInProgress = new Set<string>();
 const promotionsInProgress = new Set<string>();
 
-export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows: boolean, expiredBefore?: number) {
+export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows: boolean, expiredBefore?: number, requester?: number) {
   const hash = infoHash.toLowerCase();
   if (promotionsInProgress.has(hash)) {
     if (expiredBefore != null) return false;
@@ -743,6 +755,19 @@ export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows:
     await pollInFlight?.catch(() => {});
     const records = await db.listTorrentRecords();
     const rec = records.find((r) => r.info_hash.toLowerCase() === hash);
+    if (requester != null) {
+      const state = useLibraryStore.getState();
+      const current = state.torrents.find(t => t.infoHash === hash);
+      if (state.profileGate || state.activeProfile?.id !== requester || !current || !rec || rec.completed_at ||
+          rec.mode !== 'download' || rec.purpose === 'game' || ingestingTransfers.has(hash) ||
+          (state.activeProfile.role !== 'admin' && rec.requested_by !== requester) ||
+          !canCancelDownload(current) || (current.inSession && !current.paused)) {
+        throw new Error('This download has changed. Check its progress before trying again.');
+      }
+      // Pausing a metadata lookup already dropped its engine handle. No files
+      // have been assigned, so retire only the pending request.
+      if (current.pendingPaused && !current.inSession && !current.filePaths.length) deleteFilesAndLibraryRows = false;
+    }
     if (expiredBefore != null && (rec?.mode !== 'stream' || !rec.expires_at || !(Date.parse(rec.expires_at) <= expiredBefore))) return false;
     if (__GAMES__ && rec?.purpose === 'game') {
       if (deleteFilesAndLibraryRows && await (await import('../games/jobs')).deleteInstallerFromTransfer(hash)) return true;
@@ -1462,6 +1487,8 @@ export function pollTorrents(): Promise<TorrentItem[]> {
         deletingFiles: !!rec.deleting_files,
         cacheHours: rec.cache_hours,
         expiresAt,
+        requestedBy: rec.requested_by,
+        displayTitle: rec.display_title,
         mediaKind: rec.media_kind,
         tmdbId: rec.tmdb_id,
         seriesId: rec.series_id,

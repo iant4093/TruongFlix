@@ -1,10 +1,10 @@
-import { useMemo } from 'react';
-import { Download, Film, Music } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Download, Film, Music, Pause, Play, X, Check } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { isAdmin } from '../../services/profilelock';
-import { isActive, useMusicDownloads } from '../../services/musicDownloads';
-import { isActiveDownload } from '../../services/torrents';
-import { formatSpeed } from '../../lib/format';
+import { cancelAlbumJob, isActive, useMusicDownloads } from '../../services/musicDownloads';
+import { canCancelDownload, formatEta, isActiveDownload, pauseTorrent, removeTorrent, resumeTorrent } from '../../services/torrents';
+import { formatBytes, formatSpeed } from '../../lib/format';
 import Dialog from '../common/Dialog';
 import ProgressBar from '../common/ProgressBar';
 
@@ -28,30 +28,81 @@ export default function Downloads() {
   const close = () => useLibraryStore.getState().setDownloadsOpen(false);
   const names = useMemo(() => new Map(items.map(i => [i.kind + ':' + i.tmdbId, i.title])), [items]);
   const videos = torrents.filter(t => t.mode === 'download' && (admin || (t.purpose !== 'game' && t.tmdbId && t.mediaKind)));
+  const [busy, setBusy] = useState<string | null>(null);
   const rows = [
     ...videos.map(t => ({
-      key: t.infoHash, title: names.get(t.mediaKind + ':' + t.tmdbId) ?? (admin ? t.name : t.mediaKind === 'tv' ? 'TV download' : 'Movie download'),
-      icon: Film, progress: t.progressPct / 100, done: t.finished,
-      status: t.finished ? 'Complete' : t.error ? 'Needs attention' : t.paused ? 'Paused' : t.downloadSpeedBps ? formatSpeed(t.downloadSpeedBps) : 'Preparing',
+      key: t.infoHash, title: names.get(t.mediaKind + ':' + t.tmdbId) ?? t.displayTitle ?? (admin ? t.name : t.mediaKind === 'tv' ? 'TV download' : 'Movie download'),
+      icon: Film, progress: t.progressPct / 100, done: t.finished, bytes: t.progressBytes, total: t.totalBytes,
+      detail: [t.mediaKind === 'tv' ? 'TV' : t.mediaKind === 'movie' ? 'Movie' : '',
+        isActiveDownload(t) && t.downloadSpeedBps > 0 && formatSpeed(t.downloadSpeedBps),
+        isActiveDownload(t) && t.etaSecs != null && t.etaSecs > 0 && formatEta(t.etaSecs) + ' left'].filter(Boolean).join(' · '),
+      status: t.finished ? 'Complete' : t.error ? 'Needs attention' : t.paused ? 'Paused' : t.downloadSpeedBps ? 'Downloading' : 'Preparing',
+      video: t, owner: t.requestedBy,
     })),
     ...Object.values(jobs).filter(j => j.state !== 'cancelled' && j.kind !== 'folder').map(j => ({
       key: j.id, title: [j.album, j.artist].filter(Boolean).join(' · '), icon: Music,
-      progress: j.total ? j.bytes / j.total : 0, done: j.state === 'done',
-      status: j.state === 'done' ? 'In Library' : j.state === 'failed' ? 'Needs attention' : j.state === 'downloading' ? 'Downloading' : 'Preparing',
+      progress: j.total ? j.bytes / j.total : 0, done: j.state === 'done', bytes: j.bytes, total: j.total,
+      detail: j.filesTotal ? j.filesDone + ' of ' + j.filesTotal + ' tracks' : 'Music',
+      status: j.state === 'done' ? 'In Library' : j.state === 'failed' ? 'Needs attention' : j.state[0].toUpperCase() + j.state.slice(1),
+      video: null, owner: j.requestedBy,
     })),
   ].sort((a,b) => Number(a.done) - Number(b.done));
-  return <Dialog title="Downloads" open onClose={close} priority={105}>
-    <p className="mb-4 text-sm text-nf-secondary">Downloads on this device appear in Library when they’re ready.</p>
-    {!rows.length && <p className="py-8 text-center text-white/65">No downloads in progress</p>}
-    <div className="divide-y divide-white/10">{rows.map(({ key, icon: Icon, title, progress, done, status }) =>
-      <div key={key} className="flex items-center gap-4 py-4">
-        <Icon className="h-5 w-5 shrink-0 text-white/60" />
+
+  const control = async (row: typeof rows[number], action: 'pause' | 'resume' | 'cancel') => {
+    if (busy || !profile) return;
+    setBusy(row.key);
+    try {
+      if (action === 'cancel' && !await useLibraryStore.getState().confirm({
+        title: 'Cancel download?', message: 'Stop downloading “' + row.title + '” and remove its incomplete files?',
+        confirmLabel: 'Cancel download', cancelLabel: 'Keep download', danger: true,
+      })) return;
+      const state = useLibraryStore.getState();
+      if (state.profileGate || state.activeProfile?.id !== profile.id) return;
+      const current = row.video ? state.torrents.find(t => t.infoHash === row.key) : useMusicDownloads.getState().jobs[row.key];
+      if (!current || (!isAdmin(state.activeProfile) && current.requestedBy !== profile.id)) return;
+      if ('infoHash' in current) {
+        if (current.finished || current.deletingFiles || current.purpose === 'game' || current.mode !== 'download') return;
+        if (action === 'cancel') {
+          if (!canCancelDownload(current)) return;
+          if (!current.paused && current.inSession) await pauseTorrent(row.key);
+          await removeTorrent(row.key, true, undefined, profile.id);
+        } else if (action === 'pause') await pauseTorrent(row.key);
+        else await resumeTorrent(row.key);
+      } else if (action === 'cancel' && isActive(current)) await cancelAlbumJob(row.key);
+    } catch (err) {
+      useLibraryStore.getState().toast(admin && err instanceof Error ? err.message : 'Could not update this download. Check its status and try again.', 'error');
+    } finally { setBusy(null); }
+  };
+
+  const count = rows.filter(row => !row.done && row.status !== 'Needs attention' && row.status !== 'Paused').length;
+  const paused = rows.filter(row => row.status === 'Paused').length;
+  return <Dialog title="Downloads" open onClose={close} priority={105} size="lg">
+    <p className="mb-3 text-sm text-nf-secondary">{count ? count + ' in progress' : 'No downloads in progress'}{paused ? ' · ' + paused + ' paused' : ''} · {rows.filter(r => r.done).length} complete</p>
+    <div className="divide-y divide-white/10">{rows.map(row => {
+      const { key, icon: Icon, title, progress, done, status, video } = row;
+      const manage = !done && (admin || (!!profile && row.owner === profile.id)) && !video?.deletingFiles && video?.purpose !== 'game';
+      const button = 'nf-circle-btn h-9 w-9 disabled:opacity-40';
+      return <div key={key} className="flex items-center gap-4 py-4">
+        <div className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-white/[.07] text-white/75"><Icon size={21} /></div>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-semibold">{title}</p>
-          {!done && <ProgressBar className="mt-2" value={progress} rounded />}
+          <div className="flex items-center gap-3">
+            <p title={title} className="flex-1 truncate font-semibold">{title}</p>
+            <span className="flex items-center gap-1 text-sm tabular-nums text-white/75">{done && <Check size={14} />}{status}{!done && progress > 0 && ' · ' + Math.floor(progress * 100) + '%'}</span>
+          </div>
+          {!done && <ProgressBar label={title} className="mt-2" value={progress} rounded animated />}
+          <p className="mt-1.5 text-xs tabular-nums text-white/60">{[row.detail, row.total > 0 && (done ? formatBytes(row.total) : formatBytes(row.bytes) + ' of ' + formatBytes(row.total))].filter(Boolean).join(' · ')}</p>
         </div>
-        <span className="text-sm text-white/65">{status}{!done && progress > 0 && ' · ' + Math.floor(progress * 100) + '%'}</span>
-      </div>)}</div>
+        {manage && <div className="flex gap-2">
+          {video && (video.inSession || video.pendingPaused) && <button className={button} disabled={!!busy}
+            aria-label={(video.paused || video.error ? 'Resume ' : 'Pause ') + title} title={video.paused || video.error ? 'Resume' : 'Pause'}
+            onClick={() => void control(row, video.paused || video.error ? 'resume' : 'pause')}>
+            {video.paused || video.error ? <Play size={15} /> : <Pause size={15} />}
+          </button>}
+          {(video ? canCancelDownload(video) : isActive(jobs[key])) && <button className={button} disabled={!!busy}
+            aria-label={'Cancel ' + title} title="Cancel download" onClick={() => void control(row, 'cancel')}><X size={16} /></button>}
+        </div>}
+      </div>;
+    })}</div>
     <div className="mt-6 flex flex-wrap items-center gap-4">
       <button className="nf-btn-info" onClick={() => { close(); useLibraryStore.getState().setView('home'); }}>Open Library</button>
       {admin && <button className="nf-btn-ghost" onClick={() => { close(); useLibraryStore.getState().setSettingsOpen(true, 'torrents'); }}>Manage transfers</button>}

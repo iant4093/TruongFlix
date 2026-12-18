@@ -442,7 +442,7 @@ async function startVerified(opts: QuickOptions) {
         opts.progress(opts.mode === 'stream' ? 'Preparing playback…' : 'Starting download…');
         valid();
         if (opts.mode === 'download' && !canDownload(useLibraryStore.getState().activeProfile, opts.item.kind)) throw canceled();
-        await initiateTorrent({ source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
+        await initiateTorrent({ requestedBy: useLibraryStore.getState().activeProfile?.id, source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
           deleteOnComplete: settings.torrent_delete_after_complete, cacheHours: settings.torrent_stream_cache_hours,
           onlyFiles: verified.indices, match: opts.item, fallbackKind: opts.item.kind, fallbackTitle: opts.item.title,
           fallbackYear: opts.item.year, abortSignal: signal, playImmediately: opts.mode === 'stream' });

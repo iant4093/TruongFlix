@@ -39,7 +39,7 @@ export default function ConfirmDialog() {
       </div>
       <div className="mt-7 flex justify-end gap-2">
         <button ref={req.danger ? focusRef : undefined} onClick={() => resolve(false)} className="nf-btn-ghost h-10 px-5">
-          Cancel
+          {req.cancelLabel ?? 'Cancel'}
         </button>
         <button
           ref={req.danger ? undefined : focusRef}

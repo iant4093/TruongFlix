@@ -23,6 +23,7 @@ export interface SoulseekStatus {
 }
 
 export interface AlbumJob {
+  requestedBy?: number;
   id: string;
   /** An album, a folder downloaded as it is, or one song of an imported playlist. */
   kind?: 'album' | 'folder' | 'song';
@@ -76,7 +77,7 @@ export function initMusicDownloads(): Promise<void> {
         return;
       }
       const before = useMusicDownloads.getState().jobs[payload.id];
-      useMusicDownloads.setState((s) => ({ jobs: { ...s.jobs, [payload.id]: payload } }));
+      useMusicDownloads.setState((s) => ({ jobs: { ...s.jobs, [payload.id]: { ...payload, requestedBy: before?.requestedBy } } }));
       if (payload.state === 'done' && before?.state !== 'done') {
         useLibraryStore.getState().toast(`${payload.album} is in your music library`, 'success');
         void runMusicScan();
@@ -342,8 +343,8 @@ export async function downloadAlbum(release: CatalogRelease, quality: MusicQuali
       coverPath,
     },
   });
-  // A progress event can arrive before the command response.
-  useMusicDownloads.setState(s => s.jobs[job.id] ? s : { jobs: { ...s.jobs, [job.id]: job } });
+  // Preserve any progress event that arrived before the command response.
+  useMusicDownloads.setState(s => ({ jobs: { ...s.jobs, [job.id]: { ...(s.jobs[job.id] ?? job), requestedBy: owner?.id } } }));
   return job;
 }
 
@@ -353,7 +354,6 @@ export async function downloadSharedFolder(folder: SharedFolder): Promise<AlbumJ
   if (!destination) throw new Error('Add a music folder in Settings → Music first.');
   await connectSoulseek();
   const job = await invoke<AlbumJob>('slsk_download_folder', { request: { id: crypto.randomUUID(), copy: copyOf(folder), destination } });
-  // A progress event can arrive before the command response.
   useMusicDownloads.setState(s => s.jobs[job.id] ? s : { jobs: { ...s.jobs, [job.id]: job } });
   return job;
 }

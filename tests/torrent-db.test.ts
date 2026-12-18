@@ -44,6 +44,15 @@ it('preserves each destination when a duplicate torrent is added in a different 
       expires_at: null,
       file_paths: JSON.stringify(download.file_paths),
     }]);
+    const memberDownload = { ...download, info_hash: 'face', requested_by: 4, display_title: 'Sample' };
+    await upsertTorrentRecord(memberDownload, true);
+    await upsertTorrentRecord(memberDownload);
+    const owner = async () => (await listTorrentRecords()).find(r => r.info_hash === 'face')?.requested_by;
+    expect(await owner()).toBe(4);
+    await upsertTorrentRecord({ ...memberDownload, requested_by: 5 });
+    expect(await owner()).toBeNull();
+    await upsertTorrentRecord(memberDownload);
+    expect(await owner()).toBeNull();
     const stream: UpsertTorrentInput = { ...download, info_hash: 'def456', mode: 'stream', save_path: '/cache/def456' };
     await upsertTorrentRecord(stream);
     await expect(upsertTorrentRecord({ ...download, info_hash: stream.info_hash })).rejects.toThrow('Keep in Library');

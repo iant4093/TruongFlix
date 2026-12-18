@@ -329,6 +329,8 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
 };
 
 ADDED_COLUMNS.torrents = [
+  ['requested_by', 'INTEGER'],
+  ['display_title', 'TEXT'],
   ['purpose', "TEXT NOT NULL DEFAULT 'media'"],
   // Bytes uploaded over the torrent's whole life (the engine's own count restarts with every
   // pause, app start or network change, so a seed-ratio limit could never be reached).
@@ -2159,6 +2161,8 @@ export async function pruneOrphanSubtitles() {
 // ---------------------------------------------------------------------------
 
 export interface UpsertTorrentInput {
+  requested_by?: number | null;
+  display_title?: string | null;
   info_hash: string;
   name: string;
   source: string;
@@ -2193,11 +2197,13 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput, insertOnly = fa
   const result = await exec(
     `INSERT INTO torrents (
        info_hash, name, source, mode, save_path, delete_on_complete, cache_hours, expires_at,
-       media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose, pending_add, pending_ingest
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       media_kind, tmdb_id, series_id, movie_id, file_paths, total_bytes, completed_at, seeding_stopped, purpose, pending_add, pending_ingest, requested_by, display_title
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
      ON CONFLICT(info_hash) DO UPDATE SET
        name = excluded.name,
        purpose = excluded.purpose,
+       requested_by = CASE WHEN torrents.requested_by = excluded.requested_by THEN torrents.requested_by ELSE NULL END,
+       display_title = COALESCE(excluded.display_title, torrents.display_title),
        source = excluded.source,
        mode = excluded.mode,
        save_path = excluded.save_path,
@@ -2214,7 +2220,7 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput, insertOnly = fa
        total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE torrents.total_bytes END,
        completed_at = COALESCE(excluded.completed_at, torrents.completed_at),
        seeding_stopped = MAX(torrents.seeding_stopped, excluded.seeding_stopped)
-     WHERE torrents.mode = excluded.mode AND $20 = 0`,
+     WHERE torrents.mode = excluded.mode AND $22 = 0`,
     [
       t.info_hash.toLowerCase(),
       t.name,
@@ -2235,6 +2241,8 @@ export async function upsertTorrentRecord(t: UpsertTorrentInput, insertOnly = fa
       t.purpose ?? 'media',
       json(t.pending_add),
       t.pending_ingest ? 1 : 0,
+      t.requested_by ?? null,
+      t.display_title ?? null,
       insertOnly ? 1 : 0,
     ],
   );

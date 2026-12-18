@@ -145,6 +145,7 @@ function Tracklist({ release, selected }: { release: CatalogRelease; selected?: 
 }
 
 function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; onClose: () => void; onPick: () => void }) {
+  const viewerId = useLibraryStore(s => s.activeProfile?.id);
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, 'music'));
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const settings = useLibraryStore((s) => s.settings);
@@ -217,9 +218,9 @@ function AlbumActions({ release, onClose, onPick }: { release: CatalogRelease; o
           <Loader2 className="h-4 w-4 animate-spin text-white/70" />
           <span className="flex-1 font-semibold">{admin ? jobLabel(job) : 'Downloading…'}</span>
           {admin && job.source && <span className="text-xs uppercase text-white/50">{job.source.format}</span>}
-          <button className="nf-btn-ghost h-8 px-3 text-xs" onClick={() => void cancelAlbumJob(job.id)}>
+          {(admin || (!!viewerId && viewerId === job.requestedBy)) && <button className="nf-btn-ghost h-8 px-3 text-xs" onClick={() => void cancelAlbumJob(job.id)}>
             <X className="h-3.5 w-3.5" /> Cancel
-          </button>
+          </button>}
         </div>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/15" role="progressbar" aria-valuenow={Math.round(progress * 100)} aria-valuemin={0} aria-valuemax={100}>
           <div className="h-full rounded-full bg-[#ff4560] transition-[width] duration-500" style={{ width: `${progress * 100}%` }} />

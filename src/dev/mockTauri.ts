@@ -695,7 +695,10 @@ function handleTorrentSql(q: string, values: unknown[]): unknown | undefined {
     const hash = String(info_hash).toLowerCase();
     const existing = torrentRecords.find((r) => r.info_hash === hash);
     if (existing) {
+      if (values[21]) return [0, 0];
       Object.assign(existing, {
+        requested_by: existing.requested_by === values[19] ? values[19] : null,
+        display_title: values[20] ?? existing.display_title,
         name,
         source,
         mode,
@@ -714,6 +717,8 @@ function handleTorrentSql(q: string, values: unknown[]): unknown | undefined {
       });
     } else {
       torrentRecords.push({
+        requested_by: values[19] as number | null,
+        display_title: values[20] as string | null,
         info_hash: hash,
         name,
         source,

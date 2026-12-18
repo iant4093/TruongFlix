@@ -556,6 +556,8 @@ export interface TorrentAddOptions {
 }
 
 export interface TorrentRecord {
+  requested_by?: number | null;
+  display_title?: string | null;
   info_hash: string;
   name: string;
   source: string;
@@ -582,6 +584,8 @@ export interface TorrentRecord {
 }
 
 export interface TorrentItem {
+  requestedBy?: number | null;
+  displayTitle?: string | null;
   infoHash: string;
   name: string;
   source: string;
