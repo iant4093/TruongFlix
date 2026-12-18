@@ -1208,6 +1208,11 @@ export async function route(caller: Caller, method: string, path: string, query:
     const { items } = await libraryFor(profile, { type: kind, id });
     if (!items.some((i) => i.id === id || i.versions.some((v) => v.id === id))) throw new ApiError(404, 'Not found');
     await db.setMyList(kind, id, !!body.value, profile.id);
+    const state = useLibraryStore.getState();
+    if (state.activeProfile?.id === profile.id && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('truongflix:list'));
+      void state.reload().catch(() => state.toast('Could not refresh My List.', 'error'));
+    }
     return { ok: true };
   }
   if (method === 'POST' && path === '/stop') {

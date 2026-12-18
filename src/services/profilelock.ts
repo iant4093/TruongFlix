@@ -1,5 +1,5 @@
 import { useLibraryStore } from '../store/useLibraryStore';
-import { adultPinRequired } from './limits';
+import type { Profile } from '../types/media';
 import { verifyAnyPin, verifyPin } from './pin';
 
 /** Switches profile, asking for that profile's PIN first when it has one. */
@@ -18,22 +18,26 @@ export function switchProfileGuarded(id: number) {
   });
 }
 
-/**
- * Runs `action` (open Settings, manage profiles…) — asking for a parent's PIN when a kids/teen
- * profile is active, or always at the profile screen, if any adult profile has a PIN.
- */
+export function isAdmin(profile: Profile | null | undefined) {
+  return profile?.role === 'admin' && profile.maturity === 'all';
+}
+
+/** Profile management from the picker always requires an administrator PIN. */
 export function guardAdult(action: () => void, opts: { atGate?: boolean } = {}) {
   const { profiles, activeProfile, profileGate, setPinRequest } = useLibraryStore.getState();
-  const adults = profiles.filter((p) => p.maturity === 'all' && p.pin);
-  const needed = opts.atGate ? adults.length > 0 : adultPinRequired(profiles, activeProfile);
-  if (!needed) return action();
+  if (!opts.atGate) {
+    if (isAdmin(activeProfile) && !profileGate) action();
+    return;
+  }
+  const admins = profiles.filter(p => isAdmin(p) && p.pin);
+  if (!admins.length) return;
   setPinRequest({
-    title: 'Enter a parent’s PIN',
-    subtitle: adults.length === 1 ? `${adults[0].name}’s profile PIN` : 'The PIN of any adult profile',
-    check: (pin) => verifyAnyPin(adults.map((p) => p.pin), pin),
+    title: 'Enter an admin PIN',
+    subtitle: 'Only administrators can manage profiles.',
+    check: pin => verifyAnyPin(admins.map(p => p.pin), pin),
     then: () => {
       const current = useLibraryStore.getState();
-      if (current.activeProfile?.id === activeProfile?.id && current.profileGate === profileGate) action();
+      if (current.activeProfile?.id === activeProfile?.id && current.profileGate === profileGate && current.profiles === profiles) action();
     },
   });
 }

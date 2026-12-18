@@ -350,6 +350,7 @@ ADDED_COLUMNS.watch_log = [
 
 // Profile limits (added after profiles shipped).
 ADDED_COLUMNS.profiles = [
+  ['role', "TEXT NOT NULL DEFAULT 'user'"],
   ['daily_limit', 'INTEGER NOT NULL DEFAULT 0'],
   ['bedtime', "TEXT NOT NULL DEFAULT ''"],
   ['wake_time', "TEXT NOT NULL DEFAULT '07:00'"],
@@ -431,6 +432,23 @@ async function migrate(db: Database) {
        SELECT $1, 'tv', id, my_list, last_watched_at FROM tv_series WHERE my_list = 1 OR last_watched_at IS NOT NULL`,
       [id],
     );
+  }
+  // Assign ownership once, including when restoring a pre-v3 database.
+  // Never relax a child's maturity rating to create the administrator.
+  await db.execute(`UPDATE profiles SET role='admin' WHERE id=(
+    SELECT id FROM profiles WHERE maturity='all' ORDER BY (COALESCE(pin,'') <> '') DESC, id LIMIT 1
+  ) AND NOT EXISTS (SELECT 1 FROM profiles WHERE role='admin' AND maturity='all')`);
+  await db.execute(`INSERT INTO profiles (name, color, maturity, role)
+    SELECT 'Admin', '#E50914', 'all', 'admin' WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE role='admin' AND maturity='all')`);
+
+  // Keep legacy lists and episode selections. Store a snapshot so removing
+  // the local copy won't also remove a matched title from My List.
+  for (const [table, kind] of [['movies', 'movie'], ['tv_series', 'tv']]) {
+    await db.execute(`INSERT OR IGNORE INTO browse_saved
+      (profile_id,kind,tmdb_id,title,year,overview,poster,backdrop,vote_average,saved_at)
+      SELECT ps.profile_id,'${kind}',m.tmdb_id,m.title,m.year,COALESCE(m.overview,''),m.poster_path,m.backdrop_path,COALESCE(m.vote_average,0),0
+      FROM profile_state ps JOIN ${table} m ON m.id=ps.media_id JOIN profiles p ON p.id=ps.profile_id
+      WHERE ps.media_type='${kind}' AND ps.my_list=1 AND m.tmdb_id>0`);
   }
 }
 
@@ -763,15 +781,22 @@ export async function listProfiles() {
 
 /** `p.pin` is a new 4-digit PIN (stored hashed), the profile's stored PIN unchanged, or '' for none. */
 export async function createProfile(p: ProfileInput): Promise<number> {
-  const res = await exec('INSERT INTO profiles (name, color, maturity, daily_limit, bedtime, wake_time, pin) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
-    p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin),
+  const role = p.role === 'admin' && p.maturity === 'all' ? 'admin' : 'user';
+  if ((await listProfiles()).some(profile => profile.role === 'admin' && !profile.pin)) throw new Error('Set an admin PIN before adding another profile.');
+  if (role === 'admin' && !p.pin) throw new Error('An admin PIN is required.');
+  const res = await exec('INSERT INTO profiles (name, color, maturity, daily_limit, bedtime, wake_time, pin, role) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [
+    p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin), role,
   ]);
   return res.lastInsertId ?? (await select<{ id: number }[]>('SELECT MAX(id) AS id FROM profiles'))[0].id;
 }
 
 export async function updateProfile(id: number, p: ProfileInput) {
-  await exec('UPDATE profiles SET name = $2, color = $3, maturity = $4, daily_limit = $5, bedtime = $6, wake_time = $7, pin = $8 WHERE id = $1', [
-    id, p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin),
+  const role = p.role === 'admin' && p.maturity === 'all' ? 'admin' : 'user';
+  const profiles = await listProfiles();
+  if (role === 'admin' && profiles.length > 1 && !p.pin) throw new Error('Keep an admin PIN while sharing this device.');
+  if (role !== 'admin' && !profiles.some(other => other.id !== id && other.role === 'admin')) throw new Error('Make another profile an admin first.');
+  await exec('UPDATE profiles SET name = $2, color = $3, maturity = $4, daily_limit = $5, bedtime = $6, wake_time = $7, pin = $8, role = $9 WHERE id = $1', [
+    id, p.name, p.color, p.maturity, p.daily_limit, p.bedtime, p.wake_time, await storedPin(p.pin), role,
   ]);
 }
 
@@ -806,6 +831,7 @@ export async function saveOmdbRatings(table: 'movies' | 'tv_series', imdbId: str
 }
 
 export async function deleteProfile(id: number) {
+  if (!(await listProfiles()).some(other => other.id !== id && other.role === 'admin')) throw new Error('Keep at least one admin profile.');
   await exec('DELETE FROM live_viewing WHERE profile_id = $1', [id]);
   await exec('DELETE FROM live_data WHERE key = $1', [`profile:${id}`]);
   await exec('DELETE FROM browse_saved WHERE profile_id = $1', [id]);
@@ -833,6 +859,9 @@ export async function listSavedBrowseTitles(profileId: number) {
 
 export async function setSavedBrowseTitle(profileId: number, item: SavedBrowseTitle, saved: boolean) {
   if (!saved) {
+    const table = item.kind === 'movie' ? 'movies' : 'tv_series';
+    await exec(`UPDATE profile_state SET my_list=0 WHERE profile_id=$1 AND media_type=$2 AND my_list=1
+      AND media_id IN (SELECT id FROM ${table} WHERE tmdb_id=$3)`, [profileId, item.kind, item.id]);
     await exec('DELETE FROM browse_saved WHERE profile_id = $1 AND kind = $2 AND tmdb_id = $3', [profileId, item.kind, item.id]);
     return;
   }
@@ -895,6 +924,12 @@ const mediaDuration = (json: string | null, cache?: Map<string, number | null>) 
 
 export type LibraryScope = { type: 'movie' | 'tv' | 'episode'; id: number };
 
+function titleState(kind: 'movie' | 'tv', alias: 'm' | 's') {
+  return STATE_SELECT.replace('ps.my_list AS ps_my_list', `CASE WHEN ps.my_list=1 OR EXISTS
+    (SELECT 1 FROM browse_saved b WHERE b.profile_id=$1 AND b.kind='${kind}' AND b.tmdb_id=${alias}.tmdb_id)
+    THEN 1 ELSE 0 END AS ps_my_list`);
+}
+
 export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
   const movieFilter = scope ? 'AND (m.id = $2 OR m.tmdb_id = (SELECT tmdb_id FROM movies WHERE id = $2))' : '';
   const seriesId = scope?.type === 'episode' ? '(SELECT series_id FROM episodes WHERE id = $2)' : '$2';
@@ -903,13 +938,13 @@ export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
   const params = scope ? [p, scope.id] : [p];
   const [movies, series, episodes] = await Promise.all([
     !scope || scope.type === 'movie' ? select<(MovieRow & StateCols)[]>(
-      `SELECT m.*, ${STATE_SELECT} FROM movies m
+      `SELECT m.*, ${titleState('movie','m')} FROM movies m
        LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'movie' AND ps.media_id = m.id
        WHERE m.awaiting_download = 0 ${movieFilter}`,
       params,
     ) : [],
     scope?.type !== 'movie' ? select<(SeriesRow & StateCols)[]>(
-      `SELECT s.*, ${STATE_SELECT} FROM tv_series s
+      `SELECT s.*, ${titleState('tv','s')} FROM tv_series s
        LEFT JOIN profile_state ps ON ps.profile_id = $1 AND ps.media_type = 'tv' AND ps.media_id = s.id
        WHERE (NOT EXISTS (SELECT 1 FROM episodes WHERE series_id = s.id AND awaiting_download = 1)
          OR EXISTS (SELECT 1 FROM episodes WHERE series_id = s.id AND awaiting_download = 0)) ${seriesFilter}`,
@@ -1489,6 +1524,10 @@ async function seriesOf(episodeId: number): Promise<number | null> {
 }
 
 export async function setMyList(kind: 'movie' | 'tv', id: number, value: boolean, profileId = activeProfile) {
+  const table = kind === 'movie' ? 'movies' : 'tv_series';
+  const [match] = await select<SavedBrowseTitle[]>(`SELECT tmdb_id AS id, '${kind}' AS kind, title, year, COALESCE(overview,'') AS overview,
+    poster_path AS poster, backdrop_path AS backdrop, COALESCE(vote_average,0) AS voteAverage FROM ${table} WHERE id=$1 AND tmdb_id>0`, [id]);
+  if (match) return setSavedBrowseTitle(profileId, match, value);
   if (kind === 'tv') {
     await upsertState(kind, id, { my_list: value ? 1 : 0 }, profileId);
     return;

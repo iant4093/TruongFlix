@@ -372,8 +372,8 @@ const keychain = new Map<string, string>();
 // --- Profiles & per-profile state -------------------------------------------------------------
 
 const profiles = [
-  { id: 1, name: 'Ian', color: '#E50914', maturity: 'all', created_at: ts(30), daily_limit: 0, bedtime: '', wake_time: '07:00', pin: '1234' },
-  { id: 2, name: 'Kids', color: '#F5B70A', maturity: 'kids', created_at: ts(20), daily_limit: 60, bedtime: '20:00', wake_time: '07:00', pin: '' },
+  { id: 1, name: 'Ian', role: 'admin', color: '#E50914', maturity: 'all', created_at: ts(30), daily_limit: 0, bedtime: '', wake_time: '07:00', pin: '1234' },
+  { id: 2, name: 'Kids', role: 'user', color: '#F5B70A', maturity: 'kids', created_at: ts(20), daily_limit: 60, bedtime: '20:00', wake_time: '07:00', pin: '' },
 ];
 type StateRow = { progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null };
 const state = new Map<string, StateRow>();
@@ -385,7 +385,7 @@ for (const x of series) state.set(stateKey(1, 'tv', x.id), { progress_seconds: 0
 function withPs(rows: object[], type: string, profile: unknown) {
   return rows.map((r) => {
     const st = state.get(stateKey(profile, type, (r as { id: number }).id));
-    return { ...r, ps_progress: st?.progress_seconds ?? null, ps_duration: st?.duration_seconds ?? null, ps_watched: st?.watched ?? null, ps_my_list: st?.my_list ?? null, ps_last: st?.last_watched_at ?? null };
+    return { ...r, ps_progress: st?.progress_seconds ?? null, ps_duration: st?.duration_seconds ?? null, ps_watched: st?.watched ?? null, ps_my_list: savedBrowseTitles.get(Number(profile))?.some(x => x.kind === type && x.id === (r as { tmdb_id?: number }).tmdb_id) ? 1 : st?.my_list ?? null, ps_last: st?.last_watched_at ?? null };
   });
 }
 
@@ -487,6 +487,11 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
     if (q.startsWith('INSERT')) catalogCache.set(key, { time: Number(values[1]), items: String(values[2]) });
     return [1, 0];
   }
+  if (q.startsWith("SELECT tmdb_id AS id, '")) {
+    const kind = q.includes("'movie'") ? 'movie' : 'tv';
+    const m = (kind === 'movie' ? movies : series).find(x => x.id === values[0]);
+    return m?.tmdb_id && m.tmdb_id > 0 ? [{ ...m, id: m.tmdb_id, kind, poster: m.poster_path, backdrop: m.backdrop_path, voteAverage: m.vote_average }] : [];
+  }
   if (q.startsWith('SELECT tmdb_id AS id, kind, title') && q.includes('FROM browse_saved')) {
     return savedBrowseTitles.get(values[0] as number) ?? [];
   }
@@ -508,10 +513,11 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
   }
   if (q.startsWith('SELECT COUNT(*) AS n FROM profiles')) return [{ n: profiles.length }];
   if (q.startsWith('SELECT * FROM profiles')) return profiles;
+  if (q.includes("SELECT 'Admin'") || q.startsWith("UPDATE profiles SET role=")) return [0, 0];
   if (q.startsWith('INSERT INTO profiles')) {
     const id = Math.max(0, ...profiles.map((x) => x.id)) + 1;
     const [name, color, maturity, daily_limit, bedtime, wake_time, pin] = values as [string, string, string, number, string, string, string];
-    profiles.push({ id, name, color, maturity, created_at: ts(0), daily_limit: daily_limit ?? 0, bedtime: bedtime ?? '', wake_time: wake_time ?? '07:00', pin: pin ?? '' });
+    profiles.push({ id, name, color, maturity, role: String(values[7] ?? "user"), created_at: ts(0), daily_limit: daily_limit ?? 0, bedtime: bedtime ?? '', wake_time: wake_time ?? '07:00', pin: pin ?? '' });
     return [1, id];
   }
   if (q.startsWith('UPDATE profiles SET pin = $2')) {
@@ -521,7 +527,7 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
   }
   if (q.startsWith('UPDATE profiles')) {
     const pr = profiles.find((x) => x.id === values[0]);
-    if (pr) Object.assign(pr, { name: values[1], color: values[2], maturity: values[3], daily_limit: values[4], bedtime: values[5], wake_time: values[6], pin: values[7] });
+    if (pr) Object.assign(pr, { name: values[1], color: values[2], maturity: values[3], daily_limit: values[4], bedtime: values[5], wake_time: values[6], pin: values[7], role: values[8] });
     return [1, 0];
   }
   if (q.startsWith('SELECT SUM(seconds) AS total FROM watch_log')) {

@@ -1,3 +1,4 @@
+import { isAdmin } from './profilelock';
 import { rootsAffected } from './libraryRoots';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
@@ -176,8 +177,10 @@ export function localApi(artDir: string, owner = useLibraryStore.getState().acti
     },
     artUrl: (art) => (art ? convertFileSrc(`${artDir}${sep}${art}`) : null),
     // Loaded when first used: it brings in Recently deleted (and the library store's files).
-    deleteMusic: async (target) => (await import('./musicTrash')).deleteMusic(target),
-    revealMusic: async (ids) => (await import('./musicTrash')).revealMusic(ids),
+    ...(isAdmin(useLibraryStore.getState().activeProfile) && {
+      deleteMusic: async (target) => (await import('./musicTrash')).deleteMusic(target),
+      revealMusic: async (ids) => (await import('./musicTrash')).revealMusic(ids),
+    }),
   };
 }
 
@@ -213,7 +216,7 @@ export async function initDesktopMusic() {
   }
   // A different profile has its own favourites, plays and playlists.
   useLibraryStore.subscribe((s, prev) => {
-    if (s.activeProfile?.id !== prev.activeProfile?.id) {
+    if (s.activeProfile?.id !== prev.activeProfile?.id || isAdmin(s.activeProfile) !== isAdmin(prev.activeProfile)) {
       stopMusic();
       desktopStreams.clear();
       const wasOpen = resetMusicLibrary();

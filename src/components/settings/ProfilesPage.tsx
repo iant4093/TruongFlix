@@ -7,7 +7,7 @@ import { BTN, Group, Page, Row, ToggleRow } from './ui';
 import { closeSettingsAnd } from './nav';
 
 function summary(p: Profile) {
-  const parts: string[] = [MATURITY_LABEL[p.maturity]];
+  const parts: string[] = [p.role === 'admin' ? 'Admin' : 'Family', MATURITY_LABEL[p.maturity]];
   if (p.daily_limit) parts.push(p.daily_limit >= 60 ? `${p.daily_limit / 60} h a day` : `${p.daily_limit} min a day`);
   if (p.bedtime) parts.push(`bedtime ${p.bedtime}–${p.wake_time || '07:00'}`);
   if (p.pin) parts.push('PIN lock');
@@ -37,7 +37,7 @@ export default function ProfilesPage() {
             description={<span className="pl-10">{summary(p)}</span>}
           />
         ))}
-        <Row label="Add or edit profiles" description="Name, color, age rating, daily viewing limit, bedtime and PIN.">
+        <Row label="Add or edit profiles" description="Name, role, color, age rating, daily viewing limit, bedtime and PIN.">
           <button onClick={manage} className={BTN}>
             <Users className="h-4 w-4" /> Manage profiles
           </button>

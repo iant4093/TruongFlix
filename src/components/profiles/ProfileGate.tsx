@@ -1,8 +1,9 @@
+import Dialog from '../common/Dialog';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import { Pencil, Plus } from 'lucide-react';
 import type { Maturity, Profile, ProfileInput } from '../../types/media';
-import { guardAdult, switchProfileGuarded } from '../../services/profilelock';
+import { guardAdult, isAdmin, switchProfileGuarded } from '../../services/profilelock';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useModalDialog } from '../../hooks/useModalDialog';
 import * as db from '../../services/db';
@@ -33,7 +34,39 @@ const chip = (on: boolean) => `rounded border px-3 py-1.5 text-sm ${on ? 'border
 /** Netflix's "Who's watching?" screen, plus profile management. */
 export default function ProfileGate() {
   const mode = useLibraryStore((s) => s.profileGate);
+  const profile = useLibraryStore(s => s.activeProfile);
+  const shared = useLibraryStore(s => s.profiles.length > 1);
+  if (!mode && shared && profile && isAdmin(profile) && !profile.pin) return <ProtectAdmin key={profile.id} profile={profile} />;
   return <AnimatePresence>{mode && <Gate key="gate" mode={mode} />}</AnimatePresence>;
+}
+
+function ProtectAdmin({ profile }: { profile: Profile }) {
+  const [pin, setPin] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const leave = () => { if (!busy) useLibraryStore.getState().setProfileGate('select'); };
+  return <Dialog priority={155} title="Protect your admin profile" size="sm" onClose={leave}>
+    <p className="mb-4 text-nf-secondary">{profile.name} manages this shared library. Choose a four-digit PIN to protect settings and downloads.</p>
+    <form onSubmit={async event => {
+      event.preventDefault();
+      if (busy || pin.length !== 4 || pin !== repeat) return;
+      setBusy(true);
+      try {
+        await db.updateProfile(profile.id, { ...profile, pin });
+        await useLibraryStore.getState().loadProfiles();
+      } catch (e) { setError(errorMessage(e)); setBusy(false); }
+    }}>
+      {['New PIN', 'Confirm PIN'].map((label, i) => <label className="mb-4 block" key={label}>{label}
+        <input className="mt-1 block w-full rounded bg-white/10 p-3" type="password" inputMode="numeric" autoComplete="new-password" maxLength={4}
+          value={i ? repeat : pin} onChange={e => (i ? setRepeat : setPin)(e.target.value.replace(/[^0-9]/g, ''))} />
+      </label>)}
+      {repeat.length === 4 && pin !== repeat && <p role="alert">PINs don’t match.</p>}
+      {error && <p role="alert">{error}</p>}
+      <button className="nf-btn-play disabled:opacity-50" disabled={busy || pin.length !== 4 || repeat !== pin}>Save PIN</button>
+      <button type="button" className="nf-btn-ghost" onClick={leave} disabled={busy}>Switch profile</button>
+    </form>
+  </Dialog>;
 }
 
 function Gate({ mode }: { mode: 'select' | 'manage' }) {
@@ -44,6 +77,7 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
   // Opened from the profile menu → "Done" closes; opened as "Who's watching?" → back to picking.
   const openedAs = useRef(mode);
   const managing = mode === 'manage';
+  const needsPin = profiles.find(p => isAdmin(p) && !p.pin);
   const dialog = useRef<HTMLDivElement>(null);
   const present = useIsPresent();
   const finishManaging = () => setGate(openedAs.current === 'manage' && active ? null : 'select');
@@ -84,7 +118,7 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
       <div className="flex min-h-full items-center justify-center">
         <AnimatePresence mode="wait">
           {editing ? (
-            <ProfileEditor key="editor" profile={editing === 'new' ? null : editing} onDone={() => setEditing(null)} canDelete={profiles.length > 1} onDirty={(d) => (editorDirty.current = d)} />
+            <ProfileEditor key="editor" profile={editing === 'new' ? null : editing} onDone={() => setEditing(null)} canDelete={profiles.length > 1 && (!isAdmin(editing === 'new' ? null : editing) || profiles.filter(isAdmin).length > 1)} onDirty={(d) => (editorDirty.current = d)} />
           ) : (
             <motion.div key="grid" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex flex-col items-center">
               <h1 className="mb-10 text-[clamp(2rem,3.5vw,3.5rem)] font-medium">{managing ? 'Manage Profiles:' : 'Who’s watching?'}</h1>
@@ -110,15 +144,16 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
                       )}
                     </span>
                     <span className="text-[clamp(0.9rem,1.2vw,1.25rem)] text-nf-muted transition group-hover:text-white">{p.name}</span>
+                    {isAdmin(p) && <span className="-mt-2 text-xs text-nf-secondary">Admin</span>}
                     {p.maturity !== 'all' && <span className="-mt-2 text-xs text-nf-muted">{MATURITY_LABEL[p.maturity]}</span>}
                   </button>
                 ))}
-                {profiles.length < 6 && (
-                  <button onClick={() => guardAdult(() => setEditing('new'), { atGate: true })} className="group flex w-[clamp(84px,10vw,160px)] flex-col items-center gap-3">
+                {managing && profiles.length < 6 && (
+                  <button onClick={() => setEditing(needsPin ?? 'new')} className="group flex w-[clamp(84px,10vw,160px)] flex-col items-center gap-3">
                     <span className="flex h-[clamp(84px,10vw,150px)] w-[clamp(84px,10vw,150px)] items-center justify-center rounded text-nf-muted transition group-hover:bg-white/10 group-hover:text-white">
                       <Plus className="h-16 w-16" strokeWidth={1.5} />
                     </span>
-                    <span className="text-[clamp(0.9rem,1.2vw,1.25rem)] text-nf-muted group-hover:text-white">Add Profile</span>
+                    <span className="text-[clamp(0.9rem,1.2vw,1.25rem)] text-nf-muted group-hover:text-white">{needsPin ? 'Set admin PIN first' : 'Add Profile'}</span>
                   </button>
                 )}
               </div>
@@ -128,7 +163,7 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
                     Done
                   </button>
                 ) : (
-                  <button
+                  profiles.some(p => isAdmin(p) && p.pin) && <button
                     onClick={() => guardAdult(() => setGate('manage'), { atGate: true })}
                     className="border border-nf-muted px-8 py-2 text-lg tracking-widest text-nf-muted hover:border-white hover:text-white"
                   >
@@ -153,6 +188,8 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
   const [name, setName] = useState(profile?.name ?? '');
   const [color, setColor] = useState(profile?.color ?? db.nextProfileColor(profiles.map((p) => p.color)));
   const [maturity, setMaturity] = useState<Maturity>(profile?.maturity ?? 'all');
+  const [role, setRole] = useState<'admin' | 'user'>(profile?.role ?? 'user');
+  const lastAdmin = isAdmin(profile) && !profiles.some(p => p.id !== profile?.id && isAdmin(p));
   const [dailyLimit, setDailyLimit] = useState(profile?.daily_limit ?? 0);
   const [bedtime, setBedtime] = useState(profile?.bedtime ?? '');
   const [wakeTime, setWakeTime] = useState(profile?.wake_time || '07:00');
@@ -161,7 +198,7 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
   const [keepPin, setKeepPin] = useState(!!profile?.pin);
 
   const [saving, setSaving] = useState(false);
-  const dirty =
+  const dirty = role !== (profile?.role ?? 'user') ||
     name !== (profile?.name ?? '') ||
     (!!profile && color !== profile.color) ||
     maturity !== (profile?.maturity ?? 'all') ||
@@ -175,14 +212,15 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
     return () => onDirty(false);
   }, [dirty, onDirty]);
   // A PIN of 1–3 digits used to be dropped without a word, leaving the profile unlocked.
-  const pinIncomplete = pin.length > 0 && pin.length < 4;
+  const needsPin = role === 'admin' && (!profile || profiles.length > 1) && !keepPin;
+  const pinIncomplete = (needsPin || pin.length > 0) && pin.length < 4;
   const save = async () => {
     if (saving || pinIncomplete) return;
     const clean = name.trim() || 'Profile';
     const input: ProfileInput = {
       name: clean,
       color,
-      maturity,
+      maturity, role,
       daily_limit: dailyLimit,
       bedtime,
       wake_time: wakeTime,
@@ -193,7 +231,10 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
       if (profile) await db.updateProfile(profile.id, input);
       else await db.createProfile(input);
       await loadProfiles();
-      if (profile && profile.id === active?.id) await reload(); // maturity may have changed
+      if (profile && profile.id === active?.id) {
+        if (profile.role === 'admin' && role !== 'admin') useLibraryStore.getState().setProfileGate('select');
+        await reload();
+      } // maturity may have changed
       onDone();
     } catch (e) {
       useLibraryStore.getState().toast(`Couldn’t save the profile: ${errorMessage(e)}`, 'error');
@@ -252,13 +293,21 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
             </div>
           </div>
           <div>
+            <div className="mb-2 text-sm text-nf-secondary">Access</div>
+            <div className="flex gap-2">
+              <button className={chip(role === 'user')} disabled={lastAdmin} onClick={() => setRole('user')}>Family</button>
+              <button className={chip(role === 'admin')} onClick={() => { setRole('admin'); setMaturity('all'); }}>Admin</button>
+            </div>
+            <p className="mt-2 text-xs text-nf-muted">{lastAdmin ? 'Make another profile an admin first to change this role.' : role === 'admin' ? 'Full control of sources, files, settings and profiles.' : 'Playback and automatic downloads. Age restrictions still apply.'}</p>
+          </div>
+          <div>
             <div className="mb-2 text-sm text-nf-secondary">Maturity rating</div>
             <div role="group" aria-label="Maturity rating" className="flex flex-wrap gap-2">
               {(['all', 'teen', 'kids'] as Maturity[]).map((m) => (
                 <button
                   key={m}
                   aria-pressed={m === maturity}
-                  onClick={() => setMaturity(m)}
+                  disabled={role === 'admin' && m !== 'all'} onClick={() => setMaturity(m)}
                   className={`rounded border px-3 py-1.5 text-sm ${m === maturity ? 'border-white bg-white text-black' : 'border-white/30 text-nf-secondary hover:text-white'}`}
                 >
                   {MATURITY_LABEL[m]}
@@ -325,9 +374,7 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
             {pinIncomplete && <p className="mt-2 text-xs text-nf-red">A PIN needs 4 digits.</p>}
             <p className="mt-2 text-xs text-nf-muted">
               {keepPin && !pin && 'A PIN is set. Type a new one to change it. '}
-              {maturity === 'all'
-                ? 'Asked when switching to this profile. While a kids profile is active, a parent’s PIN also protects Settings and profile changes.'
-                : 'Asked when switching to this profile.'}
+              {role === 'admin' ? 'A PIN protects admin access and is required before adding family members.' : 'Asked when switching to this profile.'}
             </p>
           </div>
         </div>

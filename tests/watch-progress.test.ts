@@ -109,3 +109,47 @@ it('updates a long show together and rolls back a failed season change', async (
     sqlite.raw.close();
   }
 });
+
+it('upgrades shared profiles and keeps one list across library copies and saved episodes', async () => {
+  vi.resetModules();
+  const sqlite = memoryDb();
+  try {
+    const open = async () => {
+      const { default: Database } = await import('@tauri-apps/plugin-sql');
+      vi.mocked(Database.load).mockResolvedValue(sqlite as never);
+      const db = await import('../src/services/db');
+      await db.getDb();
+      return db;
+    };
+    const original = await open();
+    expect((await original.listProfiles())[0].role).toBe('admin');
+    sqlite.raw.exec(`
+      UPDATE profiles SET role='user';
+      INSERT INTO profiles (id,name,color,maturity,pin) VALUES (2,'Kid','red','kids',''),(3,'Parent','blue','all','1234');
+      INSERT INTO movies (id,tmdb_id,file_path,raw_filename,file_mtime,title)
+        VALUES (1,42,'/hd','hd',1,'Movie'),(2,42,'/4k','4k',1,'Movie');
+      INSERT INTO tv_series (id,tmdb_id,title) VALUES (1,42,'Show');
+      INSERT INTO profile_state (profile_id,media_type,media_id,my_list) VALUES(1,'movie',1,1),(1,'tv',1,1);
+    `);
+    await original.setSavedBrowseTitle(1, { id: 42, kind: 'tv', title: 'Show', year: 2024, overview: '', poster: null,
+      backdrop: null, voteAverage: 0, selection: { season: 2, episode: 3 } }, true);
+    vi.resetModules();
+    const db = await open();
+    const profiles = await db.listProfiles();
+    expect(profiles.map(p => p.role)).toEqual(['user', 'user', 'admin']);
+    expect(profiles[1].maturity).toBe('kids');
+    await expect(db.deleteProfile(3)).rejects.toThrow(/admin/);
+    await expect(db.updateProfile(3, { ...profiles[2], pin: '' })).rejects.toThrow(/PIN/);
+    await expect(db.updateProfile(3, { ...profiles[2], role: 'user' })).rejects.toThrow(/admin/);
+    expect((await db.loadLibrary(1)).movies.map(m => m.my_list)).toEqual([1, 1]);
+    expect(await db.listSavedBrowseTitles(2)).toEqual([]);
+    await db.setMyList('movie', 2, false, 1);
+    expect((await db.loadLibrary(1)).movies.map(m => m.my_list)).toEqual([0, 0]);
+    expect(await db.listSavedBrowseTitles(1)).toMatchObject([{ kind: 'tv', selection: { season: 2, episode: 3 } }]);
+    await db.setMyList('movie', 1, true, 1);
+    await db.removeLibraryRows([1, 2], []);
+    expect(await db.listSavedBrowseTitles(1)).toHaveLength(2);
+  } finally {
+    sqlite.raw.close();
+  }
+});

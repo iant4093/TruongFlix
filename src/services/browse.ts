@@ -1,3 +1,4 @@
+import { isAdmin } from './profilelock';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -113,7 +114,7 @@ export interface SourceBrowserOptions {
 }
 export async function browseSource(item: SearchResult, imdbId: string, sourceUrl: string, options: SourceBrowserOptions = {}): Promise<SourceBrowserSession> {
   const profile = useLibraryStore.getState().activeProfile?.id;
-  const permitted = () => { const state = useLibraryStore.getState(); return !!profile && state.activeProfile?.id === profile && state.activeProfile.maturity === 'all' && !state.profileGate; };
+  const permitted = () => { const state = useLibraryStore.getState(); return !!profile && state.activeProfile?.id === profile && isAdmin(state.activeProfile) && !state.profileGate; };
   if (!permitted()) throw canceled();
   cancelSourceBrowser();
   const controller = new AbortController(); activeController = controller;
@@ -282,6 +283,7 @@ const bestFirst = (a: SourceRelease, b: SourceRelease) => releaseScore(b) - rele
 
 /** Rank advertised matches only. The selected release's files are verified before a transfer starts. */
 export async function searchTorrentReleases(opts: ReleaseSearchOptions): Promise<SourceRelease[]> {
+  if (!isAdmin(useLibraryStore.getState().activeProfile)) throw canceled();
   requireCompleteSeason(opts.target);
   return withSource(opts, async (session, _signal, valid) => {
     valid();
@@ -308,6 +310,8 @@ export async function searchTorrentReleases(opts: ReleaseSearchOptions): Promise
 
 /** Metadata verification is bounded and never starts a payload transfer after cancellation. */
 export async function quickTorrent(opts: QuickOptions) {
+  const { activeProfile, settings } = useLibraryStore.getState();
+  if (!isAdmin(activeProfile) && (opts.release || !opts.autoQuality || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url)) throw canceled();
   if (opts.release || !opts.autoQuality) return startVerified(opts);
   try {
     await startVerified({ ...opts, target: { ...opts.target, quality: '1080p' } });
@@ -419,7 +423,7 @@ async function startVerified(opts: QuickOptions) {
           const subject = opts.target.kind === 'season' ? 'Season ' + opts.target.season
             : opts.target.kind === 'episode' ? opts.item.title + ' · S' + opts.target.season + ' E' + opts.target.episode : opts.item.title;
           const summary = opts.target.kind === 'season' ? selected.size + (selected.size === 1 ? ' episode' : ' episodes') + ' · ' : '';
-          const location = opts.mode === 'stream' ? 'Uses temporary storage.' : 'Save to ' + folder + (space != null ? '\n' + formatBytes(space) + ' available' : '');
+          const location = opts.mode === 'stream' ? 'Uses temporary storage.' : !isAdmin(useLibraryStore.getState().activeProfile) ? 'Saves to Library.' : 'Save to ' + folder + (space != null ? '\n' + formatBytes(space) + ' available' : '');
           const pending = useLibraryStore.getState().confirm({
             title: (opts.mode === 'download' ? 'Download ' : 'Play ') + subject + '?',
             message: summary + opts.target.quality + ' · ' + formatBytes(bytes) + (skip.size ? '\nSkipping ' + skip.size + ' already in your library.' : '') + '\n' + location,

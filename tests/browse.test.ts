@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   sourceRows = [row];
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
-  useLibraryStore.setState({ activeProfile: { id: 1, name: 'Adult', maturity: 'all' } as Profile });
+  useLibraryStore.setState({ activeProfile: { id: 1, name: 'Adult', role: 'admin', maturity: 'all' } as Profile });
   vi.mocked(listen).mockImplementation(async (_name, callback) => { emit = callback as typeof emit; return () => {}; });
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     const a = args as Record<string, string>;
@@ -383,4 +383,16 @@ it('checks the entire season but confirms only missing files in an out-of-order 
   useLibraryStore.getState().resolveConfirm(true);
   await pending;
   expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ onlyFiles: [0] }));
+});
+
+it('allows family auto matching only from the configured source', async () => {
+  const sourceUrl = 'https://source.example';
+  useLibraryStore.setState(s => ({ activeProfile: { ...s.activeProfile!, role: 'user' }, settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  const options = { item, target, mode: 'stream' as const, sourceUrl, autoQuality: true, signal: new AbortController().signal, progress: vi.fn() };
+  await expect(quickTorrent({ ...options, release: row })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(quickTorrent({ ...options, sourceUrl: 'https://other.example' })).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(searchTorrentReleases(options)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(invoke).not.toHaveBeenCalled();
+  await quickTorrent(options);
+  expect(initiateTorrent).toHaveBeenCalledOnce();
 });

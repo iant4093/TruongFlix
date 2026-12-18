@@ -175,6 +175,7 @@ export interface MovieVersion {
 
 export type Maturity = 'kids' | 'teen' | 'all';
 export interface Profile {
+  role?: 'admin' | 'user';
   id: number;
   name: string;
   color: string;
