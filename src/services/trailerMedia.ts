@@ -60,7 +60,7 @@ async function fetchRange(url: string, offset: number, total: number | null, sig
   return { bytes, size };
 }
 
-async function appendTrack(video: HTMLVideoElement, buffer: SourceBuffer, url: string, signal: AbortSignal) {
+async function appendTrack(video: HTMLVideoElement, buffer: SourceBuffer, url: string, signal: AbortSignal, mode: TrailerMode) {
   let offset = 0;
   let total: number | null = null;
   do {
@@ -68,7 +68,9 @@ async function appendTrack(video: HTMLVideoElement, buffer: SourceBuffer, url: s
       await waitForEvent(video, 'timeupdate', signal);
     }
     const evictBefore = video.currentTime - BUFFER_BEHIND;
-    if (buffer.buffered.length && buffer.buffered.start(0) + 5 < evictBefore) {
+    // Only the non-seekable preview can discard played frames. In the player
+    // leave eviction to MediaSource so scrubbing back doesn't stall at 20s.
+    if (mode === 'preview' && buffer.buffered.length && buffer.buffered.start(0) + 5 < evictBefore) {
       await waitForEvent(buffer, 'updateend', signal, () => buffer.remove(0, evictBefore));
     }
     // Finish each small request before waiting for playback. A paused video can
@@ -80,8 +82,10 @@ async function appendTrack(video: HTMLVideoElement, buffer: SourceBuffer, url: s
   } while (offset < total);
 }
 
-/** Give fragmented H.264 and AAC tracks a shared clock in the banner's video element. */
-export function attachTrailerMedia(video: HTMLVideoElement, tracks: TrailerTracks, onError: () => void) {
+type TrailerMode = 'player' | 'preview';
+
+/** Give fragmented H.264 and AAC tracks a shared clock in one video element. */
+export function attachTrailerMedia(video: HTMLVideoElement, tracks: TrailerTracks, onError: () => void, mode: TrailerMode = 'preview') {
   const videoType = `video/mp4; codecs="${tracks.videoCodec}"`;
   const audioType = `audio/mp4; codecs="${tracks.audioCodec}"`;
   if (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(videoType) || !MediaSource.isTypeSupported(audioType)) {
@@ -105,8 +109,8 @@ export function attachTrailerMedia(video: HTMLVideoElement, tracks: TrailerTrack
       const picture = source.addSourceBuffer(videoType);
       const sound = source.addSourceBuffer(audioType);
       await Promise.all([
-        appendTrack(video, picture, tracks.videoUrl, signal),
-        appendTrack(video, sound, tracks.audioUrl, signal),
+        appendTrack(video, picture, tracks.videoUrl, signal, mode),
+        appendTrack(video, sound, tracks.audioUrl, signal, mode),
       ]);
       if (!signal.aborted && source.readyState === 'open') source.endOfStream();
     } catch {

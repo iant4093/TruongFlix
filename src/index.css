@@ -412,7 +412,7 @@ html.player-mode [data-hover-card] {
   .nf-video-hero.browse-hero { --hero-inset: 7.25rem; }
   .nf-video-hero .nf-billboard-copy { bottom: var(--hero-inset); }
   .nf-trailer-button {
-    @apply flex h-9 w-9 items-center justify-center rounded-full bg-black/35 text-white/85 transition-colors hover:bg-white/20 hover:text-white;
+    @apply flex h-11 w-11 items-center justify-center rounded-full border border-white/50 bg-black/45 text-white transition-colors hover:border-white hover:bg-white/20;
   }
   .nf-billboard-controls {
     @apply absolute bottom-[32%] right-0 z-10 flex items-center gap-3;

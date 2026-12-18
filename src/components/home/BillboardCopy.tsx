@@ -1,3 +1,4 @@
+import { usePublicScores } from '../../hooks/usePublicScores';
 import { useState, type ReactNode, type Ref } from 'react';
 import { motion } from 'framer-motion';
 import { Info, Play } from 'lucide-react';
@@ -9,7 +10,7 @@ import { useSkipEntrance } from '../../lib/sectionMemory';
 import { billboardCopy } from '../../lib/motion';
 
 type BillboardDetails = Pick<MediaItem, 'title' | 'logo' | 'year' | 'kind' | 'seasonCount' | 'overview' | 'imdbRating' | 'rtScore' | 'metacritic'>
-  & Partial<Pick<MediaItem, 'tech'>>;
+  & Partial<Pick<MediaItem, 'tech' | 'tmdbId'>>;
 
 export default function BillboardCopy({ item, trailerActive, onInfo, play, copyRef, logoPending, reason, extraAction }: {
   item: BillboardDetails;
@@ -26,6 +27,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
   const [failedLogo, setFailedLogo] = useState<string | null>(null);
   const [loadedLogo, setLoadedLogo] = useState<string | null>(null);
   const logo = item.logo && item.logo !== failedLogo ? item.logo : null;
+  const scores = usePublicScores(item.kind, item.tmdbId ?? null);
   const reserve = logoPending !== undefined;
   const skipEntrance = useSkipEntrance();
   return (
@@ -67,7 +69,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
 
         <div className="text-shadow flex flex-wrap items-center gap-x-3 gap-y-1 text-[clamp(0.8rem,1vw,1rem)] font-medium">
           <ImdbRating rating={item.imdbRating} size="md" />
-          <CriticScores rt={item.rtScore} metacritic={item.metacritic} size="md" />
+          <CriticScores rt={item.rtScore ?? scores?.rt ?? null} metacritic={item.metacritic ?? scores?.metacritic ?? null} letterboxd={scores?.letterboxd} size="md" />
           {item.year && <span className="text-[#e5e5e5]">{item.year}</span>}
           {item.kind === 'tv' && item.seasonCount > 0 && (
             <span className="text-[#e5e5e5]">
@@ -85,7 +87,7 @@ export default function BillboardCopy({ item, trailerActive, onInfo, play, copyR
         </div>
       )}
 
-      <div className="mt-2 flex h-9 w-max items-center gap-3">
+      <div className="mt-2 flex h-11 w-max items-center gap-3">
         {play && (
           <button onClick={play.onClick} data-nav-autofocus="" className="nf-btn-play text-lg">
             <Play className="h-7 w-7 fill-black" strokeWidth={0} />

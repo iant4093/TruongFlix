@@ -81,7 +81,7 @@ export function BillboardControls({ trailer, certification, controlsRef }: {
 }) {
   return (
     <>
-      {certification && <span className="absolute bottom-[calc(var(--hero-inset)+3rem)] right-[4%] z-10 rounded border border-white/50 bg-black/35 px-2 py-0.5 text-sm font-semibold">
+      {certification && <span className="absolute bottom-[calc(var(--hero-inset)+3.5rem)] right-[4%] z-10 rounded border border-white/50 bg-black/35 px-2 py-0.5 text-sm font-semibold">
         {certification}
       </span>}
       <div ref={controlsRef} className="relative z-10 flex items-center empty:hidden">

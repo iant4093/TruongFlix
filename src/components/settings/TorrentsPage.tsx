@@ -381,7 +381,7 @@ export default function TorrentsPage() {
                         setSettingsOpen(false);
                         void playTorrentByHash(t.infoHash);
                       }}
-                      className="nf-btn-red h-8 px-3 py-0 text-xs"
+                      className="nf-btn-red h-9 border border-transparent px-3 py-0 text-xs"
                     >
                       <Play className="h-3.5 w-3.5 fill-current" />
                       {t.finished ? 'Play' : 'Stream now'}

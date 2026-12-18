@@ -25,7 +25,8 @@ try {
 
 const identity = (kind: Kind, id: number) => kind + ':' + id;
 
-function lookup(kind: Kind, id: number) {
+export function lookupPublicScores(kind: Kind, id: number) {
+  if (!useLibraryStore.getState().settings.public_scores) return Promise.resolve(null);
   const key = identity(kind, id);
   const hit = cache.get(key);
   if (hit && Date.now() < (hit.retry ?? 0) && Date.now() - hit.time < maxAge) return Promise.resolve(hit.scores);
@@ -64,7 +65,7 @@ function lookup(kind: Kind, id: number) {
 }
 
 export function warmScores(kind: Kind, id: number | null) {
-  if (id && id > 0 && useLibraryStore.getState().settings.public_scores) void lookup(kind, id);
+  if (id && id > 0 && useLibraryStore.getState().settings.public_scores) void lookupPublicScores(kind, id);
 }
 
 export function usePublicScores(kind: Kind, id: number | null) {
@@ -73,7 +74,7 @@ export function usePublicScores(kind: Kind, id: number | null) {
   useEffect(() => {
     if (!enabled || !id || id <= 0) return;
     let alive = true;
-    void lookup(kind, id).then(scores => { if (alive) setResult({ key: identity(kind, id), scores }); });
+    void lookupPublicScores(kind, id).then(scores => { if (alive) setResult({ key: identity(kind, id), scores }); });
     return () => { alive = false; };
   }, [enabled, kind, id]);
   if (!enabled || !id) return null;
@@ -97,7 +98,7 @@ export function useScoreFilter(items: SearchResult[], filter: string) {
     async function lane() {
       while (alive && cursor < items.length) {
         const item = items[cursor++];
-        const result = await lookup(item.kind, item.id);
+        const result = await lookupPublicScores(item.kind, item.id);
         if (!alive) return;
         scores.set(identity(item.kind, item.id), result);
         setResults(new Map(scores));

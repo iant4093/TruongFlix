@@ -82,6 +82,7 @@ function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, m
   const metadata = owned ?? {
     ...item,
     ...ratings,
+    tmdbId: item.id,
     logo: detail?.logo ?? cachedLogo(item.kind + ':' + item.id)?.logo ?? null,
     overview: detail?.overview || item.overview,
     backdrop: detail?.backdrop || item.backdrop,

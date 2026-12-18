@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import Discover from '../src/components/browse/Discover';
+import { attachTrailerMedia } from '../src/services/trailerMedia';
 import ActorModal from '../src/components/modals/ActorModal';
 import CatalogTitle from '../src/components/browse/CatalogTitle';
 import DetailModal from '../src/components/modals/DetailModal';
@@ -16,6 +17,7 @@ import { cachedCriticScores } from '../src/services/omdb';
 vi.mock('../src/services/omdb', () => ({ cachedCriticScores: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
+vi.mock('../src/services/trailerMedia', () => ({ attachTrailerMedia: vi.fn() }));
 vi.mock('../src/services/tmdb', () => ({ getPerson: vi.fn(), getPersonTitles: vi.fn(), getTrailerCandidates: vi.fn(), setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
 vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn(), searchTorrentReleases: vi.fn(), browseSource: vi.fn(), cancelSourceBrowser: vi.fn(), validateSourceUrl: (s: string) => new URL(s).origin }));
 const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overview: 'A series.', poster: '/test-poster.jpg', backdrop: null, voteAverage: 8 };
@@ -699,6 +701,40 @@ it('plays a trailer independently of library playback and closes it on end', asy
     fireEvent.ended(video);
     expect(screen.queryByRole('dialog', { name: 'Example trailer' })).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Example' })).toBeTruthy();
+  } finally {
+    play.mockRestore();
+    pause.mockRestore();
+    load.mockRestore();
+  }
+});
+
+it('plays the split trailer used for autoplay and disposes it before a combined fallback', async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  try {
+    vi.mocked(tmdb.getTrailerCandidates).mockResolvedValue(['12345678901']);
+    const tracks = { videoUrl: 'http://localhost/video', audioUrl: 'http://localhost/audio', videoCodec: 'avc1.640028', audioCodec: 'mp4a.40.2' };
+    vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+      cmd !== 'trailer_resolve' ? undefined : (args as { progressive: boolean }).progressive ? { videoUrl: 'http://localhost/combined' } : tracks);
+    const dispose = vi.fn();
+    vi.mocked(attachTrailerMedia).mockReturnValue({ url: 'blob:source', dispose });
+    render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Watch trailer' }));
+    const dialog = screen.getByRole('dialog', { name: 'Example trailer' });
+    expect(within(dialog).getByRole('status', { name: 'Loading trailer' })).toBeTruthy();
+    const video = dialog.querySelector('video')!;
+    await waitFor(() => expect(video.src).toBe('blob:source'));
+    expect(attachTrailerMedia).toHaveBeenCalledWith(video, tracks, expect.any(Function), 'player');
+    fireEvent.loadedData(video);
+    expect(within(dialog).queryByRole('status')).toBeNull();
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'trailer_resolve')).toHaveLength(1);
+    fireEvent.error(video);
+    await waitFor(() => expect(dialog.querySelector('video')!.src).toBe('http://localhost/combined'));
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(video.hasAttribute('src')).toBe(false);
+    fireEvent.ended(dialog.querySelector('video')!);
+    expect(dispose).toHaveBeenCalledOnce();
   } finally {
     play.mockRestore();
     pause.mockRestore();
