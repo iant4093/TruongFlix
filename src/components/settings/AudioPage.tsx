@@ -19,7 +19,7 @@ export default function AudioPage() {
   const remembered = Object.entries(settings.audio_delays).filter(([, v]) => v !== 0);
 
   return (
-    <Page title="Audio" description="Speakers, receivers and sound settings for the built-in player.">
+    <Page title="Audio">
       <Group title="Output">
         <Row label="Speaker" description="“System default” follows your computer’s sound output, e.g. switching to AirPods when they connect.">
           <Dropdown

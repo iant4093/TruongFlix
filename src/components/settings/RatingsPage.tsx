@@ -23,12 +23,12 @@ export default function RatingsPage() {
   const [tmdbKey, setTmdbKey] = useState(own);
 
   return (
-    <Page title="Ratings & data" description="Where titles, artwork and ratings come from.">
+    <Page title="Ratings & data">
       <Group
         title="TMDB"
         footer={
           BUILT_IN.tmdb_api_key
-            ? 'Artwork, title logos, cast, episode details, age ratings and trailers come from The Movie Database. TruongFlix has its own key built in; paste one of yours to use it instead. This product uses the TMDB API but is not endorsed or certified by TMDB.'
+            ? 'A key is included for artwork and title information. This product uses the TMDB API but is not endorsed or certified by TMDB.'
             : 'Required. Artwork, title logos, cast, episode details, age ratings and trailers come from The Movie Database.'
         }
       >
@@ -69,6 +69,11 @@ export default function RatingsPage() {
         )}
       </Group>
 
+      <Group title="Critic scores">
+        <ToggleRow label="Look up public ratings" checked={settings.public_scores}
+          description="Look up titles on Wikidata and Letterboxd when opening details or filtering Explore. Coverage varies."
+          onChange={value => void updateSettings({ public_scores: value })} />
+      </Group>
       <CriticScores />
       <ProviderCredits />
     </Page>
@@ -130,22 +135,22 @@ function CriticScores() {
     if (k) {
       toast('OMDb key saved', 'success');
       await refresh();
-    } else toast('Critic scores turned off', 'info');
+    } else toast('OMDb sync turned off', 'info');
   };
 
   return (
     <Group
-      title="Rotten Tomatoes & Metacritic"
+      title="Optional OMDb sync"
       footer={
         <>
-          Critic scores come from OMDb, which mostly covers movies; many TV shows have no critic scores there.{' '}
+          Sync Rotten Tomatoes and Metacritic scores for your library.{' '}
           <button onClick={() => void openExternal('https://www.omdbapi.com/apikey.aspx')} className="inline-flex items-center gap-1 text-nf-secondary hover:text-white hover:underline">
             Get a free key <ExternalLink className="h-3 w-3" />
           </button>
         </>
       }
     >
-      <Row label="OMDb API key" description="Free, 1,000 lookups a day. TruongFlix uses a fraction of that.">
+      <Row label="OMDb API key" description="Optional · 1,000 daily lookups on the free plan.">
         <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste your key" spellCheck={false} className={`${INPUT} w-52 font-mono`} />
         {key.trim() !== saved && (
           <button onClick={() => void save()} disabled={busy != null} className={BTN_PRIMARY}>

@@ -20,7 +20,7 @@ export default function PlaybackPage() {
   const ffmpeg = status?.ffmpeg_version?.replace(/^n?(\d+(\.\d+)*).*/, '$1');
 
   return (
-    <Page title="Playback" description="The player, skipping intros, and what happens between episodes.">
+    <Page title="Playback">
       <Group title="Player">
         <Row
           label="Play with"

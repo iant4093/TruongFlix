@@ -95,7 +95,7 @@ export default function DevicesPage() {
   const url = localHttp ? localUrl : httpsUrl;
 
   return (
-    <Page title="Devices" description="Watch on a phone, tablet or another computer at home, or cast to a TV.">
+    <Page title="Devices">
       <Group
         title="Watch in a browser"
         footer="Works on your home network, and away from home through Tailscale. Connections from the internet are always refused. Anyone you give the code to can watch; profiles with a PIN still ask for it, and kids’ ratings and limits still apply. Five wrong codes block a device for 15 minutes, and twenty in an hour pause sign-in until you make a new code."

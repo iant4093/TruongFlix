@@ -532,7 +532,7 @@ export default function TorrentsPage() {
 
         <Row
           label="Maximum share ratio"
-          description="Stop seeding automatically once a torrent reaches this upload/download ratio (0 = unlimited)."
+          description="Upload ÷ download. Use 0 for unlimited."
         >
           <Segmented<number>
             value={settings.torrent_seed_ratio_limit}
@@ -544,7 +544,7 @@ export default function TorrentsPage() {
 
         <Row
           label="Maximum seeding time"
-          description="Stop seeding automatically after this many minutes following completion (0 = unlimited)."
+          description="Minutes after completion. Use 0 for unlimited."
         >
           <Segmented<number>
             value={settings.torrent_seed_time_mins}
@@ -559,7 +559,6 @@ export default function TorrentsPage() {
 
         <Row
           label="Default movies library folder"
-          description="Used automatically when a torrent matches a movie."
         >
           <Dropdown
             value={settings.torrent_movies_dir}
@@ -573,7 +572,6 @@ export default function TorrentsPage() {
 
         <Row
           label="Default TV shows library folder"
-          description="Used automatically when a torrent matches a TV series or season pack."
         >
           <Dropdown
             value={settings.torrent_tv_dir}
@@ -589,11 +587,10 @@ export default function TorrentsPage() {
       {/* 3. Speed Limits & Connection (qBittorrent-level control) */}
       <Group
         title="Speed & connection"
-        description="Global bandwidth limits, incoming TCP/uTP listening port, and peer connection caps."
+        description="Speed limits apply to all torrents. Use 0 for unlimited."
       >
         <Row
           label="Global download rate limit"
-          description="Maximum download speed across all torrents in KB/s (0 = unlimited). Applied immediately."
         >
           <Segmented<number>
             value={settings.torrent_max_download_kbps}
@@ -612,7 +609,6 @@ export default function TorrentsPage() {
 
         <Row
           label="Global upload rate limit"
-          description="Maximum upload (seeding) speed across all torrents in KB/s (0 = unlimited). Applied immediately."
         >
           <Segmented<number>
             value={settings.torrent_max_upload_kbps}
@@ -661,7 +657,6 @@ export default function TorrentsPage() {
 
         <Row
           label="Maximum peers per torrent"
-          description="Upper bound on simultaneous peer connections per active torrent."
         >
           <NumberField value={settings.torrent_peer_limit} min={10} max={500} empty={128} label="Max peers per torrent" onCommit={(n) => void update({ torrent_peer_limit: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
         </Row>
@@ -670,7 +665,6 @@ export default function TorrentsPage() {
       {/* 4. BitTorrent Protocol & Discovery */}
       <Group
         title="BitTorrent protocol & discovery"
-        description="Control decentralized peer discovery and tracker announces."
       >
         <ToggleRow
           label="Enable DHT (distributed hash table)"

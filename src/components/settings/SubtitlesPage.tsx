@@ -52,7 +52,7 @@ export default function SubtitlesPage() {
   const boxBg = bg === 'translucent' ? 'rgba(0,0,0,0.62)' : bg === 'solid' ? '#000' : 'transparent';
 
   return (
-    <Page title="Subtitles" description="How subtitles look in the built-in player, and where to download them.">
+    <Page title="Subtitles">
       <Group title="Appearance" footer="Applies to text subtitles (SRT and similar), even while playing. Styled and image subtitles keep their own look.">
         <Block>
           <div className="relative flex h-36 items-end justify-center overflow-hidden rounded-md bg-[linear-gradient(135deg,#355c7d,#6c5b7b_45%,#c06c84)] pb-5">

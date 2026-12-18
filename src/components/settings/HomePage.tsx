@@ -6,11 +6,11 @@ export default function HomePage() {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   return (
-    <Page title="Home" description="The home screen and what you see when TruongFlix opens.">
+    <Page title="Home">
       <Group title="Home screen">
         <ToggleRow
           label="Play trailers on the banner"
-          description="After a few seconds the banner fades into the title’s muted trailer (streamed from YouTube)."
+          description="Muted previews from YouTube."
           checked={settings.trailers_autoplay}
           onChange={(v) => void updateSettings({ trailers_autoplay: v })}
         />
@@ -27,7 +27,7 @@ export default function HomePage() {
       >
         <Row
           label="TV mode"
-          description="Bigger cards and text, a clear focus outline and a hidden mouse cursor for the couch, a remote or a game controller. Auto turns it on when you navigate with the arrow keys or a controller."
+          description="Larger text and focus rings. Auto follows arrow keys and controllers."
         >
           <Segmented<TvModeSetting>
             value={settings.tv_mode}
@@ -36,17 +36,16 @@ export default function HomePage() {
           />
         </Row>
       </Group>
-      <Group title="When the app opens">
+      <Group title="Startup">
         <ToggleRow
           label="Launch animation"
-          description="A short TruongFlix intro. Click or press any key to skip it."
+          description="Press any key to skip."
           checked={settings.launch_intro}
           onChange={(v) => void updateSettings({ launch_intro: v })}
         />
         {settings.launch_intro && (
           <ToggleRow
             label="Launch sound"
-            description="Plays the intro sound with the animation."
             checked={settings.launch_intro_sound}
             onChange={(v) => void updateSettings({ launch_intro_sound: v })}
           />

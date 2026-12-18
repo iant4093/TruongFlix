@@ -48,7 +48,7 @@ export default function LibraryPage() {
   };
 
   return (
-    <Page title="Movies & TV" description="Where your movies and shows live, and how TruongFlix keeps up with them.">
+    <Page title="Movies & TV">
       <Group title="Movie & TV folders">
         <Block>
           <FolderList value={settings.media_directories} onChange={(dirs) => {

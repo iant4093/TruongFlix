@@ -34,7 +34,7 @@ export default function MusicPage() {
   );
 
   return (
-    <Page title="Music" description="Where your music lives. Songs are matched from their tags, file names and folders; no account or online service is needed.">
+    <Page title="Music">
       <Group
         title="Music folders"
         footer="MP3, FLAC, AAC/ALAC (.m4a), Ogg, Opus and WAV. Tags, covers and lyrics (embedded or a matching .lrc file) are read when you scan. Music folders are kept out of Movies & TV, even inside a movie or TV folder."

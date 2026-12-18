@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, type ComponentType } from 'react';
+import { searchSettings } from './settingsSearch';
+import { useLayoutEffect, useRef, useState, type ComponentType } from 'react';
 import { motion } from 'framer-motion';
 import { Captions, Home, Info, Library, Magnet, MonitorSmartphone, Music, PlayCircle, Star, Trash2, Users, Volume2, type LucideIcon } from 'lucide-react';
 import { useLibraryStore, type SettingsTab } from '../../store/useLibraryStore';
@@ -43,12 +44,28 @@ export default function SettingsDialog() {
     (s) => s.torrents.filter((t) => !t.finished && t.inSession && !t.paused && t.state !== 'error').length,
   );
   const scroller = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState('');
+  const [target, setTarget] = useState('');
+  const results = searchSettings(query);
+  const choose = ({ tab, label }: { tab: SettingsTab; label: string }) => {
+    setQuery('');
+    setTarget(label);
+    setOpen(true, tab);
+  };
   const current = PAGES.find((p) => p.id === tab) ?? PAGES[0];
   const Current = current.page;
 
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollTop = 0;
-  }, [tab]);
+    if (!target || query || !scroller.current) return;
+    const match = [...scroller.current.querySelectorAll<HTMLElement>('[data-setting], h3, h2')].find(el =>
+      el.textContent?.toLowerCase().includes(target.toLowerCase()));
+    if (!match) return;
+    match.scrollIntoView?.({ block: 'center' });
+    match.classList.add('bg-white/10');
+    const timer = window.setTimeout(() => match.classList.remove('bg-white/10'), 2200);
+    return () => { window.clearTimeout(timer); match.classList.remove('bg-white/10'); };
+  }, [tab, target, query]);
 
   return (
     <Dialog
@@ -60,14 +77,20 @@ export default function SettingsDialog() {
       className="h-[min(800px,92vh)]"
       bodyClassName="flex min-h-0 flex-1"
     >
-        <nav data-nav-tabs="" className="flex w-56 shrink-0 flex-col border-r border-white/10 bg-black/25 p-3">
+        <nav data-nav-tabs="" className="flex w-56 shrink-0 flex-col overflow-y-auto border-r border-white/10 bg-black/25 p-3">
           <h1 className="px-3 pb-4 pt-2 text-xl font-bold">Settings</h1>
+          <input type="search" placeholder="Search settings" aria-label="Search settings" className="mb-3 w-full rounded-lg bg-white/10 px-3 py-2 text-sm"
+            value={query} onChange={e => { setQuery(e.target.value); setTarget(''); }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && results[0]) choose(results[0]);
+              if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); }
+            }} />
           {PAGES.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               aria-current={id === current.id ? 'page' : undefined}
               data-nav-autofocus={id === current.id ? '' : undefined}
-              onClick={() => setOpen(true, id)}
+              onClick={() => { setQuery(''); setTarget(''); setOpen(true, id); }}
               className={`flex items-center gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors ${
                 id === current.id ? 'bg-white/10 font-semibold text-white' : 'text-nf-secondary hover:bg-white/5 hover:text-white'
               }`}
@@ -93,7 +116,14 @@ export default function SettingsDialog() {
               transition={{ duration: 0.18 }}
               className="settings-compact max-w-3xl px-10 pb-12 pt-8"
             >
-              <Current />
+              {query.trim() ? <div>
+                <h2 className="mb-4 text-xl font-semibold">Search results</h2>
+                {!results.length && <p className="text-nf-secondary">No matching settings.</p>}
+                {results.map(result => <button key={result.tab + result.label} onClick={() => choose(result)}
+                  className="flex w-full items-center justify-between gap-4 rounded-lg px-4 py-3 text-left hover:bg-white/10 focus-visible:bg-white/10">
+                  {result.label}<span className="text-sm text-nf-secondary">{PAGES.find(p => p.id === result.tab)?.label}</span>
+                </button>)}
+              </div> : <Current />}
             </motion.div>
           </div>
         </div>

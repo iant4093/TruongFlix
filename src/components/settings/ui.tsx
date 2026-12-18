@@ -1,3 +1,4 @@
+import { Minus, Plus } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 /** Shared building blocks so every settings page looks the same. */
@@ -48,7 +49,7 @@ export function Row({
   stacked?: boolean;
 }) {
   return (
-    <div className={`px-4 py-3.5 ${stacked ? 'space-y-3' : 'flex items-center gap-4'}`}>
+    <div data-setting="" className={`px-4 py-3.5 ${stacked ? 'space-y-3' : 'flex items-center gap-4'}`}>
       <div className="min-w-0 flex-1">
         <div className="text-sm font-semibold">{label}</div>
         {description && <div className="mt-0.5 text-xs leading-relaxed text-nf-muted">{description}</div>}
@@ -144,14 +145,23 @@ export function NumberField({
   useEffect(() => {
     if (!editing) setText(String(value));
   }, [value, editing]);
-  const commit = () => {
+  const commit = (direction = 0) => {
     setEditing(false);
     const raw = text.trim() === '' ? empty : Number(text);
-    const n = Number.isFinite(raw) ? Math.max(min, Math.min(max, integer ? Math.round(raw) : raw)) : value;
+    const next = Number(((Number.isFinite(raw) ? raw : value) + direction * (step ?? 1)).toFixed(6));
+    const n = Math.max(min, Math.min(max, integer ? Math.round(next) : next));
     setText(String(n));
     if (n !== value) onCommit(n);
   };
+  const adjust = (direction: number) => <button type="button" aria-label={`${direction > 0 ? 'Increase' : 'Decrease'} ${label}`}
+    disabled={direction > 0 ? Number(text) >= max : Number(text) <= min}
+    onMouseDown={e => e.preventDefault()} onClick={() => commit(direction)}
+    className="grid h-9 w-8 place-items-center rounded-md text-white/85 hover:bg-white/15 disabled:opacity-30">
+    {direction > 0 ? <Plus size={15} /> : <Minus size={15} />}
+  </button>;
   return (
+    <div className="nf-stepper inline-flex items-center rounded-md border border-white/15 bg-black/30">
+    {adjust(-1)}
     <input
       type="number"
       min={min}
@@ -163,7 +173,7 @@ export function NumberField({
         setEditing(true);
         setText(e.target.value);
       }}
-      onBlur={commit}
+      onBlur={() => commit()}
       onKeyDown={(e) => {
         if (e.key === 'Enter') e.currentTarget.blur();
         if (e.key === 'Escape' && editing) {
@@ -175,5 +185,7 @@ export function NumberField({
       aria-label={label}
       className={className}
     />
+    {adjust(1)}
+    </div>
   );
 }
