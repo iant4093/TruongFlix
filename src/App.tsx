@@ -331,8 +331,8 @@ export default function App() {
 
   if (!ready) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Wordmark className="animate-pulse text-6xl" />
+      <div className="fixed inset-0 grid place-items-center bg-black" role="status" aria-label="Starting TruongFlix">
+        <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/20 border-t-white opacity-0 [animation:spin_1s_linear_infinite,tf-starting_250ms_2s_forwards]" />
       </div>
     );
   }

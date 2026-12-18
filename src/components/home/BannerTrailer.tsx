@@ -50,7 +50,7 @@ function TrailerLayer({ title, trailer }: { title: string; trailer: Trailer }) {
   if (!source) return null;
   return (
     <motion.div
-      className="pointer-events-none absolute inset-0 overflow-hidden"
+      className="pointer-events-none absolute inset-0 overflow-hidden bg-black"
       initial={{ opacity: 0 }}
       animate={{ opacity: active ? 1 : 0 }}
       transition={{ duration: active ? 0.6 : 0, ease: 'easeOut' }}
@@ -67,7 +67,7 @@ function TrailerLayer({ title, trailer }: { title: string; trailer: Trailer }) {
         disableRemotePlayback
         controlsList="nodownload nofullscreen noremoteplayback"
         tabIndex={-1}
-        className="trailer-video absolute left-1/2 top-1/2 border-0 object-contain"
+        className="trailer-video absolute left-1/2 top-1/2 max-w-none border-0 object-cover"
         style={frameStyle}
       />
     </motion.div>

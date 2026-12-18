@@ -458,6 +458,8 @@ html.player-mode [data-hover-card] {
 }
 
 /* Banner trailers use our own media elements, without browser or provider player chrome. */
+@keyframes tf-starting { to { opacity: 1; } }
+
 .trailer-video::-webkit-media-controls,
 .trailer-video::-webkit-media-controls-enclosure,
 .trailer-video::-webkit-media-controls-panel {
