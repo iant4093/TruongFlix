@@ -248,7 +248,7 @@ html.tv-cursor-hidden * {
   z-index: 21;
   pointer-events: none;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 88%);
+  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 65%);
   opacity: 0;
   transition: opacity 130ms ease-out;
 }
@@ -435,13 +435,16 @@ html.player-mode [data-hover-card] {
 @media (max-width: 1279px) {
   main:has(.nf-billboard:not(.browse-hero)) { padding-top: 0; }
 }
-.app-nav { transition: background-color 180ms, border-color 180ms; }
+.app-nav, .app-nav [data-media-tabs] { transition: background-color 240ms, border-color 240ms; }
 #app-shell:has(main .nf-billboard) .app-nav.at-top,
 #app-shell:has(main .nf-billboard) .app-nav.at-top [data-media-tabs] {
   background-color: transparent;
   border-color: transparent;
 }
-#app-shell:has(main .nf-billboard) .app-nav.at-top::before {
+#app-shell:has(main .nf-billboard) .app-nav.at-top::before { opacity: 1; }
+.app-nav::before {
+  opacity: 0;
+  transition: opacity 240ms;
   content: '';
   position: absolute;
   z-index: -1;
@@ -451,7 +454,7 @@ html.player-mode [data-hover-card] {
   background: linear-gradient(to bottom, rgba(0,0,0,.85), transparent);
 }
 @media (max-width: 1279px) {
-  #app-shell:has(main .nf-billboard) .app-nav.at-top::before {
+  .app-nav::before {
     height: 175px;
     background: linear-gradient(to bottom, rgba(0,0,0,.85), rgba(0,0,0,.52) 55%, transparent);
   }
@@ -466,3 +469,27 @@ html.player-mode [data-hover-card] {
 .nf-stepper input { appearance: textfield; border: 0; background: transparent; padding: 0 4px; text-align: center; }
 .nf-stepper input::-webkit-inner-spin-button, .nf-stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .nf-stepper:focus-within { border-color: #ffffff80; }
+
+.tf-indicator { transform: scaleX(.35); opacity: 0; }
+:is([aria-current="page"], [aria-pressed="true"]) > .tf-indicator { transform: scaleX(1); opacity: 1; }
+.tf-setting-match { border-radius: 6px; background: rgb(255 255 255 / 6%); box-shadow: inset 3px 0 #e50914; }
+@keyframes tf-reveal { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tf-arrive { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes tf-match {
+  0%, 100% { background: transparent; box-shadow: inset 0 0 transparent; }
+  20%, 65% { background: rgb(255 255 255 / 7%); box-shadow: inset 3px 0 #e50914; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tf-await-logo { animation: tf-reveal 240ms ease 520ms backwards; }
+  .tf-logo-in { animation: tf-reveal 260ms ease; }
+  .tf-indicator { transition: transform 220ms ease, opacity 180ms ease; }
+  .tf-enter, [data-media-tabs] > button { animation: tf-arrive 220ms ease-out; }
+  .tf-setting-match { animation: tf-match 2.2s ease both; }
+  [data-tv-card-host] { transition: transform 150ms ease; }
+  [data-tv-card-host]:active { transform: scale(.98); }
+  .app-nav button, [data-hover-card] button { transition: color 160ms, background-color 160ms, border-color 160ms, transform 160ms; }
+  .app-nav button:active, [data-hover-card] button:active { transform: scale(.95); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-nav, .app-nav::before, .app-nav [data-media-tabs] { transition: none; }
+}

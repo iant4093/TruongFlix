@@ -1,8 +1,6 @@
-import { canDownload } from '../../lib/downloadAccess';
-import { isAdmin } from '../../services/profilelock';
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import { Check, Clock, Download, HardDriveDownload, Play, Plus, Wrench } from 'lucide-react';
+import { Check, Clock, Download, Play, Plus } from 'lucide-react';
 import { useLibraryStore, type HoverState } from '../../store/useLibraryStore';
 import { formatRuntime, genreBuckets, playTargetFor } from '../../store/selectors';
 import type { MediaItem } from '../../types/media';
@@ -13,7 +11,6 @@ import {
   downloadBlockingPlayback,
   formatDownloadingLabel,
   formatExpiryRemaining,
-  keepStreamPermanently,
 } from '../../services/torrents';
 import { formatPercent, formatSpeed } from '../../lib/format';
 import { useItemTorrent } from './useItemTorrent';
@@ -23,7 +20,6 @@ import { playItem } from '../../services/player';
 import { resize } from '../../services/tmdb';
 import Artwork from '../common/Artwork';
 import ProgressBar from '../common/ProgressBar';
-import TechBadges from '../common/TechBadges';
 import ImdbRating from '../common/ImdbRating';
 import { CardTitleOverlay } from './MediaCard';
 import StillCycler from '../common/StillCycler';
@@ -82,9 +78,6 @@ function PreviewCard({ hover }: { hover: HoverState }) {
   const setHover = useLibraryStore((s) => s.setHover);
   const close = useCallback(() => setHover(null), [setHover]);
   const openDetail = useLibraryStore((s) => s.openDetail);
-  const openFixMatch = useLibraryStore((s) => s.openFixMatch);
-  const allowed = useLibraryStore(s => canDownload(s.activeProfile, hover.item.kind));
-  const adult = useLibraryStore((s) => isAdmin(s.activeProfile));
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
   const liveItem = useLibraryStore((s) => s.items.find((i) => i.key === hover.item.key));
   const item = liveItem ?? hover.item;
@@ -104,7 +97,7 @@ function PreviewCard({ hover }: { hover: HoverState }) {
         ? `${item.seasonCount} Seasons`
         : `${item.episodeCount} Episode${item.episodeCount === 1 ? '' : 's'}`;
 
-  const playLabel = blockingDownload ? formatDownloadingLabel(blockingDownload.progressPct) : torrent && canStreamTorrent(torrent) ? 'Stream now' : 'Play';
+  const playLabel = blockingDownload ? formatDownloadingLabel(blockingDownload.progressPct) : torrent && canStreamTorrent(torrent) ? 'Stream' : hover.progress ? 'Resume' : 'Play';
 
   return (
     <HoverCardFrame
@@ -141,22 +134,12 @@ function PreviewCard({ hover }: { hover: HoverState }) {
         )}
       </>}
       actions={<>
-        <HoverButton primary label={playLabel} onClick={() => playItem(item)} disabled={!!blockingDownload}>
+        <HoverButton primary label={playLabel} caption={blockingDownload ? 'Loading' : playLabel} onClick={() => playItem(item)} disabled={!!blockingDownload}>
           {blockingDownload ? <Download className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />}
         </HoverButton>
         <HoverButton label={item.myList ? 'Remove from My List' : 'Add to My List'} onClick={() => toggleMyList(item)}>
           {item.myList ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
         </HoverButton>
-        {adult && (
-          <HoverButton label="Fix match" onClick={() => openFixMatch(item.key)}>
-            <Wrench className="h-3.5 w-3.5" />
-          </HoverButton>
-        )}
-        {allowed && torrent?.mode === 'stream' && (
-          <HoverButton label="Keep permanently in library" onClick={() => void keepStreamPermanently(torrent.infoHash)} className="text-amber-200 hover:!border-amber-300">
-            <HardDriveDownload className="h-4 w-4" />
-          </HoverButton>
-        )}
         <MoreInfoButton onClick={() => openDetail(item.key)} />
       </>}
     >
@@ -174,7 +157,6 @@ function PreviewCard({ hover }: { hover: HoverState }) {
         <CriticScores rt={item.rtScore} metacritic={item.metacritic} />
         <MaturityRating rating={item.certification} />
         {meta && <span className="text-nf-secondary">{meta}</span>}
-        <TechBadges tech={item.tech} showAudio={false} />
       </div>
 
       <GenreDots genres={genres} />

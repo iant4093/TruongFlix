@@ -47,7 +47,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
   const artwork = <>
     {image && <FadeImage key={image} src={image} onError={() => setFailed(previous => [...previous, image])}
       alt="" className="absolute inset-0 h-full w-full" />}
-    <CardTitleOverlay key={logo || item.title} item={{ title: item.title, logo }} />
+    <CardTitleOverlay key={item.title} item={{ title: item.title, logo }} />
   </>;
   const playable = owned && inLibrary && !selection;
   const hover = useLibraryStore(s => s.hover && 'catalog' in s.hover && s.hover.catalog === token ? s.hover.rect : null);
@@ -64,9 +64,9 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
     {mounted && createPortal(<AnimatePresence onExitComplete={() => setMounted(false)}>
       {hover && <HoverCardFrame rect={hover} onClose={close} onMediaClick={open} media={artwork} label={item.title}
         actions={<>
-          {playable ? <HoverButton primary label="Play" onClick={() => { close(); void playItem(owned); }}>
+          {playable ? <HoverButton primary caption="Play" label="Play" onClick={() => { close(); void playItem(owned); }}>
             <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />
-          </HoverButton> : <HoverButton primary label="View title" onClick={open}><Info className="h-5 w-5" /></HoverButton>}
+          </HoverButton> : <HoverButton primary caption="Details" label="View title" onClick={open}><Info className="h-5 w-5" /></HoverButton>}
           <HoverButton label={saved ? 'Remove from My List' : 'Add to My List'} pressed={saved} disabled={!actions.onSave}
             onClick={() => actions.onSave?.(item, selection)}>
             {saved ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}

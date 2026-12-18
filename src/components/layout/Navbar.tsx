@@ -98,7 +98,7 @@ export default function Navbar() {
             }`}
           >
             {l.label}
-            {current === l.view && !search && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-nf-red" />}
+            <span aria-hidden className="tf-indicator absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-nf-red" />
           </button>
         ))}
       </nav>

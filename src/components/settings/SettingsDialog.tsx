@@ -61,10 +61,10 @@ export default function SettingsDialog() {
     const match = [...scroller.current.querySelectorAll<HTMLElement>('[data-setting], h3, h2')].find(el =>
       el.textContent?.toLowerCase().includes(target.toLowerCase()));
     if (!match) return;
-    match.scrollIntoView?.({ block: 'center' });
-    match.classList.add('bg-white/10');
-    const timer = window.setTimeout(() => match.classList.remove('bg-white/10'), 2200);
-    return () => { window.clearTimeout(timer); match.classList.remove('bg-white/10'); };
+    match.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    match.classList.add('tf-setting-match');
+    const timer = window.setTimeout(() => match.classList.remove('tf-setting-match'), 2200);
+    return () => { window.clearTimeout(timer); match.classList.remove('tf-setting-match'); };
   }, [tab, target, query]);
 
   return (

@@ -10,7 +10,7 @@ export function BrowseTabs<T extends string>({ value, options, onChange, ariaLab
       onClick={() => { if (option.value !== value) onChange(option.value); }}
       className={`relative whitespace-nowrap py-2 font-semibold transition-colors motion-reduce:transition-none ${primary ? 'text-base' : 'text-sm sm:text-base'} ${option.value === value ? 'text-white' : 'text-white/55 hover:text-white/90'}`}>
       {option.label}
-      {option.value === value && <span aria-hidden className={`absolute inset-x-0 bottom-0 h-0.5 rounded-full ${primary ? 'bg-nf-red' : 'bg-white'}`} />}
+      <span aria-hidden className={`tf-indicator absolute inset-x-0 bottom-0 h-0.5 rounded-full ${primary ? 'bg-nf-red' : 'bg-white'}`} />
     </button>)}
   </div>;
 }

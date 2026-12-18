@@ -195,8 +195,9 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
 const ROUND = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 
 /** A round hover-card button: `primary` is the white Play/Download disc, the rest are outlined. */
-export function HoverButton({ label, onClick, primary = false, disabled, pressed, className = '', children }: {
+export function HoverButton({ label, caption, onClick, primary = false, disabled, pressed, className = '', children }: {
   label: string;
+  caption?: string;
   onClick: () => void;
   primary?: boolean;
   disabled?: boolean;
@@ -212,9 +213,9 @@ export function HoverButton({ label, onClick, primary = false, disabled, pressed
       title={label}
       aria-label={label}
       aria-pressed={pressed}
-      className={primary ? `${ROUND} bg-white text-black hover:bg-white/80 ${className}` : `nf-circle-btn h-9 w-9 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+      className={primary ? `${ROUND} ${caption ? '!w-auto gap-1.5 px-4 text-sm font-bold' : ''} bg-white text-black hover:bg-white/80 ${className}` : `nf-circle-btn h-9 w-9 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
     >
-      {children}
+      {children}{caption}
     </button>
   );
 }
