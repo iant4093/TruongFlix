@@ -189,3 +189,22 @@ it('shows active video resolution beside HDR and falls back to the indexed file'
   expect(screen.getByText('4K')).toBeTruthy();
   expect(screen.getByText('HDR')).toBeTruthy();
 });
+
+it('replaces Watch together with another menu and dismisses menus on the bottom bar', () => {
+  useLibraryStore.setState({
+    playerMini: false,
+    playerState: { loaded: true, paused: false, time: 11, duration: 100 } as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  const party = screen.getByRole('button', { name: 'Watch together' });
+  fireEvent.click(party);
+  expect(screen.getByRole('dialog', { name: 'Watch together' })).toBeTruthy();
+  const speed = screen.getByRole('button', { name: 'Playback speed' });
+  fireEvent.click(speed);
+  expect(speed.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.queryByRole('dialog', { name: 'Watch together' })).toBeNull();
+  expect(document.querySelector('[data-player-menu]')?.textContent).toContain('Playback speed');
+  fireEvent.click(party.closest('[data-controls]')!);
+  expect(speed.getAttribute('aria-expanded')).toBe('false');
+  expect(playerCommand).not.toHaveBeenCalledWith('cycle', 'pause');
+});

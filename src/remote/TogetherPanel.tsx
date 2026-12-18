@@ -4,6 +4,7 @@ import { memberLabel, type TogetherRoomSummary, type TogetherState } from './tog
 
 /** The "Watch together" popover, shared by the browser player and the desktop player. */
 export function TogetherPanel({
+  desktop = false,
   state,
   rooms,
   busy,
@@ -15,6 +16,7 @@ export function TogetherPanel({
   onRefresh,
   onClose,
 }: {
+  desktop?: boolean;
   state: TogetherState | null;
   rooms: TogetherRoomSummary[] | null;
   busy: boolean;
@@ -35,13 +37,13 @@ export function TogetherPanel({
     <div
       role="dialog"
       aria-label="Watch together"
-      className="max-h-[calc(100dvh-6rem)] w-[min(360px,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-nf-surface/95 p-4 text-left text-white shadow-2xl backdrop-blur"
+      className={desktop ? "max-h-[calc(100vh-9rem)] w-[min(480px,90vw)] overflow-y-auto overscroll-contain rounded-md bg-nf-panel/95 p-5 text-left text-white shadow-2xl backdrop-blur" : "max-h-[calc(100dvh-6rem)] w-[min(360px,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-nf-surface/95 p-4 text-left text-white shadow-2xl backdrop-blur"}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
     >
       <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
-        <h3 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-white/90">
-          <Users className="h-4 w-4" /> Watch together
+        <h3 className={desktop ? "text-lg font-bold" : "flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-white/90"}>
+          {!desktop && <Users className="h-4 w-4" />} Watch together
         </h3>
         <button onClick={onClose} aria-label="Close" className="rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-white">
           <X className="h-4 w-4" />

@@ -56,7 +56,7 @@ import { cancelFrames, coarseToFine, extractFrames } from '../../services/frames
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isPlayerShortcut, playerControlTitles } from './shortcuts';
 import { useIntroPrompt } from './useIntroPrompt';
-import WatchTogetherButton from './WatchTogetherButton';
+import WatchTogetherButton, { WatchTogetherMenu } from './WatchTogetherButton';
 import { usePictureDoubleClick } from './pictureDoubleClick';
 import { useResizeSettling } from '../../services/resizeSettle';
 
@@ -68,7 +68,7 @@ const THUMB_WIDTH = 320;
 const MAX_THUMBS = 400;
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
-type Panel = 'tracks' | 'speed' | 'sleep' | 'chapters' | null;
+type Panel = 'tracks' | 'speed' | 'sleep' | 'chapters' | 'party' | null;
 
 /** Full-window Netflix-style player chrome drawn over the native video surface. */
 export default function PlayerScreen() {
@@ -227,6 +227,7 @@ function ControlButton({ label, onClick, children, active }: { label: string; on
       type="button"
       title={label}
       aria-label={label}
+      aria-expanded={active}
       onClick={(e) => {
         e.stopPropagation();
         noteUserActivity();
@@ -1323,6 +1324,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         {/* Bottom controls */}
         <div
           data-controls=""
+          onClickCapture={event => {
+            if (panel && !(event.target as Element).closest('[data-player-menu]')) setPanel(null);
+          }}
           className={`absolute inset-x-0 bottom-0 px-6 pb-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}
           onMouseEnter={() => (overControls.current = true)}
           onMouseLeave={() => (overControls.current = false)}
@@ -1375,7 +1379,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               <ControlButton label="Chapters & skip markers (C)" onClick={() => setPanel(panel === 'chapters' ? null : 'chapters')} active={panel === 'chapters'}>
                 <ListVideo className="h-8 w-8" />
               </ControlButton>
-              <WatchTogetherButton />
+              <WatchTogetherButton active={panel === 'party'} onClick={() => setPanel(panel === 'party' ? null : 'party')} />
               <ControlButton label="Sleep timer" onClick={() => setPanel(panel === 'sleep' ? null : 'sleep')} active={panel === 'sleep'}>
                 <Timer className={`h-8 w-8 ${sleepTimer ? 'text-nf-red' : ''}`} />
               </ControlButton>
@@ -1396,7 +1400,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                     transition={{ duration: 0.15 }}
                     className="absolute bottom-full right-0 mb-3"
                   >
-                    {panel === 'tracks' ? (
+                    {panel === 'party' ? (
+                      <WatchTogetherMenu onClose={() => setPanel(null)} />
+                    ) : panel === 'tracks' ? (
                       <TracksPanel tracks={tracks} state={state} />
                     ) : panel === 'chapters' ? (
                       <ChaptersPanel session={session} chapters={chapters} segments={segments} time={time} duration={duration} onPick={() => setPanel(null)} />
