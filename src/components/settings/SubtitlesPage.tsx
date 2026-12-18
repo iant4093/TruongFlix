@@ -9,7 +9,7 @@ import { OpenSubtitlesFields, type SubtitleSettingsValue } from '../common/Setup
 import { RefreshCw } from 'lucide-react';
 import { runAutoSubtitles } from '../../services/autosubs';
 import { languageName } from '../../services/subtitles';
-import { Block, BTN, BTN_PRIMARY, Group, Page, Row, Segmented, StatusText, ToggleRow } from './ui';
+import { Advanced, Block, BTN, BTN_PRIMARY, Group, Page, Row, Segmented, StatusText, ToggleRow } from './ui';
 import Spinner from '../common/Spinner';
 
 const PREVIEW_SIZE: Record<SubtitleStyle['size'], string> = { small: '13px', medium: '16px', large: '20px', xlarge: '25px' };
@@ -131,27 +131,6 @@ export default function SubtitlesPage() {
             options={[['none', 'None'], ['shadow', 'Shadow'], ['translucent', 'Box'], ['solid', 'Solid']]}
           />
         </Row>
-        <Row label="Font" stacked description="Import a TTF or OTF for this device. Reopen the player to use it.">
-          <div className="flex flex-wrap items-center gap-2">
-            <Dropdown ariaLabel="Subtitle font" className="max-w-48" value={style.customFont ? 'custom:' + style.customFont : style.font}
-              options={[{ value: 'sans', label: 'Sans' }, { value: 'serif', label: 'Serif' }, { value: 'mono', label: 'Mono' },
-                ...fonts.map(label => ({ value: 'custom:' + label, label }))]}
-              onChange={value => set(value.startsWith('custom:') ? { customFont: value.slice(7) } :
-                { customFont: undefined, font: value as SubtitleStyle['font'] })} />
-            <button type="button" disabled={busy} className={BTN} onClick={() => void changeFont(false)}>Import font</button>
-            {style.customFont && <button type="button" disabled={busy} className={BTN} onClick={() => void changeFont(true)}>Remove</button>}
-          </div>
-        </Row>
-        <Row label="Text style">
-          <button type="button" aria-pressed={!!style.bold} className={BTN + ' font-bold aria-pressed:bg-white/20'} onClick={() => set({ bold: !style.bold })}>Bold</button>
-          <button type="button" aria-pressed={!!style.italic} className={BTN + ' italic aria-pressed:bg-white/20'} onClick={() => set({ italic: !style.italic })}>Italic</button>
-        </Row>
-        <Row label="Position">
-          <Segmented value={style.position ?? 'normal'} onChange={position => set({ position })} options={[['low', 'Low'], ['normal', 'Default'], ['high', 'High']]} />
-        </Row>
-        {IS_MAC && <ToggleRow label="Classic subtitle overlay"
-          description="Draw subtitles separately from the picture. Turn off if letters look clipped."
-          checked={!!style.classicOverlay} onChange={classicOverlay => set({ classicOverlay })} />}
       </Group>
 
       <AutoDownloads />
@@ -177,6 +156,31 @@ export default function SubtitlesPage() {
           )}
         </Row>
       </Group>
+      <Advanced label="Fonts, styling and position">
+        <Group title="Text subtitles">
+          <Row label="Font" stacked description="Import a TTF or OTF for this device. Reopen the player to use it.">
+            <div className="flex flex-wrap items-center gap-2">
+              <Dropdown ariaLabel="Subtitle font" className="max-w-48" value={style.customFont ? 'custom:' + style.customFont : style.font}
+                options={[{ value: 'sans', label: 'Sans' }, { value: 'serif', label: 'Serif' }, { value: 'mono', label: 'Mono' },
+                  ...fonts.map(label => ({ value: 'custom:' + label, label }))]}
+                onChange={value => set(value.startsWith('custom:') ? { customFont: value.slice(7) } :
+                  { customFont: undefined, font: value as SubtitleStyle['font'] })} />
+              <button type="button" disabled={busy} className={BTN} onClick={() => void changeFont(false)}>Import font</button>
+              {style.customFont && <button type="button" disabled={busy} className={BTN} onClick={() => void changeFont(true)}>Remove</button>}
+            </div>
+          </Row>
+          <Row label="Text style">
+            <button type="button" aria-pressed={!!style.bold} className={BTN + ' font-bold aria-pressed:bg-white/20'} onClick={() => set({ bold: !style.bold })}>Bold</button>
+            <button type="button" aria-pressed={!!style.italic} className={BTN + ' italic aria-pressed:bg-white/20'} onClick={() => set({ italic: !style.italic })}>Italic</button>
+          </Row>
+          <Row label="Position">
+            <Segmented value={style.position ?? 'normal'} onChange={position => set({ position })} options={[['low', 'Low'], ['normal', 'Default'], ['high', 'High']]} />
+          </Row>
+          {IS_MAC && <ToggleRow label="Classic subtitle overlay"
+            description="Draw subtitles separately from the picture. Turn off if letters look clipped."
+            checked={!!style.classicOverlay} onChange={classicOverlay => set({ classicOverlay })} />}
+        </Group>
+      </Advanced>
     </Page>
   );
 }

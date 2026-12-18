@@ -5,7 +5,7 @@ import { runMusicScan, useMusicScan } from '../../services/music';
 import { loadMusicLibrary } from '../../music/actions';
 import { useMusicPlayer } from '../../music/player';
 import { FolderList } from '../common/SetupControls';
-import { Block, BTN, BTN_PRIMARY, Group, INPUT, NumberField, Page, Row, Segmented, StatusText, ToggleRow } from './ui';
+import { Advanced, Block, BTN, BTN_PRIMARY, Group, INPUT, NumberField, Page, Row, Segmented, StatusText, ToggleRow } from './ui';
 import Dropdown from '../common/Dropdown';
 import { connectSoulseek, disconnectSoulseek, initMusicDownloads, useMusicDownloads } from '../../services/musicDownloads';
 import { errorMessage } from '../../lib/errors';
@@ -68,19 +68,14 @@ export default function MusicPage() {
             <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} /> Scan now
           </button>
         </Row>
-        <Row label="Match all songs again" description="Reads every song's tags, cover and lyrics again and regroups albums and artists. Plays, favourites and playlists are kept.">
-          <button onClick={() => void runMusicScan({ force: true })} disabled={scanning || !settings.music_directories.length} className={BTN}>
-            <DatabaseZap className="h-4 w-4" /> Rematch
-          </button>
-        </Row>
-        <Row label="Open Music" description="Albums, artists, songs and playlists.">
+        <Row label="Open Music">
           <button onClick={() => closeSettingsAnd(() => useLibraryStore.getState().setView('music'))} className={BTN}>
             <Music className="h-4 w-4" /> Open
           </button>
         </Row>
       </Group>
 
-      <SoulseekSettings />
+      <SoulseekSettings scanning={scanning} />
 
       <Group title="Lyrics">
         <ToggleRow
@@ -95,7 +90,7 @@ export default function MusicPage() {
 }
 
 /** The Soulseek account Browse → Music downloads albums with, and how it downloads. */
-function SoulseekSettings() {
+function SoulseekSettings({ scanning }: { scanning: boolean }) {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const status = useMusicDownloads((s) => s.status);
@@ -132,54 +127,67 @@ function SoulseekSettings() {
   const folders = settings.music_directories.map((d) => ({ value: d, label: d }));
   const tone = status.state === 'online' ? 'good' : status.state === 'error' ? 'bad' : 'muted';
   return (
-    <Group
-      title="Downloads · Soulseek"
-      description="Browse → Music downloads from the Soulseek network. An account is made for you the first time you download; to use one of your own, enter it here."
-      footer="The account is kept in your system's keychain. Soulseek creates an account the first time a new name signs in, and has no password reset. Only audio files (FLAC, MP3, M4A, Ogg, Opus) are downloaded, every track is checked against the album's tracklist, and albums are tagged with the store's album details."
-    >
-      <Row label="Account" description={<StatusText tone={tone}>{status.state === 'online' ? `Connected as ${status.username}` : status.state === 'connecting' ? 'Connecting…' : status.state === 'error' ? status.message : settings.soulseek_username ? 'Not connected (connects when you download)' : 'Made for you at your first download'}</StatusText>} stacked>
-        <div className="flex flex-wrap gap-2">
-          <input className={`${INPUT} w-48`} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" aria-label="Soulseek username" autoComplete="off" spellCheck={false} maxLength={30} />
-          <input className={`${INPUT} w-48`} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Soulseek password" autoComplete="off" />
-          {dirty ? (
-            <button className={BTN_PRIMARY} disabled={busy} onClick={() => void saveAndConnect()}>
-              <LogIn className="h-4 w-4" /> Save and sign in
-            </button>
-          ) : status.state === 'online' ? (
-            <button className={BTN} onClick={() => void disconnectSoulseek()}>
-              <LogOut className="h-4 w-4" /> Disconnect
-            </button>
-          ) : (
-            settings.soulseek_username && (
-              <button className={BTN} disabled={busy || status.state === 'connecting'} onClick={() => void saveAndConnect()}>
-                <LogIn className="h-4 w-4" /> Connect
-              </button>
-            )
-          )}
-        </div>
-        {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
-      </Row>
-      <Row label="Quality" description="What the Download button takes by default (each album can pick its own).">
-        <Segmented<MusicQuality>
-          value={settings.soulseek_quality}
-          onChange={(soulseek_quality) => void updateSettings({ soulseek_quality })}
-          options={[['lossless', 'FLAC'], ['mp3', 'MP3'], ['any', 'Best']]}
-        />
-      </Row>
-      {folders.length > 1 && (
-        <Row label="Download into" description="Albums are filed here as Artist / Album (Year).">
-          <Dropdown value={settings.music_download_dir && settings.music_directories.includes(settings.music_download_dir) ? settings.music_download_dir : folders[0].value} options={folders} onChange={(music_download_dir) => void updateSettings({ music_download_dir })} ariaLabel="Download folder" align="right" />
+    <>
+      <Group title="Downloads">
+        <Row label="Quality">
+          <Segmented<MusicQuality>
+            value={settings.soulseek_quality}
+            onChange={(soulseek_quality) => void updateSettings({ soulseek_quality })}
+            options={[['lossless', 'FLAC'], ['mp3', 'MP3'], ['any', 'Best']]}
+          />
         </Row>
-      )}
-      <ToggleRow
-        label="Share my music folders"
-        description="Lets other Soulseek users download from your music folders, as the network expects. Off: you only download (some users may make you wait longer)."
-        checked={settings.soulseek_share}
-        onChange={(soulseek_share) => void updateSettings({ soulseek_share })}
-      />
-      <Row label="Listening port" description="Other users connect to you here; TruongFlix opens it on your router by itself while you’re signed in. 0 turns listening off.">
-        <NumberField value={settings.soulseek_port} min={0} max={65535} empty={2234} label="Soulseek listening port" className={`${INPUT} w-24 text-right tabular-nums`} onCommit={(soulseek_port) => void reconnectAfter({ soulseek_port })} />
-      </Row>
-    </Group>
+        {folders.length > 1 && (
+          <Row label="Download into" description="Albums are filed here as Artist / Album (Year).">
+            <Dropdown value={settings.music_download_dir && settings.music_directories.includes(settings.music_download_dir) ? settings.music_download_dir : folders[0].value} options={folders} onChange={(music_download_dir) => void updateSettings({ music_download_dir })} ariaLabel="Download folder" align="right" />
+          </Row>
+        )}
+        <ToggleRow
+          label="Share my music folders"
+          description="Allow Soulseek users to download files from your music folders."
+          checked={settings.soulseek_share}
+          onChange={(soulseek_share) => void updateSettings({ soulseek_share })}
+        />
+      </Group>
+      <Advanced label="Soulseek account, connection and matching">
+        <Group
+          title="Downloads · Soulseek"
+          description="An account is created on your first download. You can also sign in here."
+          footer="Your system keychain stores the account. Soulseek has no password reset."
+        >
+          <Row label="Account" description={<StatusText tone={tone}>{status.state === 'online' ? `Connected as ${status.username}` : status.state === 'connecting' ? 'Connecting…' : status.state === 'error' ? status.message : settings.soulseek_username ? 'Not connected (connects when you download)' : 'Made for you at your first download'}</StatusText>} stacked>
+            <div className="flex flex-wrap gap-2">
+              <input className={`${INPUT} w-48`} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" aria-label="Soulseek username" autoComplete="off" spellCheck={false} maxLength={30} />
+              <input className={`${INPUT} w-48`} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Soulseek password" autoComplete="off" />
+              {dirty ? (
+                <button className={BTN_PRIMARY} disabled={busy} onClick={() => void saveAndConnect()}>
+                  <LogIn className="h-4 w-4" /> Save and sign in
+                </button>
+              ) : status.state === 'online' ? (
+                <button className={BTN} onClick={() => void disconnectSoulseek()}>
+                  <LogOut className="h-4 w-4" /> Disconnect
+                </button>
+              ) : (
+                settings.soulseek_username && (
+                  <button className={BTN} disabled={busy || status.state === 'connecting'} onClick={() => void saveAndConnect()}>
+                    <LogIn className="h-4 w-4" /> Connect
+                  </button>
+                )
+              )}
+            </div>
+            {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
+          </Row>
+          <Row label="Listening port" description="Other users connect to you here; TruongFlix opens it on your router by itself while you’re signed in. 0 turns listening off.">
+            <NumberField value={settings.soulseek_port} min={0} max={65535} empty={2234} label="Soulseek listening port" className={`${INPUT} w-24 text-right tabular-nums`} onCommit={(soulseek_port) => void reconnectAfter({ soulseek_port })} />
+          </Row>
+        </Group>
+        <Group title="Metadata">
+          <Row label="Match all songs again" description="Reads every song's tags, cover and lyrics again and regroups albums and artists. Plays, favourites and playlists are kept.">
+            <button onClick={() => void runMusicScan({ force: true })} disabled={scanning || !settings.music_directories.length} className={BTN}>
+              <DatabaseZap className="h-4 w-4" /> Rematch
+            </button>
+          </Row>
+        </Group>
+      </Advanced>
+    </>
   );
 }

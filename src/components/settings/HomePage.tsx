@@ -22,7 +22,7 @@ export default function HomePage() {
         />
       </Group>
       <Group
-        title="TV mode"
+        title="Navigation"
         footer="Arrows or D-pad move · Enter/A select · Esc/Backspace/B back · X My List · Y search · LB/RB switch sections. In the player: ←/→ seek 10 s, ↑/↓ volume, A or Start play/pause, triggers seek."
       >
         <Row
@@ -39,7 +39,6 @@ export default function HomePage() {
       <Group title="Startup">
         <ToggleRow
           label="Launch animation"
-          description="Press any key to skip."
           checked={settings.launch_intro}
           onChange={(v) => void updateSettings({ launch_intro: v })}
         />

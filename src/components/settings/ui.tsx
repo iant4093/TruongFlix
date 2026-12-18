@@ -49,7 +49,7 @@ export function Row({
   stacked?: boolean;
 }) {
   return (
-    <div data-setting="" className={`px-4 py-3.5 ${stacked ? 'space-y-3' : 'flex items-center gap-4'}`}>
+    <div data-setting={typeof label === 'string' ? label : ''} className={`px-4 py-3.5 ${stacked ? 'space-y-3' : 'flex items-center gap-4'}`}>
       <div className="min-w-0 flex-1">
         <div className="text-sm font-semibold">{label}</div>
         {description && <div className="mt-0.5 text-xs leading-relaxed text-nf-muted">{description}</div>}

@@ -78,32 +78,33 @@ export default function LibraryPage() {
             </div>
           ))}
         </Block>
-        <Row label="Scan for changes" description="Finds new, changed and removed files, music included. Usually automatic (see below).">
+        <Row label="Scan for changes" description="Includes music folders.">
           <button onClick={() => runScan()} disabled={scanning} className={BTN_PRIMARY}>
             <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} /> Scan now
           </button>
         </Row>
-        <Row label="Refresh all metadata" description="Downloads artwork and details again for every title.">
-          <button onClick={() => runScan({ force: true })} disabled={scanning} className={BTN}>
-            <DatabaseZap className="h-4 w-4" /> Refresh
-          </button>
-        </Row>
         <ToggleRow
           label="Watch folders for changes"
-          description="New downloads, deletions and renames show up a few seconds after they happen, in Music too."
+          description="Keep your library up to date automatically."
           checked={settings.watch_folders}
           onChange={(v) => void updateSettings({ watch_folders: v })}
         />
-        <ToggleRow
-          label="Organize loose files into folders"
-          description="Videos sitting directly in a media folder are moved into their own folder, along with their subtitles."
-          checked={settings.organize_loose_files}
-          onChange={(v) => void updateSettings({ organize_loose_files: v })}
-        />
       </Group>
 
-      <Advanced label="Library health, renaming and reset">
+      <Advanced label="Maintenance and organization">
         <Group title="Tools">
+          <Row label="Refresh all metadata" description="Downloads artwork and details again for every title.">
+            <button onClick={() => runScan({ force: true })} disabled={scanning} className={BTN}>
+              <DatabaseZap className="h-4 w-4" /> Refresh
+            </button>
+          </Row>
+          <ToggleRow
+            label="Organize loose files into folders"
+            description="Videos sitting directly in a media folder are moved into their own folder, along with their subtitles."
+            checked={settings.organize_loose_files}
+            onChange={(v) => void updateSettings({ organize_loose_files: v })}
+          />
+
           <Row label="Library health" description="Disk use, duplicate copies, broken or incomplete files, upgrade candidates and missing subtitles.">
             <button onClick={() => closeSettingsAnd(() => useLibraryStore.getState().setOverlay('health'))} className={BTN}>
               <HeartPulse className="h-4 w-4" /> Open

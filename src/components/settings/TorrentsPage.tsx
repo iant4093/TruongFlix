@@ -483,11 +483,8 @@ export default function TorrentsPage() {
       {sourceOpen && <SourceSettings onClose={() => setSourceOpen(false)} />}
 
       {/* 2. Seeding, Stream Cache & Default Folders */}
-      <Group
-        title="Downloads, stream cache & seeding"
-        description="Choose how new torrents behave, how long temporary streams stay cached, and whether to seed after completion."
-      >
-        <Row label="Default mode when opening torrents" description="Stream prioritizes pieces sequentially with an expiration timer; Download saves permanently.">
+      <Group title="Downloads">
+        <Row label="Default mode when opening torrents" description="Streams are temporary. Downloads are kept.">
           <Segmented<TorrentMode>
             value={settings.torrent_default_mode}
             options={[
@@ -500,62 +497,10 @@ export default function TorrentsPage() {
 
         <ToggleRow
           label="Remove torrent after download completes (stop seeding)"
-          description="Automatically removes finished downloads from the BitTorrent session so seeding stops, while keeping all downloaded video files in your library."
+          description="Stops sharing when complete. Files stay in your library."
           checked={settings.torrent_delete_after_complete}
           onChange={(v) => void update({ torrent_delete_after_complete: v })}
         />
-
-        <Row label="Automatically clear torrent history" description="Age is counted from download completion, and tasks stay while seeding or playing. Library files are kept; temporary streams follow their cache timer.">
-          <Dropdown
-            value={settings.torrent_history_days}
-            options={[[0, 'Never'], [1, 'After 1 day'], [7, 'After 7 days'], [30, 'After 30 days'], [90, 'After 90 days']].map(([value, label]) => ({ value: Number(value), label: String(label) }))}
-            onChange={(v) => void update({ torrent_history_days: v })}
-            ariaLabel="Automatically clear torrent history"
-            align="right"
-          />
-        </Row>
-
-        <Row
-          label="Stream cache retention"
-          description="How long streamed titles stay in your library before being automatically cleared (shown as a countdown on posters and info pages)."
-        >
-          <Segmented<number>
-            value={settings.torrent_stream_cache_hours}
-            options={CACHE_OPTIONS}
-            onChange={(v) => void update({ torrent_stream_cache_hours: v })}
-          />
-          <div className="flex items-center gap-1.5">
-            <NumberField value={settings.torrent_stream_cache_hours} min={1} max={8760} label="Stream cache hours" onCommit={(n) => void update({ torrent_stream_cache_hours: n })} className={`${INPUT} w-20 text-right tabular-nums`} />
-            <span className="text-xs text-nf-muted">hr</span>
-          </div>
-        </Row>
-
-        <Row
-          label="Maximum share ratio"
-          description="Upload ÷ download. Use 0 for unlimited."
-        >
-          <Segmented<number>
-            value={settings.torrent_seed_ratio_limit}
-            options={RATIO_OPTIONS}
-            onChange={(v) => void update({ torrent_seed_ratio_limit: v })}
-          />
-          <NumberField value={settings.torrent_seed_ratio_limit} min={0} max={100} step={0.1} integer={false} label="Max share ratio" onCommit={(n) => void update({ torrent_seed_ratio_limit: n })} className={`${INPUT} w-20 text-right tabular-nums`} />
-        </Row>
-
-        <Row
-          label="Maximum seeding time"
-          description="Minutes after completion. Use 0 for unlimited."
-        >
-          <Segmented<number>
-            value={settings.torrent_seed_time_mins}
-            options={SEED_TIME_OPTIONS}
-            onChange={(v) => void update({ torrent_seed_time_mins: v })}
-          />
-          <div className="flex items-center gap-1.5">
-            <NumberField value={settings.torrent_seed_time_mins} min={0} max={525600} label="Max seeding minutes" onCommit={(n) => void update({ torrent_seed_time_mins: n })} className={`${INPUT} w-20 text-right tabular-nums`} />
-            <span className="text-xs text-nf-muted">min</span>
-          </div>
-        </Row>
 
         <Row
           label="Default movies library folder"
@@ -584,51 +529,106 @@ export default function TorrentsPage() {
         </Row>
       </Group>
 
-      {/* 3. Speed Limits & Connection (qBittorrent-level control) */}
-      <Group
-        title="Speed limits"
-        description="Speed limits apply to all torrents. Use 0 for unlimited."
-      >
-        <Row
-          label="Global download rate limit"
+      <Advanced label="History, cache, seeding and network">
+        <Group title="History and seeding">
+          <Row label="Automatically clear torrent history" description="Keeps library files and active transfers.">
+            <Dropdown
+              value={settings.torrent_history_days}
+              options={[[0, 'Never'], [1, 'After 1 day'], [7, 'After 7 days'], [30, 'After 30 days'], [90, 'After 90 days']].map(([value, label]) => ({ value: Number(value), label: String(label) }))}
+              onChange={(v) => void update({ torrent_history_days: v })}
+              ariaLabel="Automatically clear torrent history"
+              align="right"
+            />
+          </Row>
+
+          <Row
+            label="Stream cache retention"
+            description="How long streamed titles stay in your library before being automatically cleared (shown as a countdown on posters and info pages)."
+          >
+            <Segmented<number>
+              value={settings.torrent_stream_cache_hours}
+              options={CACHE_OPTIONS}
+              onChange={(v) => void update({ torrent_stream_cache_hours: v })}
+            />
+            <div className="flex items-center gap-1.5">
+              <NumberField value={settings.torrent_stream_cache_hours} min={1} max={8760} label="Stream cache hours" onCommit={(n) => void update({ torrent_stream_cache_hours: n })} className={`${INPUT} w-20 text-right tabular-nums`} />
+              <span className="text-xs text-nf-muted">hr</span>
+            </div>
+          </Row>
+
+          <Row
+            label="Maximum share ratio"
+            description="Upload ÷ download. Use 0 for unlimited."
+          >
+            <Segmented<number>
+              value={settings.torrent_seed_ratio_limit}
+              options={RATIO_OPTIONS}
+              onChange={(v) => void update({ torrent_seed_ratio_limit: v })}
+            />
+            <NumberField value={settings.torrent_seed_ratio_limit} min={0} max={100} step={0.1} integer={false} label="Max share ratio" onCommit={(n) => void update({ torrent_seed_ratio_limit: n })} className={`${INPUT} w-20 text-right tabular-nums`} />
+          </Row>
+
+          <Row
+            label="Maximum seeding time"
+            description="Minutes after completion. Use 0 for unlimited."
+          >
+            <Segmented<number>
+              value={settings.torrent_seed_time_mins}
+              options={SEED_TIME_OPTIONS}
+              onChange={(v) => void update({ torrent_seed_time_mins: v })}
+            />
+            <div className="flex items-center gap-1.5">
+              <NumberField value={settings.torrent_seed_time_mins} min={0} max={525600} label="Max seeding minutes" onCommit={(n) => void update({ torrent_seed_time_mins: n })} className={`${INPUT} w-20 text-right tabular-nums`} />
+              <span className="text-xs text-nf-muted">min</span>
+            </div>
+          </Row>
+
+        </Group>
+        {/* 3. Speed Limits & Connection (qBittorrent-level control) */}
+        <Group
+          title="Speed limits"
+          description="Speed limits apply to all torrents. Use 0 for unlimited."
         >
-          <Segmented<number>
-            value={settings.torrent_max_download_kbps}
-            options={[
-              [0, 'Unlimited'],
-              [5120, '5 MB/s'],
-              [20480, '20 MB/s'],
-            ]}
-            onChange={(v) => void update({ torrent_max_download_kbps: v })}
-          />
-          <div className="flex items-center gap-1.5">
-            <NumberField value={settings.torrent_max_download_kbps} min={0} step={100} label="Download rate limit KB/s" onCommit={(n) => void update({ torrent_max_download_kbps: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
-            <span className="text-xs text-nf-muted">KB/s</span>
-          </div>
-        </Row>
+          <Row
+            label="Global download rate limit"
+          >
+            <Segmented<number>
+              value={settings.torrent_max_download_kbps}
+              options={[
+                [0, 'Unlimited'],
+                [5120, '5 MB/s'],
+                [20480, '20 MB/s'],
+              ]}
+              onChange={(v) => void update({ torrent_max_download_kbps: v })}
+            />
+            <div className="flex items-center gap-1.5">
+              <NumberField value={settings.torrent_max_download_kbps} min={0} step={100} label="Download rate limit KB/s" onCommit={(n) => void update({ torrent_max_download_kbps: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
+              <span className="text-xs text-nf-muted">KB/s</span>
+            </div>
+          </Row>
 
-        <Row
-          label="Global upload rate limit"
-        >
-          <Segmented<number>
-            value={settings.torrent_max_upload_kbps}
-            options={[
-              [0, 'Unlimited'],
-              [512, '512 KB/s'],
-              [2048, '2 MB/s'],
-              [10240, '10 MB/s'],
-            ]}
-            onChange={(v) => void update({ torrent_max_upload_kbps: v })}
-          />
-          <div className="flex items-center gap-1.5">
-            <NumberField value={settings.torrent_max_upload_kbps} min={0} step={100} label="Upload rate limit KB/s" onCommit={(n) => void update({ torrent_max_upload_kbps: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
-            <span className="text-xs text-nf-muted">KB/s</span>
-          </div>
-        </Row>
+          <Row
+            label="Global upload rate limit"
+          >
+            <Segmented<number>
+              value={settings.torrent_max_upload_kbps}
+              options={[
+                [0, 'Unlimited'],
+                [512, '512 KB/s'],
+                [2048, '2 MB/s'],
+                [10240, '10 MB/s'],
+              ]}
+              onChange={(v) => void update({ torrent_max_upload_kbps: v })}
+            />
+            <div className="flex items-center gap-1.5">
+              <NumberField value={settings.torrent_max_upload_kbps} min={0} step={100} label="Upload rate limit KB/s" onCommit={(n) => void update({ torrent_max_upload_kbps: n })} className={`${INPUT} w-24 text-right tabular-nums`} />
+              <span className="text-xs text-nf-muted">KB/s</span>
+            </div>
+          </Row>
 
-      </Group>
+        </Group>
 
-      <Advanced label="Network, peer discovery and system integration">
+
         <Group title="Peer connections">
           <Row
             label="Incoming listening port"

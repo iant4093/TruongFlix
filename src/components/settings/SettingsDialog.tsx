@@ -58,8 +58,10 @@ export default function SettingsDialog() {
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollTop = 0;
     if (!target || query || !scroller.current) return;
-    const match = [...scroller.current.querySelectorAll<HTMLElement>('[data-setting], h3, h2')].find(el =>
-      el.textContent?.toLowerCase().includes(target.toLowerCase()));
+    const entries = [...scroller.current.querySelectorAll<HTMLElement>('[data-setting], h3, h2')];
+    const label = target.toLowerCase();
+    const match = entries.find(el => el.dataset.setting?.toLowerCase() === label)
+      ?? entries.find(el => el.textContent?.toLowerCase().includes(label));
     if (!match) return;
     const advanced = match.closest('details');
     if (advanced) advanced.open = true;

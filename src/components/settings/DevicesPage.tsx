@@ -12,7 +12,7 @@ import {
 } from '../../services/tailscale';
 import { IS_MAC } from '../../lib/platform';
 import { errorMessage } from '../../lib/errors';
-import { Block, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, Switch, ToggleRow } from './ui';
+import { Advanced, Block, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, Switch, ToggleRow } from './ui';
 
 
 function Qr({ text }: { text: string }) {
@@ -98,11 +98,11 @@ export default function DevicesPage() {
     <Page title="Devices">
       <Group
         title="Watch in a browser"
-        footer="Works on your home network, and away from home through Tailscale. Connections from the internet are always refused. Anyone you give the code to can watch; profiles with a PIN still ask for it, and kids’ ratings and limits still apply. Five wrong codes block a device for 15 minutes, and twenty in an hour pause sign-in until you make a new code."
+        footer="Anyone with the code can watch. Profile PINs and age limits still apply. Use Tailscale for access away from home."
       >
         <ToggleRow
           label="Browser access"
-          description="Open your library in Safari, Chrome or any browser on the same network. Files your browser can’t play are converted on the fly."
+          description="Watch on other devices on your network."
           checked={settings.remote_access}
           onChange={(v) => void updateSettings({ remote_access: v })}
         />
@@ -156,23 +156,8 @@ export default function DevicesPage() {
                 <RefreshCw className="h-4 w-4" /> New code
               </button>
             </Row>
-            <Row label="Port" description={error ? <StatusText tone="bad">{error}</StatusText> : 'Change it only if another app already uses this one.'}>
-              <input
-                value={port}
-                disabled={savingPort}
-                onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
-                onBlur={() => void savePort()}
-                className={`${INPUT} w-24 text-center font-mono`}
-              />
-            </Row>
           </>
         )}
-        <Row
-          label="Video conversion"
-          description={encoderErr ? <StatusText tone="bad">{encoderErr}</StatusText> : 'Used when a browser or TV can’t play the original file as-is.'}
-        >
-          <span className="text-sm text-nf-secondary">{encoder ? encoderLabel(encoder) : encoderErr ? 'Unavailable' : 'Checking…'}</span>
-        </Row>
       </Group>
       {settings.remote_access && info && <SignedInBrowsers />}
       {settings.remote_access && info && <AwayFromHome port={info.port} onStatus={setTailscale} />}
@@ -185,6 +170,27 @@ export default function DevicesPage() {
         />
       </Group>
       <CastDevices />
+      <Advanced label="Server port and video conversion">
+        <Group title="Server">
+          {settings.remote_access && (
+            <Row label="Port" description={error ? <StatusText tone="bad">{error}</StatusText> : 'Change it only if another app already uses this one.'}>
+              <input
+                value={port}
+                disabled={savingPort}
+                onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                onBlur={() => void savePort()}
+                className={`${INPUT} w-24 text-center font-mono`}
+              />
+            </Row>
+          )}
+          <Row
+            label="Video conversion"
+            description={encoderErr ? <StatusText tone="bad">{encoderErr}</StatusText> : 'Used when a browser or TV can’t play the original file as-is.'}
+          >
+            <span className="text-sm text-nf-secondary">{encoder ? encoderLabel(encoder) : encoderErr ? 'Unavailable' : 'Checking…'}</span>
+          </Row>
+        </Group>
+      </Advanced>
     </Page>
   );
 }

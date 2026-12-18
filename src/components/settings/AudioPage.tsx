@@ -21,7 +21,7 @@ export default function AudioPage() {
   return (
     <Page title="Audio">
       <Group title="Output">
-        <Row label="Speaker" description="“System default” follows your computer’s sound output, e.g. switching to AirPods when they connect.">
+        <Row label="Speaker">
           <Dropdown
             value={settings.audio_device || 'auto'}
             onChange={(v) => void setAudioDevice(v)}
@@ -33,17 +33,33 @@ export default function AudioPage() {
             className="min-w-[220px]"
           />
         </Row>
-        <ToggleRow
-          label="Receiver passthrough"
-          description={`Sends Dolby Digital, Dolby TrueHD/Atmos and DTS untouched to an AV receiver or soundbar (HDMI or optical). Volume, night mode and dialogue boost are then handled by the receiver.${
-            IS_MAC ? ' On a Mac this takes exclusive use of the speaker while playing.' : ''
-          }`}
-          checked={settings.audio_passthrough}
-          onChange={(v) => void setPassthrough(v)}
-        />
       </Group>
 
-      <Advanced label="Speaker timing">
+      <Group title="Sound">
+        <ToggleRow
+          label="Dialogue boost"
+          description="Lifts the centre channel on surround tracks (or speech frequencies on stereo) so voices are easier to follow."
+          checked={settings.audio_dialogue}
+          onChange={(v) => void updateSettings({ audio_dialogue: v })}
+        />
+        <ToggleRow
+          label="Night mode"
+          description="Evens out loudness: quiet dialogue gets louder and explosions get softer."
+          checked={settings.audio_night}
+          onChange={(v) => void updateSettings({ audio_night: v })}
+        />
+      </Group>
+      <Advanced label="Receiver and speaker timing">
+        <Group title="Home theater">
+          <ToggleRow
+            label="Receiver passthrough"
+            description={`Sends Dolby Digital, Dolby TrueHD/Atmos and DTS untouched to an AV receiver or soundbar (HDMI or optical). Volume, night mode and dialogue boost are then handled by the receiver.${
+              IS_MAC ? ' On a Mac this takes exclusive use of the speaker while playing.' : ''
+            }`}
+            checked={settings.audio_passthrough}
+            onChange={(v) => void setPassthrough(v)}
+          />
+        </Group>
         <Group
           title="Audio timing per speaker"
           footer="Adjust it while watching (Audio & Subtitles › Audio timing). Each speaker keeps its own value, which helps with Bluetooth lag."
@@ -73,20 +89,6 @@ export default function AudioPage() {
           )}
         </Group>
       </Advanced>
-      <Group title="Sound">
-        <ToggleRow
-          label="Dialogue boost"
-          description="Lifts the centre channel on surround tracks (or speech frequencies on stereo) so voices are easier to follow."
-          checked={settings.audio_dialogue}
-          onChange={(v) => void updateSettings({ audio_dialogue: v })}
-        />
-        <ToggleRow
-          label="Night mode"
-          description="Evens out loudness: quiet dialogue gets louder and explosions get softer."
-          checked={settings.audio_night}
-          onChange={(v) => void updateSettings({ audio_night: v })}
-        />
-      </Group>
     </Page>
   );
 }

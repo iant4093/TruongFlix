@@ -6,7 +6,7 @@ import { engineStatus } from '../../services/player';
 import { startBackgroundAnalysis } from '../../services/enrich';
 import Dropdown from '../common/Dropdown';
 import { VlcSetup } from '../common/SetupControls';
-import { Block, BTN, Group, Page, Row, StatusText, ToggleRow } from './ui';
+import { Advanced, Block, BTN, Group, Page, Row, StatusText, ToggleRow } from './ui';
 import Spinner from '../common/Spinner';
 
 export default function PlaybackPage() {
@@ -29,7 +29,7 @@ export default function PlaybackPage() {
               'Checking the built-in player…'
             ) : status.available ? (
               <span className="flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-nf-green" /> Built-in player ready · mpv {mpv} · FFmpeg {ffmpeg}
+                <CheckCircle2 className="h-3.5 w-3.5 text-nf-green" /> Built-in player ready
               </span>
             ) : (
               <StatusText tone="warn">Built-in player unavailable: {status.reason} VLC is used instead.</StatusText>
@@ -47,31 +47,16 @@ export default function PlaybackPage() {
             className="min-w-[200px]"
           />
         </Row>
-        <Row label="VLC" description="Used when VLC is chosen above, for “Open in VLC” in the player, and if the built-in player can’t start." stacked>
-          <VlcSetup value={settings.vlc_executable_path} onChange={(p) => void updateSettings({ vlc_executable_path: p })} />
-        </Row>
       </Group>
 
-      <Group title="Skip intro">
-        <ToggleRow
-          label="Find intros automatically"
-          description="Uses chapter markers when a file has them, otherwise compares the opening minutes of a season’s episodes to find the theme song they share."
-          checked={settings.intro_detection}
-          onChange={async (v) => {
-            await updateSettings({ intro_detection: v });
-            if (v) void startBackgroundAnalysis();
-          }}
-        />
+      <Group title="Episodes">
         <ToggleRow
           label="Skip intros automatically"
-          description="Jumps past intros without pressing Skip Intro. Recaps still show a button."
+          description="Recaps still show a button."
           checked={settings.skip_intro_auto}
           onChange={(v) => void updateSettings({ skip_intro_auto: v })}
         />
-        <AnalysisStatus />
-      </Group>
 
-      <Group title="Between episodes">
         <Row label="Ask “Are you still watching?”" description="Pauses after several episodes play in a row without a key press, click or media button.">
           <Dropdown
             value={settings.still_watching_after}
@@ -94,6 +79,26 @@ export default function PlaybackPage() {
           onChange={(v) => void updateSettings({ pause_on_lock: v })}
         />
       </Group>
+      <Advanced label="Intro detection and player setup">
+        <Group title="Detection">
+          <ToggleRow
+            label="Find intros automatically"
+            description="Uses chapters or compares episodes to find shared intros."
+            checked={settings.intro_detection}
+            onChange={async (v) => {
+              await updateSettings({ intro_detection: v });
+              if (v) void startBackgroundAnalysis();
+            }}
+          />
+          <AnalysisStatus />
+        </Group>
+        <Group title="Player setup">
+          {status?.available && <Row label="Built-in player"><span className="text-sm text-nf-secondary">mpv {mpv} · FFmpeg {ffmpeg}</span></Row>}
+          <Row label="VLC" description="Also used if the built-in player can’t start." stacked>
+            <VlcSetup value={settings.vlc_executable_path} onChange={(p) => void updateSettings({ vlc_executable_path: p })} />
+          </Row>
+        </Group>
+      </Advanced>
     </Page>
   );
 }
