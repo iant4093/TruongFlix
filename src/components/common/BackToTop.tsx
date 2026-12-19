@@ -96,6 +96,7 @@ export default function BackToTop({ scroller = pageScroller }: { scroller?: () =
             key="back-to-top"
             ref={button}
             type="button"
+            data-nav-skip=""
             aria-label="Back to top"
             title="Back to top"
             onClick={toTop}

@@ -2,6 +2,7 @@ import { useLayoutEffect } from 'react';
 import { formatTime } from '../library';
 import { ListMusic, MessageSquareQuote, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
 import { next, previous, seek, setBarHidden, setFull, setPanel, toggle, toggleMute, useMusicPlayer } from '../player';
+import ScrollingText from './ScrollingText';
 import { Cover, PlayPauseIcon, RoundButton, useSeekDrag, VolumeSlider } from './ui';
 
 /** Space the bar takes at the bottom of the window; pages, toasts and the cast bar keep clear of it. */
@@ -53,7 +54,7 @@ function Progress({ seekable }: { seekable: boolean }) {
         e.stopPropagation();
         seek(Math.min(duration, Math.max(0, time + (e.key === 'ArrowRight' ? 5 : -5))));
       }}
-      className="group/seek absolute inset-x-3 bottom-0 h-4 cursor-pointer touch-none select-none outline-none"
+      className="group/seek absolute inset-x-3 bottom-0 h-4 rounded-full cursor-pointer touch-none select-none outline-none"
     >
       <div className={`absolute inset-x-0 bottom-1.5 rounded-full bg-white/15 transition-[height] duration-150 group-hover/seek:h-1.5 ${drag != null ? 'h-1.5' : 'h-1'}`}>
         <div className="h-full rounded-full bg-white/80" style={{ width: `${pct}%` }} />
@@ -95,11 +96,11 @@ export default function MiniBar({ compact = false, className = '' }: { compact?:
     <div data-music-bar="" className={`pointer-events-none fixed inset-x-0 bottom-0 z-[55] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${className}`}>
       <div className={`tfm-rise pointer-events-auto relative mx-auto flex max-w-5xl items-center gap-3 overflow-hidden rounded-2xl ${compact ? 'h-16' : 'h-[4.5rem] pb-2'} border border-white/10 bg-[#2a2a2c]/95 pl-2 pr-2 shadow-[0_10px_40px_rgba(0,0,0,0.6)] sm:pr-3`}>
         <Progress seekable={!compact} />
-        <button type="button" onClick={() => open(compact ? null : undefined)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Now playing: ${track.title} by ${track.artist}. Open the player`}>
+        <button data-music-open="" type="button" onClick={() => open(compact ? null : undefined)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left hover:bg-white/10" aria-label={`Now playing: ${track.title} by ${track.artist}. Open the player`}>
           <Cover art={track.art} className="h-12 w-12 shrink-0 shadow-md" rounded="rounded-lg" />
           <div key={track.id} className="tfm-fadein min-w-0">
-            <div className="truncate text-[15px] font-semibold">{track.title}</div>
-            <div className="truncate text-[13px] text-white/55">{track.artist}</div>
+            <ScrollingText text={track.title} className="text-[15px] font-semibold text-white" />
+            <div className="truncate text-[13px] text-white/80">{track.artist}</div>
           </div>
         </button>
         {!compact && (
@@ -116,7 +117,7 @@ export default function MiniBar({ compact = false, className = '' }: { compact?:
         {!compact && (
           <>
             <div className="ml-2 hidden items-center gap-2 text-white/60 md:flex">
-              <button type="button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute} className="hover:text-white">
+              <button type="button" aria-label={muted ? 'Unmute' : 'Mute'} data-mini-mute="" onClick={toggleMute} className="nf-circle-btn h-9 w-9">
                 {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
               <VolumeSlider className="w-24" />

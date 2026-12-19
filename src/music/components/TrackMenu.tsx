@@ -45,10 +45,10 @@ export function TrackPointMenu() {
 /** Finder on a Mac, File Explorer elsewhere (the desktop app only runs on the two). */
 const REVEAL_LABEL = typeof navigator !== 'undefined' && /Mac/.test(navigator.userAgent) ? 'Show in Finder' : 'Show in File Explorer';
 
-const ITEM = 'flex w-full items-center gap-3 px-4 py-2.5 text-left text-[15px] hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none sm:py-2 sm:text-sm';
+const ITEM = 'flex w-full rounded-lg items-center gap-3 px-4 py-2.5 text-left text-[15px] hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none sm:py-2 sm:text-sm';
 
 /** The "…" menu for a song: queue, playlists, favourite, go to album/artist. */
-export default function TrackMenu({ tracks, context, className = '', label = 'More', children }: { tracks: MusicTrack[]; context?: MenuContext; className?: string; label?: string; children?: ReactNode }) {
+export default function TrackMenu({ tracks, context, className = '', label = 'More', children, linksOnly, onBrowse }: { linksOnly?: boolean; onBrowse?: () => void; tracks: MusicTrack[]; context?: MenuContext; className?: string; label?: string; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const leaving = useLeaving(open, 280);
   const button = useRef<HTMLButtonElement>(null);
@@ -65,16 +65,16 @@ export default function TrackMenu({ tracks, context, className = '', label = 'Mo
           e.stopPropagation();
           setOpen((o) => !o);
         }}
-        className={`nf-circle-btn h-9 w-9 ${className}`}
+        className={linksOnly ? className : `nf-circle-btn h-9 w-9 ${className}`}
       >
         {children ?? <MoreHorizontal className="h-5 w-5" />}
       </button>
-      {leaving.shown && <Menu anchor={button.current} tracks={tracks} context={context} close={() => setOpen(false)} closing={leaving.closing} />}
+      {leaving.shown && <Menu linksOnly={linksOnly} onBrowse={onBrowse} anchor={button.current} tracks={tracks} context={context} close={() => setOpen(false)} closing={leaving.closing} />}
     </>
   );
 }
 
-function Menu({ anchor, point, tracks, context, close, closing = false }: { anchor: HTMLElement | null; point?: { x: number; y: number }; tracks: MusicTrack[]; context?: MenuContext; close: () => void; closing?: boolean }) {
+function Menu({ anchor, point, tracks, context, close, closing = false, linksOnly, onBrowse }: { linksOnly?: boolean; onBrowse?: () => void; anchor: HTMLElement | null; point?: { x: number; y: number }; tracks: MusicTrack[]; context?: MenuContext; close: () => void; closing?: boolean }) {
   const playlists = useMusicPlayer((s) => s.library?.playlists ?? []);
   const byId = useMusicPlayer((s) => s.byId);
   const api = useMusicPlayer((s) => s.api);
@@ -82,7 +82,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
   const pinned = useMusicPlayer((s) => !!pin && isPinned(s.library, pin.kind, pin.id));
   const [page, setPage] = useState<'main' | 'playlists'>('main');
   const stableClose = useCallback(close, [close]);
-  const ref = useDismiss(true, stableClose, anchor);
+  const ref = useDismiss(!closing, stableClose, anchor);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const sheet = typeof window !== 'undefined' && window.innerWidth < 640;
   const ids = tracks.map((t) => t.id);
@@ -99,8 +99,8 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
     }
     const r = anchor!.getBoundingClientRect();
     const top = r.bottom + 6 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6;
-    setPos({ top, left: Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) });
-  }, [anchor, point, sheet, page, ref]);
+    setPos({ top, left: Math.max(8, Math.min(window.innerWidth - w - 8, (linksOnly ? r.left : r.right - w))) });
+  }, [anchor, point, sheet, page, ref, linksOnly]);
 
   useLayoutEffect(() => {
     const menu = ref.current;
@@ -128,6 +128,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
   };
   const go = (route: Parameters<typeof openRoute>[0]) => run(() => {
     setFull(false);
+    onBrowse?.();
     openRoute(route);
   });
   const count = tracks.length === 1 ? 'song' : `${tracks.length} songs`;
@@ -137,7 +138,15 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
   const reveal = api?.revealMusic && target ? api.revealMusic : null;
   const remove = api?.deleteMusic && target ? api.deleteMusic : null;
 
-  const body =
+  const links = single && <>
+    <button role="menuitem" className={ITEM} onClick={go({ page: 'album', id: single.albumId })}>
+      <Disc3 className="h-4 w-4" /> Go to Album
+    </button>
+    <button role="menuitem" className={ITEM} onClick={go({ page: 'artist', id: single.artistId })}>
+      <MicVocal className="h-4 w-4" /> Go to Artist
+    </button>
+  </>;
+  const body = linksOnly ? links :
     page === 'main' ? (
       <>
         {single && (
@@ -190,12 +199,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
             <button role="menuitem" className={ITEM} onClick={run(() => toggleFavourite(single))}>
               <Heart className={`h-4 w-4 ${single.favourite ? 'fill-[#fa2d48] text-[#fa2d48]' : ''}`} /> {single.favourite ? 'Remove from Favourites' : 'Favourite'}
             </button>
-            <button role="menuitem" className={ITEM} onClick={go({ page: 'album', id: single.albumId })}>
-              <Disc3 className="h-4 w-4" /> Go to Album
-            </button>
-            <button role="menuitem" className={ITEM} onClick={go({ page: 'artist', id: single.albumArtistId === single.artistId ? single.albumArtistId : single.artistId })}>
-              <MicVocal className="h-4 w-4" /> Go to Artist
-            </button>
+            {links}
           </>
         )}
         {(reveal || remove) && target && (
@@ -263,7 +267,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
   return createPortal(
     sheet ? (
       <div className={`nf-fade fixed inset-0 z-[250] bg-black/50 ${leavingClass(closing)}`} onClick={(e) => e.stopPropagation()}>
-        <div ref={ref} role="menu" className="nf-sheet-up absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden rounded-2xl border border-white/10 bg-[#2c2c2e]/95 py-2 shadow-2xl backdrop-blur-xl">
+        <div ref={ref} aria-hidden={closing || undefined} role="menu" className="nf-sheet-up absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden rounded-2xl border border-white/10 bg-[#2c2c2e]/95 py-2 shadow-2xl backdrop-blur-xl">
           {body}
           <div className="mt-1 border-t border-white/10 px-2 pt-2">
             <button onClick={close} className="h-11 w-full rounded-xl text-[15px] font-semibold text-white/80 active:bg-white/10">
@@ -275,7 +279,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false }: { anch
     ) : (
       <div
         ref={ref}
-        role="menu"
+        role="menu" aria-hidden={closing || undefined}
         onClick={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.preventDefault()}
         className={`nf-pop-in fixed z-[250] w-60 overflow-hidden rounded-xl border border-white/10 bg-[#2c2c2e]/95 py-1.5 shadow-2xl backdrop-blur-xl ${leavingClass(closing)}`}

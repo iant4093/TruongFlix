@@ -81,7 +81,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
                 <Bookmark className={'h-3.5 w-3.5' + (saved ? ' fill-current' : '')} />{saved ? 'Saved' : 'Save album'}
               </button>}
               {onToggleArtist && (
-                <button className="ml-3 text-xs font-semibold text-white/65 hover:text-white" onClick={onToggleArtist}>
+                <button className="nf-btn-ghost ml-3 px-3 py-1 text-xs align-middle" onClick={onToggleArtist}>
                   {hidden ? 'Show artist in Browse' : 'Hide artist from Browse'}
                 </button>
               )}

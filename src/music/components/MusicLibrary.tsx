@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import Dropdown from '../../components/common/Dropdown';
+import { ensureVisible } from '../../lib/spatialNav';
 import SlidingPill from '../../components/common/SlidingPill';
 import { AlignLeft, ArrowDown, ArrowUp, ChevronLeft, Heart, ImagePlus, ListMusic, Music2, Pencil, Pin, Play, Plus, RotateCcw, Search, Shuffle, Trash2, X } from 'lucide-react';
 import { createPlaylist, deletePlaylist, loadMusicLibrary, moveInList, renamePlaylist, setPinned, setPlaylistCover, setPlaylistDescription, setPlaylistTracks, useMusicLoad } from '../actions';
@@ -53,12 +55,25 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
   const tab = 'id' in route ? null : route.page;
   // Pages slide in from the right when opened and from the left on Back; tabs and search fade.
   const stack = useMusicNav((s) => s.stack);
+  const page = useRef<HTMLDivElement>(null);
+  const origins = useRef(new Map<number, number>());
   const last = useRef({ depth, route });
   const prev = last.current;
   const motionClass = prev.route === route ? '' : depth > prev.depth ? 'tfm-push' : depth < prev.depth ? 'tfm-pop' : 'tfm-fade';
   useEffect(() => {
     last.current = { depth, route };
   }, [depth, route]);
+  useLayoutEffect(() => {
+    const container = page.current;
+    if (!container || depth === prev.depth || !document.documentElement.classList.contains('tv-focus')) return;
+    const index = depth < prev.depth ? origins.current.get(depth) : undefined;
+    const target = index != null ? container.querySelectorAll('button')[index] :
+      container.querySelector<HTMLElement>('[data-music-page] button:enabled:not([data-nav-skip])');
+    if (target) {
+      target.focus({ preventScroll: true });
+      ensureVisible(target);
+    }
+  }, [depth, prev.depth]);
   const pageKey = query.trim() ? 'search' : `${stack.length}:${JSON.stringify(route)}`;
   const body = !library ? (
     <div className="py-24 text-center text-white/50">{error ? `Couldn’t load your music: ${error}` : 'Loading your music…'}</div>
@@ -71,7 +86,17 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
   );
 
   return (
-    <div className={phone ? `min-h-[100dvh] ${hasTrack ? 'pb-36' : 'pb-16'}` : `min-h-screen px-[4%] pt-24 ${hasTrack ? 'pb-36' : 'pb-20'}`}>
+    <div data-music-library="" ref={page}
+      onKeyDown={e => {
+        if (e.key !== 'Escape' || e.defaultPrevented || depth < 2 || query) return;
+        e.preventDefault();
+        goBack();
+      }}
+      onClickCapture={e => {
+        const control = (e.target as Element).closest('button');
+        if (control && document.documentElement.classList.contains('tv-focus')) origins.current.set(depth, [...e.currentTarget.querySelectorAll('button')].indexOf(control));
+      }}
+      className={phone ? `min-h-[100dvh] ${hasTrack ? 'pb-36' : 'pb-16'}` : `min-h-screen px-[4%] pt-24 ${hasTrack ? 'pb-36' : 'pb-20'}`}>
       <header className={phone ? 'relative px-4 pb-4 pt-1' : 'mb-6'}>
         <div className="flex items-center gap-3">
           {depth > 1 && !query ? (
@@ -85,7 +110,7 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
           {headerExtra}
         </div>
         {/* On narrow screens the row scrolls; its right edge fades so the hidden tabs read as more. */}
-        <nav ref={tabRow} aria-label="Music sections" className="tfm-scroll relative -mx-1 mt-4 flex gap-2 overflow-x-auto px-1 max-sm:-mr-4 max-sm:pr-8 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)]">
+        <nav data-nav-row="" data-nav-tabs="" ref={tabRow} aria-label="Music sections" className="tfm-scroll relative -mx-1 mt-4 flex gap-2 overflow-x-auto px-1 max-sm:-mr-4 max-sm:pr-8 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)]">
           {/* The white highlight slides sideways from tab to tab. */}
           <SlidingPill row={tabRow} watch={`${tab}:${!!query}`} className="rounded-full bg-white" />
           {MUSIC_TABS.map((t) => (
@@ -101,7 +126,7 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
           ))}
         </nav>
       </header>
-      <div key={pageKey} className={`${phone ? 'px-4' : ''} ${query.trim() ? '' : motionClass}`}>
+      <div data-music-page="" key={pageKey} className={`${phone ? 'px-4' : ''} ${query.trim() ? '' : motionClass}`}>
         {body}
       </div>
     </div>
@@ -193,12 +218,12 @@ function Shelf({ title, children, onMore }: { title: string; children: ReactNode
       <div className="mb-3 flex items-baseline justify-between">
         <h2 className="text-xl font-bold">{title}</h2>
         {onMore && (
-          <button type="button" onClick={onMore} className="text-sm font-semibold text-[#fa2d48] hover:underline">
+          <button type="button" onClick={onMore} className="rounded-lg px-2 py-1 text-sm font-semibold text-[#ff6378] hover:underline">
             See All
           </button>
         )}
       </div>
-      <div className="tfm-scroll -mx-1 flex gap-4 overflow-x-auto px-1 pb-1">{children}</div>
+      <div data-nav-row="" className="tfm-scroll -mx-1 flex gap-4 overflow-x-auto px-1 pb-1">{children}</div>
     </section>
   );
 }
@@ -217,7 +242,7 @@ function togglePin(kind: MusicPinKind, id: number, pinned: boolean) {
   );
 }
 
-/** Pin toggle shown over a cover on hover (always shown while focused). */
+/** Pointer shortcuts duplicate the Play and Pin actions on the full album or playlist. */
 function PinBadge({ kind, id, name }: { kind: MusicPinKind; id: number; name: string }) {
   const pinned = usePinned(kind, id);
   return (
@@ -227,7 +252,7 @@ function PinBadge({ kind, id, name }: { kind: MusicPinKind; id: number; name: st
       title={pinned ? 'Unpin' : 'Pin to Listen Now'}
       aria-pressed={pinned}
       onClick={() => togglePin(kind, id, pinned)}
-      className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100"
+      data-nav-skip="" className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100"
     >
       <Pin className={`h-4 w-4 ${pinned ? 'fill-[#fa2d48] text-[#fa2d48]' : ''}`} />
     </button>
@@ -255,20 +280,20 @@ export function AlbumCard({ album, className = 'w-40 sm:w-44 shrink-0' }: { albu
   return (
     <div className={`group text-left ${className}`} onContextMenu={(e) => openTrackMenuAt(e, tracksOf(album.trackIds), { pin: { kind: 'album', id: album.id } })}>
       <div className="relative">
-        <button type="button" onClick={() => openRoute({ page: 'album', id: album.id })} className="tfm-press block w-full" aria-label={`${album.title} by ${album.artist}`}>
-          <Cover art={album.art} alt="" className="w-full shadow-lg transition group-hover:brightness-90" rounded="rounded-lg" />
+        <button type="button" onClick={() => openRoute({ page: 'album', id: album.id })} className="tfm-press block w-full rounded-lg" aria-label={`${album.title} by ${album.artist}`}>
+          <Cover art={album.art} alt="" className="nf-poster w-full shadow-lg transition group-hover:brightness-90" rounded="rounded-lg" />
         </button>
         <button
           type="button"
           aria-label={`Play ${album.title}`}
           onClick={() => playTracks(album.trackIds, 0)}
-          className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
+          data-nav-skip="" className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
         >
           <Play className="ml-0.5 h-5 w-5 fill-current" strokeWidth={0} />
         </button>
         <PinBadge kind="album" id={album.id} name={album.title} />
       </div>
-      <button type="button" onClick={() => openRoute({ page: 'album', id: album.id })} className="mt-2 block w-full text-left">
+      <button type="button" onClick={() => openRoute({ page: 'album', id: album.id })} data-nav-skip="" className="mt-2 block w-full text-left">
         <div className="truncate text-sm font-medium">{album.title}</div>
         <div className="truncate text-sm text-white/55">{album.artist}</div>
       </button>
@@ -283,22 +308,22 @@ export function PlaylistCard({ playlist, className = 'w-40 sm:w-44 shrink-0' }: 
   return (
     <div className={`group text-left ${className}`} onContextMenu={(e) => openTrackMenuAt(e, tracksOf(playlist.trackIds), { pin: { kind: 'playlist', id: playlist.id } })}>
       <div className="relative">
-        <button type="button" onClick={open} className="tfm-press block w-full" aria-label={playlist.name}>
-          <Mosaic arts={playlistArt(byId, playlist)} className="w-full shadow-lg transition group-hover:brightness-90" />
+        <button type="button" onClick={open} className="tfm-press block w-full rounded-lg" aria-label={playlist.name}>
+          <Mosaic arts={playlistArt(byId, playlist)} className="nf-poster w-full shadow-lg transition group-hover:brightness-90" />
         </button>
         {ids.length > 0 && (
           <button
             type="button"
             aria-label={`Play ${playlist.name}`}
             onClick={() => playTracks(ids, 0)}
-            className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
+            data-nav-skip="" className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
           >
             <Play className="ml-0.5 h-5 w-5 fill-current" strokeWidth={0} />
           </button>
         )}
         <PinBadge kind="playlist" id={playlist.id} name={playlist.name} />
       </div>
-      <button type="button" onClick={open} className="mt-2 block w-full text-left">
+      <button type="button" onClick={open} data-nav-skip="" className="mt-2 block w-full text-left">
         <div className="truncate text-sm font-medium">{playlist.name}</div>
         <div className="truncate text-sm text-white/55">
           {playlist.trackIds.length} song{playlist.trackIds.length === 1 ? '' : 's'}
@@ -311,10 +336,10 @@ export function PlaylistCard({ playlist, className = 'w-40 sm:w-44 shrink-0' }: 
 function PlayButtons({ ids, className = '' }: { ids: number[]; className?: string }) {
   return (
     <div className={`flex gap-3 ${className}`}>
-      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, 0, { shuffle: false })} className={`flex h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-lg px-5 font-semibold text-white disabled:opacity-40 ${ACCENT}`}>
+      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, 0, { shuffle: false })} className={`flex h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-full px-5 font-semibold text-white disabled:opacity-40 ${ACCENT}`}>
         <Play className="h-4 w-4 fill-current" strokeWidth={0} /> Play
       </button>
-      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })} className="flex h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-lg bg-white/10 px-5 font-semibold text-[#fa2d48] hover:bg-white/15 disabled:opacity-40">
+      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })} className="flex h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-full bg-white/10 px-5 font-semibold text-white hover:bg-white/15 disabled:opacity-40">
         <Shuffle className="h-4 w-4" /> Shuffle
       </button>
     </div>
@@ -396,17 +421,11 @@ function Albums({ library }: { library: Library }) {
     <>
       <div className="mb-4 flex items-center justify-between">
         <span className="text-sm text-white/50">{albums.length} albums</span>
-        <label className="flex items-center gap-2 text-sm text-white/60">
-          Sort by
-          <select value={sort} onChange={(e) => setSort(e.target.value as AlbumSort)} className="rounded-lg border border-white/15 bg-[#2c2c2e] px-2 py-1.5 text-white">
-            <option value="title">Title</option>
-            <option value="artist">Artist</option>
-            <option value="added">Recently Added</option>
-            <option value="year">Year</option>
-          </select>
-        </label>
+        <Dropdown<AlbumSort> ariaLabel="Sort albums" value={sort} onChange={setSort} align="right"
+          options={[{ value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' },
+            { value: 'added', label: 'Recently Added' }, { value: 'year', label: 'Year' }]} />
       </div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
+      <div data-nav-grid="" className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
         {shown.map((a) => <AlbumCard key={a.id} album={a} className="min-w-0" />)}
       </div>
       {sentinel}
@@ -483,7 +502,7 @@ function Playlists({ library }: { library: Library }) {
     }
   };
   return (
-    <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+    <div data-nav-grid="" className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
       <button type="button" onClick={() => void create()} className="tfm-press group min-w-0 text-left">
         <div className="flex aspect-square items-center justify-center rounded-lg border border-dashed border-white/25 bg-white/[0.04] text-white/60 transition group-hover:bg-white/[0.08] group-hover:text-white">
           <Plus className="h-10 w-10" />
@@ -505,7 +524,7 @@ function SearchResults({ library, query }: { library: Library; query: string }) 
       {r.artists.length > 0 && (
         <Shelf title="Artists">
           {r.artists.map((a) => (
-            <button key={a.id} type="button" onClick={() => openRoute({ page: 'artist', id: a.id })} className="tfm-press w-32 shrink-0 text-center">
+            <button key={a.id} type="button" onClick={() => openRoute({ page: 'artist', id: a.id })} className="tfm-press w-32 shrink-0 rounded-lg p-2 text-center">
               <Cover art={a.art} rounded="rounded-full" className="w-full shadow-lg" />
               <div className="mt-2 truncate text-sm font-medium">{a.name}</div>
             </button>
@@ -542,7 +561,7 @@ function DetailHeader({ art, mosaic, title, subtitle, description, meta, ids, ac
         <h2 className={`font-bold leading-tight ${phone ? 'text-2xl' : 'text-4xl'}`}>{title}</h2>
         {subtitle &&
           (onSubtitle ? (
-            <button type="button" onClick={onSubtitle} className="mt-1 text-xl text-[#fa2d48] hover:underline">
+            <button type="button" onClick={onSubtitle} className="-ml-2 mt-1 rounded-lg px-2 py-1 text-xl text-[#ff6378] hover:underline">
               {subtitle}
             </button>
           ) : (
@@ -610,7 +629,7 @@ function ArtistPage({ library, id }: { library: Library; id: number }) {
       {albums.length > 0 && (
         <section className="mb-9">
           <h3 className="mb-3 text-xl font-bold">Albums</h3>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          <div data-nav-grid="" className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {albums.map((a) => <AlbumCard key={a.id} album={a} className="min-w-0" />)}
           </div>
         </section>

@@ -207,7 +207,7 @@ export function Scrubber({ time, duration, onSeek, className = '', showTimes = t
         </div>
       </div>
       {showTimes && (
-        <div className="mt-0.5 flex justify-between text-[11px] font-medium tabular-nums text-white/55">
+        <div className="mt-0.5 flex justify-between text-xs font-medium tabular-nums text-white/85">
           <span>{formatTime(shown)}</span>
           <span>-{formatTime(Math.max(0, duration - shown))}</span>
         </div>
@@ -232,6 +232,14 @@ export function VolumeSlider({ className = '' }: { className?: string }) {
         max={1}
         step={0.01}
         value={shown}
+        onKeyDown={e => {
+          // A synthetic controller key does not run a native range input's default action.
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            setVolume(shown + (e.key === 'ArrowRight' ? 0.05 : -0.05));
+          }
+        }}
         onChange={(e) => setVolume(Number(e.target.value))}
         className="tfm-range absolute inset-0 h-full w-full opacity-0"
       />

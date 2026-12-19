@@ -125,11 +125,14 @@ export function configureSpatialNav(next: Partial<NavHooks>) {
 
 let column: { x: number; origin: HTMLElement } | null = null;
 let hoverOrigin: HTMLElement | null = null;
+let miniOrigin: HTMLElement | null = null;
+let miniControl: HTMLElement | null = null;
 
 /** Forget the current column and hover origin (tests). */
 export function resetSpatialNav() {
   column = null;
   hoverOrigin = null;
+  miniOrigin = miniControl = null;
   lastContent = null;
 }
 
@@ -176,7 +179,7 @@ function inViewport(el: Element) {
 export function initialTarget(root = scopeRoot(), remembered?: HTMLElement | null): HTMLElement | null {
   if (remembered && root.contains(remembered) && isNavigable(remembered)) return remembered;
   const all = navigableIn(root).filter((el) => !el.closest('[data-hover-card]'));
-  const preferred = all.find((el) => el.matches('[data-nav-autofocus]') && inViewport(el));
+  const preferred = all.find((el) => el.matches('[data-nav-autofocus]') && !el.closest('[data-music-bar]') && inViewport(el));
   if (preferred) return preferred;
   if (root instanceof HTMLElement && root.hasAttribute('data-now-playing')) {
     const play = all.find(el => el.hasAttribute('data-nav-autofocus'));
@@ -213,6 +216,38 @@ function focusTarget(target: HTMLElement) {
   ensureVisible(target);
 }
 
+/** The mini player is a fixed toolbar, independent of the page's scroll position.
+ * Up from the top navigation is a shortcut. Down at the end of the page also
+ * enters the bar. Up from its buttons goes back to the exact starting point. */
+function miniMove(bar: HTMLElement, from: HTMLElement, dir: Direction): MoveResult {
+  const controls = navigableIn(bar);
+  const seek = controls.find(el => el.matches('[role="slider"]'));
+  const volume = controls.find(el => el.matches('input[type="range"]'));
+  const buttons: HTMLElement[] = controls.filter(el => el.matches('button'));
+  let target: HTMLElement | undefined;
+  if (!bar.contains(from)) {
+    miniOrigin = from;
+    target = buttons.find(el => el.hasAttribute('data-music-open')) ?? buttons[0];
+  } else if (from === seek || from === volume) {
+    if (dir === 'down' && from === volume) target = seek;
+    if (dir === 'up') target = miniControl && buttons.includes(miniControl) ? miniControl : buttons[0];
+  } else if (horizontal(dir)) {
+    target = buttons[buttons.indexOf(from) + (dir === 'right' ? 1 : -1)];
+  } else if (dir === 'down') {
+    miniControl = from;
+    target = from.hasAttribute('data-mini-mute') ? volume : seek;
+    target ??= document.querySelector<HTMLElement>('[data-browser-bar] button') ?? undefined;
+  } else {
+    target = miniOrigin && isNavigable(miniOrigin) ? miniOrigin :
+      navigableIn(document.body).find(el => !el.closest('[data-music-bar]') && inViewport(el));
+  }
+  if (!target) return { moved: false };
+  column = null;
+  hooks.closeHover();
+  focusTarget(target);
+  return { moved: true, target };
+}
+
 /**
  * Move focus from `from` (default: the active element) in `dir`. Returns what happened so the
  * caller can decide whether to swallow the key.
@@ -226,6 +261,20 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
     if (!first) return { moved: false };
     focusTarget(first);
     return { moved: true, target: first };
+  }
+  const mini = pageScope ? document.querySelector<HTMLElement>('[data-music-bar]') : null;
+  const fixed = from.closest('[data-nav-fixed]');
+  const topRow = mini && fixed && dir === 'up' && ![...document.querySelectorAll<HTMLElement>('[data-nav-fixed]')]
+    .some(nav => navigableIn(nav).some(el => el.getBoundingClientRect().bottom <= from.getBoundingClientRect().top + 1));
+  if (mini && dir === 'up' && from.closest('[data-browser-bar]')) {
+    const button = mini.querySelector<HTMLElement>('[data-music-open]');
+    if (button && isNavigable(button)) {
+      focusTarget(button);
+      return { moved: true, target: button };
+    }
+  }
+  if (mini && (mini.contains(from) || topRow)) {
+    return miniMove(mini, from, dir);
   }
 
   // Inside an expanded hover card: its buttons are a little horizontal toolbar.
@@ -282,6 +331,7 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
       if (!next) return link(other);
       const targets = navigableIn(next);
       if (next.dataset.musicRow === 'transport') return link(targets.find(t => t.hasAttribute('data-nav-autofocus')) ?? targets[0]);
+      if (next.dataset.musicRow === 'info') return link(targets[0]);
       const x = cx(boxOf(from));
       return link(targets.sort((a, b) => Math.abs(cx(boxOf(a)) - x) - Math.abs(cx(boxOf(b)) - x))[0]);
     }
@@ -297,6 +347,7 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   const fromBox = boxOf(from, pageScope);
   const row = rowOf(from);
   let pool = navigableIn(row && horizontal(dir) && root.contains(row) ? row : root).filter((el) => el !== from && !el.closest('[data-hover-card]'));
+  if (mini) pool = pool.filter(el => !mini.contains(el));
 
   const tile = from.closest<HTMLElement>('[data-nav-tile]');
   const grid = from.closest<HTMLElement>('[data-nav-grid]');
@@ -371,9 +422,17 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
     return !bounds.width || (rect.right > bounds.left && rect.left < bounds.right);
   });
   const anchor = !horizontal(dir) && column && column.origin === from ? column.x : undefined;
-  const candidates = pool.map((item) => ({ item, box: boxOf(item, pageScope) }));
+  let candidates = pool.map((item) => ({ item, box: boxOf(item, pageScope) }));
   const origin = tile && !horizontal(dir) ? boxOf(tile, pageScope) : fromBox;
-  let target = pickNearest(origin, candidates, dir, anchor, !!row || !!grid);
+  if (pageScope && !fixed) {
+    // A distant tab aligned with the cursor must not win over the previous
+    // content row just because that row has fewer items.
+    const content = candidates.filter(c => !c.item.closest('[data-nav-fixed]'));
+    if (dir !== 'up' || content.some(c => isInDirection(origin, c.box, dir))) candidates = content;
+  }
+  let target = pickNearest(origin, candidates, dir, anchor, !!row || !!grid || !!tile || !!from.closest('[data-music-library]'));
+  if (mini && dir === 'down' && (!target || target.closest('[data-browser-bar]')) && !from.closest('[data-browser-bar]'))
+    return miniMove(mini, from, dir);
   // Native selects and number inputs use Up/Down for their values. A lone
   // selector in a column still needs a route out to the controls above/below.
   if (!target && horizontal(dir) && from.matches('select, input[type="number"]')) {
@@ -385,7 +444,7 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   const x = anchor ?? cx(origin);
 
   // Entering a tab list (navbar, settings sidebar) lands on the current tab.
-  const tabs = target.closest<HTMLElement>('[data-nav-tabs]');
+  const tabs = target.closest<HTMLElement>('[data-nav-tabs], [data-media-tabs]');
   if (tabs && !tabs.contains(from)) {
     const current = tabs.querySelector<HTMLElement>('[aria-current="page"], [aria-current="true"], [aria-selected="true"]');
     if (current && isNavigable(current)) target = current;
@@ -401,7 +460,7 @@ let lastContent: HTMLElement | null = null;
 
 /** Track the last focused element outside fixed chrome, for coming back down from the navbar. */
 export function noteFocus(el: HTMLElement) {
-  if (!el.closest('[data-nav-fixed], [data-hover-card]') && el !== document.body) lastContent = el;
+  if (!el.closest('[data-nav-fixed], [data-hover-card], [data-music-bar], [role="dialog"], dialog') && el !== document.body) lastContent = el;
 }
 
 const SCROLL_MARGIN = 48;

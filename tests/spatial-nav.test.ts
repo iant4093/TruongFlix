@@ -94,6 +94,54 @@ describe('geometry', () => {
 });
 
 describe('DOM navigation', () => {
+  it('keeps Up on a short content row even when a header button lines up better', () => {
+    const { grid } = rows();
+    grid[0].slice(0, 3).forEach(b => b.remove());
+    grid[1][0].focus();
+    moveFocus('up');
+    expect(document.activeElement).toBe(grid[0][3]);
+  });
+
+  it('reaches the mini player from either end, and keeps its sliders separate from button navigation', () => {
+    const { home, grid } = rows();
+    const mini = document.createElement('div');
+    mini.dataset.musicBar = '';
+    document.body.append(mini);
+    const seek = button(mini, 'Seek', 10, 610, 520, 12);
+    seek.setAttribute('role', 'slider');
+    const song = button(mini, 'Open player', 10, 560);
+    song.dataset.musicOpen = '';
+    const mute = button(mini, 'Mute', 340, 560);
+    mute.dataset.miniMute = '';
+    const volume = place(document.createElement('input'), 390, 570, 80, 6);
+    volume.type = 'range';
+    mini.append(volume);
+    const queue = button(mini, 'Queue', 480, 560);
+    home.focus();
+    moveFocus('up');
+    expect(document.activeElement).toBe(song);
+    moveFocus('right');
+    moveFocus('down');
+    expect(document.activeElement).toBe(volume);
+    moveFocus('up');
+    expect(document.activeElement).toBe(mute);
+    moveFocus('right');
+    expect(document.activeElement).toBe(queue);
+    moveFocus('down');
+    expect(document.activeElement).toBe(seek);
+    moveFocus('up');
+    expect(document.activeElement).toBe(queue);
+    moveFocus('up');
+    expect(document.activeElement).toBe(home);
+    grid[0][2].focus();
+    moveFocus('down');
+    expect(document.activeElement).toBe(grid[1][2]);
+    moveFocus('down');
+    expect(document.activeElement).toBe(song);
+    moveFocus('up');
+    expect(document.activeElement).toBe(grid[1][2]);
+  });
+
   it('moves along a row and down to the card below', () => {
     const { grid } = rows();
     grid[0][1].focus();

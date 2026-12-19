@@ -1,7 +1,7 @@
 import { isAdmin } from './services/profilelock';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig } from 'framer-motion';
-import { SectionMemory } from './lib/sectionMemory';
+import { SectionMemory, forgetSection } from './lib/sectionMemory';
 import { useLibraryStore } from './store/useLibraryStore';
 import Downloads from './components/layout/Downloads';
 import { BrowseTabs } from './components/browse/BrowseNav';
@@ -386,7 +386,7 @@ export default function App() {
         <MiniPlayer />
         {/* A video (full screen or in the mini player) has the bottom of the window to itself. */}
         {!videoOpen && <MusicMiniBar />}
-        <Suspense fallback={null}><MusicFullPlayer /></Suspense>
+        <Suspense fallback={null}><MusicFullPlayer onBrowse={() => { forgetSection('music'); useLibraryStore.getState().setView('music'); }} /></Suspense>
         <MusicOverlays />
         <CastBar />
         <CastPicker />

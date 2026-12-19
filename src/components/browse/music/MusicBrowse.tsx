@@ -195,7 +195,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   const actions = { onAlbum: setAlbum, onArtist: openArtist, tileState };
   const tools = 'inline-flex items-center gap-2 rounded-full p-2.5 text-sm font-medium text-white/75 hover:bg-white/10 hover:text-white';
   return (
-    <div className="px-[4%] pb-24 pt-6">
+    <div data-music-library="" className="px-[4%] pb-24 pt-6">
       {!embedded && <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <BrowseTabs<Tab> ariaLabel="Music views" value={tab} onChange={chooseTab} options={tabs} />
         <div className="flex flex-wrap items-center gap-1">
@@ -231,7 +231,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
         </div>
         <TrackList tracks={localHits.slice(0, 8)} queueIds={localHits.map(t => t.id)} />
       </section>}
-      {nested && (!embedded || artist) && <button type="button" onClick={back} className="mb-5 inline-flex items-center gap-1 text-sm font-semibold text-white/70 hover:text-white">
+      {nested && (!embedded || artist) && <button type="button" onClick={back} className="nf-btn-ghost mb-5">
         <ChevronLeft className="h-4 w-4" /> Back to {parent}
       </button>}
       {manage && hidden.length > 0 && (
@@ -318,8 +318,8 @@ export function SongRow({ song, onAlbum, activeMusic }: { activeMusic: Set<strin
       setPending(false);
     }
   }
-  return <div className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
-    <button data-tv-card-host="" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pr-2 text-left [html.tv-focus_&:focus]:ring-[3px] [html.tv-focus_&:focus]:ring-inset [html.tv-focus_&:focus]:ring-white" type="button"
+  return <div data-nav-tile="" className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
+    <button data-nav-primary="" data-tv-card-host="" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pr-2 text-left" type="button"
     onClick={() => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null })}>
     <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.rank}</span>
     <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />

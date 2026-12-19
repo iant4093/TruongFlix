@@ -7,6 +7,7 @@ import { paintSoft, SOFT_SIZE } from '../softArt';
 import { lockPageScroll } from '../../lib/scrollLock';
 import { musicQuality } from '../library';
 import type { MusicTrack } from '../types';
+import ScrollingText from './ScrollingText';
 import Lyrics from './Lyrics';
 import QueuePanel from './QueuePanel';
 import TrackMenu from './TrackMenu';
@@ -75,8 +76,6 @@ function Backdrop({ url }: { url: string | null }) {
         sets.map((s) => (
           <div key={s.image.src} className={`tfm-bg-set ${s.fresh ? 'tfm-bg-new' : ''}`}>
             <SoftLayer image={s.image} />
-            <SoftLayer image={s.image} />
-            <SoftLayer image={s.image} />
           </div>
         ))
       ) : (
@@ -101,20 +100,20 @@ function QualityBadge({ track }: { track: MusicTrack }) {
     <div className="flex justify-center">
       <span
         title={q.detail || q.label}
-        className="inline-flex items-center gap-1.5 rounded-md bg-white/10 px-2 py-[3px] text-[11px] font-semibold tracking-wide text-white/75"
+        className="inline-flex items-center gap-1.5 rounded-md bg-white/10 px-2 py-[3px] text-[11px] font-semibold tracking-wide text-white/90"
       >
         {q.lossless && <AudioLines className="h-3.5 w-3.5" aria-hidden />}
         {q.label || q.detail}
-        {q.label && q.detail && <span className="font-medium text-white/50">{q.detail}</span>}
+        {q.label && q.detail && <span className="font-medium text-white/80">{q.detail}</span>}
       </span>
     </div>
   );
 }
 
-export default function FullPlayer() {
+export default function FullPlayer({ onBrowse }: { onBrowse?: () => void }) {
   const full = useMusicPlayer((s) => s.full);
   const track = useMusicPlayer((s) => s.track);
-  return <AnimatePresence>{full && track && <Sheet key="music-full" />}</AnimatePresence>;
+  return <AnimatePresence>{full && track && <Sheet key="music-full" track={track} onBrowse={onBrowse} />}</AnimatePresence>;
 }
 
 function LoadingBar() {
@@ -128,8 +127,7 @@ function LoadingBar() {
   ) : null;
 }
 
-function Sheet() {
-  const track = useMusicPlayer((s) => s.track)!;
+function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }) {
   const playing = useMusicPlayer((s) => s.playing);
   const loading = useMusicPlayer((s) => s.loading);
   const duration = useMusicPlayer((s) => s.duration || s.track?.duration || 0);
@@ -143,12 +141,22 @@ function Sheet() {
   const wide = useWide();
   const drag = useDragControls();
   const sheet = useRef<HTMLDivElement>(null);
+  const browsing = useRef(false);
+  const browse = () => {
+    browsing.current = true;
+    onBrowse?.();
+  };
   useEffect(() => {
     const origin = document.activeElement;
     if (document.documentElement.classList.contains('tv-focus')) {
       sheet.current?.querySelector<HTMLElement>('[data-nav-autofocus]')?.focus({ preventScroll: true });
     }
     return () => {
+      if (browsing.current) {
+        if (document.documentElement.classList.contains('tv-focus'))
+          document.querySelector<HTMLElement>('[data-music-page] button:enabled:not([data-nav-skip])')?.focus();
+        return;
+      }
       if ((document.activeElement === document.body || document.activeElement?.closest('[data-now-playing]')) &&
         origin instanceof HTMLElement && origin.isConnected && document.documentElement.classList.contains('tv-focus'))
         origin.focus({ preventScroll: true });
@@ -158,7 +166,7 @@ function Sheet() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (document.querySelector('[role="menu"]:not([hidden])') || tag === 'TEXTAREA') return;
+      if (document.querySelector('[role="menu"]:not([hidden], [aria-hidden="true"])') || tag === 'TEXTAREA') return;
       if (tag === 'INPUT' && e.key !== 'Escape') return;
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -188,7 +196,7 @@ function Sheet() {
 
   const controls = (big: boolean) => (
     <div data-music-row="transport" className={`flex items-center justify-between ${big ? 'px-1' : ''}`}>
-      <RoundButton label="Shuffle" active={queue.shuffle} onClick={toggleShuffle} className={`h-10 w-10 ${queue.shuffle ? 'bg-white/20 text-white' : 'text-white/55 hover:text-white'}`}>
+      <RoundButton label="Shuffle" active={queue.shuffle} onClick={toggleShuffle} className="h-10 w-10">
         <Shuffle className="h-5 w-5" />
       </RoundButton>
       <RoundButton label="Previous" onClick={previous} className={`${big ? 'h-16 w-16' : 'h-12 w-12'} text-white hover:bg-white/10`}>
@@ -200,25 +208,27 @@ function Sheet() {
       <RoundButton label="Next" onClick={next} className={`${big ? 'h-16 w-16' : 'h-12 w-12'} text-white hover:bg-white/10`}>
         <SkipForward className={big ? 'h-9 w-9 fill-current' : 'h-7 w-7 fill-current'} />
       </RoundButton>
-      <RoundButton label={queue.repeat === 'one' ? 'Repeat one' : queue.repeat === 'all' ? 'Repeat all' : 'Repeat'} active={queue.repeat !== 'off'} onClick={cycleRepeat} className={`h-10 w-10 ${queue.repeat !== 'off' ? 'bg-white/20 text-white' : 'text-white/55 hover:text-white'}`}>
+      <RoundButton label={queue.repeat === 'one' ? 'Repeat one' : queue.repeat === 'all' ? 'Repeat all' : 'Repeat'} active={queue.repeat !== 'off'} onClick={cycleRepeat} className="h-10 w-10">
         {queue.repeat === 'one' ? <Repeat1 className="h-5 w-5" /> : <Repeat className="h-5 w-5" />}
       </RoundButton>
     </div>
   );
 
+  const title = (compact: boolean) => (
+    <TrackMenu tracks={[track]} linksOnly onBrowse={browse} label={`${track.title} by ${track.artist} — Album and artist`}
+      className="-mx-2 min-w-0 flex-1 overflow-hidden rounded-lg px-2 py-1.5 text-left hover:bg-white/10">
+      <ScrollingText text={track.title} className={compact ? 'font-bold' : 'text-xl font-bold leading-tight sm:text-[1.35rem]'} />
+      <ScrollingText text={wide && track.album ? `${track.artist} — ${track.album}` : track.artist}
+        className={compact ? 'text-white/85' : 'text-lg text-white/85 sm:text-[1.15rem]'} />
+    </TrackMenu>
+  );
   const info = (
     <div data-music-row="info" className="flex items-center gap-3">
-      <div key={track.id} className="tfm-fadein min-w-0 flex-1">
-        <div className="truncate text-xl font-bold leading-tight sm:text-[1.35rem]">{track.title}</div>
-        <div className="truncate text-lg text-white/60 sm:text-[1.15rem]">
-          {track.artist}
-          {wide && track.album ? <span className="text-white/45"> — {track.album}</span> : null}
-        </div>
-      </div>
-      <RoundButton label={track.favourite ? 'Remove from Favourites' : 'Favourite'} active={track.favourite} onClick={fav} className="h-10 w-10 bg-white/10 text-white hover:bg-white/20">
-        <Heart className={`h-5 w-5 ${track.favourite ? 'fill-[#fa2d48] text-[#fa2d48]' : ''}`} />
+      {title(false)}
+      <RoundButton label={track.favourite ? 'Remove from Favourites' : 'Favourite'} active={track.favourite} onClick={fav} className="h-10 w-10">
+        <Heart className={`h-5 w-5 ${track.favourite ? 'fill-[#ff5270] text-[#ff5270]' : ''}`} />
       </RoundButton>
-      <TrackMenu tracks={[track]} className="!h-10 !w-10 bg-white/10 !text-white hover:bg-white/20" label="More options" />
+      <TrackMenu tracks={[track]} onBrowse={browse} className="!h-10 !w-10" label="More options" />
     </div>
   );
 
@@ -281,10 +291,10 @@ function Sheet() {
       aria-modal="true"
       aria-label="Now Playing"
       className={`fixed inset-0 z-[200] isolate overflow-hidden bg-[#1c1c1e] text-white ${playing ? '' : 'tfm-paused'}`}
-      initial={reduce ? { opacity: 0 } : { y: '100%' }}
-      animate={reduce ? { opacity: 1 } : { y: 0 }}
-      exit={reduce ? { opacity: 0 } : { y: '100%' }}
-      transition={reduce ? { duration: 0.15 } : { type: 'spring', stiffness: 260, damping: 32 }}
+      initial={{ opacity: 0, y: reduce ? 0 : 48 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: reduce ? 0 : 40 }}
+      transition={{ duration: reduce ? 0.12 : 0.23, ease: [0.2, 0.8, 0.2, 1] }}
       drag={wide ? false : 'y'}
       dragControls={drag}
       dragListener={false}
@@ -336,18 +346,13 @@ function Sheet() {
           // volume fold away and the controls glide down; closing it plays the same in reverse.
           <div className="flex min-h-0 flex-1 flex-col">
             {panel ? (
-              <div className="flex items-center gap-3 px-6 pb-2" onPointerDown={(e) => drag.start(e)}>
+              <div data-music-row="info" className="flex items-center gap-3 px-6 pb-2">
                 <motion.div layoutId="tfm-art" layout transition={{ layout: layoutSpring }} className="h-14 w-14 shrink-0">
                   <Cover art={track.art} className="h-full w-full shadow-lg" rounded="rounded-md" />
                 </motion.div>
-                <motion.div className="min-w-0 flex-1" initial={reduce ? false : { opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.08, duration: 0.28 }}>
-                  <div key={track.id} className="tfm-fadein">
-                    <div className="truncate font-bold">{track.title}</div>
-                    <div className="truncate text-white/60">{track.artist}</div>
-                  </div>
-                </motion.div>
+                {title(true)}
                 <motion.div initial={reduce ? false : { opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: 0.12, duration: 0.25 }}>
-                  <RoundButton label={track.favourite ? 'Remove from Favourites' : 'Favourite'} onClick={fav} className="h-9 w-9 bg-white/10">
+                  <RoundButton label={track.favourite ? 'Remove from Favourites' : 'Favourite'} onClick={fav} className="h-9 w-9">
                     <Heart className={`h-4 w-4 ${track.favourite ? 'fill-[#fa2d48] text-[#fa2d48]' : ''}`} />
                   </RoundButton>
                 </motion.div>

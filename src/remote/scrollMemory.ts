@@ -15,6 +15,8 @@ export function saveScroll(page: string) {
   pages.set(page, window.scrollY);
 }
 
+export function forgetScroll(page: string) { pages.delete(page); }
+
 /**
  * Scrolls back to the page's remembered position. Content that's still loading can make the page
  * too short at first, so it keeps trying for a moment, until it gets there or you scroll yourself.

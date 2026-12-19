@@ -24,6 +24,8 @@ export function installArrowNavigation() {
     frame = requestAnimationFrame(() => {
       if (!keyboard()) return;
       const root = scopeRoot();
+      // The song menu is portalled outside Now Playing and owns its focus.
+      if (document.activeElement?.closest('[role="menu"]')) return;
       if (document.activeElement !== document.body && root.contains(document.activeElement)) return;
       const target = initialTarget(root, previous.get(root));
       if (target) {
@@ -34,7 +36,7 @@ export function installArrowNavigation() {
   };
   const focus = (event: FocusEvent) => {
     const el = event.target;
-    if (el instanceof HTMLElement && isNavigable(el)) {
+    if (el instanceof HTMLElement && !el.closest('[role="menu"]') && isNavigable(el)) {
       noteFocus(el);
       previous.set(scopeRoot(), el);
     }

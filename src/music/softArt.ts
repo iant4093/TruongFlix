@@ -5,7 +5,7 @@
  * colour and a little less light, then grown back in doubles (each step smooths). That blurs as
  * evenly as a huge Gaussian blur and works in every browser (Safari ignores canvas filters). Where
  * canvas filters do work (the desktop app), a real blur on top removes the last soft corners that
- * show as faint blotches on big dark screens. The grain over it (music.css) hides banding.
+ * show as faint blotches on big dark screens.
  */
 
 /** The size the soft artwork is drawn at; the screen stretches it further, which stays smooth. */

@@ -1,6 +1,6 @@
 import RemoteCatalog from './RemoteCatalog';
 import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { restoreScroll, saveScroll } from './scrollMemory';
+import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import { leavingClass, useLeaving } from '../lib/leaving';
 import { Download, Lock, Search, X } from 'lucide-react';
 import SlidingPill from '../components/common/SlidingPill';
@@ -558,7 +558,11 @@ function Browse({
     <>
       {!remoteOpen && <NowPlayingBar now={now} onOpen={() => setRemoteOpen(true)} />}
       {remoteSheet.shown && <RemoteSheet now={now} onClose={closeRemote} closing={remoteSheet.closing} />}
-      <RemoteMusicPlayer lifted={!!now.np && !remoteOpen} />
+      <RemoteMusicPlayer lifted={!!now.np && !remoteOpen} onBrowse={() => {
+        if (screen.name === 'title') back();
+        setTab('music');
+        forgetScroll('tab:music');
+      }} />
     </>
   );
   const pad = now.np && musicPlaying ? 'pb-48' : now.np || musicPlaying ? 'pb-28' : 'pb-16';

@@ -32,12 +32,12 @@ export function selectRemoteMusic(who: { id: number; key?: string } | null) {
 }
 
 /** Mini bar, full-screen player and music dialogs (kept on every tab so music keeps playing). */
-export function RemoteMusicPlayer({ lifted }: { lifted: boolean }) {
+export function RemoteMusicPlayer({ lifted, onBrowse }: { lifted: boolean; onBrowse: () => void }) {
   return (
     <>
       {/* Under the browser app's sheets and full-screen pages (z-50), over its now-playing bar. */}
       <MiniBar compact className={`!z-[45] ${lifted ? '!bottom-[4.75rem]' : ''}`} />
-      <FullPlayer />
+      <FullPlayer onBrowse={onBrowse} />
       <MusicOverlays />
     </>
   );

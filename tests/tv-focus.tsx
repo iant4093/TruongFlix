@@ -1,4 +1,5 @@
 import FullPlayer from '../src/music/components/FullPlayer';
+import MiniBar from '../src/music/components/MiniBar';
 import { useMusicPlayer } from '../src/music/player';
 import type { MusicTrack } from '../src/music/types';
 import { LiveGrid, ChannelTile } from '../src/components/live/LiveCards';
@@ -133,7 +134,10 @@ try {
   </>));
   const cast = document.querySelectorAll<HTMLButtonElement>('[data-cast]');
   cast[0].focus();
-  for (let n = 1; n < cast.length; n++) arrow('ArrowRight');
+  for (let n = 1; n < 5; n++) arrow('ArrowRight');
+  arrow('ArrowDown');
+  arrow('ArrowDown');
+  if (cast[0].parentElement!.scrollWidth > cast[0].parentElement!.clientWidth) throw Error('Cast overflow');
   if (document.activeElement !== cast[14] || cast[14].getBoundingClientRect().right > innerWidth + 1)
     throw Error('Cast navigation clipped');
   arrow('ArrowDown');
@@ -147,6 +151,27 @@ try {
   if (document.activeElement !== quality) throw Error('Dropdown lost focus');
 
   const tracks = keys.map(id => ({ id: id + 1, title: 'Track ' + id, artist: 'Artist', duration: 200, art: null } as MusicTrack));
+  useMusicPlayer.setState({ track: tracks[0], barHidden: false, duration: 200 });
+  flushSync(() => root.render(<><TvNavigation />
+    <header data-nav-fixed=""><button>Home</button></header>
+    <div className="h-[200vh]"><button>Album</button></div>
+    <MiniBar />
+  </>));
+  window.scrollTo(0, 0);
+  const header = document.querySelector<HTMLButtonElement>('header button')!;
+  header.focus();
+  arrow('ArrowUp');
+  if (!document.activeElement?.hasAttribute('data-music-open') || window.scrollY) throw Error('Mini player shortcut');
+  arrow('ArrowRight');
+  arrow('ArrowRight');
+  const miniPlay = document.activeElement!;
+  if (miniPlay.getAttribute('aria-label') !== 'Play') throw Error('Mini player playback controls');
+  arrow('ArrowDown');
+  if (document.activeElement?.getAttribute('aria-label') !== 'Seek') throw Error('Mini player seek');
+  arrow('ArrowUp');
+  if (document.activeElement !== miniPlay) throw Error('Lost mini player button');
+  arrow('ArrowUp');
+  if (document.activeElement !== header) throw Error('Mini player return');
   useMusicPlayer.setState({ full: true, track: tracks[0], duration: 200, byId: new Map(tracks.map(t => [t.id, t])),
     queue: { ...useMusicPlayer.getState().queue, items: tracks.map(t => ({ id: t.id, key: String(t.id) })), index: 0 } });
   flushSync(() => root.render(<><TvNavigation /><button>Background</button><FullPlayer /></>));
@@ -157,6 +182,12 @@ try {
   arrow('ArrowRight'); check('Next');
   arrow('ArrowLeft'); check('Play');
   arrow('ArrowUp'); check('Seek');
+  arrow('ArrowUp'); check('Track 0 by Artist — Album and artist');
+  arrow('ArrowRight'); check('Favourite');
+  arrow('ArrowRight'); check('More options');
+  if (getComputedStyle(document.activeElement!).borderRadius !== '50%') throw Error('Square music focus');
+  arrow('ArrowLeft'); arrow('ArrowLeft');
+  arrow('ArrowDown'); check('Seek');
   arrow('ArrowDown'); check('Play');
   arrow('ArrowDown'); check('Volume');
   arrow('ArrowDown');

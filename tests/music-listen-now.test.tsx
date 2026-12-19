@@ -4,8 +4,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined), convertFileSrc: (s: string) => s }));
 
 import MusicLibrary from '../src/music/components/MusicLibrary';
+import TrackMenu from '../src/music/components/TrackMenu';
 import { assembleLibrary } from '../src/music/library';
-import { openTab } from '../src/music/nav';
+import { currentRoute, openTab, useMusicNav } from '../src/music/nav';
 import { setMusicLibrary, useMusicPlayer } from '../src/music/player';
 import type { MusicApi } from '../src/music/api';
 import type { MusicPin, MusicPlaylist, MusicTrack } from '../src/music/types';
@@ -50,6 +51,21 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useMusicPlayer.setState({ library: null, byId: new Map(), api: null });
+});
+
+it.each([
+  ['Go to Album', { page: 'album', id: 2 }],
+  ['Go to Artist', { page: 'artist', id: 1 }],
+] as const)('offers %s from the playing song without the other track actions', async (label, route) => {
+  load([], []);
+  const onBrowse = vi.fn();
+  render(<TrackMenu linksOnly tracks={[tracks[1]]} label="Song 2" onBrowse={onBrowse} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Song 2' }));
+  expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: label })); });
+  expect(onBrowse).toHaveBeenCalledOnce();
+  expect(currentRoute(useMusicNav.getState())).toEqual(route);
+  expect(screen.queryByRole('menu')).toBeNull();
 });
 
 it('leaves out the Pinned and Playlists rows when nothing is pinned and there are no playlists', () => {
