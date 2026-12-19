@@ -344,6 +344,25 @@ export async function quickTorrent(opts: QuickOptions) {
   }
 }
 
+function mismatchMessage(reason: string, target: BrowseTarget) {
+  switch (reason) {
+    case 'too-many-files': return 'This release contains too many files to verify.';
+    case 'no-main-video': return 'No main video was found in this release.';
+    case 'mixed-or-wrong-file-quality': return `The video quality in the files conflicts with the ${target.quality} listing.`;
+    case 'ambiguous-movie-files': return 'This release contains several possible main videos.';
+    case 'movie-identity-mismatch':
+    case 'show-identity-mismatch':
+      return `The file name or year doesn’t match “${target.title}”${target.year ? ' (' + target.year + ')' : ''}.`;
+    case 'combined-or-ambiguous-episodes':
+    case 'not-exact-single-episode': return 'This release doesn’t contain just the selected episode.';
+    case 'wrong-season': return 'The files belong to a different season.';
+    case 'duplicate-episode-files': return 'There are multiple files for the same episode.';
+    case 'multi-season-or-series-pack': return 'This release covers multiple seasons.';
+    case 'incomplete-or-unexpected-coverage': return 'The episode list doesn’t match the selected season.';
+    default: return 'The files couldn’t be verified for this selection.';
+  }
+}
+
 async function startVerified(opts: QuickOptions) {
   return withSource(opts, async (session, signal, valid) => {
     valid();
@@ -421,6 +440,9 @@ async function startVerified(opts: QuickOptions) {
         const release: Release = { ...row, metadataReady: inspected.metadata_ready,
           files: inspected.files.map((f) => ({ index: f.index, path: f.relative_path, video: f.is_video })) };
         const verified = check(opts.target, release, skip);
+        if (!verified.ok && opts.release && inspected.metadata_ready) {
+          throw new Error(mismatchMessage(verified.reason, opts.target) + ' Try another release.');
+        }
         if (!verified.ok || !verified.indices.length) continue;
         const existing = useLibraryStore.getState().torrents.find((t) => t.infoHash.toLowerCase() === inspected.info_hash.toLowerCase());
         // An earlier manual selection may have downloaded only one file
@@ -483,7 +505,7 @@ async function startVerified(opts: QuickOptions) {
       if (!attempts) throw new Error('This release changed or is no longer on the source page. Search again to refresh the list.');
       if (!resolved && inspectFailure) throw new Error(inspectFailure);
       if (!resolved) throw new Error('The selected release’s file metadata was unavailable. Try another release.');
-      throw new Error('The selected release’s files did not match this title, quality, or episode selection. Try another release.');
+      throw new Error('No files remain to download for this selection.');
     }
     const reason = !attempts ? 'The source had no seeded releases advertising this quality and selection.'
       : !resolved && inspectFailure ? inspectFailure

@@ -193,6 +193,15 @@ it('finds the chosen release even when its seed ranking moves it to another page
   expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ match: item, mode: 'download', onlyFiles: [0] }));
 });
 
+it('explains why a chosen release failed verification without starting it', async () => {
+  const path = 'Example.Film.2024.720p.mkv';
+  vi.mocked(inspectTorrentFilesLive).mockResolvedValueOnce({ info_hash: 'abc', name: row.title, total_bytes: 100,
+    is_magnet: true, metadata_ready: true, trackers: [], files: [{ index: 0, name: path, relative_path: path, size: 100, is_video: true }] });
+  await expect(quickTorrent({ item, target, mode: 'stream', release: row,
+    sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() })).rejects.toThrow(/quality.*1080p listing/);
+  expect(initiateTorrent).not.toHaveBeenCalled();
+});
+
 it('declines a changed release without capturing a replacement', async () => {
   await expect(quickTorrent({ item, target, mode: 'stream', release: { ...row, title: `${row.title}.Changed` },
     sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() })).rejects.toThrow(/release changed/);

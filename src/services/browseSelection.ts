@@ -7,6 +7,16 @@ export type Release = {
   metadataReady: boolean; files: { index: number; path: string; video: boolean }[];
 };
 const norm = (s: string) => seriesTitleKey(s.normalize('NFKD').replace(/[\u0300-\u036f]/g, ''));
+// Keep the subtitle and part number significant. Only translate numbers
+// explicitly introduced by "Part" or "Pt", never words elsewhere in a title.
+const parts = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const roman = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'];
+function movieKey(title: string) {
+  return norm(title.toLowerCase().replace(/\b(?:part|pt)[\s._-]+([a-z]+|\d+)\b/g, (full, number: string) => {
+    const n = Math.max(parts.indexOf(number), roman.indexOf(number)) + 1;
+    return n ? 'part ' + n : /^\d+$/.test(number) ? 'part ' + number : full;
+  }));
+}
 export const advertisedQuality = (s: string) => {
   const name = s.replace(/_/g, '.');
   if (/\b(?:1080i|720p|576p|480p|8k|4320p)\b/i.test(name)) return 'other';
@@ -28,14 +38,15 @@ export function check(target: Target, release: Release, skipEpisodes?: ReadonlyS
   const releaseQuality = advertisedQuality(release.title);
   if (releaseQuality !== target.quality) return reject('wrong-or-unknown-quality');
   if (release.files.length > 2000 || release.files.filter((f) => f.video).length > 500) return reject('too-many-files');
-  const files = release.files.filter((f) => f.video && !extra.test(f.path));
+  // Native torrent paths on Windows use backslashes, including Extras\ and Sample\.
+  const files = release.files.filter((f) => f.video && !extra.test(f.path.replaceAll('\\', '/')));
   if (!files.length) return reject('no-main-video');
   const parsed = files.map((file) => ({ file, parsed: parseVideoFile(toRawFile(`${release.title}/${file.path}`, 0)) }));
   if (parsed.some(({ file }) => advertisedQuality(file.path) != null && advertisedQuality(file.path) !== target.quality)) return reject('mixed-or-wrong-file-quality');
   if (target.kind === 'movie') {
     if (parsed.length !== 1) return reject('ambiguous-movie-files');
     const p = parsed[0].parsed;
-    if (p.kind !== 'movie' || norm(p.title) !== norm(target.title) || (p.year != null && p.year !== target.year)) return reject('movie-identity-mismatch');
+    if (p.kind !== 'movie' || movieKey(p.title) !== movieKey(target.title) || (p.year != null && p.year !== target.year)) return reject('movie-identity-mismatch');
     return { ok: true, reason: 'movie', indices: [files[0].index] };
   }
   if (/\bComplete[ ._-]*(?:Series|Collection)\b|\bS\d{1,2}[ ._-]*-[ ._-]*S?\d{1,2}\b/i.test(release.title)) return reject('multi-season-or-series-pack');

@@ -49,6 +49,16 @@ describe('season coverage', () => {
 describe('known movies and quality', () => {
   const film = release('Example.Film.2024.1080p.BluRay', ['Example.Film.2024.1080p.mkv', 'Extras/Trailer.mkv', 'Extras/Featurette.mkv'], { imdbId: movie.imdbId });
   it('keeps a movie with three videos a movie and selects only the feature', () => expect(check(movie, film)).toEqual({ ok: true, reason: 'movie', indices: [0] }));
+  it.each(['2', 'II', 'Two'])('matches Part %s and skips Windows bonus folders before checking quality', part => {
+    const target: Target = { ...movie, title: 'Example Film Part 2: The Return', quality: '4K' };
+    const name = `Example.Film.Part.${part}.The.Return.2024.2160p.BluRay`;
+    const files = ['Extras\\Interviews\\Cast.1080p.mkv', name + '.mkv', 'Sample\\clip.mkv'];
+    const chosen = release(name, files, { imdbId: target.imdbId });
+    expect(check(target, chosen)).toEqual({ ok: true, reason: 'movie', indices: [1] });
+    expect(check({ ...target, title: 'Example Film Part 1: The Return' }, chosen).ok).toBe(false);
+    expect(check({ ...target, title: 'Example Film Part 2: The Journey' }, chosen).ok).toBe(false);
+    expect(check({ ...target, year: 2023 }, chosen).ok).toBe(false);
+  });
   it('requires a single unambiguous main feature', () => expect(check(movie, { ...film, files: [...film.files, { index: 3, path: 'Example.Film.2024.1080p.mp4', video: true }] }).ok).toBe(false));
   it.each(['720p', '1080i', 'unknown'])('rejects %s for an exact 1080p request', (q) => expect(check(episode, { ...ep, title: ep.title.replace('1080p', q) }).ok).toBe(false));
   it('does not downgrade a 4K request to 1080p', () => expect(check({ ...episode, quality: '4K' }, ep).ok).toBe(false));

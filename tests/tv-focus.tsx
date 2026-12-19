@@ -1,4 +1,5 @@
 import FullPlayer from '../src/music/components/FullPlayer';
+import CatalogDialog from '../src/components/browse/CatalogDialog';
 import MiniBar from '../src/music/components/MiniBar';
 import { useMusicPlayer } from '../src/music/player';
 import type { MusicTrack } from '../src/music/types';
@@ -198,6 +199,19 @@ try {
   if (!document.activeElement?.closest('[data-music-side]')) throw Error('Queue is unreachable');
   arrow('Escape');
   check('Playing Next');
+  flushSync(() => root.render(<div className="space-y-8">
+    <section>Search results</section>
+    <CatalogDialog active title="Search match" onClose={() => {}}>
+      <div style={{ height: '200vh' }}>Playback options</div>
+    </CatalogDialog>
+  </div>));
+  const overlay = document.querySelector<HTMLElement>('[data-catalog-scroll]')!;
+  for (const offset of [0, 400]) {
+    overlay.scrollTop = offset;
+    const bounds = overlay.getBoundingClientRect();
+    if (bounds.top !== 0 || bounds.bottom !== window.innerHeight || overlay.scrollTop !== offset)
+      throw Error('Search result spacing clipped the title dialog');
+  }
   output.textContent = 'Passed';
 } catch (error) {
   output.textContent = String(error);

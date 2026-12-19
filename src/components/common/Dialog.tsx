@@ -118,7 +118,8 @@ export default function Dialog({
       animate="animate"
       exit="exit"
       onMouseDown={onBackdropMouseDown}
-      style={{ zIndex: priority }}
+      // Result lists use space-y utilities on siblings, including fixed overlays.
+      style={{ zIndex: priority, margin: 0 }}
       className={`fixed inset-0 bg-black/75 backdrop-blur-xs ${
         centered ? 'flex items-center justify-center p-6' : 'overflow-y-auto overscroll-contain px-4 pb-10 pt-8'
       } ${present ? '' : 'pointer-events-none'}`}
