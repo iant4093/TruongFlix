@@ -389,9 +389,9 @@ function People({ who, library, select, query, cast }: {
   if (!people.length) return null;
   return <section className="space-y-3 pt-3">
     <h3 className="text-lg font-bold">{cast ? 'Cast' : 'People'}</h3>
-    <div data-nav-row="" className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-none pb-2">
+    <div className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-none pb-2 md:grid md:grid-cols-5">
       {people.slice(0, 12).map(p => <button key={p.id} data-cast="" aria-pressed={person?.id === p.id}
-        className="w-28 shrink-0 overflow-hidden rounded-xl bg-white/5 text-left text-sm hover:bg-white/10 aria-pressed:bg-white/15 sm:w-36"
+        className="w-28 min-w-0 shrink-0 overflow-hidden rounded-xl bg-white/5 text-left text-sm hover:bg-white/10 aria-pressed:bg-white/15 sm:w-36 md:w-full"
         onClick={() => { show(undefined); expand(false); setFailed(false); choose(person?.id === p.id ? undefined : p); }}>
         <span className="grid aspect-[3/4] w-full place-items-center bg-white/5 text-3xl font-semibold">
           {p.profile ? <img alt="" loading="lazy" src={p.profile} className="h-full w-full object-cover" /> : p.name[0]}

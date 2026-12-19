@@ -537,7 +537,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
       {item.kind === 'tv' && (
         <EpisodeSelector item={item} episodes={episodes} season={season} onSeasonChange={onSeasonChange} />
       )}
-      <CastCards people={cast} />
+      <div className="px-12"><CastCards people={cast} /></div>
       {item.kind === 'movie' && item.collectionId && <CollectionSection item={item} />}
       {item.kind === 'movie' && item.filePath && (
         <SubtitlesPanel

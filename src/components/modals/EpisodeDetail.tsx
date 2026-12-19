@@ -282,7 +282,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
         ]} />
       </div>
 
-      <CastCards people={cast} />
+      <div className="px-12"><CastCards people={cast} /></div>
       <SubtitlesPanel
         target={{
           type: 'episode',
