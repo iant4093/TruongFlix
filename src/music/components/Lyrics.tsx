@@ -167,7 +167,7 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
   const [up, setUp] = useState(true);
   const blurOk = BLUR_OK && !compact && !reduce;
 
-  // The motion lives outside React: a spring per row, written to the row's transform every frame.
+  // A shared translation carries the sheet. Only nearby lines have a staggered offset.
   // While following, the list's own scroll position stays put (`base`) and the rows glide by
   // transforms on top of it. A hand scroll hands over to the browser's scrolling (momentum,
   // rubber-banding), which is what a phone's lists feel like, without anything moving.
@@ -176,6 +176,9 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
     return {
       follow: new FollowControl(),
       base: 0,
+      lead: { y: 0, v: 0 },
+      first: 0, end: 0, measure: true,
+      moving: true,
       springs: Array.from({ length: n }, () => ({ y: 0, v: 0 })),
       drawn: new Array<number>(n).fill(NaN),
       /** A row's goal while it waits for its turn to set off. */
@@ -194,23 +197,25 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
     };
   }, [entries]);
 
-  const draw = useCallback(
-    (r: number) => {
+  const draw = useCallback(() => {
+    const box = inner.current;
+    if (box) box.style.transform = `translate3d(0,${m.lead.y.toFixed(2)}px,0)`;
+    for (let r = m.first; r < m.end; r++) {
       const el = rowEls.current[r];
-      const y = m.springs[r].y;
-      if (!el || Math.abs(y - m.drawn[r]) < 0.01) return;
-      m.drawn[r] = y;
-      el.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
-    },
-    [m],
-  );
+      const offset = m.springs[r].y - m.lead.y;
+      if (!el || Math.abs(offset - m.drawn[r]) < 0.01) continue;
+      m.drawn[r] = offset;
+      el.style.transform = offset ? `translateY(${offset.toFixed(2)}px)` : '';
+    }
+  }, [m]);
 
   /** Back to following the song, gliding from wherever the list was scrolled to. */
   const resume = useCallback(() => {
     if (!m.follow.manual) return;
     m.follow.resume();
     m.base = viewport.current?.scrollTop ?? 0;
-    m.held.fill(0);
+    m.held.fill(0, m.first, m.end);
+    m.measure = true;
     m.lastGoal = 0;
     m.restagger = true;
     setBrowsing(false);
@@ -221,15 +226,15 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
     const view = viewport.current;
     if (!view) return;
     const { scrollTop, shift } = handover(
-      m.springs.map((s) => s.y),
-      Math.max(0, m.idx),
+      [m.lead.y],
+      0,
       view.scrollTop,
       view.scrollHeight - view.clientHeight,
     );
-    for (let r = 0; r < m.springs.length; r++) {
-      m.springs[r].y += shift;
-      draw(r);
-    }
+    m.lead.y += shift;
+    m.moving = true;
+    for (let r = m.first; r < m.end; r++) m.springs[r].y += shift;
+    draw();
     if (Math.abs(view.scrollTop - scrollTop) >= 0.5) {
       m.ownScroll = scrollTop;
       view.scrollTop = scrollTop;
@@ -244,11 +249,6 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
         line: (el: HTMLDivElement | null) => {
           rowEls.current[i] = el;
           m.drawn[i] = NaN;
-          if (el) {
-            const y = m.springs[i].y;
-            el.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
-            m.drawn[i] = y;
-          }
         },
         word: (k: number, el: HTMLSpanElement | null) => {
           const list = wordRefs.current.get(i) ?? [];
@@ -271,6 +271,7 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
     const box = inner.current;
     if (!view || !box) return;
     const fit = () => {
+      m.measure = true;
       const h = view.clientHeight;
       if (!h) return;
       box.style.paddingTop = `${Math.round(h * ANCHOR)}px`;
@@ -280,31 +281,52 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(fit);
     ro.observe(view);
+    ro.observe(box);
     return () => ro.disconnect();
-  }, []);
+  }, [m]);
 
-  // Per frame: which line is current, how far through each word / break we are, and every row's glide.
+  // Per frame: which line is current, how far through each word / break we are, and the visible ripple.
   useEffect(() => {
     let raf = 0;
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
       const t = musicClock();
       const i = activeIndex(entries, t);
-      if (m.follow.shouldResume(now)) resume();
+      if (m.follow.shouldResume(now) && !viewport.current?.contains(document.activeElement)) resume();
       const view = viewport.current;
       const following = !m.follow.manual;
-      // Measured every frame, so a break opening or closing, a line wrapping differently after a
-      // resize or the panel changing size only moves the goal, and the springs follow it smoothly.
-      let goal = 0;
-      if (following && view) {
+      // Measure only on a line change or when layout changed (including
+      // opening/closing an instrumental break). Transforms do not resize the box.
+      if (Math.abs(i - m.idx) > NEAR_ABOVE && following) m.fresh = true;
+      const changed = i !== m.idx || m.restagger || m.fresh;
+      let goal = following ? m.lastGoal : 0;
+      if (following && view && (changed || m.measure)) {
         const el = rowEls.current[Math.max(0, i)];
         if (el) goal = m.base - (el.offsetTop - view.clientHeight * ANCHOR);
+        m.measure = false;
+        if (goal !== m.lastGoal) m.moving = true;
       }
-      if (i !== m.idx || m.restagger) {
-        // A new line (or following again): each row sets off for it, the trailing ones a beat later.
+      if (changed) {
         if (following) {
           const up = goal <= m.lastGoal;
-          for (let r = 0; r < m.springs.length; r++) m.releaseAt[r] = now + staggerMs(r - Math.max(0, i), reduceRef.current, up);
+          const first = Math.max(0, i - NEAR_ABOVE);
+          const end = Math.min(m.springs.length, i + NEAR_BELOW + 1);
+          for (let r = m.first; r < m.end; r++) {
+            if (r >= first && r < end) continue;
+            const el = rowEls.current[r];
+            if (el) el.style.transform = '';
+          }
+          for (let r = first; r < end; r++) {
+            if (r < m.first || r >= m.end) {
+              Object.assign(m.springs[r], m.lead);
+              m.drawn[r] = 0;
+              m.held[r] = m.lead.y;
+            }
+            m.releaseAt[r] = now + staggerMs(r - Math.max(0, i), reduceRef.current, up);
+          }
+          m.first = first;
+          m.end = end;
+          m.moving = true;
           if (up !== m.up) setUp((m.up = up));
         }
         m.restagger = false;
@@ -318,7 +340,9 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
           const span = spans?.[k];
           if (!span) return;
           const p = progressOf(w, t);
-          span.style.setProperty('--p', p.toFixed(3));
+          const progress = p.toFixed(3);
+          if (span.style.getPropertyValue('--p') === progress) return;
+          span.style.setProperty('--p', progress);
           span.classList.toggle('tfm-lift', p > 0);
         });
       } else if (e?.kind === 'gap') {
@@ -337,19 +361,24 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
       const dt = m.last ? Math.min(0.1, (now - m.last) / 1000) : 0;
       m.last = now;
       const snap = m.fresh || reduceRef.current;
-      for (let r = 0; r < m.springs.length; r++) {
+      if (!m.moving) return;
+      const config = following ? FOLLOW_SPRING : SETTLE_SPRING;
+      if (snap) { m.lead.y = goal; m.lead.v = 0; }
+      let moving = !snap && stepSpring(m.lead, goal, dt, config);
+      for (let r = m.first; r < m.end; r++) {
         let g = goal;
         if (following) {
-          if (now < m.releaseAt[r]) g = m.held[r];
+          if (!snap && now < m.releaseAt[r]) { g = m.held[r]; moving = true; }
           else m.held[r] = goal;
         }
         const s = m.springs[r];
         if (snap) {
           s.y = g;
           s.v = 0;
-        } else stepSpring(s, g, dt, following ? FOLLOW_SPRING : SETTLE_SPRING);
-        draw(r);
+        } else if (stepSpring(s, g, dt, config)) moving = true;
       }
+      draw();
+      m.moving = moving;
       m.fresh = false;
     };
     raf = requestAnimationFrame(tick);
@@ -379,7 +408,7 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
       }
       if (!keyboard || !el) return;
       grab();
-      el.scrollIntoView({ block: 'nearest' });
+      el.scrollIntoView?.({ block: 'nearest' });
     };
     const scrolled = () => {
       const own = Math.abs(view.scrollTop - m.ownScroll) < 0.5;
@@ -394,11 +423,13 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
       const d = view.scrollTop - m.base;
       if (Math.abs(d) < 0.5) return;
       m.base = view.scrollTop;
-      for (let r = 0; r < m.springs.length; r++) {
+      m.lead.y += d;
+      m.lastGoal += d;
+      for (let r = m.first; r < m.end; r++) {
         m.springs[r].y += d;
         m.held[r] += d;
-        draw(r);
       }
+      draw();
     };
     view.addEventListener('wheel', grab, { passive: true });
     view.addEventListener('touchstart', touch, { passive: true });
@@ -432,15 +463,15 @@ function SyncedLyrics({ entries, onSeek, compact, className, source }: { entries
     <div className={`relative ${className}`}>
       <div
         ref={viewport}
-        className="tfm-scroll h-full select-none overflow-y-auto overscroll-contain [overflow-anchor:none]"
-        style={{ maskImage: MASK, WebkitMaskImage: MASK }}
+        data-lyrics="" className="tfm-scroll h-full select-none overflow-y-auto overscroll-contain [overflow-anchor:none]"
+        style={{ maskImage: browsing ? undefined : MASK, WebkitMaskImage: browsing ? undefined : MASK }}
       >
         <div ref={inner} className={`relative ${compact ? 'px-6' : 'px-8'} pb-[70vh] pt-[25vh]`}>
           {entries.map((e, i) => (
             <LyricRow
               key={i}
               entry={e}
-              distance={i - idx}
+              distance={Math.max(-NEAR_ABOVE - 1, Math.min(NEAR_BELOW + 1, i - idx))}
               reduce={reduce}
               blurOk={blurOk}
               browsing={browsing}
@@ -516,6 +547,7 @@ const LyricRow = memo(function LyricRow({ entry, distance, reduce, blurOk, brows
     <div ref={lineRef} style={{ willChange: near ? 'transform' : undefined }}>
       <button
         type="button"
+        aria-current={active || undefined}
         onClick={() => onSeek(entry.time)}
         className={`block w-full origin-left rounded-xl py-2.5 text-left font-bold leading-[1.18] tracking-tight [-webkit-tap-highlight-color:transparent] focus-visible:bg-white/10 focus-visible:outline-none [@media(hover:hover)]:hover:bg-white/[0.06] ${compact ? '-mx-1.5 px-1.5 text-[1.65rem]' : '-mx-3 px-3 text-[2.35rem]'}`}
         style={{ opacity: look.opacity, filter: look.blur ? `blur(${look.blur}px)` : 'none', transform: `scale(${look.scale})`, transition: change }}
