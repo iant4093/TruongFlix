@@ -139,6 +139,8 @@ export function scopeRoot(): HTMLElement {
 
 export function isNavigable(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
+  // A collapsed disclosure can retain its children's old boxes after closing.
+  if (el.closest('details:not([open]) > :not(summary)')) return false;
   if (el.tabIndex < 0 && !el.matches('a[href], button, input, select, textarea, summary')) return false;
   if (el.getAttribute('tabindex') === '-1') return false;
   if ((el as HTMLButtonElement).disabled || el.matches(':disabled')) return false;
@@ -172,6 +174,10 @@ export function initialTarget(root = scopeRoot(), remembered?: HTMLElement | nul
   const all = navigableIn(root).filter((el) => !el.closest('[data-hover-card]'));
   const preferred = all.find((el) => el.matches('[data-nav-autofocus]') && inViewport(el));
   if (preferred) return preferred;
+  if (root instanceof HTMLElement && root.hasAttribute('data-now-playing')) {
+    const play = all.find(el => el.hasAttribute('data-nav-autofocus'));
+    if (play) return play;
+  }
   const visible = all.filter((el) => inViewport(el) && !el.closest('[data-nav-fixed]'));
   // Land on content rather than a dialog's close button (Back closes it anyway).
   const content = visible.filter((el) => !/^(close|cancel)$/i.test(el.getAttribute('aria-label') ?? ''));
@@ -250,9 +256,64 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
     }
   }
 
+  // The music sheet resizes and slides its panels. Follow the control rows
+  // in layout order, even while their animated bounding boxes overlap.
+  const sheet = from.closest<HTMLElement>('[data-now-playing]');
+  if (sheet && root === sheet) {
+    const band = from.closest<HTMLElement>('[data-music-row]');
+    const side = sheet.querySelector<HTMLElement>('[data-music-side]');
+    const link = (target?: HTMLElement | null): MoveResult => {
+      if (!target) return { moved: false };
+      column = null;
+      focusTarget(target);
+      return { moved: true, target };
+    };
+    if (band) {
+      const items = navigableIn(band);
+      const other = side && (dir === 'right' || (dir === 'down' && band.dataset.musicRow === 'panels'))
+        ? side.querySelector<HTMLElement>('[data-lyrics] [aria-current="true"]') ?? navigableIn(side)[0] : null;
+      if (horizontal(dir)) return link(items[items.indexOf(from) + (dir === 'right' ? 1 : -1)] ?? other);
+      const bands = [...sheet.querySelectorAll<HTMLElement>('[data-music-row]')].filter(b => navigableIn(b).length);
+      const next = bands[bands.indexOf(band) + (dir === 'down' ? 1 : -1)];
+      if (!next) return link(other);
+      const targets = navigableIn(next);
+      if (next.dataset.musicRow === 'transport') return link(targets.find(t => t.hasAttribute('data-nav-autofocus')) ?? targets[0]);
+      const x = cx(boxOf(from));
+      return link(targets.sort((a, b) => Math.abs(cx(boxOf(a)) - x) - Math.abs(cx(boxOf(b)) - x))[0]);
+    }
+    if (side?.contains(from)) {
+      const targets = navigableIn(side).filter(el => el !== from &&
+        (horizontal(dir) || !el.closest('[data-nav-tile]') || el.hasAttribute('data-nav-primary')));
+      const choice = pickNearest(boxOf(from), targets.map(item => ({ item, box: boxOf(item) })), dir, undefined, !horizontal(dir));
+      if (choice) return link(choice);
+      return link(dir === 'left' || dir === 'up' ? sheet.querySelector<HTMLElement>('[data-music-row="panels"] [aria-pressed="true"]') : null);
+    }
+  }
+
   const fromBox = boxOf(from, pageScope);
   const row = rowOf(from);
   let pool = navigableIn(row && horizontal(dir) && root.contains(row) ? row : root).filter((el) => el !== from && !el.closest('[data-hover-card]'));
+
+  const tile = from.closest<HTMLElement>('[data-nav-tile]');
+  const grid = from.closest<HTMLElement>('[data-nav-grid]');
+  if (tile && horizontal(dir)) {
+    // Never move diagonally into a neighbouring row to reach a little
+    // secondary icon. Traverse actions in reading order, then the next tile.
+    const line = grid ? [...grid.querySelectorAll<HTMLElement>('[data-nav-tile]')].filter(t =>
+      Math.abs(t.getBoundingClientRect().top - tile.getBoundingClientRect().top) < 3) : [tile];
+    const actions = line.flatMap(navigableIn);
+    const target = actions[actions.indexOf(from) + (dir === 'right' ? 1 : -1)];
+    if (target) {
+      column = null;
+      focusTarget(target);
+      return { moved: true, target };
+    }
+    if (grid) return { moved: false };
+  }
+  if (!horizontal(dir)) pool = pool.filter(el => {
+    const parent = el.closest('[data-nav-tile]');
+    return !parent || (parent !== tile && el.hasAttribute('data-nav-primary'));
+  });
 
   if (row && horizontal(dir)) {
     const inRow = pool.filter((el) => row.contains(el));
@@ -307,7 +368,8 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   });
   const anchor = !horizontal(dir) && column && column.origin === from ? column.x : undefined;
   const candidates = pool.map((item) => ({ item, box: boxOf(item, pageScope) }));
-  let target = pickNearest(fromBox, candidates, dir, anchor, !!row);
+  const origin = tile && !horizontal(dir) ? boxOf(tile, pageScope) : fromBox;
+  let target = pickNearest(origin, candidates, dir, anchor, !!row || !!grid);
   // Native selects and number inputs use Up/Down for their values. A lone
   // selector in a column still needs a route out to the controls above/below.
   if (!target && horizontal(dir) && from.matches('select, input[type="number"]')) {
@@ -316,7 +378,7 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   if (!target) return { moved: false };
 
   // Retain the intended column even when crossing a shorter row.
-  const x = anchor ?? cx(fromBox);
+  const x = anchor ?? cx(origin);
 
   // Entering a tab list (navbar, settings sidebar) lands on the current tab.
   const tabs = target.closest<HTMLElement>('[data-nav-tabs]');
@@ -348,7 +410,8 @@ function scrollable(el: HTMLElement) {
 
 /** Scroll just enough (vertically) to show `el`, below the fixed navbar on the page. */
 export function ensureVisible(el: HTMLElement) {
-  if (el.closest('[data-hover-card]')) return;
+  if (el.closest('[data-hover-card], [data-music-bar], [data-browser-bar]')) return;
+  el = el.closest<HTMLElement>('[data-nav-tile]') ?? el;
   // A held D-pad can outrun a smooth scroll, repeatedly cancelling it before
   // the new target ever appears. Reveal the focused control in the same frame.
   const behavior = document.documentElement.classList.contains('tv-focus') ? 'instant' : scrollBehavior();
@@ -380,10 +443,15 @@ export function ensureVisible(el: HTMLElement) {
     top = Math.min(top, row.getBoundingClientRect().top);
   let delta = 0;
   const inset = Math.max(NAV_INSET, ...[...document.querySelectorAll('[data-nav-fixed]')].map(n => n.getBoundingClientRect().bottom));
-  if (top < inset + 8) delta = top - inset - SCROLL_MARGIN;
-  else if (bottom > window.innerHeight - SCROLL_MARGIN) delta = Math.min(bottom - window.innerHeight + SCROLL_MARGIN, top - inset - 8);
+  const bars = document.querySelectorAll('[data-music-bar], [data-browser-bar]');
+  const bottomEdge = Math.min(window.innerHeight, ...[...bars].map(b => b.getBoundingClientRect()).filter(r => r.height).map(r => r.top));
+  if (el.closest('[data-live-browser]') && (top < inset + 58 || bottom > bottomEdge - 24)) {
+    // Give the next event breathing room and keep context on both sides.
+    delta = (top + bottom - inset - bottomEdge) / 2;
+  } else if (top < inset + 8) delta = top - inset - SCROLL_MARGIN;
+  else if (bottom > bottomEdge - SCROLL_MARGIN) delta = Math.min(bottom - bottomEdge + SCROLL_MARGIN, top - inset - 8);
   // At the top of the page, show the billboard rather than stopping just under the navbar.
-  if (delta && window.scrollY + delta < window.innerHeight * 0.35 && delta < 0) delta = -window.scrollY;
+  if (!el.closest('[data-live-browser]') && bottom - top < window.innerHeight && bottom + window.scrollY < bottomEdge && delta && window.scrollY + delta < window.innerHeight * 0.35 && delta < 0) delta = -window.scrollY;
   if (delta) {
     const last = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     const destination = Math.max(0, Math.min(last, window.scrollY + delta));

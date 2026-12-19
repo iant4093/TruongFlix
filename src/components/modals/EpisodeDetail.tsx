@@ -43,6 +43,7 @@ import TechBadges from '../common/TechBadges';
 import SubtitlesPanel from '../common/SubtitlesPanel';
 import ImdbRating from '../common/ImdbRating';
 import MaturityRating from '../common/MaturityRating';
+import CastCards from '../common/CastCards';
 import { CastLinks, StreamInfo } from '../common/StreamInfo';
 import { parseMediaInfo, parseSegments } from '../../services/mediainfo';
 import { backdropSrcSet } from '../../lib/images';
@@ -281,6 +282,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
         ]} />
       </div>
 
+      <CastCards people={cast} />
       <SubtitlesPanel
         target={{
           type: 'episode',

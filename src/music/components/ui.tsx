@@ -221,7 +221,7 @@ export function VolumeSlider({ className = '' }: { className?: string }) {
   const muted = useMusicPlayer((s) => s.muted);
   const shown = muted ? 0 : volume;
   return (
-    <div className={`group relative flex h-5 items-center ${className}`}>
+    <div data-music-volume="" className={`group relative flex h-5 items-center ${className}`}>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
         <div className="h-full rounded-full bg-white/90" style={{ width: `${shown * 100}%` }} />
       </div>
@@ -245,6 +245,7 @@ export function RoundButton({ label, onClick, children, className = '', active =
       type="button"
       aria-label={label}
       title={label}
+      data-nav-autofocus={label === 'Play' || label === 'Pause' ? '' : undefined}
       aria-pressed={active || undefined}
       disabled={disabled}
       onClick={onClick}

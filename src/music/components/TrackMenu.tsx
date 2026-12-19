@@ -65,7 +65,7 @@ export default function TrackMenu({ tracks, context, className = '', label = 'Mo
           e.stopPropagation();
           setOpen((o) => !o);
         }}
-        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white/70 transition hover:bg-white/10 hover:text-white ${className}`}
+        className={`nf-circle-btn h-9 w-9 ${className}`}
       >
         {children ?? <MoreHorizontal className="h-5 w-5" />}
       </button>

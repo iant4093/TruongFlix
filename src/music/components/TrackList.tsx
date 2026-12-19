@@ -39,7 +39,7 @@ export default function TrackList({ tracks, lead = 'art', showAlbum = true, show
           <div key={`${t.id}-${i}`} role="listitem" className="[contain-intrinsic-size:auto_3.5rem] [content-visibility:auto]">
             {discBreak && <div className="pb-2 pt-5 text-xs font-semibold uppercase tracking-widest text-white/45">Disc {t.discNo ?? 1}</div>}
             <div
-              draggable={!!onMove}
+              data-nav-tile="" draggable={!!onMove}
               onDragStart={(e) => {
                 e.dataTransfer.setData('text/x-tf-index', String(i));
                 e.dataTransfer.effectAllowed = 'move';
@@ -68,7 +68,7 @@ export default function TrackList({ tracks, lead = 'art', showAlbum = true, show
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <button type="button" className={`block w-full truncate text-left text-[15px] ${isCurrent ? 'font-semibold' : 'text-white'}`}>{t.title}</button>
+                <button data-nav-primary="" type="button" className={`block w-full truncate text-left text-[15px] ${isCurrent ? 'font-semibold' : 'text-white'}`}>{t.title}</button>
                 {(showArtist || showAlbum) && (
                   <div className="truncate text-[13px] text-white/50">{[showArtist ? t.artist : null, showAlbum ? t.album : null].filter(Boolean).join(' · ')}</div>
                 )}

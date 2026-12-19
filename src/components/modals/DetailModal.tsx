@@ -57,6 +57,7 @@ import Dropdown from '../common/Dropdown';
 import ImdbRating from '../common/ImdbRating';
 import MaturityRating from '../common/MaturityRating';
 import CriticScores from '../common/CriticScores';
+import CastCards from '../common/CastCards';
 import { CastLinks, StreamInfo } from '../common/StreamInfo';
 import type { CollectionPart, EpisodeRow, MediaItem, PlayTarget, SeasonEpisodeInfo } from '../../types/media';
 import * as db from '../../services/db';
@@ -280,7 +281,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             <button onClick={() => target && play(target)} disabled={!target || !!blockingDownload} data-nav-autofocus="" className="nf-btn-play px-8 text-lg disabled:opacity-50">
               {blockingDownload ? <Download className="h-6 w-6" /> : <Play className="h-6 w-6 fill-black" strokeWidth={0} />}
               {playLabel}
-              {epHint && <span className="text-base font-medium text-white/75">{epHint}</span>}
+              {epHint && <span className="text-base font-medium text-black/60">{epHint}</span>}
             </button>
             <button
               onClick={() => toggleMyList(item)}
@@ -536,6 +537,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
       {item.kind === 'tv' && (
         <EpisodeSelector item={item} episodes={episodes} season={season} onSeasonChange={onSeasonChange} />
       )}
+      <CastCards people={cast} />
       {item.kind === 'movie' && item.collectionId && <CollectionSection item={item} />}
       {item.kind === 'movie' && item.filePath && (
         <SubtitlesPanel

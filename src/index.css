@@ -294,7 +294,41 @@ html.tv-focus button[data-browse-tab]:focus {
   color: white;
 }
 html.tv-focus button[data-browse-tab]:focus .tf-indicator { opacity: 0; }
-html.tv-focus button[data-cast]:focus { outline-offset: 3px; }
+/* Keep portrait/cover titles outside the artwork stroke. */
+html.tv-focus button:focus:has(> .nf-poster),
+html.tv-focus button[data-cast]:focus,
+html.tv-focus button[data-nav-primary]:focus { outline: none !important; }
+html.tv-focus button:focus > .nf-poster::after {
+  opacity: 1;
+  box-shadow: inset 0 0 0 3px white, inset 0 0 0 5px #0006;
+}
+html.tv-focus button[data-cast]:focus,
+html.tv-focus [data-nav-tile]:has([data-nav-primary]:focus) {
+  box-shadow: inset 0 0 0 3px white;
+  background-color: #353535;
+}
+html.tv-focus button[data-cast]:focus { position: relative; }
+html.tv-focus button[data-cast]:focus::after,
+html.tv-focus [data-nav-tile]:has([data-nav-primary]:focus)::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px white;
+}
+html.tv-focus [data-nav-tile] { position: relative; }
+html.tv-focus [data-nav-tile] button:focus { opacity: 1; }
+html.tv-focus :is([data-music-bar], [data-now-playing]) button:focus { outline-offset: -3px; }
+html.tv-focus [data-now-playing] [role="slider"]:focus { border-radius: .6rem; }
+html.tv-focus [data-now-playing] [data-lyrics] button:focus {
+  opacity: 1 !important; filter: none !important; outline-offset: -2px;
+}
+html.tv-focus .nf-glass:focus, html.tv-focus .nf-circle-btn:focus { background: #383838; }
+html.tv-focus :is(button,summary):focus:not([class*="rounded"]) { border-radius: .45rem; }
+html.tv-focus [data-music-volume]:focus-within { outline: 3px solid white; outline-offset: 3px; border-radius: 1rem; }
+html.tv-focus [data-music-volume] input:focus { outline: none !important; }
 html.tv-focus [data-tv-player] :is(.group\/player-chrome,.group\/live-chrome):focus-within {
   opacity: 1;
 }
@@ -424,7 +458,10 @@ html.player-mode [data-hover-card] {
   .nf-trailer-button { @apply h-11 w-11 shrink-0; }
   .nf-circle-btn { @apply shrink-0; }
   .nf-btn-play, .nf-btn-info, .nf-btn-red { @apply gap-2 px-6 py-2.5 font-semibold; }
-  .nf-btn-play, .nf-btn-red { @apply bg-black/55; }
+  .nf-btn-play { @apply bg-white text-black; text-shadow: none; }
+  .nf-btn-play:enabled:is(:hover,:active) { background: #e6e6e6; }
+  .nf-btn-red { @apply bg-nf-red text-white; box-shadow: none; }
+  .nf-btn-red:enabled:is(:hover,:active) { @apply bg-nf-redHover; }
   .nf-btn-ghost { @apply gap-2 px-4 py-2 text-sm font-medium; }
   :is(.nf-circle-btn,.nf-glass):is([aria-pressed="true"],[aria-expanded="true"]) {
     box-shadow: inset 0 0 0 2px rgb(255 255 255 / .8);
@@ -447,9 +484,43 @@ html.player-mode [data-hover-card] {
   .text-shadow {
     text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.45);
   }
+  .no-scrollbar, [data-browser-app] .overflow-x-auto {
+    scrollbar-width: none;
+  }
+  [data-browser-app] .overflow-x-auto {
+    overscroll-behavior-x: none;
+    overflow-y: hidden;
+  }
+  [data-browser-app] .overflow-x-auto::-webkit-scrollbar,
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+}
+
+/* Keep the browser billboard below the two-line navigation on phones. */
+@media (max-width: 1023px) {
+  .tf-remote-hero.browse-hero {
+    height: clamp(20rem, 49svh, 30rem);
+    min-height: 0;
+    --hero-inset: .5rem;
+    padding-bottom: .5rem;
+    justify-content: center;
+    padding-right: 0;
+  }
+  .tf-remote-hero.browse-hero .nf-billboard-copy {
+    left: 4%;
+    right: 4%;
+    bottom: 3.4rem;
+    align-items: center;
+    width: auto;
+    max-width: none;
+    text-align: center;
+  }
+  .tf-remote-hero .nf-billboard-overview { display: none; }
+  .tf-remote-hero h1 img { max-height: 5rem; margin: auto; }
+  .tf-remote-hero h1 + div { justify-content: center; }
+  .tf-remote-hero :is(.nf-btn-info, .nf-btn-play) { padding-inline: .85rem; font-size: .875rem; }
+  .tf-remote-hero .nf-trailer-button { width: 2.25rem; height: 2.25rem; }
 }
 
 /* Banner trailers use our own media elements, without browser or provider player chrome. */

@@ -20,8 +20,8 @@ function EventCard({
   const teams = useLiveStore((s) => s.preferences.teams);
   const favourite = event.teams.some((t) => teams.includes(t.id));
   return (
-    <article className="relative overflow-hidden rounded-lg border border-white/10 bg-nf-hover transition hover:-translate-y-1 hover:border-white/25">
-      <button onClick={onOpen} className="w-full text-left">
+    <article data-nav-tile="" className="relative overflow-hidden rounded-lg border border-white/10 bg-nf-hover transition hover:-translate-y-1 hover:border-white/25">
+      <button data-nav-primary="" onClick={onOpen} className="w-full text-left">
         <EventScoreboard event={event} />
         <div className="p-4">
           <div className="mb-2 flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">

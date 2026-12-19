@@ -1,3 +1,5 @@
+import CastCards from '../common/CastCards';
+import { resolveTrailer } from '../../services/trailers';
 import TrailerPlayer from '../player/TrailerPlayer';
 import { TitleSummary, TitleFacts } from '../common/TitleSummary';
 import { cachedLogo } from '../../services/catalogArtwork';
@@ -6,7 +8,7 @@ import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import TasteButtons from './TasteButtons';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowLeft, Check, Clapperboard, Plus, Download, Play, SlidersHorizontal, Star, UserRound } from 'lucide-react';
+import { ArrowLeft, Check, Clapperboard, Plus, Download, Play, SlidersHorizontal, Star } from 'lucide-react';
 import { keepStreamPermanently, pickDestinationFolder, torrentForFile } from '../../services/torrents';
 import { formatBytes } from '../../lib/format';
 import { play } from '../../services/player';
@@ -47,6 +49,14 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   save?: { isSaved: (selection?: BrowseEpisodeSelection) => boolean; pending: boolean; onToggle: (item: SearchResult, selection?: BrowseEpisodeSelection) => void };
 }) {
   const [trailer, setTrailer] = useState(false);
+  const [trailerIntent, setTrailerIntent] = useState(false);
+  useEffect(() => {
+    if (!trailerIntent || trailer) return;
+    const timer = setTimeout(() => {
+      void resolveTrailer({ kind: item.kind, tmdbId: item.id, trailerKey: null }).catch(() => {});
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [item.kind, item.id, trailerIntent, trailer]);
   const openCast = (person: { id?: number; name: string; profile_path?: string | null }) =>
     useLibraryStore.getState().openActor({ id: person.id, name: person.name, profile: person.profile_path, dismissTitle: onClose });
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, item.kind));
@@ -313,7 +323,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
               aria-label={(resume ? 'Resume' : 'Play') + (tv ? ' E' + episode : '')}
               disabled={busy || library.checking || (!local.target && !ready)} className="nf-btn-play px-5 disabled:opacity-50"
               onClick={() => void run('stream', scope, quality)}>
-              <Play className="h-5 w-5 fill-current" strokeWidth={0} />{resume ? 'Resume' : 'Play'}{tv && <span className="text-white/75">E{episode}</span>}
+              <Play className="h-5 w-5 fill-current" strokeWidth={0} />{resume ? 'Resume' : 'Play'}{tv && <span className="text-black/60">E{episode}</span>}
             </button>}
             {local.download ? <button type="button" className="nf-btn-info px-4" onClick={transfers}>
               <Download className="h-4 w-4" />{local.download.paused ? 'Paused' : 'View progress'} · {Math.floor(100 * local.download.progress)}%
@@ -322,6 +332,8 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
             {!pickerOpen && !upcoming && !local.download && !inLibrary &&
               <QualitySwitch quality={quality} busy={busy} onQuality={chooseQuality} />}
             {!selected && <button type="button" className="nf-circle-btn h-11 w-11" title="Watch trailer" aria-label="Watch trailer"
+              onPointerEnter={() => setTrailerIntent(true)} onPointerLeave={() => setTrailerIntent(false)}
+              onFocus={() => setTrailerIntent(true)} onBlur={() => setTrailerIntent(false)}
               disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setTrailer(true); }}><Clapperboard className="h-5 w-5" /></button>}
             {save && <button type="button" className="nf-circle-btn h-11 w-11 disabled:opacity-50" title={saved ? 'Remove from My List' : 'Add to My List'}
               aria-label={saveSelection ? 'Save ' + selection + ' to My List' : 'Save to My List'} aria-pressed={saved} disabled={save.pending}
@@ -396,7 +408,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         <TitleFacts rows={[
           ['Genres', detail?.genres.join(', ')],
           ['Cast', people.length > 0 && people.slice(0, 3).map((person, i) => <span key={person.id ?? person.name}>
-            {i > 0 && ', '}<button type="button" onClick={() => openCast(person)} className="text-left hover:underline">{person.name}</button>
+            {i > 0 && ', '}<button type="button" data-nav-skip="" onClick={() => openCast(person)} className="text-left hover:underline">{person.name}</button>
           </span>)],
           ...Array.from(new Set(crew.map(person => person.job!)), (job): [string, string] =>
             [job, crew.filter(person => person.job === job).map(person => person.name).join(', ')]),
@@ -444,7 +456,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
             const facts = [date(e.air_date), e.runtime ? e.runtime + ' min' : '', status].filter(Boolean).join(' · ');
             return <li key={n} className={`flex items-center gap-3 rounded-md py-4 pl-3 pr-2 ${episode === n ? 'bg-white/[0.065] shadow-[inset_3px_0_0_#e50914]' : 'hover:bg-white/[0.035]'}`}>
               <button type="button" disabled={busy} aria-label={'Select episode ' + n} aria-pressed={episode === n}
-                onClick={event => selectEpisode(n, event.currentTarget)} className="flex min-w-0 flex-1 items-center gap-4 text-left">
+                onClick={event => selectEpisode(n, event.currentTarget)} className="flex min-w-0 flex-1 items-center gap-4 rounded-lg p-2 text-left">
                 <span className="relative hidden aspect-video w-36 shrink-0 overflow-hidden rounded-md sm:block">
                   <Artwork src={e.still_path || detail.backdrop} alt="" className="h-full w-full" />
                   {!!(copy.progress || copy.download) && <ProgressBar value={copy.download?.progress ?? copy.progress} tone={copy.download ? 'download' : 'red'} className="absolute inset-x-0 bottom-0" size="regular" />}
@@ -469,10 +481,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
           })}
         </ul>
       </section>}
-      {!!people.length && <section aria-label="Cast" className="mt-9"><h2 className="mb-5 text-lg font-semibold">Cast</h2><div className="grid grid-cols-3 gap-4 sm:grid-cols-4 md:grid-cols-5">
-        {people.map((person) => <button type="button" onClick={() => openCast(person)} key={person.id ?? person.name}
-          data-cast="" className="group min-w-0 self-start rounded-lg text-left">{person.profile_path ? <Artwork src={person.profile_path} alt={person.name} className="aspect-[3/4] w-full rounded-lg" /> : <div className="flex aspect-[3/4] items-center justify-center rounded-lg bg-white/5"><UserRound className="h-12 w-12 text-white/20" /></div>}<p className="mt-2 truncate text-sm font-medium group-hover:underline">{person.name}</p>{person.character && <p className="mt-1 truncate text-xs text-white/40">{person.character}</p>}</button>)}
-      </div></section>}
+      <CastCards people={people} onOpen={openCast} />
     </div>
     {trailer && <TrailerPlayer item={item} onClose={() => setTrailer(false)} />}
   </CatalogDialog>;

@@ -50,6 +50,7 @@ export function CastLinks({ people, limit }: { people: CastMember[]; limit?: num
         <span key={`${c.name}-${i}`}>
           {i > 0 && ', '}
           <button
+            data-nav-skip={c.job ? undefined : ''}
             type="button"
             onClick={(e) => {
               e.stopPropagation();

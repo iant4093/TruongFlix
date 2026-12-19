@@ -67,7 +67,7 @@ export default function MusicAlbumDialog({ album, onClose, onArtist, active = tr
               </h2>
               <button
                 type="button"
-                className="mt-1 text-lg font-semibold text-[#ff4560] hover:underline disabled:no-underline"
+                className="-ml-2 mt-1 rounded-lg px-2 py-1.5 text-lg font-semibold text-[#ff6378] hover:underline disabled:no-underline"
                 disabled={!artistId}
                 onClick={() => artistId && onArtist({ id: artistId, name: release?.artist ?? album.artist })}
               >
@@ -176,7 +176,7 @@ function TrackAction({ release, track, quality, enabled, owned, job }: {
       setStarting(false);
     }
   };
-  const style = 'nf-circle-btn h-8 w-8 border border-white/20';
+  const style = 'nf-circle-btn h-8 w-8';
   if (owned != null) return <button className={style} aria-label={'Play ' + track.title} onClick={() => playTracks([owned])}>
     <Play size={14} className="fill-current" />
   </button>;

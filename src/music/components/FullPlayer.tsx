@@ -142,15 +142,32 @@ function Sheet() {
   const reduce = useReducedMotion() ?? false;
   const wide = useWide();
   const drag = useDragControls();
+  const sheet = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const origin = document.activeElement;
+    if (document.documentElement.classList.contains('tv-focus')) {
+      sheet.current?.querySelector<HTMLElement>('[data-nav-autofocus]')?.focus({ preventScroll: true });
+    }
+    return () => {
+      if ((document.activeElement === document.body || document.activeElement?.closest('[data-now-playing]')) &&
+        origin instanceof HTMLElement && origin.isConnected && document.documentElement.classList.contains('tv-focus'))
+        origin.focus({ preventScroll: true });
+    };
+  }, []);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (document.querySelector('[role="menu"]:not([hidden])') || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' && e.key !== 'Escape') return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setFull(false);
+        const current = useMusicPlayer.getState().panel;
+        if (current) {
+          setPanel(null);
+          sheet.current?.querySelector<HTMLElement>('[data-music-row="panels"] [aria-pressed="true"]')?.focus({ preventScroll: true });
+        } else setFull(false);
       } else if (e.key === ' ') {
         e.preventDefault();
         toggle();
@@ -170,7 +187,7 @@ function Sheet() {
   const showPanel = panel != null;
 
   const controls = (big: boolean) => (
-    <div className={`flex items-center justify-between ${big ? 'px-1' : ''}`}>
+    <div data-music-row="transport" className={`flex items-center justify-between ${big ? 'px-1' : ''}`}>
       <RoundButton label="Shuffle" active={queue.shuffle} onClick={toggleShuffle} className={`h-10 w-10 ${queue.shuffle ? 'bg-white/20 text-white' : 'text-white/55 hover:text-white'}`}>
         <Shuffle className="h-5 w-5" />
       </RoundButton>
@@ -190,7 +207,7 @@ function Sheet() {
   );
 
   const info = (
-    <div className="flex items-center gap-3">
+    <div data-music-row="info" className="flex items-center gap-3">
       <div key={track.id} className="tfm-fadein min-w-0 flex-1">
         <div className="truncate text-xl font-bold leading-tight sm:text-[1.35rem]">{track.title}</div>
         <div className="truncate text-lg text-white/60 sm:text-[1.15rem]">
@@ -206,15 +223,15 @@ function Sheet() {
   );
 
   const scrubber = (
-    <div className="space-y-1.5">
+    <div data-music-row="timeline" className="space-y-1.5">
       <TimeScrubber />
       <QualityBadge track={track} />
     </div>
   );
 
   const volumeRow = (
-    <div className="flex items-center gap-3 text-white/60">
-      <button type="button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute} className="shrink-0 hover:text-white">
+    <div data-music-row="volume" className="flex items-center gap-3 text-white/60">
+      <button type="button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute} className="nf-circle-btn h-9 w-9">
         <VolumeIcon className="h-4 w-4" />
       </button>
       <VolumeSlider className="flex-1" />
@@ -223,11 +240,11 @@ function Sheet() {
   );
 
   const panelButtons = (
-    <div className="flex items-center justify-center gap-10 text-white/70">
-      <RoundButton label="Lyrics" active={panel === 'lyrics'} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} className={`h-10 w-10 ${panel === 'lyrics' ? 'bg-white/90 text-black' : 'hover:bg-white/10'}`}>
+    <div data-music-row="panels" className="flex items-center justify-center gap-10 text-white/70">
+      <RoundButton label="Lyrics" active={panel === 'lyrics'} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} className={`h-10 w-10 ${panel === 'lyrics' ? 'bg-white/25 text-white' : 'hover:bg-white/10'}`}>
         <MessageSquareQuote className="h-5 w-5" />
       </RoundButton>
-      <RoundButton label="Playing Next" active={panel === 'queue'} onClick={() => setPanel(panel === 'queue' ? null : 'queue')} className={`h-10 w-10 ${panel === 'queue' ? 'bg-white/90 text-black' : 'hover:bg-white/10'}`}>
+      <RoundButton label="Playing Next" active={panel === 'queue'} onClick={() => setPanel(panel === 'queue' ? null : 'queue')} className={`h-10 w-10 ${panel === 'queue' ? 'bg-white/25 text-white' : 'hover:bg-white/10'}`}>
         <ListMusic className="h-5 w-5" />
       </RoundButton>
     </div>
@@ -260,7 +277,7 @@ function Sheet() {
 
   return (
     <motion.div
-      role="dialog"
+      ref={sheet} data-now-playing="" role="dialog"
       aria-modal="true"
       aria-label="Now Playing"
       className={`fixed inset-0 z-[200] isolate overflow-hidden bg-[#1c1c1e] text-white ${playing ? '' : 'tfm-paused'}`}
@@ -279,8 +296,8 @@ function Sheet() {
     >
       <Backdrop url={artUrl} />
       <div className="relative flex h-full flex-col pb-[max(1rem,env(safe-area-inset-bottom))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[max(0.5rem,env(safe-area-inset-top))]">
-        <div className="flex h-12 shrink-0 items-center px-4" onPointerDown={(e) => !wide && drag.start(e)}>
-          <button type="button" aria-label="Close Now Playing" title="Close" onClick={() => setFull(false)} className="flex h-10 w-10 items-center justify-center rounded-full text-white/80 hover:bg-white/10 hover:text-white">
+        <div data-music-row="close" className="flex h-12 shrink-0 items-center px-4" onPointerDown={(e) => !wide && drag.start(e)}>
+          <button type="button" aria-label="Close Now Playing" title="Close" onClick={() => setFull(false)} className="nf-circle-btn h-10 w-10">
             <ChevronDown className="h-7 w-7" />
           </button>
           {!wide && <div className="mx-auto h-1.5 w-10 rounded-full bg-white/40" aria-hidden />}
@@ -303,7 +320,7 @@ function Sheet() {
             </motion.div>
             <AnimatePresence mode="popLayout" initial={false}>
               {showPanel && (
-                <motion.div key="panel" className="h-full min-h-0 py-6" {...panelIn} initial={reduce ? { opacity: 0 } : { opacity: 0, x: 60 }} animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0 }} exit={reduce ? { opacity: 0 } : { opacity: 0, x: 60 }}>
+                <motion.div key="panel" data-music-side="" className="h-full min-h-0 py-6" {...panelIn} initial={reduce ? { opacity: 0 } : { opacity: 0, x: 60 }} animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0 }} exit={reduce ? { opacity: 0 } : { opacity: 0, x: 60 }}>
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.div key={panel} className="h-full" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
                       {side}
@@ -341,7 +358,7 @@ function Sheet() {
             )}
             {panel && (
               <AnimatePresence mode="wait">
-                <motion.div key={panel} className="min-h-0 flex-1" {...panelIn}>
+                <motion.div key={panel} data-music-side="" className="min-h-0 flex-1" {...panelIn}>
                   {side}
                 </motion.div>
               </AnimatePresence>

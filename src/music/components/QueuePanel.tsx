@@ -65,7 +65,7 @@ export default function QueuePanel({ className = '' }: { className?: string }) {
               className="overflow-hidden"
             >
             <div
-              draggable
+              data-nav-tile="" draggable
               onDragStart={(e) => {
                 e.dataTransfer.setData('text/x-tf-queue', String(index));
                 e.dataTransfer.effectAllowed = 'move';
@@ -78,7 +78,7 @@ export default function QueuePanel({ className = '' }: { className?: string }) {
               className="group flex items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-white/[0.08]"
             >
               <GripVertical className="hidden h-4 w-4 shrink-0 cursor-grab text-white/30 sm:block" aria-hidden />
-              <button type="button" onClick={() => jumpTo(index)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+              <button data-nav-primary="" type="button" onClick={() => jumpTo(index)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                 <Cover art={t.art} className="h-10 w-10 shrink-0" rounded="rounded" />
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{t.title}</div>

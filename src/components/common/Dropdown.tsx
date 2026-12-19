@@ -49,7 +49,7 @@ export default function Dropdown<T extends string | number>({
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const width = Math.min(Math.max(r.width, options.some((o) => o.hint) ? 280 : 180), window.innerWidth - 16);
+    const width = Math.min(Math.max(r.width, options.some((o) => o.hint) ? 300 : 248), window.innerWidth - 16);
     const menuH = Math.min(MENU_MAX_HEIGHT, options.reduce((h, o) => h + (o.hint ? 56 : 38), 8));
     const below = Math.max(0, window.innerHeight - r.bottom - GAP - 8);
     const above = Math.max(0, r.top - GAP - 8);
@@ -152,8 +152,8 @@ export default function Dropdown<T extends string | number>({
             openMenu();
           }
         }}
-        className={`inline-flex shrink-0 items-center justify-between gap-3 rounded border font-semibold text-white outline-none transition-colors focus-visible:border-white ${
-          open ? 'border-white/70 bg-nf-raised' : 'border-nf-track bg-nf-menu hover:bg-nf-raised'
+        className={`nf-glass shrink-0 justify-between gap-3 font-semibold ${
+          open ? 'bg-white/15' : ''
         } ${height} ${className}`}
       >
         <span className="truncate">{current?.label ?? 'Select…'}</span>
@@ -176,7 +176,7 @@ export default function Dropdown<T extends string | number>({
               maxHeight: pos.maxHeight,
               transformOrigin: pos.up ? 'bottom' : 'top',
             }}
-            className="nf-menu-enter z-[250] overflow-y-auto overscroll-contain rounded-md border border-nf-track bg-nf-menu/[0.98] py-1 shadow-[0_10px_30px_rgba(0,0,0,0.6)] backdrop-blur"
+            className="nf-menu-enter z-[250] overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-nf-menu/95 p-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.6)] backdrop-blur"
           >
             {options.map((o, i) => {
               const selected = o.value === value;
@@ -190,8 +190,8 @@ export default function Dropdown<T extends string | number>({
                   data-index={i}
                   onMouseEnter={() => setActive(i)}
                   onClick={() => choose(o.value)}
-                  className={`flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm ${
-                    i === active ? 'bg-white/10' : ''
+                  className={`flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm ${
+                    i === active ? 'bg-white/15 ring-1 ring-inset ring-white/50' : ''
                   } ${selected ? 'font-semibold text-white' : 'text-nf-soft'}`}
                 >
                   <Check className={`h-4 w-4 shrink-0 ${selected ? 'text-white' : 'text-transparent'}`} />

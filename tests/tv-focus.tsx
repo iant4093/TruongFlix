@@ -1,3 +1,10 @@
+import FullPlayer from '../src/music/components/FullPlayer';
+import { useMusicPlayer } from '../src/music/player';
+import type { MusicTrack } from '../src/music/types';
+import EventCard from '../src/components/live/LiveEventCard';
+import CastCards from '../src/components/common/CastCards';
+import Dropdown from '../src/components/common/Dropdown';
+import { AlbumTile } from '../src/components/browse/music/MusicArt';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import TvNavigation from '../src/components/common/TvNavigation';
@@ -42,6 +49,70 @@ try {
     if (rect.bottom > window.innerHeight || rect.top < 0) throw Error('Focused artwork outside viewport');
     arrow('ArrowDown');
   }
+  // Check real sports cards with a second, absolutely positioned Favourite button.
+  const events = Array.from({ length: 15 }, (_, i) => ({
+    name: 'Event ' + i, id: String(i), league: 'basketball', sport: 'basketball', date: '2026-10-10',
+    status: 'live' as const, teams: [], broadcasts: [], detail: 'First quarter',
+  }));
+  flushSync(() => root.render(<><TvNavigation />
+    <section data-live-browser=""><div data-nav-grid="" className="grid grid-cols-3 gap-4">
+      {events.map(event => <EventCard key={event.id} event={event} matches={[]} onOpen={() => {}} />)}
+    </div></section>
+  </>));
+  window.scrollTo(0, 0);
+  const games = document.querySelectorAll<HTMLButtonElement>('[data-nav-primary]');
+  games[1].focus();
+  for (const i of [4, 7, 10, 13]) {
+    arrow('ArrowDown');
+    const rect = games[i].getBoundingClientRect();
+    if (document.activeElement !== games[i] || rect.bottom > innerHeight + 1 || rect.top < 0)
+      throw Error('Lost live game ' + i + ' at ' + rect.top);
+  }
+  arrow('ArrowUp');
+  if (document.activeElement !== games[10]) throw Error('Live TV return column');
+
+  flushSync(() => root.render(<><TvNavigation />
+    <button data-nav-skip="">Inline cast link</button>
+    <CastCards people={events.map(e => ({ id: +e.id, name: e.name, character: 'Role' }))} />
+    <AlbumTile album={{ id: '1', title: 'Album', artist: 'Artist', cover: null }} onOpen={() => {}} />
+    <Dropdown ariaLabel="Quality" value="a" options={[{ value: 'a', label: 'Lossless' }, { value: 'b', label: 'Best available' }]} onChange={() => {}} />
+  </>));
+  const cast = document.querySelectorAll<HTMLButtonElement>('[data-cast]');
+  cast[0].focus();
+  for (let n = 1; n < cast.length; n++) arrow('ArrowRight');
+  if (document.activeElement !== cast[14] || cast[14].getBoundingClientRect().right > innerWidth + 1)
+    throw Error('Cast navigation clipped');
+  arrow('ArrowDown');
+  if (!document.activeElement?.querySelector('.nf-poster')) throw Error('Album not reached');
+  arrow('ArrowDown');
+  const quality = document.querySelector<HTMLButtonElement>('[aria-label="Quality"]')!;
+  if (document.activeElement !== quality) throw Error('Quality control not reached');
+  flushSync(() => quality.click());
+  arrow('ArrowDown');
+  arrow('Escape');
+  if (document.activeElement !== quality) throw Error('Dropdown lost focus');
+
+  const tracks = keys.map(id => ({ id: id + 1, title: 'Track ' + id, artist: 'Artist', duration: 200, art: null } as MusicTrack));
+  useMusicPlayer.setState({ full: true, track: tracks[0], duration: 200, byId: new Map(tracks.map(t => [t.id, t])),
+    queue: { ...useMusicPlayer.getState().queue, items: tracks.map(t => ({ id: t.id, key: String(t.id) })), index: 0 } });
+  flushSync(() => root.render(<><TvNavigation /><button>Background</button><FullPlayer /></>));
+  const check = (label: string) => {
+    if (document.activeElement?.getAttribute('aria-label') !== label) throw Error('Expected ' + label + ', found ' + document.activeElement?.outerHTML.slice(0, 90));
+  };
+  check('Play');
+  arrow('ArrowRight'); check('Next');
+  arrow('ArrowLeft'); check('Play');
+  arrow('ArrowUp'); check('Seek');
+  arrow('ArrowDown'); check('Play');
+  arrow('ArrowDown'); check('Volume');
+  arrow('ArrowDown');
+  if (!document.activeElement?.closest('[data-music-row="panels"]')) throw Error('Missing music panels');
+  arrow('ArrowRight'); check('Playing Next');
+  flushSync(() => (document.activeElement as HTMLButtonElement).click());
+  arrow('ArrowDown');
+  if (!document.activeElement?.closest('[data-music-side]')) throw Error('Queue is unreachable');
+  arrow('Escape');
+  check('Playing Next');
   output.textContent = 'Passed';
 } catch (error) {
   output.textContent = String(error);

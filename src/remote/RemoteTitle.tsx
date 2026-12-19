@@ -247,12 +247,12 @@ function Cast({ people, style, searchPerson }: { searchPerson?: (name: string) =
       <div className="-mx-4 flex gap-4 overflow-x-auto px-4 py-2 md:grid md:grid-cols-5">
         {people.map((p) => (
           <button key={`${p.name}-${p.role}`} disabled={!searchPerson} onClick={() => searchPerson?.(p.name)}
-            data-cast="" className="group w-24 shrink-0 self-start rounded-md text-left md:w-full">
+            data-cast="" className="group w-28 shrink-0 self-start overflow-hidden rounded-xl bg-white/[.055] pb-3 text-left md:w-full">
             <div className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-lg bg-white/10 text-lg font-semibold text-white/60 group-enabled:group-hover:ring-2 group-enabled:group-hover:ring-white">
               {p.photo ? <Img src={p.photo} alt="" className="h-full w-full object-cover" /> : initials(p.name)}
             </div>
-            <div className="mt-1.5 line-clamp-2 text-xs font-medium leading-tight">{p.name}</div>
-            {p.role && <div className="mt-0.5 line-clamp-2 text-[11px] leading-tight text-white/50">{p.role}</div>}
+            <div className="mt-2 px-2 line-clamp-2 text-xs font-medium leading-tight">{p.name}</div>
+            {p.role && <div className="mt-0.5 px-2 line-clamp-2 text-[11px] leading-tight text-white/50">{p.role}</div>}
           </button>
         ))}
       </div>

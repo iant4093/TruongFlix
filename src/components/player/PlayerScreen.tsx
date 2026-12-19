@@ -1520,7 +1520,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               className="nf-btn-play relative overflow-hidden py-3 text-lg"
             >
               <span
-                className="absolute inset-y-0 left-0 bg-white/20 transition-[width] duration-200 ease-linear"
+                className="absolute inset-y-0 left-0 bg-black/15 transition-[width] duration-200 ease-linear"
                 style={{ width: `${nextProgress * 100}%` }}
               />
               <span className="relative flex items-center gap-2">

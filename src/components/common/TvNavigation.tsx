@@ -216,7 +216,7 @@ export default function TvNavigation() {
   useEffect(() => {
     applyClasses();
     const unsubscribe = useTvMode.subscribe(applyClasses);
-    configureSpatialNav({ scope: () => playerMenu() ?? playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ?? playerRoot() ?? topDialogRoot(), closeHover: closeHovers });
+    configureSpatialNav({ scope: () => playerMenu() ?? playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ?? playerRoot() ?? topDialogRoot() ?? document.querySelector<HTMLElement>('[data-now-playing]'), closeHover: closeHovers });
     return () => {
       unsubscribe();
       root().classList.remove('tv-mode', 'tv-focus', 'tv-cursor-hidden');
