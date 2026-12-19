@@ -1,7 +1,8 @@
 import { cachedLogo } from '../../services/catalogArtwork';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { Bookmark, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
+import FeaturedControls from '../home/FeaturedControls';
+import { Bookmark } from 'lucide-react';
 import { getCatalogDetail, type SearchResult } from '../../services/tmdb';
 import type { CatalogDetail } from '../../types/browse';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -14,7 +15,6 @@ import { useBannerTrailer, useBannerVisibility } from '../home/useBannerTrailer'
 
 const ARTWORK_DURATION = 12_000;
 const TRAILER_LOAD_LIMIT = 45_000;
-const navButton = 'nf-trailer-button';
 
 interface Watchlist {
   isSaved: (item: SearchResult) => boolean;
@@ -42,16 +42,7 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
     <section aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero">
       <FeaturedSlide watchlist={watchlist} key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
         multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
-      {count > 1 && (
-        <div className="relative z-10 flex items-center gap-1" role="group" aria-label="Featured title controls">
-          <button className={navButton} aria-label={rotating ? 'Pause title rotation' : 'Resume title rotation'} onClick={() => setRotation(!rotating)}>
-            {rotating ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          </button>
-          <button className={navButton} aria-label="Previous featured title" onClick={() => move(-1)}><ChevronLeft className="h-4 w-4" /></button>
-          <span className="w-10 text-center text-xs font-medium tabular-nums text-white/85">{position + 1} / {count}</span>
-          <button className={navButton} aria-label="Next featured title" onClick={() => move(1)}><ChevronRight className="h-4 w-4" /></button>
-        </div>
-      )}
+      <FeaturedControls item="title" rotating={rotating} onRotate={setRotation} move={move} position={position} count={count} />
     </section>
   );
 }

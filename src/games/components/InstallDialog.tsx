@@ -20,7 +20,8 @@ import {
 import { folderName, inspectInstaller, installGame, joinPath, missingOptionalFor, useGamesStore } from '../jobs';
 import { updateGame } from '../library';
 import type { InstallChoices, InstallerInfo, LibraryGame, TaskOption } from '../types';
-import { CARD, CARD_ROWS, CHECKBOX, GameDialog, pickFolder, Section, SELECT, useDiskFree } from './dialogParts';
+import Dropdown from '../../components/common/Dropdown';
+import { CARD, CARD_ROWS, CHECKBOX, GameDialog, pickFolder, Section, useDiskFree } from './dialogParts';
 import GameCover from './GameCover';
 
 const lower = (s: string) => s.toLowerCase();
@@ -264,24 +265,14 @@ export default function InstallDialog({ game, onClose }: { game: LibraryGame; on
             <div className="grid gap-4 sm:grid-cols-2">
               {info.languages.length > 1 && (
                 <Section title="Installer language" id="install-language">
-                  <select aria-labelledby="install-language" value={language ?? ''} onChange={(e) => changeLanguage(e.target.value)} className={SELECT}>
-                    {info.languages.map((l) => (
-                      <option key={l.name} value={l.name} className="bg-[#181818]">
-                        {l.display || l.name}
-                      </option>
-                    ))}
-                  </select>
+                  <Dropdown ariaLabel="Installer language" value={language ?? ''} onChange={changeLanguage} className="w-full"
+                    options={info.languages.map(item => ({ value: item.name, label: item.display || item.name }))} />
                 </Section>
               )}
               {options.types.length > 1 && (
                 <Section title="Setup type" id="install-type">
-                  <select aria-labelledby="install-type" value={typeName} onChange={(e) => changeType(e.target.value)} className={SELECT}>
-                    {options.types.map((t) => (
-                      <option key={t.name} value={t.name} className="bg-[#181818]">
-                        {t.label || t.name}
-                      </option>
-                    ))}
-                  </select>
+                  <Dropdown ariaLabel="Setup type" value={typeName} onChange={changeType} className="w-full"
+                    options={options.types.map(item => ({ value: item.name, label: item.label || item.name }))} />
                 </Section>
               )}
             </div>

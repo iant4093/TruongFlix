@@ -32,8 +32,8 @@ export function compactStats(stats: GameStats): string {
 
 function Tile({ icon, label, children, hint }: { icon: ReactNode; label: string; children: ReactNode; hint?: string }) {
   return (
-    <div className="rounded-md border border-white/10 bg-white/[0.03] px-3.5 py-3" title={hint}>
-      <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-nf-muted">{icon}{label}</div>
+    <div className="rounded-xl bg-white/[.06] px-3.5 py-3" title={hint}>
+      <div className="flex items-center gap-1.5 text-xs font-medium text-nf-secondary">{icon}{label}</div>
       <div className="mt-1 truncate text-[15px] font-semibold tabular-nums text-white">{children}</div>
     </div>
   );
@@ -59,11 +59,11 @@ export function GameStatsPanel({ game, sizeBytes, running }: { game: { slug: str
   };
   const estimated = 'Includes play time from before each session was recorded.';
   return (
-    <section aria-label="Your stats" className="px-12 pb-8">
+    <section aria-label="Your stats" className="px-[5%] pb-8">
       <div className="mb-4 flex items-baseline justify-between gap-4">
-        <h3 className="text-2xl font-bold">Your stats</h3>
+        <h3 className="text-xl font-bold">Your stats</h3>
         {played && (
-          <button type="button" className="text-xs font-semibold text-nf-muted hover:text-white disabled:opacity-50" disabled={busy || running} onClick={() => void forget()}>
+          <button type="button" className="nf-btn-ghost text-xs disabled:opacity-50" disabled={busy || running} onClick={() => void forget()}>
             Forget stats
           </button>
         )}

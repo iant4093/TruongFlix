@@ -1,13 +1,14 @@
 import { useMemo, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowDown, Gamepad2, Info, LayoutGrid, List, Loader2, Pause, Play, RotateCcw, Rows3, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Gamepad2, LayoutGrid, List, Loader2, Pause, Play, RotateCcw, Rows3, X } from 'lucide-react';
 import { transition } from '../../lib/motion';
 import { scrollBehavior } from '../../lib/scroll';
 import { formatBytes } from '../../lib/format';
 import { pauseTorrent, resumeTorrent } from '../../services/torrents';
 import SegmentedControl from '../../components/common/SegmentedControl';
 import Dropdown from '../../components/common/Dropdown';
-import IconButton from '../../components/common/IconButton';
+import { isAdmin } from '../../services/profilelock';
+import { useLibraryStore } from '../../store/useLibraryStore';
 import ProgressBar from '../../components/common/ProgressBar';
 import { Bone, PosterGridSkeleton } from '../../components/common/Skeleton';
 import { cancelJob, launchGame, retryDownload, uninstallGame, useGamesStore } from '../jobs';
@@ -42,6 +43,7 @@ export function LibraryLayoutToggle() {
   return (
     <SegmentedControl
       ariaLabel="Library view"
+      className="!rounded-full [&_button]:rounded-full [&_span]:rounded-full"
       size="sm"
       value={layout}
       onChange={(next) => { set({ layout: next }); window.scrollTo({ top: 0, behavior: scrollBehavior() }); }}
@@ -56,8 +58,7 @@ export function GameLibrarySkeleton() {
   if (layout === 'rows') return <><GameBillboardSkeleton /><div className="relative z-10 -mt-32"><GameRowSkeleton /><GameRowSkeleton /></div></>;
   return (
     <section className="min-h-screen px-[4%] pb-16 pt-[148px]">
-      <div className="mb-6 flex h-10 items-center"><Bone tone="soft" className="h-8 w-48 rounded" /></div>
-      <div className="mb-8 flex gap-2">{[64, 84, 104, 124].map((w) => <Bone key={w} tone="soft" className="h-8 rounded" style={{ width: w }} />)}</div>
+      <div className="mb-6 flex gap-2">{[64, 84, 104, 124].map((w) => <Bone key={w} tone="soft" className="h-10 rounded-full" style={{ width: w }} />)}</div>
       {layout === 'grid' ? <PosterGridSkeleton count={14} className={POSTER_GRID} /> : <ListSkeleton />}
     </section>
   );
@@ -78,7 +79,7 @@ function ListSkeleton() {
 }
 
 const chip = (on: boolean) =>
-  `inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-sm transition-colors duration-150 ${on ? 'border-white bg-white text-black' : 'border-white/30 text-nf-secondary hover:border-white/60 hover:text-white'}`;
+  `inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition-colors ${on ? 'bg-white text-black' : 'bg-white/[.07] text-nf-secondary hover:bg-white/15 hover:text-white'}`;
 
 function Toolbar({ total, shown, query }: { total: number; shown: number; query: string }) {
   const { sort, filter, set } = useLibraryView();
@@ -86,17 +87,9 @@ function Toolbar({ total, shown, query }: { total: number; shown: number; query:
   const jobs = useGamesStore((s) => s.jobs);
   const counts = useMemo(() => filterCounts(games, (id) => !!jobs[id]), [games, jobs]);
   return (
-    <div className="mb-6 space-y-5">
-      <div className="flex flex-wrap items-end gap-4">
-        <h2 className="text-[clamp(1.4rem,2.2vw,2.2rem)] font-semibold leading-tight">
-          {query.trim() ? <>Results for “{query.trim()}”</> : 'My Games'}
-          <span className="ml-3 align-middle text-base font-normal text-nf-secondary">{shown === total ? total : `${shown} of ${total}`} game{total === 1 ? '' : 's'}</span>
-        </h2>
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-sm text-nf-secondary">Sort by</span>
-          <Dropdown ariaLabel="Sort games" align="right" value={sort} options={LIBRARY_SORTS} onChange={(v: LibrarySort) => set({ sort: v })} className="min-w-[180px]" />
-        </div>
-      </div>
+    <div className="mb-6 flex flex-wrap items-center gap-3">
+      {query.trim() && <h2 className="w-full text-2xl font-semibold">Results for “{query.trim()}”</h2>}
+      <span className="sr-only" role="status">{shown} of {total} games</span>
       <div role="group" aria-label="Show" className="flex flex-wrap gap-2">
         {LIBRARY_FILTERS.map((f) => (
           <button key={f.value} type="button" aria-pressed={filter === f.value} onClick={() => set({ filter: f.value })} className={chip(filter === f.value)}>
@@ -105,6 +98,8 @@ function Toolbar({ total, shown, query }: { total: number; shown: number; query:
           </button>
         ))}
       </div>
+      <Dropdown ariaLabel="Sort games" align="right" value={sort} options={LIBRARY_SORTS}
+        onChange={(v: LibrarySort) => set({ sort: v })} className="ml-auto min-w-[180px]" />
     </div>
   );
 }
@@ -166,7 +161,7 @@ export function LibraryCollection({ layout, games, total, query, openers }: {
 // List
 // ---------------------------------------------------------------------------
 
-const COLUMNS = 'grid grid-cols-[56px_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_212px] xl:grid-cols-[56px_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_212px] items-center gap-x-4';
+const COLUMNS = 'grid grid-cols-[48px_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,1fr)_144px] lg:grid-cols-[48px_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_144px] xl:grid-cols-[56px_minmax(0,2.4fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_minmax(0,0.9fr)_144px] items-center gap-x-4';
 
 function shortDate(ms: number): string {
   if (!ms) return '—';
@@ -182,11 +177,12 @@ function SortHeader({ value, children, className = '' }: { value: LibrarySort; c
   const sort = useLibraryView((s) => s.sort);
   const set = useLibraryView((s) => s.set);
   const on = sort === value;
+  const Arrow = value === 'name' ? ArrowUp : ArrowDown;
   return (
     <div role="columnheader" aria-sort={on ? (value === 'name' ? 'ascending' : 'descending') : 'none'} className={className}>
-      <button type="button" onClick={() => set({ sort: value })} className={`inline-flex items-center gap-1 uppercase tracking-wider transition-colors ${on ? 'text-white' : 'hover:text-white'}`}>
+      <button type="button" onClick={() => set({ sort: value })} className={`-mx-2 inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors ${on ? 'text-white' : 'hover:text-white'}`}>
         {children}
-        <ArrowDown aria-hidden="true" className={`h-3 w-3 transition-opacity ${on ? 'opacity-100' : 'opacity-0'}`} />
+        <Arrow aria-hidden="true" className={`h-3 w-3 transition-opacity ${on ? 'opacity-100' : 'opacity-0'}`} />
       </button>
     </div>
   );
@@ -194,14 +190,14 @@ function SortHeader({ value, children, className = '' }: { value: LibrarySort; c
 
 function GameList({ games, openers }: { games: LibraryGame[]; openers: GameOpeners }) {
   return (
-    <div role="table" aria-label="Your games" className="overflow-hidden rounded-md border border-white/10 bg-white/[0.02]">
-      <div role="row" className={`${COLUMNS} border-b border-white/10 bg-white/[0.03] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-nf-muted`}>
+    <div role="table" data-nav-grid="" aria-label="Your games" className="overflow-hidden rounded-xl bg-white/[.045]">
+      <div role="row" data-nav-row="" className={`${COLUMNS} border-b border-white/10 bg-white/[0.03] px-4 py-2 text-sm font-medium text-nf-secondary`}>
         <div role="columnheader"><span className="sr-only">Cover</span></div>
         <SortHeader value="name">Title</SortHeader>
         <div role="columnheader">Status</div>
-        <SortHeader value="size">Size</SortHeader>
+        <SortHeader value="size" className="hidden lg:block">Size</SortHeader>
         <SortHeader value="playtime">Play time</SortHeader>
-        <SortHeader value="played">Last played</SortHeader>
+        <SortHeader value="played" className="hidden lg:block">Last played</SortHeader>
         <SortHeader value="added" className="hidden xl:block">Added</SortHeader>
         <div role="columnheader"><span className="sr-only">Actions</span></div>
       </div>
@@ -220,22 +216,22 @@ function ListRow({ game, openers }: { game: LibraryGame; openers: GameOpeners })
   const progress = gameProgress(game, job, torrent);
   const failed = !job && (game.status === 'install_failed' || game.status === 'verify_failed');
   const status = running ? 'Playing now' : gameStatusLabel(game, job, torrent);
-  const tone = running || installed ? 'text-nf-green' : failed ? 'text-amber-300' : game.status === 'downloaded' && !job ? 'text-white' : job ? 'text-white' : 'text-nf-download-text';
+  const tone = failed ? 'text-amber-300' : running || installed ? 'text-nf-green' : game.status === 'downloaded' && !job ? 'text-white' : job ? 'text-white' : 'text-nf-download-text';
   const open = () => openers.onOpen(libraryCard(game));
   const stats = useGameStats(game);
 
   return (
     <motion.div
       {...item}
-      role="row"
+      role="row" data-nav-tile=""
       onClick={open}
-      className={`${COLUMNS} group cursor-pointer border-b border-white/[0.06] px-4 py-2.5 text-sm transition-colors last:border-0 hover:bg-white/[0.06]`}
+      className={`${COLUMNS} group cursor-pointer rounded-lg border-b border-white/[0.06] px-4 py-2.5 text-sm transition-colors last:border-0 hover:bg-white/[0.06]`}
     >
-      <div role="cell" className="relative h-[72px] w-12 overflow-hidden rounded-sm bg-[#232323]">
+      <div role="cell" className="relative h-[72px] w-12 overflow-hidden rounded-md bg-[#232323]">
         <GameCover url={game.cover} title={game.title} className={`h-full w-full ${job || game.status === 'downloading' ? 'opacity-50 grayscale' : ''}`} />
       </div>
       <div role="cell" className="min-w-0">
-        <button type="button" onClick={(e) => { e.stopPropagation(); open(); }} aria-label={`View ${game.title}`}
+        <button type="button" data-nav-primary="" onClick={(e) => { e.stopPropagation(); open(); }} aria-label={`View ${game.title}`}
           className="block max-w-full truncate text-left text-[15px] font-semibold text-white outline-none hover:underline focus-visible:underline">
           {game.title}
         </button>
@@ -248,28 +244,29 @@ function ListRow({ game, openers }: { game: LibraryGame; openers: GameOpeners })
         </div>
         {progress != null && <ProgressBar value={progress / 100} min={0.03} tone={job ? 'red' : 'download'} rounded animated className="mt-1.5 max-w-[180px]" />}
       </div>
-      <div role="cell" className="tabular-nums text-nf-secondary">{game.sizeBytes ? formatBytes(game.sizeBytes) : '—'}</div>
+      <div role="cell" className="hidden tabular-nums text-nf-secondary lg:block">{game.sizeBytes ? formatBytes(game.sizeBytes) : '—'}</div>
       <div role="cell" className="tabular-nums text-nf-secondary">
         {game.playSeconds > 0 ? formatPlayTime(game.playSeconds) : '—'}
         {stats.weekSeconds >= 60 && <div className="mt-0.5 text-xs text-nf-muted">{shortPlayTime(stats.weekSeconds)} this week</div>}
       </div>
-      <div role="cell" className="text-nf-secondary">{game.lastPlayed ? shortDate(parseLibraryTime(game.lastPlayed)) : 'Never'}</div>
+      <div role="cell" className="hidden text-nf-secondary lg:block">{game.lastPlayed ? shortDate(parseLibraryTime(game.lastPlayed)) : 'Never'}</div>
       <div role="cell" className="hidden text-nf-secondary xl:block">{shortDate(parseLibraryTime(game.createdAt))}</div>
       <div role="cell" className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
         <RowAction game={game} openers={openers} />
-        <IconButton aria-label={`More info about ${game.title}`} title="More Info" variant="ghost" size="sm" onClick={open}><Info className="h-5 w-5" /></IconButton>
       </div>
     </motion.div>
   );
 }
 
-const PLAY = 'nf-btn-play h-8 min-w-[112px] gap-1.5 px-3 py-0 text-sm disabled:cursor-not-allowed disabled:opacity-50';
-const SECONDARY = 'nf-btn-info h-8 min-w-[112px] gap-1.5 px-3 py-0 text-sm disabled:cursor-not-allowed disabled:opacity-50';
+const PLAY = 'nf-btn-play h-9 min-w-[112px] gap-1.5 px-3 py-0 text-sm disabled:cursor-not-allowed disabled:opacity-50';
+const SECONDARY = 'nf-btn-info h-9 min-w-[112px] gap-1.5 px-3 py-0 text-sm disabled:cursor-not-allowed disabled:opacity-50';
 
 /** The compact main action for a list row: Play, Install, Resume/Pause download, Cancel install. */
 function RowAction({ game, openers }: { game: LibraryGame; openers: GameOpeners }) {
   const { job, running, torrent } = useOwnedGame(game.slug);
   const { busy, run } = useBusy();
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
+  if (!admin && (job || !isInstalled(game))) return null;
   if (job) {
     const cancellable = ['starting', 'installing', 'finalizing'].includes(job.phase);
     return <button type="button" className={SECONDARY} disabled={busy || !cancellable} onClick={() => void run(() => cancelJob(game.id))}><X className="h-4 w-4" />Cancel</button>;

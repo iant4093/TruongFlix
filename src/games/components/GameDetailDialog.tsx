@@ -25,8 +25,8 @@ import { MetaLine } from './GameBillboard';
 import { useCachedImage } from './GameCover';
 import DownloadDialog from './DownloadDialog';
 import InstallDialog from './InstallDialog';
-import { GameStatsPanel, useGameStats } from './GameStats';
-import { formatPlayTime, gameProgress, gameStatusLabel, isInstalled } from './status';
+import { GameStatsPanel } from './GameStats';
+import { gameProgress, gameStatusLabel, isInstalled } from './status';
 
 type Shot = { thumb: string; full: string };
 const confirm = (title: string, message: string, confirmLabel: string) =>
@@ -37,7 +37,7 @@ function Screenshot({ shot, index, onOpen }: { shot: Shot; index: number; onOpen
   const src = useCachedImage(shot.thumb);
   return (
     <button type="button" onClick={onOpen} aria-label={`Enlarge screenshot ${index + 1}`}
-      className="group relative aspect-video overflow-hidden rounded-md bg-[#2f2f2f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+      className="group relative aspect-video overflow-hidden rounded-lg bg-[#2f2f2f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
       {src && <img src={src} alt="" draggable={false} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />}
       <span className="pointer-events-none absolute inset-0 bg-black/0 transition-colors group-hover:bg-black/20" />
     </button>
@@ -65,10 +65,6 @@ function Lightbox({ shots, index, onIndex, onClose }: { shots: Shot[]; index: nu
       </div>
     </motion.div>
   );
-}
-
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return <p><span className="text-nf-muted">{label}: </span>{children}</p>;
 }
 
 /** Live download, install and problem banners, styled like the movie details download banner. */
@@ -183,7 +179,6 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
   const [installing, setInstalling] = useState<LibraryGame | null>(null);
   const [shot, setShot] = useState<number | null>(null);
   const [showAllFeatures, setShowAllFeatures] = useState(false);
-  const [fullDescription, setFullDescription] = useState(false);
   const detail = fetched ?? owned?.detail ?? null;
 
   useEffect(() => {
@@ -203,9 +198,7 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const installed = !!owned && isInstalled(owned);
   const description = detail?.description ?? '';
-  const longText = description.length > 420;
   const loading = !detail && !error && !!origin;
-  const stats = useGameStats(owned ?? game);
 
   // Games that update themselves change size: measure again when the details open.
   const ownedId = installed ? owned?.id : undefined;
@@ -220,12 +213,14 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
           : <span className={`font-semibold ${job ? 'text-white' : 'text-nf-download-text'}`}>{gameStatusLabel(owned, job, torrent)}</span>
   );
 
+  const facts = [
+    ['Genres', detail?.genres.join(' · ')],
+    ['Company', detail?.companies.join(', ')],
+    ['Languages', detail?.languages],
+    ['Original size', detail?.originalSize],
+    ['Download', detail?.repackSize],
+  ].filter(([, value]) => value);
   const about: [string, ReactNode][] = [];
-  if (detail?.companies.length) about.push(['Company', detail.companies.join(', ')]);
-  if (detail?.genres.length) about.push(['Genres', detail.genres.join(', ')]);
-  if (detail?.languages) about.push(['Languages', detail.languages]);
-  if (detail?.originalSize) about.push(['Original size', detail.originalSize]);
-  if (detail?.repackSize) about.push(['Download size', detail.repackSize + (detail.selective ? ' · some files optional' : '')]);
   if (owned && installed) {
     if (owned.installedAt) about.push(['Installed', longDate(owned.installedAt)]);
     if (admin && owned.installDir) about.push(['Location', <span className="selectable break-all">{owned.installDir}</span>]);
@@ -236,11 +231,10 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
     <>
       <Dialog
         onClose={onClose}
-        active={!downloading && !installing && shot == null}
         priority={60}
         size="xl"
         align="top"
-        chrome="none"
+        chrome="floating"
         label={info.title}
         className="overflow-hidden"
       >
@@ -250,14 +244,10 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
           {cover && <img src={cover} alt="" draggable={false} className="absolute inset-0 h-full w-full scale-110 object-cover opacity-60 blur-2xl" />}
           <BackdropFade />
 
-          <IconButton onClick={onClose} aria-label="Close" variant="surface" className="absolute right-4 top-4 z-10">
-            <X className="h-5 w-5" />
-          </IconButton>
-
-          <div className="absolute bottom-[8%] left-12 right-12 flex flex-col gap-5">
+          <div className="absolute inset-x-[5%] bottom-[6%] flex flex-col gap-4">
             <div>
               <h2 className={`text-shadow line-clamp-2 max-w-[80%] font-black uppercase leading-none tracking-tight ${info.title.length > 26 ? 'text-4xl' : 'text-5xl'}`}>{info.title}</h2>
-              {info.subtitle && <p className="text-shadow mt-3 text-[15px] font-medium text-[#e5e5e5]">{info.subtitle}</p>}
+              {info.subtitle && <p className="text-shadow mt-2 line-clamp-2 text-[15px] font-medium text-[#e5e5e5]">{info.subtitle}</p>}
             </div>
             <div className="flex items-center gap-2.5">
               <PrimaryAction slug={game.slug} detail={detail} onDownload={() => setDownloading(true)} onInstall={setInstalling} />
@@ -272,42 +262,32 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
 
         {admin && owned && <StatusPanels game={owned} />}
 
-        <div className="grid grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)] gap-8 px-12 pb-8 pt-2">
+        <div className={`grid gap-6 px-[5%] pb-8 pt-2 ${facts.length ? 'md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]' : ''}`}>
           <div className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[15px]">
               {status}
-              <MetaLine detail={detail} genres={false} />
+              <MetaLine detail={detail} genres={false} size={false} />
               {detail?.selective && <span className="rounded-[3px] border border-white/40 px-1.5 py-px text-xs text-nf-secondary">Selective download</span>}
             </div>
-            {((owned && installed) || stats.totalSeconds > 0) && (
-              <p className="text-sm text-nf-secondary">
-                {formatPlayTime(stats.totalSeconds)}{stats.lastPlayed ? ` · Last played ${longDate(stats.lastPlayed)}` : ''}
-              </p>
-            )}
             {loading && <p role="status" className="flex items-center gap-2 text-sm text-nf-secondary"><Spinner tone="inherit" className="h-4 w-4" />Loading details…</p>}
             {error && !owned && <p role="alert" className="text-sm text-red-300">{error}</p>}
             {description
-              ? <div>
-                <p className={`selectable whitespace-pre-line text-[15px] leading-relaxed text-white ${longText && !fullDescription ? 'line-clamp-6' : ''}`}>{description}</p>
-                {longText && <button className="mt-2 text-sm font-semibold text-nf-secondary hover:text-white" onClick={() => setFullDescription((v) => !v)}>{fullDescription ? 'Show less' : 'Read more'}</button>}
-              </div>
+              ? <p className="selectable whitespace-pre-line break-words text-[15px] leading-relaxed">{description}</p>
               : detail && <p className="text-[15px] text-nf-secondary">No description available.</p>}
           </div>
-
-          <div className="space-y-3 text-sm leading-relaxed">
-            {detail?.genres.length ? <Fact label="Genres">{detail.genres.join(', ')}</Fact> : null}
-            {detail?.companies.length ? <Fact label="Company">{detail.companies.join(', ')}</Fact> : null}
-            {detail?.languages && <Fact label="Languages">{detail.languages}</Fact>}
-            {detail?.repackSize && <Fact label="Download size">{detail.repackSize}</Fact>}
-            {owned?.sizeBytes && installed ? <Fact label="Size on disk">{formatBytes(owned.sizeBytes)}</Fact> : null}
-          </div>
+          {!!facts.length && <dl className="grid content-start gap-y-2.5 text-sm leading-relaxed md:border-l md:border-white/10 md:pl-5">
+            {facts.map(([label, value]) => <div key={label} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
+              <dt className="text-nf-muted">{label}</dt>
+              <dd className="selectable break-words text-white/90">{value}</dd>
+            </div>)}
+          </dl>}
         </div>
 
         <GameStatsPanel game={owned ?? game} sizeBytes={owned && installed ? owned.sizeBytes : null} running={running} />
 
         {shots.length > 0 && (
-          <section className="px-12 pb-8">
-            <h3 className="mb-5 text-2xl font-bold">Screenshots</h3>
+          <section className="px-[5%] pb-8">
+            <h3 className="mb-5 text-xl font-bold">Screenshots</h3>
             <div className={`grid gap-4 ${shots.length === 2 || shots.length === 4 ? 'grid-cols-2' : 'grid-cols-3'}`}>
               {shots.map((s, i) => <Screenshot key={s.thumb} shot={s} index={i} onOpen={() => setShot(i)} />)}
             </div>
@@ -315,25 +295,27 @@ export default function GameDetailDialog({ origin, game, onClose, onOpenLibrary 
         )}
 
         {features.length > 0 && (
-          <section className="px-12 pb-8">
-            <h3 className="mb-4 text-2xl font-bold">Download details</h3>
+          <section className="px-[5%] pb-8">
+            <h3 className="mb-4 text-xl font-bold">Download details</h3>
             <ul className="selectable space-y-2 text-sm leading-relaxed text-[#d2d2d2]">
               {(showAllFeatures ? features : features.slice(0, 5)).map((f) => (
                 <li key={f} className="flex gap-3"><span aria-hidden="true" className="mt-2 h-1 w-1 shrink-0 rounded-full bg-nf-muted" />{f}</li>
               ))}
             </ul>
             {features.length > 5 && (
-              <button className="mt-3 flex items-center gap-1 text-sm font-semibold text-nf-secondary hover:text-white" aria-expanded={showAllFeatures} onClick={() => setShowAllFeatures((v) => !v)}>
+              <button className="nf-btn-ghost mt-3" aria-expanded={showAllFeatures} onClick={() => setShowAllFeatures((v) => !v)}>
                 <ChevronDown className={`h-4 w-4 transition ${showAllFeatures ? 'rotate-180' : ''}`} />{showAllFeatures ? 'Show less' : `Show all ${features.length}`}
               </button>
             )}
           </section>
         )}
 
-        {(about.length > 0 || (owned && !job)) && (
-          <section className="space-y-2 px-12 pb-12 text-sm">
-            <h3 className="mb-4 text-2xl">About <span className="font-bold">{info.title}</span></h3>
-            {about.map(([label, value]) => <Fact key={label} label={label}>{value}</Fact>)}
+        {(about.length > 0 || (admin && owned && !job)) && (
+          <section className="space-y-2 px-[5%] pb-10 text-sm">
+            <h3 className="mb-4 text-xl font-bold">Installation</h3>
+            {about.map(([label, value]) => <div key={label} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
+              <span className="text-nf-muted">{label}</span>{value}
+            </div>)}
             {admin && owned && !job && <Manage game={owned} onRemoved={onClose} onReinstall={() => setInstalling(owned)} />}
           </section>
         )}

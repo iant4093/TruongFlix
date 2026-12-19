@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { invoke } from '@tauri-apps/api/core';
 import DownloadDialog from '../src/games/components/DownloadDialog';
 import InstallDialog from '../src/games/components/InstallDialog';
+import GameDetailDialog from '../src/games/components/GameDetailDialog';
+import { GamePoster } from '../src/games/components/GamePoster';
 import { downloadGame, inspectInstaller, installGame, missingOptionalFor, useGamesStore } from '../src/games/jobs';
 import { DEFAULT_GAME_SETTINGS } from '../src/games/library';
 import type { GameDetail, InstallerComponent, InstallerInfo, LibraryGame } from '../src/games/types';
@@ -222,11 +224,43 @@ const game: LibraryGame = {
   createdAt: '2026-01-01',
 };
 
+it('opens a game from its caption and labels missing installers correctly', () => {
+  useGamesStore.setState({ games: [{ ...game, installerDir: null }] });
+  const onOpen = vi.fn();
+  render(<GamePoster caption game={detail} openers={{ onOpen, onDownload: vi.fn(), onInstall: vi.fn() }} />);
+  const tile = screen.getByRole('button', { name: 'View Test Game — Download removed' });
+  fireEvent.click(within(tile).getByText(detail.subtitle));
+  expect(onOpen).toHaveBeenCalledWith(detail);
+});
+
+it('shows the whole game description and a single set of facts', () => {
+  const description = 'A long game description. '.repeat(24).trim();
+  render(<GameDetailDialog origin="" onClose={vi.fn()} onOpenLibrary={vi.fn()}
+    game={{ ...detail, companies: ['Example Studio'], description, repackSize: '12 GB' }} />);
+  expect(screen.getByText(description).className).not.toContain('line-clamp');
+  expect(screen.queryByText('Read more')).toBeNull();
+  expect(screen.getAllByText('Example Studio')).toHaveLength(1);
+  expect(screen.getAllByText('12 GB')).toHaveLength(1);
+});
+
 describe('InstallDialog', () => {
   beforeEach(() => {
     vi.mocked(inspectInstaller).mockResolvedValue(info);
     vi.mocked(missingOptionalFor).mockReturnValue(['fg-optional-bonus-content']);
     vi.mocked(installGame).mockResolvedValue();
+  });
+
+  it('lets a remote choose the installer language without leaving setup', async () => {
+    vi.mocked(inspectInstaller).mockResolvedValue({ ...info, languages: [...info.languages, { name: 'de', display: 'Deutsch' }] });
+    const close = vi.fn();
+    render(<InstallDialog game={game} onClose={close} />);
+    const language = await screen.findByRole('button', { name: 'Installer language' });
+    fireEvent.click(language);
+    fireEvent.keyDown(window, { key: 'End' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(language.textContent).toBe('Deutsch');
+    expect(document.activeElement).toBe(language);
+    expect(close).not.toHaveBeenCalled();
   });
 
   it('shows components, unchecked redists and after-install entries, and installs with the choices', async () => {

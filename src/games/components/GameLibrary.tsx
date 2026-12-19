@@ -11,7 +11,7 @@ import GameBillboard from './GameBillboard';
 import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
 import { GameCategory, GameGrid, GameRow } from './GamePoster';
 import { LibraryCollection, libraryCard } from './LibraryViews';
-import { formatPlayTime, gameStatusLabel, isInstalled } from './status';
+import { gameStatusLabel, isInstalled } from './status';
 
 export { libraryCard };
 
@@ -30,22 +30,23 @@ function relativeDay(value: string) {
 function LibraryBillboard({ game, onOpen, onDownload, onInstall }: GameOpeners & { game: LibraryGame }) {
   const { job, running, torrent } = useOwnedGame(game.slug);
   const installed = isInstalled(game) && !job;
-  const eyebrow = running ? 'Playing now' : installed ? (game.lastPlayed ? 'Continue playing' : 'Recently installed') : 'In progress';
-  const extra = installed
-    ? <span className="text-nf-green">{game.lastPlayed ? `Played ${relativeDay(game.lastPlayed)} · ${formatPlayTime(game.playSeconds)} total` : 'Ready to play'}</span>
-    : <span className={job ? 'text-white' : 'text-nf-download-text'}>{gameStatusLabel(game, job, torrent)}</span>;
+  const failed = !job && (game.status === 'verify_failed' || game.status === 'install_failed');
+  const eyebrow = running ? 'Playing now' : failed ? 'Needs attention' : installed ? (game.lastPlayed ? 'Continue playing' : 'Recently installed') : 'In your library';
+  const extra = installed && !failed
+    ? <span className="text-nf-green">{game.lastPlayed ? `Played ${relativeDay(game.lastPlayed)}` : 'Ready to play'}</span>
+    : <span className={failed ? 'text-amber-300' : job ? 'text-white' : 'text-nf-download-text'}>{gameStatusLabel(game, job, torrent)}</span>;
   return (
     <GameBillboard
       id={`library-${game.id}`}
       title={game.title}
       detail={game.detail}
       cover={game.cover}
-      eyebrow={<p className="text-shadow text-[clamp(0.8rem,1vw,1rem)] font-semibold uppercase tracking-[0.25em] text-[#e5e5e5]">{eyebrow}</p>}
+      eyebrow={eyebrow}
       extra={extra}
       overview={game.detail?.description}
       actions={<>
         <PrimaryAction slug={game.slug} detail={game.detail} size="xl" onDownload={() => game.detail && onDownload(game.detail)} onInstall={onInstall} />
-        <button onClick={() => onOpen(libraryCard(game))} className="nf-btn-info text-lg"><Info className="h-7 w-7" />More Info</button>
+        <button data-nav-autofocus="" onClick={() => onOpen(libraryCard(game))} className="nf-btn-info text-lg"><Info className="h-7 w-7" />More Info</button>
       </>}
     />
   );

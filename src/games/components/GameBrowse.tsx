@@ -4,12 +4,14 @@ import { isAdmin } from '../../services/profilelock';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { ChevronLeft, ChevronRight, Gamepad2, Info, Loader2, Pause, Play, RefreshCw, Settings2 } from 'lucide-react';
+import { Gamepad2, Info, Loader2, RefreshCw, Settings2 } from 'lucide-react';
 import { errorMessage } from '../../lib/errors';
 import { fetchGame, fetchNewest, fetchPopular, searchGames } from '../source';
 import type { GameCard, GameDetail, GameRow as Row, LibraryGame } from '../types';
 import { PrimaryAction } from './actions';
-import GameBillboard, { GameBillboardSkeleton, Top10Badge } from './GameBillboard';
+import FeaturedControls from '../../components/home/FeaturedControls';
+import { useBannerVisibility } from '../../components/home/useBannerTrailer';
+import GameBillboard, { GameBillboardSkeleton } from './GameBillboard';
 import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
 import { GameCategory, GameGrid, GameRow, GameRowSkeleton, POSTER_GRID } from './GamePoster';
 import { PosterGridSkeleton, SkeletonStatus } from '../../components/common/Skeleton';
@@ -18,8 +20,6 @@ const ROTATE_MS = 12_000;
 const ROWS_FRESH_MS = 10 * 60_000;
 interface BrowseRow extends Row { page?: number; pages?: number }
 const rowCache = new Map<string, { rows: BrowseRow[]; time: number }>();
-const navButton = 'flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-black/35 hover:bg-white/15';
-
 export interface GameOpeners {
   onOpen: (game: GameCard) => void;
   onDownload: (detail: GameDetail) => void;
@@ -37,6 +37,7 @@ function FeaturedGames({ origin, games, label, blocked, onOpen, onDownload, onIn
   const [rotation, setRotation] = useState<boolean | null>(null);
   const [details, setDetails] = useState<Record<string, GameDetail>>({});
   const reducedMotion = useReducedMotion();
+  const visible = useBannerVisibility(blocked);
   const rotating = rotation ?? !reducedMotion;
   const actions = useRef<HTMLDivElement>(null);
   const count = games.length;
@@ -53,12 +54,12 @@ function FeaturedGames({ origin, games, label, blocked, onOpen, onDownload, onIn
   }, [origin, game.slug, details]);
 
   useEffect(() => {
-    if (!rotating || count < 2 || blocked) return;
+    if (!rotating || count < 2 || !visible) return;
     const timer = window.setInterval(() => {
       if (!actions.current?.contains(document.activeElement)) move(1);
     }, ROTATE_MS);
     return () => window.clearInterval(timer);
-  }, [rotating, count, blocked, move]);
+  }, [rotating, count, visible, move]);
 
   return (
     <div ref={actions}>
@@ -67,22 +68,13 @@ function FeaturedGames({ origin, games, label, blocked, onOpen, onDownload, onIn
         title={game.title}
         detail={detail}
         cover={game.cover}
-        eyebrow={<div className="text-shadow flex items-center gap-2.5 text-[clamp(0.95rem,1.4vw,1.4rem)] font-semibold"><Top10Badge />#{position + 1} in {label}</div>}
+        eyebrow={label}
         overview={detail?.description}
         actions={<>
           <PrimaryAction slug={game.slug} detail={detail} size="xl" onDownload={() => detail && onDownload(detail)} onInstall={onInstall} />
-          <button onClick={() => onOpen(detail ?? game)} className="nf-btn-info text-lg"><Info className="h-7 w-7" />More Info</button>
+          <button data-nav-autofocus="" onClick={() => onOpen(detail ?? game)} className="nf-btn-info text-lg"><Info className="h-7 w-7" />More Info</button>
         </>}
-        controls={count > 1 && (
-          <div className="nf-billboard-controls right-[4%] gap-2" role="group" aria-label="Featured game controls">
-            <button className={navButton} aria-label={rotating ? 'Pause game rotation' : 'Resume game rotation'} onClick={() => setRotation(!rotating)}>
-              {rotating ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-            </button>
-            <button className={navButton} aria-label="Previous featured game" onClick={() => move(-1)}><ChevronLeft className="h-4 w-4" /></button>
-            <span className="w-9 text-center text-xs tabular-nums text-white/75">{position + 1} / {count}</span>
-            <button className={navButton} aria-label="Next featured game" onClick={() => move(1)}><ChevronRight className="h-4 w-4" /></button>
-          </div>
-        )}
+        controls={<FeaturedControls item="game" rotating={rotating} onRotate={setRotation} move={move} position={position} count={count} />}
       />
     </div>
   );
@@ -95,7 +87,7 @@ export function NoSource({ onOpenSettings }: { onOpenSettings: () => void }) {
       <div className="relative max-w-xl space-y-5">
         <Gamepad2 aria-hidden="true" className="h-12 w-12 text-white/70" />
         <h2 className="text-5xl font-black leading-tight">Add a game source</h2>
-        <p className="text-lg text-nf-secondary">Add the website you get games from. TruongFlix lists its games here and downloads them with the built-in torrent client.</p>
+        <p className="text-lg text-nf-secondary">Connect a source to browse and download games on this PC.</p>
         <button className="nf-btn-play text-lg" onClick={onOpenSettings}><Settings2 className="h-6 w-6" />Add game source</button>
       </div>
     </section>
@@ -275,8 +267,7 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
 
   const featuredRow = rows?.find((r) => r.title !== 'Newly added') ?? rows?.[0];
   const featured = featuredRow?.games.slice(0, 6) ?? [];
-  const period = featuredRow?.title.toLowerCase().match(/week|month|year/)?.[0];
-  const label = period ? `Games This ${period[0].toUpperCase()}${period.slice(1)}` : 'New Games';
+  const label = featuredRow?.title ?? 'Featured game';
 
   return (
     <div>

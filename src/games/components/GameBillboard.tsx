@@ -4,19 +4,9 @@ import { BillboardMedia } from '../../components/home/BannerTrailer';
 import { BillboardSkeleton } from '../../components/common/Skeleton';
 import { FadeImage } from '../../components/common/Artwork';
 import { useSkipEntrance } from '../../lib/sectionMemory';
-import { billboardCopy } from '../../lib/motion';
+import { fade } from '../../lib/motion';
 import type { GameDetail } from '../types';
 import { useCachedImage } from './GameCover';
-
-/** Netflix's red "TOP 10" tile, as shown beside a billboard's ranking line. */
-export function Top10Badge() {
-  return (
-    <span aria-hidden="true" className="flex h-[1.75em] w-[1.5em] shrink-0 flex-col items-center justify-center rounded-[2px] bg-nf-red font-black leading-none text-white">
-      <span className="text-[0.38em] tracking-tight">TOP</span>
-      <span className="text-[0.8em] tracking-tighter">10</span>
-    </span>
-  );
-}
 
 /** Year, download size and genres in the billboard's metadata style. */
 export function gameFacts(detail: GameDetail | null | undefined) {
@@ -25,9 +15,10 @@ export function gameFacts(detail: GameDetail | null | undefined) {
   return { year: year && Number.isFinite(year) ? year : null, size: detail.repackSize || null, genres: detail.genres.slice(0, 3) };
 }
 
-export function MetaLine({ detail, extra, genres: showGenres = true }: { detail: GameDetail | null | undefined; extra?: ReactNode; genres?: boolean }) {
+export function MetaLine({ detail, extra, genres: showGenres = true, size: showSize = true }: { detail: GameDetail | null | undefined; extra?: ReactNode; genres?: boolean; size?: boolean }) {
   const facts = gameFacts(detail);
-  const { year, size } = facts;
+  const { year } = facts;
+  const size = showSize && facts.size;
   const genres = showGenres ? facts.genres : [];
   if (!year && !size && !genres.length && !extra) return null;
   return (
@@ -57,19 +48,22 @@ export default function GameBillboard({ id, title, detail, cover, eyebrow, extra
   const coverSrc = useCachedImage(shot ? null : cover);
   const skipEntrance = useSkipEntrance();
   return (
-    <section aria-label={`Featured: ${title}`} className="nf-billboard">
+    <section data-nav-row="" aria-label={`Featured: ${title}`} className="nf-billboard nf-video-hero">
       {coverSrc && <div className="absolute inset-0 opacity-50"><FadeImage src={coverSrc} alt="" eager className="h-full w-full scale-110 blur-2xl" /></div>}
       <BillboardMedia title={title} backdrop={backdrop} />
       <motion.div
         key={id}
-        variants={billboardCopy}
+        variants={fade}
         initial={skipEntrance ? false : 'initial'}
         animate="animate"
         className="nf-billboard-copy"
       >
-        {eyebrow}
+        {eyebrow && <div className="text-shadow flex items-center gap-2 text-sm font-semibold text-white/90">
+          <span aria-hidden className="h-4 w-1 shrink-0 rounded-full bg-nf-red" />
+          <span className="truncate">{eyebrow}</span>
+        </div>}
         <h1 className={`nf-billboard-title line-clamp-2 break-words ${title.length > 26 ? '!text-[clamp(1.8rem,3.4vw,3.4rem)]' : ''}`}>{title}</h1>
-        <MetaLine detail={detail} extra={extra} />
+        <MetaLine detail={detail} extra={extra} size={!extra} />
         {overview && <p className="nf-billboard-overview">{overview}</p>}
         <div className="mt-1 flex flex-wrap items-center gap-3">{actions}</div>
       </motion.div>

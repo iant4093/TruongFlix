@@ -334,7 +334,8 @@ html.tv-focus [data-now-playing] [data-lyrics] button:focus {
   opacity: 1 !important; filter: none !important; outline-offset: -2px;
 }
 html.tv-focus .nf-glass:focus, html.tv-focus .nf-circle-btn:focus { background: #383838; }
-html.tv-focus :is(button,summary):focus:not([class*="rounded"]) { border-radius: .45rem; }
+html.tv-focus :is(button,summary):focus:not([class*="rounded"], .nf-circle-btn, .nf-trailer-button, .nf-glass, [class*="nf-btn-"]) { border-radius: .45rem; }
+html.tv-focus button.nf-btn-play:focus { outline-offset: 2px; box-shadow: 0 0 0 2px #111; }
 html.tv-focus [data-music-volume]:focus-within { outline: 3px solid white; outline-offset: 3px; border-radius: 1rem; }
 html.tv-focus [data-music-volume] input:focus { outline: none !important; }
 html.tv-focus [data-tv-player] :is(.group\/player-chrome,.group\/live-chrome):focus-within {
@@ -446,9 +447,6 @@ html.player-mode [data-hover-card] {
   }
   .nf-video-hero.browse-hero { --hero-inset: 7.25rem; }
   .nf-video-hero .nf-billboard-copy { bottom: var(--hero-inset); }
-  .nf-billboard-controls {
-    @apply absolute bottom-[32%] right-0 z-10 flex items-center gap-3;
-  }
   /* Shared button surface across both clients. Keep shapes independent of
      placement, with a subtle inner edge for dark backdrops. */
   .nf-glass, .nf-trailer-button, .nf-circle-btn, .nf-btn-play, .nf-btn-info, .nf-btn-red, .nf-btn-ghost {
@@ -544,6 +542,26 @@ html.player-mode [data-hover-card] {
 .catalog-page:has(.browse-hero) { padding-top: 0; }
 @media (max-width: 1279px) {
   main:has(.nf-billboard:not(.browse-hero)) { padding-top: 0; }
+  .games-page:has(.nf-billboard) > .games-toolbar { top: calc(68px + 3rem); }
+}
+/* In a short window, let the featured game grow to clear both navigation
+   rows. Keep the right side available for the view switch and settings. */
+.games-page:has(.nf-billboard) > .games-toolbar h1 { display: none; }
+.games-page .nf-video-hero {
+  height: auto;
+  min-height: max(85vh, 520px);
+  padding-left: 4%;
+  padding-top: 6rem;
+  justify-content: space-between;
+}
+.games-page .nf-video-hero .nf-billboard-copy {
+  position: relative;
+  bottom: auto;
+  left: auto;
+  max-width: min(63%, 570px);
+}
+@media (max-width: 1279px) {
+  .games-page .nf-video-hero { padding-top: calc(68px + 4rem); }
 }
 .app-nav, .app-nav [data-media-tabs] { transition: background-color 240ms, border-color 240ms; }
 #app-shell:has(main .nf-billboard) .app-nav.at-top,

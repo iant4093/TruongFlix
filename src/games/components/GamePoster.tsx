@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from 'react';
 import PosterGrid from '../../components/common/PosterGrid';
-import { AlertTriangle, ArrowLeft, Download, Loader2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Download, Loader2, CheckCircle2, Play } from 'lucide-react';
 import { Slider, useItemsPerRow } from '../../components/home/MediaRow';
 import ProgressBar from '../../components/common/ProgressBar';
 import { RowSkeleton } from '../../components/common/Skeleton';
@@ -16,50 +16,34 @@ export function GamePoster({ game, openers, caption = false }: { game: GameCard;
   const progress = owned ? gameProgress(owned, job, torrent) : null;
   const downloading = owned?.status === 'downloading' && !job;
   const busy = !!job || downloading;
-  const failed = !!owned && !job && (owned.status === 'install_failed' || owned.status === 'verify_failed');
   const status = owned ? (running ? 'Playing now' : gameStatusLabel(owned, job, torrent)) : null;
-
+  const ready = !job && owned?.status === 'downloaded' && !!owned.installerDir;
+  const failed = !job && !!owned && (['install_failed', 'verify_failed', 'download_removed', 'uninstall_cleanup'].includes(owned.status)
+    || (downloading && !torrent) || (owned.status === 'downloaded' && !ready));
+  const Badge = failed ? AlertTriangle : job ? Loader2 : downloading ? Download : running ? Play : CheckCircle2;
+  const tone = failed ? 'text-amber-300' : downloading ? 'text-nf-download-text' : running || ready || installed ? 'text-nf-green' : 'text-white';
   return (
-    <div className="min-w-0">
-      <div
-        data-tv-card=""
-        className="nf-poster relative aspect-[2/3] w-full cursor-pointer overflow-hidden rounded-sm bg-[#232323]"
-      >
-        <button type="button" onClick={() => openers.onOpen(game)} aria-label={`View ${game.title}${status ? ` — ${status}` : ''}`}
-          className="absolute inset-0 z-10 rounded-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white" />
-        <GameCover url={game.cover} title={game.title} className={`h-full w-full transition-all duration-300 ${busy ? 'opacity-45 grayscale' : ''}`} />
-        {busy && <div className="pointer-events-none absolute inset-0 bg-black/30" />}
-
-        {busy && owned && (
-          <span className={`pointer-events-none absolute left-1.5 top-1.5 z-20 inline-flex max-w-[calc(100%-12px)] items-center gap-1 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-white/15 backdrop-blur-xs ${job ? 'text-white' : 'text-nf-download-text'}`}>
-            {job ? <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" /> : <Download className="h-2.5 w-2.5 shrink-0" />}
+    <button type="button" data-tv-card-host="" onClick={() => openers.onOpen(game)} aria-label={`View ${game.title}${status ? ` — ${status}` : ''}`}
+      className="block w-full min-w-0 rounded-lg text-left">
+      <div data-tv-card="" className="nf-poster relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#232323]">
+        <GameCover url={game.cover} title={game.title} className={`h-full w-full transition-opacity duration-300 ${busy ? 'opacity-60' : ''}`} />
+        {status && (caption || running || failed || ready || busy) && (
+          <span className="absolute left-2 top-2 z-10 inline-flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full bg-black/80 px-2 py-1 text-xs font-semibold tabular-nums text-white">
+            <Badge size={14} className={`shrink-0 ${tone} ${job ? 'animate-spin' : ''}`} />
             <span className="truncate">{status}</span>
           </span>
         )}
-        {running && <span className="pointer-events-none absolute left-1.5 top-1.5 z-20 rounded-sm bg-nf-green px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-black">Playing</span>}
-        {failed && (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 z-20 inline-flex items-center gap-1 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-300/35">
-            <AlertTriangle className="h-2.5 w-2.5" />{status}
-          </span>
-        )}
-        {owned?.status === 'downloaded' && !job && (
-          <span className="pointer-events-none absolute bottom-0 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-t-sm bg-nf-red px-2 py-[2px] text-[10px] font-bold leading-tight text-white shadow">Ready to install</span>
-        )}
-        {caption && installed && !running && (
-          <span className="pointer-events-none absolute bottom-2 left-2 z-20 rounded bg-black/85 px-2 py-1 text-[10px] font-semibold">In your library</span>
-        )}
-
         {progress != null && (
           <ProgressBar value={progress / 100} min={0.03} size="regular" tone={job ? 'red' : 'download'} track="overlay" animated className="pointer-events-none absolute inset-x-0 bottom-0 z-20" />
         )}
       </div>
       {caption && (
         <>
-          <h3 className="mt-3 truncate text-sm font-semibold">{game.title}</h3>
-          <p className="mt-1 h-4 truncate text-xs text-white/60">{game.subtitle}</p>
+          <span className="mt-2 block truncate text-sm font-semibold">{game.title}</span>
+          <span className="mt-0.5 block h-4 truncate text-xs text-white/60">{game.subtitle}</span>
         </>
       )}
-    </div>
+    </button>
   );
 }
 
@@ -91,7 +75,7 @@ export function GameCategory({ title, games, openers, back, goBack, children }: 
   title: string; games: GameCard[]; openers: GameOpeners; back: RefObject<HTMLButtonElement>; goBack: () => void; children?: ReactNode;
 }) {
   return <section className="min-h-screen px-[4%] pb-16 pt-[148px]">
-    <button ref={back} type="button" onClick={goBack} className="mb-4 inline-flex items-center gap-2 text-sm text-nf-secondary hover:text-white">
+    <button ref={back} type="button" onClick={goBack} className="nf-btn-ghost mb-4">
       <ArrowLeft className="h-4 w-4" />Back to games
     </button>
     <h2 className="mb-6 text-3xl font-bold">{title}</h2>

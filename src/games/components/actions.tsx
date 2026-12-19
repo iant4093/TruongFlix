@@ -58,30 +58,30 @@ export function PrimaryAction({ slug, detail, onDownload, onInstall, size = 'lg'
     return <button className={info} disabled={busy} onClick={() => void run(() => uninstallGame(owned.id))}><RotateCcw className={icon} />Retry cleanup</button>;
   }
   if (owned && isInstalled(owned)) {
-    return <button className={play} disabled={running || busy || !owned.exePath} onClick={() => void run(() => launchGame(owned.id))}>
+    return <button data-nav-autofocus="" className={play} disabled={running || busy || !owned.exePath} onClick={() => void run(() => launchGame(owned.id))}>
       <Play className={`${icon} fill-black`} strokeWidth={0} />{running ? 'Playing' : 'Play'}
     </button>;
   }
   if (owned?.status === 'downloading') {
     if (!torrent) {
-      return <button className={play} disabled={busy} onClick={() => void run(() => retryDownload(owned.id))}><RotateCcw className={icon} />Download again</button>;
+      return <button data-nav-autofocus="" className={play} disabled={busy} onClick={() => void run(() => retryDownload(owned.id))}><RotateCcw className={icon} />Download again</button>;
     }
     return torrent.paused
-      ? <button className={play} disabled={busy} onClick={() => void run(() => resumeTorrent(torrent.infoHash))}><Play className={`${icon} fill-black`} strokeWidth={0} />Resume download</button>
+      ? <button data-nav-autofocus="" className={play} disabled={busy} onClick={() => void run(() => resumeTorrent(torrent.infoHash))}><Play className={`${icon} fill-black`} strokeWidth={0} />Resume download</button>
       : <button className={info} disabled={busy} onClick={() => void run(() => pauseTorrent(torrent.infoHash))}><Pause className={`${icon} fill-white`} strokeWidth={0} />Pause download</button>;
   }
   if (owned && hasInstaller(owned)) {
-    return <button className={play} disabled={busy} onClick={() => onInstall(owned)}>
+    return <button data-nav-autofocus="" className={play} disabled={busy} onClick={() => onInstall(owned)}>
       <Gamepad2 className={icon} />{owned.status === 'downloaded' ? 'Install' : 'Install again'}
     </button>;
   }
   if (owned?.status === 'install_failed' || owned?.status === 'download_removed' || owned?.status === 'downloaded') {
-    return <button className={play} disabled={busy || !owned.detail} onClick={() => void run(() => retryDownload(owned.id))}><RotateCcw className={icon} />Download again</button>;
+    return <button data-nav-autofocus="" className={play} disabled={busy || !owned.detail} onClick={() => void run(() => retryDownload(owned.id))}><RotateCcw className={icon} />Download again</button>;
   }
   if (owned) {
     return <button className={info} disabled><Loader2 className={`${icon} animate-spin`} />{gameStatusLabel(owned, job, torrent)}</button>;
   }
-  return <button className={play} disabled={!detail?.magnet} onClick={onDownload}>
+  return <button data-nav-autofocus="" className={play} disabled={!detail?.magnet} onClick={onDownload}>
     {detail ? <Download className={icon} /> : <Loader2 className={`${icon} animate-spin`} />}Download
   </button>;
 }

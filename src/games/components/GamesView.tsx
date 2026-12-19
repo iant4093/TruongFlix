@@ -137,11 +137,11 @@ export default function GamesView({ library = false, searchQuery }: { library?: 
   }
 
   return (
-    <div className="relative min-h-screen">
-      {!query && <div className="absolute inset-x-0 top-[68px] z-20 flex items-center gap-4 px-[4%] py-4">
-        <h1 className="text-shadow mr-auto text-2xl font-bold">{library ? 'Your games' : 'Games'}</h1>
+    <div className="games-page relative min-h-screen">
+      {!query && <div className="games-toolbar absolute inset-x-0 top-[68px] z-20 flex items-center justify-end gap-3 px-[4%] py-4">
+        <h1 className="text-shadow mr-auto text-3xl font-bold tracking-tight md:text-4xl">{library ? 'Your games' : 'Games'}</h1>
         {library && <LibraryLayoutToggle />}
-        {admin && <button onClick={() => setSettingsOpen(true)} aria-label="Games settings" className="rounded-full bg-black/40 p-2 hover:bg-white/20"><Settings2 className="h-5 w-5" /></button>}
+        {admin && <button onClick={() => setSettingsOpen(true)} aria-label="Games settings" className="nf-circle-btn h-10 w-10" title="Games settings"><Settings2 className="h-5 w-5" /></button>}
       </div>}
       {searching && <Loader2 className="absolute right-[4%] top-8 h-5 w-5 animate-spin" />}
       {error && <ErrorBanner className="relative z-20 mx-[4%] mb-6 mt-[136px]">{error}</ErrorBanner>}

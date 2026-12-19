@@ -13,6 +13,9 @@ import MediaCard from '../src/components/home/MediaCard';
 import { BrowseTabs } from '../src/components/browse/BrowseNav';
 import { buildMovieItem } from '../src/store/selectors';
 import { movie } from './fixtures';
+import GameBillboard from '../src/games/components/GameBillboard';
+import { GamePoster } from '../src/games/components/GamePoster';
+import FeaturedControls from '../src/components/home/FeaturedControls';
 import '../src/index.css';
 
 // Exercise actual layout and composited artwork. DOM-only tests cannot detect
@@ -50,6 +53,30 @@ try {
     if (rect.bottom > window.innerHeight || rect.top < 0) throw Error('Focused artwork outside viewport');
     arrow('ArrowDown');
   }
+  flushSync(() => root.render(<><TvNavigation />
+    <div className="games-page">
+      <GameBillboard id="demo" title="Demo" detail={null} cover={null}
+        actions={<button className="nf-btn-info">More Info</button>}
+        controls={<FeaturedControls item="game" rotating onRotate={() => {}} move={() => {}} count={3} position={0} />} />
+      <div className="grid grid-cols-6 gap-3">
+        {Array.from({ length: 6 }, (_, i) => <GamePoster key={i} caption
+          game={{ slug: String(i), title: 'Game ' + i, subtitle: 'Deluxe', cover: null, date: null, postId: null }}
+          openers={{ onOpen() {}, onDownload() {}, onInstall() {} }} />)}
+      </div>
+    </div>
+  </>));
+  window.scrollTo(0, 0);
+  const info = document.querySelector<HTMLButtonElement>('.nf-btn-info')!;
+  info.focus();
+  arrow('ArrowRight');
+  const pause = document.activeElement!;
+  const center = (el: Element) => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2;
+  if (pause.getAttribute('aria-label') !== 'Pause game rotation' || Math.abs(center(info) - center(pause)) > 1)
+    throw Error('Featured game controls should stay on one line');
+  arrow('ArrowDown');
+  const poster = document.activeElement?.querySelector('[data-tv-card]');
+  if (!poster || getComputedStyle(poster, '::before').boxShadow === 'none') throw Error('Missing game poster focus');
+
   // Each game takes one stop. A fixed bottom remote must not interrupt the grid.
   const events = Array.from({ length: 15 }, (_, i) => ({
     name: 'Event ' + i, id: String(i), league: 'basketball', sport: 'basketball', date: '2026-10-10',

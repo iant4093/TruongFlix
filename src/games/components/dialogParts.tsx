@@ -52,10 +52,8 @@ export function Section({ title, id, children, aside }: { title: string; id: str
 }
 
 /** Rounded card that groups rows, like the option cards in Add Torrent and Settings. */
-export const CARD = 'rounded-lg border border-white/10 bg-white/[0.03]';
+export const CARD = 'rounded-xl bg-white/[.06]';
 export const CARD_ROWS = `${CARD} divide-y divide-white/[0.08] overflow-hidden`;
-export const SELECT = 'h-10 w-full rounded border border-white/15 bg-black/40 px-3 text-sm text-white outline-none focus:border-white/50';
-
 export const CHECKBOX = 'h-4 w-4 shrink-0 accent-[#e50914]';
 
 /** The app's option-dialog frame: header with art, scrolling body and a footer bar of actions. */
@@ -78,7 +76,7 @@ export function GameDialog({ title, subtitle, art, onClose, footer, children, wi
       icon={art}
       footer={footer ?? undefined}
       divided
-      bodyClassName="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
+      bodyClassName="min-h-0 min-w-0 flex-1 overflow-y-auto no-scrollbar overscroll-contain px-6 py-5"
     >
       {children}
     </Dialog>
