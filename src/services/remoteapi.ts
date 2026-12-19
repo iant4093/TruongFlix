@@ -120,7 +120,7 @@ const waitLabel = (ms: number) => {
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
+  { session: string; profile: number; type: 'movie' | 'episode' | 'live'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
 type CheckStream = (claim?: 'conversion' | 'started') => void;
@@ -1147,7 +1147,46 @@ async function withPcStart<T>(caller: Caller, authorize: () => Profile, start: (
   }
 }
 
-/** Plays a Live TV channel on the PC (M3U channels can't be played in a browser). */
+// Resolve only saved feeds. A browser cannot supply a URL or provider headers.
+async function liveHere(caller: Caller, profile: Profile, body: Record<string, unknown>) {
+  liveProfile(profile);
+  const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
+  return withStreamSlot(caller, profile, 'play', operation, async check => {
+    const limits = await limitStatus(profile);
+    if (limits.blocked) throw new ApiError(403, blockedMessage(profile, limits.blocked));
+    const playlist = (await loadLivePlaylists()).find(p => p.id === body.playlistId);
+    const channel = playlist?.channels.find(c => c.id === body.id);
+    if (!channel || playlist?.health[channel.id]?.state === 'unavailable') throw new ApiError(404, 'Channel unavailable');
+    await refreshConversions();
+    check('conversion');
+    const token = await invoke<string>('stream_live', { source: channel.transport, owner: caller.session }).catch(() => {
+      throw new ApiError(503, 'The server could not start this channel.');
+    });
+    try { check('started'); } catch (error) { releaseStream(token); throw error; }
+    sessions.set(token, { session: caller.session, profile: profile.id, type: 'live', id: 0, kind: 'play', convert: true,
+      lastProgress: Date.now(), lastSeen: Date.now(), operation });
+    return { token, url: `/stream/${token}/index.m3u8` };
+  });
+}
+
+async function liveProgress(caller: Caller, profile: Profile, body: Record<string, unknown>) {
+  const token = String(body.token);
+  const current = ownedStream(token, caller);
+  if (!current || current.profile !== profile.id || current.type !== 'live') throw new ApiError(404, 'Playback ended');
+  const now = Date.now();
+  const seconds = Math.min(Math.max(0, Number(body.watched) || 0), Math.max(0, now - current.lastProgress) / 1000);
+  current.lastSeen = current.lastProgress = now;
+  if (body.stop) stopStream(token);
+  if (seconds) await db.logLiveViewing(profile.id, seconds);
+  const limits = await limitStatus(profile);
+  if (limits.blocked) {
+    stopStream(token);
+    throw new ApiError(403, blockedMessage(profile, limits.blocked));
+  }
+  return { ok: true };
+}
+
+
 async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: string, channelId: string, eventId: string | undefined) {
   return withPcStart(caller, authorize, async (profile, check) => {
     liveProfile(profile);
@@ -1238,7 +1277,7 @@ export async function route(caller: Caller, method: string, path: string, query:
   }
   if (method === 'POST' && path === '/seek') {
     const s = ownedStream(body.token, caller);
-    if (!s || s.kind !== 'play') throw new ApiError(404, 'Playback ended');
+    if (!s || s.kind !== 'play' || s.type === 'live') throw new ApiError(404, 'Playback ended');
     s.lastSeen = Date.now();
     const profile = useLibraryStore.getState().profiles.find((x) => x.id === s.profile);
     const st = profile ? await limitStatus(profile) : null;
@@ -1276,6 +1315,14 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'GET' && path === '/live') {
     rateLimit(caller, 'live', 20, 60_000);
     return live(p(), query.search, Math.max(0, Math.floor(Number(query.offset) || 0)), query.view);
+  }
+  if (method === 'POST' && path === '/live/watch') {
+    rateLimit(caller, 'live-watch', 20, 60_000);
+    return liveHere(caller, p(), body);
+  }
+  if (method === 'POST' && path === '/live/progress') {
+    rateLimit(caller, 'live-progress', 45, 60_000);
+    return liveProgress(caller, p(), body);
   }
   if (method === 'POST' && path === '/live/pc') {
     rateLimit(caller, 'live-pc', 10, 60_000);

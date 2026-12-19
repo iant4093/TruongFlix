@@ -7,6 +7,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
   recordProgress: vi.fn(async () => {}),
+  logLiveViewing: vi.fn(async () => {}),
   logWatchTime: vi.fn(async () => {}),
   setMyList: vi.fn(async () => {}),
   getSelectedSubtitlePath: vi.fn(async () => null),
@@ -442,6 +443,23 @@ describe('browser Live TV', () => {
 
   it('keeps Live TV from kids profiles', async () => {
     await expect(remote.route(A, 'GET', '/live', { profile: '2' }, {})).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('streams only saved channels to the signed-in device and revokes them on stop', async () => {
+    vi.mocked(db.readLiveData).mockImplementation(async (key, fallback) => (key === 'playlists' ? sources : fallback) as never);
+    vi.mocked(core.invoke).mockImplementation(async cmd => (cmd === 'stream_live' ? 'feed' : null) as never);
+    const channel = { profile: 1, playlistId: 'm3u', id: 'abc', url: 'https://ignored.example' };
+    for (const [change, status] of [[{ profile: 2 }, 403], [{ id: 'missing' }, 404], [{ id: 'offline' }, 404]] as const) {
+      await expect(remote.route(A, 'POST', '/live/watch', {}, { ...channel, ...change })).rejects.toMatchObject({ status });
+    }
+    expect(core.invoke).not.toHaveBeenCalledWith('stream_live', expect.anything());
+    await expect(remote.route(A, 'POST', '/live/watch', {}, channel)).resolves.toEqual({ token: 'feed', url: '/stream/feed/index.m3u8' });
+    expect(core.invoke).toHaveBeenCalledWith('stream_live', { source: sources[0].channels[0].transport, owner: A.session });
+    const end = { profile: 1, token: 'feed', stop: true };
+    await expect(remote.route(B, 'POST', '/live/progress', {}, end)).rejects.toMatchObject({ status: 404 });
+    await remote.route(A, 'POST', '/live/progress', {}, end);
+    expect(streaming.releaseStream).toHaveBeenCalledWith('feed');
+    await expect(remote.route(A, 'POST', '/live/progress', {}, end)).rejects.toMatchObject({ status: 404 });
   });
 
   it('lists today’s games and opens the matching IPTV channel on the PC', async () => {

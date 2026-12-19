@@ -276,6 +276,7 @@ pub fn run() {
             stream::stream_probe,
             stream::stream_encoder,
             stream::stream_register,
+            stream::stream_live,
             stream::stream_url,
             stream::stream_release,
             stream::stream_touch,

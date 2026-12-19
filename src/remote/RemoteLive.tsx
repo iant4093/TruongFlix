@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import BrowserLivePlayer from './BrowserLivePlayer';
+import { useBackToClose } from './backStack';
 import SlidingPill from '../components/common/SlidingPill';
-import { Monitor, Radio, RefreshCw } from 'lucide-react';
+import { Play, Monitor, Radio, RefreshCw } from 'lucide-react';
 import type { RemoteLive, RemoteLiveChannel, RemoteLiveEvent, RemoteProfile } from './types';
 import { api, qs } from './api';
 import { errorMessage } from '../lib/errors';
@@ -15,6 +17,9 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   const [view, setView] = useState<'games' | 'channels'>('games');
   const [league, setLeague] = useState('all');
   const [query, setQuery] = useState('');
+  const [onPc, setOnPc] = useState(false);
+  const [watching, tune] = useState<{ channel: RemoteLiveChannel; title?: string }>();
+  useBackToClose(!!watching, () => tune(undefined));
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -49,12 +54,14 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   }, [who.id, who.key, view, channelSearch, page]);
   useEffect(() => () => { ++watchRequest.current; }, [who.id]);
   useEffect(() => {
+    if (watching) return;
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, anyLive ? 30_000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [anyLive, who.id, who.key, view, channelSearch, page]);
+  }, [anyLive, who.id, who.key, view, channelSearch, page, watching]);
 
   const watch = async (channel: RemoteLiveChannel, event?: RemoteLiveEvent) => {
     if (starting) return;
+    if (!onPc) { tune({ channel, title: event?.name }); return; }
     const id = ++watchRequest.current;
     setStarting(true);
     setNotice('');
@@ -89,7 +96,16 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   const channels = data?.channels ?? [];
 
   return (
-    <div className="px-4">
+    <div data-live-browser="" className="px-4 pt-4 md:px-[4%]">
+      {watching && <BrowserLivePlayer who={who} {...watching} onAuthError={onAuthError} close={() => tune(undefined)} />}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">Live TV</h1>
+        <div role="group" aria-label="Play on" className="flex rounded-full bg-white/10 p-1">
+          {['This device', 'On PC'].map((name, i) => <button key={name} aria-pressed={onPc === !!i}
+            className={'rounded-full px-4 py-2 text-sm font-semibold ' + (onPc === !!i ? 'bg-white text-black' : 'text-white/75')}
+            onClick={() => { setOnPc(!!i); setNotice(''); }}>{name}</button>)}
+        </div>
+      </div>
       {/* Sports / Channels and Refresh share one row on every screen; the leagues scroll on their own row. */}
       <div className="mb-3 flex items-center gap-2">
         <div ref={viewRow} role="group" aria-label="Live TV view" className="relative flex rounded-full bg-white/10 p-1">
@@ -149,8 +165,8 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
                   {status === 'live' && <span className="h-2 w-2 rounded-full bg-nf-red" />}
                   {status === 'live' ? 'Live now' : status === 'upcoming' ? 'Upcoming' : 'Finished'}
                 </h2>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {row.map((e) => <GameCard key={e.id} event={e} onWatch={(c) => void watch(c, e)} />)}
+                <div data-nav-grid="" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {row.map((e) => <GameCard key={e.id} event={e} onPc={onPc} onWatch={(c) => void watch(c, e)} />)}
                 </div>
               </section>
             );
@@ -167,13 +183,13 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
           {channels.map((c) => (
             <button key={`${c.playlistId}/${c.id}`} onClick={() => void watch(c)} className="flex min-w-0 items-center gap-3 rounded-md border border-white/10 bg-nf-hover p-3 text-left active:bg-white/10">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10">
-                <Monitor className="h-4 w-4" />
+                {onPc ? <Monitor size={16} /> : <Play size={16} fill="currentColor" />}
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-bold">{c.name}</span>
                 <span className="flex items-center gap-1 truncate text-xs text-nf-muted">
                   <Radio className="h-3 w-3 shrink-0" />
-                  {c.source} · Plays on the PC
+                  {c.source} · {onPc ? 'On PC' : c.group || 'This device'}
                 </span>
               </span>
             </button>
@@ -191,11 +207,11 @@ export default function RemoteLiveSection({ who, onAuthError, onPlayedOnPc }: { 
   );
 }
 
-function GameCard({ event, onWatch }: { event: RemoteLiveEvent; onWatch: (c: RemoteLiveChannel) => void }) {
+function GameCard({ event, onWatch, onPc }: { onPc: boolean; event: RemoteLiveEvent; onWatch: (c: RemoteLiveChannel) => void }) {
   const showScores = event.status !== 'upcoming' && !/cancel|postpon/i.test(event.detail);
   const [first, second] = event.teams;
   return (
-    <article className="overflow-hidden rounded-md border border-white/10 bg-nf-surface">
+    <article data-nav-tile="" className="overflow-hidden rounded-md border border-white/10 bg-nf-surface">
       <div className="relative flex items-center justify-center gap-4 bg-gradient-to-br from-white/5 to-black/50 px-4 py-4">
         <div className="absolute -left-10 -top-10 h-32 w-32 rounded-full opacity-20 blur-3xl" style={{ background: first?.color }} />
         <div className="absolute -bottom-10 -right-10 h-32 w-32 rounded-full opacity-20 blur-3xl" style={{ background: second?.color }} />
@@ -225,11 +241,10 @@ function GameCard({ event, onWatch }: { event: RemoteLiveEvent; onWatch: (c: Rem
         {event.broadcasts.length > 0 && <p className="text-xs text-nf-secondary">{event.broadcasts.join(', ')}</p>}
         {event.status !== 'finished' && (
           <div className="flex flex-wrap gap-2 pt-1">
-            {event.channels.map((c) => (
-              <button key={`${c.playlistId}/${c.id}`} onClick={() => onWatch(c)} className="inline-flex max-w-full items-center gap-1.5 rounded bg-white/10 px-3 py-1.5 text-xs font-semibold active:bg-white/20">
-                <Monitor className="h-3 w-3 shrink-0" />
+            {event.channels.map((c, index) => (
+              <button data-nav-primary={index === 0 ? '' : undefined} key={`${c.playlistId}/${c.id}`} onClick={() => onWatch(c)} className="nf-btn-info max-w-full !px-4 !py-2 text-sm">
+                {onPc ? <Monitor size={15} /> : <Play size={15} fill="currentColor" />}
                 <span className="truncate">{c.name}</span>
-                <span className="shrink-0 font-normal text-nf-muted">On PC</span>
               </button>
             ))}
             {!event.channels.length && <span className="text-xs text-nf-muted">No matching channel in your sources</span>}

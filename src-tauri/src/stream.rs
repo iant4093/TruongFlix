@@ -204,6 +204,7 @@ pub struct StreamProbe {
 
 #[derive(Debug, Clone)]
 struct HlsPlan {
+    live: Option<crate::live::Transport>,
     gop: u32,
     seg_len: f64,
     seg_count: u32,
@@ -231,7 +232,13 @@ impl HlsPlan {
         } else {
             (1, dur)
         };
-        HlsPlan { gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
+        HlsPlan { live: None, gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
+    }
+
+    fn broadcast(source: crate::live::Transport) -> Self {
+        // The broadcast fps is unknown. A short GOP lets the muxer cut close to
+        // one second without probing the feed or opening a second connection.
+        Self { live: Some(source), gop: 24, seg_len: 1.0, ..Self::from_probe(0.0, 24.0) }
     }
 
     fn playlist(&self) -> String {
@@ -1264,13 +1271,32 @@ async fn serve_stream(conn: &mut TcpStream, req: &Request, rest: &str) -> std::i
         st.touched = Instant::now();
         let live_job = st.job.as_ref().filter(|j| j.id == second && matches!(third.as_str(), "live.ts" | "audio.m4a")).cloned();
         let download = (st.opts.format == "mp4").then(|| (st.dir.join(MP4_READY), st.job.as_ref().is_some_and(Job::finished_ok)));
-        Some((st.path.clone(), st.hls.clone(), live_job, download, st.open.subscribe()))
+        let broadcast = st.job.clone().filter(|_| st.opts.format == "broadcast");
+        Some((st.path.clone(), st.hls.clone(), live_job, download, st.open.subscribe(), broadcast))
     });
-    let Some((path, hls, live_job, download, mut open)) = info else {
+    let Some((path, hls, live_job, download, mut open, broadcast)) = info else {
         return respond(conn, 404, "text/plain", "", b"Unknown stream", false).await;
     };
 
     let response = async {
+        if let Some(job) = broadcast {
+            if third.is_empty() && second == "index.m3u8" {
+                let started = Instant::now();
+                loop {
+                    if let Ok(body) = tokio::fs::read(job.dir.join("seg.m3u8")).await {
+                        return respond(conn, 200, "application/vnd.apple.mpegurl", "Cache-Control: no-store\r\n", &body, head_only).await;
+                    }
+                    if job.done.load(Ordering::Acquire) || started.elapsed() > Duration::from_secs(20) {
+                        return respond(conn, 503, "text/plain", "", b"Channel unavailable", head_only).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                }
+            }
+            if let Some(idx) = broadcast_segment(&second).filter(|_| third.is_empty()) {
+                return send_segment(conn, &job.dir.join(format!("seg{idx}.ts")), head_only).await;
+            }
+            return respond(conn, 404, "text/plain", "", b"Not found", head_only).await;
+        }
         if second == "file" {
             return serve_file_range(conn, &path, req.headers.get("range").map(String::as_str), head_only).await;
         }
@@ -2100,6 +2126,10 @@ fn run_encode(
             }
         }
     } else { None };
+    let live = match &output {
+        Output::Hls(plan, ..) => plan.live.as_ref(),
+        _ => None,
+    };
     let casting = opts.format == "ts";
     let check_space = || stream_space_error(casting, crate::disk::available(&dir).unwrap_or(0));
     if let Some(message) = matches!(output, Output::Hls(..)).then(check_space).flatten() {
@@ -2176,6 +2206,9 @@ fn run_encode(
         let aid = opts.aid.filter(|a| *a > 0).map(|a| a.to_string()).unwrap_or_else(|| "auto".into());
         let sid = opts.sid.filter(|s| *s > 0).map(|s| s.to_string()).unwrap_or_else(|| "no".into());
         let ofopts = hls.as_ref().map(|(plan, start_seg, ..)| {
+            if live.is_some() {
+                return "hls_time=1,hls_segment_type=mpegts,hls_list_size=12,hls_delete_threshold=4,hls_flags=temp_file+delete_segments".to_owned();
+            }
             // Only the encoder reads this rolling index. Browsers receive the
             // full VOD timeline from HlsPlan, including after a seek.
             let list_size = BUFFER_BEHIND_SEGS + BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS + 1;
@@ -2211,7 +2244,14 @@ fn run_encode(
             }
         }
         if let Some(ref of_str) = ofopts {
-            if !casting {
+            if let Some(source) = live {
+                options.retain(|(key, _)| *key != "start");
+                options.push(("network-timeout", "12"));
+                options.push(("cache", "no"));
+                options.push(("load-unsafe-playlists", "no"));
+                if !source.referrer.is_empty() { options.push(("referrer", &source.referrer)); }
+                if !source.user_agent.is_empty() { options.push(("user-agent", &source.user_agent)); }
+            } else if !casting {
                 options.push(("orawts", "yes"));
             }
             options.push(("of", "hls"));
@@ -2236,7 +2276,7 @@ fn run_encode(
             }
         };
 
-        let file = path.to_string_lossy().into_owned();
+        let file = live.map(|source| source.url.clone()).unwrap_or_else(|| path.to_string_lossy().into_owned());
         // Core accepts optional player settings best-effort. A rejected conversion
         // filter must never send full-size HDR pixels down an SDR stream.
         if core.get("vf").unwrap_or_default().is_empty() {
@@ -2274,7 +2314,7 @@ fn run_encode(
                 }
             }
             if let Some((_, _, ref frontier, ref requested)) = hls {
-                if last_scan.elapsed() >= Duration::from_millis(100) {
+                if live.is_none() && last_scan.elapsed() >= Duration::from_millis(100) {
                     last_scan = Instant::now();
                     let demand = requested.load(Ordering::Acquire);
                     if retained_from != Some(demand) {
@@ -2397,7 +2437,7 @@ fn run_encode(
         break;
     }
 
-    if hls.is_some() {
+    if hls.is_some() && live.is_none() {
         let _ = std::fs::remove_file(&m3u8);
     }
     done.store(true, Ordering::Release);
@@ -2425,6 +2465,33 @@ pub async fn stream_encoder() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| pick_encoder().map(str::to_owned))
         .await
         .map_err(|e| e.to_string())?
+}
+
+fn broadcast_segment(name: &str) -> Option<u32> {
+    let n = name.strip_prefix("seg")?.strip_suffix(".ts")?;
+    if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) { return None; }
+    n.parse().ok()
+}
+
+/// Only the desktop resolves the selected playlist entry. The browser gets
+/// a revocable stream token, never the provider URL, referrer or user agent.
+#[tauri::command]
+pub fn stream_live(mut source: crate::live::Transport, owner: String) -> Result<String, String> {
+    source.url = source.validate()?.to_string();
+    let token = random_token();
+    let dir = stream_cache_dir(&token);
+    let s = shared()?;
+    let mut inner = s.inner.lock().unwrap();
+    if !inner.web_sessions.values().any(|session| session.id == owner && !session.expired(SystemTime::now())) {
+        return Err("Sign in again".into());
+    }
+    let opts = StreamOptions { format: "broadcast".into(), bitrate: 4500, maxrate: 7000, ..Default::default() };
+    let job = spawn_hls_job(Path::new(""), &opts, &HlsPlan::broadcast(source), 0, &dir, None)?;
+    inner.streams.insert(token.clone(), Stream {
+        path: PathBuf::new(), opts, dir, hls: None, job: Some(job), touched: Instant::now(),
+        owner: Some(owner), open: tokio::sync::watch::channel(()).0,
+    });
+    Ok(token)
 }
 
 /// Makes a file streamable; returns its token.
@@ -2839,6 +2906,14 @@ mod tests {
         let opts = StreamOptions { bitrate: 35_000, maxrate: 52_500, ..Default::default() };
         assert!(mp4_size_budget(&opts, 7_200.0) > 47_000_000_000);
         assert!(Mp4Reservation::claim(dir.path(), u64::MAX).is_err());
+    }
+
+    #[test]
+    fn live_tv_only_serves_numbered_transport_segments() {
+        assert_eq!(broadcast_segment("seg105.ts"), Some(105));
+        for bad in ["file", "seg.ts", "seg../file.ts", "seg-1.ts", "seg0.ts.tmp", "seg5000000000.ts"] {
+            assert_eq!(broadcast_segment(bad), None);
+        }
     }
 
     #[test]
