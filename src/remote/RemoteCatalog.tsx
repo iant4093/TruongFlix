@@ -1,10 +1,12 @@
 import { formatBytes, formatSpeed } from '../lib/format';
 import ProgressBar from '../components/common/ProgressBar';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, ChevronRight, X, Check, Film, Play, Info, Loader2, Tv, Server } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Download, ChevronRight, ChevronLeft, Pause, X, Check, Film, Play, Info, Loader2, Tv, Server } from 'lucide-react';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
 import type { CatalogPage, SearchResult } from '../services/tmdb';
-import type { RemoteItem } from './types';
+import { lockPageScroll } from '../lib/scrollLock';
+import { MyListButton, Row, Shelf } from './RemoteBits';
+import type { RemoteItem, RemoteRow } from './types';
 import { RemoteScores } from './RemoteScores';
 import { api, qs } from './api';
 import { useBackToClose } from './backStack';
@@ -25,10 +27,14 @@ type Title = Pick<CatalogSeason, 'episodes'> & { season: number; detail: Catalog
 const chip = (active: boolean) => 'shrink-0 rounded-full px-4 py-2 text-sm font-semibold ' + (active ? 'bg-white text-black' : 'bg-white/10 text-white/80');
 const access = (who: Who) => ({ profile: who.id, key: who.key });
 
-export default function RemoteCatalog({ who, library, open, play, search = '', onAuthError }: {
+export default function RemoteCatalog({ who, library, open, play, search = '', onAuthError, media, setMedia, resume, onListChange }: {
+  media?: 'movie' | 'tv'; setMedia?: (kind: 'movie' | 'tv') => void; resume?: RemoteRow;
+  onListChange?: (item: RemoteItem, added: boolean) => void;
   who: Who; library: RemoteItem[]; play: (key: string) => void; open: (key: string) => void; search?: string; onAuthError: (e: unknown) => void;
 }) {
-  const [kind, setKind] = useState<'movie' | 'tv'>('movie');
+  const [searchKind, setSearchKind] = useState<'movie' | 'tv'>('movie');
+  const kind = media ?? searchKind;
+  const setKind = setMedia ?? setSearchKind;
   const [list, setList] = useState('trending');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<CatalogPage>();
@@ -36,13 +42,6 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
   useBackToClose(!!selected, () => select(undefined));
   const [error, fail] = useState('');
   const [loading, setLoading] = useState(true);
-  const [wide, setWide] = useState(() => window.innerWidth >= 1024);
-  useEffect(() => {
-    const media = matchMedia('(min-width: 1024px)');
-    const change = () => setWide(media.matches);
-    media.addEventListener('change', change);
-    return () => media.removeEventListener('change', change);
-  }, []);
   const byId = useMemo(() => new Map(library.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [library]);
   const seed = library.find(i => i.kind === kind && i.watched && i.tmdbId);
   const [rails, setRails] = useState<{ title: string; items: Card[] }[]>([]);
@@ -52,10 +51,16 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
   const [statusError, setStatusError] = useState('');
   const [transfers, showTransfers] = useState(false);
   const query = search.trim();
-  const featured = wide && !query && list === 'trending' ? result?.items[0] as Card | undefined : undefined;
+  const discover = !query && list === 'trending';
+  const first = discover ? result?.items[0] as Card | undefined : undefined;
+  const featured = useMemo(() => {
+    const art = result?.items.filter(item => item.backdrop).slice(0, 5);
+    return art?.length ? art : first ? [first] : [];
+  }, [first, result]);
+  const continuing = resume?.items.filter(i => i.kind === kind) ?? [];
   useEffect(() => {
     setRails([]);
-    if (!featured) return;
+    if (!first) return;
     const controller = new AbortController();
     const sections = [
       ...(seed ? [{ title: 'More like ' + seed.title, similar: seed.tmdbId, list: 'trending' }] : []),
@@ -75,8 +80,8 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
       }
     }, 320);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [featured, kind, who, seed?.tmdbId, seed?.title]);
-  useEffect(() => { setPage(1); setResult(undefined); }, [query, kind, list]);
+  }, [first, kind, who, seed?.tmdbId, seed?.title]);
+  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); }, [query, kind, list]);
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
@@ -128,18 +133,28 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
     poll(n => n + 1);
   };
   const decisions = { who, refreshJobs, onAuthError };
-  const featuredLocal = featured && byId.get(kind + ':' + featured.id);
-  return <section className="space-y-4 px-4 pb-6 lg:px-[4%]">
+  const shelves = discover && !!first;
+  const billboard = discover && (shelves || loading);
+  return <section className="pb-6">
+    {billboard && (featured.length ? <CatalogHero key={kind} who={who} items={featured} library={byId}
+      play={play} select={select} blocked={!!selected} onListChange={onListChange} /> :
+      !error && <div className="nf-billboard browse-hero tf-remote-hero lg:-mt-[4.25rem] bg-white/5 motion-safe:animate-pulse" />)}
+    <div className={`relative z-10 space-y-4 px-4 pb-5 md:px-[4%] ${billboard ? 'pt-3 lg:-mt-24 lg:pt-0' : 'pt-3'}`}>
     {query.length >= 2 && <People key={query} query={query} who={who} select={select} library={byId} />}
-    <div className="flex items-center justify-between gap-2">
-      <div className="flex items-center gap-1 rounded-full bg-white/[.06] p-1">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className={'flex items-center gap-1 rounded-full bg-white/[.06] p-1 ' + (media ? 'lg:hidden' : '')}>
         {(['movie', 'tv'] as const).map(k => {
           const Icon = k === 'movie' ? Film : Tv;
           return <button key={k} className={'inline-flex items-center gap-2 transition-colors ' + chip(k === kind)} aria-pressed={kind === k}
             onClick={() => setKind(k)}><Icon size={16} className="hidden sm:block" />{k === 'movie' ? 'Movies' : 'TV Shows'}</button>;
         })}
       </div>
-      <button className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-2 text-sm hover:bg-white/20"
+      {!query && <div data-nav-row="" className="order-last flex w-full gap-5 overflow-x-auto text-sm lg:order-none lg:w-auto lg:gap-7 lg:text-base">
+        {Object.entries({ trending: 'Discover', new: 'New releases', top: 'Top rated' }).map(([id, name]) =>
+          <button key={id} data-browse-tab="" aria-pressed={list === id} onClick={() => { setList(id); window.scrollTo({ top: 0, behavior: 'instant' }); }}
+            className={'shrink-0 border-b-2 py-2 font-semibold ' + (list === id ? 'border-white' : 'border-transparent text-white/65 hover:text-white')}>{name}</button>)}
+      </div>}
+      <button className="nf-btn-ghost !px-3"
         aria-label="Server downloads" aria-expanded={transfers} onClick={() => showTransfers(v => !v)}>
         <Server size={16} /><span className="hidden sm:inline">Server</span><span className="hidden min-[360px]:inline">Downloads</span>
       </button>
@@ -151,40 +166,22 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
       {transfers && status && !job && !status.transfers.length && <p>No recent downloads</p>}
       {transfers && status && <TransferList rows={status.transfers} library={byId} open={open} />}
     </div>}
-    {!query && <div className="flex gap-5 overflow-x-auto text-sm">
-      {Object.entries({ trending: 'Trending', new: 'New releases', top: 'Top rated' }).map(([id, name]) =>
-        <button key={id} aria-pressed={list === id} onClick={() => setList(id)}
-          className={'shrink-0 border-b-2 pb-2 font-semibold ' + (list === id ? 'border-nf-red' : 'border-transparent text-white/60')}>{name}</button>)}
-    </div>}
     {error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>}
-    {featured && <>
-      <div className="tf-section relative isolate flex min-h-[clamp(320px,33vw,580px)] items-end overflow-hidden rounded-xl bg-black">
-        <img alt="" src={featured.backdrop || featured.poster || ''} className="absolute inset-0 -z-20 h-full w-full object-cover object-top" />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-black/90 via-black/40 to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 -z-10 h-1/2 bg-gradient-to-t from-black/70" />
-        <div className="max-w-xl space-y-4 p-[4%]">
-          {featured.logo ? <img className="max-h-24 max-w-[80%]" src={featured.logo} alt={featured.title} /> :
-            <h1 className="line-clamp-2 text-4xl font-bold tracking-tight">{featured.title}</h1>}
-          <p className="text-sm font-semibold">{[featured.year, ...(featured.genres ?? []).slice(0, 2), featured.voteAverage > 0 && '★ ' + featured.voteAverage.toFixed(1)].filter(Boolean).join(' · ')}</p>
-          <div className="flex min-h-6 flex-wrap items-center gap-x-4 gap-y-2">
-            <RemoteScores who={who} kind={featured.kind} id={featured.id} />
-          </div>
-          <p className="line-clamp-3 leading-relaxed text-white/85">{featured.overview}</p>
-          <div className="flex gap-3">
-            {featuredLocal && <button className="nf-btn-play" onClick={() => play(featuredLocal.key)}><Play size={18} fill="currentColor" />Play</button>}
-            <button className={featuredLocal ? 'nf-btn-info' : 'nf-btn-play'} onClick={() => select(featured)}><Info size={18} />More info</button>
-          </div>
-        </div>
-      </div>
-      {rails.map(row => <CatalogRail key={row.title} title={row.title} items={row.items} select={select} />)}
-      <h2 className="pt-3 text-xl font-semibold">Trending this week</h2>
+    </div>
+    {discover && continuing.length > 0 && <Row scope={'discover-' + kind} row={{ title: 'Continue Watching', items: continuing }} open={open} />}
+    {shelves && result && <>
+      <CatalogRail title="Trending this week" scope={kind} items={result.items} select={select} library={byId}
+        more={!loading && !error && page < result.pages ? () => setPage(p => p + 1) : undefined} />
+      {rails.map(row => <CatalogRail key={kind + row.title} scope={kind} title={row.title} items={row.items} select={select} library={byId} />)}
     </>}
-    <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-6">
+    <div className="space-y-4 px-4 md:px-[4%]">
+    {!shelves && <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-6">
       {result?.items.map(i => <Tile key={i.id} item={i} local={byId.has(i.kind + ':' + i.id)} select={select} />)}
       {loading && Array.from({ length: 6 }, (_, i) => <div key={'s'+i} className="aspect-video rounded-md bg-white/10 motion-safe:animate-pulse" />)}
-    </div>
+    </div>}
     {!loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
-    {!loading && !error && result && page < result.pages && <button className={chip(false)} onClick={() => setPage(p => p + 1)}>Show more</button>}
+    {!shelves && !loading && !error && result && page < result.pages && <button className={chip(false)} onClick={() => setPage(p => p + 1)}>Show more</button>}
+    </div>
     {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
       status={status} statusError={statusError} {...decisions} />}
   </section>;
@@ -254,8 +251,9 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
 
   useEffect(() => {
     const el = dialog.current!;
+    const unlock = lockPageScroll();
     el.showModal();
-    return () => el.close();
+    return () => { el.close(); unlock(); };
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -284,7 +282,7 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
   const detail = info?.detail;
   const logo = detail?.logo ?? item.logo;
   return <dialog ref={dialog} aria-label={item.title} onCancel={close} style={{ margin: 'auto' }}
-    className="nf-dialog-enter max-h-[92dvh] w-[95vw] max-w-3xl overflow-y-auto overscroll-contain rounded-2xl bg-[#191919] text-white backdrop:bg-black/80">
+    className="nf-dialog-enter no-scrollbar max-h-[92dvh] w-[95vw] max-w-4xl overflow-y-auto overscroll-none rounded-2xl bg-[#191919] text-white backdrop:bg-black/80">
     <div className="sticky top-0 z-10 flex h-0 justify-end">
       <button aria-label="Close" className="mr-3 mt-3 grid h-10 w-10 place-items-center nf-glass" onClick={close}><X /></button>
     </div>
@@ -391,12 +389,14 @@ function People({ who, library, select, query, cast }: {
   if (!people.length) return null;
   return <section className="space-y-3 pt-3">
     <h3 className="text-lg font-bold">{cast ? 'Cast' : 'People'}</h3>
-    <div className="flex gap-3 overflow-x-auto pb-2">
-      {people.slice(0, 12).map(p => <button key={p.id} aria-pressed={person?.id === p.id}
-        className="w-24 shrink-0 self-start rounded-lg px-1 py-2 text-sm hover:bg-white/10 aria-pressed:bg-white/15"
+    <div data-nav-row="" className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-none pb-2">
+      {people.slice(0, 12).map(p => <button key={p.id} data-cast="" aria-pressed={person?.id === p.id}
+        className="w-28 shrink-0 overflow-hidden rounded-xl bg-white/5 text-left text-sm hover:bg-white/10 aria-pressed:bg-white/15 sm:w-36"
         onClick={() => { show(undefined); expand(false); setFailed(false); choose(person?.id === p.id ? undefined : p); }}>
-        {p.profile && <img alt="" loading="lazy" src={p.profile} className="mx-auto mb-2 h-16 w-16 rounded-full object-cover" />}
-        {p.name}
+        <span className="grid aspect-[3/4] w-full place-items-center bg-white/5 text-3xl font-semibold">
+          {p.profile ? <img alt="" loading="lazy" src={p.profile} className="h-full w-full object-cover" /> : p.name[0]}
+        </span>
+        <span className="block truncate p-3" title={p.name}>{p.name}</span>
       </button>)}
     </div>
     {person && <>
@@ -412,7 +412,7 @@ function People({ who, library, select, query, cast }: {
 }
 
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
-  return <button className="nf-press group min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
+  return <button className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
     <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
       <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
         src={(item.backdrop || item.poster || '').replace('/w1280/', '/w500/')} />
@@ -427,22 +427,73 @@ function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i
   </button>;
 }
 
-function CatalogRail({ title, items, select }: { title: string; items: Card[]; select: (i: Card) => void }) {
-  const rail = useRef<HTMLDivElement>(null);
-  const move = (dir: number) => {
-    const el = rail.current;
-    if (el) el.scrollBy({ left: dir * el.clientWidth * .95, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
-  };
-  return <section className="tf-section pt-3">
-    <div className="flex items-center gap-2">
-      <h2 className="mr-auto text-xl font-semibold">{title}</h2>
-      {[-1, 1].map(dir => <button key={dir} className="nf-glass p-2"
-        aria-label={(dir < 0 ? 'Previous ' : 'Next ') + title} onClick={() => move(dir)}>
-        <ChevronRight size={16} className={dir < 0 ? 'rotate-180' : ''} /></button>)}
+function CatalogRail({ title, items, select, scope, library, more }: {
+  more?: () => void;
+  title: string; items: Card[]; select: (i: Card) => void; scope: string; library: Map<string, RemoteItem>;
+}) {
+  const width = 'w-[62%] shrink-0 sm:w-[38%] md:w-[calc(25%-6px)] lg:w-[calc(20%-6.4px)] 2xl:w-[calc(16.6667%-6.67px)]';
+  return <Shelf title={title} scope={'discover-' + scope}>
+    {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} className={width} aria-hidden>
+      <div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
+    {items.map(i => <div key={i.id} className={width}>
+      <Tile item={i} local={library.has(i.kind + ':' + i.id)} select={select} />
+    </div>)}
+    {more && <button className="nf-btn-info my-auto shrink-0" onClick={more}>More trending titles <ChevronRight size={16} /></button>}
+  </Shelf>;
+}
+
+function CatalogHero({ items, who, library, play, select, blocked, onListChange }: {
+  items: Card[]; who: Who; library: Map<string, RemoteItem>; play: (key: string) => void;
+  select: (item: Card) => void; blocked: boolean; onListChange?: (item: RemoteItem, added: boolean) => void;
+}) {
+  const root = useRef<HTMLElement>(null);
+  const [index, move] = useState(0);
+  const [rotating, rotate] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [badLogo, failed] = useState<string>();
+  const count = items.length;
+  const item = items[index % count];
+  const local = library.get(item.kind + ':' + item.id);
+  const logo = item.logo || local?.logo;
+  useEffect(() => {
+    if (!rotating || blocked || count < 2) return;
+    const timer = setInterval(() => {
+      const node = root.current;
+      if (!node || document.hidden || node.getBoundingClientRect().bottom < 200 || node.contains(document.activeElement)) return;
+      move(i => (i + 1) % count);
+    }, 12000);
+    return () => clearInterval(timer);
+  }, [rotating, blocked, count]);
+  return <section ref={root} aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero tf-remote-hero lg:-mt-[4.25rem]">
+    <img key={item.id} alt="" src={item.backdrop || item.poster || ''} fetchPriority="high"
+      className="nf-fade absolute inset-0 h-full w-full object-cover object-top" />
+    <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/20 to-transparent" />
+    <div className="absolute inset-x-0 bottom-0 h-[56%] bg-gradient-to-t from-nf-bg via-nf-bg/40 to-transparent" />
+    <div className="nf-billboard-copy w-full">
+      <div key={item.id} className="nf-fade flex w-full flex-col gap-3">
+        <h1 className="nf-billboard-title line-clamp-2">{logo && logo !== badLogo ?
+          <img src={logo} alt={item.title} onError={() => failed(logo)} className="max-h-[100px] max-w-full object-contain object-center drop-shadow-lg lg:object-left" />
+          : item.title}</h1>
+        <div className="text-shadow flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm font-semibold">
+          <RemoteScores who={who} kind={item.kind} id={item.id} item={local} />
+          {item.year && <span>{item.year}</span>}
+        </div>
+        {item.overview && <p className="nf-billboard-overview">{item.overview}</p>}
+      </div>
+      <div className="flex items-center gap-3">
+        {local && <button className="nf-btn-play" onClick={() => play(local.key)}><Play size={19} fill="currentColor" />Play</button>}
+        <button className="nf-btn-info whitespace-nowrap" onClick={() => select(item)}><Info size={20} />More Info</button>
+        {local && <MyListButton who={who} item={local} onChange={added => onListChange?.(local, added)} />}
+      </div>
     </div>
-    <div data-nav-row="" ref={rail} className="no-scrollbar -mx-1 grid auto-cols-[19%] grid-flow-col gap-3 overflow-x-auto overscroll-x-contain px-1 py-3 2xl:auto-cols-[16%]">
-      {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} aria-hidden className="pb-[42px] lg:pb-0"><div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
-      {items.map(i => <Tile key={i.id} item={i} select={select} />)}
+    <div className="relative flex h-12 items-center gap-1 max-lg:!h-9" role="group" aria-label="Featured title controls">
+      {local?.certification && <span className="absolute bottom-full right-0 mb-3 hidden rounded lg:block border border-white/50 bg-black/30 px-2 py-1 text-sm font-semibold">{local.certification}</span>}
+      {count > 1 && <>
+        <button className="nf-trailer-button" aria-label={rotating ? 'Pause title rotation' : 'Resume title rotation'} onClick={() => rotate(!rotating)}>
+          {rotating ? <Pause size={16} /> : <Play size={16} />}</button>
+        <button aria-label="Previous featured title" className="nf-trailer-button" onClick={() => move(i => (i + count - 1) % count)}><ChevronLeft size={17} /></button>
+        <span className="w-12 text-center text-xs font-semibold tabular-nums">{index % count + 1} / {count}</span>
+        <button aria-label="Next featured title" className="nf-trailer-button" onClick={() => move(i => (i + 1) % count)}><ChevronRight size={17} /></button>
+      </>}
     </div>
   </section>;
 }

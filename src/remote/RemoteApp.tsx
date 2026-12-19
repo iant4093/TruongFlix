@@ -1,5 +1,5 @@
 import RemoteCatalog from './RemoteCatalog';
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { restoreScroll, saveScroll } from './scrollMemory';
 import { leavingClass, useLeaving } from '../lib/leaving';
 import { Download, Lock, Search, X } from 'lucide-react';
@@ -494,6 +494,8 @@ function Browse({
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
     return saved && (saved !== 'catalog' || catalog) ? saved : catalog ? 'catalog' : 'home';
   });
+  const [catalogKind, chooseKind] = useState<'movie' | 'tv'>('movie');
+  const onCatalog = catalog && tab === 'catalog' && query == null;
   const [homeRevision, resetHome] = useState(0);
   const [sectionPage, setSectionPage] = useState(0);
   const section = useMemo(() => lib && (tab === 'movies' || tab === 'tv') ? videoSection(lib, tab === 'tv' ? 'tv' : 'movie') : null, [lib, tab]);
@@ -654,10 +656,10 @@ function Browse({
     );
 
   return (
-    <div className={`min-h-[100dvh] ${pad}`}>
+    <div data-browser-app="" className={`min-h-[100dvh] ${pad}`}>
       <header data-nav-fixed=""
         className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pt-[max(.75rem,env(safe-area-inset-top))] md:gap-x-5 lg:gap-x-7 lg:px-[4%] transition-[background-color,padding,box-shadow] duration-300 ${
-          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : 'bg-nf-bg pb-3'
+          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : onCatalog ? 'bg-nf-bg pb-3 lg:bg-transparent lg:bg-gradient-to-b lg:from-black/85 lg:to-transparent' : 'bg-nf-bg pb-3'
         }`}
       >
         <button onClick={() => { setTab(catalog ? 'catalog' : 'home'); resetHome(n => n + 1); }} aria-label="TruongFlix home" >
@@ -673,8 +675,15 @@ function Browse({
           <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} className="rounded-full border border-white bg-white/15 md:hidden" />
           <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} line className="hidden bg-nf-red md:block" />
           {TABS.filter(t => t.tab !== 'catalog' || catalog).map(({ tab: t, label }) => (
+            <Fragment key={t}>
+            {t === 'music' && onCatalog && <div className="hidden items-center gap-1 border-l border-white/20 pl-5 lg:flex">
+              {(['movie', 'tv'] as const).map(k => <button key={k} aria-pressed={catalogKind === k}
+                className={'whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ' + (catalogKind === k ? 'bg-white/15' : 'text-white/70 hover:bg-white/10')}
+                onClick={() => { chooseKind(k); window.scrollTo({ top: 0, behavior: 'instant' }); }}>
+                {k === 'movie' ? 'Movies' : 'TV shows'}
+              </button>)}
+            </div>}
             <button
-              key={t}
               onClick={() => setTab(t)}
               aria-current={(tab === t || (t === 'home' && !!section)) && query == null ? 'page' : undefined}
               className={`relative shrink-0 whitespace-nowrap text-sm transition-colors [-webkit-tap-highlight-color:transparent] max-md:rounded-full max-md:border max-md:px-3 max-md:py-1 ${
@@ -683,6 +692,7 @@ function Browse({
             >
               <span className="relative">{label}</span>
             </button>
+            </Fragment>
           ))}
         </nav>
         <div className="flex-1" />
@@ -732,7 +742,8 @@ function Browse({
       {catalog && query?.trim() && <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
       <Entrance key={query == null ? tab + homeRevision : 'search'} back={cameBack}>
       {query == null && tab === 'catalog' && catalog &&
-        <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
+        <RemoteCatalog media={catalogKind} setMedia={chooseKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
+          onListChange={updateList} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && (tab === 'home' || tab === 'movies' || tab === 'tv') &&
         <div className="mb-4 flex gap-2 px-4 md:px-[4%]">{(['home', 'movies', 'tv'] as const).map(id =>
           <button key={id} className={'rounded-full px-4 py-2 text-sm font-semibold ' + (tab === id ? 'bg-white text-black' : 'bg-white/10')}

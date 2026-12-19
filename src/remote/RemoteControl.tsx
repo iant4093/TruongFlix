@@ -182,7 +182,7 @@ function Bar({ np, at, send, onOpen }: { np: RemoteNowPlaying; at: number; send:
   const time = useLiveTime(np, at);
   const ratio = np.duration ? Math.min(1, time / np.duration) : 0;
   return (
-    <div className="fixed inset-x-0 bottom-0 z-40 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div data-browser-bar="" className="fixed inset-x-0 bottom-0 z-40 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       <div className="nf-rise mx-auto max-w-xl overflow-hidden rounded-lg border border-white/10 bg-[#232323]/95 shadow-2xl backdrop-blur">
         <div className="flex items-center gap-3 p-2">
           <button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label="Open remote">

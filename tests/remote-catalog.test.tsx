@@ -52,3 +52,20 @@ it('keeps a server download in the same title through quality selection, confirm
   expect(screen.getByRole('dialog', { name: item.title })).toBe(title);
   expect(stage).toBe('started');
 });
+
+it('rotates featured artwork on Home and keeps Continue Watching and the catalog in separate shelves', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const first = { id: 1, title: 'Blue', kind: 'movie', backdrop: '/blue.jpg', genres: [] };
+  const second = { ...first, id: 2, title: 'Green', backdrop: '/green.jpg' };
+  vi.mocked(api).mockImplementation(async path => path.startsWith('/catalog?')
+    ? { items: [first, second], pages: 1 } : { job: null, transfers: [] });
+  render(<RemoteCatalog who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()}
+    resume={{ title: 'Continue Watching', items: [{ key: 'movie-4', kind: 'movie', title: 'Resume me' } as never] }} />);
+  const hero = await screen.findByRole('region', { name: 'Featured titles' });
+  expect(within(hero).getByRole('heading').textContent).toBe('Blue');
+  fireEvent.click(within(hero).getByLabelText('Next featured title'));
+  expect(within(hero).getByRole('heading').textContent).toBe('Green');
+  const card = screen.getByRole('button', { name: 'Resume me' });
+  expect(card.closest('[data-nav-row]')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Blue' }).closest('[data-nav-row]')).not.toBe(card.closest('[data-nav-row]'));
+});
