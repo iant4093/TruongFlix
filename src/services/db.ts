@@ -2325,7 +2325,10 @@ export async function updateTorrentRecord(
       WHERE info_hash = $1 AND completed_at IS NULL AND json_valid(file_paths) AND ($2 IS NULL OR mode = $2)
     )`, [infoHash.toLowerCase(), expectedMode ?? null]);
   }
-  await exec(`UPDATE torrents SET ${sets.join(', ')} WHERE info_hash = $1${modeGuard}`, params);
+  const result = await exec(`UPDATE torrents SET ${sets.join(', ')} WHERE info_hash = $1${modeGuard}`, params);
+  if (expectedMode === 'stream' && patch.mode === 'download' && !result.rowsAffected) {
+    throw new Error('The transfer changed. Check its current status in Torrents.');
+  }
 }
 
 export async function deleteTorrentRecord(infoHash: string) {

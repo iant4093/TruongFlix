@@ -74,6 +74,7 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
   const [logoFailed, setLogoFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const torrent = useLibraryStore((s) => torrentForFile(ep.file_path, s.torrents));
+  const saving = useLibraryStore(s => !!torrent && s.savingStreams.has(torrent.infoHash));
   const [, setClockTick] = useState(0);
   useEffect(() => {
     if (!torrent?.expiresAt) return;
@@ -200,10 +201,11 @@ export default function EpisodeDetail({ series, episode: ep, episodes }: Props) 
               </span>
               {canDownload(viewer, 'tv') && <button
                 type="button"
+                disabled={saving} aria-busy={saving}
                 onClick={() => void keepStreamPermanently(torrent.infoHash)}
                 className="nf-btn-play h-8 gap-1.5 px-3 py-0 text-xs"
               >
-                <HardDriveDownload className="h-3.5 w-3.5" /> Keep in library
+                <HardDriveDownload className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Keep in Library'}
               </button>}
             </div>
           )}

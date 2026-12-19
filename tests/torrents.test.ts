@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import * as db from '../src/services/db';
-import { initiateTorrent, recoverTorrentSession } from '../src/services/torrents';
+import { initiateTorrent, keepStreamPermanently, recoverTorrentSession } from '../src/services/torrents';
 import { play } from '../src/services/player';
 import { canStreamTorrent, isMusicFolder, isMusicTorrent, pauseAllTorrents, playTorrentByHash, pollTorrents, reapExpiredStreams, removeTorrent, resolvePlayablePathOrStream, resumeAllTorrents } from '../src/services/torrents';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import type { PlayerSession, TorrentRecord, TorrentStatus } from '../src/types/media';
+import type { PlayerSession, Profile, TorrentRecord, TorrentStatus } from '../src/types/media';
 import { movie, torrentRecord, torrentStatus } from './fixtures';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -36,6 +36,48 @@ beforeEach(() => {
 });
 
 describe('torrent playback and completion', () => {
+  it('shows saving immediately and only promotes once during a slow move', async () => {
+    record = torrentRecord({ mode: 'stream', completed_at: new Date().toISOString(), expires_at: '2030-01-01' });
+    useLibraryStore.setState({ activeProfile: { id: 1, role: 'admin', maturity: 'all' } as Profile });
+    await pollTorrents();
+    let finish!: () => void;
+    const disk = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'torrent_list') return live as never;
+      if (cmd === 'apply_moves') {
+        await disk;
+        return { applied: (args as { moves: unknown[] }).moves, errors: [] } as never;
+      }
+      return undefined as never;
+    });
+    const saving = keepStreamPermanently('ABC123', '/Permanent');
+    try {
+      expect(useLibraryStore.getState().savingStreams.has('abc123')).toBe(true);
+      await keepStreamPermanently('abc123', '/Permanent');
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('apply_moves', expect.anything()));
+      expect(useLibraryStore.getState().torrents[0]).toMatchObject({ mode: 'download', expiresAt: null });
+      await keepStreamPermanently('abc123', '/Permanent');
+      expect(useLibraryStore.getState().toasts.filter(t => t.kind === 'success')).toHaveLength(1);
+    } finally {
+      finish();
+      await saving;
+    }
+    expect(useLibraryStore.getState().savingStreams.size).toBe(0);
+    expect(useLibraryStore.getState().toasts.filter(t => t.kind === 'success')).toHaveLength(1);
+    expect(db.updateFilePaths).toHaveBeenCalledOnce();
+  });
+
+  it('clears the saving state and leaves the stream intact if the write fails', async () => {
+    record = torrentRecord({ mode: 'stream', completed_at: new Date().toISOString() });
+    useLibraryStore.setState({ activeProfile: { id: 1, role: 'admin', maturity: 'all' } as Profile });
+    await pollTorrents();
+    vi.mocked(db.updateTorrentRecord).mockRejectedValueOnce(new Error('Write failed'));
+    await keepStreamPermanently('abc123', '/Permanent');
+    expect(useLibraryStore.getState().savingStreams.size).toBe(0);
+    expect(useLibraryStore.getState().torrents[0].mode).toBe('stream');
+    expect(useLibraryStore.getState().toasts).toMatchObject([{ kind: 'error', message: 'Write failed' }]);
+  });
+
   it('persists a new transfer before attempting library writes that could be interrupted', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'torrent_inspect') return { info_hash: record.info_hash } as never;

@@ -209,6 +209,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
 
   const toast = useLibraryStore((s) => s.toast);
   const torrent = useLibraryStore((s) => torrentForItem(item, s.torrents));
+  const saving = useLibraryStore(s => !!torrent && s.savingStreams.has(torrent.infoHash));
   const [, setClockTick] = useState(0);
   useEffect(() => {
     if (!torrent?.expiresAt) return;
@@ -342,13 +343,15 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
               <div className="flex items-center gap-2">
                 {canDownload(viewer, item.kind) && <button
                   type="button"
+                  disabled={saving} aria-busy={saving}
                   onClick={() => void keepStreamPermanently(torrent.infoHash)}
                   className="nf-btn-play h-8 gap-1.5 px-3 py-0 text-xs"
                 >
-                  <HardDriveDownload className="h-3.5 w-3.5" /> Keep in Library
+                  <HardDriveDownload className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Keep in Library'}
                 </button>}
                 {adultTools && <button
                   type="button"
+                  disabled={saving}
                   onClick={async () => {
                     // Deletes the video and its library entry (with your place in it): asked first.
                     const ok = await useLibraryStore.getState().confirm({

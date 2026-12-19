@@ -738,11 +738,10 @@ export function canCancelDownload(item: TorrentItem) {
 }
 
 const removalsInProgress = new Set<string>();
-const promotionsInProgress = new Set<string>();
 
 export async function removeTorrent(infoHash: string, deleteFilesAndLibraryRows: boolean, expiredBefore?: number, requester?: number) {
   const hash = infoHash.toLowerCase();
-  if (promotionsInProgress.has(hash)) {
+  if (useLibraryStore.getState().savingStreams.has(hash)) {
     if (expiredBefore != null) return false;
     throw new Error('Wait for Keep in Library to finish saving this transfer.');
   }
@@ -903,8 +902,8 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
   );
   const targetDir = joinPath(destRoot, subName);
 
-  if (removalsInProgress.has(hash) || promotionsInProgress.has(hash) || item.mode !== 'stream') return;
-  promotionsInProgress.add(hash);
+  if (removalsInProgress.has(hash) || store.savingStreams.has(hash) || item.mode !== 'stream') return;
+  useLibraryStore.setState({ savingStreams: new Set(store.savingStreams).add(hash) });
   try {
     await pollInFlight?.catch(() => {});
     await db.updateTorrentRecord(hash, {
@@ -914,13 +913,19 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
       save_path: targetDir,
       pending_move: true,
     }, 'stream');
+    // Publish the durable change before the potentially long cross-drive move.
+    // The poller owns the move, path updates, retries and any necessary reload.
+    publishTorrents(useLibraryStore.getState().torrents.map(t => t.infoHash === hash
+      ? { ...t, mode: 'download', cacheHours: null, expiresAt: null, savePath: targetDir } : t));
+    store.toast(`Keeping “${libItem?.title ?? item.name}” in your library`, 'success');
+    await pollTorrents().catch(error => console.warn('[torrents] refresh after saving stream', error));
+  } catch (error) {
+    store.toast(errorMessage(error), 'error');
   } finally {
-    promotionsInProgress.delete(hash);
+    const savingStreams = new Set(useLibraryStore.getState().savingStreams);
+    savingStreams.delete(hash);
+    useLibraryStore.setState({ savingStreams });
   }
-
-  await pollTorrents();
-  await store.reload();
-  store.toast(`Keeping “${libItem?.title ?? item.name}” in your library`, 'success');
 }
 
 export async function playTorrentByHash(infoHash: string, canPlay = deferPlayback()) {
@@ -1533,6 +1538,12 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       void invoke('background_paused_magnets', { count: pausedMagnets }).catch(() => {});
     }
     const { torrents: current, blockedDownloads, allItems } = useLibraryStore.getState();
+    // A poll started during the save may still hold the pre-save stream row.
+    const { savingStreams } = useLibraryStore.getState();
+    if (savingStreams.size) {
+      merged = merged.map(t => t.mode === 'stream' && savingStreams.has(t.infoHash)
+        ? current.find(prev => prev.infoHash === t.infoHash && prev.mode === 'download') ?? t : t);
+    }
     const next = reconcileTorrentList(current, merged);
     if (next !== current) publishTorrents(next);
     const blocked = useLibraryStore.getState().blockedDownloads;

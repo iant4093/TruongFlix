@@ -206,7 +206,11 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         const ok = await pending;
         abort.signal.removeEventListener('abort', dismiss);
         const current = useLibraryStore.getState();
-        if (ok && !abort.signal.aborted && current.activeProfile?.id === profile && !current.profileGate) await keepStreamPermanently(cache.infoHash, folder);
+        if (ok && !abort.signal.aborted && current.activeProfile?.id === profile && !current.profileGate) {
+          setCommitting(true);
+          setProgress('Saving to Library…');
+          await keepStreamPermanently(cache.infoHash, folder);
+        }
       } else if (target) {
         await play(target, () => {
           if (abort.signal.aborted || useLibraryStore.getState().activeProfile?.id !== profile) throw new DOMException('Canceled', 'AbortError');
@@ -360,13 +364,13 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         {admin && pickerOpen && <ReleasePicker id={pickerId} selection={comparingPack ? 'Season ' + season : selection}
           quality={quality} busy={busy} releases={search.releases} searching={search.searching} error={search.error}
           always={always} whole={comparingPack} allowSeason={complete && ready}
-          message={busy ? 'Checking your selection…' : browsing ? 'Manual browsing is open below.' : upcoming ? 'Not released yet.' : !sourceUrl ? 'Connect a source to compare copies.' : !ready ? detail && (!detail.imdbId || seasonData) ? 'Automatic matching is unavailable for this selection.' : 'Waiting for title and episode details.' : undefined}
+          message={busy && !search.releases?.length ? 'Checking your selection…' : browsing ? 'Manual browsing is open below.' : upcoming ? 'Not released yet.' : !sourceUrl ? 'Connect a source to compare copies.' : !ready ? detail && (!detail.imdbId || seasonData) ? 'Automatic matching is unavailable for this selection.' : 'Waiting for title and episode details.' : undefined}
           onClose={closeOptions} onQuality={chooseQuality} onWhole={value => { clear(); setWhole(value); }}
           onAlways={value => {
             setAlways(value);
             try { localStorage.setItem(preference, String(value)); } catch { useLibraryStore.getState().toast('Could not save this preference.', 'error'); }
           }}
-          onRefresh={search.refresh} onCancel={search.cancel}
+          onRefresh={() => { clear(); search.refresh(); }} onCancel={search.cancel}
           onManual={sourceUrl && detail?.imdbId && !browsing && !upcoming ? () => { search.cancel(); setBrowsing(true); } : undefined}
           onConnect={!sourceUrl && !upcoming ? onSource : undefined}
           onSelect={(mode, release) => void run(mode, compare, advertisedQuality(release.title) === '4K' ? '4K' : '1080p', release)} />}

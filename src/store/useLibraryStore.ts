@@ -133,6 +133,7 @@ interface LibraryState {
   scan: ScanState;
   playback: PlaybackState;
   torrents: TorrentItem[];
+  savingStreams: ReadonlySet<string>;
   blockedDownloads: ReadonlySet<string>;
   incompleteFiles: ReadonlySet<string>;
   addTorrentModal: { open: boolean; initialSource?: string; catalogMatch?: SearchResult } | null;
@@ -320,6 +321,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   scan: EMPTY_SCAN,
   playback: { active: false, type: null, id: null, time: 0, length: 0 },
   torrents: [],
+  savingStreams: new Set(),
   blockedDownloads: new Set(),
   incompleteFiles: new Set(),
   addTorrentModal: null,

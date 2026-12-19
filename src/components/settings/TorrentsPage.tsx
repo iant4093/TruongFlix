@@ -82,6 +82,7 @@ export default function TorrentsPage() {
   const settings = useLibraryStore((s) => s.settings);
   const update = useLibraryStore((s) => s.updateSettings);
   const torrents = useLibraryStore((s) => s.torrents);
+  const savingStreams = useLibraryStore(s => s.savingStreams);
   const items = useLibraryStore((s) => s.items);
   const openAddTorrent = useLibraryStore((s) => s.openAddTorrentFromSettings);
   const openDetail = useLibraryStore((s) => s.openDetail);
@@ -275,7 +276,8 @@ export default function TorrentsPage() {
         ) : (
           filtered.map((t) => {
             const badgeStyle = badgeStyles[t.error ? 'error' : t.state];
-            const busy = busyTransfers.has(t.infoHash);
+            const saving = savingStreams.has(t.infoHash);
+            const busy = saving || busyTransfers.has(t.infoHash);
             const needsFiles = needsDownloadProtection(t);
             const expiry = t.mode === 'stream' ? formatExpiryRemaining(t.expiresAt, false) : null;
             const revealTarget = t.filePaths[0] || t.savePath;
@@ -401,14 +403,15 @@ export default function TorrentsPage() {
                     )
                   )}
 
-                  {t.mode === 'stream' && (
+                  {(t.mode === 'stream' || saving) && (
                     <button
                       type="button"
+                      disabled={busy} aria-busy={saving}
                       onClick={() => void keepStreamPermanently(t.infoHash)}
                       className="nf-btn-ghost h-8 px-2.5 py-0 text-xs text-amber-200 hover:!border-amber-300/60"
                       title="Move to your permanent library folder and clear the expiration timer"
                     >
-                      <HardDriveDownload className="h-3.5 w-3.5" /> Keep in Library
+                      <HardDriveDownload className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Keep in Library'}
                     </button>
                   )}
 
