@@ -155,7 +155,11 @@ export function isNavigable(el: HTMLElement): boolean {
 /** Page-space box: content scrolls with the page, fixed chrome (and dialog contents) stay put. */
 export function boxOf(el: Element, pageScope = scopeRoot() === document.body): Box {
   const r = el.getBoundingClientRect();
-  const shift = pageScope && !el.closest('[data-nav-fixed], [data-hover-card]') ? window.scrollY : 0;
+  // A fixed bottom player belongs after the last row. Its screen position
+  // otherwise intercepts Down midway through a long channel list.
+  const shift = pageScope && el.closest('[data-browser-bar], [data-music-bar]')
+    ? Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+    : pageScope && !el.closest('[data-nav-fixed], [data-hover-card]') ? window.scrollY : 0;
   return { left: r.left, right: r.right, top: r.top + shift, bottom: r.bottom + shift };
 }
 

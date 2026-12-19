@@ -3,7 +3,7 @@ import { Radio } from 'lucide-react';
 import { liveArtwork } from '../../services/live';
 import { FadeImage } from '../common/Artwork';
 
-export function LiveArtwork({ url, className = '' }: { url: string; className?: string }) {
+export function LiveArtwork({ url, className = '', fallback }: { url: string; fallback?: React.ReactNode; className?: string }) {
   const [src, setSrc] = useState('');
   const [visible, setVisible] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
@@ -35,7 +35,7 @@ export function LiveArtwork({ url, className = '' }: { url: string; className?: 
       {src ? (
         <FadeImage src={src} alt="" eager fit="contain" className="h-full w-full" onError={() => setSrc('')} />
       ) : (
-        <Radio className="h-1/2 w-1/2 text-white/30" />
+        fallback ?? <Radio className="h-1/2 w-1/2 text-white/30" />
       )}
     </span>
   );

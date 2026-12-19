@@ -31,7 +31,7 @@ import { lookupPublicScores } from '../hooks/usePublicScores';
 import { getImdbId } from './tmdb';
 import { cachedTitleRating } from './imdb';
 import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLimit, startOnPc, type Caller } from './remotecontrol';
-import { eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
+import { channelKey, setLivePreferences, eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
 import type { LiveChannel, LivePlaylist, LivePreferences } from '../types/live';
 import {
   conversionKbps,
@@ -1076,38 +1076,50 @@ function liveProfile(profile: Profile) {
   if (profile.maturity !== 'all') throw new ApiError(403, 'Live channels have no verified age ratings. Use an unrestricted profile for Live TV.');
 }
 
-async function todaysEvents() {
-  const results = await Promise.allSettled(LEAGUES.map(([league]) => sportsSchedule(league, localDate())));
+function scheduleDay(value: unknown) {
+  if (!value) return localDate();
+  if (typeof value !== 'string' || !/^\d{8}$/.test(value) ||
+      localDate(new Date(+value.slice(0, 4), +value.slice(4, 6) - 1, +value.slice(6))) !== value) {
+    throw new ApiError(400, 'Invalid schedule date');
+  }
+  return value;
+}
+
+async function scheduledEvents(day: string) {
+  const results = await Promise.allSettled(LEAGUES.map(([league]) => sportsSchedule(league, day)));
   const events = results
     .flatMap((r) => (r.status === 'fulfilled' ? r.value.events : []))
     .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
-  return { events, partial: results.some((r) => r.status === 'rejected') };
+  return { events, partial: results.some((r) => r.status === 'rejected' || r.value.stale) };
 }
 
-/** Today's games with the channels that carry them, and every available channel. */
-async function live(profile: Profile, search = '', offset = 0, view?: string): Promise<RemoteLive> {
+async function live(profile: Profile, query: Record<string, string>): Promise<RemoteLive> {
   liveProfile(profile);
+  const { view, search = '', group } = query;
+  const offset = Math.max(0, Math.floor(Number(query.offset) || 0));
   const [playlists, preferences, schedule] = await Promise.all([
     loadLivePlaylists(),
-    view === 'channels' ? Promise.resolve<Partial<LivePreferences>>({}) : db.readLiveData<Partial<LivePreferences>>(`profile:${profile.id}`, {}),
-    view === 'channels' ? { events: [], partial: false } : todaysEvents(),
+    db.readLiveData<Partial<LivePreferences>>(`profile:${profile.id}`, {}),
+    view === 'channels' ? { events: [], partial: false } : scheduledEvents(scheduleDay(query.day)),
   ]);
   const order = { live: 0, upcoming: 1, finished: 2 } as const;
   const channels: RemoteLiveChannel[] = [];
+  const favorites = new Set(preferences.favourites);
+  const groups = new Set<string>();
   const needle = search.trim().toLowerCase().slice(0, 150);
   let count = 0;
   for (const playlist of view === 'games' ? [] : playlists) {
     for (const channel of playlist.channels) {
       if (playlist.health[channel.id]?.state === 'unavailable') continue;
+      for (const category of channel.group.split(';')) if (category) groups.add(category);
+      const favorite = favorites.has(channelKey(playlist.id, channel.id));
+      if (query.favorites === '1' && !favorite) continue;
+      if (group && !channel.group.split(';').includes(group)) continue;
       if (needle && !`${channel.name} ${channel.group} ${playlist.name}`.toLowerCase().includes(needle)) continue;
-      if (count++ < offset) continue;
-      channels.push(liveChannel(playlist, channel));
-      if (channels.length > 100) break;
+      if (count++ < offset || channels.length >= 100) continue;
+      channels.push({ ...liveChannel(playlist, channel), favorite });
     }
-    if (channels.length > 100) break;
   }
-  const more = channels.length > 100;
-  if (more) channels.pop();
   return {
     events: schedule.events
       .sort((a, b) => order[a.status] - order[b.status])
@@ -1115,6 +1127,7 @@ async function live(profile: Profile, search = '', offset = 0, view?: string): P
         id: event.id,
         name: event.name,
         league: event.league,
+        favorite: event.teams.some(team => preferences.teams?.includes(team.id)),
         leagueLabel: LEAGUES.find(([id]) => id === event.league)?.[1] ?? event.league,
         date: event.date,
         status: event.status,
@@ -1124,10 +1137,49 @@ async function live(profile: Profile, search = '', offset = 0, view?: string): P
         channels: eventMatches(event, playlists, false, preferences.matches ?? {}).map((m) => liveChannel(m.playlist, m.channel)),
       })),
     channels,
-    moreChannels: more,
+    channelCount: count,
+    moreChannels: count > offset + channels.length,
+    groups: [...groups].sort(),
     partial: schedule.partial,
     leagues: LEAGUES.map(([id, label]) => [id, label] as [string, string]),
   };
+}
+
+// Resolve IDs against saved sources or the cached schedule. Serialize edits so two
+// browsers saving different favorites never write back the same old profile.
+let savingFavorite = Promise.resolve();
+async function saveLiveFavorite(authorize: () => Profile, body: Record<string, unknown>) {
+  const profile = authorize();
+  liveProfile(profile);
+  if (typeof body.value !== 'boolean') throw new ApiError(400, 'Choose a favorite');
+  const field = body.eventId ? 'teams' : 'favourites';
+  let ids: string[];
+  if (field === 'teams') {
+    const event = (await scheduledEvents(scheduleDay(body.day))).events.find(e => e.id === body.eventId);
+    if (!event?.teams.length) throw new ApiError(404, 'Game unavailable');
+    ids = event.teams.map(t => t.id);
+  } else {
+    const playlist = (await loadLivePlaylists()).find(p => p.id === body.playlistId);
+    const channel = playlist?.channels.find(c => c.id === body.id);
+    if (!playlist || !channel) throw new ApiError(404, 'Channel unavailable');
+    ids = [channelKey(playlist.id, channel.id)];
+  }
+  const write = savingFavorite.then(async () => {
+    const key = `profile:${profile.id}`;
+    const stored = await db.readLiveData<Partial<LivePreferences>>(key, {});
+    liveProfile(authorize());
+    const state = useLiveStore.getState();
+    const active = state.ready && state.profileId === profile.id;
+    const prefs = active ? state.preferences : stored;
+    const next = new Set(prefs[field]);
+    for (const id of ids) body.value ? next.add(id) : next.delete(id);
+    const change = { [field]: [...next] };
+    if (active) await setLivePreferences(change);
+    else await db.writeLiveData(key, { ...prefs, ...change });
+  });
+  savingFavorite = write.catch(() => {});
+  await write;
+  return { ok: true };
 }
 
 async function withPcStart<T>(caller: Caller, authorize: () => Profile, start: (profile: Profile, check: () => void) => Promise<T>): Promise<T> {
@@ -1187,14 +1239,14 @@ async function liveProgress(caller: Caller, profile: Profile, body: Record<strin
 }
 
 
-async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: string, channelId: string, eventId: string | undefined) {
+async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: string, channelId: string, eventId: string | undefined, day: string) {
   return withPcStart(caller, authorize, async (profile, check) => {
     liveProfile(profile);
     check();
     if (useLiveStore.getState().profileId !== profile.id || !useLiveStore.getState().ready) await initLive(profile.id);
     const match = findLiveChannel(playlistId, channelId);
     if (!match) throw new ApiError(404, 'This channel is no longer in your sources');
-    const event = eventId ? (await todaysEvents()).events.find((e) => e.id === eventId) : undefined;
+    const event = eventId ? (await scheduledEvents(day)).events.find((e) => e.id === eventId) : undefined;
     check();
     const started = await playLive(match, event, undefined, undefined, check);
     check();
@@ -1314,7 +1366,11 @@ export async function route(caller: Caller, method: string, path: string, query:
   if (method === 'POST' && path === '/remote/command') return remoteCommand(caller, p(), body.action as never, body.value, body.expect);
   if (method === 'GET' && path === '/live') {
     rateLimit(caller, 'live', 20, 60_000);
-    return live(p(), query.search, Math.max(0, Math.floor(Number(query.offset) || 0)), query.view);
+    return live(p(), query);
+  }
+  if (method === 'POST' && path === '/live/favorite') {
+    rateLimit(caller, 'live-favorite', 40, 60_000);
+    return saveLiveFavorite(p, body);
   }
   if (method === 'POST' && path === '/live/watch') {
     rateLimit(caller, 'live-watch', 20, 60_000);
@@ -1326,7 +1382,7 @@ export async function route(caller: Caller, method: string, path: string, query:
   }
   if (method === 'POST' && path === '/live/pc') {
     rateLimit(caller, 'live-pc', 10, 60_000);
-    return liveOnPc(caller, p, String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined);
+    return liveOnPc(caller, p, String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined, scheduleDay(body.day));
   }
   if (method === 'POST' && path === '/remote/play') return playOnPc(caller, p, body.type === 'episode' ? 'episode' : 'movie', Number(body.id));
   if (path.startsWith('/music/')) return musicRoute(caller, p(), method, path, query, body);

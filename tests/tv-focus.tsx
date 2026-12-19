@@ -1,6 +1,7 @@
 import FullPlayer from '../src/music/components/FullPlayer';
 import { useMusicPlayer } from '../src/music/player';
 import type { MusicTrack } from '../src/music/types';
+import { LiveGrid, ChannelTile } from '../src/components/live/LiveCards';
 import EventCard from '../src/components/live/LiveEventCard';
 import CastCards from '../src/components/common/CastCards';
 import Dropdown from '../src/components/common/Dropdown';
@@ -49,7 +50,7 @@ try {
     if (rect.bottom > window.innerHeight || rect.top < 0) throw Error('Focused artwork outside viewport');
     arrow('ArrowDown');
   }
-  // Check real sports cards with a second, absolutely positioned Favourite button.
+  // Each game takes one stop. A fixed bottom remote must not interrupt the grid.
   const events = Array.from({ length: 15 }, (_, i) => ({
     name: 'Event ' + i, id: String(i), league: 'basketball', sport: 'basketball', date: '2026-10-10',
     status: 'live' as const, teams: [], broadcasts: [], detail: 'First quarter',
@@ -58,10 +59,14 @@ try {
     <section data-live-browser=""><div data-nav-grid="" className="grid grid-cols-3 gap-4">
       {events.map(event => <EventCard key={event.id} event={event} matches={[]} onOpen={() => {}} />)}
     </div></section>
+    <div data-browser-bar="" className="fixed inset-x-0 bottom-0 h-20"><button>Open remote</button></div>
+    <div className="h-24" />
   </>));
   window.scrollTo(0, 0);
   const games = document.querySelectorAll<HTMLButtonElement>('[data-nav-primary]');
-  games[1].focus();
+  games[0].focus();
+  arrow('ArrowRight');
+  if (document.activeElement !== games[1]) throw Error('One step should reach the next game');
   for (const i of [4, 7, 10, 13]) {
     arrow('ArrowDown');
     const rect = games[i].getBoundingClientRect();
@@ -70,6 +75,28 @@ try {
   }
   arrow('ArrowUp');
   if (document.activeElement !== games[10]) throw Error('Live TV return column');
+
+  flushSync(() => root.render(<><TvNavigation />
+    <section data-live-browser=""><LiveGrid title="Channels" channels>
+      {Array.from({ length: 42 }, (_, i) => <ChannelTile name={'Station ' + i} subtitle="Sports" key={i}
+        favorite={false} onPlay={() => {}} onFavorite={() => {}} />)}
+    </LiveGrid></section>
+  </>));
+  window.scrollTo(0, 0);
+  const stations = document.querySelectorAll<HTMLButtonElement>('[data-nav-primary]');
+  stations[0].focus();
+  arrow('ArrowRight');
+  if (document.activeElement?.getAttribute('aria-label') !== 'Favorite Station 0') throw Error('Channel star missing');
+  arrow('ArrowRight');
+  if (document.activeElement !== stations[1]) throw Error('Next channel missing');
+  const x = stations[1].getBoundingClientRect().left;
+  for (let i = 0; i < 9; i++) {
+    arrow('ArrowDown');
+    const tile = document.activeElement?.closest('[data-nav-tile]');
+    const rect = tile?.getBoundingClientRect();
+    if (!tile || !rect || rect.left !== x || rect.top < 0 || rect.bottom > innerHeight + 1 ||
+        getComputedStyle(tile.querySelector('.live-index')!).display === 'none') throw Error('Channel focus lost');
+  }
 
   flushSync(() => root.render(<><TvNavigation />
     <button data-nav-skip="">Inline cast link</button>

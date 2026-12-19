@@ -81,24 +81,14 @@ export function PosterGridSkeleton({ count, className, wide }: { count: number; 
 
 /** Live TV event cards: scoreboard, league line, two-line title, broadcasters and the feed footer. */
 export function EventCardSkeleton() {
-  return (
-    <div aria-hidden="true" className="overflow-hidden rounded-lg border border-white/10 bg-nf-hover">
-      <Bone tone="soft" className="h-44 w-full rounded-none" />
-      <div className="p-4">
-        <div className="mb-2 flex h-[15px] items-center justify-between"><Bone className="h-2.5 w-16" /><Bone className="h-2.5 w-20" /></div>
-        <div className="flex min-h-10 flex-col justify-center gap-2"><Bone className="h-3.5 w-4/5" /><Bone className="h-3.5 w-1/2" /></div>
-        <div className="mt-2 flex h-4 items-center"><Bone tone="soft" className="h-3 w-2/5" /></div>
-        <div className="mt-4 flex h-[29px] items-end border-t border-white/10"><Bone tone="soft" className="h-3 w-1/3" /></div>
-      </div>
-    </div>
-  );
+  return <Bone className="h-[12.25rem] w-full rounded-xl" />;
 }
 
 /** Live TV channel tiles. */
 export function ChannelTileSkeleton() {
   return (
-    <div aria-hidden="true" className="flex min-w-0 items-center gap-3 rounded-md border border-white/10 bg-nf-hover p-4">
-      <Bone tone="soft" className="h-12 w-16 rounded" />
+    <div aria-hidden="true" className="flex min-w-0 items-center gap-3 rounded-xl bg-white/[.065] p-3">
+      <Bone tone="soft" className="h-14 w-16 rounded-lg" />
       <div className="min-w-0 flex-1 space-y-2">
         <Bone className="h-3.5 w-3/5" />
         <Bone tone="soft" className="h-3 w-4/5" />

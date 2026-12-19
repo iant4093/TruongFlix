@@ -2,14 +2,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  ChevronLeft,
-  ChevronRight,
   PanelsTopLeft,
   Plus,
   Radio,
-  RefreshCw,
   Settings2,
-  Star,
 } from 'lucide-react';
 import Dropdown from '../common/Dropdown';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -36,19 +32,12 @@ import EventCard from './LiveEventCard';
 import Sources from './LiveSources';
 import EventFeeds from './LiveEventFeeds';
 import { button, leagueLabel } from './ui';
-import SegmentedControl from '../common/SegmentedControl';
-import SearchField from '../common/SearchField';
+import { LiveGrid, ScheduleBar, LiveFilters, ChannelTile, channelGrid, eventGrid, sections } from './LiveCards';
 import { RestrictedProfileNotice } from '../common/States';
 import { Bone, ChannelTileSkeleton, EventCardSkeleton, SkeletonStatus } from '../common/Skeleton';
 import { useSectionState } from '../../lib/sectionMemory';
 import { fade } from '../../lib/motion';
 import { AnimatePresence, motion } from 'framer-motion';
-
-const EVENT_GRID = 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4';
-const CHANNEL_GRID = 'grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4';
-
-const dateLabel = (date: Date) =>
-  date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
 export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
   const profile = useLibraryStore((s) => s.activeProfile);
@@ -68,8 +57,8 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
   const query = searchQuery ?? localQuery;
   const [group, setGroup] = useState('all');
   const [favouritesOnly, setFavouritesOnly] = useState(false);
+  const pageFocus = useRef<number | null>(null);
   const [count, setCount] = useState(60);
-  const location = useRef<HTMLDivElement>(null);
   const [events, setEvents] = useState<SportsEvent[]>([]);
   // The previous league/day's events stay up (dimmed) until the new schedule arrives.
   const [outdated, setOutdated] = useState(false);
@@ -225,7 +214,7 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
       ),
     [playlists],
   );
-  const groups = useMemo(() => [...new Set(available.flatMap((m) => m.channel.group.split(';')))].sort(), [available]);
+  const groups = useMemo(() => [...new Set(available.flatMap((m) => m.channel.group.split(';')).filter(Boolean))].sort(), [available]);
   const matchesQuery = (value: string) => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   // Every channel check re-renders Live TV; the sports tab doesn't list channels, so skip the
   // filter over a big playlist there.
@@ -250,12 +239,6 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
         ? state.preferences.favourites.filter((f) => f !== key)
         : [...state.preferences.favourites, key],
     });
-  const stepDay = (step: number) =>
-    setDay((old) => {
-      const next = new Date(old);
-      next.setDate(next.getDate() + step);
-      return next;
-    });
   const openEvent = (event: SportsEvent) => setSelectedEvent(event);
   const addFeed = (feed: LiveFeed) => {
     if (feeds.some((f) => sameLiveFeed(f.match, feed.match))) {
@@ -275,22 +258,11 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
   if (profile?.maturity !== 'all')
     return <RestrictedProfileNotice title="Live TV" reason="Live channels have no verified age ratings." action="use Live TV" icon={<Radio className="h-12 w-12 text-nf-red" aria-hidden />} />;
   return (
-    <section data-live-browser="" onFocusCapture={event => {
-      const tile = event.target.closest('[data-nav-tile]');
-      const hint = location.current;
-      if (!hint) return;
-      const grid = tile?.parentElement;
-      hint.textContent = tile && grid
-        ? [grid.getAttribute('aria-label'), (Array.from(grid.children).indexOf(tile) + 1) + ' / ' + grid.childElementCount].join('   ·   ')
-        : '';
-    }} className={`min-h-screen px-[4%] pb-20 ${searchQuery ? 'pt-7' : 'pt-28'}`}>
-      <div ref={location} aria-hidden className="pointer-events-none fixed right-[4%] top-[124px] z-30 hidden rounded-full bg-black/85 px-4 py-1.5 text-sm font-semibold tabular-nums shadow-lg xl:top-[76px] [html.tv-focus_&:not(:empty)]:block" />
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-5">
-        <div>
-          <h1 className="text-4xl font-bold tracking-tight">Live TV</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <Dropdown
+    <section data-live-browser="" className={`min-h-screen px-[4%] pb-20 ${searchQuery ? 'pt-7' : 'pt-28'}`}>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-bold tracking-tight md:text-4xl">Live TV</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          {state.playlists.length > 1 && <Dropdown
             value={selected || state.playlists[0]?.id || ''}
             options={[
               ...state.playlists.map((p) => ({
@@ -301,8 +273,8 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
               ...(state.playlists.length > 1 ? [{ value: 'all', label: 'All sources' }] : []),
             ]}
             onChange={(playlist) => void setLivePreferences({ playlist })}
-            ariaLabel="Live TV source"
-          />
+            ariaLabel="Live TV source" className="max-w-56"
+          />}
           {admin && <button className={button} onClick={() => guardAdult(() => setSourcesOpen(true))}>
             <Settings2 className="h-4 w-4" /> Sources
           </button>}
@@ -327,87 +299,24 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
           />
         </div>
       )}
-      <div className="mb-7 flex flex-wrap items-center gap-3 border-b border-white/10 pb-5">
-        <SegmentedControl
-          ariaLabel="Live TV view"
-          className="mr-3"
-          value={tab}
-          onChange={setTab}
-          options={[{ value: 'sports', label: 'Sports' }, { value: 'channels', label: 'Channels' }]}
-        />
-        {!searchQuery && <SearchField
-          className="min-w-[220px] flex-1"
-          inputClassName="w-full scroll-mt-24"
-          ariaLabel="Search live TV"
-          placeholder={tab === 'sports' ? 'Search teams, events, broadcasters…' : 'Search channels…'}
-          value={query}
-          onChange={(value) => {
-            setQuery(value);
-            setCount(60);
-          }}
-        />}
-        <button
-          className={`${button} ${favouritesOnly ? 'text-yellow-400' : ''}`}
-          onClick={() => setFavouritesOnly(!favouritesOnly)}
-          aria-pressed={favouritesOnly}
-        >
-          <Star className={`h-4 w-4 ${favouritesOnly ? 'fill-current' : ''}`} /> Favorites
-        </button>
-        {tab === 'sports' ? (
-          <Dropdown
-            value={league}
+      <LiveFilters sports={tab === 'sports'} onSports={sports => setTab(sports ? 'sports' : 'channels')}
+        query={query} onQuery={searchQuery ? undefined : value => { setQuery(value); setCount(60); }}
+        favorites={favouritesOnly} toggle={() => setFavouritesOnly(!favouritesOnly)}
+        schedule={tab === 'sports' && <ScheduleBar day={day} change={setDay} loading={loading} updated={updated} refresh={() => setRefresh(v => v + 1)} />}
+        filters={tab === 'sports' ? (
+          <Dropdown value={league} ariaLabel="League" className="max-w-48"
             options={[{ value: 'all', label: 'All leagues' }, ...LEAGUES.map(([value, label]) => ({ value, label }))]}
-            onChange={setLeague}
-            ariaLabel="League"
-          />
-        ) : (
-          <Dropdown
-            value={group}
-            options={[{ value: 'all', label: 'All groups' }, ...groups.map((g) => ({ value: g, label: g }))]}
-            onChange={(value) => {
-              setGroup(value);
-              setCount(60);
-            }}
-            ariaLabel="Channel group"
-          />
-        )}
-      </div>
+            onChange={setLeague} />
+        ) : groups.length > 1 && (
+          <Dropdown value={group} ariaLabel="Channel group" className="max-w-48"
+            options={[{ value: 'all', label: 'All groups' }, ...groups.map(value => ({ value, label: value }))]}
+            onChange={value => { setGroup(value); setCount(60); }} />
+        )} />
       <div className="relative">
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.div key={tab} variants={fade} initial="initial" animate="animate" exit="exit" className="w-full">
             {tab === 'sports' ? (
               <>
-                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <button className={button} aria-label="Previous day" onClick={() => stepDay(-1)}>
-                      <ChevronLeft className="h-4 w-4" />
-                    </button>
-                    <span className="min-w-36 text-center text-sm font-semibold">{dateLabel(day)}</span>
-                    <button className={button} aria-label="Next day" onClick={() => stepDay(1)}>
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                    <button
-                      className="ml-2 text-xs text-nf-secondary hover:text-white"
-                      onClick={() => {
-                        const d = new Date();
-                        d.setHours(12, 0, 0, 0);
-                        setDay(d);
-                      }}
-                    >
-                      Today
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    {updated > 0 && (
-                      <span className="text-xs text-nf-muted">
-                        Updated {new Date(updated).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-                      </span>
-                    )}
-                    <button className={button} disabled={loading} onClick={() => setRefresh((v) => v + 1)}>
-                      <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh scores
-                    </button>
-                  </div>
-                </div>
                 {(scheduleError || stale) && (
                   <p
                     role="status"
@@ -431,7 +340,7 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
                 {(loading || outdated) && !events.length ? (
                   <SkeletonStatus label="Loading events…" className="mb-9">
                     <div className="mb-4 flex h-7 items-center"><Bone className="h-5 w-28" /></div>
-                    <div className={EVENT_GRID}>
+                    <div className={eventGrid}>
                       {Array.from({ length: 8 }, (_, i) => <EventCardSkeleton key={i} />)}
                     </div>
                   </SkeletonStatus>
@@ -443,9 +352,9 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
                         <div key={status} className={`mb-9 transition-opacity duration-300 ${outdated ? 'opacity-50' : ''}`} aria-busy={outdated || undefined}>
                           <h2 className="mb-4 flex items-center gap-2 text-xl font-bold">
                             {status === 'live' && <span className="h-2 w-2 rounded-full bg-nf-red" />}
-                            {status === 'live' ? 'Live now' : status === 'upcoming' ? 'Upcoming' : 'Finished'}
+                            {sections[status]}
                           </h2>
-                          <div data-nav-grid="" aria-label={status === 'live' ? 'Live now' : status === 'upcoming' ? 'Upcoming' : 'Finished'} className={EVENT_GRID}>
+                          <LiveGrid title={sections[status]}>
                             {row.map((event) => (
                               <EventCard
                                 key={event.id}
@@ -454,7 +363,7 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
                                 onOpen={() => openEvent(event)}
                               />
                             ))}
-                          </div>
+                          </LiveGrid>
                         </div>
                       )
                     );
@@ -471,8 +380,8 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
               <>
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                   <p className="text-sm text-nf-secondary">
-                    {channels.length.toLocaleString()} {channels.length === 1 ? 'channel' : 'channels'} ·{' '}
-                    {state.checking ? `Checking ${state.checked}/${state.total}` : 'Availability updates in the background'}
+                    {channels.length.toLocaleString()} {channels.length === 1 ? 'channel' : 'channels'}
+                    {state.checking && ` · Checking ${state.checked}/${state.total}`}
                   </p>
                   {admin && <div className="flex gap-4">
                     <label className="flex cursor-pointer items-center gap-2 text-sm text-nf-secondary">
@@ -498,64 +407,24 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
                 </div>
                 {!state.ready && (
                   <SkeletonStatus label="Loading channels…">
-                    <div className={CHANNEL_GRID}>{Array.from({ length: 12 }, (_, i) => <ChannelTileSkeleton key={i} />)}</div>
+                    <div className={channelGrid}>{Array.from({ length: 12 }, (_, i) => <ChannelTileSkeleton key={i} />)}</div>
                   </SkeletonStatus>
                 )}
-                <div data-nav-grid="" aria-label="Channels" className={CHANNEL_GRID}>
-                  {channels.slice(0, count).map((match) => {
-                    const health = match.playlist.health[match.channel.id];
-                    return (
-                      <div
-                        key={match.key} data-nav-tile=""
-                        className="group flex min-w-0 items-center gap-3 rounded-md border border-white/10 bg-nf-hover p-4 transition hover:border-white/30"
-                      >
-                        <button
-                          data-nav-primary="" className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                          onClick={() => multiview ? addFeed({ match }) : void playLive(match, undefined, channels)}
-                          aria-label={multiview ? `Add ${match.channel.name} to multiview` : `Play ${match.channel.name}`}
-                          aria-pressed={multiview ? feeds.some((f) => f.match.key === match.key) : undefined}
-                        >
-                          <LiveArtwork url={match.channel.logo} className="h-12 w-16 rounded bg-black/25 p-1" />
-                          <span className="min-w-0">
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="truncate text-sm font-bold">{match.channel.name}</span>
-                            </span>
-                            <span className="mt-1 block truncate text-xs text-nf-muted">
-                              {match.playlist.name} · {health?.state === 'verified'
-                                ? 'Played successfully'
-                                : health?.state === 'reachable'
-                                  ? 'Recently reachable'
-                                  : health?.state === 'unavailable'
-                                    ? health.reason
-                                    : health?.state === 'suspect'
-                                      ? 'Rechecking availability'
-                                      : 'Not yet verified'}
-                            </span>
-                          </span>
-                        </button>
-                        <button
-                          aria-label={`Favorite ${match.channel.name}`}
-                          aria-pressed={state.preferences.favourites.includes(match.key)}
-                          onClick={() => toggleFavourite(match.key)}
-                          className="p-1 text-nf-muted hover:text-yellow-400"
-                        >
-                          <Star
-                            className={`h-4 w-4 ${state.preferences.favourites.includes(match.key) ? 'fill-yellow-400 text-yellow-400' : ''}`}
-                          />
-                        </button>
-                        {admin && health?.state === 'unavailable' && (
-                          <button
-                            title="Retry channel"
-                            aria-label={`Retry ${match.channel.name}`}
-                            onClick={() => void checkChannels([match], true)}
-                          >
-                            <RefreshCw className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
-                    );
+                <LiveGrid title="Channels" channels total={channels.length} pageFocus={pageFocus}>
+                  {channels.slice(0, count).map(match => {
+                    const { channel, playlist, key } = match;
+                    const health = playlist.health[channel.id];
+                    const unavailable = health?.state === 'unavailable';
+                    const subtitle = unavailable ? health.reason || 'Unavailable' :
+                      [channel.group, playlists.length > 1 && playlist.name].filter(Boolean).join(' · ') || playlist.name;
+                    return <ChannelTile key={key} name={channel.name} subtitle={subtitle}
+                      artwork={channel.logo ? <LiveArtwork url={channel.logo} className="h-12 w-14 p-1" /> : undefined}
+                      selected={multiview ? feeds.some(f => f.match.key === key) : undefined}
+                      onPlay={() => multiview ? addFeed({ match }) : void playLive(match, undefined, channels)}
+                      favorite={state.preferences.favourites.includes(key)} onFavorite={() => toggleFavourite(key)}
+                      retry={admin && unavailable ? () => void checkChannels([match], true) : undefined} />;
                   })}
-                </div>
+                </LiveGrid>
                 {state.ready && !channels.length && (
                   <div className="py-16 text-center text-nf-secondary">
                     {state.playlists.length
@@ -564,7 +433,7 @@ export default function LiveTV({ searchQuery }: { searchQuery?: string }) {
                   </div>
                 )}
                 {channels.length > count && (
-                  <button className={`${button} mx-auto mt-6 flex`} onClick={() => setCount((c) => c + 60)}>
+                  <button className={`${button} mx-auto mt-6 flex`} data-live-page="" onClick={() => { pageFocus.current = count; setCount(count + 60); }}>
                     Show more channels
                   </button>
                 )}

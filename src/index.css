@@ -319,6 +319,14 @@ html.tv-focus [data-nav-tile]:has([data-nav-primary]:focus)::after {
   box-shadow: inset 0 0 0 3px white;
 }
 html.tv-focus [data-nav-tile] { position: relative; }
+[data-live-browser] [data-nav-grid] > [data-nav-tile] { counter-increment: live-item; }
+.live-index { display: none; }
+html.tv-focus [data-nav-tile]:focus-within .live-index {
+  display: inline;
+  font-variant-numeric: tabular-nums;
+  color: white;
+}
+.live-index::before { content: counter(live-item) " " var(--live-count); }
 html.tv-focus [data-nav-tile] button:focus { opacity: 1; }
 html.tv-focus :is([data-music-bar], [data-now-playing]) button:focus { outline-offset: -3px; }
 html.tv-focus [data-now-playing] [role="slider"]:focus { border-radius: .6rem; }

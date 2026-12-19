@@ -239,6 +239,7 @@ export interface RemoteDownloadStatus {
 
 /** A Live TV channel from the PC's sources. */
 export interface RemoteLiveChannel {
+  favorite?: boolean;
   playlistId: string;
   id: string;
   name: string;
@@ -257,6 +258,7 @@ export interface RemoteLiveTeam {
 }
 
 export interface RemoteLiveEvent {
+  favorite?: boolean;
   id: string;
   name: string;
   league: string;
@@ -271,7 +273,9 @@ export interface RemoteLiveEvent {
 }
 
 export interface RemoteLive {
+  channelCount?: number;
   moreChannels: boolean;
+  groups?: string[];
   events: RemoteLiveEvent[];
   channels: RemoteLiveChannel[];
   /** Some leagues could not be refreshed. */

@@ -445,6 +445,47 @@ describe('browser Live TV', () => {
     await expect(remote.route(A, 'GET', '/live', { profile: '2' }, {})).rejects.toMatchObject({ status: 403 });
   });
 
+  it('counts all matching channels while only sending a page at a time', async () => {
+    const channels = Array.from({ length: 101 }, (_, i) => ({ ...sources[0].channels[0], id: String(i) }));
+    const playlists = [{ ...sources[0], channels: [...channels, sources[0].channels[1]] }];
+    vi.mocked(db.readLiveData).mockImplementation(async (key, fallback) => (key === 'playlists' ? playlists : fallback) as never);
+    const query = { profile: '1', view: 'channels', group: 'Sports' };
+    const first = await remote.route(A, 'GET', '/live', query, {}) as import('../src/remote/types').RemoteLive;
+    expect(first).toMatchObject({ channelCount: 101, moreChannels: true });
+    expect(first.channels).toHaveLength(100);
+    await expect(remote.route(A, 'GET', '/live', { ...query, offset: '100' }, {})).resolves.toMatchObject({
+      channelCount: 101, moreChannels: false, channels: [{ id: '100' }],
+    });
+  });
+
+  it('shares channel and team favorites with the profile and uses cached games for the chosen day', async () => {
+    const saved = new Map<string, unknown>([['playlists', sources], ['profile:1', { matches: { abc: 'm3u/abc' } }]]);
+    vi.mocked(db.readLiveData).mockImplementation(async (key, fallback) => (saved.get(key) ?? fallback) as never);
+    vi.mocked(db.writeLiveData).mockImplementation(async (key, value) => { saved.set(key, value); });
+    vi.mocked(core.invoke).mockImplementation(async (cmd: string, args?: { league?: string }) =>
+      (cmd === 'live_sports' && args?.league === 'football/college-football' ? schedule : { events: [] }) as never);
+    const query = { profile: '1', day: '20260921', view: 'games' };
+    await expect(remote.route(A, 'GET', '/live', { ...query, day: '20260230' }, {})).rejects.toMatchObject({ status: 400 });
+    const games = await remote.route(A, 'GET', '/live', query, {}) as import('../src/remote/types').RemoteLive;
+    expect(core.invoke).toHaveBeenCalledWith('live_sports', expect.objectContaining({ date: query.day }));
+    const reads = vi.mocked(core.invoke).mock.calls.length;
+    const channel = { profile: 1, playlistId: 'm3u', id: 'abc', value: true };
+    await expect(remote.route(A, 'POST', '/live/favorite', {}, { ...channel, profile: 2 })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/live/favorite', {}, { ...channel, id: 'wrong' })).rejects.toMatchObject({ status: 404 });
+    await Promise.all([
+      remote.route(A, 'POST', '/live/favorite', {}, channel),
+      remote.route(B, 'POST', '/live/favorite', {}, { ...query, eventId: games.events[0].id, value: true }),
+    ]);
+    expect(saved.get('profile:1')).toMatchObject({ matches: { abc: 'm3u/abc' }, favourites: ['m3u/abc'], teams: expect.any(Array) });
+    await expect(remote.route(A, 'GET', '/live', query, {})).resolves.toMatchObject({ events: [{ favorite: true }] });
+    const filtered = { profile: '1', view: 'channels', favorites: '1' };
+    await expect(remote.route(B, 'GET', '/live', filtered, {})).resolves.toMatchObject({ groups: ['Sports'], channels: [{ name: 'ABC', favorite: true }] });
+    await expect(remote.route(B, 'GET', '/live', { ...filtered, group: 'News' }, {})).resolves.toMatchObject({ channels: [] });
+    await remote.route(A, 'POST', '/live/favorite', {}, { ...channel, value: false });
+    await expect(remote.route(B, 'GET', '/live', filtered, {})).resolves.toMatchObject({ channels: [] });
+    expect(core.invoke).toHaveBeenCalledTimes(reads);
+  });
+
   it('streams only saved channels to the signed-in device and revokes them on stop', async () => {
     vi.mocked(db.readLiveData).mockImplementation(async (key, fallback) => (key === 'playlists' ? sources : fallback) as never);
     vi.mocked(core.invoke).mockImplementation(async cmd => (cmd === 'stream_live' ? 'feed' : null) as never);

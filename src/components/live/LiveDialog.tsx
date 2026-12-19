@@ -7,15 +7,17 @@ export default function Modal({
   children,
   active = true,
   wide = false,
+  footer,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   active?: boolean;
   wide?: boolean;
+  footer?: ReactNode;
 }) {
   return (
-    <Dialog title={title} onClose={onClose} open={active} priority={100} size={wide ? 'lg' : 'md'}>
+    <Dialog footer={footer} title={title} onClose={onClose} open={active} priority={100} size={wide ? 'lg' : 'md'}>
       {children}
     </Dialog>
   );
