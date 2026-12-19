@@ -22,7 +22,22 @@ const PROGRESSIVE_FORMAT: &str =
     "b[ext=mp4][vcodec^=avc1.][acodec=mp4a.40.2][height<=1080][protocol=https]";
 static PORT: OnceCell<u16> = OnceCell::const_new();
 static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
-static RESOLVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Keep a slow banner lookup from blocking a different title, while coalescing
+// duplicate extractions (including callers with different library identities).
+static RESOLVE: Semaphore = Semaphore::const_new(2);
+type Resolver = tokio::sync::Mutex<()>;
+fn resolver_for(key: &str, progressive: bool) -> std::sync::Arc<Resolver> {
+    use std::{collections::HashMap, sync::{Arc, Weak}};
+    static ACTIVE: OnceLock<Mutex<HashMap<(String, bool), Weak<Resolver>>>> = OnceLock::new();
+    let mut active = ACTIVE.get_or_init(Default::default).lock().unwrap();
+    active.retain(|_, value| value.strong_count() > 0);
+    let entry = active.entry((key.to_owned(), progressive)).or_default();
+    entry.upgrade().unwrap_or_else(|| {
+        let lock = Arc::new(Resolver::new(()));
+        *entry = Arc::downgrade(&lock);
+        lock
+    })
+}
 static CLIENT: OnceLock<Client> = OnceLock::new();
 static REQUESTS: Semaphore = Semaphore::const_new(12);
 
@@ -379,7 +394,8 @@ pub async fn trailer_resolve(
             return Ok(s);
         }
     }
-    let _guard = tokio::time::timeout(Duration::from_secs(40), RESOLVE.lock())
+    let resolver = resolver_for(&key, progressive);
+    let _guard = tokio::time::timeout(Duration::from_secs(40), resolver.lock())
         .await
         .map_err(|_| "Trailer resolver is busy")?;
     if !refresh.unwrap_or(false) {
@@ -387,6 +403,10 @@ pub async fn trailer_resolve(
             return Ok(s);
         }
     }
+    let _permit = tokio::time::timeout(Duration::from_secs(40), RESOLVE.acquire())
+        .await
+        .map_err(|_| "Trailer resolver is busy")?
+        .map_err(|_| "Trailer resolver closed")?;
     let (mut selection, fallback) = extract(&key, progressive).await?;
     // Metadata can resolve before a CDN endpoint responds reliably. Verify the actual media,
     // not just extraction success, before handing a fresh source to WebKit/WebView2.
@@ -616,6 +636,15 @@ async fn serve(conn: &mut TcpStream) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_identical_trailer_requests_share_the_resolver() {
+        use std::sync::Arc;
+        let lock = resolver_for("abcdefghijk", false);
+        assert!(Arc::ptr_eq(&lock, &resolver_for("abcdefghijk", false)));
+        assert!(!Arc::ptr_eq(&lock, &resolver_for("abcdefghijk", true)));
+        assert!(!Arc::ptr_eq(&lock, &resolver_for("12345678901", false)));
+    }
+
     #[test]
     fn validates_video_keys_urls_and_ranges() {
         assert!(valid_key("84o1Q6fB20k"));

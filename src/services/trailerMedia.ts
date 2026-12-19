@@ -31,7 +31,7 @@ function waitForEvent(target: EventTarget, event: string, signal: AbortSignal, s
   });
 }
 
-async function fetchRange(url: string, offset: number, total: number | null, signal: AbortSignal) {
+async function fetchRange(url: string, offset: number, total: number | null, signal: AbortSignal, buffer: SourceBuffer) {
   const limit = offset + (offset === 0 ? FIRST_RANGE_BYTES : RANGE_BYTES) - 1;
   const response = await fetch(url, { headers: { Range: `bytes=${offset}-${limit}` }, signal });
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '');
@@ -45,6 +45,7 @@ async function fetchRange(url: string, offset: number, total: number | null, sig
   const bytes = new Uint8Array(end - start + 1);
   const reader = response.body.getReader();
   let received = 0;
+  let appended = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -52,11 +53,18 @@ async function fetchRange(url: string, offset: number, total: number | null, sig
       if (received + value.length > bytes.length) throw new Error('Trailer byte range exceeded its length');
       bytes.set(value, received);
       received += value.length;
+      // Start demuxing as the first fragment arrives instead of waiting for
+      // both initial half-megabyte responses to finish downloading.
+      if (!offset && received - appended >= 64 * 1024) {
+        await waitForEvent(buffer, 'updateend', signal, () => buffer.appendBuffer(bytes.subarray(appended, received)));
+        appended = received;
+      }
     }
     if (received !== bytes.length) throw new Error('Incomplete trailer byte range');
   } finally {
     reader.releaseLock();
   }
+  if (appended < received) await waitForEvent(buffer, 'updateend', signal, () => buffer.appendBuffer(bytes.subarray(appended)));
   return { bytes, size };
 }
 
@@ -75,8 +83,7 @@ async function appendTrack(video: HTMLVideoElement, buffer: SourceBuffer, url: s
     }
     // Finish each small request before waiting for playback. A paused video can
     // otherwise leave an upstream request idle long enough for the relay to time out.
-    const { bytes, size } = await fetchRange(url, offset, total, signal);
-    await waitForEvent(buffer, 'updateend', signal, () => buffer.appendBuffer(bytes));
+    const { bytes, size } = await fetchRange(url, offset, total, signal, buffer);
     offset += bytes.length;
     total = size;
   } while (offset < total);

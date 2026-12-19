@@ -59,6 +59,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it('appends the first trailer fragment before the whole range arrives', async () => {
+  request.mockImplementation(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(65536)); },
+  }), { status: 206, headers: { 'Content-Range': 'bytes 0-131071/131072' } }));
+  const { source, dispose, onError } = openMedia();
+  await vi.waitFor(() => expect(source.buffers[0].appendBuffer).toHaveBeenCalledOnce());
+  expect(onError).not.toHaveBeenCalled();
+  dispose();
+});
+
 it('rejects an oversized track before reading its first range', async () => {
   const response = range(0, 7, 256 * 1024 * 1024 + 1);
   request.mockResolvedValue(response);

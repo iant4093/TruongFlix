@@ -697,6 +697,15 @@ it('plays a trailer independently of library playback and closes it on end', asy
     const dialog = screen.getByRole('dialog', { name: 'Example trailer' });
     const video = dialog.querySelector('video')!;
     expect(video.src).toBe('http://localhost/test.mp4');
+    expect(video.controls).toBe(false);
+    Object.defineProperty(video, 'duration', { value: 90, configurable: true });
+    fireEvent.durationChange(video);
+    fireEvent.loadedData(video);
+    fireEvent.playing(video);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Forward 10 seconds' }));
+    expect(video.currentTime).toBe(10);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Mute trailer' }));
+    expect(video.muted).toBe(true);
     expect(useLibraryStore.getState().playerSession).toBeNull();
     fireEvent.ended(video);
     expect(screen.queryByRole('dialog', { name: 'Example trailer' })).toBeNull();
