@@ -1,11 +1,13 @@
 import { useRemoteFollowing } from './following';
 import { ListSections } from '../components/common/Following';
 import RemoteCatalog from './RemoteCatalog';
-import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import { leavingClass, useLeaving } from '../lib/leaving';
-import { Download, Lock, Search, X } from 'lucide-react';
-import SlidingPill from '../components/common/SlidingPill';
+import { Download, Lock } from 'lucide-react';
+import Dropdown from '../components/common/Dropdown';
+import Navigation, { Wordmark } from '../components/layout/Navigation';
+import { openTab } from '../music/nav';
 import ProfileAvatar from '../components/common/ProfileAvatar';
 import type { RemoteItem, RemoteLibrary, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
 import { PROFILE_LOCKED } from './types';
@@ -28,14 +30,7 @@ import { flushProgress, initOffline, rekeyProgress, selectOfflineLibrary } from 
 import type { OfflineItem } from './offlineLogic';
 import { consumeBack, useBackToClose } from './backStack';
 
-type Tab = 'catalog' | 'home' | 'tv' | 'movies' | 'live' | 'music' | 'mylist';
-const TABS: { tab: Tab; label: string }[] = [
-  { tab: 'catalog', label: 'Home' },
-  { tab: 'home', label: 'Library' },
-  { tab: 'mylist', label: 'My List' },
-  { tab: 'music', label: 'Music' },
-  { tab: 'live', label: 'Live TV' },
-];
+type Tab = 'catalog' | 'home' | 'tv' | 'movies' | 'live' | 'music' | 'mylist' | 'listen';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
 type Screen =
@@ -43,9 +38,6 @@ type Screen =
   | { name: 'title'; key: string; position?: { season: number | null; scrollTop: number } }
   | { name: 'downloads' }
   | { name: 'play'; target: RemotePlayable; offline?: OfflineItem; from?: Screen };
-
-/** The last screen shown, so coming back from a title or Downloads slides in like Back (not a fade). */
-let lastScreen: Screen['name'] = 'home';
 
 /**
  * While the music bar is closed (music still playing or paused on a song), a small pill in the
@@ -61,22 +53,12 @@ function MusicPill() {
       type="button"
       onClick={() => setBarHidden(false)}
       aria-label={`Music: ${track.title} by ${track.artist}. Show the music player`}
-      className="nf-pop-in nf-press flex max-w-[9rem] items-center gap-2 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white/85 sm:max-w-[14rem]"
+      className="nf-pop-in nf-press flex max-w-[9rem] max-sm:!px-2 items-center gap-2 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white/85 sm:max-w-[14rem]"
     >
       <EqBars playing={playing} className="shrink-0 text-[#fa2d48]" />
-      <span className="min-w-0 truncate">{track.title}</span>
+      <span className="min-w-0 truncate max-sm:hidden">{track.title}</span>
     </button>
   );
-}
-
-/** A section's content: slides in from the left when you came back to it, else fades in (decided once, as it appears). */
-function Entrance({ back, children }: { back: boolean; children: React.ReactNode }) {
-  const [className] = useState(back ? 'nf-pop' : 'nf-fade');
-  return <div className={className}>{children}</div>;
-}
-
-function Wordmark({ className = '' }: { className?: string }) {
-  return <span className={`nf-wordmark ${className}`}>TRUONGFLIX</span>;
 }
 
 const OFFLINE_PROFILE = 'tf-offline-profile';
@@ -105,8 +87,6 @@ export default function RemoteApp() {
   const [screen, setScreen] = useState<Screen>(offlineEntry ? { name: 'downloads' } : { name: 'home' });
   const [offlineReady, setOfflineReady] = useState(!offlineEntry);
   const [offlineProblem, setOfflineProblem] = useState('');
-  const cameBack = screen.name === 'home' && (lastScreen === 'title' || lastScreen === 'downloads');
-
   // The phone's own Back button (and the swipe-back gesture) goes back one screen, as in an app,
   // instead of leaving the browser app: each screen away from Home has a history entry to return to.
   const pushed = useRef(false);
@@ -133,9 +113,6 @@ export default function RemoteApp() {
       history.back();
     }
     popped.current = false;
-  }, [screen.name]);
-  useEffect(() => {
-    lastScreen = screen.name;
   }, [screen.name]);
   // A video takes over from the music.
   useEffect(() => {
@@ -317,10 +294,9 @@ export default function RemoteApp() {
     <Browse key={who.id}
       who={who}
       screen={screen}
-      cameBack={cameBack}
       open={(key) => setScreen({ name: 'title', key })}
-      play={(target, season = null) => {
-        const from = screen.name === 'title' ? { ...screen, position: { season, scrollTop: window.scrollY } } : screen;
+      play={(target, season = null, scrollTop = 0) => {
+        const from = screen.name === 'title' ? { ...screen, position: { season, scrollTop } } : screen;
         setScreen({ name: 'play', target, from });
       }}
       back={() => setScreen({ name: 'home' })}
@@ -444,7 +420,6 @@ function Profiles({ onPick, onAuthError }: { onPick: (w: Who) => void; onAuthErr
 function Browse({
   who,
   screen,
-  cameBack,
   open: openTitle,
   play: playTitle,
   back,
@@ -454,9 +429,8 @@ function Browse({
 }: {
   who: Who;
   screen: Screen;
-  cameBack: boolean;
   open: (key: string) => void;
-  play: (t: RemotePlayable, season?: number | null) => void;
+  play: (t: RemotePlayable, season?: number | null, scrollTop?: number) => void;
   back: () => void;
   switchProfile: () => void;
   openDownloads: () => void;
@@ -472,10 +446,12 @@ function Browse({
   const catalog = who.profile.maturity === 'all';
   const [tab, setTabState] = useState<Tab>(() => {
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
-    return saved && (saved !== 'catalog' || catalog) ? saved : catalog ? 'catalog' : 'home';
+    if (saved && ['home', 'movies', 'tv', 'music', 'mylist'].includes(saved)) return saved;
+    if (!catalog) return 'home';
+    return saved === 'live' || saved === 'listen' ? saved : 'catalog';
   });
-  const [catalogKind, chooseKind] = useState<'movie' | 'tv'>('movie');
-  const onCatalog = catalog && tab === 'catalog' && query == null;
+  const kindKey = 'tf-remote-kind:' + who.id;
+  const [catalogKind, chooseKind] = useState<'movie' | 'tv'>(() => sessionStorage.getItem(kindKey) === 'tv' ? 'tv' : 'movie');
   const [homeRevision, resetHome] = useState(0);
   const [view, changeView] = useState(defaultView);
   const inLibrary = tab === 'home' || tab === 'movies' || tab === 'tv';
@@ -490,23 +466,20 @@ function Browse({
   }, [lib, catalog, saved.items]);
   // Each section remembers where you were: in it, and when you come back from a title, the
   // player or Downloads.
-  const page = `tab:${tab}`;
+  const page = query ? 'search' : tab === 'catalog' ? 'catalog:' + catalogKind : 'tab:' + tab;
   const setTab = (next: Tab) => {
-    if (next === 'music') setBarHidden(false);
+    if (next === 'music' || next === 'listen') setBarHidden(false);
     saveScroll(page);
     setTabState(next);
-    if (next !== tab) changeView(defaultView);
+    if (next !== tab) changeView({ ...defaultView, grid: inLibrary && view.grid });
     sessionStorage.setItem('tf-remote-tab:' + who.id, next);
     setQuery(null);
   };
-  useLayoutEffect(() => {
-    if (screen.name === 'home') restoreScroll(page);
-  }, [screen.name, page]);
+  useLayoutEffect(() => { restoreScroll(page); }, [page]);
   useLayoutEffect(() => { if (homeRevision) window.scrollTo({ top: 0, behavior: 'instant' }); }, [homeRevision]);
   const open = (key: string) => {
     if (screen.name === 'home') saveScroll(page);
     openTitle(key);
-    window.scrollTo({ top: 0, behavior: 'instant' });
   };
   const play = (target: RemotePlayable) => {
     if (screen.name === 'home') saveScroll(page);
@@ -526,14 +499,6 @@ function Browse({
       open(key);
     }
   };
-  // The header turns solid once the page scrolls, like the desktop navbar.
-  const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    const on = () => setScrolled(window.scrollY > 24);
-    on();
-    window.addEventListener('scroll', on, { passive: true });
-    return () => window.removeEventListener('scroll', on);
-  }, []);
   const now = useNowPlaying(who, true, onAuthError);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const closeRemote = useCallback(() => setRemoteOpen(false), []);
@@ -624,94 +589,46 @@ function Browse({
     return [...hits.filter(inTitle), ...hits.filter((i) => !inTitle(i))];
   }, [searching, lib]);
 
-  // Keep the current section's tab in view on phones, where the tabs scroll sideways.
-  const tabsRef = useRef<HTMLElement>(null);
-  const tabsPlaced = useRef(false);
-  useLayoutEffect(() => {
-    const nav = tabsRef.current;
-    const el = nav?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!nav || !el) return;
-    // Centre the tab within the row only (scrollIntoView would also scroll the page).
-    const left = el.offsetLeft - (nav.clientWidth - el.offsetWidth) / 2;
-    nav.scrollTo({ left: Math.max(0, left), behavior: tabsPlaced.current ? 'smooth' : 'instant' });
-    tabsPlaced.current = true;
-  }, [tab, query, screen.name]);
-
-  if (screen.name === 'title')
-    return (
-      <Ratings.Provider value={ratings}>
-        <TitlePage who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList}
-          searchPerson={catalog ? name => { setQuery(name); back(); } : undefined} />
-        {remote}
-      </Ratings.Provider>
-    );
-
+  const current = tab === 'catalog' || tab === 'listen' ? 'browse' : tab;
   return (
     <Ratings.Provider value={ratings}>
     <div data-browser-app="" className={`min-h-[100dvh] ${pad}`}>
-      <header data-nav-fixed=""
-        className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pt-[max(.75rem,env(safe-area-inset-top))] md:gap-x-5 lg:gap-x-7 lg:px-[4%] transition-[background-color,padding,box-shadow] duration-300 ${
-          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : onCatalog || (inLibrary && !view.grid && query == null) ? 'bg-nf-bg pb-3 lg:bg-transparent lg:bg-gradient-to-b lg:from-black/85 lg:to-transparent' : 'bg-nf-bg pb-3'
-        }`}
-      >
-        <button onClick={() => { setTab(catalog ? 'catalog' : 'home'); resetHome(n => n + 1); }} aria-label="TruongFlix home" >
-          <Wordmark className="text-3xl" />
-        </button>
-        {/* On phones the sections wrap onto their own scrolling line under the logo. */}
-        <nav
-          ref={tabsRef}
-          aria-label="Sections"
-          className="relative order-last -mx-4 flex w-[calc(100%+2rem)] scroll-px-4 gap-1 overflow-x-auto px-4 [scrollbar-width:none] max-md:justify-between md:order-none md:mx-0 md:w-auto md:gap-5 md:px-0 lg:gap-7"
-        >
-          {/* The current section's highlight slides sideways from tab to tab (a pill on phones, a line on wider screens). */}
-          <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} className="rounded-full border border-white bg-white/15 md:hidden" />
-          <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} line className="hidden bg-nf-red md:block" />
-          {TABS.filter(t => t.tab !== 'catalog' || catalog).map(({ tab: t, label }) => (
-            <Fragment key={t}>
-            {t === 'music' && onCatalog && <div className="hidden items-center gap-1 border-l border-white/20 pl-5 lg:flex">
-              {(['movie', 'tv'] as const).map(k => <button key={k} aria-pressed={catalogKind === k}
-                className={'whitespace-nowrap rounded-full px-4 py-2 text-sm xl:text-base font-medium ' + (catalogKind === k ? 'bg-white/15' : 'text-white/70 hover:bg-white/10')}
-                onClick={() => { chooseKind(k); window.scrollTo({ top: 0, behavior: 'instant' }); }}>
-                {k === 'movie' ? 'Movies' : 'TV shows'}
-              </button>)}
-            </div>}
-            <button
-              onClick={() => setTab(t)}
-              aria-current={(tab === t || (t === 'home' && inLibrary)) && query == null ? 'page' : undefined}
-              className={`relative shrink-0 whitespace-nowrap text-sm lg:text-base 2xl:text-lg transition-colors [-webkit-tap-highlight-color:transparent] max-md:rounded-full max-md:border max-md:px-2 max-md:py-1.5 max-[380px]:!px-1.5 max-[380px]:text-xs ${
-                (tab === t || (t === 'home' && inLibrary)) && query == null ? 'font-semibold text-white max-md:border-transparent' : 'text-white/70 hover:text-white max-md:border-white/30'
-              }`}
-            >
-              <span className="relative">{label}</span>
-            </button>
-            </Fragment>
-          ))}
-        </nav>
-        <div className="flex-1" />
-        <MusicPill />
-        <button onClick={() => setQuery(query == null ? '' : null)} aria-label={query == null ? 'Search' : 'Close search'} className="p-2">
-          {query == null ? <Search className="h-6 w-6" /> : <X className="h-6 w-6" />}
-        </button>
-        <button onClick={openDownloads} aria-label="Downloads" title="Offline downloads" className="p-2">
-          <Download className="h-6 w-6" />
+      <Navigation view={current} unrestricted={catalog} kind={tab === 'listen' ? 'music' : catalogKind}
+        search={query ?? ''} setSearch={value => {
+          if (!query && value) {
+            saveScroll(page);
+            forgetScroll('search');
+          }
+          setQuery(value || null);
+        }}
+        returnHome={() => { chooseKind('movie'); sessionStorage.removeItem(kindKey); setTab(catalog ? 'catalog' : 'home'); resetHome(n => n + 1); }}
+        setView={next => {
+          if (next === 'games' || next === 'gameLibrary') return;
+          if (next === 'music' && tab !== 'music') openTab('albums');
+          setTab(next === 'browse' ? 'catalog' : next);
+        }}
+        setKind={next => {
+          if (next === 'music') {
+            if (tab !== 'listen') openTab('listen');
+            setTab('listen');
+          } else {
+            chooseKind(next);
+            sessionStorage.setItem(kindKey, next);
+            setTab('catalog');
+          }
+        }}
+        status={<MusicPill />}>
+        <button onClick={openDownloads} aria-label="Downloads" title="Offline downloads" className="p-1.5">
+          <Download className="h-5 w-5" />
         </button>
         <button onClick={switchProfile} title="Switch profile" aria-label="Switch profile">
           <ProfileAvatar color={who.profile.color} maturity={who.profile.maturity} size={30} />
         </button>
-      </header>
+      </Navigation>
+      <main className="tf-browser-main">
+      <div key={page + homeRevision} className="tf-section">
       {query != null && (
-        <div className="nf-fade mb-6 px-4 md:px-[4%]">
-          <input
-            autoFocus
-            type="search"
-            enterKeyHint="search"
-            aria-label={catalog ? "Search Library and Home" : "Search your library"}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && setQuery(null)}
-            placeholder={catalog ? "Search Library and Home" : "Titles, years, genres"}
-            className="w-full rounded-lg border border-white/15 bg-white/[.06] px-4 py-3 outline-none placeholder:text-white/50 focus:border-white/60"
-          />
+        <div className="mb-6 px-4 md:px-[4%]">
           {!!results.length && <h2 className="mt-6 text-lg font-bold">In your library</h2>}
           <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {results.slice(0, shownResults).map((i) => (
@@ -732,29 +649,26 @@ function Browse({
       {!lib && !error && ['home', 'movies', 'tv', 'mylist'].includes(tab) &&
         <div role="status" aria-label="Loading library" className="mx-4 h-[46vh] rounded-xl bg-white/5 motion-safe:animate-pulse md:mx-[4%]" />}
       {catalog && query?.trim() && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
-      <Entrance key={query == null ? tab + homeRevision : 'search'} back={cameBack}>
       {query == null && tab === 'catalog' && catalog &&
-        <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} media={catalogKind} setMedia={chooseKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
+        <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} media={catalogKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
           play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && tab === 'live' && (
         <RemoteLiveSection who={who} onAuthError={onAuthError} onPlayedOnPc={() => { now.refresh(); setRemoteOpen(true); }} />
       )}
-      {query == null && tab === 'music' && <RemoteMusicSection />}
+      {query == null && (tab === 'music' || tab === 'listen') && <RemoteMusicSection />}
       {query == null && lib && tab === 'mylist' && (
         <div className="px-4 md:px-[4%]">
-          <h1 className="mb-4 text-2xl font-bold">My List</h1>
           {catalog && followed && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} initial={followed} dismiss={() => showFollowed(undefined)}
             who={who} play={key => void playKey(key)} library={lib.all} open={open} onAuthError={onAuthError} />}
-          <ListSections client={follow} enabled={catalog} open={r => {
+          <ListSections client={follow} enabled={catalog}
+            filter={<Dropdown ariaLabel="Filter My List" align="right" value={listFilter} onChange={setListFilter} options={[
+              { value: 'all', label: 'All titles' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' },
+              { value: 'local', label: 'In Library' },
+            ]} />} open={r => {
             const found = lib.all.find(i => i.kind === r.kind && i.tmdbId === r.id);
             if (found) open(found.key); else showFollowed({ ...r, overview: '', backdrop: null, voteAverage: 0 });
           }}>
           {catalog && saved.error && <button className="nf-btn-ghost mb-4" onClick={saved.retry}>Retry loading saved titles</button>}
-          {!!(listed.length || missing.length) && <div data-nav-row="" className="mb-5 flex flex-wrap gap-2">
-            {Object.entries({ all: 'All', movie: 'Movies', tv: 'TV Shows', local: 'In Library' }).map(([id, label]) =>
-              <button className={'nf-btn-ghost ' + (id === listFilter ? '!bg-white !text-black [text-shadow:none]' : '')} key={id}
-                aria-pressed={id === listFilter} onClick={() => setListFilter(id)}>{label}</button>)}
-          </div>}
           {missing.length || listed.length ? (
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {missing.filter(i => listFilter === 'all' || listFilter === i.kind).map(i =>
@@ -769,10 +683,16 @@ function Browse({
           </ListSections>
         </div>
       )}
-      {query == null && lib && inLibrary && <Library lib={lib} tab={tab} view={view} change={changeView} who={who}
+      {query == null && lib && inLibrary && <Library blocked={screen.name === 'title'} lib={lib} tab={tab} view={view} change={changeView} who={who}
         play={key => void playKey(key)} open={open} onListChange={updateList}
-        switchTab={next => { setTab(next); changeView({ ...defaultView, grid: view.grid }); forgetScroll('tab:' + next); window.scrollTo({ top: 0, behavior: 'instant' }); }} />}
-      </Entrance>
+      />}
+      </div>
+      </main>
+      {screen.name === 'title' && (
+        <TitlePage key={screen.key} who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle}
+          now={now} active={!remoteOpen} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList}
+          searchPerson={catalog ? name => { setQuery(name); back(); } : undefined} />
+      )}
       {remote}
     </div>
     </Ratings.Provider>

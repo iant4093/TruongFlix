@@ -13,6 +13,7 @@ import {
   type Action,
   type Automation,
   type Following,
+  type FollowedTitle,
   type History,
   type Preferences,
   type Quality,
@@ -24,7 +25,7 @@ import { getCatalogDetail, getCatalogSeason, type SearchResult } from './tmdb';
 import { localDateKey } from './airdates';
 import { pickDestinationFolder, torrentForFile, keepStreamPermanently } from './torrents';
 import { quickTorrent } from './browse';
-import type { EpisodeRow, MovieRow, Profile } from '../types/media';
+import type { EpisodeRow, MovieRow, Profile, TorrentItem } from '../types/media';
 import type { CatalogDetail } from '../types/browse';
 import { probeStream } from './streaming';
 import * as db from './db';
@@ -99,6 +100,8 @@ export async function following(getProfile: () => Profile, input?: Action, web =
           title: detail.title,
           year: detail.year,
           poster: detail.poster,
+          homeRelease: detail.homeRelease,
+          ended: ['Ended', 'Canceled'].includes(detail.status),
           owner,
           web,
           since: old && !(download && old.mode === 'notify') ? old.since : localDateKey(),
@@ -113,7 +116,8 @@ export async function following(getProfile: () => Profile, input?: Action, web =
           check: 0,
           revision: crypto.randomUUID(),
         };
-        a.rules = [...a.rules.filter((r) => r !== old), rule];
+        if (old) a.rules[a.rules.indexOf(old)] = rule;
+        else a.rules.push(rule);
       } else if (old) {
         if (input.action === 'unfollow') {
           a.rules = a.rules.filter((r) => r !== old);
@@ -143,7 +147,7 @@ export async function following(getProfile: () => Profile, input?: Action, web =
   const a = automation();
   const user = allowed();
   return {
-    rules: a.rules.filter((r) => r.owner === p.id),
+    rules: followedTitles(a, p.id),
     requests:
       user.role === 'admin'
         ? a.rules
@@ -157,6 +161,43 @@ export async function following(getProfile: () => Profile, input?: Action, web =
     approvals: a.prefs.approvals,
     paused: a.prefs.paused,
   };
+}
+
+// The scheduler can sleep for hours. Read progress from the transfer engine on
+// each UI refresh, without waking the scheduler or exposing file paths and hashes.
+function followedTitles(a: Automation, owner: number): FollowedTitle[] {
+  type Snapshot = Rule & Required<Pick<FollowedTitle, 'skipped' | 'transfers'>>;
+  const titles = new Map<string, Snapshot>();
+  for (const rule of a.rules) {
+    if (rule.owner === owner) titles.set(titleKey(rule), { ...rule, skipped: 0, transfers: [] });
+  }
+  const byHash = new Map(store().torrents.filter(t => t.mode === 'download' && t.requestedBy === owner && t.purpose !== 'game')
+    .map(t => [t.infoHash, t]));
+  const add = (r: Snapshot, t: TorrentItem, name: string) => {
+    r.transfers.push({
+      name,
+      state: t.finished ? 'Verifying' : t.error ? 'Needs attention' : t.paused ? 'Paused' : 'Downloading',
+      percent: t.finished ? 100 : Math.min(100, Math.max(0, Math.floor(t.progressPct || 0))),
+    });
+  };
+  for (const [key, h] of Object.entries(a.history)) {
+    const [profile, title, slot] = key.split('/');
+    const r = titles.get(title);
+    if (profile !== String(owner) || !r || r.mode !== 'download') continue;
+    if (h.state === 'skipped') r.skipped++;
+    const t = h.state === 'fetching' && h.hash && byHash.get(h.hash);
+    if (!t || !slot) continue;
+    const [season, episode] = slot.split(':').map(Number);
+    add(r, t, label({ season, episode }));
+    byHash.delete(t.infoHash);
+  }
+  // Also cover a download started manually or before its history write lands.
+  for (const t of byHash.values()) {
+    if (t.finished || !t.tmdbId || !t.mediaKind) continue;
+    const r = titles.get(t.mediaKind + ':' + t.tmdbId);
+    if (r?.mode === 'download') add(r, t, r.kind === 'tv' ? 'Series' : 'Movie');
+  }
+  return [...titles.values()];
 }
 
 export function localFollowing(action?: Action) {
@@ -437,13 +478,8 @@ async function scanRule(rule: Rule) {
             await resumeTorrent(transfer.infoHash).catch(() => {});
           }
         }
-        status =
-          name +
-          (transfer.paused
-            ? ' paused'
-            : transfer.error || stalled
-              ? ' needs attention'
-              : ' · ' + Math.floor(transfer.progressPct) + '%');
+        status = transfer.paused ? name + ' paused' :
+          transfer.error || stalled ? name + ' needs attention' : 'Downloading ' + name;
         sooner(now + 60000);
         continue;
       }
@@ -562,7 +598,8 @@ async function scanRule(rule: Rule) {
     const live = a.rules.find((r) => r.revision === rule.revision);
     if (!live) return;
     Object.assign(a.history, changes);
-    Object.assign(live, { status, upcoming: upcoming.slice(0, 30), check: next });
+    Object.assign(live, { status, upcoming: upcoming.slice(0, 30), check: next, homeRelease: detail.homeRelease,
+      ended: ['Ended', 'Canceled'].includes(detail.status) });
   });
   window.dispatchEvent(new Event('tf-following-change'));
   if (notify && store().activeProfile?.id === rule.owner && !store().profileGate && !store().playerSession)

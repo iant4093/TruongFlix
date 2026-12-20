@@ -1,3 +1,4 @@
+import { PlayerButton, SkipTen } from './PlayerButton';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNext, EndScreen, KeepButton, useCreditsStart } from './UpNext';
 import { useDesktopParty } from '../../services/watchpartyDesktop';
@@ -254,39 +255,13 @@ function useThumbVersion() {
 // Icons
 // ---------------------------------------------------------------------------
 
-function SkipTen({ forward }: { forward?: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" className="h-full w-full" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
-      <g transform={forward ? 'translate(24 0) scale(-1 1)' : undefined}>
-        <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" />
-        <path d="M4 3.5v3.7h3.7" strokeLinejoin="round" />
-      </g>
-      <text x="12" y="15.4" textAnchor="middle" fontSize="7.4" fontWeight="700" fill="currentColor" stroke="none" fontFamily="Helvetica Neue, Arial">
-        10
-      </text>
-    </svg>
-  );
-}
-
 function ControlButton({ label, onClick, children, active }: { label: string; onClick: () => void; children: ReactNode; active?: boolean }) {
   return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      data-nav-autofocus={label === playerControlTitles.pause || label === playerControlTitles.play ? '' : undefined}
-      aria-expanded={active}
-      onClick={(e) => {
-        e.stopPropagation();
-        noteUserActivity();
-        onClick();
-      }}
-      className={`nf-glass size-12 shrink-0 ${
-        active ? 'bg-white/20' : ''
-      }`}
-    >
+    <PlayerButton label={label} active={active}
+      autoFocus={label === playerControlTitles.pause || label === playerControlTitles.play}
+      onClick={() => { noteUserActivity(); onClick(); }}>
       {children}
-    </button>
+    </PlayerButton>
   );
 }
 

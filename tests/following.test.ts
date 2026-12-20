@@ -175,3 +175,27 @@ it('delays the first search, backs off on a late release and rechecks profile pe
   expect(quickTorrent).toHaveBeenCalledTimes(1);
   expect(automation().rules[0].status).toBe('Downloads paused');
 });
+
+it('reports current progress for the signed-in profile without scheduling or disclosing transfers', async () => {
+  await following(() => admin, { action: 'follow', kind: 'tv', id: 100, download: true });
+  const a = automation();
+  a.history = {
+    '1/tv:100/1:2': { state: 'fetching', hash: 'private-hash', retry: 0 },
+    '1/tv:100/1:1': { state: 'skipped', retry: 0 },
+    '2/tv:100/1:3': { state: 'skipped', retry: 0 },
+  };
+  const transfer = torrentItem({ tmdbId: 100, mode: 'download', mediaKind: 'tv', requestedBy: 1,
+    infoHash: 'private-hash', progressPct: 23.4, finished: false, paused: false });
+  useLibraryStore.setState(s => ({
+    settings: { ...s.settings, automation: JSON.stringify(a) },
+    torrents: [transfer, { ...transfer, infoHash: 'other', requestedBy: 2 }],
+  }));
+  const first = await following(() => admin, undefined, true);
+  expect(first.rules[0].skipped).toBe(1);
+  expect(first.rules[0].transfers).toEqual([{ name: 'S1 E2', state: 'Downloading', percent: 23 }]);
+  expect(JSON.stringify(first)).not.toContain('private-hash');
+  useLibraryStore.setState({ torrents: [{ ...transfer, progressPct: 84, paused: true }] });
+  expect((await following(() => admin)).rules[0].transfers).toEqual([{ name: 'S1 E2', state: 'Paused', percent: 84 }]);
+  expect(automation()).toEqual(a);
+  expect(quickTorrent).not.toHaveBeenCalled();
+});

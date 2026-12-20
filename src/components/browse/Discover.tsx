@@ -1,3 +1,4 @@
+import Dropdown from '../common/Dropdown';
 import { ListSections } from '../common/Following';
 import { localFollowing, asSearch } from '../../services/automation';
 import type { TorrentMode } from '../../types/media';
@@ -56,27 +57,37 @@ export default function Discover() {
 
 type ListFilter = 'all' | 'movie' | 'tv' | 'local' | 'music';
 
+function FollowedDialog({ item, profileId, close }: { item: SearchResult; profileId: number; close: () => void }) {
+  const { savedTitles, isSaved, saving, toggleSave } = useMyList(profileId);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const admin = useLibraryStore(s => isAdmin(s.activeProfile));
+  useEffect(() => () => cancelSourceBrowser(), []);
+  return <>
+    <CatalogTitle item={item} suspended={sourceOpen} onClose={close} onSource={() => setSourceOpen(true)}
+      save={{ isSaved: selection => isSaved(item, selection), pending: savedTitles === null || saving,
+        onToggle: (title, selection) => void toggleSave(title, selection) }} />
+    {admin && sourceOpen && <SourceSettings onClose={() => setSourceOpen(false)} />}
+  </>;
+}
+
 function BrowseCatalog({ profileId }: { profileId: number }) {
   const kind = useLibraryStore(s => s.browseKind);
   const view = useLibraryStore(s => s.view);
+  const [followed, showFollowed] = useState<SearchResult>();
   const [filter, setFilter] = useSectionState<ListFilter>('listFilter', 'all');
   const memory = useSection();
   if (view !== 'browse' && view !== 'mylist') return null;
-  if (view === 'mylist') return <section className="pt-24">
-    <div className="flex flex-wrap items-center justify-between gap-4 px-[4%]">
-      <h1 className="text-3xl font-bold tracking-tight">My List</h1>
-    </div>
-    <div className="mt-6 px-[4%]">
-    <ListSections client={localFollowing} open={r => useLibraryStore.getState().openBrowseEntry({item: asSearch(r)})}>
-      <BrowseTabs<ListFilter> ariaLabel="Filter My List" value={filter} onChange={setFilter} options={[
+  if (view === 'mylist') return <section className="px-[4%] pt-24">
+    <ListSections client={localFollowing} open={r => showFollowed(asSearch(r))}
+      filter={<Dropdown<ListFilter> ariaLabel="Filter My List" align="right" value={filter} onChange={setFilter} options={[
         { value: 'all', label: 'All titles' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' },
         { value: 'local', label: 'In Library' }, { value: 'music', label: 'Albums' },
-      ]} />
+      ]} />}>
       <div className="-mx-[4.35%]">
         {filter === 'music' ? <MusicBrowse savedOnly /> : <VideoCatalog profileId={profileId} kind="movie" listFilter={filter} />}
       </div>
     </ListSections>
-    </div>
+    {followed && <FollowedDialog item={followed} profileId={profileId} close={() => showFollowed(undefined)} />}
   </section>;
   const page = <motion.div key={kind} className="tf-section">
     {kind === 'music' ? <MusicBrowse /> : <VideoCatalog profileId={profileId} kind={kind} />}

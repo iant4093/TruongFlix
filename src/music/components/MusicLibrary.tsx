@@ -18,7 +18,8 @@ import { errorMessage } from '../../lib/errors';
 const ACCENT = 'bg-[#fa2d48] hover:bg-[#ff4560]';
 
 interface Props {
-  /** Desktop app (wide, under the main navbar) or the browser app on a phone. */
+  /** Wide layout under the main navbar or compact layout on a phone. */
+  browser?: boolean;
   variant: 'desktop' | 'phone';
   /** Shown when the library is empty (e.g. a button to add a music folder). */
   emptyAction?: ReactNode;
@@ -27,7 +28,7 @@ interface Props {
 }
 
 /** The music library: Listen Now, Albums, Artists, Songs, Playlists, Favourites and search. */
-export default function MusicLibrary({ variant, emptyAction, headerExtra }: Props) {
+export default function MusicLibrary({ variant, browser, emptyAction, headerExtra }: Props) {
   const library = useMusicPlayer((s) => s.library);
   const api = useMusicPlayer((s) => s.api);
   const { error } = useMusicLoad();
@@ -78,7 +79,7 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
   const body = !library ? (
     <div className="py-24 text-center text-white/50">{error ? `Couldn’t load your music: ${error}` : 'Loading your music…'}</div>
   ) : !library.tracks.length ? (
-    <Empty action={emptyAction} phone={phone} />
+    <Empty action={emptyAction} phone={browser || phone} />
   ) : query.trim() ? (
     <SearchResults library={library} query={query} />
   ) : (
@@ -106,7 +107,7 @@ export default function MusicLibrary({ variant, emptyAction, headerExtra }: Prop
           ) : null}
           <h1 className={`font-bold tracking-tight ${phone ? 'text-3xl' : 'text-4xl'}`}>Music</h1>
           <div className="flex-1" />
-          {(phone || !!query) && <SearchBox phone={phone} />}
+          {(browser || phone || !!query) && <SearchBox phone={phone} />}
           {headerExtra}
         </div>
         {/* On narrow screens the row scrolls; its right edge fades so the hidden tabs read as more. */}

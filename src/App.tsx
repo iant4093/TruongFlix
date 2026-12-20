@@ -113,7 +113,7 @@ function UnifiedSearch({ query }: { query: string }) {
 }
 
 function SectionFrame({ section, children }: { section: string; children: ReactNode }) {
-  return <div className={section === 'browse' ? '' : 'tf-section'}>
+  return <div className="tf-section">
     <SectionMemory section={section} active={section !== 'browse'}>{children}</SectionMemory>
   </div>;
 }

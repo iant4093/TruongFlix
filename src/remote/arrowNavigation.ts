@@ -46,7 +46,7 @@ export function installArrowNavigation() {
     const active = document.activeElement;
     const dir = arrows[e.key];
     if (!dir) {
-      if (e.key === 'Escape' && !document.querySelector('dialog[open], [data-tv-player]') && history.state?.tf) {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open], [aria-modal="true"], [data-tv-player]') && history.state?.tf) {
         e.preventDefault();
         history.back();
       } else if (e.key === 'Enter' && active instanceof HTMLInputElement && ['checkbox', 'radio'].includes(active.type)) {

@@ -1,7 +1,7 @@
 import { httpMusicApi } from '../music/api';
 import { resetMusicLibrary } from '../music/actions';
 import { openTab, useMusicNav } from '../music/nav';
-import FullPlayer from '../music/components/FullPlayer';
+import FullPlayer, { useWide } from '../music/components/FullPlayer';
 import MiniBar from '../music/components/MiniBar';
 import MusicLibrary from '../music/components/MusicLibrary';
 import MusicOverlays, { cancelMusicPrompt } from '../music/components/Overlays';
@@ -36,7 +36,7 @@ export function RemoteMusicPlayer({ lifted, onBrowse }: { lifted: boolean; onBro
   return (
     <>
       {/* Under the browser app's sheets and full-screen pages (z-50), over its now-playing bar. */}
-      <MiniBar compact className={`!z-[45] ${lifted ? '!bottom-[4.75rem]' : ''}`} />
+      <MiniBar compact={!useWide()} className={`!z-[45] ${lifted ? '!bottom-[4.75rem]' : ''}`} />
       <FullPlayer onBrowse={onBrowse} />
       <MusicOverlays />
     </>
@@ -44,5 +44,5 @@ export function RemoteMusicPlayer({ lifted, onBrowse }: { lifted: boolean; onBro
 }
 
 export function RemoteMusicSection() {
-  return <MusicLibrary variant="phone" />;
+  return <MusicLibrary browser variant={useWide() ? "desktop" : "phone"} />;
 }

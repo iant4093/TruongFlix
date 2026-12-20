@@ -1,3 +1,4 @@
+import { PlayerButton, SkipTen } from '../components/player/PlayerButton';
 import './remoteVideo.css';
 import { EndScreen, useNext, KeepButton, useCreditsStart } from '../components/player/UpNext';
 import { prepareAt } from '../lib/following';
@@ -17,8 +18,6 @@ import {
   Pause,
   PictureInPicture2,
   Play,
-  RotateCcw,
-  RotateCw,
   Settings2,
   SkipForward,
   Sparkles,
@@ -1406,33 +1405,23 @@ export default function RemotePlayer({
           </div>
 
           {/* Transport & utility buttons */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 max-[539px]:flex-col max-[539px]:items-stretch">
-            <div className="flex items-center gap-3 max-[539px]:justify-between max-[539px]:gap-1 sm:gap-5">
-              <button data-nav-autofocus="" onClick={toggle} aria-label={paused ? 'Play' : 'Pause'} title={paused ? playerControlTitles.play : playerControlTitles.pause} className="nf-glass size-10">
-                {paused ? <Play className="size-6 fill-white" strokeWidth={0} /> : <Pause className="size-6 fill-white" strokeWidth={0} />}
-              </button>
-              <button onClick={() => seekTo(absolute - 10)} aria-label="Back 10 seconds" title={playerControlTitles.rewind} className="nf-glass size-9">
-                <RotateCcw className="size-5" />
-              </button>
-              <button onClick={() => seekTo(absolute + 10)} aria-label="Forward 10 seconds" title={playerControlTitles.forward} className="nf-glass size-9">
-                <RotateCw className="size-5" />
-              </button>
-              {stream?.next && (
-                <button onClick={() => void playNext()} aria-label="Next episode" title={`Next: ${stream.next.label}`} className="nf-glass size-9">
-                  <SkipForward className="size-5" />
-                </button>
-              )}
+          <div className="mt-2.5 flex items-center justify-between gap-2 max-[699px]:flex-col max-[699px]:items-stretch">
+            <div className="flex items-center gap-2 max-[699px]:justify-between lg:gap-4">
+              <PlayerButton responsive autoFocus onClick={toggle} label={paused ? 'Play' : 'Pause'} title={paused ? playerControlTitles.play : playerControlTitles.pause}>
+                {paused ? <Play className="size-6 fill-white lg:size-8" strokeWidth={0} /> : <Pause className="size-6 fill-white lg:size-8" strokeWidth={0} />}
+              </PlayerButton>
+              <PlayerButton responsive onClick={() => seekTo(absolute - 10)} label="Back 10 seconds" title={playerControlTitles.rewind}>
+                <span className="size-6 lg:size-8"><SkipTen /></span>
+              </PlayerButton>
+              <PlayerButton responsive onClick={() => seekTo(absolute + 10)} label="Forward 10 seconds" title={playerControlTitles.forward}>
+                <span className="size-6 lg:size-8"><SkipTen forward /></span>
+              </PlayerButton>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    if (video.current) video.current.muted = !video.current.muted;
-                  }}
-                  aria-label={muted ? 'Unmute' : 'Mute'}
-                  title={muted ? playerControlTitles.unmute : playerControlTitles.mute}
-                  className="nf-glass size-9"
-                >
-                  <VolumeIcon className="size-5" />
-                </button>
+                <PlayerButton responsive onClick={() => {
+                  if (video.current) video.current.muted = !video.current.muted;
+                }} label={muted ? 'Unmute' : 'Mute'} title={muted ? playerControlTitles.unmute : playerControlTitles.mute}>
+                  <VolumeIcon className="size-5 lg:size-7" />
+                </PlayerButton>
                 <input
                   type="range"
                   aria-label="Volume"
@@ -1452,56 +1441,44 @@ export default function RemotePlayer({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 max-[539px]:justify-between sm:gap-3">
-              {!!stream?.chapters.length && (
-                <button
-                  onClick={() => setPanel((p) => (p === 'chapters' ? null : 'chapters'))}
-                  aria-label="Chapters"
-                  title={playerControlTitles.chapters}
-                  className={`nf-glass size-9 sm:size-10 ${panel === 'chapters' ? 'bg-white/15' : ''}`}
-                >
-                  <ListVideo className="size-[1.125rem] sm:size-[1.375rem]" />
-                </button>
-              )}
-              <button
-                onClick={() => setPanel((p) => (p === 'speed' ? null : 'speed'))}
-                aria-label="Playback speed"
-                title="Playback speed"
-                className={`nf-glass h-9 min-w-9 gap-1 px-2 sm:h-10 sm:min-w-10 text-xs font-semibold ${panel === 'speed' ? 'bg-white/15' : ''}`}
-              >
-                <Gauge className="size-[1.125rem] sm:size-[1.375rem]" />
-                {speed !== 1 && <span>{speed}×</span>}
-              </button>
-              {!offline && !!stream?.qualities.length && (
-                <button
-                  onClick={() => setPanel((p) => (p === 'quality' ? null : 'quality'))}
-                  aria-label="Quality"
-                  title="Quality"
-                  className={`nf-glass h-9 min-w-9 gap-1 px-2 sm:h-10 sm:min-w-10 text-xs font-semibold ${panel === 'quality' ? 'bg-white/15' : ''}`}
-                >
-                  <Settings2 className="size-[1.125rem] sm:size-[1.375rem]" />
-                  {stream.quality.res === 'original' && <span className="hidden sm:inline">Original</span>}
-                </button>
+            <div className="flex items-center gap-1 max-[699px]:justify-between sm:gap-2 lg:gap-4">
+              {stream?.next && (
+                <PlayerButton responsive onClick={() => void playNext()} label="Next episode" title={`Next: ${stream.next.label}`}>
+                  <SkipForward className="size-5 fill-white lg:size-7" />
+                </PlayerButton>
               )}
               {!offline && (
-              <button
-                onClick={() => setPanel((p) => (p === 'tracks' ? null : 'tracks'))}
-                aria-label="Audio & Subtitles"
-                title={playerControlTitles.tracks}
-                className={`relative nf-glass size-9 sm:size-10 ${panel === 'tracks' ? 'bg-white/15' : ''}`}
-              >
-                <MessageSquareText className="size-[1.125rem] sm:size-[1.375rem]" />
-                {(stream?.sid ?? 0) > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-nf-red" />}
-              </button>
+                <PlayerButton responsive onClick={() => setPanel(p => p === 'tracks' ? null : 'tracks')}
+                  label="Audio & Subtitles" title={playerControlTitles.tracks} active={panel === 'tracks'}>
+                  <MessageSquareText className="size-5 lg:size-7" />
+                  {(stream?.sid ?? 0) > 0 && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-nf-red" />}
+                </PlayerButton>
+              )}
+              <PlayerButton responsive onClick={() => setPanel(p => p === 'speed' ? null : 'speed')}
+                label="Playback speed" title={`Playback speed · ${speed}×`} active={panel === 'speed'}>
+                <Gauge className="size-5 lg:size-7" />
+              </PlayerButton>
+              {!!stream?.chapters.length && (
+                <PlayerButton responsive onClick={() => setPanel(p => p === 'chapters' ? null : 'chapters')}
+                  label="Chapters" title={playerControlTitles.chapters} active={panel === 'chapters'}>
+                  <ListVideo className="size-5 lg:size-7" />
+                </PlayerButton>
+              )}
+              {!offline && !!stream?.qualities.length && (
+                <PlayerButton responsive onClick={() => setPanel(p => p === 'quality' ? null : 'quality')}
+                  label="Quality" title={`Quality · ${resLabel(stream.quality.res)}`} active={panel === 'quality'}>
+                  <Settings2 className="size-5 lg:size-7" />
+                </PlayerButton>
               )}
               {canPip && (
-                <button onClick={togglePip} aria-label="Picture in Picture" title="Picture in Picture" className="hidden nf-glass size-9 sm:size-10 sm:inline-flex">
-                  <PictureInPicture2 className="size-[1.125rem] sm:size-[1.375rem]" />
-                </button>
+                <PlayerButton responsive onClick={togglePip} label="Picture in Picture" className="hidden sm:inline-flex">
+                  <PictureInPicture2 className="size-5 lg:size-7" />
+                </PlayerButton>
               )}
-              <button onClick={fullscreen} aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'} title={isFullscreen ? playerControlTitles.exitFullscreen : playerControlTitles.fullscreen} className="nf-glass size-9 sm:size-10">
-                {isFullscreen ? <Minimize className="size-[1.125rem] sm:size-[1.375rem]" /> : <Maximize className="size-[1.125rem] sm:size-[1.375rem]" />}
-              </button>
+              <PlayerButton responsive onClick={fullscreen} label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+                title={isFullscreen ? playerControlTitles.exitFullscreen : playerControlTitles.fullscreen}>
+                {isFullscreen ? <Minimize className="size-5 lg:size-7" /> : <Maximize className="size-5 lg:size-7" />}
+              </PlayerButton>
             </div>
           </div>
         </div>

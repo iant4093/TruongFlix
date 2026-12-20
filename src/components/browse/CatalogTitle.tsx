@@ -341,7 +341,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
               onPointerEnter={() => setTrailerIntent(true)} onPointerLeave={() => setTrailerIntent(false)}
               onFocus={() => setTrailerIntent(true)} onBlur={() => setTrailerIntent(false)}
               disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setTrailer(true); }}><Clapperboard className="h-5 w-5" /></button>}
-            <FollowButton client={localFollowing} item={item} />
+            <FollowButton owned={!!owned} client={localFollowing} item={detail ?? item} />
             {save && <button type="button" className="nf-circle-btn h-11 w-11 disabled:opacity-50" title={saved ? 'Remove from My List' : 'Add to My List'}
               aria-label={saveSelection ? 'Save ' + selection + ' to My List' : 'Save to My List'} aria-pressed={saved} disabled={save.pending}
               onClick={() => save.onToggle(detail ?? item, saveSelection)}>

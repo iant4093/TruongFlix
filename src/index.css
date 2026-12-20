@@ -510,7 +510,53 @@ html.player-mode [data-hover-card] {
   }
 }
 
-/* Keep the browser billboard below the two-line navigation on phones. */
+/* The fixed header shares desktop geometry. Reserve its rows on pages without a billboard. */
+.tf-browser-main { padding-top: 88px; }
+@media (max-width: 1279px) {
+  [data-browser-app]:has([data-media-tabs]) .tf-browser-main { padding-top: 136px; }
+}
+@media (min-width: 900px) {
+  .tf-browser-main:has([data-music-page]) { padding-top: 0; }
+  @media (max-width: 1279px) {
+    [data-browser-app]:has([data-media-tabs]) .tf-browser-main:has([data-music-page]) { padding-top: 48px; }
+  }
+}
+@media (min-width: 1024px) {
+  [data-browser-app] .tf-browser-main:has(.tf-remote-hero) { padding-top: 0; }
+}
+@media (max-width: 1023px) {
+  [data-browser-app] .app-nav.at-top, [data-browser-app] .app-nav.at-top [data-media-tabs] { background-color: #141414; }
+  [data-browser-app] .app-nav.at-top::before { display: none; }
+}
+@media (max-width: 767px) {
+  [data-browser-app] { --top-row: calc(56px + env(safe-area-inset-top, 0px)); }
+  [data-browser-app] .app-nav {
+    height: var(--top-row);
+    padding-top: env(safe-area-inset-top, 0px);
+    --nav-search-width: calc(92vw - 38px);
+  }
+  [data-browser-app] .app-wordmark { margin-right: .5rem; }
+  [data-browser-app] .app-wordmark .nf-wordmark { font-size: 1.55rem; }
+  [data-browser-app] [data-nav-tabs] {
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 40px;
+    padding-inline: 4%;
+    background: #141414;
+  }
+  [data-browser-app] [data-media-tabs] { top: calc(var(--top-row) + 40px); padding-bottom: 0; }
+  [data-browser-app] [data-media-tabs] button { font-size: .8125rem; padding: .5rem .65rem; }
+  [data-browser-app] .tf-browser-main { padding-top: calc(var(--top-row) + 52px); }
+  [data-browser-app]:has([data-media-tabs]) .tf-browser-main { padding-top: calc(var(--top-row) + 88px); }
+  [data-browser-app] [data-search-open] .app-wordmark,
+  [data-browser-app] [data-search-open] [data-nav-search] ~ button { visibility: hidden; }
+  [data-browser-app] [data-search-open] [data-nav-search] {
+    position: absolute;
+    right: 0;
+    z-index: 1;
+    background: #141414;
+  }
+}
 @media (min-width: 1024px) {
   .tf-remote-hero.browse-hero { height: clamp(590px, 82vh, 960px); }
   .tf-remote-hero.browse-hero .nf-billboard-copy { max-width: clamp(440px, 40vw, 660px); gap: 1rem; }
@@ -577,12 +623,12 @@ html.player-mode [data-hover-card] {
   .games-page .nf-video-hero { padding-top: calc(68px + 4rem); }
 }
 .app-nav, .app-nav [data-media-tabs] { transition: background-color 240ms, border-color 240ms; }
-#app-shell:has(main .nf-billboard) .app-nav.at-top,
-#app-shell:has(main .nf-billboard) .app-nav.at-top [data-media-tabs] {
+:is(#app-shell, [data-browser-app]):has(main .nf-billboard) .app-nav.at-top,
+:is(#app-shell, [data-browser-app]):has(main .nf-billboard) .app-nav.at-top [data-media-tabs] {
   background-color: transparent;
   border-color: transparent;
 }
-#app-shell:has(main .nf-billboard) .app-nav.at-top::before { opacity: 1; }
+:is(#app-shell, [data-browser-app]):has(main .nf-billboard) .app-nav.at-top::before { opacity: 1; }
 .app-nav::before {
   opacity: 0;
   transition: opacity 240ms;

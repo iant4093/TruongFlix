@@ -1,5 +1,4 @@
 import RankNumber from '../components/common/RankNumber';
-import { BrowseTabs } from '../components/browse/BrowseNav';
 import Dropdown from '../components/common/Dropdown';
 import { useMemo } from 'react';
 import { LayoutGrid, Rows3 } from 'lucide-react';
@@ -55,10 +54,9 @@ export function librarySection(lib: RemoteLibrary, tab: Section) {
   return { rows, all, top, slides, genres: [...genres.keys()].sort() };
 }
 
-export default function Library({ lib, tab, view, change, who, open, play, onListChange, switchTab }: {
-  lib: RemoteLibrary; tab: Section; view: View; change: (next: View) => void; who: RemoteWho;
+export default function Library({ blocked, lib, tab, view, change, who, open, play, onListChange }: {
+  blocked?: boolean; lib: RemoteLibrary; tab: Section; view: View; change: (next: View) => void; who: RemoteWho;
   open: (key: string) => void; play: (key: string) => void; onListChange: (item: RemoteItem, value: boolean) => void;
-  switchTab: (tab: Section) => void;
 }) {
   const { rows, all, top, slides, genres } = useMemo(() => librarySection(lib, tab), [lib, tab]);
   const { grid, sort, filter, genre, limit } = view;
@@ -73,13 +71,9 @@ export default function Library({ lib, tab, view, change, who, open, play, onLis
   }, [grid, all, genre, filter, sort]);
   const hero = !grid && !!slides.length;
   return <>
-    {hero && <RemoteFeatured who={who} slides={slides} play={play} open={({ local }) => local && open(local.key)} onListChange={onListChange} />}
+    {hero && <RemoteFeatured blocked={blocked} who={who} slides={slides} play={play} open={({ local }) => local && open(local.key)} onListChange={onListChange} />}
     <div className={'relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 pb-5 pt-3 md:px-[4%] ' + (hero ? 'lg:-mt-24 lg:pt-0' : '')}>
-      <div data-nav-row="">
-        <BrowseTabs<Section> ariaLabel="Library section" value={tab} onChange={switchTab} options={[
-          { value: 'home', label: 'All' }, { value: 'movies', label: 'Movies' }, { value: 'tv', label: 'TV Shows' },
-        ]} />
-      </div>
+      <h1 className="text-xl font-bold">{grid ? 'All titles' : tab === 'home' ? 'Library' : tab === 'tv' ? 'TV shows' : 'Movies'}</h1>
       <button aria-label={grid ? 'Shelves' : 'All titles'} className="nf-btn-ghost max-sm:size-10 max-sm:!p-0" onClick={() => { patch({ grid: !grid }); window.scrollTo({ top: 0, behavior: 'instant' }); }}>
         {grid ? <><Rows3 size={17} /><span className="max-sm:hidden">Shelves</span></> : <><LayoutGrid size={17} /><span className="max-sm:hidden">All titles</span></>}
       </button>

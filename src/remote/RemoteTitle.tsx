@@ -3,8 +3,11 @@ import { FollowButton } from '../components/common/Following';
 import { RemoteRating } from './RemoteRatings';
 import { asTitle } from './RemoteFeatured';
 import { TitleFacts } from '../components/common/TitleSummary';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Monitor, Play, Star } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Monitor, Play } from 'lucide-react';
+import CastGrid from '../components/common/CastGrid';
+import Dialog from '../components/common/Dialog';
+import Dropdown from '../components/common/Dropdown';
 import ProgressBar from '../components/common/ProgressBar';
 import { backdropSrcSet } from '../lib/images';
 import { errorMessage } from '../lib/errors';
@@ -12,7 +15,7 @@ import { api, qs } from './api';
 import type { NowPlaying } from './RemoteControl';
 import { DownloadButton } from './RemoteDownloads';
 import { Img, MetaLine, MyListButton, Poster, StingerNote, type RemoteWho } from './RemoteBits';
-import type { RemoteEpisode, RemoteItem, RemotePerson, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
+import type { RemoteEpisode, RemoteItem, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
 
 type Who = RemoteWho & { profile: RemoteProfile };
 
@@ -29,7 +32,7 @@ export default function TitlePage({
   open,
   play: startPlayback,
   now,
-  pad,
+  active,
   openRemote,
   openDownloads,
   onListChange,
@@ -40,9 +43,9 @@ export default function TitlePage({
   position?: { season: number | null; scrollTop: number };
   back: () => void;
   open: (key: string) => void;
-  play: (t: RemotePlayable, season: number | null) => void;
+  play: (t: RemotePlayable, season: number | null, scrollTop: number) => void;
   now: NowPlaying;
-  pad: string;
+  active: boolean;
   openRemote: () => void;
   openDownloads: () => void;
   searchPerson?: (name: string) => void;
@@ -52,7 +55,9 @@ export default function TitlePage({
   const [data, setData] = useState<RemoteTitle | null>(null);
   const [error, setError] = useState('');
   const [season, setSeason] = useState<number | null>(null);
-  const play = (target: RemotePlayable) => startPlayback(target, season);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const playButton = useRef<HTMLButtonElement>(null);
+  const play = (target: RemotePlayable) => startPlayback(target, season, backdrop.current?.scrollTop ?? 0);
   const [pcBusy, setPcBusy] = useState(false);
   const [pcError, setPcError] = useState('');
   const playOnPc = async (t: RemotePlayable) => {
@@ -85,20 +90,23 @@ export default function TitlePage({
   }, [who.id, who.key, itemKey, position]);
 
   useLayoutEffect(() => {
-    window.scrollTo({ top: data ? position?.scrollTop ?? 0 : 0, behavior: 'instant' });
+    if (backdrop.current) backdrop.current.scrollTop = data ? position?.scrollTop ?? 0 : 0;
   }, [itemKey, !!data, position]);
 
   const seasons = useMemo(() => [...new Set((data?.episodes ?? []).map((e) => e.season))], [data]);
 
-  if (!data)
-    return (
-      <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 text-nf-secondary">
-        {error ? <p className="text-nf-red">{error}</p> : <span className="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-white" aria-label="Loading" />}
-        <button onClick={back} className="text-sm underline">
-          Back
-        </button>
-      </div>
-    );
+  const frame = (content: React.ReactNode) => (
+    <Dialog onClose={back} priority={50} size="xl" align="top" chrome="floating" active={active}
+      label={data?.item.title ?? 'Title details'} className="overflow-hidden" backdropRef={backdrop}
+      focusKey={data?.item.key} initialFocus={playButton}>
+      {content}
+    </Dialog>
+  );
+  if (!data) return frame(
+    <div role="status" className="grid aspect-video place-items-center text-nf-secondary">
+      {error ? <p className="p-6 text-nf-red">{error}</p> : <span className="size-8 animate-spin rounded-full border-2 border-white/20 border-t-white" aria-label="Loading" />}
+    </div>
+  );
 
   const { item } = data;
   const list = data.episodes.filter((e) => e.season === season);
@@ -106,40 +114,22 @@ export default function TitlePage({
   const current = data.episodes.find((e) => e.id === data.play?.id);
   const people = data.people ?? data.cast.map((name) => ({ name, role: null, photo: null }));
   const crew = data.crew ?? [];
-  const delay = (n: number) => ({ animationDelay: `${120 + n * 70}ms` });
-
-  return (
-    <div key={itemKey} className={`nf-push min-h-[100dvh] bg-black/60 md:py-6 ${pad}`}>
-      <article className="mx-auto max-w-4xl overflow-hidden bg-[#191919] pb-6 shadow-2xl md:rounded-2xl">
+  return frame(
+    <article className="pb-8">
       <div className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[56vh]">
         {(item.backdrop || item.poster) && <img src={item.backdrop || item.poster!} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in h-full w-full object-cover object-top" />}
         <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-[#191919]/20 to-black/30" />
-        <button onClick={back} aria-label="Back" className="nf-press absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] rounded-full bg-black/60 p-2 backdrop-blur-sm">
-          <ArrowLeft className="h-6 w-6" />
-        </button>
       </div>
 
-      <div className="relative mx-auto -mt-20 space-y-5 px-5 md:-mt-44 md:px-8">
-        <div className="nf-rise" style={delay(0)}>
+      <div className="relative mx-auto -mt-20 space-y-5 px-5 md:-mt-44 md:px-12">
+        <div>
           {item.logo ? <img src={item.logo} alt={item.title} className="max-h-16 max-w-[75%] object-contain object-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-h-24" /> : <h1 className="text-4xl font-black">{item.title}</h1>}
         </div>
 
-        <div className="nf-rise space-y-1.5" style={delay(1)}>
-          <MetaLine who={who} item={item} />
-          {item.kind === 'tv' && (item.status || item.nextAir) && (
-            <p className="text-sm text-white/65">
-              {item.status}
-              {item.status && item.nextAir ? ' · ' : ''}
-              {item.nextAir && <span className="text-white/85">Next episode {item.nextAir}</span>}
-            </p>
-          )}
-          <StingerNote item={item} />
-        </div>
-
         {data.play && (
-          <div className="nf-rise space-y-2" style={delay(2)}>
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <button onClick={() => play(data.play!)} className="nf-press nf-btn-play w-full justify-center py-3 text-lg sm:w-auto sm:px-10">
+              <button ref={playButton} data-nav-autofocus="" onClick={() => play(data.play!)} className="nf-press nf-btn-play w-full justify-center py-3 text-lg sm:w-auto sm:px-10">
                 <Play className="h-6 w-6 fill-black" strokeWidth={0} />
                 {resume ? 'Resume' : 'Play'}
                 {item.kind === 'tv' && <span className="text-base font-medium text-black/60">{data.play.label.match(/S\d+:E\d+/)?.[0]}</span>}
@@ -149,7 +139,7 @@ export default function TitlePage({
                 <span className="truncate">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
               </button>
               <div className="flex flex-wrap items-center gap-2">
-                {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton client={follow} item={{...item,id:item.tmdbId}} />}
+                {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton owned client={follow} item={{...item,id:item.tmdbId}} />}
                 <RemoteRating item={asTitle(item)} />
                 <MyListButton who={who} item={item} onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
@@ -167,6 +157,18 @@ export default function TitlePage({
         )}
         {pcError && <p className="text-sm text-nf-red">{pcError}</p>}
 
+        <div className="space-y-1.5">
+          <MetaLine who={who} item={item} />
+          {item.kind === 'tv' && (item.status || item.nextAir) && (
+            <p className="text-sm text-white/65">
+              {item.status}
+              {item.status && item.nextAir ? ' · ' : ''}
+              {item.nextAir && <span className="text-white/85">Next episode {item.nextAir}</span>}
+            </p>
+          )}
+          <StingerNote item={item} />
+        </div>
+
         <div className="grid gap-4 pt-2 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] md:gap-8">
           <div className="space-y-2">
             {item.tagline && <p className="text-sm italic text-white/65">{item.tagline}</p>}
@@ -179,31 +181,17 @@ export default function TitlePage({
           ]} />
         </div>
 
-        {people.length > 0 && <Cast people={people} style={delay(4)} searchPerson={searchPerson} />}
+        <CastGrid people={people.map(p => ({ name: p.name, profile_path: p.photo, character: p.role ?? undefined }))}
+          onOpen={searchPerson && (person => searchPerson(person.name))} />
 
         {seasons.length > 0 && (
-          <section className="nf-rise pt-2" style={delay(5)}>
-            <h2 className="mb-3 text-xl font-bold">Episodes</h2>
-            {seasons.length > 1 && (
-              <div className="-mx-4 mb-3 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]">
-                {seasons.map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => setSeason(s)}
-                    aria-pressed={season === s}
-                    className={`nf-press flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold transition-colors ${season === s ? 'bg-white text-black' : 'bg-white/10 text-white/80'}`}
-                  >
-                    {s === 0 ? 'Specials' : `Season ${s}`}
-                    {data.seasonRatings?.[s] != null && (
-                      <span className={`flex items-center gap-0.5 text-xs ${season === s ? 'text-black/60' : 'text-[#f5c518]'}`}>
-                        <Star className="h-3 w-3 fill-current" strokeWidth={0} />
-                        {data.seasonRatings[s].toFixed(1)}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
+          <section className="pt-2">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-xl font-bold">Episodes</h2>
+              {seasons.length > 1 && season != null && <Dropdown<number> ariaLabel="Season" align="right" value={season} onChange={setSeason}
+                options={seasons.map(n => ({ value: n, label: n === 0 ? 'Specials' : 'Season ' + n,
+                  hint: data.seasonRatings?.[n] != null ? '★ ' + data.seasonRatings[n].toFixed(1) : undefined }))} />}
+            </div>
             <div key={season} className="nf-fade divide-y divide-white/10">
               {list.map((e) => (
                 <EpisodeRow key={e.id} e={e} itemTitle={item.title} itemKey={item.key} who={who} pc={now.pc ?? 'PC'} busy={pcBusy} play={play} playOnPc={playOnPc} openDownloads={openDownloads} />
@@ -213,7 +201,7 @@ export default function TitlePage({
         )}
 
         {data.collection && (
-          <section className="nf-rise pt-4" style={delay(6)}>
+          <section className="nf-rise pt-4">
             <h2 className="mb-3 text-xl font-bold">{data.collection.name}</h2>
             <div className="-mx-4 flex gap-2.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
               {data.collection.items.map((i) => (
@@ -224,7 +212,7 @@ export default function TitlePage({
         )}
 
         {data.similar && data.similar.length > 0 && (
-          <section className="nf-rise pb-4 pt-4" style={delay(7)}>
+          <section className="nf-rise pb-4 pt-4">
             <h2 className="mb-3 text-xl font-bold">More Like This</h2>
             <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-3">
               {data.similar.map((i) => (
@@ -234,38 +222,7 @@ export default function TitlePage({
           </section>
         )}
       </div>
-      </article>
-    </div>
-  );
-}
-
-function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase();
-}
-
-function Cast({ people, style, searchPerson }: { searchPerson?: (name: string) => void; people: RemotePerson[]; style: React.CSSProperties }) {
-  return (
-    <section className="nf-rise pt-2" style={style}>
-      <h2 className="mb-3 text-xl font-bold">Cast</h2>
-      <div className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-none py-2 md:grid md:grid-cols-5">
-        {people.map((p) => (
-          <button key={`${p.name}-${p.role}`} disabled={!searchPerson} onClick={() => searchPerson?.(p.name)}
-            data-cast="" className="group flex w-28 min-w-0 shrink-0 flex-col overflow-hidden rounded-xl bg-white/[.055] pb-3 text-left md:w-full">
-            <div className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-lg bg-white/10 text-lg font-semibold text-white/60 group-enabled:group-hover:ring-2 group-enabled:group-hover:ring-white">
-              {p.photo ? <Img src={p.photo} alt="" className="h-full w-full object-cover" /> : initials(p.name)}
-            </div>
-            <div className="mt-2 px-2 line-clamp-2 text-xs font-medium leading-tight">{p.name}</div>
-            {p.role && <div className="mt-0.5 px-2 line-clamp-2 text-[11px] leading-tight text-white/50">{p.role}</div>}
-          </button>
-        ))}
-      </div>
-    </section>
+    </article>
   );
 }
 

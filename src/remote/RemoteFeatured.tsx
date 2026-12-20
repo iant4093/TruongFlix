@@ -62,7 +62,7 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
   const slide = slides[index % count];
   const { title, local } = slide;
   const key = local?.key ?? title.kind + ':' + title.id;
-  return <section ref={root} aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero tf-remote-hero lg:-mt-[4.25rem]">
+  return <section ref={root} aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero tf-remote-hero">
     <img key={key} alt="" src={title.backdrop || title.poster || undefined} srcSet={backdropSrcSet(title.backdrop)} sizes="100vw" fetchPriority="high"
         className="nf-fade absolute inset-0 h-full w-full object-cover object-[center_25%]" />
     <div className="absolute inset-0 bg-gradient-to-r from-black/70 via-black/15 to-transparent max-lg:hidden" />

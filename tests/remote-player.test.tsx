@@ -183,7 +183,12 @@ it('keeps the requested resume point when changing quality before the first fram
     target={{ type: 'movie', id: 1, label: 'Movie', resume: 540 }}
     onExit={vi.fn()} onPlay={vi.fn()}
   />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Quality' }));
+  const quality = await screen.findByRole('button', { name: 'Quality' });
+  expect(quality.textContent).toBe('');
+  expect(quality.title).toContain('Original');
+  fireEvent.click(quality);
+  expect(quality.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('Original')).toBeTruthy();
   fireEvent.click(await screen.findByText('720p'));
   await vi.waitFor(() => expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')).toHaveLength(2));
   expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')[1][1]?.body).toMatchObject({ start: 540 });

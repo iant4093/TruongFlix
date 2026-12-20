@@ -15,7 +15,7 @@ import { Cover, PlayPauseIcon, RoundButton, Scrubber, VolumeSlider } from './ui'
 import { errorMessage } from '../../lib/errors';
 
 /** Wide enough for artwork and lyrics side by side. */
-function useWide() {
+export function useWide() {
   const query = '(min-width: 900px)';
   const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(query).matches);
   useEffect(() => {

@@ -294,7 +294,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             >
               {item.myList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
             </button>
-            {canFollow && !!item.tmdbId && <FollowButton client={localFollowing} item={{...item,id:item.tmdbId}} />}
+            {canFollow && !!item.tmdbId && <FollowButton owned client={localFollowing} item={{...item,id:item.tmdbId}} />}
             {item.tmdbId != null && item.tmdbId > 0 && <TasteButtons item={libraryTitle(item)} compact />}
             {target && !blockingDownload && (
               <button

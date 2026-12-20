@@ -1,3 +1,4 @@
+import Navigation from '../src/components/layout/Navigation';
 import { useState } from 'react';
 import Library, { defaultView } from '../src/remote/RemoteLibrary';
 import { useSaved } from '../src/remote/RemoteSaved';
@@ -134,7 +135,7 @@ it('keeps Library browsing within its media type and filters the full grid with 
   function Movies() {
     const [view, change] = useState(defaultView);
     return <Library lib={{ all, featured: show, rows: [{ title: 'Recently Added', items: all }] }} tab="movies"
-      who={{ id: 1 }} view={view} change={change} open={open} play={vi.fn()} switchTab={vi.fn()} onListChange={vi.fn()} />;
+      who={{ id: 1 }} view={view} change={change} open={open} play={vi.fn()} onListChange={vi.fn()} />;
   }
   render(<Movies />);
   expect(screen.getByRole('heading', { name: 'Blue' })).toBeTruthy();
@@ -146,4 +147,29 @@ it('keeps Library browsing within its media type and filters the full grid with 
   expect(screen.queryByLabelText('Blue')).toBeNull();
   fireEvent.click(screen.getByLabelText('Yellow'));
   expect(open).toHaveBeenCalledWith('movie-2');
+});
+
+it('switches media scopes without carrying the old Movies highlight over to Library', () => {
+  const props = { unrestricted: true, kind: 'movie' as const, setKind: vi.fn(), search: '', setSearch: vi.fn(),
+    setView: vi.fn(), returnHome: vi.fn(), children: null };
+  const { rerender } = render(<Navigation {...props} view="browse" />);
+  const button = (name: string) => screen.getByRole('button', { name });
+  const movies = button('Movies');
+  expect(movies.getAttribute('aria-current')).toBe('page');
+  fireEvent.click(button('Music'));
+  expect(props.setKind).toHaveBeenCalledWith('music');
+  expect(button('Live TV')).toBeTruthy();
+  const library = button('Library');
+  fireEvent.click(library);
+  expect(props.setView).toHaveBeenCalledWith('home');
+  rerender(<Navigation {...props} view="home" />);
+  expect(button('Library')).toBe(library);
+  expect(button('Overview').getAttribute('aria-current')).toBe('page');
+  expect(button('Movies')).not.toBe(movies);
+  expect(button('Movies').hasAttribute('aria-current')).toBe(false);
+  expect(screen.queryByText('Live TV')).toBeNull();
+  fireEvent.click(button('Music'));
+  expect(props.setView).toHaveBeenCalledWith('music');
+  rerender(<Navigation {...props} view="mylist" />);
+  expect(screen.queryByText('Movies')).toBeNull();
 });

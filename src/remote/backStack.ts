@@ -27,9 +27,16 @@ export function useBackToClose(shown: boolean, close: () => void) {
   useEffect(() => {
     if (!shown) return;
     const entry = { close: () => latest.current() };
-    open.push(entry);
-    history.pushState({ tf: 'overlay' }, '');
+    // A dialog can mount and immediately unmount in the same React commit.
+    // Don't push a phantom entry and send an asynchronous Back into its replacement.
+    let mounted = true;
+    queueMicrotask(() => {
+      if (!mounted) return;
+      open.push(entry);
+      history.pushState({ tf: 'overlay' }, '');
+    });
     return () => {
+      mounted = false;
       const i = open.indexOf(entry);
       if (i < 0) return; // closed by Back: its entry is already gone
       open.splice(i, 1);

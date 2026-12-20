@@ -4,6 +4,8 @@ export type Quality = 'Auto' | '1080p' | '4K';
 export type Title = { kind: 'movie' | 'tv'; id: number; title: string; year: number | null; poster: string | null };
 export type Slot = { season: number; episode: number; date: string; at: number; name: string };
 export type Rule = Title & {
+  homeRelease?: string | null;
+  ended?: boolean;
   approved?: boolean;
   owner: number;
   since: string;
@@ -91,8 +93,13 @@ export type Action = {
   future?: boolean;
   backfill?: boolean;
 };
+// Presentation data is computed from current transfers and is never persisted as a rule.
+export type FollowedTitle = Rule & {
+  skipped?: number;
+  transfers?: { name: string; percent: number; state: 'Downloading' | 'Paused' | 'Needs attention' | 'Verifying' }[];
+};
 export type Following = {
-  rules: Rule[];
+  rules: FollowedTitle[];
   requests: (Rule & { requester?: string })[];
   can: Title['kind'][];
   approvals: boolean;
