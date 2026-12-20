@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Users } from 'lucide-react';
 import { api } from './api';
 import { errorMessage } from '../lib/errors';
 import type { RemotePlayable, RemoteProfile } from './types';
 import { PARTY_MEMBERSHIP_ENDED, type TogetherRoomSummary, type TogetherState, type TogetherTitle } from './together';
 import { TogetherClient, type TogetherTransport } from './togetherClient';
-import { TogetherPanel, TogetherToasts } from './TogetherPanel';
+import { TogetherButton, TogetherPanel, TogetherToasts } from './TogetherPanel';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
 
@@ -220,19 +219,9 @@ export default function WatchTogether({
     });
   const join = (code: string) => run(() => api<TogetherState>('/together/join', { body: { ...base(), code } }));
 
-  const count = state?.members.length ?? 0;
-
   return (
     <div className="relative" onClick={(e) => e.stopPropagation()}>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        aria-label={state ? `Watch together: ${count} watching` : 'Watch together'}
-        title="Watch together"
-        className={`flex items-center gap-1.5 rounded-full p-1.5 hover:bg-white/10 ${state ? 'bg-white/15 px-3' : ''}`}
-      >
-        <Users className="h-6 w-6" />
-        {state && <span className="text-sm font-semibold tabular-nums">{count}</span>}
-      </button>
+      <TogetherButton active={open} count={state?.members.length} onClick={() => setOpen((o) => !o)} />
       {open && host && createPortal(
         // In the player root (not the auto-hiding chrome) so it stays put while typing, and in full screen.
         <div className="absolute right-3 top-[calc(max(1rem,env(safe-area-inset-top))+3.5rem)] z-40" onClick={(e) => e.stopPropagation()}>

@@ -18,6 +18,7 @@ import { movie } from './fixtures';
 import GameBillboard from '../src/games/components/GameBillboard';
 import { GamePoster } from '../src/games/components/GamePoster';
 import FeaturedControls from '../src/components/home/FeaturedControls';
+import { TogetherButton } from '../src/remote/TogetherPanel';
 import '../src/index.css';
 
 // Exercise actual layout and composited artwork. DOM-only tests cannot detect
@@ -199,6 +200,20 @@ try {
   if (!document.activeElement?.closest('[data-music-side]')) throw Error('Queue is unreachable');
   arrow('Escape');
   check('Playing Next');
+  for (const desktop of [true, false]) {
+    let diameter = 0;
+    for (const count of [undefined, 2, 10]) {
+      flushSync(() => root.render(<TogetherButton desktop={desktop} active={false} count={count} onClick={() => {}} />));
+      const party = document.querySelector<HTMLButtonElement>('button[title="Watch together"]')!;
+      const { width, height } = party.getBoundingClientRect();
+      const icon = party.querySelector('svg')!.getBoundingClientRect();
+      diameter ||= width;
+      const style = getComputedStyle(party);
+      if (width !== height || width !== diameter || parseFloat(style.borderRadius) < width / 2 || style.boxShadow === 'none')
+        throw Error('Watch together lost its fixed circular surface');
+      if (!icon.width || icon.width > width * 0.65) throw Error('Watch together icon padding');
+    }
+  }
   flushSync(() => root.render(<div className="space-y-8">
     <section>Search results</section>
     <CatalogDialog active title="Search match" onClose={() => {}}>

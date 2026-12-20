@@ -2,6 +2,32 @@ import { useEffect, useState } from 'react';
 import { Crown, Loader2, LogOut, RefreshCw, Users, X } from 'lucide-react';
 import { memberLabel, type TogetherRoomSummary, type TogetherState } from './together';
 
+/** Keep the control circular even when the party size changes. */
+export function TogetherButton({ desktop, active, count, onClick }: {
+  desktop?: boolean;
+  active: boolean;
+  count?: number;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title="Watch together"
+      aria-label={count == null ? 'Watch together' : `Watch together: ${count} watching`}
+      aria-expanded={active}
+      onClick={onClick}
+      className={`nf-glass relative shrink-0 ${desktop ? 'size-12' : 'size-10'} ${active ? 'bg-white/20' : ''}`}
+    >
+      <Users className={desktop ? 'size-7' : 'size-6'} />
+      {count != null && (
+        <span aria-hidden="true" className="absolute -right-1 -top-1 grid h-[1.125rem] min-w-[1.125rem] place-items-center rounded-full bg-nf-red px-1 text-xs font-semibold leading-none tabular-nums ring-2 ring-black/70">
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
 /** The "Watch together" popover, shared by the browser player and the desktop player. */
 export function TogetherPanel({
   desktop = false,

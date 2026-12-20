@@ -1,18 +1,9 @@
-import { Users } from 'lucide-react';
-import { TogetherPanel } from '../../remote/TogetherPanel';
+import { TogetherButton, TogetherPanel } from '../../remote/TogetherPanel';
 import { createParty, joinParty, leaveParty, refreshParties, setPartyWait, useDesktopParty } from '../../services/watchpartyDesktop';
 
 export default function WatchTogetherButton({ active, onClick }: { active: boolean; onClick: () => void }) {
-  const state = useDesktopParty(s => s.state);
-  const count = state?.members.length ?? 0;
-  return (
-    <button type="button" aria-expanded={active} onClick={onClick}
-      aria-label={state ? `Watch together: ${count} watching` : 'Watch together'} title="Watch together"
-      className={`flex h-12 items-center justify-center gap-1.5 rounded-full text-white transition-transform duration-150 hover:scale-125 ${active ? 'scale-110' : ''} ${state ? 'bg-white/15 px-3' : 'w-12'}`}>
-      <Users className="h-8 w-8" />
-      {state && <span className="text-base font-semibold tabular-nums">{count}</span>}
-    </button>
-  );
+  const count = useDesktopParty(s => s.state?.members.length);
+  return <TogetherButton desktop active={active} count={count} onClick={onClick} />;
 }
 
 export function WatchTogetherMenu({ onClose }: { onClose: () => void }) {

@@ -199,6 +199,10 @@ it('replaces Watch together with another menu and dismisses menus on the bottom 
   const party = screen.getByRole('button', { name: 'Watch together' });
   fireEvent.click(party);
   expect(screen.getByRole('dialog', { name: 'Watch together' })).toBeTruthy();
+  fireEvent.click(party.querySelector('svg')!);
+  expect(party.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(party);
+  expect(party.getAttribute('aria-expanded')).toBe('true');
   const speed = screen.getByRole('button', { name: 'Playback speed' });
   fireEvent.click(speed);
   expect(speed.getAttribute('aria-expanded')).toBe('true');

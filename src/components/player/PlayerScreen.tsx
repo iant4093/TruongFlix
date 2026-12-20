@@ -234,7 +234,7 @@ function ControlButton({ label, onClick, children, active }: { label: string; on
         noteUserActivity();
         onClick();
       }}
-      className={`nf-glass h-12 w-12 shrink-0 ${
+      className={`nf-glass size-12 shrink-0 ${
         active ? 'bg-white/20' : ''
       }`}
     >
@@ -390,7 +390,7 @@ function VolumeControl({ volume, muted }: { volume: number; muted: boolean }) {
         if (muted && next > 0) void playerSet('mute', 'no');
       }}>
       <ControlButton label={muted ? playerControlTitles.unmute : playerControlTitles.mute} onClick={() => void playerCommand('cycle', 'mute')}>
-        <Icon className="h-8 w-8" />
+        <Icon className="size-7" />
       </ControlButton>
       <AnimatePresence>
         {open && (
@@ -1312,7 +1312,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         {/* Top bar */}
         <div data-controls="" className={`absolute inset-x-0 top-0 flex items-center justify-between px-6 pt-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}>
           <ControlButton label="Back to browse (Esc)" onClick={() => void closeBuiltin()}>
-            <ArrowLeft className="h-9 w-9" />
+            <ArrowLeft className="size-8" />
           </ControlButton>
           <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
             {sleepTimer && (
@@ -1334,7 +1334,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               onClick={() => useLibraryStore.getState().setCastPicker({ target: session.target, start: time })}
               title="Cast to a TV"
               aria-label="Cast to a TV"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 hover:bg-white/10 hover:text-white"
+              className="nf-glass size-9 text-white/80 hover:text-white"
             >
               <Cast className="h-5 w-5" />
             </button>
@@ -1355,7 +1355,8 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         <div
           data-controls=""
           onClickCapture={event => {
-            if (panel && !(event.target as Element).closest('[data-player-menu]')) setPanel(null);
+            // Menu triggers handle their own toggle. Closing in capture can reopen them on click.
+            if (panel && !(event.target as Element).closest('[data-player-menu], button[aria-expanded]')) setPanel(null);
           }}
           className={`absolute inset-x-0 bottom-0 px-6 pb-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}
           onMouseEnter={() => (overControls.current = true)}
@@ -1373,13 +1374,13 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
           <div className="flex items-center">
             <div className="flex items-center gap-4">
               <ControlButton label={state?.paused ? playerControlTitles.play : playerControlTitles.pause} onClick={togglePause}>
-                {state?.paused ? <Play className="h-9 w-9 fill-white" strokeWidth={0} /> : <Pause className="h-9 w-9 fill-white" strokeWidth={0} />}
+                {state?.paused ? <Play className="size-8 fill-white" strokeWidth={0} /> : <Pause className="size-8 fill-white" strokeWidth={0} />}
               </ControlButton>
               <ControlButton label={playerControlTitles.rewind} onClick={() => seekBy(-10)}>
-                <span className="h-9 w-9"><SkipTen /></span>
+                <span className="size-8"><SkipTen /></span>
               </ControlButton>
               <ControlButton label={playerControlTitles.forward} onClick={() => seekBy(10)}>
-                <span className="h-9 w-9"><SkipTen forward /></span>
+                <span className="size-8"><SkipTen forward /></span>
               </ControlButton>
               <VolumeControl volume={state?.volume ?? 100} muted={!!state?.muted} />
             </div>
@@ -1397,27 +1398,27 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
             <div className="relative flex items-center gap-4">
               {session.next && (
                 <ControlButton label={`Next episode: ${session.nextLabel}`} onClick={() => void playBuiltin(session.next!)}>
-                  <SkipForward className="h-8 w-8 fill-white" />
+                  <SkipForward className="size-7 fill-white" />
                 </ControlButton>
               )}
               <ControlButton label={playerControlTitles.tracks} onClick={() => setPanel(panel === 'tracks' ? null : 'tracks')} active={panel === 'tracks'}>
-                <MessageSquareText className="h-8 w-8" />
+                <MessageSquareText className="size-7" />
               </ControlButton>
               <ControlButton label="Playback speed" onClick={() => setPanel(panel === 'speed' ? null : 'speed')} active={panel === 'speed'}>
-                <Gauge className="h-8 w-8" />
+                <Gauge className="size-7" />
               </ControlButton>
               <ControlButton label="Chapters & skip markers (C)" onClick={() => setPanel(panel === 'chapters' ? null : 'chapters')} active={panel === 'chapters'}>
-                <ListVideo className="h-8 w-8" />
+                <ListVideo className="size-7" />
               </ControlButton>
               <WatchTogetherButton active={panel === 'party'} onClick={() => setPanel(panel === 'party' ? null : 'party')} />
               <ControlButton label="Sleep timer" onClick={() => setPanel(panel === 'sleep' ? null : 'sleep')} active={panel === 'sleep'}>
-                <Timer className={`h-8 w-8 ${sleepTimer ? 'text-nf-red' : ''}`} />
+                <Timer className={`size-7 ${sleepTimer ? 'text-nf-red' : ''}`} />
               </ControlButton>
               <ControlButton label="Mini player (I) — keep browsing while you watch" onClick={() => void enterMini()}>
-                <PictureInPicture2 className="h-8 w-8" />
+                <PictureInPicture2 className="size-7" />
               </ControlButton>
               <ControlButton label={fullscreen ? playerControlTitles.exitFullscreen : playerControlTitles.fullscreen} onClick={() => void toggleFullscreen().then(setFullscreen)}>
-                {fullscreen ? <Minimize className="h-8 w-8" /> : <Maximize className="h-8 w-8" />}
+                {fullscreen ? <Minimize className="size-7" /> : <Maximize className="size-7" />}
               </ControlButton>
 
               <AnimatePresence>
