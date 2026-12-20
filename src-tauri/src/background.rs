@@ -157,6 +157,17 @@ pub fn status_lines(a: &Activity) -> [String; 3] {
     [torrents, soulseek, server]
 }
 
+#[tauri::command]
+pub fn login_start(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if let Some(on) = enabled {
+        let result = if on { manager.enable() } else { manager.disable() };
+        result.map_err(|e| e.to_string())?;
+    }
+    manager.is_enabled().map_err(|e| e.to_string())
+}
+
 /// Turns keeping TruongFlix running in the background on or off (the app sends its setting at
 /// startup and whenever it changes).
 #[tauri::command]
@@ -168,6 +179,10 @@ pub fn background_mode_set(app: AppHandle, enabled: bool) -> Result<(), String> 
         if !ENABLED.swap(true, Ordering::SeqCst) {
             nap::prevent(true);
             start_refresh();
+            static FIRST: AtomicBool = AtomicBool::new(true);
+            if FIRST.swap(false, Ordering::SeqCst) && std::env::args_os().any(|s| s == "--background") {
+                hide_main(&app);
+            }
         }
     } else {
         ENABLED.store(false, Ordering::SeqCst);

@@ -194,6 +194,8 @@ pub struct StreamChapter {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamProbe {
+    pub width: u64,
+    pub height: u64,
     pub duration: f64,
     pub fps: f64,
     colour: Option<crate::media::FrameColour>,
@@ -1051,7 +1053,7 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
         return (503, r#"{"error":"TruongFlix isn't ready"}"#.into());
     }
     let timeout = match req.path.as_str() {
-        "/api/play" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
+        "/api/play" | "/api/play/next" | "/api/catalog/stream" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
         _ => API_TIMEOUT,
     };
     match tokio::time::timeout(timeout, rx).await {
@@ -1814,9 +1816,13 @@ fn probe_cached(path: &Path) -> Result<StreamProbe, String> {
         .iter()
         .map(|c| StreamChapter { title: probe_str(c, "title").unwrap_or_default(), time: c["time"].as_f64().unwrap_or(0.0) })
         .collect();
+    let dimension = |param: &str, field: &str| core.get(param).and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| video.and_then(|v| v[field].as_u64())).unwrap_or(0);
+    let width = dimension("video-params/w", "demux-w");
+    let height = dimension("video-params/h", "demux-h");
     drop(core);
 
-    let probe = StreamProbe { duration, fps, colour, audio, subs, chapters };
+    let probe = StreamProbe { width, height, duration, fps, colour, audio, subs, chapters };
     let mut cache = cache.lock().unwrap();
     cache.retain(|_, (at, _)| at.elapsed() < PROBE_TTL);
     while cache.len() >= PROBE_CACHE_MAX {
@@ -2451,7 +2457,7 @@ fn run_encode(
 #[tauri::command]
 pub async fn stream_probe(path: String) -> Result<StreamProbe, String> {
     let p = PathBuf::from(&path);
-    if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
+    if !crate::torrent::is_stream_handle(&path) && !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("File not found: {path}"));
     }
     tauri::async_runtime::spawn_blocking(move || probe_file(&p))
@@ -2504,7 +2510,11 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
     ensure_server(0).await?;
     let s = shared()?;
     let p = PathBuf::from(&path);
-    if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
+    if crate::torrent::is_stream_handle(&path) {
+        if options.format != "hls" || owner.is_none() {
+            return Err("This stream requires a browser playback session".into());
+        }
+    } else if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("File not found: {path}"));
     }
     let hls = if matches!(options.format.as_str(), "hls" | "mp4" | "ts") {

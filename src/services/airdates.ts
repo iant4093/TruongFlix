@@ -72,6 +72,7 @@ export interface ScheduleEpisode {
   episode: number;
   name: string;
   date: string;
+  instant?: number;
 }
 
 export interface AirSchedule {
@@ -86,7 +87,7 @@ export function buildSchedule(raw: TvmazeEpisode[]): AirSchedule {
   for (const e of raw) {
     const date = tvmazeLocalDate(e);
     if (e.number == null || !date || !(e.season > 0)) continue;
-    episodes.push({ season: e.season, episode: e.number, name: e.name ?? '', date });
+    episodes.push({ season: e.season, episode: e.number, name: e.name ?? '', date, ...(e.airstamp && Number.isFinite(Date.parse(e.airstamp)) ? { instant: Date.parse(e.airstamp) } : {}) });
   }
   return { episodes, byKey: new Map(episodes.map((e) => [key(e.season, e.episode), e])) };
 }
@@ -96,7 +97,8 @@ export function mergeSeasonAirDates<T extends { episode_number: number; air_date
   if (!schedule) return episodes;
   return episodes.map((e) => {
     const air_date = earliestAirDate(e.air_date, schedule.byKey.get(key(season, e.episode_number))?.date);
-    return air_date === e.air_date ? e : { ...e, air_date };
+    const airing = schedule.byKey.get(key(season, e.episode_number));
+    return { ...e, air_date, ...(airing?.instant && airing.date === air_date ? { airTime: airing.instant } : {}) };
   });
 }
 

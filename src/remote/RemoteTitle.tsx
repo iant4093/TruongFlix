@@ -1,3 +1,5 @@
+import { useRemoteFollowing } from './following';
+import { FollowButton } from '../components/common/Following';
 import { TitleFacts } from '../components/common/TitleSummary';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Monitor, Play, Star } from 'lucide-react';
@@ -44,6 +46,7 @@ export default function TitlePage({
   searchPerson?: (name: string) => void;
   onListChange: (item: RemoteItem, added: boolean) => void;
 }) {
+  const follow = useRemoteFollowing(who);
   const [data, setData] = useState<RemoteTitle | null>(null);
   const [error, setError] = useState('');
   const [season, setSeason] = useState<number | null>(null);
@@ -143,6 +146,7 @@ export default function TitlePage({
                 <span className="truncate">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
               </button>
               <div className="flex flex-wrap items-center gap-2">
+                {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton client={follow} item={{...item,id:item.tmdbId}} />}
                 <MyListButton who={who} item={item} onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
                   <DownloadButton compact who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />

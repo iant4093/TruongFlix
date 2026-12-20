@@ -230,3 +230,31 @@ it('clears the remote immediately after a successful stop, ignoring a stale poll
   await act(async () => finish(np));
   expect(result.current.np).toBeNull();
 });
+
+it.each([0,1])('prepares the next episode and respects the unattended limit of %i', async askAfter => {
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
+  const next = {id:3,label:'Episode three'};
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token:'episode',url:'/episode.mp4',offset:0,duration:1200,title:'Episode two',start:0,
+    chapters:[],audioTracks:[],subTracks:[],qualities:[],segments:[],askAfter,
+  } : path === '/play/next' ? {ready:next} : {});
+  const onPlay = vi.fn();
+  const {container} = render(<RemotePlayer
+    who={{id:1,profile:{id:1,name:'Home',color:'red',maturity:'all',locked:false}}}
+    target={{type:'episode',id:2,label:'Episode two',resume:0,sourceQuality:'4K'}}
+    onExit={vi.fn()} onPlay={onPlay} />);
+  const video = container.querySelector('video')!;
+  await screen.findByText('Episode two');
+  video.currentTime = 880;
+  fireEvent.timeUpdate(video);
+  await screen.findByTitle('Next: Episode three');
+  expect(api).toHaveBeenCalledWith('/play/next',expect.objectContaining({body:expect.objectContaining({token:'episode',quality:'4K'})}));
+  expect(onPlay).not.toHaveBeenCalled();
+  fireEvent.ended(video);
+  if (askAfter) {
+    expect(await screen.findByText('Are you still watching?')).toBeTruthy();
+    expect(onPlay).not.toHaveBeenCalled();
+  } else {
+    expect(onPlay).toHaveBeenCalledExactlyOnceWith({...next,type:'episode',resume:-1,streak:1,sourceQuality:'4K'});
+  }
+});

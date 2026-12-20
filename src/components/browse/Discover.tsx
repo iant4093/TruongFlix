@@ -1,3 +1,5 @@
+import { ListSections } from '../common/Following';
+import { localFollowing, asSearch } from '../../services/automation';
 import type { TorrentMode } from '../../types/media';
 import { titleMatches } from '../../lib/titleMatches';
 import { useScoreFilter } from '../../hooks/usePublicScores';
@@ -63,12 +65,18 @@ function BrowseCatalog({ profileId }: { profileId: number }) {
   if (view === 'mylist') return <section className="pt-24">
     <div className="flex flex-wrap items-center justify-between gap-4 px-[4%]">
       <h1 className="text-3xl font-bold tracking-tight">My List</h1>
+    </div>
+    <div className="mt-6 px-[4%]">
+    <ListSections client={localFollowing} open={r => useLibraryStore.getState().openBrowseEntry({item: asSearch(r)})}>
       <BrowseTabs<ListFilter> ariaLabel="Filter My List" value={filter} onChange={setFilter} options={[
         { value: 'all', label: 'All titles' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' },
         { value: 'local', label: 'In Library' }, { value: 'music', label: 'Albums' },
       ]} />
+      <div className="-mx-[4.35%]">
+        {filter === 'music' ? <MusicBrowse savedOnly /> : <VideoCatalog profileId={profileId} kind="movie" listFilter={filter} />}
+      </div>
+    </ListSections>
     </div>
-    {filter === 'music' ? <MusicBrowse savedOnly /> : <VideoCatalog profileId={profileId} kind="movie" listFilter={filter} />}
   </section>;
   const page = <motion.div key={kind} className="tf-section">
     {kind === 'music' ? <MusicBrowse /> : <VideoCatalog profileId={profileId} kind={kind} />}

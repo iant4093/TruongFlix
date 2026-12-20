@@ -680,6 +680,7 @@ export async function getSettings(): Promise<Settings> {
     audio_passthrough: map.audio_passthrough === 'true',
     audio_delays: parseObject<Record<string, number>>(map.audio_delays),
     pause_on_lock: map.pause_on_lock !== 'false',
+    automation: map.automation ?? '',
     keep_running_in_background: map.keep_running_in_background === 'true',
     omdb_api_key: map.omdb_api_key ?? '',
     network_shares: parseObject<Record<string, ShareInfo>>(map.network_shares),
@@ -1301,6 +1302,7 @@ export async function upsertSeries(meta: SeriesMetadata, folderPath: string | nu
 }
 
 export interface EpisodeMetadata {
+  airTime?: number;
   tmdb_episode_id: number | null;
   season_number: number;
   episode_number: number;
@@ -1410,6 +1412,13 @@ export async function lastWatchedAt(profileId: number, type: 'movie' | 'episode'
 export async function mediaIdByPath(table: 'movies' | 'episodes', filePath: string): Promise<number | null> {
   const rows = await select<{ id: number }[]>(`SELECT id FROM ${table} WHERE file_path = $1`, [filePath]);
   return rows[0]?.id ?? null;
+}
+
+export async function allProfilesWatchedEpisode(id: number, before: string) {
+  const [row] = await select<{ pending: number }[]>(`SELECT COUNT(*) AS pending FROM profiles p
+    WHERE NOT EXISTS (SELECT 1 FROM profile_state s WHERE s.profile_id = p.id AND s.media_type = 'episode'
+      AND s.media_id = $1 AND s.watched = 1 AND datetime(s.last_watched_at) <= datetime($2))`, [id, before]);
+  return row?.pending === 0;
 }
 
 /**

@@ -212,3 +212,19 @@ it('replaces Watch together with another menu and dismisses menus on the bottom 
   expect(speed.getAttribute('aria-expanded')).toBe('false');
   expect(playerCommand).not.toHaveBeenCalledWith('cycle', 'pause');
 });
+
+it('hands off once when a local episode becomes available during playback', async () => {
+  const episodes = [1,2].map(id => ({...movie,id,series_id:7,season_number:1,episode_number:id,file_path:'/show/'+id}));
+  useLibraryStore.setState({
+    activeProfile: {id:1,maturity:'all'} as never, episodes:episodes as never, episodesBySeries:new Map([[7,episodes]]) as never,
+    series:[{id:7,tmdb_id:55}] as never,
+    playerMini:false, playerSession:{...session,target:{...session.target,type:'episode',filePath:'/show/1'}},
+    playerState:{loaded:true,eof:false,time:80,duration:100} as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  await act(async()=>{ await vi.advanceTimersByTimeAsync(50); });
+  expect(useLibraryStore.getState().playerSession?.next?.id).toBe(2);
+  expect(autoAdvance).not.toHaveBeenCalled();
+  act(()=>useLibraryStore.setState({playerState:{loaded:true,eof:true,time:100,duration:100} as BuiltinPlayerState}));
+  expect(autoAdvance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({id:2,type:'episode'}));
+});

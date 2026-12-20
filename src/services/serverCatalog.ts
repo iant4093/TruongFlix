@@ -14,6 +14,7 @@ type RequestState = {
   profile: number; session: string; id: string; abort: AbortController;
   message: string; done: boolean; confirm?: (accept: boolean) => void;
 };
+const openings = new Map<string, { id: string; profile: number; controller: AbortController }>();
 let pending: RequestState | undefined;
 
 function jobView(job: RequestState) {
@@ -24,6 +25,10 @@ function jobView(job: RequestState) {
 }
 
 export function revokeCatalogRequest(filter: { session?: string; profile?: number }) {
+  for (const [session, job] of openings) {
+    if ((filter.session == null || session === filter.session) && (filter.profile == null || job.profile === filter.profile))
+      job.controller.abort();
+  }
   if (!pending || (filter.session != null && pending.session !== filter.session)
     || (filter.profile != null && pending.profile !== filter.profile)) return;
   pending.abort.abort();
@@ -37,10 +42,43 @@ function positive(value: unknown) {
 }
 
 export async function serverCatalog(caller: Caller, profileFor: () => Profile, method: string, path: string, input: Record<string, unknown>) {
+  if (method !== 'POST' || !['/catalog/stream','/catalog/stream/cancel'].includes(path))
+    return catalogAction(caller, profileFor, method, path, input);
+  const profile = profileFor();
+  const id = input.request;
+  if (typeof id !== 'string' || !id || id.length > 80) throw new ApiError(400,'Invalid stream request');
+  const current = openings.get(caller.session);
+  if (path.endsWith('/cancel')) {
+    if (current?.id === id && current.profile === profile.id) current.controller.abort();
+    return { ok:true };
+  }
+  current?.controller.abort();
+  const controller = new AbortController();
+  const job = {id, profile:profile.id, controller};
+  openings.set(caller.session,job);
+  try {
+    return await catalogAction(caller, () => {
+      if (controller.signal.aborted) throw new ApiError(409,'Cancelled');
+      return profileFor();
+    },method,path,input,controller.signal);
+  } finally {
+    if (openings.get(caller.session) === job) openings.delete(caller.session);
+  }
+}
+
+async function catalogAction(caller: Caller, profileFor: () => Profile, method: string, path: string,
+  input: Record<string, unknown>, signal?: AbortSignal) {
   const profile = profileFor();
   if (profile.maturity !== 'all') throw new ApiError(403, 'Catalog unavailable for this profile');
   const state = useLibraryStore.getState();
   const session = caller.session;
+  if (path === '/catalog/following' && (method === 'GET' || method === 'POST')) {
+    rateLimit(caller, 'following', 60, 60000);
+    const { following } = await import('./automation');
+    try {
+      return await following(profileFor, method === 'POST' ? input.change as import('../lib/following').Action : undefined, true);
+    } catch { throw new ApiError(403, 'Could not update Following. Check your permissions and try again.'); }
+  }
   if (path === '/catalog/status' && method === 'GET') {
     rateLimit(caller, 'catalog-status', 90, 60000);
     const job = pending?.session === session && pending.profile === profile.id ? pending : null;
@@ -89,7 +127,7 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
       ...i, logo: cachedLogo(i.kind + ':' + i.id)?.logo ?? null,
     })) };
   }
-  if (!(method === 'POST' && path === '/catalog/request') && !(method === 'GET' && path === '/catalog/title')) throw new ApiError(404, 'Unknown action');
+  if (!(method === 'POST' && (path === '/catalog/request' || path === '/catalog/stream')) && !(method === 'GET' && path === '/catalog/title')) throw new ApiError(404, 'Unknown action');
   if (method === 'POST') {
     if (!allowed || !enabled) throw new ApiError(403, 'Downloads are disabled for this profile');
     if (!sourceUrl) throw new ApiError(409, 'Set up a source on the server first');
@@ -101,7 +139,7 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
   const season = kind === 'tv' ? positive(input.season ?? detail.seasons[0]?.number ?? 1) : 0;
   const data = season && detail.seasons.some(s => s.number === season) ? await getCatalogSeason(detail, season) : null;
   const today = localDateKey();
-  const episodes = data?.episodes.filter(e => e.air_date && e.air_date <= today) ?? [];
+  const episodes = data?.episodes.filter(e => e.air_date && (e.airTime != null ? e.airTime <= Date.now() : e.air_date <= today)) ?? [];
   if (method === 'GET') return { detail, season, episodes, allowed, enabled, configured: !!sourceUrl };
   if (!detail.imdbId || (kind === 'movie' && (!detail.releaseDate || detail.releaseDate > today))) throw new ApiError(409, 'This title is unavailable');
   const quality = input.quality;
@@ -110,6 +148,26 @@ export async function serverCatalog(caller: Caller, profileFor: () => Profile, m
   if (season && !episodes.some(e => e.episode_number === episode)) throw new ApiError(409, 'Choose an aired episode');
   const target: BrowseTarget = { title: detail.title, year: detail.year, imdbId: detail.imdbId, quality,
     ...(season ? { kind: 'episode', season, episode } : { kind: 'movie' }) };
+  if (path === '/catalog/stream') {
+    const { acquire, copies } = await import('./automation');
+    const authorize = () => {
+      const live = profileFor();
+      if (live.id !== profile.id || !canDownload(live,kind) || !useLibraryStore.getState().settings.remote_downloads)
+        throw new ApiError(403,'Access changed');
+      return live.id;
+    };
+    const slot = {season,episode};
+    const playable = () => copies(detail,slot).find(row => !useLibraryStore.getState().blockedDownloads.has(row.file_path));
+    authorize();
+    if (!playable() && !copies(detail,slot).length) {
+      try { await acquire(detail,slot,quality,true,authorize,{signal}); }
+      catch { if (!playable()) throw new ApiError(409,'Couldn’t start a stream. Try another quality or check Downloads.'); }
+    }
+    authorize();
+    const row = playable();
+    if (!row) throw new ApiError(409,'Waiting for this episode to finish downloading.');
+    return { type:kind === 'movie' ? 'movie' : 'episode', id:row.id, label:detail.title, resume:-1, sourceQuality:quality };
+  }
   if (pending && !pending.done) throw new ApiError(409, 'The server is checking another selection. Try again shortly.');
   const abort = new AbortController();
   const job: RequestState = {

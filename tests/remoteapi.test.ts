@@ -32,7 +32,8 @@ vi.mock('../src/services/streaming', async (importOriginal) => {
   };
 });
 vi.mock('../src/services/limits', () => ({ limitStatus: vi.fn(async () => ({ blocked: null, remaining: null })), blockedMessage: () => 'It’s bedtime' }));
-vi.mock('../src/services/torrents', () => ({ downloadBlockingPlayback: () => null, stillDownloadingMessage: () => '' }));
+vi.mock('../src/services/torrents', () => ({ torrentForFile: vi.fn(() => null), canStreamTorrent: () => true,
+  resolvePlayablePathOrStream: async () => 'http://127.0.0.1:50000/torrent/private', downloadBlockingPlayback: () => null, stillDownloadingMessage: () => '' }));
 vi.mock('../src/services/player', () => ({
   subtitleOptions: () => [],
   closeBuiltin: vi.fn(async () => {}),
@@ -120,6 +121,22 @@ describe('browser API rules', () => {
       profile: 1, type: 'movie', id: incoming.id, generation,
     })).rejects.toMatchObject({ status: 409 });
     expect(streaming.registerStream).not.toHaveBeenCalled();
+  });
+
+  it('converts an active stream on the host without exposing the private source or letting another phone control it', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const { torrentForFile } = await import('../src/services/torrents');
+    useLibraryStore.setState({incompleteFiles:new Set([family.file_path])});
+    vi.mocked(torrentForFile).mockReturnValueOnce({files:[{included:true,full_path:family.file_path}]} as never);
+    const actual = await vi.importActual<typeof streaming>('../src/services/streaming');
+    vi.mocked(streaming.planStream).mockImplementationOnce(actual.planStream);
+    const result = await remote.route(A,'POST','/play',{}, {profile:1,type:'movie',id:family.id,formats:['mp4:h264:aac']});
+    expect(result).toMatchObject({token:'tok1',mode:'hls'});
+    expect(JSON.stringify(result)).not.toContain('127.0.0.1');
+    expect(streaming.registerStream).toHaveBeenCalledWith('http://127.0.0.1:50000/torrent/private',
+      expect.objectContaining({format:'hls'}),A.session);
+    for (const path of ['/play/next','/play/keep'])
+      await expect(remote.route(B,'POST',path,{}, {profile:1,token:'tok1'})).rejects.toMatchObject({status:403});
   });
 
   it('offers both versions in one episode and resumes the most recently watched copy', async () => {

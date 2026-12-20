@@ -82,7 +82,7 @@ function transferContainsPath(torrent: TorrentItem, path: string) {
 }
 
 /** Asks for confirmation, then moves the files to the trash and removes them from the library. */
-export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
+export async function deleteMedia(target: DeleteTarget, retirement?: { path: string; valid: () => boolean }): Promise<boolean> {
   const store = useLibraryStore.getState();
   const { movies, episodesBySeries, settings, playback, playerSession } = store;
 
@@ -157,7 +157,11 @@ export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
           : 'The episode file and its subtitles';
   const trashMessage = `${what} will be moved to Recently deleted in Settings. You can restore it for ${TRASH_RETENTION_DAYS} days before it’s permanently deleted.`;
   const transferMessage = 'Matching transfers will be canceled and their files permanently deleted, including any other episodes they contain.';
-  const ok = await store.confirm({
+  // Background retention may only move one verified, inactive copy to Recently Deleted.
+  if (retirement && (target.kind === 'tv' || transientTorrents.length || regularRows.length !== 1 ||
+      regularRows[0].file_path !== retirement.path || !rootFor(retirement.path, settings.media_directories) ||
+      matchingTorrents.some(t => t.inSession || t.filePaths.length !== 1) || !retirement.valid())) return false;
+  const ok = retirement || await store.confirm({
     title: `Delete “${label}”?`,
     message: transientTorrents.length
       ? `${transferMessage}${regularRows.length ? '\n\nThe remaining selected files will be moved to Recently deleted.' : ''}`
@@ -204,6 +208,7 @@ export async function deleteMedia(target: DeleteTarget): Promise<boolean> {
       const gMovies = rows.filter((r) => r.type === 'movie').map((r) => r.id);
       const gEpisodes = rows.filter((r) => r.type === 'episode').map((r) => r.id);
       const snapshot = JSON.stringify(await db.snapshotFor(gMovies, gEpisodes, seriesId));
+      if (retirement && !retirement.valid()) return false;
       const res = await invoke<TrashResult>('trash_media', {
         videoPaths: rows.map((r) => r.file_path), root, ...(filesOnly ? { filesOnly: true } : {}),
         journal: { label, kind: target.kind, posterPath: poster, snapshot },

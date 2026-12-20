@@ -425,6 +425,7 @@ export interface InitiateTorrentOptions {
   fallbackTitle: string;
   fallbackYear: number | null;
   playImmediately?: boolean;
+  silent?: boolean;
   abortSignal?: AbortSignal;
   /** Songs for the music library: no TMDB match, and Music is rescanned when it finishes. */
   music?: boolean;
@@ -498,6 +499,7 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
   };
   const { info_hash } = await inspectTorrent(opts.source);
   const existingMode = await db.torrentMode(info_hash);
+  if (opts.silent && existingMode) throw Error('Already transferring');
   if (existingMode === 'download' && add.is_stream) {
     throw new Error('This torrent is already in your downloads. Play it from Downloads or your library.');
   }
@@ -580,7 +582,7 @@ export async function initiateTorrent(opts: InitiateTorrentOptions): Promise<Tor
       autoPlayQueue.set(status.info_hash.toLowerCase(), canAutoPlay);
       store.toast(`Connecting to peers for “${cleanTitleStr}” — playback will start automatically…`, 'info');
     }
-  } else {
+  } else if (!opts.silent) {
     store.toast(
       opts.mode === 'stream'
         ? `Added stream “${cleanTitleStr}” (cached for ${formatHoursLabel(hours ?? 72)})`
@@ -881,15 +883,17 @@ async function moveTorrentFiles(moves: FileMove[]): Promise<{ paths: string[]; f
  * Promotes a temporary `Stream` item into a permanent `Download` in the user's library folder,
  * clearing its expiry countdown and moving completed files out of `stream-cache`.
  */
-export async function keepStreamPermanently(infoHash: string, explicitRoot?: string) {
+export async function keepStreamPermanently(infoHash: string, explicitRoot?: string, authorize?: () => number) {
   const hash = infoHash.toLowerCase();
   const store = useLibraryStore.getState();
   const item = store.torrents.find((t) => t.infoHash === hash);
   if (!item) return;
 
-  if (store.profileGate || !canDownload(store.activeProfile, item.mediaKind ?? 'movie')) return;
+  if (authorize) authorize();
+  else if (store.profileGate || !canDownload(store.activeProfile, item.mediaKind ?? 'movie')) return;
   const destRoot = explicitRoot || pickDestinationFolder(item.mediaKind ?? 'movie', store.settings);
   if (!destRoot) {
+    if (authorize) throw Error('Choose a download folder');
     store.toast('Add a media library folder in Settings first to keep files permanently.', 'error');
     return;
   }
@@ -906,6 +910,7 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
   useLibraryStore.setState({ savingStreams: new Set(store.savingStreams).add(hash) });
   try {
     await pollInFlight?.catch(() => {});
+    authorize?.();
     await db.updateTorrentRecord(hash, {
       mode: 'download',
       cache_hours: null,
@@ -917,9 +922,10 @@ export async function keepStreamPermanently(infoHash: string, explicitRoot?: str
     // The poller owns the move, path updates, retries and any necessary reload.
     publishTorrents(useLibraryStore.getState().torrents.map(t => t.infoHash === hash
       ? { ...t, mode: 'download', cacheHours: null, expiresAt: null, savePath: targetDir } : t));
-    store.toast(`Keeping “${libItem?.title ?? item.name}” in your library`, 'success');
+    if (!authorize) store.toast(`Keeping “${libItem?.title ?? item.name}” in your library`, 'success');
     await pollTorrents().catch(error => console.warn('[torrents] refresh after saving stream', error));
   } catch (error) {
+    if (authorize) throw error;
     store.toast(errorMessage(error), 'error');
   } finally {
     const savingStreams = new Set(useLibraryStore.getState().savingStreams);

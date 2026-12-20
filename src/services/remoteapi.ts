@@ -52,7 +52,7 @@ import { estimateBytes, isQualityLevel, isQualityRes, QUALITY_LEVELS, resLabel, 
 import type { RemoteDownload, RemoteDownloadStatus, RemoteQualities, RemoteQualityOption } from '../remote/types';
 import { languageName } from './subtitles';
 import { techBadgeList } from '../components/common/TechBadges';
-import { downloadBlockingPlayback, stillDownloadingMessage } from './torrents';
+import { downloadBlockingPlayback, stillDownloadingMessage, resolvePlayablePathOrStream, canStreamTorrent, torrentForFile } from './torrents';
 import { endMusicSession, musicRoute, revokeMusicProfile } from './musicroute';
 import { endPartySession, revokePartyProfile, togetherRoute } from './watchparty';
 import { watchMeta } from './watchMeta';
@@ -422,7 +422,10 @@ function ownedStream(token: unknown, caller: Caller) {
   return entry && entry.session === caller.session ? entry : null;
 }
 
+const preparingNext = new Map<string, AbortController>();
 function stopStream(token: string) {
+  preparingNext.get(token)?.abort();
+  preparingNext.delete(token);
   sessions.get(token)?.releaseSource?.();
   sessions.delete(token);
   releaseStream(token);
@@ -655,7 +658,7 @@ function describe(row: MovieRow | EpisodeRow, type: 'movie' | 'episode', items: 
     subtitle = `${epLabel(e)} · ${e.title}`;
     const list = bySeries.get(e.series_id) ?? [];
     const n = followingEpisode(e, list, useLibraryStore.getState().incompleteFiles);
-    if (n) next = { type: 'episode', id: n.id, label: `${epLabel(n)} · ${n.title}`, resume: -1 };
+    if (n && (n.season_number === e.season_number || !show?.tmdbId)) next = { type: 'episode', id: n.id, label: `${epLabel(n)} · ${n.title}`, resume: -1 };
   } else {
     const m = row as MovieRow;
     itemKey = items.find((i) => i.kind === 'movie' && (i.id === m.id || i.versions.some((v) => v.id === m.id)))?.key ?? null;
@@ -672,11 +675,16 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
 
   const { settings, incompleteFiles } = useLibraryStore.getState();
-  if (incompleteFiles.has(row.file_path)) throw new ApiError(409, stillDownloadingMessage(row.title));
+  const partial = incompleteFiles.has(row.file_path);
+  const transfer = partial && torrentForFile(row.file_path, useLibraryStore.getState().torrents);
+  if (partial && (!transfer || !canStreamTorrent(transfer) || transfer.paused ||
+      !transfer.files.some(f => f.included && f.full_path === row.file_path)))
+    throw new ApiError(409, stillDownloadingMessage(row.title));
   const releaseSource = holdSource(row.file_path);
-  if (!(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
+  if (!partial && !(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
   check();
-  const probe = await probeStream(row.file_path).catch(() => null);
+  const source = partial ? await resolvePlayablePathOrStream(row.file_path) : row.file_path;
+  const probe = await probeStream(source).catch(() => null);
   const defaultAudio = probe?.audio.find((a) => a.selected) ?? probe?.audio.find((a) => a.default) ?? probe?.audio[0] ?? null;
   const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : (defaultAudio?.id ?? null);
 
@@ -705,7 +713,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
   const defaultAid = defaultAudio?.id ?? null;
   // Direct-play metadata may be stale or omit the transfer function entirely.
-  const forceConvert = opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
+  const forceConvert = partial || opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
   const needsConversion = forceConvert || chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
   const choices = qualityChoices(row, needsConversion, opts.formats);
   const quality = resolveQuality(opts.quality, choices);
@@ -729,7 +737,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const convert = plan.format !== 'direct';
   if (convert) await refreshConversions();
   check(convert ? 'conversion' : undefined);
-  const token = await registerStream(row.file_path, plan, caller.session).catch(conversionError);
+  const token = await registerStream(source, plan, caller.session).catch(conversionError);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
   let url: Awaited<ReturnType<typeof streamUrl>>;
   try {
@@ -763,6 +771,12 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const chapters = probe?.chapters?.length ? probe.chapters : (parseMediaInfo(row.media_info)?.chapters ?? []);
   const segments = parseSegments(row.segments).map(({ kind, start: s, end }) => ({ kind, start: s, end }));
   const duration = probe?.duration || durationOf(row);
+  let keepEpisodes = false;
+  if (type === 'episode' && settings.remote_downloads && profile.maturity === 'all') {
+    const episodes = await import('./nextEpisode');
+    episodes.rememberEpisode(profile.id,id,caller.session);
+    keepEpisodes = (await import('../lib/downloadAccess')).canDownload(profile,'tv') && !!episodes.streamedEpisodes(profile.id,id,caller.session).length;
+  }
 
   return {
     token,
@@ -770,6 +784,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     url: url.path,
     offset: url.offset,
     duration,
+    keepEpisodes, askAfter: settings.still_watching_after,
     mode: plan.format === 'direct' ? 'direct' : 'hls',
     title: titleText,
     subtitle,
@@ -1258,6 +1273,34 @@ async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: st
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
   const p = (missingStatus = 404) => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, missingStatus);
+  if (method === 'POST' && path === '/play/keep') {
+    const current = ownedStream(body.token,caller);
+    if (!current || current.profile !== p().id || current.kind !== 'play' || current.type !== 'episode')
+      throw new ApiError(403,'Playback ended');
+    await (await import('./nextEpisode')).keepEpisodes(() => p(),current.id,true,caller.session);
+    return {ok:true};
+  }
+  if (method === 'POST' && path === '/play/next') {
+    rateLimit(caller, 'next', 10, 60000);
+    const token = String(body.token);
+    const current = ownedStream(token,caller);
+    if (!current || current.profile !== p().id || current.kind !== 'play' || current.type !== 'episode')
+      throw new ApiError(403,'Playback ended');
+    const ctrl = new AbortController();
+    preparingNext.get(token)?.abort();
+    preparingNext.set(token,ctrl);
+    try {
+      const {prepareEpisode} = await import('./nextEpisode');
+      return await prepareEpisode(current.id, () => {
+        if (ctrl.signal.aborted || ownedStream(token,caller) !== current) throw new ApiError(409,'Playback changed');
+        return p();
+      }, true, ctrl.signal, body.quality === '4K' || body.quality === '1080p' ? body.quality : 'Auto');
+    } catch (error) {
+      if (preparingNext.get(token) === ctrl) preparingNext.delete(token);
+      ctrl.abort();
+      throw error;
+    }
+  }
   if (path === '/catalog' || path.startsWith('/catalog/')) {
     return serverCatalog(caller, () => p(403), method, path, method === 'GET' ? query : body);
   }

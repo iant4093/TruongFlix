@@ -1,3 +1,5 @@
+import { useRemoteFollowing } from './following';
+import { ListSections } from '../components/common/Following';
 import RemoteCatalog from './RemoteCatalog';
 import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
@@ -311,6 +313,7 @@ export default function RemoteApp() {
       <RemotePlayer
         key={screen.offline ? `offline-${screen.offline.id}` : 'stream'}
         who={who}
+        onRecommendation={key => setScreen({ name:'title', key })}
         target={screen.target}
         offline={screen.offline}
         onExit={() => setScreen(screen.from ?? { name: 'home' })}
@@ -489,6 +492,8 @@ function Browse({
   const [query, setQuery] = useState<string | null>(null);
   // Picks each section's billboard once per visit.
   const [featuredSeed] = useState(() => Math.floor(Math.random() * 1e6));
+  const follow = useRemoteFollowing(who);
+  const [followed, showFollowed] = useState<import('../lib/following').Rule>();
   const catalog = who.profile.maturity === 'all';
   const [tab, setTabState] = useState<Tab>(() => {
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
@@ -743,10 +748,10 @@ function Browse({
       </div>}
       {!lib && !error && ['home', 'movies', 'tv', 'mylist'].includes(tab) &&
         <div role="status" aria-label="Loading library" className="mx-4 h-[46vh] rounded-xl bg-white/5 motion-safe:animate-pulse md:mx-[4%]" />}
-      {catalog && query?.trim() && <RemoteCatalog play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
+      {catalog && query?.trim() && <RemoteCatalog startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
       <Entrance key={query == null ? tab + homeRevision : 'search'} back={cameBack}>
       {query == null && tab === 'catalog' && catalog &&
-        <RemoteCatalog media={catalogKind} setMedia={chooseKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
+        <RemoteCatalog startStream={play} media={catalogKind} setMedia={chooseKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
           onListChange={updateList} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && (tab === 'home' || tab === 'movies' || tab === 'tv') &&
         <div className="mb-4 flex gap-2 px-4 md:px-[4%]">{(['home', 'movies', 'tv'] as const).map(id =>
@@ -759,6 +764,12 @@ function Browse({
       {query == null && lib && tab === 'mylist' && (
         <div className="px-4 md:px-[4%]">
           <h1 className="mb-4 text-2xl font-bold">My List</h1>
+          {catalog && followed && <RemoteCatalog startStream={play} initial={{...followed,overview:'',backdrop:null,voteAverage:0}} dismiss={() => showFollowed(undefined)}
+            who={who} play={key => void playKey(key)} library={lib.all} open={open} onAuthError={onAuthError} />}
+          <ListSections client={follow} enabled={catalog} open={r => {
+            const found = lib.all.find(i => i.kind === r.kind && i.tmdbId === r.id);
+            if (found) open(found.key); else showFollowed(r);
+          }}>
           {(lib.rows.find((r) => r.title === 'My List')?.items.length ?? 0) > 0 ? (
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {lib.rows.find((r) => r.title === 'My List')!.items.map((i) => <Poster key={i.key} item={i} onClick={() => open(i.key)} className="w-full" />)}
@@ -766,6 +777,7 @@ function Browse({
           ) : (
             <p className="py-10 text-center text-nf-secondary">Titles you add to My List show up here.</p>
           )}
+          </ListSections>
         </div>
       )}
       {query == null && section && (() => {

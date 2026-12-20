@@ -53,6 +53,8 @@ export interface StreamChapter {
 }
 
 export interface StreamProbe {
+  width?: number;
+  height?: number;
   colour?: 'sdr' | 'hdr' | 'dolbyvision' | null;
   duration: number;
   fps: number;

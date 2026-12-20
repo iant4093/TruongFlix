@@ -1,3 +1,5 @@
+import { FollowButton } from '../common/Following';
+import { localFollowing } from '../../services/automation';
 import { TitleSummary, TitleFacts } from '../common/TitleSummary';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
@@ -184,6 +186,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
   const adultTools = useLibraryStore((s) => isAdmin(s.activeProfile));
   const openDetail = useLibraryStore((s) => s.openDetail);
   const openFixMatch = useLibraryStore((s) => s.openFixMatch);
+  const canFollow = useLibraryStore(s => s.activeProfile?.maturity === 'all' && !s.profileGate);
   const toggleMyList = useLibraryStore((s) => s.toggleMyList);
   const episodesBySeries = useLibraryStore((s) => s.episodesBySeries);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -291,6 +294,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             >
               {item.myList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
             </button>
+            {canFollow && !!item.tmdbId && <FollowButton client={localFollowing} item={{...item,id:item.tmdbId}} />}
             {item.tmdbId != null && item.tmdbId > 0 && <TasteButtons item={libraryTitle(item)} compact />}
             {target && !blockingDownload && (
               <button

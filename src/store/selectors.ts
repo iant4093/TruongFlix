@@ -237,7 +237,11 @@ export function followingEpisode(current: EpisodeRow, rows: EpisodeRow[], blocke
   const { episodes } = episodeChoices(rows, blocked);
   const index = episodes.findIndex((entry) => sameEpisode(entry, current));
   if (index < 0) return undefined;
-  return episodes.find((entry, position) => position > index && entry.season_number > 0);
+  const next = episodes[index + 1];
+  if (!next || blocked?.has(next.file_path) || current.season_number < 1) return undefined;
+  if (next.season_number === current.season_number && next.episode_number === current.episode_number + 1) return next;
+  // Season boundaries are checked against the episode guide before autoplay.
+  if (next.season_number === current.season_number + 1 && next.episode_number === 1) return next;
 }
 
 export function episodeTarget(e: EpisodeRow, series: { title: string }): PlayTarget {

@@ -148,6 +148,7 @@ export default function App() {
         void autoPurgeTrash().catch((e) => console.warn('[trash] auto-purge failed', e));
         void import('./services/playlistImport').then((m) => m.initPlaylistImports()).catch((e) => console.warn('[playlist imports]', e));
         void initTorrentService()
+          .then(() => import('./services/automation').then(m => m.startFollowing()))
           .then(() => (__GAMES__ ? import('./games/jobs').then((m) => m.initGames()) : undefined))
           .catch((e) => console.warn('[torrents]', e));
         void applyRemoteAccess().catch((e) => console.warn('[remote]', e));

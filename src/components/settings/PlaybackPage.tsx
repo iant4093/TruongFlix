@@ -6,7 +6,9 @@ import { engineStatus } from '../../services/player';
 import { startBackgroundAnalysis } from '../../services/enrich';
 import Dropdown from '../common/Dropdown';
 import { VlcSetup } from '../common/SetupControls';
-import { Advanced, Block, BTN, Group, Page, Row, StatusText, ToggleRow } from './ui';
+import { preferences } from '../../services/automation';
+import { readAutomation, type Preferences } from '../../lib/following';
+import { NumberField, INPUT, Advanced, Block, BTN, Group, Page, Row, StatusText, ToggleRow } from './ui';
 import Spinner from '../common/Spinner';
 
 export default function PlaybackPage() {
@@ -50,6 +52,7 @@ export default function PlaybackPage() {
       </Group>
 
       <Group title="Episodes">
+        <EpisodePreferences />
         <ToggleRow
           label="Skip intros automatically"
           description="Recaps still show a button."
@@ -79,6 +82,9 @@ export default function PlaybackPage() {
           onChange={(v) => void updateSettings({ pause_on_lock: v })}
         />
       </Group>
+      <Advanced label="Following and automatic downloads">
+        <FollowingPreferences />
+      </Advanced>
       <Advanced label="Intro detection and player setup">
         <Group title="Detection">
           <ToggleRow
@@ -125,4 +131,50 @@ function AnalysisStatus() {
       )}
     </Block>
   );
+}
+
+function save(patch: Partial<Preferences>) {
+  void preferences(patch).catch(() => useLibraryStore.getState().toast('Couldn’t save preferences', 'error'));
+}
+
+function EpisodePreferences() {
+  const prefs = readAutomation(useLibraryStore(s => s.settings.automation)).prefs;
+  return <>
+    <ToggleRow label="Prepare the next episode" checked={prefs.prepare} onChange={prepare => save({prepare})}
+      description="While streaming, find and buffer the next aired episode in temporary storage." />
+    {prefs.prepare && <ToggleRow label="Also stream missing episodes from Library" checked={prefs.library}
+      onChange={library => save({library})} description="Continue past your saved episodes when a stream is available." />}
+  </>;
+}
+
+function FollowingPreferences() {
+  const prefs = readAutomation(useLibraryStore(s => s.settings.automation)).prefs;
+  const field = (key: 'reserve'|'delay'|'maxSize'|'limit'|'start'|'end'|'buffer', label: string, min: number, max: number) =>
+    <NumberField className={INPUT + ' w-20'} label={label} min={min} max={max} value={prefs[key]} onCommit={value => save({[key]:value})} />;
+  return <>
+    <Group title="Following">
+      <ToggleRow label="Pause new automatic downloads" checked={prefs.paused} onChange={paused => save({paused})}
+        description="Manage individual titles in My List → Following. Existing transfers continue." />
+      <ToggleRow label="Allow download requests" checked={prefs.approvals} onChange={approvals => save({approvals})}
+        description="Profiles without download access can ask an admin to approve a followed title." />
+      <Row label="Wait after release (minutes)">{field('delay','Release delay',0,1440)}</Row>
+      <Row label="Simultaneous downloads">{field('limit','Concurrent downloads',1,10)}</Row>
+      <Row label="Download hours" description="Local time, 0–23. Set both hours equal for all day.">
+        <div className="flex items-center gap-2">{field('start','Start hour',0,23)} to {field('end','End hour',0,23)}</div>
+      </Row>
+      <ToggleRow label="Start downloads on battery" description="When battery status is available." checked={prefs.battery} onChange={battery => save({battery})} />
+      <ToggleRow label="Start downloads on metered connections" description="Applies when cellular or data saver mode is detected." checked={prefs.metered} onChange={metered => save({metered})} />
+    </Group>
+    <Group title="Storage and buffering">
+      <Row label="Next episode buffer (seconds)" description="Up to 64 MB.">{field('buffer','Buffer seconds',5,120)}</Row>
+      <Row label="Keep free (GB)" description="For automated downloads and new streams.">{field('reserve','Free space',1,10000)}</Row>
+      <Row label="Maximum copy size (GB)" description="Set to zero for unlimited.">{field('maxSize','Maximum size',0,1000)}</Row>
+      <ToggleRow label="Upgrade automatic downloads to 4K" checked={prefs.upgrades} onChange={upgrades => save({upgrades})}
+        description="After a verified upgrade, move the old automatic copy to Recently Deleted after 24 hours. Pin a title to keep it." />
+      <Row label="Remove watched episodes" description="Move unpinned automatic downloads to Recently Deleted after all profiles have watched.">
+        <Dropdown align="right" value={prefs.retention} onChange={retention => save({retention})}
+          options={[0,7,30,90].map(value => ({value,label:value ? 'After ' + value + ' days' : 'Never'}))} />
+      </Row>
+    </Group>
+  </>;
 }

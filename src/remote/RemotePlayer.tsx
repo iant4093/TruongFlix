@@ -1,4 +1,7 @@
 import './remoteVideo.css';
+import { EndScreen, useNext, KeepButton, useCreditsStart } from '../components/player/UpNext';
+import { prepareAt } from '../lib/following';
+import { qs } from './api';
 import { leavingClass, useLeaving } from '../lib/leaving';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
@@ -88,11 +91,13 @@ export default function RemotePlayer({
   target,
   onExit,
   onPlay,
+  onRecommendation,
   offline,
 }: {
   who: Who;
   target: RemotePlayable;
   onExit: () => void;
+  onRecommendation?: (key:string) => void;
   onPlay: (t: RemotePlayable) => void;
   /** Plays this saved copy instead of streaming from the PC. */
   offline?: OfflineItem;
@@ -776,11 +781,35 @@ export default function RemotePlayer({
     else if (el.webkitSetPresentationMode) el.webkitSetPresentationMode(el.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
   };
 
-  const playNext = useCallback(() => {
+  const [guest,setGuest] = useState(false);
+  const [picks,setPicks] = useState<import('../components/player/UpNext').Suggestion[]>([]);
+  const prepare = !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
+    !!duration && (ended || absolute >= prepareAt(duration));
+  const {info,retry} = useNext(stream?.token,prepare,(signal,quality) => api('/play/next',{
+    body:{...base,token:stream?.token,quality:quality ?? target.sourceQuality},signal,timeout:170000,
+  }));
+  useEffect(() => {
+    const next = info?.ready;
+    if (next && prepare) setStream(prev => !prev || prev.next?.id === next.id ? prev :
+      {...prev,next:{...next,type:'episode',resume:-1}});
+  },[info,prepare]);
+  useEffect(() => {
+    if (!ended || offline || stream?.next || !onRecommendation) return;
+    const controller = new AbortController();
+    void api<import('./types').RemoteLibrary>('/library'+qs(base),{signal:controller.signal}).then(lib => {
+      const current = lib.all.find(i => i.title === stream?.title);
+      if (!controller.signal.aborted) setPicks(lib.all.filter(i => i !== current && i.genres.some(g => current?.genres.includes(g)))
+        .slice(0,3).map(i => ({title:i.title,key:i.key,art:i.backdrop})));
+    }).catch(() => {});
+    return () => controller.abort();
+  },[ended,stream?.token,!!stream?.next,offline]);
+  const ask = !!stream?.askAfter && (target.streak ?? 0) + 1 >= stream.askAfter;
+  const playNext = useCallback((automatic = false) => {
     if (!stream?.next || leaving.current) return;
     handoff.current = retire(true);
-    onPlay(stream.next);
-  }, [onPlay, retire, stream?.next]);
+    onPlay({...stream.next, ...(automatic ? {streak:(target.streak ?? 0)+1} : {}),
+      ...(target.sourceQuality ? {sourceQuality:target.sourceQuality} : {})});
+  }, [onPlay, retire, stream?.next, target.streak, target.sourceQuality]);
 
   const playNextRef = useRef(playNext);
   playNextRef.current = playNext;
@@ -800,29 +829,18 @@ export default function RemotePlayer({
 
   const creditsSeg = useMemo(() => stream?.segments.find((s) => s.kind === 'credits') ?? null, [stream?.segments]);
   const inCredits = creditsSeg ? absolute >= creditsSeg.start : duration > 300 && absolute >= duration - 210;
-  const showNextPrompt = !!stream?.next && !ended && !creditsDismissed && creditsSeg != null && absolute >= creditsSeg.start;
+  const showNextPrompt = !guest && !!stream?.next && !ended && !creditsDismissed && duration > 0 &&
+    absolute >= (creditsSeg?.start ?? duration - Math.min(30,duration * .1));
   const stingerNote = stream?.stinger && inCredits ? stingerText(stream.stinger) : null;
 
-  // 10s auto-advance countdown once credits begin on TV episodes.
+  const visibleFrom = useCreditsStart(stream?.token, showNextPrompt, absolute, creditsSeg?.start);
+  // Drive the countdown from media time so pauses, stalls and seeks stay in sync.
   useEffect(() => {
-    if (!showNextPrompt || paused) {
-      setCountdown(null);
-      return;
-    }
-    setCountdown(10);
-    const t = window.setInterval(() => {
-      setCountdown((c) => {
-        if (c == null) return null;
-        if (c <= 1) {
-          window.clearInterval(t);
-          void playNext();
-          return 0;
-        }
-        return c - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [showNextPrompt, paused, playNext]);
+    const seconds = Math.ceil((creditsSeg ? Math.min(duration,visibleFrom+10) : duration) - absolute);
+    setCountdown(showNextPrompt && !ask ? Math.max(0,seconds) : null);
+    if (guest || ask || offline || !stream?.next || error) return;
+    if (ended || (showNextPrompt && !paused && !loading && seconds <= 0)) playNextRef.current(true);
+  }, [showNextPrompt, visibleFrom, absolute, duration, creditsSeg, ask, paused, loading, guest, stream?.next, error, offline, ended, creditsDismissed]);
 
   // Keyboard shortcuts (desktop / iPad keyboard).
   useEffect(() => {
@@ -1086,7 +1104,7 @@ export default function RemotePlayer({
       {/* Next Episode countdown during credits */}
       {showNextPrompt && stream?.next && (
         <div className="absolute bottom-28 right-4 z-20 flex flex-col gap-2 rounded-lg border border-white/15 bg-[#181818]/95 p-4 shadow-2xl backdrop-blur max-[539px]:bottom-[calc(9.75rem+env(safe-area-inset-bottom))] sm:right-8 sm:min-w-[280px]">
-          <div className="text-xs uppercase tracking-wider text-nf-secondary">Up next{countdown != null ? ` in ${countdown}s` : ''}</div>
+          <div className="text-xs uppercase tracking-wider text-nf-secondary">{ask ? 'Are you still watching?' : 'Up next'}{countdown != null ? ` in ${countdown}s` : ''}</div>
           <div className="truncate text-sm font-semibold sm:text-base">{stream.next.label}</div>
           <div className="mt-1 flex gap-2">
             <button onClick={() => void playNext()} className="nf-btn-play flex-1 py-2 text-sm">
@@ -1100,9 +1118,15 @@ export default function RemotePlayer({
       )}
 
       {/* Ended overlay */}
-      {ended && stream?.next && (
+      {ended && !guest && stream && !stream.next && !error && (
+        <EndScreen title={stream.title} info={info} retry={retry} pending={prepare && !info}
+          replay={() => { void loadStream({start:0,prevToken:stream.token}); }} back={exit}
+          suggestions={picks} open={key => { void retire(); onRecommendation?.(key); }}
+          keep={stream.keepEpisodes ? async () => { await api('/play/keep',{body:{...base,token:stream.token}}); } : undefined} />
+      )}
+      {ended && !guest && stream?.next && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/85 px-6 text-center">
-          <p className="text-sm uppercase tracking-widest text-nf-secondary">Up next</p>
+          <p className="text-sm uppercase tracking-widest text-nf-secondary">{ask ? 'Are you still watching?' : 'Up next'}</p>
           <p className="text-xl font-semibold sm:text-2xl">{stream.next.label}</p>
           <div className="flex gap-3">
             <button onClick={() => void playNext()} className="nf-btn-play px-6">
@@ -1330,7 +1354,10 @@ export default function RemotePlayer({
             {stream?.subtitle && <div className="truncate text-xs text-nf-secondary sm:text-sm">{stream.subtitle}</div>}
           </div>
           {stream?.quality && stream.quality.res !== 'original' && <span className="rounded border border-white/50 px-1.5 text-xs font-semibold">{resLabel(stream.quality.res)}</span>}
-          {!offline && <WatchTogether who={who} target={target} video={video} offset={offset} seek={seekTo} onSwitch={onPlay} />}
+          {stream?.keepEpisodes && <KeepButton save={async () => {
+            await api('/play/keep',{body:{...base,token:stream.token}});
+          }} />}
+          {!offline && <WatchTogether onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={seekTo} onSwitch={onPlay} />}
         </div>
 
         <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-10 max-[539px]:px-3 ${chromePointer}`}>

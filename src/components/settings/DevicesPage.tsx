@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import qrcode from 'qrcode-generator';
 import { open as openExternal } from '@tauri-apps/plugin-shell';
 import { Cast, Copy, ExternalLink, Loader2, LogOut, RefreshCw, ShieldAlert, Tv } from 'lucide-react';
@@ -26,6 +27,8 @@ function Qr({ text }: { text: string }) {
 }
 
 export default function DevicesPage() {
+  const [login, setLogin] = useState<boolean>();
+  useEffect(() => { void invoke<boolean>('login_start').then(setLogin).catch(() => {}); }, []);
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const toast = useLibraryStore((s) => s.toast);
@@ -162,6 +165,12 @@ export default function DevicesPage() {
       {settings.remote_access && info && <SignedInBrowsers />}
       {settings.remote_access && info && <AwayFromHome port={info.port} onStatus={setTailscale} />}
       <Group title="In the background">
+        {login != null && <ToggleRow label="Start at login"
+          description="Start TruongFlix when you sign in. Enable background mode to start hidden."
+          checked={login} onChange={enabled => {
+            void invoke<boolean>('login_start', { enabled }).then(setLogin).catch(() =>
+              useLibraryStore.getState().toast('Couldn’t update login settings', 'error'));
+          }} />}
         <ToggleRow
           label="Keep running when closed"
           description={`Closing the window leaves TruongFlix in the ${IS_MAC ? 'menu bar' : 'notification area'}, so the media server, torrents and Soulseek keep going.`}

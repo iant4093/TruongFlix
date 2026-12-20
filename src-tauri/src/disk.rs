@@ -17,6 +17,13 @@ pub async fn download_free_bytes(app: tauri::AppHandle, window: tauri::WebviewWi
     }).await.pop().flatten()
 }
 
+#[tauri::command]
+pub async fn stream_free_bytes(window: tauri::WebviewWindow) -> Option<u64> {
+    if window.label() != "main" { return None; }
+    let folder = crate::torrent::running_manager()?.stream_cache_root().await;
+    tauri::async_runtime::spawn_blocking(move || available(&folder).ok()).await.ok().flatten()
+}
+
 pub fn available(path: &Path) -> io::Result<u64> {
     let folder = path.ancestors().find(|p| p.is_dir())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No available parent folder"))?;

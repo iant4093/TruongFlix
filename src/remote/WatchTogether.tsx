@@ -31,6 +31,7 @@ export default function WatchTogether({
   video,
   offset,
   seek,
+  onGuest,
   onSwitch,
 }: {
   who: Who;
@@ -39,10 +40,12 @@ export default function WatchTogether({
   /** Stream offset: absolute position = offset + video.currentTime. */
   offset: number;
   seek: (absolute: number) => void;
+  onGuest?: (guest:boolean) => void;
   onSwitch: (t: RemotePlayable) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<TogetherState | null>(null);
+  useEffect(() => { onGuest?.(!!state?.members.some(m => m.you && !m.host)); },[state,onGuest]);
   const [rooms, setRooms] = useState<TogetherRoomSummary[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

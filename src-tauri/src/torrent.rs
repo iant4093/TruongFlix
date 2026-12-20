@@ -448,6 +448,29 @@ pub(crate) async fn current_stream_cache_root() -> Option<PathBuf> {
     Some(MANAGER.get()?.stream_cache_root().await)
 }
 
+// Only accept byte-range handles minted by this instance. Never let the web
+// client supply a URL for the transcoder to open.
+pub(crate) fn is_stream_handle(path: &str) -> bool {
+    let Some((port, secret)) = MANAGER.get().and_then(|m| m.stream_server.get()) else { return false };
+    valid_stream_path(path, *port, secret)
+}
+
+fn valid_stream_path(path: &str, port: u16, secret: &str) -> bool {
+    let prefix = format!("http://127.0.0.1:{port}/torrent/{secret}/");
+    let Some((hash, index)) = path.strip_prefix(&prefix).and_then(|s| s.split_once('/')) else { return false };
+    hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && index.bytes().all(|b| b.is_ascii_digit()) && index.parse::<usize>().is_ok()
+}
+
+#[test]
+fn stream_handles_are_instance_bound() {
+    let url = format!("http://127.0.0.1:123/torrent/key/{}/1", "a".repeat(40));
+    assert!(valid_stream_path(&url, 123, "key"));
+    assert!(!valid_stream_path(&url, 123, "wrong"));
+    assert!(!valid_stream_path(&url, 124, "key"));
+    assert!(!valid_stream_path(&(url + "/../2"), 123, "key"));
+}
+
 fn global_manager(app: &AppHandle) -> Result<Arc<TorrentManager>, String> {
     if let Some(m) = MANAGER.get() {
         return Ok(m.clone());
@@ -2703,6 +2726,22 @@ pub async fn torrent_stream_url(
 ) -> Result<String, String> {
     let mgr = global_manager(&app)?;
     mgr.stream_url(&info_hash, file_index).await
+}
+
+/// Read a bounded prefix to prioritise opening pieces without starting a player.
+#[tauri::command]
+pub async fn torrent_prime(app: AppHandle, info_hash: String, file_index: usize, bytes: u64) -> Result<(), String> {
+    let url = global_manager(&app)?.stream_url(&info_hash, Some(file_index)).await?;
+    let mut response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(60))
+        .build().map_err(|_| "Stream client unavailable")?
+        .get(url)
+        .header("Range", format!("bytes=0-{}", bytes.clamp(1, 64 * 1024 * 1024) - 1))
+        .send().await.map_err(|_| "Still connecting")?;
+    if response.status().as_u16() != 206 { return Err("Stream not ready".into()); }
+    while response.chunk().await.map_err(|_| "Buffering interrupted")?.is_some() {}
+    Ok(())
 }
 
 #[tauri::command]

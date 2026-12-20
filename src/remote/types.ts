@@ -65,6 +65,8 @@ export interface RemoteLibrary {
 }
 
 export interface RemotePlayable {
+  sourceQuality?: import('../lib/following').Quality;
+  streak?: number;
   type: 'movie' | 'episode';
   id: number;
   label: string;
@@ -181,6 +183,8 @@ export interface RemoteQualities {
 }
 
 export interface RemoteStream {
+  keepEpisodes?: boolean;
+  askAfter?: number;
   token: string;
   mediaVersion?: string;
   /** Relative URL on the TruongFlix server. */

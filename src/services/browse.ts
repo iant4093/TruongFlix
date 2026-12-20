@@ -233,6 +233,12 @@ export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mo
 export interface ReleaseSearchOptions {
   /** Supplied only by the authenticated server route. Never deserialize from HTTP. */
   remote?: { authorize: () => number; confirm: (quality: string, bytes: number) => Promise<boolean> };
+  background?: {
+    prime: boolean;
+    check: (bytes: number) => Promise<boolean>;
+    added: (hash: string) => void;
+    preferredGroup?: string;
+  };
   autoQuality?: boolean;
   target: BrowseTarget; sourceUrl: string;
   signal: AbortSignal; progress: (message: string) => void;
@@ -254,7 +260,7 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
   if (opts.remote && activeController) throw new Error('Source busy');
   cancelSourceBrowser();
   const controller = new AbortController(); activeController = controller;
-  if (opts.remote) remoteController = controller;
+  if (opts.remote && !opts.background) remoteController = controller;
   const cancel = () => controller.abort(); opts.signal.addEventListener('abort', cancel, { once: true });
   if (opts.signal.aborted) controller.abort();
   const signal = controller.signal;
@@ -330,7 +336,7 @@ export async function quickTorrent(opts: QuickOptions) {
   const { activeProfile, settings } = useLibraryStore.getState();
   if (opts.remote) {
     opts.remote.authorize();
-    if (opts.mode !== 'download' || opts.release || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url || opts.target.kind === 'season') throw canceled();
+    if ((opts.mode !== 'download' && !opts.background?.prime) || opts.release || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url || opts.target.kind === 'season') throw canceled();
   } else if (opts.mode === 'download' && !canDownload(activeProfile, opts.item.kind)) throw canceled();
   if (!opts.remote && !isAdmin(activeProfile) && (opts.release || (!opts.autoQuality && !['1080p', '4K'].includes(opts.target.quality)) || !opts.sourceUrl || opts.sourceUrl !== settings.browse_source_url)) throw canceled();
   if (opts.release || !opts.autoQuality) return startVerified(opts);
@@ -402,9 +408,10 @@ async function startVerified(opts: QuickOptions) {
         const uhd: BrowseTarget = { ...opts.target, quality: '4K' };
         sawUhd = rows.some(row => candidateMatches(uhd, row));
       }
+      const prefer = (title: string) => Number(!!opts.background?.preferredGroup && title.toLowerCase().endsWith(opts.background.preferredGroup));
       const candidates = rows.filter((row) => candidateMatches(opts.target, row)
         && (!opts.release || (opts.release.id === row.id && opts.release.title === row.title)))
-        .sort(bestFirst);
+        .sort((a, b) => prefer(b.title) - prefer(a.title) || bestFirst(a, b));
       for (const row of candidates) {
         valid();
         if (tried.has(row.id)) continue;
@@ -458,6 +465,12 @@ async function startVerified(opts: QuickOptions) {
           else useLibraryStore.getState().toast('This release is already in your transfers.', 'info');
           return;
         }
+        if (opts.background) {
+          const chosen = inspected.files.filter(f => verified.indices.includes(f.index));
+          if (chosen.length !== 1 || chosen[0].size < 1024 * 1024 ||
+              !await opts.background.check(chosen[0].size)) continue;
+          valid();
+        }
         await session.control('hide');
         valid();
         if (opts.mode === 'download' || opts.target.kind === 'season') {
@@ -493,10 +506,12 @@ async function startVerified(opts: QuickOptions) {
         opts.progress(opts.mode === 'stream' ? 'Preparing playback…' : 'Starting download…');
         valid();
         if (!opts.remote && opts.mode === 'download' && !canDownload(useLibraryStore.getState().activeProfile, opts.item.kind)) throw canceled();
-        await initiateTorrent({ requestedBy: opts.remote?.authorize() ?? useLibraryStore.getState().activeProfile?.id, source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
+        const added = await initiateTorrent({ requestedBy: opts.remote?.authorize() ?? useLibraryStore.getState().activeProfile?.id, source: capture.magnet, name: inspected.name, mode: opts.mode, destinationRoot: destination,
           deleteOnComplete: settings.torrent_delete_after_complete, cacheHours: settings.torrent_stream_cache_hours,
           onlyFiles: verified.indices, match: opts.item, fallbackKind: opts.item.kind, fallbackTitle: opts.item.title,
-          fallbackYear: opts.item.year, abortSignal: signal, playImmediately: opts.mode === 'stream' });
+          fallbackYear: opts.item.year, abortSignal: signal, playImmediately: opts.mode === 'stream' && !opts.background,
+          silent: !!opts.background });
+        opts.background?.added(added.info_hash.toLowerCase());
         return;
       }
       if ((opts.release && attempts > 0) || rows.length < SOURCE_PAGE_SIZE) break;

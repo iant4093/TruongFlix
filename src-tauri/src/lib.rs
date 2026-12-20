@@ -226,6 +226,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::Builder::new().args(["--background"]).build())
         .plugin(tauri_plugin_process::init())
         .manage(source_browser::SourceState::default())
         .manage(backup::BackupState::default())
@@ -247,6 +248,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             startup_autoplay,
+            background::login_start,
+            disk::stream_free_bytes,
             background::background_mode_set,
             background::background_paused_magnets,
             backup::backup_export,
@@ -383,6 +386,7 @@ pub fn run() {
             torrent::torrent_action,
             torrent::torrent_set_only_files,
             torrent::torrent_stream_url,
+            torrent::torrent_prime,
             torrent::torrent_take_pending_links,
             torrent::torrent_check_os_handler,
             torrent::torrent_register_os_handler,

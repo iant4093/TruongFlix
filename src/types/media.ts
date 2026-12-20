@@ -408,6 +408,7 @@ export interface Settings {
   pause_on_lock: boolean;
   /** Closing the window hides it to the tray / menu bar and the app keeps running (media server,
    *  torrents, Soulseek). Off: closing the window quits. */
+  automation?: string;
   keep_running_in_background: boolean;
   /** OMDb key for Rotten Tomatoes and Metacritic scores ("" = off). */
   omdb_api_key: string;

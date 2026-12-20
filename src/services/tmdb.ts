@@ -190,7 +190,7 @@ interface TmdbMovie {
   credits?: TmdbCredits;
   images?: { logos?: TmdbImage[] };
   imdb_id?: string | null;
-  release_dates?: { results?: { iso_3166_1: string; release_dates: { certification: string; type: number }[] }[] };
+  release_dates?: { results?: { iso_3166_1: string; release_dates: { certification: string; type: number; release_date?: string }[] }[] };
   videos?: { results?: TmdbVideo[] };
   belongs_to_collection?: { id: number; name: string } | null;
   keywords?: { keywords?: { id: number; name: string }[] };
@@ -852,6 +852,8 @@ async function loadCatalogDetail(item: SearchResult): Promise<CatalogDetail> {
       poster: img(d.poster_path, 'w500'), backdrop: img(d.backdrop_path, 'w1280'), voteAverage: d.vote_average ?? item.voteAverage,
       imdbId: d.imdb_id ?? '', certification: movieExtras(d).certification, genres: (d.genres ?? []).map((g) => g.name), runtime: d.runtime || null,
       logo: pickLogo(d.images?.logos), tagline: d.tagline ?? '', cast, language: d.original_language ?? '', releaseDate: d.release_date ?? null,
+      homeRelease: d.release_dates?.results?.flatMap(r => r.release_dates)
+        .filter(r => r.type === 4 || r.type === 5).map(r => r.release_date?.slice(0, 10)).filter((date): date is string => !!date).sort()[0] ?? null,
       seasons: [], status: d.status ?? '', nextSeason: null, lastSeason: null, lastEpisode: null };
   }
   const d = await request<TmdbTv>(`/tv/${item.id}`, { append_to_response: 'external_ids,content_ratings,credits,images,keywords', include_image_language: 'en,null' });

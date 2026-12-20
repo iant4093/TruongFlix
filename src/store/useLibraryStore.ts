@@ -237,6 +237,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     audio_passthrough: false,
     audio_delays: {},
     pause_on_lock: true,
+    automation: '',
     keep_running_in_background: false,
     omdb_api_key: '',
     network_shares: {},

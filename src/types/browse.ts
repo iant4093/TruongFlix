@@ -28,6 +28,7 @@ export interface CatalogDetail extends SearchResult {
   networks?: string[];
   seasons: { number: number; name: string; count: number; airDate: string | null }[];
   status: string;
+  homeRelease?: string | null;
   nextSeason: number | null;
   lastSeason: number | null;
   lastEpisode: number | null;

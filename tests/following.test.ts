@@ -1,0 +1,177 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { defaults, hour, prepareAt, readAutomation, retryAt, schedule, successor, withinHours } from '../src/lib/following';
+import { following, automation, preferences, checkFollowing } from '../src/services/automation';
+import { prepareEpisode, rememberEpisode, streamedEpisodes } from '../src/services/nextEpisode';
+import { useLibraryStore } from '../src/store/useLibraryStore';
+import { followingEpisode } from '../src/store/selectors';
+import type { CatalogDetail, CatalogSeason } from '../src/types/browse';
+import type { EpisodeRow, Profile } from '../src/types/media';
+import { getCatalogDetail, getCatalogSeason } from '../src/services/tmdb';
+import { quickTorrent } from '../src/services/browse';
+import { movie, torrentItem } from './fixtures';
+
+vi.mock('../src/services/tmdb', () => ({ getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn() }));
+vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn() }));
+
+const detail = {
+  kind: 'tv',
+  id: 100,
+  title: 'Example',
+  seasons: [
+    { number: 1, count: 3 },
+    { number: 2, count: 2 },
+  ],
+  lastSeason: 1,
+} as CatalogDetail;
+const rule = { since: '2026-01-02', season: 1, backfill: false, future: true };
+const guide = {
+  episodes: [
+    { season_number: 0, episode_number: 1, air_date: '2026-01-03' },
+    { season_number: 1, episode_number: 1, air_date: '2026-01-01' },
+    { season_number: 1, episode_number: 2, air_date: '2026-01-03', airTime: Date.UTC(2026, 0, 3, 20) },
+    { season_number: 1, episode_number: 3, air_date: null },
+    { season_number: 2, episode_number: 1, air_date: '2026-02-01' },
+  ],
+} as CatalogSeason;
+const admin = { id: 1, maturity: 'all', role: 'admin' } as Profile;
+const user = { id: 2, maturity: 'all', download_mask: 0 } as Profile;
+function episode(n: number, season = 1) {
+  return {
+    ...movie,
+    series_id: 50,
+    id: n,
+    file_path: '/stream/' + n,
+    episode_number: n,
+    season_number: season,
+  } as unknown as EpisodeRow;
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getCatalogDetail).mockResolvedValue(detail);
+  vi.mocked(getCatalogSeason).mockResolvedValue(guide);
+  useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+  useLibraryStore.setState({
+    activeProfile: admin,
+    profiles: [],
+    series: [{ id: 50, tmdb_id: 100 }] as never,
+    episodes: [episode(1)],
+    updateSettings: async (patch) => useLibraryStore.setState((s) => ({ settings: { ...s.settings, ...patch } })),
+  });
+});
+afterEach(() => vi.useRealTimers());
+
+it('limits catch-up to known regular episodes, preserves airing instants and respects season scope', () => {
+  expect(schedule(detail, [guide], rule).map((s) => [s.season, s.episode])).toEqual([
+    [1, 2],
+    [2, 1],
+  ]);
+  expect(schedule(detail, [guide], rule)[0].at).toBe(Date.UTC(2026, 0, 3, 20));
+  expect(schedule(detail, [guide], { ...rule, backfill: true, future: false }).map((s) => s.episode)).toEqual([1, 2]);
+  const film = { ...detail, kind: 'movie' as const, releaseDate: '2026-01-01' };
+  expect(schedule(film, [], rule)).toEqual([]);
+  expect(schedule({ ...film, homeRelease: '2026-05-01' }, [], rule)[0].date).toBe('2026-05-01');
+});
+
+it('never jumps over missing, special or blocked episodes', () => {
+  expect(successor(detail, 0, 1)).toBeNull();
+  expect(successor(detail, 1, 2)).toEqual({ season: 1, episode: 3 });
+  expect(successor(detail, 1, 3)).toEqual({ season: 2, episode: 1 });
+  expect(successor(detail, 2, 2)).toBeNull();
+  expect(followingEpisode(episode(1), [episode(1), episode(3)])).toBeUndefined();
+  expect(followingEpisode(episode(1), [episode(1), episode(2), episode(3)], new Set(['/stream/2']))).toBeUndefined();
+});
+
+it('backs off after release, supports overnight hours and leaves cleanup off by default', () => {
+  expect(retryAt(0, 0)).toBe(hour / 4);
+  expect(retryAt(0, hour / 4)).toBe(hour / 2);
+  expect(retryAt(0, 24 * hour)).toBe(30 * hour);
+  expect(retryAt(0, 400 * hour)).toBe(568 * hour);
+  expect(prepareAt(1200)).toBe(840);
+  const prefs = { ...defaults, start: 22, end: 5 };
+  expect([21, 22, 0, 4, 5].map((h) => withinHours(prefs, h))).toEqual([false, true, true, true, false]);
+  expect(readAutomation('bad json')).toMatchObject({ rules: [], prefs: { library: false, upgrades: false, retention: 0 } });
+});
+
+it('separates notification follows by profile and requires explicit approval for restricted downloads', async () => {
+  const follow = { action: 'follow', kind: 'tv', id: 100 } as const;
+  const request = { ...follow, download: true };
+  expect((await following(() => user, follow)).rules[0].mode).toBe('notify');
+  expect((await following(() => admin)).rules).toHaveLength(0);
+  await expect(following(() => user, request)).rejects.toThrow('disabled');
+  await preferences({ approvals: true });
+  expect((await following(() => user, request, true)).rules[0].mode).toBe('request');
+  const approve = { ...follow, action: 'approve', owner: 2, revision: automation().rules[0].revision } as const;
+  await expect(following(() => user, approve)).rejects.toThrow('approval');
+  expect((await following(() => admin)).requests).toHaveLength(1);
+  await expect(following(() => admin, { ...approve, revision: 'stale' })).rejects.toThrow('expired');
+  await following(() => admin, approve);
+  expect(automation().rules[0]).toMatchObject({ owner: 2, approved: true, mode: 'download' });
+  await following(() => user, { ...follow, action: 'pin' });
+  expect(automation().rules[0].pin).toBe(true);
+  await following(() => user, { ...follow, action: 'unfollow' });
+  expect(automation().rules).toHaveLength(0);
+  await expect(following(() => ({ ...user, maturity: 'kids' }), follow)).rejects.toThrow();
+});
+
+it('waits until airtime and does not use a source for an unconfirmed or unauthorized episode', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 0, 3, 19));
+  const signal = new AbortController().signal;
+  await preferences({ library: true });
+  expect(await prepareEpisode(1, () => admin, false, signal)).toMatchObject({ upcoming: true });
+  vi.setSystemTime(Date.UTC(2026, 0, 3, 21));
+  expect((await prepareEpisode(1, () => user, true, signal)).message).toContain('library');
+  useLibraryStore.setState({ episodes: [episode(2)] });
+  expect((await prepareEpisode(2, () => admin, false, signal)).message).toContain('unconfirmed');
+  expect(quickTorrent).not.toHaveBeenCalled();
+});
+
+it('uses an adjacent saved copy offline and isolates each browser’s keep list', async () => {
+  const episodes = [episode(1), episode(2)];
+  useLibraryStore.setState({ episodes, episodesBySeries: new Map([[50, episodes]]) });
+  expect((await prepareEpisode(1, () => admin, true, new AbortController().signal)).ready?.id).toBe(2);
+  expect(getCatalogDetail).not.toHaveBeenCalled();
+  useLibraryStore.setState({
+    torrents: episodes.map((e) =>
+      torrentItem({ infoHash: String(e.id), mode: 'stream', seriesId: 50, filePaths: [e.file_path], files: [] })
+    ),
+  });
+  rememberEpisode(1, 1, 'phone');
+  rememberEpisode(1, 2, 'tv');
+  expect(streamedEpisodes(1, 1, 'phone').map((t) => t.infoHash)).toEqual(['1']);
+  expect(streamedEpisodes(1, 2, 'tv').map((t) => t.infoHash)).toEqual(['2']);
+  expect(streamedEpisodes(2, 1, 'phone')).toEqual([]);
+});
+
+it('delays the first search, backs off on a late release and rechecks profile permissions', async () => {
+  vi.useFakeTimers();
+  const at = Date.UTC(2026, 0, 3, 20);
+  vi.setSystemTime(at);
+  vi.mocked(getCatalogDetail).mockResolvedValue({ ...detail, imdbId: 'tt0012345' });
+  await following(() => admin, { action: 'follow', kind: 'tv', id: 100, download: true, quality: '1080p' });
+  const state = useLibraryStore.getState();
+  useLibraryStore.setState({
+    profiles: [admin],
+    settings: { ...state.settings, browse_source_url: 'https://example.org', media_directories: ['/TV'] },
+  });
+  await checkFollowing();
+  expect(quickTorrent).not.toHaveBeenCalled();
+  expect(automation().rules[0].check).toBe(at + 15 * 60000);
+  vi.setSystemTime(at + 15 * 60000);
+  vi.mocked(quickTorrent).mockRejectedValueOnce(new Error('No releases'));
+  await checkFollowing();
+  expect(quickTorrent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      mode: 'download',
+      target: expect.objectContaining({ season: 1, episode: 2, quality: '1080p' }),
+    })
+  );
+  expect(automation().rules[0].upcoming).toHaveLength(1);
+  expect(automation().rules[0].check).toBe(at + 30 * 60000);
+  await checkFollowing();
+  vi.setSystemTime(at + 30 * 60000);
+  useLibraryStore.setState({ profiles: [{ ...user, id: admin.id }] });
+  await checkFollowing();
+  expect(quickTorrent).toHaveBeenCalledTimes(1);
+  expect(automation().rules[0].status).toBe('Downloads paused');
+});

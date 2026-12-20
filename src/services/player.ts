@@ -485,7 +485,8 @@ function describe(target: PlayTarget): PlayerSession {
   const ep = episodes.find((e) => e.id === target.id);
   const series = ep ? items.find((i) => i.kind === 'tv' && i.id === ep.series_id) : undefined;
   const list = ep ? (episodesBySeries.get(ep.series_id) ?? []) : [];
-  const nextEp = ep ? followingEpisode(ep, list, blockedDownloads) : undefined;
+  const candidate = ep ? followingEpisode(ep, list, blockedDownloads) : undefined;
+  const nextEp = candidate && (candidate.season_number === ep?.season_number || !series?.tmdbId) ? candidate : undefined;
   const title = series?.title ?? target.label;
   return {
     target,

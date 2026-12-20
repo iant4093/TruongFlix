@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useNext, EndScreen, KeepButton, useCreditsStart } from './UpNext';
+import { useDesktopParty } from '../../services/watchpartyDesktop';
+import { prepareAt } from '../../lib/following';
+import { episodeTarget } from '../../store/selectors';
+import { canDownload } from '../../lib/downloadAccess';
+import { prepareEpisode, rememberEpisode, streamedEpisodes, keepEpisodes } from '../../services/nextEpisode';
 import { useTvMode } from '../../lib/tvMode';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -75,12 +81,12 @@ export default function PlayerScreen() {
   const session = useLibraryStore((s) => s.playerSession);
   const mini = useLibraryStore((s) => s.playerMini);
   const library = session && session.target.type !== 'live' ? (session as PlayerSession) : null;
-  useAutoAdvance(library);
+  const end = useAutoAdvance(library);
   useScrubThumbnails(library);
   return (
     <AnimatePresence>
       {session && (library
-        ? !mini && <SettlingChrome key="player"><PlayerChrome session={library} /></SettlingChrome>
+        ? !mini && <SettlingChrome key="player"><PlayerChrome session={library} />{end}</SettlingChrome>
         : <LivePlayer key="live-player" session={session as LivePlayerSession} />)}
     </AnimatePresence>
   );
@@ -103,18 +109,47 @@ function SettlingChrome({ children }: { children: ReactNode }) {
 /** End of file: roll into the next episode, or return to the library (also in the mini-player). */
 function useAutoAdvance(session: PlayerSession | null) {
   const eof = useLibraryStore((s) => !!s.playerState?.eof);
+  const profile = useLibraryStore(s => s.activeProfile);
+  const mini = useLibraryStore(s => s.playerMini);
+  const prompt = useLibraryStore(s => s.playerPrompt);
+  const guest = useDesktopParty(s => !!s.state?.members.some(m => m.you && !m.host));
+  const eligible = session?.target.type === 'episode' && profile?.maturity === 'all';
+  const reached = useLibraryStore(s => {
+    const ps = s.playerState;
+    return !!ps?.duration && (ps.eof || ps.time >= prepareAt(ps.duration)) && s.sleepTimer?.mode !== 'episode';
+  });
+  const active = !!eligible && reached && !guest && !prompt;
+  const currentProfile = () => {
+    const s = useLibraryStore.getState();
+    if (!s.activeProfile || s.activeProfile.id !== profile?.id || s.profileGate || s.playerSession?.loadId !== session?.loadId)
+      throw Error('Playback changed');
+    return s.activeProfile;
+  };
+  useEffect(() => {
+    if (eligible && profile && session) rememberEpisode(profile.id,session.target.id);
+  },[session?.loadId,profile?.id,eligible]);
+  const {info,retry} = useNext(session?.loadId,active,(signal,quality) =>
+    prepareEpisode(session!.target.id,currentProfile,false,signal,quality));
+  useEffect(() => {
+    if (!session || !info?.ready || !active) return;
+    const s = useLibraryStore.getState();
+    const ep = s.episodes.find(e => e.id === info.ready!.id);
+    if (ep && s.playerSession === session && session.next?.id !== ep.id)
+      s.setPlayerSession({...session,next:episodeTarget(ep,session),nextLabel:info.ready.label});
+  },[info,session,active]);
   const advancedFor = useRef<number | null>(null);
   useEffect(() => { advancedFor.current = null; }, [session?.loadId]);
   useEffect(() => {
-    if (!session || !eof || advancedFor.current === session.target.id) return;
-    advancedFor.current = session.target.id;
+    if (!session || !eof || prompt || guest || advancedFor.current === session.target.id) return;
     if (stopForSleep()) return;
+    if (!mini && !session.next && profile) return;
+    advancedFor.current = session.target.id;
     if (session.next) autoAdvance(session.next);
     else {
       const timer = window.setTimeout(() => void closeBuiltin(), 1200);
       return () => window.clearTimeout(timer);
     }
-  }, [eof, session]);
+  }, [eof, session,mini,guest,profile,prompt]);
 
   // Sleep timer "end of episode": stop as the credits begin rather than after them.
   const row = usePlayingRow(session);
@@ -124,6 +159,18 @@ function useAutoAdvance(session: PlayerSession | null) {
   useEffect(() => {
     if (pastCredits && sleepAtEnd) stopForSleep();
   }, [pastCredits, sleepAtEnd]);
+  if (!session || !profile || !eof || mini || guest || prompt || session.next || (active && info?.ready)) return null;
+  const s = useLibraryStore.getState();
+  const item = s.items.find(i => i.key === session.itemKey);
+  const suggestions = s.items.filter(i => i.key !== session.itemKey && i.kind === item?.kind && i.genres.some(g => item.genres.includes(g)))
+    .slice(0,3).map(i => ({title:i.title,art:i.backdrop,key:i.key}));
+  return <div data-tv-player="" className="fixed inset-0 z-[205]">
+    <EndScreen title={session.title} info={info} retry={retry} pending={active && !info} suggestions={suggestions}
+      keep={eligible && canDownload(profile,'tv') && streamedEpisodes(profile.id,session.target.id).length ?
+        () => keepEpisodes(currentProfile,session.target.id,false) : undefined}
+      replay={() => void playBuiltin({...session.target,startTime:0})} back={() => void closeBuiltin()}
+      open={key => { void closeBuiltin(); s.openDetail(key); }} />
+  </div>;
 }
 
 /** Library row (segments, media info, mtime) for what's playing. */
@@ -957,6 +1004,7 @@ function ChaptersPanel({
 // ---------------------------------------------------------------------------
 
 function PlayerChrome({ session }: { session: PlayerSession }) {
+  const viewer = useLibraryStore(s => s.activeProfile);
   const state = useLibraryStore((s) => s.playerState);
   const tracks = useLibraryStore((s) => s.playerTracks);
   const vlcPath = useLibraryStore((s) => s.settings.vlc_executable_path);
@@ -1042,21 +1090,24 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   // Next episode: from the start of the credits (with a countdown), else the last 30 seconds.
   const credits = segments.find((x) => x.kind === 'credits' && x.start < duration - 5);
   const nextFrom = credits ? credits.start : duration - NEXT_EPISODE_WINDOW_S;
-  const nextUntil = credits ? Math.min(credits.start + CREDITS_COUNTDOWN_S, duration) : duration;
-  const showNext = !!session.next && duration > 0 && time >= nextFrom && !nextDismissed && !prompt && sleepTimer?.mode !== 'episode';
+  const followingHost = useDesktopParty(s => !!s.state?.members.some(m => m.you && !m.host));
+  const showNext = !followingHost && !!session.next && duration > 0 && time >= nextFrom && !nextDismissed && !prompt && sleepTimer?.mode !== 'episode';
 
+  const visibleFrom = useCreditsStart(session.loadId, showNext, time, credits?.start);
+  const nextUntil = credits ? Math.min(visibleFrom + CREDITS_COUNTDOWN_S, duration) : duration;
+  const countdownStart = credits ? visibleFrom : nextFrom;
   // Credits scene: shown once the credits begin (or in the last 8 minutes when they aren't marked).
   const stinger = useLibraryStore((s) =>
     session.target.type === 'movie' ? (s.allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === session.target.id))?.stinger ?? null) : null,
   );
   const creditsFrom = credits ? credits.start : duration - 480;
   const stingerShown = !!stinger && duration > 600 && time >= creditsFrom && time < duration - 2 && !prompt;
-  const nextProgress = showNext ? Math.min(1, Math.max(0, (time - nextFrom) / Math.max(1, nextUntil - nextFrom))) : 0;
+  const nextProgress = showNext ? Math.min(1, Math.max(0, (time - countdownStart) / Math.max(1, nextUntil - countdownStart))) : 0;
   useEffect(() => {
-    if (!showNext || !credits || state?.paused || time < nextUntil || creditsAdvanced.current === session.target.id) return;
+    if (!showNext || !credits || state?.eof || state?.paused || time < nextUntil || creditsAdvanced.current === session.target.id) return;
     creditsAdvanced.current = session.target.id;
     autoAdvance(session.next!);
-  }, [showNext, credits, time, nextUntil, state?.paused, session]);
+  }, [showNext, credits, time, nextUntil, state?.paused, state?.eof, session]);
 
   // Reset per-item UI when the next episode starts.
   useEffect(() => {
@@ -1315,6 +1366,13 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
             <ArrowLeft className="size-8" />
           </ControlButton>
           <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            {session.target.type === 'episode' && viewer && canDownload(viewer,'tv') &&
+              !!streamedEpisodes(viewer.id,session.target.id).length &&
+              <KeepButton key={session.loadId} save={() => keepEpisodes(() => {
+                const live = useLibraryStore.getState();
+                if (live.profileGate || live.activeProfile?.id !== viewer.id) throw Error('Profile changed');
+                return live.activeProfile;
+              },session.target.id,false)} />}
             {sleepTimer && (
               <button
                 type="button"

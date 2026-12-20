@@ -1,3 +1,5 @@
+import { useRemoteFollowing } from './following';
+import { FollowButton } from '../components/common/Following';
 import { formatBytes, formatSpeed } from '../lib/format';
 import ProgressBar from '../components/common/ProgressBar';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -27,7 +29,8 @@ type Title = Pick<CatalogSeason, 'episodes'> & { season: number; detail: Catalog
 const chip = (active: boolean) => 'shrink-0 rounded-full px-4 py-2 text-sm font-semibold ' + (active ? 'bg-white text-black' : 'bg-white/10 text-white/80');
 const access = (who: Who) => ({ profile: who.id, key: who.key });
 
-export default function RemoteCatalog({ who, library, open, play, search = '', onAuthError, media, setMedia, resume, onListChange }: {
+export default function RemoteCatalog({ startStream, initial, dismiss, who, library, open, play, search = '', onAuthError, media, setMedia, resume, onListChange }: {
+  startStream?: (target: import('./types').RemotePlayable) => void; initial?: Card; dismiss?: () => void;
   media?: 'movie' | 'tv'; setMedia?: (kind: 'movie' | 'tv') => void; resume?: RemoteRow;
   onListChange?: (item: RemoteItem, added: boolean) => void;
   who: Who; library: RemoteItem[]; play: (key: string) => void; open: (key: string) => void; search?: string; onAuthError: (e: unknown) => void;
@@ -38,8 +41,9 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
   const [list, setList] = useState('trending');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<CatalogPage>();
-  const [selected, select] = useState<SearchResult>();
-  useBackToClose(!!selected, () => select(undefined));
+  const [selected, select] = useState<SearchResult | undefined>(initial);
+  const close = () => { select(undefined); dismiss?.(); };
+  useBackToClose(!!selected, close);
   const [error, fail] = useState('');
   const [loading, setLoading] = useState(true);
   const byId = useMemo(() => new Map(library.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [library]);
@@ -83,6 +87,7 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
   }, [first, kind, who, seed?.tmdbId, seed?.title]);
   useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); }, [query, kind, list]);
   useEffect(() => {
+    if (initial) return;
     const controller = new AbortController();
     const signal = controller.signal;
     setLoading(true);
@@ -132,7 +137,9 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
     if (request) setStatus(previous => ({ job: request, transfers: previous?.transfers ?? [] }));
     poll(n => n + 1);
   };
-  const decisions = { who, refreshJobs, onAuthError };
+  const decisions = { startStream, who, refreshJobs, onAuthError };
+  if (initial) return selected ? <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close}
+    open={open} library={byId} status={status} statusError={statusError} {...decisions} /> : null;
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
   return <section className="pb-6">
@@ -188,7 +195,7 @@ export default function RemoteCatalog({ who, library, open, play, search = '', o
 }
 
 type Job = NonNullable<Status['job']>;
-type Actions = { who: Who; refreshJobs: (request?: Job) => void; onAuthError: (e: unknown) => void };
+type Actions = { startStream?: (target: import('./types').RemotePlayable) => void; who: Who; refreshJobs: (request?: Job) => void; onAuthError: (e: unknown) => void };
 
 function matches(job: Job, item: SearchResult) {
   return job.selection?.kind === item.kind && job.selection.tmdbId === item.id;
@@ -232,6 +239,7 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
   select: (item: Card) => void; item: Card; close: () => void; open: (key: string) => void; library: Map<string, RemoteItem>; status?: Status; statusError: string;
 }) {
   const { who, refreshJobs, onAuthError } = actions;
+  const follow = useRemoteFollowing(who);
   const dialog = useRef<HTMLDialogElement>(null);
   const controls = useRef<HTMLDivElement>(null);
   const [season, setSeason] = useState<number>();
@@ -263,6 +271,29 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
       .catch(e => { if (!controller.signal.aborted) { fail(errorMessage(e)); onAuthError(e); } });
     return () => controller.abort();
   }, [item, season, who, retry, onAuthError]);
+  const opening = useRef<AbortController>();
+  useEffect(() => () => opening.current?.abort(), [item]);
+  async function stream(episode?: number) {
+    if (locked || !actions.startStream) return;
+    const ctrl = new AbortController();
+    const request = Date.now() + '-' + Math.random();
+    ctrl.signal.addEventListener('abort', () => {
+      void api('/catalog/stream/cancel', {body:{...access(who),request},keepalive:true}).catch(() => {});
+    }, {once:true});
+    opening.current = ctrl;
+    controls.current?.scrollIntoView?.({block:'start'});
+    setBusy(true);
+    fail('');
+    try {
+      const target = await api<import('./types').RemotePlayable>('/catalog/stream', {
+        body: { ...access(who), request, kind:item.kind, id:item.id, season:info?.season, episode, quality },
+        signal:ctrl.signal, timeout:170000,
+      });
+      if (!ctrl.signal.aborted) { close(); actions.startStream(target); }
+    } catch (e) {
+      if (!ctrl.signal.aborted) { fail(errorMessage(e)); onAuthError(e); }
+    } finally { if (opening.current === ctrl) { opening.current = undefined; setBusy(false); } }
+  }
   async function request(episode?: number) {
     if (locked) return;
     fail('');
@@ -298,6 +329,7 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
         <RemoteScores who={who} kind={item.kind} id={item.id} />
         <p className="text-sm text-white/75">{[item.year, detail?.certification, ...(detail?.genres ?? item.genres ?? []).slice(0, 2)].filter(Boolean).join(' · ')}</p>
       </div>
+      <FollowButton item={item} client={follow} />
       {local && <button className={chip(true)} onClick={() => { close(); open(local.key); }}>Open in Library</button>}
       <p className="text-sm leading-relaxed text-white/85">{detail?.overview || item.overview}</p>
       {!info && !error && <div className="h-12 animate-pulse rounded-lg bg-white/5" />}
@@ -308,7 +340,10 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
         {error && <p role="alert" className="text-sm text-red-300">{error}
           {(!info || (season && season !== info.season)) && <button className="ml-2 underline" onClick={() => setRetry(x => x + 1)}>Retry</button>}</p>}
         {statusError && <p role="status">{statusError}</p>}
-        {busy ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin" />Finding a copy…</p> :
+        {busy && opening.current ?
+          <div role="status" className="flex items-center justify-between gap-3 text-sm"><Loader2 size={18} className="animate-spin" />Preparing stream…
+            <button className="nf-btn-ghost" onClick={() => opening.current?.abort()}>Cancel</button>
+          </div> : busy ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin" />Finding a copy…</p> :
           job && (current || !job.done) && <>
             {!current && <p className="text-sm text-white/60">Finish this previous request first</p>}
             <JobPanel key={job.id} job={job} {...actions} />
@@ -316,13 +351,14 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
         {rows.length > 0 && <TransferList rows={rows} library={library} fallback={item} open={key => { close(); open(key); }} />}
         {allowed && !locked && !movieActive && <>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-auto text-sm font-semibold">Download quality</span>
+            <span className="mr-auto text-sm font-semibold">Quality</span>
             <div className="flex rounded-full bg-black/40 p-1">
               {['1080p', '4K'].map(q => <button key={q} aria-pressed={q === quality} className={chip(q === quality)}
                 onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}
             </div>
           </div>
-          {item.kind === 'movie' && <button className="nf-btn-play min-h-11 w-full text-sm" onClick={() => void request()}>
+          {item.kind === 'movie' && actions.startStream && <button className="nf-btn-play min-h-11 w-full" onClick={() => void stream()}><Play size={17} />Stream on this device</button>}
+          {item.kind === 'movie' && <button className="nf-btn-ghost min-h-11 w-full text-sm" onClick={() => void request()}>
             <Download size={18} />Find a copy for Library</button>}
         </>}
       </div>
@@ -336,8 +372,9 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
         </div>
         {season != null && info.season !== season ? !error && <div className="h-12 animate-pulse rounded bg-white/5" /> :
           info.episodes.length ? info.episodes.map(e =>
-          <button key={e.episode_number} aria-label={'Find episode ' + e.episode_number + ': ' + e.title}
-            className="group flex w-full items-center gap-3 border-t border-white/10 pt-4 text-left text-sm"
+          <div key={e.episode_number} className="flex items-center gap-3 border-t border-white/10 pt-4">
+          <button aria-label={'Find episode ' + e.episode_number + ': ' + e.title}
+            className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left text-sm"
             onClick={() => void request(e.episode_number)}>
             {e.still_path && <img alt="" loading="lazy" className="aspect-video w-1/4 rounded object-cover" src={e.still_path} />}
             <span className="min-w-0 flex-1"><span className="font-semibold">{e.episode_number}. {e.title}</span>
@@ -345,7 +382,9 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
               {e.overview && <span className="mt-1 line-clamp-2 text-xs text-white/60">{e.overview}</span>}
             </span>
             <span className="rounded-full bg-white/10 p-2.5 group-hover:bg-white/20"><Download size={16} /></span>
-          </button>) : <p>No aired episodes available.</p>}
+          </button>
+          {actions.startStream && <button className="nf-glass size-10" title="Stream on this device" aria-label={'Stream episode ' + e.episode_number} onClick={() => void stream(e.episode_number)}><Play size={17} className="fill-white" /></button>}
+          </div>) : <p>No aired episodes available.</p>}
       </>}
       {!!detail?.cast?.length && <People who={who} library={library} select={select}
         cast={detail.cast.flatMap(p => p.id ? [{ id: p.id, name: p.name, profile: p.profile_path }] : [])} />}
