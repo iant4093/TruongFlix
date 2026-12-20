@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Check, ChevronLeft, ChevronRight, Info, Play, Plus } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Play, Plus } from 'lucide-react';
 import { RemoteScores } from './RemoteScores';
 import ProgressBar from '../components/common/ProgressBar';
 import { backdropSrcSet } from '../lib/images';
@@ -108,8 +108,18 @@ export function MyListButton({ who, item, round = false, labelled = false, onCha
   );
 }
 
+type Cover = Pick<RemoteItem, 'title' | 'backdrop' | 'poster' | 'progress' | 'hint' | 'year'>
+  & Partial<Pick<RemoteItem, 'logo' | 'genres' | 'watched' | 'badges'>>;
+
+export function CardInfo({ item }: { item: Cover }) {
+  const detail = [item.year, item.genres?.[0], item.badges?.[0]].filter(Boolean).join(' · ');
+  return detail ? <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 hidden truncate bg-gradient-to-b from-black/90 to-transparent px-3 pb-5 pt-2 pr-9 text-xs font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 md:block">
+    {detail}
+  </span> : null;
+}
+
 /** Compact posters on phones, landscape title art on desktop. */
-export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(25%-6px)] lg:w-[calc(20%-6.4px)] 2xl:w-[calc(16.6667%-6.67px)]' }: { item: RemoteItem; onClick: () => void; className?: string }) {
+export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]' }: { item: Cover; onClick: () => void; className?: string }) {
   const art = item.poster ?? item.backdrop;
   return (
     <button onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
@@ -118,10 +128,12 @@ export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(25%
           {item.backdrop && <source media="(min-width: 768px)" sizes="(min-width: 1280px) 20vw, 33vw" srcSet={backdropSrcSet(item.backdrop) ?? item.backdrop} />}
           <img src={art} loading="lazy" decoding="async" alt="" className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-105" />
         </picture>}
-        <div className={`absolute inset-0 items-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-3 ${art ? 'hidden md:flex' : 'flex'}`}>
+        <div className={`absolute inset-0 items-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-3 ${item.poster ? 'hidden md:flex' : 'flex'}`}>
           {item.logo && art ? <Img src={item.logo} alt={item.title} className="max-h-[40%] max-w-[66%] object-contain object-left drop-shadow-lg" />
             : <span className="text-shadow line-clamp-2 text-sm font-bold">{item.title}</span>}
         </div>
+        <CardInfo item={item} />
+        {item.watched && <span title="Watched" className="absolute right-2 top-2 rounded-full bg-black/75 p-1"><Check size={14} /></span>}
         {item.progress != null && <ProgressBar value={item.progress} height={3} className="absolute inset-x-0 bottom-0" />}
       </div>
       {item.hint && <div className="mt-1 truncate text-xs text-nf-secondary">{item.hint}</div>}
@@ -133,7 +145,7 @@ export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(25%
 export function WideCard({ item, onClick }: { item: RemoteItem; onClick: () => void }) {
   const art = item.backdrop ?? item.poster;
   return (
-    <button onClick={onClick} className="nf-press w-64 shrink-0 rounded-md text-left transition-shadow hover:ring-2 hover:ring-white/80 sm:w-72 md:w-[calc(25%-6px)] lg:w-[calc(20%-6.4px)] 2xl:w-[calc(16.6667%-6.67px)]" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
+    <button onClick={onClick} className="nf-press w-64 shrink-0 rounded-md text-left transition-shadow hover:ring-2 hover:ring-white/80 sm:w-72 md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
       <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
         {art && <Img src={art} srcSet={backdropSrcSet(item.backdrop)} sizes="(max-width: 640px) 70vw, 300px" alt="" className="h-full w-full object-cover" />}
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
@@ -185,7 +197,7 @@ export function Shelf({ title, scope, index = 0, children }: {
   };
   return (
     <section className="nf-rise relative mb-6 md:mb-9" style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}>
-      <h2 className="mb-1 px-4 text-lg font-bold md:px-[4%] md:text-xl">{title}</h2>
+      <h2 className="mb-2 px-4 text-lg font-bold md:px-[4%] md:text-xl 2xl:text-2xl">{title}</h2>
       <div className="group/shelf relative">
         <div ref={memory.ref} onScroll={() => { memory.onScroll(); measure(); }}
           data-nav-row="" className="flex gap-2 overflow-x-auto overflow-y-hidden scroll-px-4 px-4 py-1 [scrollbar-width:none] max-md:snap-x md:scroll-px-[4%] md:px-[4%] [&>*]:snap-start">
@@ -197,56 +209,6 @@ export function Shelf({ title, scope, index = 0, children }: {
           className={`absolute inset-y-1 hidden w-[4%] min-w-10 place-items-center bg-black/60 opacity-0 transition-opacity group-hover/shelf:opacity-100 focus-visible:opacity-100 md:grid ${side === 'left' ? 'left-0' : 'right-0'}`}>
           {side === 'left' ? <ChevronLeft /> : <ChevronRight />}
         </button>)}
-      </div>
-    </section>
-  );
-}
-
-/**
- * The billboard: the artwork drifts in, then the logo, details and buttons rise in. Portrait phones
- * get the poster (a widescreen still cropped to a phone looks odd); wider screens the backdrop.
- */
-export function Featured({ who, item, open, play }: { who: RemoteWho; item: RemoteItem; open: (key: string) => void; play: (key: string) => void }) {
-  const [failedLogo, fail] = useState<string>();
-  const wide = item.backdrop ?? item.poster ?? '';
-  return (
-    <section className="relative mx-4 mb-6 w-[calc(100%-2rem)] aspect-[4/5] max-h-[68vh] min-h-[24rem] overflow-hidden rounded-xl sm:aspect-video md:mx-0 md:w-full md:rounded-none md:aspect-auto md:h-[68vh] md:min-h-[27rem] md:max-h-[54rem]">
-      <picture>
-        {item.poster && <source media="(max-aspect-ratio: 4/5)" srcSet={item.poster} />}
-        <Img eager src={wide} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in absolute inset-0 h-full w-full object-cover object-top" />
-      </picture>
-      <div className="absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-black/70 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-t from-nf-bg via-nf-bg/20 to-transparent" />
-      <div className="absolute inset-0 hidden bg-gradient-to-r from-black/60 via-transparent to-transparent md:block" />
-      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 px-6 pb-6 text-center md:items-start md:px-[4%] md:pb-[4%] md:text-left">
-        <div className="nf-rise" style={{ animationDelay: '150ms' }}>
-          {item.logo && failedLogo !== item.logo ? <img onError={() => fail(item.logo!)} src={item.logo} alt={item.title} className="max-h-[min(7rem,16vh)] max-w-[75vw] object-contain drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-w-[38vw]" /> : <h1 className="text-4xl font-black md:text-6xl">{item.title}</h1>}
-        </div>
-        <div className="nf-rise flex flex-col items-center gap-2 md:items-start" style={{ animationDelay: '260ms' }}>
-          <MetaLine who={who} item={item} className="justify-center md:justify-start" />
-          {item.genres.length > 0 && <p className="text-sm text-white/80">{item.genres.slice(0, 3).join(' • ')}</p>}
-          {item.overview && <p className="hidden max-w-[min(42vw,32rem)] text-base leading-snug text-white/90 [text-shadow:0_1px_6px_rgba(0,0,0,0.6)] md:line-clamp-3">{item.overview}</p>}
-        </div>
-        {/* Phones: My List · Play · Info, like the Netflix app. Wider screens: Play and More Info. */}
-        <div className="nf-rise flex w-full max-w-sm items-center justify-between md:hidden" style={{ animationDelay: '360ms' }}>
-          <MyListButton who={who} item={item} round />
-          <button onClick={() => play(item.key)} className="nf-press nf-btn-play px-8 py-2.5">
-            <Play className="h-5 w-5 fill-black" strokeWidth={0} /> Play
-          </button>
-          <button onClick={() => open(item.key)} className="nf-press flex flex-col items-center gap-1 text-xs text-white/85">
-            <Info className="h-6 w-6" />
-            Info
-          </button>
-        </div>
-        <div className="nf-rise hidden items-center gap-3 md:flex" style={{ animationDelay: '360ms' }}>
-          <button onClick={() => play(item.key)} className="nf-press nf-btn-play px-8 py-2.5 text-lg">
-            <Play className="h-6 w-6 fill-black" strokeWidth={0} /> Play
-          </button>
-          <button onClick={() => open(item.key)} className="nf-press nf-btn-info px-6 py-2.5 text-lg">
-            <Info className="h-6 w-6" /> More Info
-          </button>
-          <MyListButton who={who} item={item} />
-        </div>
       </div>
     </section>
   );

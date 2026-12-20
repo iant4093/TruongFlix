@@ -1,3 +1,8 @@
+import { useState } from 'react';
+import Library, { defaultView } from '../src/remote/RemoteLibrary';
+import { useSaved } from '../src/remote/RemoteSaved';
+import { Ratings, useRatings } from '../src/remote/RemoteRatings';
+import type { RemoteItem } from '../src/remote/types';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import RemoteCatalog from '../src/remote/RemoteCatalog';
@@ -68,4 +73,77 @@ it('rotates featured artwork on Home and keeps Continue Watching and the catalog
   const card = screen.getByRole('button', { name: 'Resume me' });
   expect(card.closest('[data-nav-row]')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Blue' }).closest('[data-nav-row]')).not.toBe(card.closest('[data-nav-row]'));
+});
+
+it('uses the desktop shelf reasons and lets a viewer save and rate a non-library title', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const item = { id: 40, kind: 'movie', title: 'Harbor', backdrop: '/harbor.jpg', year: 2025, voteAverage: 7 };
+  const writes: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (options?.body) writes.push(options.body);
+    switch (path.split('?')[0]) {
+      case '/catalog/discover': return [{ key: 'picks', title: 'Picks', reasons: { 40: 'Because you enjoy drama' }, items: [item] }];
+      case '/catalog/title': return { detail: { ...item, genres: ['Drama'] }, allowed: false };
+      case '/catalog/status': return { job: null, transfers: [] };
+      case '/catalog/following': return { rules: [], requests: [], can: [] };
+      case '/catalog/saved':
+      case '/catalog/ratings': return [];
+      default: return {};
+    }
+  });
+  const who = { id: 1 };
+  const auth = vi.fn();
+  function Home() {
+    const ratings = useRatings(who, true, auth);
+    const saved = useSaved(who, true, false, auth);
+    return <Ratings.Provider value={ratings}>
+      <RemoteCatalog who={who} library={[]} saved={saved} open={vi.fn()} play={vi.fn()} onAuthError={auth} />
+    </Ratings.Provider>;
+  }
+  render(<Home />);
+  expect(await screen.findByText('Because you enjoy drama')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Add to My List'));
+  await screen.findByLabelText('Remove from My List');
+  fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByLabelText('Remove from My List')).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Rate this title' }));
+  fireEvent.click(within(dialog).getByRole('menuitemcheckbox', { name: 'Love' }));
+  await within(dialog).findByRole('button', { name: 'Change rating (Loved)' });
+  fireEvent.click(within(dialog).getByLabelText('Close'));
+  fireEvent.click(screen.getByRole('button', { name: 'Ratings' }));
+  expect(screen.getByRole('button', { name: 'Harbor' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Change rating (Loved)' }));
+  expect(screen.getByRole('menuitem', { name: 'Remove rating' })).toBeTruthy();
+  expect(writes).toEqual([
+    { kind: 'movie', id: 40, profile: 1, value: true },
+    { kind: 'movie', id: 40, profile: 1, value: 'love' },
+  ]);
+});
+
+it('keeps Library browsing within its media type and filters the full grid with a remote', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const movie = { key: 'movie-1', title: 'Blue', kind: 'movie', genres: ['Drama'], backdrop: '/blue', watched: true } as RemoteItem;
+  const show = { ...movie, key: 'tv-1', kind: 'tv', title: 'Green' } as RemoteItem;
+  const all = [movie, show, { ...movie, title: 'Yellow', key: 'movie-2', watched: false }];
+  const open = vi.fn();
+  function Movies() {
+    const [view, change] = useState(defaultView);
+    return <Library lib={{ all, featured: show, rows: [{ title: 'Recently Added', items: all }] }} tab="movies"
+      who={{ id: 1 }} view={view} change={change} open={open} play={vi.fn()} switchTab={vi.fn()} onListChange={vi.fn()} />;
+  }
+  render(<Movies />);
+  expect(screen.getByRole('heading', { name: 'Blue' })).toBeTruthy();
+  expect(screen.queryByLabelText('Green')).toBeNull();
+  fireEvent.click(screen.getByLabelText('All titles'));
+  fireEvent.click(screen.getByLabelText('Show'));
+  fireEvent.keyDown(window, { key: 'ArrowDown' });
+  fireEvent.keyDown(window, { key: 'Enter' });
+  expect(screen.queryByLabelText('Blue')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Yellow'));
+  expect(open).toHaveBeenCalledWith('movie-2');
 });

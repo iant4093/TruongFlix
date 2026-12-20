@@ -1,3 +1,5 @@
+import { genreIds } from '../lib/catalogGenres';
+export { catalogGenres } from '../lib/catalogGenres';
 import { rememberLogo } from './catalogArtwork';
 import type { CastMember, CollectionPart } from '../types/media';
 import type { EpisodeMetadata, MovieExtras, MovieMetadata, SeriesExtras, SeriesMetadata } from './db';
@@ -706,16 +708,6 @@ export interface CatalogFilters {
 type CatalogKind = SearchResult['kind'];
 // List and recommendation pages return genre IDs. Decode them in one pass
 // instead of fetching a separate detail response for every card.
-const sharedGenres = {
-  Animation: 16, Comedy: 35, Crime: 80, Documentary: 99, Drama: 18, Family: 10751, Mystery: 9648, Western: 37,
-};
-const genreIds: Record<CatalogKind, Record<string, number>> = {
-  movie: { ...sharedGenres, Action: 28, Adventure: 12, Fantasy: 14, History: 36, Horror: 27, Music: 10402,
-    Romance: 10749, 'Science Fiction': 878, 'TV Movie': 10770, Thriller: 53, War: 10752 },
-  tv: { ...sharedGenres, 'Action & Adventure': 10759, Kids: 10762, News: 10763, Reality: 10764,
-    'Sci-Fi & Fantasy': 10765, Soap: 10766, Talk: 10767, 'War & Politics': 10768 },
-};
-export const catalogGenres = (kind: CatalogKind) => Object.keys(genreIds[kind]).sort();
 const genreNames = new Map(Object.entries({ ...genreIds.movie, ...genreIds.tv }).map(([name, id]) => [id, name]));
 
 interface CatalogHit extends MovieSearchHit, Partial<Omit<TvSearchHit, 'id'>> {

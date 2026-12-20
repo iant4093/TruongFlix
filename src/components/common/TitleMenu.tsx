@@ -20,7 +20,8 @@ export default function TitleMenu({ label, trigger, children, className, disable
     if (!open) return;
     const panel = menu.current!;
     const anchor = button.current!.getBoundingClientRect();
-    const dialog = panel.closest('[role="dialog"]')!.getBoundingClientRect();
+    const dialog = panel.closest('dialog, [role="dialog"], article')?.getBoundingClientRect()
+      ?? { left: 0, right: window.innerWidth, top: 0, bottom: window.innerHeight };
     const above = anchor.top - Math.max(0, dialog.top) - 12;
     const below = Math.min(window.innerHeight, dialog.bottom) - anchor.bottom - 12;
     const up = below < panel.scrollHeight && above > below;

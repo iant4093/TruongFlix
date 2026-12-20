@@ -1,5 +1,7 @@
 import { useRemoteFollowing } from './following';
 import { FollowButton } from '../components/common/Following';
+import { RemoteRating } from './RemoteRatings';
+import { asTitle } from './RemoteFeatured';
 import { TitleFacts } from '../components/common/TitleSummary';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Monitor, Play, Star } from 'lucide-react';
@@ -107,18 +109,19 @@ export default function TitlePage({
   const delay = (n: number) => ({ animationDelay: `${120 + n * 70}ms` });
 
   return (
-    <div key={itemKey} className={`nf-push min-h-[100dvh] ${pad}`}>
+    <div key={itemKey} className={`nf-push min-h-[100dvh] bg-black/60 md:py-6 ${pad}`}>
+      <article className="mx-auto max-w-4xl overflow-hidden bg-[#191919] pb-6 shadow-2xl md:rounded-2xl">
       <div className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[56vh]">
         {(item.backdrop || item.poster) && <img src={item.backdrop || item.poster!} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in h-full w-full object-cover object-top" />}
-        <div className="absolute inset-0 bg-gradient-to-t from-nf-bg via-nf-bg/10 to-black/30" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-[#191919]/20 to-black/30" />
         <button onClick={back} aria-label="Back" className="nf-press absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] rounded-full bg-black/60 p-2 backdrop-blur-sm">
           <ArrowLeft className="h-6 w-6" />
         </button>
       </div>
 
-      <div className="relative mx-auto -mt-16 max-w-5xl space-y-4 px-4 md:-mt-32 md:px-8">
+      <div className="relative mx-auto -mt-20 space-y-5 px-5 md:-mt-44 md:px-8">
         <div className="nf-rise" style={delay(0)}>
-          {item.logo ? <img src={item.logo} alt={item.title} className="max-h-24 max-w-[75%] object-contain object-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-h-32" /> : <h1 className="text-4xl font-black">{item.title}</h1>}
+          {item.logo ? <img src={item.logo} alt={item.title} className="max-h-16 max-w-[75%] object-contain object-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.7)] md:max-h-24" /> : <h1 className="text-4xl font-black">{item.title}</h1>}
         </div>
 
         <div className="nf-rise space-y-1.5" style={delay(1)}>
@@ -147,6 +150,7 @@ export default function TitlePage({
               </button>
               <div className="flex flex-wrap items-center gap-2">
                 {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton client={follow} item={{...item,id:item.tmdbId}} />}
+                <RemoteRating item={asTitle(item)} />
                 <MyListButton who={who} item={item} onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
                   <DownloadButton compact who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />
@@ -230,6 +234,7 @@ export default function TitlePage({
           </section>
         )}
       </div>
+      </article>
     </div>
   );
 }

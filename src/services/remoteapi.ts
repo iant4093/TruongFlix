@@ -1301,6 +1301,15 @@ export async function route(caller: Caller, method: string, path: string, query:
       throw error;
     }
   }
+  if (method === 'GET' && path === '/catalog/discover') {
+    const profile = p(403);
+    if (profile.maturity !== 'all') throw new ApiError(403, 'Catalog unavailable for this profile');
+    const kind = query.kind;
+    if (kind !== 'movie' && kind !== 'tv') throw new ApiError(400, 'Choose movies or TV');
+    rateLimit(caller, 'discovery', 16, 60000);
+    const { serverDiscovery } = await import('./discovery/server');
+    return serverDiscovery(profile, kind, () => p(403), () => libraryFor(profile));
+  }
   if (path === '/catalog' || path.startsWith('/catalog/')) {
     return serverCatalog(caller, () => p(403), method, path, method === 'GET' ? query : body);
   }

@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import Dialog from '../common/Dialog';
 import Dropdown from '../common/Dropdown';
-import { catalogGenres, type CatalogFilters, type CatalogList } from '../../services/tmdb';
+import { catalogGenres } from '../../lib/catalogGenres';
+import type { CatalogFilters, CatalogList } from '../../services/tmdb';
 
 const languages = [
   ['', 'Any language'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'],

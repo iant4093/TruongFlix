@@ -511,9 +511,15 @@ html.player-mode [data-hover-card] {
 }
 
 /* Keep the browser billboard below the two-line navigation on phones. */
+@media (min-width: 1024px) {
+  .tf-remote-hero.browse-hero { height: clamp(590px, 82vh, 960px); }
+  .tf-remote-hero.browse-hero .nf-billboard-copy { max-width: clamp(440px, 40vw, 660px); gap: 1rem; }
+  .tf-remote-hero .nf-billboard-overview { font-size: clamp(1rem, 1.15vw, 1.25rem); }
+  .tf-remote-hero .nf-billboard-copy :is(.nf-btn-info,.nf-btn-play) { font-size: 1.125rem; height: 3rem; }
+}
 @media (max-width: 1023px) {
   .tf-remote-hero.browse-hero {
-    height: clamp(20rem, 49svh, 30rem);
+    height: clamp(23rem, 60svh, 40rem);
     min-height: 0;
     --hero-inset: .5rem;
     padding-bottom: .5rem;
@@ -523,7 +529,7 @@ html.player-mode [data-hover-card] {
   .tf-remote-hero.browse-hero .nf-billboard-copy {
     left: 4%;
     right: 4%;
-    bottom: 3.4rem;
+    bottom: 4rem;
     align-items: center;
     width: auto;
     max-width: none;

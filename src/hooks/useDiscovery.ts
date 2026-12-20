@@ -4,16 +4,12 @@ import { recommendationFeedback, recommendationHistory } from '../services/db';
 import { discover } from '../services/discovery/feed';
 import { categoryShelves, type DiscoveryShelf } from '../services/discovery/category';
 export type { DiscoveryShelf } from '../services/discovery/category';
-import { rank, taste, type RankInput, type Shelf } from '../services/discovery/rank';
+import { rank, type RankInput, type Shelf } from '../services/discovery/rank';
 import type { SearchResult } from '../services/tmdb';
-import type { MediaItem, Profile } from '../types/media';
+import type { Profile } from '../types/media';
 import { useLibraryStore } from '../store/useLibraryStore';
-
-export function libraryTitle(item: MediaItem): SearchResult {
-  return { kind: item.kind, id: item.tmdbId!, title: item.title, year: item.year, genres: item.genres,
-    overview: item.overview, voteAverage: item.voteAverage, poster: item.poster, backdrop: item.backdrop,
-    people: item.cast?.map(c => c.name) };
-}
+import { trainingFor } from '../services/discovery/profile';
+export { libraryTitle } from '../services/discovery/profile';
 
 export const tasteChanged = 'truongflix:taste';
 interface Result { scope: string; apiKey: string; rows: DiscoveryShelf[]; failed: boolean }
@@ -78,18 +74,7 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
       ]);
       if (!valid()) return;
       const library = useLibraryStore.getState().items;
-      const listed = library.filter(i => i.myList && i.tmdbId).map(libraryTitle);
-      const seeds = taste(kind, history ?? [], feedback ?? [], [...saved!, ...listed]);
-      const owned = library.filter(i => i.tmdbId && i.kind === kind).map(i => i.kind + ':' + i.tmdbId);
-      // Keep historical exclusions even for large profiles, without sending
-      // thousands of plot descriptions to the worker on every refresh.
-      const suppressed: number[] = [];
-      for (const s of seeds.slice(256)) {
-        if (s.item.kind !== kind || !s.item.id) continue;
-        if (s.weight < -0.3) suppressed.push(s.item.id);
-        if (s.watched || s.weight >= 1.3) owned.push(kind + ':' + s.item.id);
-      }
-      const training = seeds.slice(0, 256);
+      const { training, suppressed, owned } = trainingFor(kind, history, feedback, saved!, library);
       await discover(profile.id, kind, training, valid, (pools, failed) => {
         const input: RankInput = { kind, seeds: training, suppressed, pools, name: profile.name, owned, today: localDateKey() };
         stopWorker();

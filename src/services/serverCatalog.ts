@@ -1,9 +1,10 @@
-import { cachedLogo } from './catalogArtwork';
+import { catalogGenres } from '../lib/catalogGenres';
+import { cachedLogo, rememberLogo } from './catalogArtwork';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { canDownload } from '../lib/downloadAccess';
 import { localDateKey } from './airdates';
 import { ApiError, rateLimit, type Caller } from './remotecontrol';
-import { getCatalog, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
+import { getCatalog, getCatalogLogo, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
 import type { Profile } from '../types/media';
 import type { BrowseTarget } from '../types/browse';
 
@@ -72,6 +73,40 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   if (profile.maturity !== 'all') throw new ApiError(403, 'Catalog unavailable for this profile');
   const state = useLibraryStore.getState();
   const session = caller.session;
+  if (path === '/catalog/ratings' && (method === 'GET' || method === 'POST')) {
+    rateLimit(caller, 'catalog-ratings', 40, 60000);
+    const db = await import('./db');
+    if (method === 'GET') return db.recommendationFeedback(profile.id);
+    const { kind, value } = input;
+    const id = positive(input.id);
+    if ((kind !== 'movie' && kind !== 'tv') || (value !== null && value !== 'like' && value !== 'love'
+      && value !== 'dislike' && value !== 'hide')) throw new ApiError(400, 'Invalid rating');
+    const identity = { kind, id, title: '', year: null, poster: null, backdrop: null, voteAverage: 0, overview: '' } as const;
+    const item = value ? await getCatalogDetail(identity) : identity;
+    const live = profileFor();
+    if (live.id !== profile.id || live.maturity !== 'all') throw new ApiError(403, 'Access changed');
+    await db.setRecommendationFeedback(profile.id, item, value);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('truongflix:taste', { detail: profile.id }));
+    return { ok: true };
+  }
+  if (path === '/catalog/saved' && (method === 'GET' || method === 'POST')) {
+    rateLimit(caller, 'catalog-saved', 40, 60000);
+    const db = await import('./db');
+    if (method === 'GET') return db.listSavedBrowseTitles(profile.id);
+    const { kind, value } = input;
+    const id = positive(input.id);
+    if ((kind !== 'movie' && kind !== 'tv') || typeof value !== 'boolean') throw new ApiError(400, 'Invalid selection');
+    const identity = { kind, id, title: '', year: null, poster: null, backdrop: null, voteAverage: 0, overview: '' } as const;
+    const item = value ? await getCatalogDetail(identity) : identity;
+    const live = profileFor();
+    if (live.id !== profile.id || live.maturity !== 'all') throw new ApiError(403, 'Access changed');
+    await db.setSavedBrowseTitle(profile.id, item, value);
+    if (state.activeProfile?.id === profile.id && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('truongflix:list'));
+      void state.reload().catch(() => state.toast('Could not refresh My List.', 'error'));
+    }
+    return { ok: true };
+  }
   if (path === '/catalog/following' && (method === 'GET' || method === 'POST')) {
     rateLimit(caller, 'following', 60, 60000);
     const { following } = await import('./automation');
@@ -112,6 +147,14 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   }
   const kind = input.kind;
   if (kind !== 'movie' && kind !== 'tv') throw new ApiError(400, 'Choose movies or TV');
+  if (method === 'GET' && path === '/catalog/logo') {
+    const id = positive(input.id);
+    const key = kind + ':' + id;
+    const cached = cachedLogo(key);
+    if (cached && cached.until > Date.now()) return { logo: cached.logo };
+    rateLimit(caller, 'catalog-logo', 24, 60000);
+    return { logo: rememberLogo(key, await getCatalogLogo(kind, id)) };
+  }
   rateLimit(caller, 'catalog', 50, 60000);
   const sourceUrl = state.settings.browse_source_url;
   const allowed = canDownload(profile, kind);
@@ -120,9 +163,16 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
     const page = positive(input.page ?? 1);
     const query = String(input.q ?? '').trim();
     if (page > 500 || query.length > 120) throw new ApiError(400, 'Invalid search');
-    const list = input.list === 'top' || input.list === 'new' ? input.list : 'trending';
+    const list = input.list === 'top' || input.list === 'new' || input.list === 'upcoming'
+      || input.list === 'popular' || input.list === 'discover' ? input.list : 'trending';
+    const genre = input.genre ? String(input.genre) : undefined;
+    const language = input.language ? String(input.language) : undefined;
+    const year = input.year ? positive(input.year) : undefined;
+    const rating = input.rating ? positive(input.rating) : undefined;
+    if ((genre && !catalogGenres(kind).includes(genre)) || (language && !/^[a-z]{2}$/.test(language))
+      || (year && (year < 1880 || year > 2100)) || (rating && rating > 10)) throw new ApiError(400, 'Invalid filters');
     const result = input.similar && !query ? await getRecommendations(kind, positive(input.similar), page)
-      : await getCatalog(kind, list, page, query);
+      : await getCatalog(kind, list, page, query, { genre, language, year, rating, limited: kind === 'tv' && input.limited === '1' });
     return { ...result, items: result.items.filter(i => i.title && (i.poster || i.backdrop)).map(i => ({
       ...i, logo: cachedLogo(i.kind + ':' + i.id)?.logo ?? null,
     })) };
@@ -140,7 +190,8 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   const data = season && detail.seasons.some(s => s.number === season) ? await getCatalogSeason(detail, season) : null;
   const today = localDateKey();
   const episodes = data?.episodes.filter(e => e.air_date && (e.airTime != null ? e.airTime <= Date.now() : e.air_date <= today)) ?? [];
-  if (method === 'GET') return { detail, season, episodes, allowed, enabled, configured: !!sourceUrl };
+  if (method === 'GET') return { detail, season, episodes, allowed, enabled, configured: !!sourceUrl,
+    upcoming: kind === 'movie' && !!detail.releaseDate && detail.releaseDate > today };
   if (!detail.imdbId || (kind === 'movie' && (!detail.releaseDate || detail.releaseDate > today))) throw new ApiError(409, 'This title is unavailable');
   const quality = input.quality;
   if (quality !== '1080p' && quality !== '4K') throw new ApiError(400, 'Choose a quality');

@@ -9,7 +9,7 @@ import SlidingPill from '../components/common/SlidingPill';
 import ProfileAvatar from '../components/common/ProfileAvatar';
 import type { RemoteItem, RemoteLibrary, RemotePlayable, RemoteProfile, RemoteTitle } from './types';
 import { PROFILE_LOCKED } from './types';
-import { Featured, Poster, Row } from './RemoteBits';
+import { Poster } from './RemoteBits';
 import TitlePage from './RemoteTitle';
 import { api, ApiStatusError, AuthError, getToken, login, qs, SIGNED_OUT } from './api';
 import RemotePlayer from './RemotePlayer';
@@ -19,7 +19,10 @@ import RemoteLiveSection from './RemoteLive';
 import { RemoteMusicPlayer, RemoteMusicSection, selectRemoteMusic } from './RemoteMusic';
 import { pause as pauseMusic, setBarHidden, useMusicPlayer } from '../music/player';
 import { EqBars } from '../music/components/ui';
-import type { RemoteRow } from './types';
+import Library, { defaultView } from './RemoteLibrary';
+import { useRatings, Ratings } from './RemoteRatings';
+import { useSaved } from './RemoteSaved';
+import { asTitle } from './RemoteFeatured';
 import { DownloadsPage } from './RemoteDownloads';
 import { flushProgress, initOffline, rekeyProgress, selectOfflineLibrary } from './offline';
 import type { OfflineItem } from './offlineLogic';
@@ -33,33 +36,6 @@ const TABS: { tab: Tab; label: string }[] = [
   { tab: 'music', label: 'Music' },
   { tab: 'live', label: 'Live TV' },
 ];
-
-/** Rows for the TV Shows or Movies section, built from the library the PC sent. */
-const SECTION_PAGE_SIZE = 60;
-
-function videoSection(lib: RemoteLibrary, kind: 'movie' | 'tv') {
-  const pick = (row?: RemoteRow) => row?.items.filter((i) => i.kind === kind) ?? [];
-  const all = lib.all.filter((i) => i.kind === kind);
-  const rows: RemoteRow[] = [
-    { title: 'Continue Watching', items: pick(lib.rows.find((r) => r.title === 'Continue Watching')) },
-    { title: 'Recently Added', items: pick(lib.rows.find((r) => r.title === 'Recently Added')) },
-  ];
-  const genres = new Map<string, RemoteItem[]>();
-  for (const item of all) {
-    for (const genre of item.genres.slice(0, 2)) {
-      const row = genres.get(genre);
-      if (row) row.push(item);
-      else genres.set(genre, [item]);
-    }
-  }
-  for (const [title, items] of [...genres.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 8)) {
-    rows.push({ title, items: items.slice(0, 40) });
-  }
-  return {
-    rows: rows.filter((row) => row.items.length),
-    all: all.sort((a, b) => a.title.localeCompare(b.title)),
-  };
-}
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
 type Screen =
@@ -338,7 +314,7 @@ export default function RemoteApp() {
       />
     );
   return (
-    <Browse
+    <Browse key={who.id}
       who={who}
       screen={screen}
       cameBack={cameBack}
@@ -490,10 +466,9 @@ function Browse({
   const [retry, refreshLibrary] = useState(0);
   const [error, setError] = useState('');
   const [query, setQuery] = useState<string | null>(null);
-  // Picks each section's billboard once per visit.
-  const [featuredSeed] = useState(() => Math.floor(Math.random() * 1e6));
   const follow = useRemoteFollowing(who);
-  const [followed, showFollowed] = useState<import('../lib/following').Rule>();
+  const [followed, showFollowed] = useState<import('../services/tmdb').SearchResult>();
+  useBackToClose(!!followed, () => showFollowed(undefined));
   const catalog = who.profile.maturity === 'all';
   const [tab, setTabState] = useState<Tab>(() => {
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
@@ -502,11 +477,17 @@ function Browse({
   const [catalogKind, chooseKind] = useState<'movie' | 'tv'>('movie');
   const onCatalog = catalog && tab === 'catalog' && query == null;
   const [homeRevision, resetHome] = useState(0);
-  const [sectionPage, setSectionPage] = useState(0);
-  const section = useMemo(() => lib && (tab === 'movies' || tab === 'tv') ? videoSection(lib, tab === 'tv' ? 'tv' : 'movie') : null, [lib, tab]);
-  const catalogRef = useRef<HTMLElement>(null);
-  const pageCount = Math.ceil((section?.all.length ?? 0) / SECTION_PAGE_SIZE);
-  const catalogPage = Math.min(sectionPage, Math.max(0, pageCount - 1));
+  const [view, changeView] = useState(defaultView);
+  const inLibrary = tab === 'home' || tab === 'movies' || tab === 'tv';
+  const [listFilter, setListFilter] = useState('all');
+  const listed = lib?.rows.find(r => r.title === 'My List')?.items ?? [];
+  const ratings = useRatings(who, catalog, onAuthError);
+  const saved = useSaved(who, catalog, tab === 'mylist', onAuthError);
+  const missing = useMemo(() => {
+    if (!lib || !catalog) return [];
+    const local = new Set(lib.all.map(i => i.kind + ':' + i.tmdbId));
+    return saved.items.filter(i => !local.has(i.kind + ':' + i.id));
+  }, [lib, catalog, saved.items]);
   // Each section remembers where you were: in it, and when you come back from a title, the
   // player or Downloads.
   const page = `tab:${tab}`;
@@ -514,7 +495,7 @@ function Browse({
     if (next === 'music') setBarHidden(false);
     saveScroll(page);
     setTabState(next);
-    setSectionPage(0);
+    if (next !== tab) changeView(defaultView);
     sessionStorage.setItem('tf-remote-tab:' + who.id, next);
     setQuery(null);
   };
@@ -601,6 +582,7 @@ function Browse({
     };
   };
   const updateList = (item: RemoteItem, added: boolean) => {
+    if (catalog && item.tmdbId) saved.changed(asTitle(item), added);
     listChanges.current.set(item.key, { item, added });
     setLib((current) => current && applyListChanges(current));
   };
@@ -657,18 +639,19 @@ function Browse({
 
   if (screen.name === 'title')
     return (
-      <>
+      <Ratings.Provider value={ratings}>
         <TitlePage who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle} now={now} pad={pad} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList}
           searchPerson={catalog ? name => { setQuery(name); back(); } : undefined} />
         {remote}
-      </>
+      </Ratings.Provider>
     );
 
   return (
+    <Ratings.Provider value={ratings}>
     <div data-browser-app="" className={`min-h-[100dvh] ${pad}`}>
       <header data-nav-fixed=""
         className={`sticky top-0 z-30 flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pt-[max(.75rem,env(safe-area-inset-top))] md:gap-x-5 lg:gap-x-7 lg:px-[4%] transition-[background-color,padding,box-shadow] duration-300 ${
-          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : onCatalog ? 'bg-nf-bg pb-3 lg:bg-transparent lg:bg-gradient-to-b lg:from-black/85 lg:to-transparent' : 'bg-nf-bg pb-3'
+          scrolled ? 'bg-[#141414]/95 pb-3 shadow-[0_4px_20px_rgba(0,0,0,0.5)] backdrop-blur-md' : onCatalog || (inLibrary && !view.grid && query == null) ? 'bg-nf-bg pb-3 lg:bg-transparent lg:bg-gradient-to-b lg:from-black/85 lg:to-transparent' : 'bg-nf-bg pb-3'
         }`}
       >
         <button onClick={() => { setTab(catalog ? 'catalog' : 'home'); resetHome(n => n + 1); }} aria-label="TruongFlix home" >
@@ -678,7 +661,7 @@ function Browse({
         <nav
           ref={tabsRef}
           aria-label="Sections"
-          className="relative order-last -mx-4 flex w-[calc(100%+2rem)] scroll-px-4 gap-2 overflow-x-auto px-4 pr-8 [scrollbar-width:none] max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)] md:order-none md:mx-0 md:w-auto md:gap-5 md:px-0 lg:gap-7"
+          className="relative order-last -mx-4 flex w-[calc(100%+2rem)] scroll-px-4 gap-1 overflow-x-auto px-4 [scrollbar-width:none] max-md:justify-between md:order-none md:mx-0 md:w-auto md:gap-5 md:px-0 lg:gap-7"
         >
           {/* The current section's highlight slides sideways from tab to tab (a pill on phones, a line on wider screens). */}
           <SlidingPill row={tabsRef} watch={`${tab}:${query == null}`} className="rounded-full border border-white bg-white/15 md:hidden" />
@@ -687,16 +670,16 @@ function Browse({
             <Fragment key={t}>
             {t === 'music' && onCatalog && <div className="hidden items-center gap-1 border-l border-white/20 pl-5 lg:flex">
               {(['movie', 'tv'] as const).map(k => <button key={k} aria-pressed={catalogKind === k}
-                className={'whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium ' + (catalogKind === k ? 'bg-white/15' : 'text-white/70 hover:bg-white/10')}
+                className={'whitespace-nowrap rounded-full px-4 py-2 text-sm xl:text-base font-medium ' + (catalogKind === k ? 'bg-white/15' : 'text-white/70 hover:bg-white/10')}
                 onClick={() => { chooseKind(k); window.scrollTo({ top: 0, behavior: 'instant' }); }}>
                 {k === 'movie' ? 'Movies' : 'TV shows'}
               </button>)}
             </div>}
             <button
               onClick={() => setTab(t)}
-              aria-current={(tab === t || (t === 'home' && !!section)) && query == null ? 'page' : undefined}
-              className={`relative shrink-0 whitespace-nowrap text-sm transition-colors [-webkit-tap-highlight-color:transparent] max-md:rounded-full max-md:border max-md:px-3 max-md:py-1 ${
-                (tab === t || (t === 'home' && !!section)) && query == null ? 'font-semibold text-white max-md:border-transparent' : 'text-white/70 hover:text-white max-md:border-white/30'
+              aria-current={(tab === t || (t === 'home' && inLibrary)) && query == null ? 'page' : undefined}
+              className={`relative shrink-0 whitespace-nowrap text-sm lg:text-base 2xl:text-lg transition-colors [-webkit-tap-highlight-color:transparent] max-md:rounded-full max-md:border max-md:px-2 max-md:py-1.5 max-[380px]:!px-1.5 max-[380px]:text-xs ${
+                (tab === t || (t === 'home' && inLibrary)) && query == null ? 'font-semibold text-white max-md:border-transparent' : 'text-white/70 hover:text-white max-md:border-white/30'
               }`}
             >
               <span className="relative">{label}</span>
@@ -748,15 +731,11 @@ function Browse({
       </div>}
       {!lib && !error && ['home', 'movies', 'tv', 'mylist'].includes(tab) &&
         <div role="status" aria-label="Loading library" className="mx-4 h-[46vh] rounded-xl bg-white/5 motion-safe:animate-pulse md:mx-[4%]" />}
-      {catalog && query?.trim() && <RemoteCatalog startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
+      {catalog && query?.trim() && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
       <Entrance key={query == null ? tab + homeRevision : 'search'} back={cameBack}>
       {query == null && tab === 'catalog' && catalog &&
-        <RemoteCatalog startStream={play} media={catalogKind} setMedia={chooseKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
-          onListChange={updateList} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
-      {query == null && (tab === 'home' || tab === 'movies' || tab === 'tv') &&
-        <div className="mb-4 flex gap-2 px-4 md:px-[4%]">{(['home', 'movies', 'tv'] as const).map(id =>
-          <button key={id} className={'rounded-full px-4 py-2 text-sm font-semibold ' + (tab === id ? 'bg-white text-black' : 'bg-white/10')}
-            onClick={() => setTab(id)}>{id === 'home' ? 'All' : id === 'movies' ? 'Movies' : 'TV Shows'}</button>)}</div>}
+        <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} media={catalogKind} setMedia={chooseKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
+          play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && tab === 'live' && (
         <RemoteLiveSection who={who} onAuthError={onAuthError} onPlayedOnPc={() => { now.refresh(); setRemoteOpen(true); }} />
       )}
@@ -764,15 +743,25 @@ function Browse({
       {query == null && lib && tab === 'mylist' && (
         <div className="px-4 md:px-[4%]">
           <h1 className="mb-4 text-2xl font-bold">My List</h1>
-          {catalog && followed && <RemoteCatalog startStream={play} initial={{...followed,overview:'',backdrop:null,voteAverage:0}} dismiss={() => showFollowed(undefined)}
+          {catalog && followed && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} initial={followed} dismiss={() => showFollowed(undefined)}
             who={who} play={key => void playKey(key)} library={lib.all} open={open} onAuthError={onAuthError} />}
           <ListSections client={follow} enabled={catalog} open={r => {
             const found = lib.all.find(i => i.kind === r.kind && i.tmdbId === r.id);
-            if (found) open(found.key); else showFollowed(r);
+            if (found) open(found.key); else showFollowed({ ...r, overview: '', backdrop: null, voteAverage: 0 });
           }}>
-          {(lib.rows.find((r) => r.title === 'My List')?.items.length ?? 0) > 0 ? (
+          {catalog && saved.error && <button className="nf-btn-ghost mb-4" onClick={saved.retry}>Retry loading saved titles</button>}
+          {!!(listed.length || missing.length) && <div data-nav-row="" className="mb-5 flex flex-wrap gap-2">
+            {Object.entries({ all: 'All', movie: 'Movies', tv: 'TV Shows', local: 'In Library' }).map(([id, label]) =>
+              <button className={'nf-btn-ghost ' + (id === listFilter ? '!bg-white !text-black [text-shadow:none]' : '')} key={id}
+                aria-pressed={id === listFilter} onClick={() => setListFilter(id)}>{label}</button>)}
+          </div>}
+          {missing.length || listed.length ? (
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              {lib.rows.find((r) => r.title === 'My List')!.items.map((i) => <Poster key={i.key} item={i} onClick={() => open(i.key)} className="w-full" />)}
+              {missing.filter(i => listFilter === 'all' || listFilter === i.kind).map(i =>
+                <Poster key={i.kind + ':' + i.id} item={i} className="w-full" onClick={() => showFollowed(i)} />)}
+              {listed.filter(i => listFilter === 'all' || listFilter === 'local' || listFilter === i.kind).map(i =>
+                <Poster key={i.key} item={i} onClick={() => open(i.key)} className="w-full" />)}
+              <p className="col-span-full hidden py-10 text-center text-white/65 only:block">No saved titles match this filter.</p>
             </div>
           ) : (
             <p className="py-10 text-center text-nf-secondary">Titles you add to My List show up here.</p>
@@ -780,47 +769,12 @@ function Browse({
           </ListSections>
         </div>
       )}
-      {query == null && section && (() => {
-        const kind = tab === 'tv' ? 'tv' : 'movie';
-        const pool = section.all.filter((i) => i.backdrop && i.overview);
-        const featured = pool.length ? pool[featuredSeed % pool.length] : null;
-        const showPage = (page: number) => {
-          setSectionPage(page);
-          catalogRef.current?.scrollIntoView({ block: 'start' });
-        };
-        return (
-          <>
-            {featured && <Featured who={who} item={featured} open={open} play={(k) => void playKey(k)} />}
-            {!featured && <h1 className="mb-4 px-4 text-2xl font-bold">{tab === 'tv' ? 'TV Shows' : 'Movies'}</h1>}
-            {section.rows.map((row, i) => <Row key={row.title} row={row} open={open} scope={tab} index={i} />)}
-            {!!pageCount && (
-              <section ref={catalogRef} className="scroll-mt-32 px-4 md:px-[4%]">
-                <h2 className="mb-3 text-lg font-bold">{kind === 'tv' ? 'All TV Shows' : 'All Movies'}</h2>
-                <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-                  {section.all.slice(catalogPage * SECTION_PAGE_SIZE, (catalogPage + 1) * SECTION_PAGE_SIZE).map((item) => (
-                    <Poster key={item.key} item={item} onClick={() => open(item.key)} className="w-full" />
-                  ))}
-                </div>
-                {pageCount > 1 && (
-                  <nav aria-label="Catalog pages" className="mt-4 flex items-center justify-center gap-4 text-sm">
-                    <button disabled={catalogPage === 0} onClick={() => showPage(catalogPage - 1)} className="nf-btn-info disabled:opacity-40">Previous</button>
-                    <span aria-live="polite">Page {catalogPage + 1} of {pageCount}</span>
-                    <button disabled={catalogPage + 1 === pageCount} onClick={() => showPage(catalogPage + 1)} className="nf-btn-info disabled:opacity-40">Next</button>
-                  </nav>
-                )}
-              </section>
-            )}
-          </>
-        );
-      })()}
-      {query == null && lib && tab === 'home' && (
-        <>
-          {lib.featured && <Featured who={who} item={lib.featured} open={open} play={(k) => void playKey(k)} />}
-          {lib.rows.map((row, i) => <Row key={row.title} row={row} open={open} scope="home" index={i} />)}
-        </>
-      )}
+      {query == null && lib && inLibrary && <Library lib={lib} tab={tab} view={view} change={changeView} who={who}
+        play={key => void playKey(key)} open={open} onListChange={updateList}
+        switchTab={next => { setTab(next); changeView({ ...defaultView, grid: view.grid }); forgetScroll('tab:' + next); window.scrollTo({ top: 0, behavior: 'instant' }); }} />}
       </Entrance>
       {remote}
     </div>
+    </Ratings.Provider>
   );
 }

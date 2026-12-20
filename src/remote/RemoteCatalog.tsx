@@ -1,13 +1,21 @@
+import { BrowseTabs } from '../components/browse/BrowseNav';
+import ExploreFilters from '../components/browse/ExploreFilters';
+import type { CatalogFilters, CatalogList } from '../services/tmdb';
+import { TitleFacts, TitleSummary } from '../components/common/TitleSummary';
+import RemoteFeatured from './RemoteFeatured';
+import { SaveButton, type Saved } from './RemoteSaved';
 import { useRemoteFollowing } from './following';
 import { FollowButton } from '../components/common/Following';
 import { formatBytes, formatSpeed } from '../lib/format';
 import ProgressBar from '../components/common/ProgressBar';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Download, ChevronRight, ChevronLeft, Pause, X, Check, Film, Play, Info, Loader2, Tv, Server } from 'lucide-react';
+import { RemoteRating, Ratings } from './RemoteRatings';
+import type { Shelf as RankedShelf } from '../services/discovery/rank';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Download, ChevronRight, X, Check, Film, Play, Loader2, Tv, Server } from 'lucide-react';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
 import type { CatalogPage, SearchResult } from '../services/tmdb';
 import { lockPageScroll } from '../lib/scrollLock';
-import { MyListButton, Row, Shelf } from './RemoteBits';
+import { CardInfo, MyListButton, Row, Shelf } from './RemoteBits';
 import type { RemoteItem, RemoteRow } from './types';
 import { RemoteScores } from './RemoteScores';
 import { api, qs } from './api';
@@ -25,29 +33,34 @@ type Status = {
   transfers: { title: string; percent: number; status: string; kind: string; tmdbId: number;
     bytes: number; total: number; speed: number; eta?: number }[];
 };
-type Title = Pick<CatalogSeason, 'episodes'> & { season: number; detail: CatalogDetail; allowed: boolean; enabled: boolean; configured: boolean };
+type Title = Pick<CatalogSeason, 'episodes'> & { season: number; upcoming?: boolean; detail: CatalogDetail; allowed: boolean; enabled: boolean; configured: boolean };
 const chip = (active: boolean) => 'shrink-0 rounded-full px-4 py-2 text-sm font-semibold ' + (active ? 'bg-white text-black' : 'bg-white/10 text-white/80');
 const access = (who: Who) => ({ profile: who.id, key: who.key });
 
-export default function RemoteCatalog({ startStream, initial, dismiss, who, library, open, play, search = '', onAuthError, media, setMedia, resume, onListChange }: {
-  startStream?: (target: import('./types').RemotePlayable) => void; initial?: Card; dismiss?: () => void;
+export default function RemoteCatalog({ saved, startStream, initial, dismiss, who, library, open, play, search = '', onAuthError, media, setMedia, resume, onListChange }: {
+  saved?: Saved; startStream?: (target: import('./types').RemotePlayable) => void; initial?: Card; dismiss?: () => void;
   media?: 'movie' | 'tv'; setMedia?: (kind: 'movie' | 'tv') => void; resume?: RemoteRow;
   onListChange?: (item: RemoteItem, added: boolean) => void;
   who: Who; library: RemoteItem[]; play: (key: string) => void; open: (key: string) => void; search?: string; onAuthError: (e: unknown) => void;
 }) {
+  const ratings = useContext(Ratings);
+  const [ranked, setRanked] = useState<RankedShelf[]>([]);
   const [searchKind, setSearchKind] = useState<'movie' | 'tv'>('movie');
   const kind = media ?? searchKind;
   const setKind = setMedia ?? setSearchKind;
   const [list, setList] = useState('trending');
+  const [source, setSource] = useState<CatalogList>('discover');
+  const [filters, filter] = useState<CatalogFilters>({});
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<CatalogPage>();
   const [selected, select] = useState<SearchResult | undefined>(initial);
   const close = () => { select(undefined); dismiss?.(); };
-  useBackToClose(!!selected, close);
+  useBackToClose(!!selected && !initial, close);
   const [error, fail] = useState('');
   const [loading, setLoading] = useState(true);
   const byId = useMemo(() => new Map(library.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [library]);
   const seed = library.find(i => i.kind === kind && i.watched && i.tmdbId);
+  const second = library.find(i => i.kind === kind && i.myList && i.tmdbId && i.tmdbId !== seed?.tmdbId);
   const [rails, setRails] = useState<{ title: string; items: Card[] }[]>([]);
   const [retry, refresh] = useState(0);
   const [status, setStatus] = useState<Status>();
@@ -56,6 +69,10 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
   const [transfers, showTransfers] = useState(false);
   const query = search.trim();
   const discover = !query && list === 'trending';
+  const personal = !query && list === 'ratings';
+  const revision = discover ? ratings?.revision : 0;
+  const rated = ratings?.rows?.filter(r => r.item.kind === kind);
+  const profileFeed = !!saved;
   const first = discover ? result?.items[0] as Card | undefined : undefined;
   const featured = useMemo(() => {
     const art = result?.items.filter(item => item.backdrop).slice(0, 5);
@@ -64,12 +81,15 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
   const continuing = resume?.items.filter(i => i.kind === kind) ?? [];
   useEffect(() => {
     setRails([]);
-    if (!first) return;
+    if (!first || ranked.length) return;
     const controller = new AbortController();
     const sections = [
       ...(seed ? [{ title: 'More like ' + seed.title, similar: seed.tmdbId, list: 'trending' }] : []),
       { title: 'New releases', list: 'new', similar: null },
       { title: 'Top rated', list: 'top', similar: null },
+      ...(second ? [{ title: 'Because you saved ' + second.title, similar: second.tmdbId, list: 'trending' }] : []),
+      { title: 'Coming soon', list: 'upcoming', similar: null },
+      { title: 'Popular right now', list: 'popular', similar: null },
     ];
     setRails(sections.map(row => ({ title: row.title, items: [] })));
     // Let the main page and hero finish first. A fast section change costs no shelf requests.
@@ -84,16 +104,31 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
       }
     }, 320);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [first, kind, who, seed?.tmdbId, seed?.title]);
-  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); }, [query, kind, list]);
+  }, [first, ranked, kind, who, seed?.tmdbId, seed?.title, second?.tmdbId, second?.title]);
+  useLayoutEffect(() => { filter({}); setSource('discover'); }, [kind, list]);
+  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); setRanked([]); }, [query, kind, list, filters, source]);
   useEffect(() => {
-    if (initial) return;
+    if (initial || personal) { setLoading(false); fail(''); return; }
     const controller = new AbortController();
     const signal = controller.signal;
     setLoading(true);
     fail('');
     const timer = setTimeout(() => {
-      api<CatalogPage>('/catalog' + qs({ ...access(who), kind, page, list, q: query }), { signal, timeout: 15000 })
+      const load = async (): Promise<CatalogPage> => {
+        if (profileFeed && discover && page === 1) {
+          const rows = await api<RankedShelf[]>('/catalog/discover' + qs({ ...access(who), kind }), { signal, timeout: 8500 })
+            .catch(() => null);
+          if (signal.aborted) throw signal.reason;
+          if (Array.isArray(rows) && rows[0]?.items.length) {
+            setRanked(rows);
+            return { items: rows[0].items, pages: 1 };
+          }
+          setRanked([]);
+        }
+        return api<CatalogPage>('/catalog' + qs({ ...access(who), kind, page, list: list === 'discover' ? source : list, q: query,
+          genre: filters.genre, year: filters.year, rating: filters.rating, language: filters.language, limited: filters.limited ? 1 : undefined }), { signal, timeout: 15000 });
+      };
+      load()
         .then(data => {
           if (signal.aborted) return;
           setResult(prev => {
@@ -105,7 +140,7 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
         .finally(() => { if (!signal.aborted) setLoading(false); });
     }, query ? 330 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [who, query, page, list, kind, retry, onAuthError]);
+  }, [who, query, page, list, kind, filters, source, retry, onAuthError, discover, personal, profileFeed, revision]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -137,14 +172,18 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
     if (request) setStatus(previous => ({ job: request, transfers: previous?.transfers ?? [] }));
     poll(n => n + 1);
   };
-  const decisions = { startStream, who, refreshJobs, onAuthError };
+  const decisions = { saved, onListChange, startStream, who, refreshJobs, onAuthError };
   if (initial) return selected ? <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close}
     open={open} library={byId} status={status} statusError={statusError} {...decisions} /> : null;
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
   return <section className="pb-6">
-    {billboard && (featured.length ? <CatalogHero key={kind} who={who} items={featured} library={byId}
-      play={play} select={select} blocked={!!selected} onListChange={onListChange} /> :
+    {billboard && (featured.length ? <RemoteFeatured key={kind} who={who} saved={saved}
+      slides={featured.map((title, i) => ({
+        title, local: byId.get(title.kind + ':' + title.id), reason: ranked[0]?.reasons?.[title.id] || ranked[0]?.title || 'Trending this week · #' + (i + 1),
+        resume: continuing.some(row => row.tmdbId === title.id && !!row.progress),
+      }))}
+      play={play} open={({ title }) => select(title)} blocked={!!selected} onListChange={onListChange} /> :
       !error && <div className="nf-billboard browse-hero tf-remote-hero lg:-mt-[4.25rem] bg-white/5 motion-safe:animate-pulse" />)}
     <div className={`relative z-10 space-y-4 px-4 pb-5 md:px-[4%] ${billboard ? 'pt-3 lg:-mt-24 lg:pt-0' : 'pt-3'}`}>
     {query.length >= 2 && <People key={query} query={query} who={who} select={select} library={byId} />}
@@ -156,10 +195,10 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
             onClick={() => setKind(k)}><Icon size={16} className="hidden sm:block" />{k === 'movie' ? 'Movies' : 'TV Shows'}</button>;
         })}
       </div>
-      {!query && <div data-nav-row="" className="order-last flex w-full gap-5 overflow-x-auto text-sm lg:order-none lg:w-auto lg:gap-7 lg:text-base">
-        {Object.entries({ trending: 'Discover', new: 'New releases', top: 'Top rated' }).map(([id, name]) =>
-          <button key={id} data-browse-tab="" aria-pressed={list === id} onClick={() => { setList(id); window.scrollTo({ top: 0, behavior: 'instant' }); }}
-            className={'shrink-0 border-b-2 py-2 font-semibold ' + (list === id ? 'border-white' : 'border-transparent text-white/65 hover:text-white')}>{name}</button>)}
+      {!query && <div data-nav-row="" className="order-last w-full lg:order-none lg:w-auto">
+        <BrowseTabs ariaLabel="Browse view" value={list} options={[
+          { value: 'trending', label: 'Discover' }, { value: 'discover', label: 'Explore' }, { value: 'ratings', label: 'Ratings' },
+        ]} onChange={id => { setList(id); window.scrollTo({ top: 0, behavior: 'instant' }); }} />
       </div>}
       <button className="nf-btn-ghost !px-3"
         aria-label="Server downloads" aria-expanded={transfers} onClick={() => showTransfers(v => !v)}>
@@ -173,20 +212,33 @@ export default function RemoteCatalog({ startStream, initial, dismiss, who, libr
       {transfers && status && !job && !status.transfers.length && <p>No recent downloads</p>}
       {transfers && status && <TransferList rows={status.transfers} library={byId} open={open} />}
     </div>}
+    {(!!query || list === 'discover') && <ExploreFilters key={kind} kind={kind} searching={!!query}
+      filters={filters} setFilters={filter} list={source} setList={setSource} setScore={() => {}} />}
     {error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>}
     </div>
     {discover && continuing.length > 0 && <Row scope={'discover-' + kind} row={{ title: 'Continue Watching', items: continuing }} open={open} />}
-    {shelves && result && <>
+    {shelves && ranked.length > 0 && ranked.map(row =>
+      <CatalogRail key={kind + row.key} title={row.title} scope={kind} items={row.items} select={select} library={byId} />)}
+    {shelves && !ranked.length && result && <>
       <CatalogRail title="Trending this week" scope={kind} items={result.items} select={select} library={byId}
         more={!loading && !error && page < result.pages ? () => setPage(p => p + 1) : undefined} />
       {rails.map(row => <CatalogRail key={kind + row.title} scope={kind} title={row.title} items={row.items} select={select} library={byId} />)}
     </>}
     <div className="space-y-4 px-4 md:px-[4%]">
-    {!shelves && <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-6">
+    {!shelves && <div className="grid grid-cols-2 gap-x-2.5 gap-y-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+      {personal && rated?.map(({ item, value }) => <div key={item.id} className="min-w-0">
+        <Tile item={item} local={byId.has(kind + ':' + item.id)} select={select} />
+        <div className="mt-1 flex items-center justify-between gap-2 text-sm text-white/75">
+          {{ love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' }[value]}
+          <RemoteRating item={item} />
+        </div>
+      </div>)}
       {result?.items.map(i => <Tile key={i.id} item={i} local={byId.has(i.kind + ':' + i.id)} select={select} />)}
       {loading && Array.from({ length: 6 }, (_, i) => <div key={'s'+i} className="aspect-video rounded-md bg-white/10 motion-safe:animate-pulse" />)}
     </div>}
-    {!loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
+    {personal && (ratings?.error ? <button className="nf-btn-ghost" onClick={ratings.retry}>Retry loading ratings</button> :
+      !rated?.length && <p className="text-white/60">{rated ? 'Rate a title to personalize your recommendations.' : 'Loading ratings…'}</p>)}
+    {!personal && !loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
     {!shelves && !loading && !error && result && page < result.pages && <button className={chip(false)} onClick={() => setPage(p => p + 1)}>Show more</button>}
     </div>
     {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
@@ -235,7 +287,8 @@ function JobPanel({ job, who, refreshJobs, onAuthError }: Actions & { job: Job }
   </div>;
 }
 
-function CatalogSheet({ select, item, close, open, library, status, statusError, ...actions }: Actions & {
+function CatalogSheet({ saved, onListChange, select, item, close, open, library, status, statusError, ...actions }: Actions & {
+  saved?: Saved; onListChange?: (item: RemoteItem, added: boolean) => void;
   select: (item: Card) => void; item: Card; close: () => void; open: (key: string) => void; library: Map<string, RemoteItem>; status?: Status; statusError: string;
 }) {
   const { who, refreshJobs, onAuthError } = actions;
@@ -273,6 +326,10 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
   }, [item, season, who, retry, onAuthError]);
   const opening = useRef<AbortController>();
   useEffect(() => () => opening.current?.abort(), [item]);
+  useLayoutEffect(() => {
+    if (busy || error || job?.confirm) controls.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [busy, error, job?.confirm]);
+
   async function stream(episode?: number) {
     if (locked || !actions.startStream) return;
     const ctrl = new AbortController();
@@ -281,7 +338,7 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
       void api('/catalog/stream/cancel', {body:{...access(who),request},keepalive:true}).catch(() => {});
     }, {once:true});
     opening.current = ctrl;
-    controls.current?.scrollIntoView?.({block:'start'});
+
     setBusy(true);
     fail('');
     try {
@@ -298,7 +355,7 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
     if (locked) return;
     fail('');
     setBusy(true);
-    controls.current?.scrollIntoView?.({ block: 'start' });
+
     try {
       const result = await api<{ job: Job }>('/catalog/request', { body: { ...access(who), kind: item.kind, id: item.id, quality, season: info?.season, episode } });
       refreshJobs(result.job);
@@ -312,27 +369,43 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
   }
   const detail = info?.detail;
   const logo = detail?.logo ?? item.logo;
+  const upcoming = info?.upcoming;
   return <dialog ref={dialog} aria-label={item.title} onCancel={close} style={{ margin: 'auto' }}
     className="nf-dialog-enter no-scrollbar max-h-[92dvh] w-[95vw] max-w-4xl overflow-y-auto overscroll-none rounded-2xl bg-[#191919] text-white backdrop:bg-black/80">
     <div className="sticky top-0 z-10 flex h-0 justify-end">
       <button aria-label="Close" className="mr-3 mt-3 grid h-10 w-10 place-items-center nf-glass" onClick={close}><X /></button>
     </div>
-    <div className="relative aspect-video max-h-[40vh] w-full overflow-hidden">
-      <img alt="" src={detail?.backdrop || item.backdrop || item.poster || ''} className="absolute inset-0 h-full w-full object-cover object-top" />
+    <div className="relative aspect-video max-h-[56vh] w-full overflow-hidden">
+      <img alt="" src={detail?.backdrop || item.backdrop || item.poster || undefined} className="absolute inset-0 h-full w-full object-cover object-top" />
       <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-black/20 to-transparent" />
       <h2 className="absolute inset-x-5 bottom-2 text-2xl font-bold sm:inset-x-8 sm:text-4xl">
-        {logo ? <img alt={item.title} src={logo} className="max-h-20 max-w-[65%] object-contain" /> : item.title}
+        {logo ? <img alt={item.title} src={logo} className="max-h-20 sm:max-h-32 max-w-[65%] object-contain" /> : item.title}
       </h2>
     </div>
-    <div className="space-y-4 px-5 pb-6 pt-2 sm:px-8">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <RemoteScores who={who} kind={item.kind} id={item.id} />
-        <p className="text-sm text-white/75">{[item.year, detail?.certification, ...(detail?.genres ?? item.genres ?? []).slice(0, 2)].filter(Boolean).join(' · ')}</p>
+    <div className="space-y-4 px-4 pb-6 pt-2 sm:px-8">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {local && <button className="nf-btn-play" onClick={() => { close(); open(local.key); }}>Open in Library</button>}
+        {allowed && !locked && !movieActive && !upcoming && <>
+          {item.kind === 'movie' && !local && actions.startStream &&
+            <button className="nf-btn-play min-h-11 max-sm:flex-1" aria-label="Stream on this device" onClick={() => void stream()}>
+              <Play size={19} fill="currentColor" />Play
+            </button>}
+          {item.kind === 'movie' &&
+            <button className="nf-btn-info min-h-11 max-sm:px-4" aria-label="Find a copy for Library" onClick={() => void request()}>
+              <Download size={18} />Download
+            </button>}
+          <div role="group" aria-label="Quality" className="flex rounded-full bg-black/40 p-1 max-sm:[&>button]:px-2">
+            {['1080p', '4K'].map(q => <button key={q} aria-pressed={q === quality} className={chip(q === quality)}
+              onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}
+          </div>
+        </>}
+        {local ? <MyListButton who={who} item={local} onChange={on => onListChange?.(local, on)} /> :
+          saved && <SaveButton item={item} saved={saved} />}
+        <RemoteRating item={item} />
+        <FollowButton item={item} client={follow} />
       </div>
-      <FollowButton item={item} client={follow} />
-      {local && <button className={chip(true)} onClick={() => { close(); open(local.key); }}>Open in Library</button>}
-      <p className="text-sm leading-relaxed text-white/85">{detail?.overview || item.overview}</p>
       {!info && !error && <div className="h-12 animate-pulse rounded-lg bg-white/5" />}
+      {upcoming && <p className="text-sm font-medium">Coming soon · Follow this title for release updates.</p>}
       {info && !info.allowed && <p className="text-sm text-white/70">Server downloads are off for this profile.</p>}
       {info?.allowed && !info.enabled && <p className="text-sm text-white/70">Enable server downloads in Settings → Devices on the server.</p>}
       {info?.allowed && info.enabled && !info.configured && <p>Set up downloads on the server first.</p>}
@@ -349,23 +422,24 @@ function CatalogSheet({ select, item, close, open, library, status, statusError,
             <JobPanel key={job.id} job={job} {...actions} />
           </>}
         {rows.length > 0 && <TransferList rows={rows} library={library} fallback={item} open={key => { close(); open(key); }} />}
-        {allowed && !locked && !movieActive && <>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-auto text-sm font-semibold">Quality</span>
-            <div className="flex rounded-full bg-black/40 p-1">
-              {['1080p', '4K'].map(q => <button key={q} aria-pressed={q === quality} className={chip(q === quality)}
-                onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}
-            </div>
-          </div>
-          {item.kind === 'movie' && actions.startStream && <button className="nf-btn-play min-h-11 w-full" onClick={() => void stream()}><Play size={17} />Stream on this device</button>}
-          {item.kind === 'movie' && <button className="nf-btn-ghost min-h-11 w-full text-sm" onClick={() => void request()}>
-            <Download size={18} />Find a copy for Library</button>}
-        </>}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <RemoteScores who={who} kind={item.kind} id={item.id} />
+        <p className="text-sm text-white/75">{[item.year, detail?.certification, detail?.runtime && detail.runtime + ' min', detail?.seasons?.length && detail.seasons.length + (detail.seasons.length === 1 ? ' season' : ' seasons')].filter(Boolean).join(' · ')}</p>
+      </div>
+      <div className="grid gap-4 md:grid-cols-[1.6fr_1fr] md:gap-8">
+        <TitleSummary text={detail?.overview || item.overview} />
+        <TitleFacts rows={[
+          ['Genres', (detail?.genres ?? item.genres)?.join(', ')],
+          ['Cast', detail?.cast?.slice(0, 3).map(c => c.name).join(', ')],
+          ['Status', detail?.status],
+          ['Release', detail?.releaseDate],
+        ]} />
       </div>
       {allowed && item.kind === 'tv' && info && !locked && <>
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-semibold">Episodes</h3>
-          <select className="max-w-[58%] rounded-md bg-neutral-800 p-3 text-sm" aria-label="Season" value={season ?? info.season}
+          <select className="max-w-[58%] rounded-full border border-white/15 bg-neutral-800 px-4 py-2.5 text-sm" aria-label="Season" value={season ?? info.season}
             onChange={e => setSeason(Number(e.target.value))}>
             {info.detail.seasons.map(s => <option key={s.number} value={s.number}>{s.name || 'Season ' + s.number}</option>)}
           </select>
@@ -453,12 +527,13 @@ function People({ who, library, select, query, cast }: {
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
   return <button className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
     <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
-      <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
-        src={(item.backdrop || item.poster || '').replace('/w1280/', '/w500/')} />
+      {(item.backdrop || item.poster) && <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
+        src={(item.backdrop || item.poster || '').replace('/w1280/', '/w780/')} />}
       <div className="absolute inset-0 hidden bg-gradient-to-t from-black/80 via-transparent to-transparent lg:block">
         {item.logo ? <img alt="" src={item.logo} loading="lazy" className="absolute bottom-[10%] left-[6%] max-h-[34%] max-w-[60%]" /> :
           <span className="text-shadow absolute inset-x-[6%] bottom-[10%] line-clamp-2 font-bold leading-tight">{item.title}</span>}
       </div>
+      <CardInfo item={item} />
       {local && <span title="In Library" className="absolute right-2 top-2 rounded-full bg-black/75 p-1"><Check size={14} /></span>}
     </div>
     <p className="mt-1.5 truncate text-sm font-semibold lg:hidden">{item.title}</p>
@@ -470,7 +545,7 @@ function CatalogRail({ title, items, select, scope, library, more }: {
   more?: () => void;
   title: string; items: Card[]; select: (i: Card) => void; scope: string; library: Map<string, RemoteItem>;
 }) {
-  const width = 'w-[62%] shrink-0 sm:w-[38%] md:w-[calc(25%-6px)] lg:w-[calc(20%-6.4px)] 2xl:w-[calc(16.6667%-6.67px)]';
+  const width = 'w-[62%] shrink-0 sm:w-[38%] md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]';
   return <Shelf title={title} scope={'discover-' + scope}>
     {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} className={width} aria-hidden>
       <div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
@@ -479,62 +554,6 @@ function CatalogRail({ title, items, select, scope, library, more }: {
     </div>)}
     {more && <button className="nf-btn-info my-auto shrink-0" onClick={more}>More trending titles <ChevronRight size={16} /></button>}
   </Shelf>;
-}
-
-function CatalogHero({ items, who, library, play, select, blocked, onListChange }: {
-  items: Card[]; who: Who; library: Map<string, RemoteItem>; play: (key: string) => void;
-  select: (item: Card) => void; blocked: boolean; onListChange?: (item: RemoteItem, added: boolean) => void;
-}) {
-  const root = useRef<HTMLElement>(null);
-  const [index, move] = useState(0);
-  const [rotating, rotate] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [badLogo, failed] = useState<string>();
-  const count = items.length;
-  const item = items[index % count];
-  const local = library.get(item.kind + ':' + item.id);
-  const logo = item.logo || local?.logo;
-  useEffect(() => {
-    if (!rotating || blocked || count < 2) return;
-    const timer = setInterval(() => {
-      const node = root.current;
-      if (!node || document.hidden || node.getBoundingClientRect().bottom < 200 || node.contains(document.activeElement)) return;
-      move(i => (i + 1) % count);
-    }, 12000);
-    return () => clearInterval(timer);
-  }, [rotating, blocked, count]);
-  return <section ref={root} aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero tf-remote-hero lg:-mt-[4.25rem]">
-    <img key={item.id} alt="" src={item.backdrop || item.poster || ''} fetchPriority="high"
-      className="nf-fade absolute inset-0 h-full w-full object-cover object-top" />
-    <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/20 to-transparent" />
-    <div className="absolute inset-x-0 bottom-0 h-[56%] bg-gradient-to-t from-nf-bg via-nf-bg/40 to-transparent" />
-    <div className="nf-billboard-copy w-full">
-      <div key={item.id} className="nf-fade flex w-full flex-col gap-3">
-        <h1 className="nf-billboard-title line-clamp-2">{logo && logo !== badLogo ?
-          <img src={logo} alt={item.title} onError={() => failed(logo)} className="max-h-[100px] max-w-full object-contain object-center drop-shadow-lg lg:object-left" />
-          : item.title}</h1>
-        <div className="text-shadow flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm font-semibold">
-          <RemoteScores who={who} kind={item.kind} id={item.id} item={local} />
-          {item.year && <span>{item.year}</span>}
-        </div>
-        {item.overview && <p className="nf-billboard-overview">{item.overview}</p>}
-      </div>
-      <div className="flex items-center gap-3">
-        {local && <button className="nf-btn-play" onClick={() => play(local.key)}><Play size={19} fill="currentColor" />Play</button>}
-        <button className="nf-btn-info whitespace-nowrap" onClick={() => select(item)}><Info size={20} />More Info</button>
-        {local && <MyListButton who={who} item={local} onChange={added => onListChange?.(local, added)} />}
-      </div>
-    </div>
-    <div className="relative flex h-12 items-center gap-1 max-lg:!h-9" role="group" aria-label="Featured title controls">
-      {local?.certification && <span className="absolute bottom-full right-0 mb-3 hidden rounded lg:block border border-white/50 bg-black/30 px-2 py-1 text-sm font-semibold">{local.certification}</span>}
-      {count > 1 && <>
-        <button className="nf-trailer-button" aria-label={rotating ? 'Pause title rotation' : 'Resume title rotation'} onClick={() => rotate(!rotating)}>
-          {rotating ? <Pause size={16} /> : <Play size={16} />}</button>
-        <button aria-label="Previous featured title" className="nf-trailer-button" onClick={() => move(i => (i + count - 1) % count)}><ChevronLeft size={17} /></button>
-        <span className="w-12 text-center text-xs font-semibold tabular-nums">{index % count + 1} / {count}</span>
-        <button aria-label="Next featured title" className="nf-trailer-button" onClick={() => move(i => (i + 1) % count)}><ChevronRight size={17} /></button>
-      </>}
-    </div>
-  </section>;
 }
 
 function TransferList({ rows, library, open, fallback }: { fallback?: Card; rows: Status['transfers']; library: Map<string, RemoteItem>; open: (key: string) => void }) {

@@ -1,3 +1,4 @@
+import RankNumber from '../common/RankNumber';
 import { memo, useCallback, useMemo } from 'react';
 import { Clock } from 'lucide-react';
 import type { MediaItem } from '../../types/media';
@@ -9,31 +10,6 @@ import Artwork from '../common/Artwork';
 import ProgressBar from '../common/ProgressBar';
 import { useHoverIntent } from './MediaCard';
 import { Slider, useItemsPerRow } from './MediaRow';
-
-/** Giant outlined rank numeral, drawn as SVG so it scales crisply with the row. */
-function RankNumber({ rank }: { rank: number }) {
-  const label = String(rank);
-  return (
-    <svg viewBox="0 0 100 150" preserveAspectRatio="xMaxYMax meet" className="h-full w-full" aria-hidden>
-      <text
-        x="100"
-        y="141"
-        textAnchor="end"
-        fontSize="166"
-        fontWeight={900}
-        fontFamily="'Arial Black', 'Helvetica Neue', Arial, sans-serif"
-        letterSpacing="-12"
-        fill="#141414"
-        stroke="#595959"
-        strokeWidth="4"
-        paintOrder="stroke"
-        {...(label.length > 1 ? { textLength: 108, lengthAdjust: 'spacingAndGlyphs' } : {})}
-      >
-        {label}
-      </text>
-    </svg>
-  );
-}
 
 const Top10Card = memo(function Top10Card({ item, rank }: { item: MediaItem; rank: number }) {
   const openDetail = useLibraryStore((s) => s.openDetail);

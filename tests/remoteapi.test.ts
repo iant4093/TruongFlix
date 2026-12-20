@@ -6,6 +6,11 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
+  recommendationHistory: vi.fn(async () => []),
+  recommendationFeedback: vi.fn(async () => []),
+  listSavedBrowseTitles: vi.fn(async () => []),
+  setSavedBrowseTitle: vi.fn(),
+  setRecommendationFeedback: vi.fn(),
   recordProgress: vi.fn(async () => {}),
   logLiveViewing: vi.fn(async () => {}),
   logWatchTime: vi.fn(async () => {}),
@@ -753,6 +758,59 @@ describe('browser quality and downloads', () => {
 });
 
 describe('phone catalog', () => {
+  it('keeps paired recommendations, saved titles and ratings profile scoped', async () => {
+    for (const path of ['/catalog/discover', '/catalog/ratings', '/catalog/saved']) {
+      for (const profile of ['2', '3']) {
+        await expect(remote.route(A, 'GET', path, { profile, kind: 'movie' }, {})).rejects.toMatchObject({ status: 403 });
+      }
+    }
+    const tmdb = await import('../src/services/tmdb');
+    const title = { kind: 'movie', id: 12, title: 'Verified title', poster: '/image', year: 2020, voteAverage: 8 };
+    const lookup = vi.spyOn(tmdb, 'getCatalogDetail').mockResolvedValue(title as never);
+    const input = { kind: 'movie', profile: 1, id: 12, title: 'Client title' };
+    try {
+      await expect(remote.route(A, 'POST', '/catalog/ratings', {}, { ...input, value: 'invalid' })).rejects.toMatchObject({ status: 400 });
+      await expect(remote.route(A, 'POST', '/catalog/saved', {}, { ...input, value: 'false' })).rejects.toMatchObject({ status: 400 });
+      expect(lookup).not.toHaveBeenCalled();
+      await remote.route(A, 'POST', '/catalog/ratings', {}, { ...input, value: 'love' });
+      await remote.route(A, 'POST', '/catalog/saved', {}, { ...input, value: true });
+      expect(db.setRecommendationFeedback).toHaveBeenCalledWith(1, title, 'love');
+      expect(db.setSavedBrowseTitle).toHaveBeenCalledWith(1, title, true);
+      await remote.route(A, 'POST', '/catalog/saved', {}, { ...input, value: false });
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(db.setSavedBrowseTitle).toHaveBeenLastCalledWith(1, expect.objectContaining({ id: 12, kind: 'movie' }), false);
+    } finally { lookup.mockRestore(); }
+  });
+
+  it('uses desktop discovery for the paired profile without exposing history or files', async () => {
+    const feed = await import('../src/services/discovery/feed');
+    const items = Array.from({ length: 32 }, (_, n) => ({ id: n + 101, kind: 'movie' as const, title: 'Movie ' + n,
+      poster: '/art', backdrop: '/art', year: 2020, voteAverage: 8, overview: 'Story', private: 'secret' }));
+    const spy = vi.spyOn(feed, 'discover').mockImplementation(async (_profile, _kind, _training, _valid, publish) => {
+      publish([{ title: 'Trending', source: 'trending', items }], false);
+    });
+    try {
+      const rows = await remote.route(A, 'GET', '/catalog/discover', { profile: '1', kind: 'movie' }, {});
+      expect(db.recommendationHistory).toHaveBeenCalledWith(1);
+      expect(JSON.stringify(rows)).toContain('Movie ');
+      expect(JSON.stringify(rows)).not.toMatch(/secret|file_path|history|profile_id/);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('checks Explore filters before requesting a page', async () => {
+    const tmdb = await import('../src/services/tmdb');
+    const page = vi.spyOn(tmdb, 'getCatalog').mockResolvedValue({ items: [], pages: 0 });
+    const query = { profile: '1', kind: 'tv', genre: 'Drama', list: 'discover', year: '2020', rating: '7', limited: '1' };
+    try {
+      for (const invalid of [{ genre: 'invalid' }, { year: '234' }, { rating: '11' }, { language: '../' }]) {
+        await expect(remote.route(A, 'GET', '/catalog', { ...query, ...invalid }, {})).rejects.toMatchObject({ status: 400 });
+      }
+      expect(page).not.toHaveBeenCalled();
+      await remote.route(A, 'GET', '/catalog', query, {});
+      expect(page).toHaveBeenCalledWith('tv', 'discover', 1, '', expect.objectContaining({ genre: 'Drama', year: 2020, rating: 7, limited: true }));
+    } finally { page.mockRestore(); }
+  });
+
   it('shares public score lookups across clients and checks access before contacting providers', async () => {
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
     useLibraryStore.setState({ settings: { ...useLibraryStore.getState().settings, public_scores: true } });
