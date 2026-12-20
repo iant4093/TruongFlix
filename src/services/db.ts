@@ -364,7 +364,7 @@ ADDED_COLUMNS.local_file_identity = [['fingerprint', 'TEXT']];
 ADDED_COLUMNS.trash = [['pending', 'INTEGER NOT NULL DEFAULT 0']];
 ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER'], ['fingerprint', 'TEXT']];
 
-const PROFILE_COLORS = ['#E50914', '#2E86DE', '#F5B70A', '#1ABC9C', '#8E44AD', '#E67E22'];
+import { PROFILE_COLORS } from '../lib/profileColors';
 
 // Snapshot the original film or series alongside its day's watch time in the same
 // SQL write, regardless of whether it came from the desktop, casting or a browser.
@@ -789,6 +789,12 @@ export async function listProfiles() {
   return select<Profile[]>('SELECT * FROM profiles ORDER BY id');
 }
 
+export async function protectAdmin(id: number, pin: string) {
+  if (!/^[0-9]{4}$/.test(pin)) throw new Error('Use a four-digit PIN.');
+  const result = await exec("UPDATE profiles SET pin = $2 WHERE id = $1 AND role = 'admin' AND COALESCE(pin, '') = ''", [id, await storedPin(pin)]);
+  if (!result.rowsAffected) throw new Error('The admin profile changed. Open profiles again.');
+}
+
 /** `p.pin` is a new 4-digit PIN (stored hashed), the profile's stored PIN unchanged, or '' for none. */
 export async function createProfile(p: ProfileInput): Promise<number> {
   const role = p.role === 'admin' && p.maturity === 'all' ? 'admin' : 'user';
@@ -853,7 +859,7 @@ export async function deleteProfile(id: number) {
   await removeOrphanedMusic(await getDb());
 }
 
-export const nextProfileColor = (used: string[]) => PROFILE_COLORS.find((c) => !used.includes(c)) ?? PROFILE_COLORS[used.length % PROFILE_COLORS.length];
+export { nextProfileColor } from '../lib/profileColors';
 export const PROFILE_PALETTE = PROFILE_COLORS;
 
 export async function listSavedBrowseTitles(profileId: number) {

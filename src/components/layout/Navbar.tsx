@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { BarChart3, ChevronDown, History, Settings, Square, Users } from 'lucide-react';
+import { BarChart3, ChevronDown, History, Lock, Settings, Square, Users } from 'lucide-react';
 import ProfileAvatar from '../common/ProfileAvatar';
 import { guardAdult, isAdmin, switchProfileGuarded } from '../../services/profilelock';
 import { formatLeft, limitStatus } from '../../services/limits';
@@ -119,6 +119,23 @@ function ProfileMenu() {
   }, [open]);
   const [timeLeft, setTimeLeft] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
+  const pinned = useRef(false);
+  useEffect(() => {
+    if (!open) { pinned.current = false; return; }
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !menu.current?.contains(e.target) && !trigger.current?.contains(e.target)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setOpen(false); trigger.current?.focus({ preventScroll: true }); }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+      if (timer.current) window.clearTimeout(timer.current);
+    };
+  }, [open]);
   useEffect(() => {
     if (!open || !active || (!active.daily_limit && !active.bedtime)) return setTimeLeft(null);
     void limitStatus(active).then((st) =>
@@ -151,8 +168,11 @@ function ProfileMenu() {
 
   return (
     <div className="relative" onMouseEnter={() => { if (!document.documentElement.classList.contains('tv-focus')) show(); }}
-      onMouseLeave={() => { if (!menu.current?.contains(document.activeElement)) hide(); }}>
-      <button ref={trigger} aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5" aria-label={active.name} title={active.name}>
+      onMouseLeave={() => { if (!pinned.current && !menu.current?.contains(document.activeElement)) hide(); }}>
+      <button ref={trigger} aria-expanded={open} onClick={() => {
+        if (pinned.current) setOpen(false);
+        else { pinned.current = true; show(); }
+      }} className="flex items-center gap-1.5" aria-label={active.name} title={active.name}>
         <ProfileAvatar color={active.color} maturity={active.maturity} size={32} />
         <ChevronDown className={`h-4 w-4 transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -163,15 +183,21 @@ function ProfileMenu() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.15 }}
-            ref={menu} className="absolute right-0 top-full mt-4 w-56 border border-white/15 bg-black/90 py-2 text-sm shadow-2xl backdrop-blur"
+            ref={menu} className="absolute right-0 top-full mt-4 w-56 rounded-xl border border-white/15 bg-black/90 py-2 text-sm shadow-2xl backdrop-blur"
           >
             {timeLeft && <div className="border-b border-white/15 px-4 pb-2 text-xs text-nf-secondary">{timeLeft}</div>}
+            <div className="mb-1 border-b border-white/15 px-4 pb-2 pt-1">
+              <span className="block truncate font-semibold">{active.name}</span>
+              <span className="text-xs text-white/60">{isAdmin(active) ? 'Admin' : 'Watching now'}</span>
+            </div>
+            {profiles.length > 1 && <div className="px-4 pt-2 text-xs text-white/60">Switch to</div>}
             {profiles
               .filter((p) => p.id !== active.id)
               .map((p) => (
                 <button key={p.id} onClick={pick(() => switchProfileGuarded(p.id))} className="flex w-full items-center gap-3 px-4 py-2 hover:underline">
                   <ProfileAvatar color={p.color} maturity={p.maturity} size={28} />
-                  {p.name}
+                  <span className="truncate">{p.name}</span>
+                  {p.pin && <Lock className="ml-auto size-3.5 shrink-0 text-white/60" />}
                 </button>
               ))}
             {isAdmin(active) && <button onClick={pick(() => guardAdult(() => setGate('manage')))} className="flex w-full items-center gap-3 px-4 py-2 hover:underline">

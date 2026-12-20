@@ -54,8 +54,8 @@ export function librarySection(lib: RemoteLibrary, tab: Section) {
   return { rows, all, top, slides, genres: [...genres.keys()].sort() };
 }
 
-export default function Library({ blocked, lib, tab, view, change, who, open, play, onListChange }: {
-  blocked?: boolean; lib: RemoteLibrary; tab: Section; view: View; change: (next: View) => void; who: RemoteWho;
+export default function Library({ trailers, blocked, lib, tab, view, change, who, open, play, onListChange }: {
+  trailers?: boolean; blocked?: boolean; lib: RemoteLibrary; tab: Section; view: View; change: (next: View) => void; who: RemoteWho;
   open: (key: string) => void; play: (key: string) => void; onListChange: (item: RemoteItem, value: boolean) => void;
 }) {
   const { rows, all, top, slides, genres } = useMemo(() => librarySection(lib, tab), [lib, tab]);
@@ -71,7 +71,7 @@ export default function Library({ blocked, lib, tab, view, change, who, open, pl
   }, [grid, all, genre, filter, sort]);
   const hero = !grid && !!slides.length;
   return <>
-    {hero && <RemoteFeatured blocked={blocked} who={who} slides={slides} play={play} open={({ local }) => local && open(local.key)} onListChange={onListChange} />}
+    {hero && <RemoteFeatured trailers={trailers} blocked={blocked} who={who} slides={slides} play={play} open={({ local }) => local && open(local.key)} onListChange={onListChange} />}
     <div className={'relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 pb-5 pt-3 md:px-[4%] ' + (hero ? 'lg:-mt-24 lg:pt-0' : '')}>
       <h1 className="text-xl font-bold">{grid ? 'All titles' : tab === 'home' ? 'Library' : tab === 'tv' ? 'TV shows' : 'Movies'}</h1>
       <button aria-label={grid ? 'Shelves' : 'All titles'} className="nf-btn-ghost max-sm:size-10 max-sm:!p-0" onClick={() => { patch({ grid: !grid }); window.scrollTo({ top: 0, behavior: 'instant' }); }}>
@@ -99,7 +99,7 @@ export default function Library({ blocked, lib, tab, view, change, who, open, pl
       {top.length >= 5 && <Shelf title={'Top ' + top.length + ' in your library'} scope={tab}>
         {top.map((item, i) =>
           <button key={item.key} aria-label={item.title} onClick={() => open(item.key)}
-            className="relative flex aspect-[1.42] w-[48%] shrink-0 items-stretch rounded-md sm:w-[31%] lg:w-[20%] 2xl:w-[16%]">
+            className="relative flex aspect-[1.42] w-full items-stretch rounded-md">
             <div className="relative w-1/2"><RankNumber rank={i + 1} /></div>
             <div data-tv-card="" className="relative -ml-[4%] w-1/2 overflow-hidden rounded-md bg-neutral-800">
               {item.poster || item.backdrop ? <img src={item.poster || item.backdrop!} loading="lazy" alt="" className="size-full object-cover" /> : item.title}

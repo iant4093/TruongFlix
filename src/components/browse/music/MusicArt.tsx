@@ -1,10 +1,10 @@
-import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Children, isValidElement, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Download, Music } from 'lucide-react';
-import { liveArtwork } from '../../../services/live';
-import { artistPhoto, sizedCover, type CatalogAlbum, type CatalogArtist } from '../../../services/musicCatalog';
+import { MusicCatalogClient } from './CatalogClient';
+import { sizedCover, type CatalogAlbum, type CatalogArtist } from '../../../services/musicCatalog';
 import type { AlbumJob } from '../../../services/musicDownloads';
 import { FadeImage } from '../../common/Artwork';
-import { Slider, useItemsPerRow } from '../../home/MediaRow';
+import { Slider, useItemsPerRow } from '../../common/Slider';
 import { useSectionState } from '../../../lib/sectionMemory';
 import { Bone } from '../../common/Skeleton';
 
@@ -35,6 +35,7 @@ function useNear<T extends HTMLElement>(eager: boolean) {
  */
 export function CoverArt({ url, alt = '', className = '', eager = false, rounded = 'rounded-md', px = 400 }: { url: string | null; alt?: string; className?: string; eager?: boolean; rounded?: string; px?: number }) {
   const [ref, near] = useNear<HTMLDivElement>(eager);
+  const { cachedCover } = useContext(MusicCatalogClient);
   const [src, setSrc] = useState('');
   useEffect(() => {
     setSrc('');
@@ -43,14 +44,15 @@ export function CoverArt({ url, alt = '', className = '', eager = false, rounded
       setSrc(sizedCover(url, px) ?? '');
       return;
     }
+    if (!cachedCover) return;
     let alive = true;
-    void liveArtwork(url)
+    void cachedCover(url)
       .then((path) => alive && setSrc(path))
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [url, near, px]);
+  }, [url, near, px, cachedCover]);
   return (
     <div ref={ref} className={`relative aspect-square overflow-hidden bg-gradient-to-br from-[#3a3a3c] to-[#1c1c1e] ${rounded} ${className}`}>
       {src ? (
@@ -82,11 +84,12 @@ export const initials = (name: string) =>
 /** An artist's photo in a circle, or their initials on a colour of their own. */
 export function ArtistPortrait({ artist, className = '', px = 300, eager = false }: { artist: CatalogArtist; className?: string; px?: number; eager?: boolean }) {
   const [ref, near] = useNear<HTMLSpanElement>(eager);
+  const { artistPhoto } = useContext(MusicCatalogClient);
   const [photo, setPhoto] = useState<string | null>(null);
   useEffect(() => {
     if (!near) return;
     let alive = true;
-    void artistPhoto(artist.id).then((url) => alive && setPhoto(url ? sizedCover(url, px) : null));
+    void artistPhoto(artist.id).then((url) => alive && setPhoto(url ? sizedCover(url, px) : null)).catch(() => {});
     return () => {
       alive = false;
     };
@@ -116,7 +119,7 @@ export function ArtistBubble({ artist, onOpen }: { artist: CatalogArtist; onOpen
 
 export interface TileState {
   owned: boolean;
-  job?: AlbumJob;
+  job?: Pick<AlbumJob, 'state' | 'total' | 'bytes'>;
 }
 
 /** An album: square cover, title and artist, with "in your library" and download progress. */

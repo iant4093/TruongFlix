@@ -3,8 +3,9 @@ import { ListSections } from '../components/common/Following';
 import RemoteCatalog from './RemoteCatalog';
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
-import { leavingClass, useLeaving } from '../lib/leaving';
-import { Download, Lock } from 'lucide-react';
+import Profiles from './Profiles';
+import { useLeaving } from '../lib/leaving';
+import { Download } from 'lucide-react';
 import Dropdown from '../components/common/Dropdown';
 import Navigation, { Wordmark } from '../components/layout/Navigation';
 import { openTab } from '../music/nav';
@@ -18,6 +19,7 @@ import RemotePlayer from './RemotePlayer';
 import { NowPlayingBar, RemoteSheet, useNowPlaying } from './RemoteControl';
 import { errorMessage } from '../lib/errors';
 import RemoteLiveSection from './RemoteLive';
+import RemoteMusicBrowse from './RemoteMusicBrowse';
 import { RemoteMusicPlayer, RemoteMusicSection, selectRemoteMusic } from './RemoteMusic';
 import { pause as pauseMusic, setBarHidden, useMusicPlayer } from '../music/player';
 import { EqBars } from '../music/components/ui';
@@ -300,7 +302,7 @@ export default function RemoteApp() {
         setScreen({ name: 'play', target, from });
       }}
       back={() => setScreen({ name: 'home' })}
-      switchProfile={() => choose(null)}
+      switchProfile={choose}
       openDownloads={() => setScreen({ name: 'downloads' })}
       onAuthError={onAuthError}
     />
@@ -345,78 +347,6 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-function Profiles({ onPick, onAuthError }: { onPick: (w: Who) => void; onAuthError: (e: unknown) => void }) {
-  const [profiles, setProfiles] = useState<RemoteProfile[] | null>(null);
-  const [locked, setLocked] = useState<RemoteProfile | null>(null);
-  const pinFor = useLeaving(locked, 240);
-  const [pin, setPin] = useState('');
-  const [error, setError] = useState('');
-  const [failed, setFailed] = useState('');
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
-    setFailed('');
-    api<RemoteProfile[]>('/profiles', { timeout: 12000 })
-      .then(setProfiles)
-      .catch((e) => {
-        onAuthError(e);
-        if (!(e instanceof AuthError)) setFailed(errorMessage(e));
-      });
-  }, [onAuthError, tries]);
-  const unlock = async (p: RemoteProfile, value: string) => {
-    try {
-      const { key } = await api<{ key: string }>('/unlock', { body: { profile: p.id, pin: value } });
-      onPick({ id: p.id, key, profile: p });
-    } catch (e) {
-      setError(errorMessage(e));
-      setPin('');
-    }
-  };
-  return (
-    <div className="nf-fade flex min-h-[100dvh] flex-col items-center justify-center px-6">
-      <h1 className="mb-10 text-3xl font-medium sm:text-5xl">Who’s watching?</h1>
-      <div className="flex flex-wrap justify-center gap-6">
-        {profiles?.map((p) => (
-          <button key={p.id} onClick={() => (p.locked ? (setLocked(p), setError(''), setPin('')) : onPick({ id: p.id, profile: p }))} className="group flex w-24 flex-col items-center gap-2 sm:w-32">
-            <ProfileAvatar color={p.color} maturity={p.maturity} size={128} className="!h-24 !w-24 ring-white group-hover:ring-2 sm:!h-32 sm:!w-32" />
-            <span className="flex items-center gap-1 text-nf-secondary group-hover:text-white">
-              {p.name}
-              {p.locked && <Lock className="h-3.5 w-3.5" />}
-            </span>
-          </button>
-        ))}
-      </div>
-      {failed && !profiles && (
-        <div className="nf-fade mt-2 flex flex-col items-center gap-4 text-center">
-          <p className="text-nf-secondary">{failed}</p>
-          <button type="button" onClick={() => setTries((n) => n + 1)} className="nf-press nf-btn-play px-5 py-2 text-sm">
-            Try again
-          </button>
-        </div>
-      )}
-      {pinFor.shown && (
-        <div role="dialog" className={`nf-fade fixed inset-0 z-50 flex items-center justify-center bg-black/85 px-6 ${leavingClass(pinFor.closing)}`} onClick={() => setLocked(null)}>
-          <div className="nf-pop-in w-full max-w-xs text-center" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-2xl font-medium">Enter {pinFor.shown.name}’s PIN</h2>
-            <input
-              value={pin}
-              autoFocus
-              inputMode="numeric"
-              type="password"
-              onChange={(e) => {
-                const v = e.target.value.replace(/\D/g, '').slice(0, 4);
-                setPin(v);
-                if (v.length === 4 && locked) void unlock(locked, v);
-              }}
-              className="mt-6 w-40 rounded border border-white/30 bg-black/50 px-4 py-3 text-center text-3xl tracking-[0.5em] outline-none focus:border-white"
-            />
-            {error && <p className="mt-3 text-sm text-nf-red">{error}</p>}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function Browse({
   who,
   screen,
@@ -432,10 +362,11 @@ function Browse({
   open: (key: string) => void;
   play: (t: RemotePlayable, season?: number | null, scrollTop?: number) => void;
   back: () => void;
-  switchProfile: () => void;
+  switchProfile: (w: Who) => void;
   openDownloads: () => void;
   onAuthError: (e: unknown) => void;
 }) {
+  const [switching, switcher] = useState(false);
   const [lib, setLib] = useState<RemoteLibrary | null>(null);
   const [retry, refreshLibrary] = useState(0);
   const [error, setError] = useState('');
@@ -466,7 +397,7 @@ function Browse({
   }, [lib, catalog, saved.items]);
   // Each section remembers where you were: in it, and when you come back from a title, the
   // player or Downloads.
-  const page = query ? 'search' : tab === 'catalog' ? 'catalog:' + catalogKind : 'tab:' + tab;
+  const page = query ? (tab === 'listen' ? 'music-search' : 'search') : tab === 'catalog' ? 'catalog:' + catalogKind : 'tab:' + tab;
   const setTab = (next: Tab) => {
     if (next === 'music' || next === 'listen') setBarHidden(false);
     saveScroll(page);
@@ -597,7 +528,7 @@ function Browse({
         search={query ?? ''} setSearch={value => {
           if (!query && value) {
             saveScroll(page);
-            forgetScroll('search');
+            forgetScroll(tab === 'listen' ? 'music-search' : 'search');
           }
           setQuery(value || null);
         }}
@@ -621,13 +552,14 @@ function Browse({
         <button onClick={openDownloads} aria-label="Downloads" title="Offline downloads" className="p-1.5">
           <Download className="h-5 w-5" />
         </button>
-        <button onClick={switchProfile} title="Switch profile" aria-label="Switch profile">
+        <button onClick={() => switcher(true)} title="Switch profile" aria-label="Switch profile">
           <ProfileAvatar color={who.profile.color} maturity={who.profile.maturity} size={30} />
         </button>
       </Navigation>
+      {switching && <Profiles current={who.id} onAuthError={onAuthError} onPick={w => { switcher(false); switchProfile(w); }} close={() => switcher(false)} />}
       <main className="tf-browser-main">
       <div key={page + homeRevision} className="tf-section">
-      {query != null && (
+      {query != null && tab !== 'listen' && (
         <div className="mb-6 px-4 md:px-[4%]">
           {!!results.length && <h2 className="mt-6 text-lg font-bold">In your library</h2>}
           <div className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
@@ -648,18 +580,17 @@ function Browse({
       </div>}
       {!lib && !error && ['home', 'movies', 'tv', 'mylist'].includes(tab) &&
         <div role="status" aria-label="Loading library" className="mx-4 h-[46vh] rounded-xl bg-white/5 motion-safe:animate-pulse md:mx-[4%]" />}
-      {catalog && query?.trim() && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
+      {catalog && tab !== 'listen' && query?.trim() && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
       {query == null && tab === 'catalog' && catalog &&
         <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} media={catalogKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
           play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && tab === 'live' && (
         <RemoteLiveSection who={who} onAuthError={onAuthError} onPlayedOnPc={() => { now.refresh(); setRemoteOpen(true); }} />
       )}
-      {query == null && (tab === 'music' || tab === 'listen') && <RemoteMusicSection />}
+      {catalog && tab === 'listen' && <RemoteMusicBrowse who={who} query={query ?? ''} toLibrary={() => setTab('music')} />}
+      {query == null && tab === 'music' && <RemoteMusicSection />}
       {query == null && lib && tab === 'mylist' && (
         <div className="px-4 md:px-[4%]">
-          {catalog && followed && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} initial={followed} dismiss={() => showFollowed(undefined)}
-            who={who} play={key => void playKey(key)} library={lib.all} open={open} onAuthError={onAuthError} />}
           <ListSections client={follow} enabled={catalog}
             filter={<Dropdown ariaLabel="Filter My List" align="right" value={listFilter} onChange={setListFilter} options={[
               { value: 'all', label: 'All titles' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' },
@@ -683,15 +614,17 @@ function Browse({
           </ListSections>
         </div>
       )}
-      {query == null && lib && inLibrary && <Library blocked={screen.name === 'title'} lib={lib} tab={tab} view={view} change={changeView} who={who}
+      {query == null && lib && inLibrary && <Library trailers={catalog} blocked={screen.name === 'title'} lib={lib} tab={tab} view={view} change={changeView} who={who}
         play={key => void playKey(key)} open={open} onListChange={updateList}
       />}
       </div>
       </main>
+          {catalog && followed && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} initial={followed} dismiss={() => showFollowed(undefined)}
+            who={who} play={key => void playKey(key)} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {screen.name === 'title' && (
         <TitlePage key={screen.key} who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle}
           now={now} active={!remoteOpen} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList}
-          searchPerson={catalog ? name => { setQuery(name); back(); } : undefined} />
+          searchPerson={catalog ? item => { back(); showFollowed(item); } : undefined} />
       )}
       {remote}
     </div>

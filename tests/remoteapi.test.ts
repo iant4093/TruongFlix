@@ -877,3 +877,37 @@ describe('phone catalog', () => {
     }
   });
 });
+
+it('requires a dedicated admin PIN unlock to manage viewers and never returns stored PINs', async () => {
+  const { useLibraryStore } = await import('../src/store/useLibraryStore');
+  const admin = { ...locked, role: 'admin' };
+  useLibraryStore.setState({ profiles: [admin, kid] as never });
+  const read = (key: string) => remote.route(A, 'GET', '/profiles/manage', { profile: '3', key }, {});
+  const unlock = (manage: boolean) => remote.route(A, 'POST', '/unlock', {}, { profile: 3, pin: '4321', manage }) as Promise<{ key: string }>;
+  await expect(read((await unlock(false)).key)).rejects.toMatchObject({ status: 403 });
+  const { key } = await unlock(true);
+  await expect(remote.route(A, 'GET', '/library', { profile: '3', key }, {})).rejects.toMatchObject({ status: 403 });
+  const result = await read(key);
+  expect(JSON.stringify(result)).not.toContain('4321');
+  expect(result).toContainEqual(expect.objectContaining({ id: 3, pin: 'keep' }));
+  await expect(remote.route(B, 'GET', '/profiles/manage', { profile: '3', key }, {})).rejects.toMatchObject({ status: 403 });
+  for (const path of ['/profiles/create','/profiles/update']) {
+    await expect(remote.route(A, 'POST', path, {}, { profile: 3, key, target: 3, input: kid })).rejects.toBeTruthy();
+  }
+});
+
+it('does not expose trailer media to restricted profiles or return native loopback URLs', async () => {
+  const resolver = await import('../src/services/trailers');
+  const lookup = vi.spyOn(resolver, 'resolveTrailer').mockResolvedValue({
+    videoUrl: 'http://127.0.0.1:1234/media/private/video', audioUrl: 'http://127.0.0.1:1234/media/private/audio',
+    videoCodec: 'avc1', audioCodec: 'aac', width: 1280, height: 720,
+  });
+  const get = (profile: number) => remote.route(A, 'POST', '/catalog/trailer', {}, { profile, kind: 'movie', id: 10 });
+  await expect(get(2)).rejects.toMatchObject({ status: 403 });
+  expect(lookup).not.toHaveBeenCalled();
+  vi.mocked(core.invoke).mockResolvedValueOnce('grant');
+  const source = await get(1);
+  expect(source).toMatchObject({ videoUrl: '/trailer/grant/video', audioUrl: '/trailer/grant/audio' });
+  expect(JSON.stringify(source)).not.toContain('127.0.0.1');
+  lookup.mockRestore();
+});

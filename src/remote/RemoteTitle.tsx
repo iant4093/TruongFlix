@@ -1,3 +1,4 @@
+import RemoteTrailer from './RemoteTrailer';
 import { useRemoteFollowing } from './following';
 import { FollowButton } from '../components/common/Following';
 import { RemoteRating } from './RemoteRatings';
@@ -5,7 +6,7 @@ import { asTitle } from './RemoteFeatured';
 import { TitleFacts } from '../components/common/TitleSummary';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Monitor, Play } from 'lucide-react';
-import CastGrid from '../components/common/CastGrid';
+import RemoteCast from './RemoteCast';
 import Dialog from '../components/common/Dialog';
 import Dropdown from '../components/common/Dropdown';
 import ProgressBar from '../components/common/ProgressBar';
@@ -48,7 +49,7 @@ export default function TitlePage({
   active: boolean;
   openRemote: () => void;
   openDownloads: () => void;
-  searchPerson?: (name: string) => void;
+  searchPerson?: (item: import('../services/tmdb').SearchResult) => void;
   onListChange: (item: RemoteItem, added: boolean) => void;
 }) {
   const follow = useRemoteFollowing(who);
@@ -112,7 +113,7 @@ export default function TitlePage({
   const list = data.episodes.filter((e) => e.season === season);
   const resume = data.play && data.play.resume > 0;
   const current = data.episodes.find((e) => e.id === data.play?.id);
-  const people = data.people ?? data.cast.map((name) => ({ name, role: null, photo: null }));
+  const people: import('./types').RemotePerson[] = data.people ?? data.cast.map((name) => ({ name, role: null, photo: null }));
   const crew = data.crew ?? [];
   return frame(
     <article className="pb-8">
@@ -141,6 +142,7 @@ export default function TitlePage({
               <div className="flex flex-wrap items-center gap-2">
                 {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton owned client={follow} item={{...item,id:item.tmdbId}} />}
                 <RemoteRating item={asTitle(item)} />
+                {who.profile.maturity === 'all' && !!item.tmdbId && <RemoteTrailer who={who} item={asTitle(item)} />}
                 <MyListButton who={who} item={item} onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
                   <DownloadButton compact who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />
@@ -181,8 +183,8 @@ export default function TitlePage({
           ]} />
         </div>
 
-        <CastGrid people={people.map(p => ({ name: p.name, profile_path: p.photo, character: p.role ?? undefined }))}
-          onOpen={searchPerson && (person => searchPerson(person.name))} />
+        <RemoteCast people={people.map(p => ({ id: p.id, name: p.name, profile_path: p.photo, character: p.role ?? undefined }))}
+          who={who} open={open} select={searchPerson} />
 
         {seasons.length > 0 && (
           <section className="pt-2">

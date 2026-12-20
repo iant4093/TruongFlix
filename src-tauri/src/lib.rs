@@ -285,6 +285,7 @@ pub fn run() {
             stream::stream_touch,
             stream::stream_download_status,
             stream::remote_access_set,
+            stream::web_trailer_grant,
             stream::music_private_cover_grant,
             stream::music_revoke_private_cover_grants,
             stream::server_info,

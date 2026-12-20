@@ -149,7 +149,7 @@ export default function DevicesPage() {
               </div>
             </Block>
             <ToggleRow label="Server downloads from browsers"
-              description="Let eligible profiles add movies and TV episodes to this computer. Each profile’s download permissions still apply."
+              description="Let eligible profiles add movies, TV episodes and music to this computer. Each profile’s download permissions still apply."
               checked={settings.remote_downloads} onChange={v => void updateSettings({ remote_downloads: v })} />
             <Row label="New access code" description="Signs out every browser that used the old code.">
               <button

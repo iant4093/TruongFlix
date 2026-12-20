@@ -306,9 +306,16 @@ export async function searchSoulseek(query: string, release: CatalogRelease | nu
 
 const copyOf = (folder: SharedFolder) => ({ user: folder.user, folder: folder.folder, files: folder.files });
 
-async function prepareDownload(release: CatalogRelease, manual: boolean) {
-  const owner = useLibraryStore.getState().activeProfile;
-  if (useLibraryStore.getState().profileGate || !canDownload(owner, 'music') || (manual && owner?.role !== 'admin')) throw new Error('Music downloads are restricted.');
+type RemoteOwner = () => number;
+
+async function prepareDownload(release: CatalogRelease, manual: boolean, remote?: RemoteOwner) {
+  const authorize = () => {
+    if (remote && !manual) return remote();
+    const { activeProfile, profileGate } = useLibraryStore.getState();
+    if (profileGate || !activeProfile || !canDownload(activeProfile, 'music') || (manual && activeProfile.role !== 'admin')) throw new Error('Music downloads are restricted.');
+    return activeProfile.id;
+  };
+  const owner = authorize();
   const destination = downloadFolder();
   if (!destination) throw new Error('Add a music folder in Settings → Music first.');
   if (!release.tracks.length) throw new Error('The store doesn’t list this album’s songs.');
@@ -318,9 +325,8 @@ async function prepareDownload(release: CatalogRelease, manual: boolean) {
     release.cover ? invoke<string>('live_artwork', { url: release.cover }).catch(() => null) : null,
   ]);
   const id = crypto.randomUUID();
-  const current = useLibraryStore.getState();
-  if (current.profileGate || current.activeProfile?.id !== owner?.id || !canDownload(current.activeProfile, 'music') || (manual && current.activeProfile?.role !== 'admin')) throw new Error('Profile changed.');
-  return { id, destination, coverPath, owner: owner?.id };
+  if (authorize() !== owner || downloadFolder() !== destination) throw new Error('Profile or music folder changed.');
+  return { id, destination, coverPath, owner };
 }
 
 function rememberJob(job: AlbumJob, owner?: number) {
@@ -330,8 +336,8 @@ function rememberJob(job: AlbumJob, owner?: number) {
 }
 
 /** Standalone songs share the playlist matcher, without joining a playlist import. */
-export async function downloadTrack(release: CatalogRelease, track: CatalogTrack, quality: MusicQuality) {
-  const { id, destination, coverPath, owner } = await prepareDownload(release, false);
+export async function downloadTrack(release: CatalogRelease, track: CatalogTrack, quality: MusicQuality, remote?: RemoteOwner) {
+  const { id, destination, coverPath, owner } = await prepareDownload(release, false, remote);
   const artist = track.artist || release.artist;
   const job = await invoke<AlbumJob>('slsk_download_song', {
     request: {
@@ -346,8 +352,8 @@ export async function downloadTrack(release: CatalogRelease, track: CatalogTrack
 }
 
 /** Starts downloading `release` (this exact edition and tracklist), from `copy` when the user picked one. */
-export async function downloadAlbum(release: CatalogRelease, quality: MusicQuality, copy?: SharedFolder): Promise<AlbumJob> {
-  const { id, destination, coverPath, owner } = await prepareDownload(release, !!copy);
+export async function downloadAlbum(release: CatalogRelease, quality: MusicQuality, copy?: SharedFolder, remote?: RemoteOwner): Promise<AlbumJob> {
+  const { id, destination, coverPath, owner } = await prepareDownload(release, !!copy, remote);
   const job = await invoke<AlbumJob>('slsk_download_album', {
     request: {
       id,

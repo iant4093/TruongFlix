@@ -1,11 +1,9 @@
-import { useCallback, useLayoutEffect, useRef } from 'react';
-
 /**
  * Where you were on each page of the browser app (and how far each row was scrolled sideways),
  * so coming back from a title, the player or Downloads lands in the same place.
  */
 const pages = new Map<string, number>();
-const rows = new Map<string, number>();
+const rows = new Map<string, { current: number }>();
 
 const USER_INPUT = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
 const RESTORE_LIMIT_MS = 2000;
@@ -43,16 +41,7 @@ export function restoreScroll(page: string) {
   frame = requestAnimationFrame(attempt);
 }
 
-/** A sideways-scrolling row that remembers how far it was scrolled. */
-export function useRowScroll(key: string) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const left = rows.get(key);
-    if (el && left) el.scrollLeft = left;
-  }, [key]);
-  const onScroll = useCallback(() => {
-    if (ref.current) rows.set(key, ref.current.scrollLeft);
-  }, [key]);
-  return { ref, onScroll };
+export function rowPosition(key: string) {
+  if (!rows.has(key)) rows.set(key, { current: 0 });
+  return rows.get(key)!;
 }

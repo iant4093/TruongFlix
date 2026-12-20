@@ -2,6 +2,7 @@
 import type { Quality, QualityLevel, QualityRes } from '../lib/quality';
 
 export interface RemoteProfile {
+  admin?: boolean;
   /** Identifies the host database generation that owns this profile and its title IDs. */
   generation?: string;
   id: number;
@@ -47,6 +48,7 @@ export interface RemoteItem {
 }
 
 export interface RemotePerson {
+  id?: number;
   name: string;
   /** The character (cast) or the job (crew). */
   role: string | null;

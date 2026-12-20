@@ -1,3 +1,4 @@
+import RemoteTrailer from './RemoteTrailer';
 import { BrowseTabs } from '../components/browse/BrowseNav';
 import ExploreFilters from '../components/browse/ExploreFilters';
 import type { CatalogFilters, CatalogList } from '../services/tmdb';
@@ -14,7 +15,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { Download, ChevronRight, Check, Film, Play, Loader2, Tv, Server } from 'lucide-react';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
 import type { CatalogPage, SearchResult } from '../services/tmdb';
-import CastGrid from '../components/common/CastGrid';
+import RemoteCast from './RemoteCast';
 import Dialog from '../components/common/Dialog';
 import Dropdown from '../components/common/Dropdown';
 import { CardInfo, MyListButton, Row, Shelf } from './RemoteBits';
@@ -179,7 +180,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
   return <section className="pb-6">
-    {billboard && (featured.length ? <RemoteFeatured key={kind} who={who} saved={saved}
+    {billboard && (featured.length ? <RemoteFeatured trailers key={kind} who={who} saved={saved}
       slides={featured.map((title, i) => ({
         title, local: byId.get(title.kind + ':' + title.id), reason: ranked[0]?.reasons?.[title.id] || ranked[0]?.title || 'Trending this week · #' + (i + 1),
         resume: continuing.some(row => row.tmdbId === title.id && !!row.progress),
@@ -187,7 +188,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
       play={play} open={({ title }) => select(title)} blocked={!!selected} onListChange={onListChange} /> :
       !error && <div className="nf-billboard browse-hero tf-remote-hero bg-white/5 motion-safe:animate-pulse" />)}
     <div className={`relative z-10 space-y-4 px-4 pb-5 md:px-[4%] ${billboard ? 'pt-3 lg:-mt-24 lg:pt-0' : 'pt-3'}`}>
-    {query.length >= 2 && <People key={query} query={query} who={who} select={select} library={byId} />}
+    {query.length >= 2 && <People key={query} query={query} who={who} select={select} open={open} />}
     <div className="flex flex-wrap items-center justify-between gap-2">
       {!media && <div className="flex items-center gap-1 rounded-full bg-white/[.06] p-1">
         {(['movie', 'tv'] as const).map(k => {
@@ -389,6 +390,7 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
               onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}
           </div>
         </>}
+        <RemoteTrailer who={who} item={item} />
         {local ? <MyListButton who={who} item={local} onChange={on => onListChange?.(local, on)} /> :
           saved && <SaveButton item={item} saved={saved} />}
         <RemoteRating item={item} />
@@ -448,7 +450,7 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
           {actions.startStream && <button className="nf-glass size-10" title="Stream on this device" aria-label={'Stream episode ' + e.episode_number} onClick={() => void stream(e.episode_number)}><Play size={17} className="fill-white" /></button>}
           </div>) : <p>No aired episodes available.</p>}
       </>}
-      {!!detail?.cast?.length && <People who={who} library={library} select={select}
+      {!!detail?.cast?.length && <People who={who} open={key => { close(); open(key); }} select={select}
         cast={detail.cast.flatMap(p => p.id ? [{ id: p.id, name: p.name, profile: p.profile_path, character: p.character }] : [])} />}
     </div>
   </Dialog>;
@@ -456,14 +458,10 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
 
 type Person = { id: number; name: string; character?: string; profile?: string | null };
 
-function People({ who, library, select, query, cast }: {
-  who: Who; library: Map<string, RemoteItem>; select: (item: Card) => void; query?: string; cast?: Person[];
+function People({ who, open, select, query, cast }: {
+  who: Who; open: (key: string) => void; select: (item: Card) => void; query?: string; cast?: Person[];
 }) {
   const [matches, setMatches] = useState<Person[]>([]);
-  const [person, choose] = useState<Person>();
-  const [credits, show] = useState<Card[]>();
-  const [failed, setFailed] = useState(false);
-  const [expanded, expand] = useState(false);
   useEffect(() => {
     if (!query || query.length > 100) return;
     const controller = new AbortController();
@@ -472,40 +470,12 @@ function People({ who, library, select, query, cast }: {
         .then(rows => {
           if (controller.signal.aborted) return;
           setMatches(rows);
-          const exact = rows.filter(p => p.name.toLowerCase() === query.toLowerCase());
-          if (exact.length === 1) choose(exact[0]);
         }).catch(() => {});
     }, 450);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query, who.id, who.key]);
-  useEffect(() => {
-    if (!person) return;
-    const controller = new AbortController();
-    void api<Card[]>('/catalog/credits' + qs({ ...access(who), id: person.id }), { signal: controller.signal })
-      .then(rows => { if (!controller.signal.aborted) show(rows); })
-      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [person, who.id, who.key]);
-  const people = cast ?? matches;
-  if (!people.length) return null;
-  return <section className="space-y-3 pt-3">
-    <CastGrid title={cast ? 'Cast' : 'People'} people={people.slice(0, 12).map(p => ({ ...p, profile_path: p.profile }))}
-      selected={person?.id ?? null} onOpen={p => {
-        show(undefined);
-        expand(false);
-        setFailed(false);
-        choose(person?.id === p.id ? undefined : p);
-      }} />
-    {person && <>
-      <h4 className="font-semibold">Featuring {person.name}</h4>
-      {!credits?.length && <p className="text-sm text-white/70">{failed ? 'Credits unavailable' : credits ? 'No credits found' : 'Loading credits…'}</p>}
-      <div className={'grid grid-cols-3 gap-3 ' + (cast ? 'sm:grid-cols-4' : 'sm:grid-cols-6')}>
-        {credits?.slice(0, expanded ? undefined : cast ? 4 : 6).map(t =>
-          <Tile key={t.kind + ':' + t.id} item={t} local={library.has(t.kind + ':' + t.id)} select={select} />)}
-      </div>
-      {credits && credits.length > (cast ? 4 : 6) && <button className={chip(false)} onClick={() => expand(!expanded)}>{expanded ? 'Show fewer' : 'All credits'}</button>}
-    </>}
-  </section>;
+  return <RemoteCast who={who} open={open} select={select} title={cast ? 'Cast' : 'People'}
+    people={(cast ?? matches).slice(0, 12).map(p => ({ ...p, profile_path: p.profile }))} />;
 }
 
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
@@ -529,7 +499,7 @@ function CatalogRail({ title, items, select, scope, library, more }: {
   more?: () => void;
   title: string; items: Card[]; select: (i: Card) => void; scope: string; library: Map<string, RemoteItem>;
 }) {
-  const width = 'w-[62%] shrink-0 sm:w-[38%] md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]';
+  const width = 'w-full';
   return <Shelf title={title} scope={'discover-' + scope}>
     {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} className={width} aria-hidden>
       <div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}

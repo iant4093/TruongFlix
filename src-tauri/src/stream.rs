@@ -418,6 +418,14 @@ struct Inner {
     pending: HashMap<u64, PendingReply>,
     next_request: u64,
     cover_grants: HashMap<String, CoverGrant>,
+    trailer_grants: HashMap<String, TrailerGrant>,
+}
+
+struct TrailerGrant {
+    session: String,
+    profile: i64,
+    media: String,
+    expires: std::time::Instant,
 }
 
 #[derive(Clone)]
@@ -478,6 +486,7 @@ fn announce_ended(app: &AppHandle, ended: Vec<String>) {
         let removed = {
             let mut inner = server.inner.lock().unwrap();
             inner.pending.retain(|_, pending| !ended.contains(&pending.session));
+            inner.trailer_grants.retain(|_, grant| !ended.contains(&grant.session));
             inner.cover_grants.retain(|_, grant| !ended.contains(&grant.session));
             let tokens: Vec<_> = inner.streams.iter()
                 .filter(|(_, stream)| stream.owner.as_ref().is_some_and(|id| ended.contains(id)))
@@ -801,7 +810,7 @@ async fn read_request(conn: &mut TcpStream) -> Option<Request> {
 /// Media only: TVs and Chromecast receivers fetch streams from another origin.
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, ETag\r\n";
 const SECURITY_HEADERS: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
-const APP_CSP: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://image.tmdb.org https://a.espncdn.com; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n";
+const APP_CSP: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://image.tmdb.org https://a.espncdn.com https://*.mzstatic.com; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n";
 
 tokio::task_local! {
     /// Set while answering a `/stream/…` request, whose responses carry CORS headers.
@@ -989,6 +998,21 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
         }
         return respond(&mut conn, 403, "text/html; charset=utf-8", "", OFF_PAGE.as_bytes(), false).await;
     }
+    if let Some(route) = req.path.strip_prefix("/trailer/") {
+        let ip = remote_guard::forwarded_ip(peer.ip(), req.headers.get("x-forwarded-for").map(String::as_str)).unwrap_or(peer.ip());
+        let media = route.split_once('/').and_then(|(token, track)| {
+            let inner = s.inner.lock().unwrap();
+            let grant = inner.trailer_grants.get(token)?;
+            (matches!(track, "audio" | "video") && matches!(req.method.as_str(), "GET" | "HEAD")
+                && grant.expires > std::time::Instant::now() && inner.can_reply(&grant.session)
+                && inner.web_sessions.values().any(|session| session.id == grant.session && session.ip == ip))
+                .then(|| format!("{}/{track}", grant.media))
+        });
+        let Some(media) = media else {
+            return respond(&mut conn, 404, "text/plain", "", b"Not found", false).await;
+        };
+        return crate::trailer::serve_web(&mut conn, &media, req.headers.get("range").map(String::as_str), req.method == "HEAD").await;
+    }
     if !req.path.starts_with("/api/") {
         return serve_app_asset(&mut conn, &req).await;
     }
@@ -1053,7 +1077,7 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
         return (503, r#"{"error":"TruongFlix isn't ready"}"#.into());
     }
     let timeout = match req.path.as_str() {
-        "/api/play" | "/api/play/next" | "/api/catalog/stream" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
+        "/api/play" | "/api/play/next" | "/api/catalog/trailer" | "/api/music/download" | "/api/catalog/stream" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
         _ => API_TIMEOUT,
     };
     match tokio::time::timeout(timeout, rx).await {
@@ -1214,8 +1238,31 @@ async fn serve_music_art(conn: &mut TcpStream, route: &str, ip: IpAddr, request:
 #[tauri::command]
 pub fn music_revoke_private_cover_grants(profile: i64) {
     if let Ok(server) = shared() {
-        server.inner.lock().unwrap().cover_grants.retain(|_, grant| grant.profile != profile);
+        let mut inner = server.inner.lock().unwrap();
+        inner.cover_grants.retain(|_, grant| grant.profile != profile);
+        inner.trailer_grants.retain(|_, grant| grant.profile != profile);
     }
+}
+
+// Video elements cannot attach the browser API header. Bind a short-lived,
+// opaque media URL to the approved session, without exposing its credentials.
+#[tauri::command]
+pub fn web_trailer_grant(session: String, profile: i64, media: String) -> Result<String, String> {
+    let server = shared()?;
+    let mut inner = server.inner.lock().unwrap();
+    if !inner.can_reply(&session) || media.len() != 48 || !media.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid trailer".into());
+    }
+    let now = std::time::Instant::now();
+    inner.trailer_grants.retain(|_, g| g.expires > now);
+    if inner.trailer_grants.len() >= 128 {
+        if let Some(id) = inner.trailer_grants.iter().min_by_key(|(_, g)| g.expires).map(|(id, _)| id.clone()) {
+            inner.trailer_grants.remove(&id);
+        }
+    }
+    let token = random_token();
+    inner.trailer_grants.insert(token.clone(), TrailerGrant { session, profile, media, expires: now + Duration::from_secs(1800) });
+    Ok(token)
 }
 
 #[tauri::command]

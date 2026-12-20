@@ -1,122 +1,30 @@
 import { canDownload } from '../../../lib/downloadAccess';
 import { isAdmin } from '../../../services/profilelock';
 import { useMemo, useState } from 'react';
-import { AlertCircle, Bookmark, Download, Loader2, Music2, Play, RefreshCw, Search, Settings2, X } from 'lucide-react';
+import { AlertCircle, Download, Loader2, Music2, Play, Search, Settings2, X } from 'lucide-react';
 import { useLibraryStore } from '../../../store/useLibraryStore';
-import { albumDetail, albumKey, type CatalogAlbum, type CatalogArtist, type CatalogRelease, type CatalogTrack } from '../../../services/musicCatalog';
+import { albumKey, type CatalogRelease, type CatalogTrack } from '../../../services/musicCatalog';
 import { cancelAlbumJob, downloadAlbum, downloadTrack, type AlbumJob, isActive, jobLabel, useMusicDownloads } from '../../../services/musicDownloads';
 import { openRoute, openTab } from '../../../music/nav';
 import { playTracks, useMusicPlayer } from '../../../music/player';
-import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import type { MusicQuality } from '../../../types/media';
 import { errorMessage } from '../../../lib/errors';
-import Dialog from '../../common/Dialog';
 import Dropdown from '../../common/Dropdown';
-import { Bone } from '../../common/Skeleton';
-import { CoverArt } from './MusicArt';
 import SoulseekSearchDialog from './SoulseekSearchDialog';
 
-const QUALITIES: { value: MusicQuality; label: string }[] = [
-  { value: 'lossless', label: 'Lossless (FLAC)' },
-  { value: 'mp3', label: 'MP3 (256–320 kbps)' },
-  { value: 'any', label: 'Best available' },
-];
+import { AlbumView, clock, QUALITIES, type AlbumProps } from './AlbumView';
 
-const minutes = (ms: number) => {
-  const m = Math.round(ms / 60000);
-  return m >= 60 ? `${Math.floor(m / 60)} hr ${m % 60} min` : `${m} min`;
-};
-const clock = (ms: number | null) => {
-  if (ms == null) return '';
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-};
-
-/** An album's page: cover, details, its tracklist, and downloading it (or playing it once it's yours). */
-export default function MusicAlbumDialog({ album, onClose, onArtist, active = true, hidden, onToggleArtist, saved, onSave }: { saved?: boolean; onSave?: (album: CatalogAlbum) => void; album: CatalogAlbum; onClose: () => void; onArtist: (artist: CatalogArtist) => void; active?: boolean; hidden?: boolean; onToggleArtist?: () => void }) {
-  const detail = useCatalogQuery(`album:${album.id}`, () => albumDetail(album.id));
-  const release = detail.data;
-  const cover = release?.cover ?? album.cover;
-  const artistId = release?.artistId ?? album.artistId;
+export default function MusicAlbumDialog(props: AlbumProps) {
   const defaultQuality = useLibraryStore(s => s.settings.soulseek_quality);
   const [quality, setQuality] = useState<MusicQuality>(defaultQuality);
-  const [picking, setPicking] = useState(false);
-  return (
-    <>
-      {/* `overflow-hidden` keeps the blurred cover inside the panel's rounded corners. */}
-      <Dialog label={album.title} onClose={onClose} open={active} active={!picking} priority={100} size="xl" align="top" chrome="floating" className="overflow-hidden">
-        <div className="relative">
-          {/* The cover, blurred, behind the header. */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-80 opacity-60 nf-fade-mask">
-            <CoverArt url={cover} px={100} className="h-full w-full scale-125 blur-3xl" rounded="" eager />
-          </div>
-          {/* The cover keeps its place whatever the title's length: it's pinned to the top, and
-              the title and details lines are kept to two lines and one. */}
-          <div className="relative flex flex-col gap-7 p-6 pt-10 sm:flex-row sm:items-start sm:p-9 sm:pt-12">
-            <CoverArt url={cover} px={600} alt="" eager className="w-52 shrink-0 shadow-[0_18px_50px_rgba(0,0,0,0.6)] sm:w-60" rounded="rounded-lg" />
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/60">
-                {[release?.type ?? album.type ?? 'Album', release?.year ?? album.year].filter(Boolean).join(' · ')}
-                {(release?.explicit ?? album.explicit) && <span className="ml-2 rounded-sm bg-white/25 px-1 text-[10px] text-white">E</span>}
-              </p>
-              <h2
-                title={release?.title ?? album.title}
-                className={`mt-2 line-clamp-2 font-extrabold leading-tight tracking-tight ${(release?.title ?? album.title).length > 36 ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'}`}
-              >
-                {release?.title ?? album.title}
-              </h2>
-              <button
-                type="button"
-                className="-ml-2 mt-1 rounded-lg px-2 py-1.5 text-lg font-semibold text-[#ff6378] hover:underline disabled:no-underline"
-                disabled={!artistId}
-                onClick={() => artistId && onArtist({ id: artistId, name: release?.artist ?? album.artist })}
-              >
-                {release?.artist ?? album.artist}
-              </button>
-              {onSave && <button type="button" aria-pressed={saved} className="nf-btn-ghost ml-3 px-3 py-1 text-xs align-middle"
-                disabled={!release && !!album.selectedTrackId} onClick={() => onSave(release ? {
-                  id: album.id, title: release.title, artist: release.artist, artistId: release.artistId, cover,
-                  year: release.year, type: release.type, genres: release.genres, explicit: release.explicit,
-                } : album)}>
-                <Bookmark className={'h-3.5 w-3.5' + (saved ? ' fill-current' : '')} />{saved ? 'Saved' : 'Save album'}
-              </button>}
-              {onToggleArtist && (
-                <button className="nf-btn-ghost ml-3 px-3 py-1 text-xs align-middle" onClick={onToggleArtist}>
-                  {hidden ? 'Show artist in Browse' : 'Hide artist from Browse'}
-                </button>
-              )}
-              {release && (
-                <p className="mt-2 truncate text-sm text-white/55" title={[release.genres[0], release.label].filter(Boolean).join(' · ')}>
-                  {[`${release.tracks.length} ${release.tracks.length === 1 ? 'song' : 'songs'}`, minutes(release.tracks.reduce((n, t) => n + (t.lengthMs ?? 0), 0)), release.genres[0], release.label].filter(Boolean).join(' · ')}
-                </p>
-              )}
-              {release ? <AlbumActions quality={quality} setQuality={setQuality} release={release} onClose={onClose} onPick={() => setPicking(true)} /> : !detail.error && <Bone className="mt-6 h-11 w-64 rounded" tone="soft" />}
-            </div>
-          </div>
-        </div>
-        <div className="px-6 pb-9 sm:px-9">
-          {detail.error ? (
-            <div role="alert" className="flex items-center gap-3 rounded-lg border border-white/10 bg-white/5 p-4 text-sm text-white/70">
-              <AlertCircle className="h-5 w-5 shrink-0 text-nf-red" />
-              <span className="flex-1">Couldn’t load this album: {detail.error}</span>
-              <button className="nf-btn-ghost" onClick={detail.retry}>
-                <RefreshCw className="h-4 w-4" /> Retry
-              </button>
-            </div>
-          ) : !release ? (
-            <div role="status" aria-label="Loading tracklist" className="space-y-2">
-              {Array.from({ length: 8 }, (_, i) => (
-                <Bone key={i} className="h-10 w-full rounded" tone="soft" />
-              ))}
-            </div>
-          ) : (
-            <Tracklist quality={quality} release={release} selected={album.selectedTrackId} />
-          )}
-        </div>
-      </Dialog>
-      {picking && release && active && <SoulseekSearchDialog release={release} onClose={() => setPicking(false)} />}
-    </>
-  );
+  const [picking, setPicking] = useState<CatalogRelease | null>(null);
+  if (props.active === false) return null;
+  return <>
+    <AlbumView {...props} active={!picking}
+      actions={release => <AlbumActions quality={quality} setQuality={setQuality} release={release} onClose={props.onClose} onPick={() => setPicking(release)} />}
+      tracks={release => <Tracklist quality={quality} release={release} selected={props.album.selectedTrackId} />} />
+    {picking && <SoulseekSearchDialog release={picking} onClose={() => setPicking(null)} />}
+  </>;
 }
 
 function Tracklist({ release, selected, quality }: { quality: MusicQuality; release: CatalogRelease; selected?: string }) {

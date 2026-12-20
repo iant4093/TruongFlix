@@ -1,6 +1,8 @@
 import { useSectionState } from '../../../lib/sectionMemory';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { artistDetail, type CatalogAlbum, type CatalogArtist } from '../../../services/musicCatalog';
+import { useContext } from 'react';
+import { MusicCatalogClient } from './CatalogClient';
+import { type CatalogAlbum, type CatalogArtist } from '../../../services/musicCatalog';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import SegmentedControl from '../../common/SegmentedControl';
 import { Bone } from '../../common/Skeleton';
@@ -10,6 +12,7 @@ type Section = 'albums' | 'eps' | 'singles';
 
 /** An artist: their photo, most popular albums, then the discography by kind. */
 export default function MusicArtistView({ artist, onAlbum, tileState }: { artist: CatalogArtist; onAlbum: (album: CatalogAlbum) => void; tileState: (album: CatalogAlbum) => TileState }) {
+  const { artistDetail } = useContext(MusicCatalogClient);
   const detail = useCatalogQuery(`artist:${artist.id}`, () => artistDetail(artist));
   const [section, setSection] = useSectionState<Section>('music:artist-tab:' + artist.id, 'albums');
   const page = detail.data;
@@ -26,11 +29,11 @@ export default function MusicArtistView({ artist, onAlbum, tileState }: { artist
 
   return (
     <div>
-      <header className="relative mb-8 flex items-center gap-7 overflow-hidden rounded-2xl p-7" style={{ background: `linear-gradient(120deg, hsl(${hue} 40% 24%), hsl(${(hue + 50) % 360} 30% 11%) 70%)` }}>
-        <ArtistPortrait artist={artist} eager px={400} className="w-32 shrink-0 text-4xl shadow-2xl sm:w-40" />
+      <header className="relative mb-8 flex items-center gap-3 sm:gap-7 overflow-hidden rounded-2xl p-4 sm:p-7" style={{ background: `linear-gradient(120deg, hsl(${hue} 40% 24%), hsl(${(hue + 50) % 360} 30% 11%) 70%)` }}>
+        <ArtistPortrait artist={artist} eager px={400} className="w-20 shrink-0 text-4xl shadow-2xl sm:w-40" />
         <div className="min-w-0">
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-white/60">Artist</p>
-          <h2 className="mt-1 text-4xl font-extrabold tracking-tight sm:text-5xl">{page?.artist.name ?? artist.name}</h2>
+          <h2 className="mt-1 break-words text-2xl font-extrabold tracking-tight sm:text-5xl">{page?.artist.name ?? artist.name}</h2>
           {genre && <p className="mt-2 text-sm text-white/65">{genre}</p>}
         </div>
       </header>

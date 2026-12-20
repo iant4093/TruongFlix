@@ -53,6 +53,8 @@ import type { RemoteDownload, RemoteDownloadStatus, RemoteQualities, RemoteQuali
 import { languageName } from './subtitles';
 import { techBadgeList } from '../components/common/TechBadges';
 import { downloadBlockingPlayback, stillDownloadingMessage, resolvePlayablePathOrStream, canStreamTorrent, torrentForFile } from './torrents';
+import { manageProfiles } from './profileManagement';
+import { musicCatalogRoute, revokeMusicStarts } from './musicCatalogRoute';
 import { endMusicSession, musicRoute, revokeMusicProfile } from './musicroute';
 import { endPartySession, revokePartyProfile, togetherRoute } from './watchparty';
 import { watchMeta } from './watchMeta';
@@ -72,7 +74,7 @@ export const MAX_REMOTE_CONVERSIONS = 4;
 export const STREAM_IDLE_MS = 2 * 60_000;
 
 /** Unlock keys for PIN-protected profiles: valid for 12 hours and only while the PIN is unchanged. */
-type ProfileUnlock = { profile: number; pin: string; expires: number };
+type ProfileUnlock = { manage?: boolean; profile: number; pin: string; expires: number };
 const unlocked = new Map<string, Map<string, ProfileUnlock>>();
 /**
  * Wrong-PIN lockouts per profile, kept across restarts. Each lockout lasts four times longer than
@@ -324,6 +326,7 @@ function revokeProfile(profile: number) {
     }
     if (!pending.size) preparingStreams.delete(session);
   }
+  revokeMusicStarts({ profile });
   revokeMusicProfile(profile);
   revokePartyProfile(profile);
 }
@@ -335,12 +338,12 @@ async function assertLibrary(generation: unknown) {
   }
 }
 
-function profileFor(caller: Caller, id: unknown, unlock: unknown, missingStatus = 404): Profile {
+function profileFor(caller: Caller, id: unknown, unlock: unknown, missingStatus = 404, management = false): Profile {
   const profile = useLibraryStore.getState().profiles.find((p) => p.id === Number(id));
   if (!profile) throw new ApiError(missingStatus, 'Unknown profile');
   if (profile.pin) {
     const entry = unlocked.get(caller.session)?.get(String(unlock ?? ''));
-    if (!entry || entry.profile !== profile.id || entry.expires < Date.now() || entry.pin !== profile.pin) throw new ApiError(403, PROFILE_LOCKED);
+    if (!entry || !!entry.manage !== management || entry.profile !== profile.id || entry.expires < Date.now() || entry.pin !== profile.pin) throw new ApiError(403, PROFILE_LOCKED);
   }
   return profile;
 }
@@ -461,6 +464,7 @@ export function endRemoteSession(session: string) {
   cancelledOperations.delete(session);
   pendingPcStarts.delete(session);
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
+  revokeMusicStarts({ session });
   endMusicSession(session);
   endPartySession(session);
 }
@@ -613,7 +617,7 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
     cast: cast.slice(0, 6).map((c) => c.name),
     play: playable(playTargetFor(item, bySeries, blocked)),
     episodes,
-    people: cast.slice(0, 16).map((c) => ({ name: c.name, role: c.character || null, photo: c.profile_path ?? null })),
+    people: cast.slice(0, 16).map((c) => ({ id: c.id, name: c.name, role: c.character || null, photo: c.profile_path ?? null })),
     crew: crew.map((c) => ({ name: c.name, role: c.job ?? null, photo: c.profile_path ?? null })),
     seasonRatings: ratings,
     similar: similarTo(item, candidates).map(related),
@@ -1024,6 +1028,8 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
 async function unlock(caller: Caller, body: Record<string, unknown>) {
   const profile = useLibraryStore.getState().profiles.find((x) => x.id === Number(body.profile));
   if (!profile) throw new ApiError(404, 'Unknown profile');
+  const manage = body.manage === true;
+  if (manage && (profile.role !== 'admin' || !profile.pin || profile.maturity !== 'all')) throw new ApiError(403, 'Admin PIN required.');
   const now = Date.now();
   const lock = pinLock(profile.id);
   if (lock.until > now) throw new ApiError(429, `Too many wrong PINs. Try again in ${waitLabel(lock.until - now)}.`);
@@ -1049,7 +1055,7 @@ async function unlock(caller: Caller, body: Record<string, unknown>) {
   const keys = unlocked.get(caller.session) ?? new Map<string, ProfileUnlock>();
   for (const [id, grant] of keys) if (grant.expires < now) keys.delete(id);
   const k = key();
-  keys.set(k, { profile: profile.id, pin: profile.pin, expires: now + UNLOCK_TTL });
+  keys.set(k, { profile: profile.id, pin: profile.pin, manage, expires: now + (manage ? 300000 : UNLOCK_TTL) });
   unlocked.set(caller.session, keys);
   return { key: k };
 }
@@ -1310,12 +1316,32 @@ export async function route(caller: Caller, method: string, path: string, query:
     const { serverDiscovery } = await import('./discovery/server');
     return serverDiscovery(profile, kind, () => p(403), () => libraryFor(profile));
   }
+  if (method === 'GET' && path === '/catalog/person') {
+    const profile = p(403);
+    const id = query.id ? Number(query.id) : undefined;
+    const name = (query.name ?? '').trim();
+    if (!name || name.length > 160 || (id != null && (!Number.isSafeInteger(id) || id < 1))) throw new ApiError(400, 'Invalid person');
+    rateLimit(caller, 'catalog-person', 30, 60000);
+    const { items } = await libraryFor(profile);
+    const credits = items.flatMap(item => {
+      const person = item.cast.find(c => id && c.id ? c.id === id : c.name.toLowerCase() === name.toLowerCase());
+      return person ? [{ item: lite(item), role: person.job ?? (person.character ? 'as ' + person.character : '') }] : [];
+    }).sort((a, b) => (b.item.year ?? 0) - (a.item.year ?? 0));
+    const person = profile.maturity === 'all' ? await (await import('./tmdb')).getPerson({ id, name }).catch(() => null) : null;
+    return { person, credits };
+  }
   if (path === '/catalog' || path.startsWith('/catalog/')) {
     return serverCatalog(caller, () => p(403), method, path, method === 'GET' ? query : body);
   }
+  if (path.startsWith('/profiles/')) {
+    const admin = profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, 403, true);
+    if (!admin.pin || admin.role !== 'admin' || admin.maturity !== 'all')
+      throw new ApiError(403, 'Enter the admin PIN to manage profiles.');
+    return manageProfiles(caller, method, path, body);
+  }
   if (method === 'GET' && path === '/profiles') {
     const generation = await db.recoveryGeneration();
-    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime, generation }));
+    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime, generation }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);
   if (method === 'GET' && path === '/profile/access') {
@@ -1437,6 +1463,8 @@ export async function route(caller: Caller, method: string, path: string, query:
     return liveOnPc(caller, p, String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined, scheduleDay(body.day));
   }
   if (method === 'POST' && path === '/remote/play') return playOnPc(caller, p, body.type === 'episode' ? 'episode' : 'movie', Number(body.id));
+  if (['/music/catalog', '/music/download', '/music/downloads', '/music/cancel'].includes(path))
+    return musicCatalogRoute(caller, () => p(403), method, path, method === 'GET' ? query : body);
   if (path.startsWith('/music/')) return musicRoute(caller, p(), method, path, query, body);
   if (path.startsWith('/together/')) {
     const res = await togetherRoute(caller, method, path, query, body, p);

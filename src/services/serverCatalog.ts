@@ -143,10 +143,21 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
     const id = positive(input.id);
     rateLimit(caller, 'credits', 20, 60000);
     const titles = await Promise.all((['movie', 'tv'] as const).map(kind => getPersonTitles(kind, { id, name: '' })));
-    return titles.flatMap(rows => rows.filter(t => t.title && (t.poster || t.backdrop)).slice(0, 36));
+    return titles.flatMap(rows => rows.filter(t => t.title && t.title !== 'Untitled'));
   }
   const kind = input.kind;
   if (kind !== 'movie' && kind !== 'tv') throw new ApiError(400, 'Choose movies or TV');
+  if (method === 'POST' && path === '/catalog/trailer') {
+    rateLimit(caller, 'catalog-trailer', 18, 60000);
+    const id = positive(input.id);
+    const { resolveTrailer } = await import('./trailers');
+    const { invoke } = await import('@tauri-apps/api/core');
+    const source = await resolveTrailer({ kind, tmdbId: id, trailerKey: null }, input.refresh === true, input.progressive === true);
+    const media = new URL(source.videoUrl).pathname.split('/')[2];
+    if (profileFor().maturity !== 'all') throw new ApiError(403, 'Catalog unavailable');
+    const grant = await invoke<string>('web_trailer_grant', { media, session, profile: profile.id });
+    return { ...source, videoUrl: '/trailer/' + grant + '/video', audioUrl: source.audioUrl ? '/trailer/' + grant + '/audio' : null };
+  }
   if (method === 'GET' && path === '/catalog/logo') {
     const id = positive(input.id);
     const key = kind + ':' + id;

@@ -603,7 +603,23 @@ async fn serve(conn: &mut TcpStream) -> std::io::Result<()> {
     if method != "GET" && method != "HEAD" {
         return reply(conn, 405).await;
     }
-    let mut parts = path.strip_prefix("/media/").unwrap_or_default().split('/');
+    let range = text
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("range"))
+        .map(|(_, v)| v.trim());
+    serve_track(conn, path.strip_prefix("/media/").unwrap_or_default(), range, method == "HEAD").await
+}
+
+pub(crate) async fn serve_web(conn: &mut TcpStream, path: &str, range: Option<&str>, head: bool) -> std::io::Result<()> {
+    let Ok(_permit) = REQUESTS.try_acquire() else {
+        return reply(conn, 503).await;
+    };
+    serve_track(conn, path, range, head).await
+}
+
+async fn serve_track(conn: &mut TcpStream, path: &str, range: Option<&str>, head: bool) -> std::io::Result<()> {
+    let mut parts = path.split('/');
     let token = parts.next().unwrap_or_default();
     let kind = parts.next().unwrap_or_default();
     if token.len() != 48 || parts.next().is_some() {
@@ -622,15 +638,10 @@ async fn serve(conn: &mut TcpStream) -> std::io::Result<()> {
     let Some(track) = track else {
         return reply(conn, 404).await;
     };
-    let range = text
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.eq_ignore_ascii_case("range"))
-        .map(|(_, v)| v.trim());
     if range.is_some_and(|r| !valid_range(r)) {
         return reply(conn, 416).await;
     }
-    relay(conn, track, range, method == "HEAD").await
+    relay(conn, track, range, head).await
 }
 
 #[cfg(test)]
