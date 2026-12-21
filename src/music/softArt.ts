@@ -1,34 +1,46 @@
-/**
- * The very soft copy of the artwork behind the full-screen player.
- *
- * The artwork is shrunk in halves (each step averages its pixels) to a handful of pixels, given more
- * colour and a little less light, then grown back in doubles (each step smooths). That blurs as
- * evenly as a huge Gaussian blur and works in every browser (Safari ignores canvas filters). Where
- * canvas filters do work (the desktop app), a real blur on top removes the last soft corners that
- * show as faint blotches on big dark screens.
- */
+// Blur once per cover. Only the final texture moves while music is playing.
+// Drawing shifted copies also works on WebKit without CanvasRenderingContext2D.filter
+// and does not need pixel readback from cross-origin artwork.
+export const SOFT_SIZE = 512;
+const CORE = 16;
 
-/** The size the soft artwork is drawn at; the screen stretches it further, which stays smooth. */
-export const SOFT_SIZE = 256;
-/** How small the artwork is shrunk to: only its broad colours survive. */
-const SOFT_CORE = 10;
+function surface(size: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  return canvas.getContext('2d')!;
+}
 
 function step(from: CanvasImageSource, size: number) {
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const g = c.getContext('2d')!;
+  const g = surface(size);
   g.imageSmoothingEnabled = true;
-  g.imageSmoothingQuality = 'high';
   g.drawImage(from, 0, 0, size, size);
-  return c;
+  return g.canvas;
+}
+
+// Separable binomial blur. Crop a few pixels of overscan along each axis
+// so transparent edges cannot bleed into the colours.
+function soften(source: HTMLCanvasElement, horizontal: boolean) {
+  const n = source.width;
+  const g = surface(n);
+  const weights = [1, 6, 15, 20, 15, 6, 1];
+  const radius = 3;
+  let sum = 0;
+  for (let i = 0; i < weights.length; i++) {
+    sum += weights[i];
+    g.globalAlpha = weights[i] / sum;
+    const shift = (i - radius) * 3;
+    const pad = radius * 3;
+    if (horizontal) g.drawImage(source, shift - pad, 0, n + 2 * pad, n);
+    else g.drawImage(source, 0, shift - pad, n, n + 2 * pad);
+  }
+  return g.canvas;
 }
 
 export function paintSoft(canvas: HTMLCanvasElement, image: CanvasImageSource) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   let src = step(image, 128);
-  for (let size = 64; src.width > SOFT_CORE; size = Math.floor(size / 2)) src = step(src, Math.max(size, SOFT_CORE));
-  // Richer colours (the image overlaid on itself) and a touch darker, like Apple Music.
+  while (src.width > CORE) src = step(src, src.width / 2);
   const core = src.getContext('2d')!;
   core.globalAlpha = 0.55;
   core.globalCompositeOperation = 'overlay';
@@ -36,15 +48,11 @@ export function paintSoft(canvas: HTMLCanvasElement, image: CanvasImageSource) {
   core.globalAlpha = 1;
   core.globalCompositeOperation = 'source-over';
   core.fillStyle = 'rgba(0, 0, 0, 0.22)';
-  core.fillRect(0, 0, src.width, src.height);
-  for (let size = src.width * 2; size < SOFT_SIZE; size *= 2) src = step(src, size);
+  core.fillRect(0, 0, CORE, CORE);
+
+  src = soften(soften(step(src, 64), true), false);
+  while (src.width < SOFT_SIZE / 2) src = step(src, src.width * 2);
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.clearRect(0, 0, SOFT_SIZE, SOFT_SIZE);
-  const blur = typeof ctx.filter === 'string';
-  if (blur) ctx.filter = `blur(${Math.round(SOFT_SIZE / 24)}px)`;
-  // Drawn a little past the edges, so the blur doesn't fade them.
-  const pad = blur ? SOFT_SIZE / 8 : 0;
-  ctx.drawImage(src, -pad, -pad, SOFT_SIZE + pad * 2, SOFT_SIZE + pad * 2);
-  if (blur) ctx.filter = 'none';
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
 }

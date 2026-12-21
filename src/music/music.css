@@ -18,6 +18,18 @@
   inset: 0;
   background: linear-gradient(to bottom, #0005, #0009 60%, #000a);
 }
+/* A small, stationary noise tile breaks up 8-bit colour bands on large dark
+   gradients. Keep it behind the controls and off the moving canvas. */
+.tfm-dither::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.026;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='1' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='white' filter='url(%23n)' d='M0 0h128v128H0z'/%3E%3C/svg%3E");
+}
+.tfm-bg { isolation: isolate; }
 .tfm-paused .tfm-bg canvas { animation-play-state: paused; }
 @keyframes tfm-drift {
   from { transform: scale(1.18) translate(-5%, -5%); }

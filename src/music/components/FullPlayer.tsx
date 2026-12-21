@@ -28,11 +28,6 @@ export function useWide() {
   return wide;
 }
 
-/**
- * The artwork shrunk to a few dozen pixels, blurred once and stretched to fill the screen. A tiny
- * canvas scaled up is as soft as a huge CSS blur but costs almost nothing per frame, so the drifting
- * colours stay smooth (a full-screen `filter: blur()` on three moving layers made the player lag).
- */
 function useSoftArt(url: string | null) {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
@@ -71,7 +66,7 @@ function Backdrop({ url }: { url: string | null }) {
     return () => window.clearTimeout(t);
   }, [image]);
   return (
-    <div className="tfm-bg" aria-hidden>
+    <div className="tfm-bg tfm-dither" aria-hidden>
       {sets.length ? (
         sets.map((s) => (
           <div key={s.image.src} className={`tfm-bg-set ${s.fresh ? 'tfm-bg-new' : ''}`}>

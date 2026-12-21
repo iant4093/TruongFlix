@@ -345,6 +345,31 @@ fn leading_number(name: &str) -> Option<(Option<u32>, u32)> {
     (digits.len() <= 3).then_some((None, n))
 }
 
+/// Explicit titles can be stylised in a file even when the store masks the
+/// spelling. Only fold known variants when the catalogue actually has a mask.
+fn title_word(want: &str, found: &str, masked: bool) -> bool {
+    want == found || masked && matches!((want, found),
+        ("fuck", "fukk" | "fuk" | "fucc") | ("fucking", "fukking" | "fuking" | "fuccing") |
+        ("fuckin", "fukkin" | "fukin" | "fuccin") | ("bitch", "bich" | "bih"))
+}
+
+/// Artist - Album - 03 - Title, as well as 03 - Title. Never interpret
+/// a numeric title at the end as the track number.
+fn track_number(stem: &str) -> Option<(Option<u32>, u32)> {
+    if let Some(n) = stem.rsplit_once(" - ").and_then(|(prefix, _)| {
+        let (_, part) = prefix.rsplit_once(" - ")?;
+        let part = part.trim();
+        if part.chars().all(|c| c.is_ascii_digit()) && part.len() <= 3 {
+            leading_number(part)
+        } else {
+            None
+        }
+    }) {
+        return Some(n);
+    }
+    leading_number(stem)
+}
+
 /// What's compared about a track (worked out once, not once per file).
 struct TrackInfo<'a> {
     track: &'a WantTrack,
@@ -352,6 +377,7 @@ struct TrackInfo<'a> {
     versions: Vec<String>,
     naming: Vec<String>,
     re_recorded: bool,
+    masked: bool,
 }
 
 impl<'a> TrackInfo<'a> {
@@ -360,7 +386,7 @@ impl<'a> TrackInfo<'a> {
         let (core, versions, naming) = song_parts(&named);
         let re_recorded = album_rerecorded || re_recorded(&all_words(&named));
         let title = if re_recorded { core } else { words(&named) };
-        TrackInfo { re_recorded, track, title, versions, naming }
+        TrackInfo { re_recorded, track, title, versions, naming, masked: track.title.contains('*') }
     }
 }
 
@@ -382,7 +408,7 @@ impl FileInfo {
             re_recorded: folder_rerecorded || re_recorded(&name),
             name,
             brackets: bracket_words(stem),
-            number: leading_number(stem),
+            number: track_number(stem),
             folder_disc: disc_folder(basename(parent(&offer.path))),
             duration: offer.duration,
         }
@@ -429,7 +455,7 @@ fn pair_score(track: &TrackInfo, file: &FileInfo, multi_disc: bool, album: &[Str
     let title_hit = if title.is_empty() {
         0.0
     } else {
-        title.iter().filter(|w| file.name.contains(w)).count() as f64 / title.len() as f64
+        title.iter().filter(|w| file.name.iter().any(|f| title_word(w, f, track.masked))).count() as f64 / title.len() as f64
     };
     let number_hit = track.track.position > 0 && file.number.is_some_and(|(disc, n)| {
         n == track.track.position && (!multi_disc || disc.or(file.folder_disc).is_none_or(|d| d == track.track.disc))
@@ -458,17 +484,44 @@ fn pairs(tracks: &[TrackInfo], files: &[FileInfo], album: &[String], strict: boo
         }
     }
     pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut chosen = vec![usize::MAX; tracks.len()];
-    let mut taken = vec![false; files.len()];
-    let mut total = 0.0;
-    for (score, t, f) in pairs {
-        if chosen[t] == usize::MAX && !taken[f] {
-            chosen[t] = f;
-            taken[f] = true;
-            total += score;
+    let mut owner = vec![None; files.len()];
+    let mut chosen = vec![None; tracks.len()];
+    for &(score, t, f) in &pairs {
+        if chosen[t].is_none() && owner[f].is_none() {
+            chosen[t] = Some((f, score));
+            owner[f] = Some(t);
         }
     }
-    (chosen.into_iter().map(|f| (f != usize::MAX).then_some(f)).collect(), total / tracks.len().max(1) as f64)
+
+    // Greedy choices usually work. If two titles competed for the same file,
+    // try to move the winner to another valid file. Never relax pair_score,
+    // use a file twice, or move an existing match unless coverage improves.
+    fn place(t: usize, choices: &[Vec<(usize, f64)>], seen: &mut [bool],
+             owner: &mut [Option<usize>], chosen: &mut [Option<(usize, f64)>]) -> bool {
+        for &(f, score) in &choices[t] {
+            if std::mem::replace(&mut seen[f], true) { continue; }
+            if let Some(other) = owner[f] {
+                if !place(other, choices, seen, owner, chosen) { continue; }
+            }
+            owner[f] = Some(t);
+            chosen[t] = Some((f, score));
+            return true;
+        }
+        false
+    }
+    if pairs.iter().any(|&(_, t, _)| chosen[t].is_none()) {
+        let mut choices = vec![Vec::new(); tracks.len()];
+        for (score, t, f) in pairs { choices[t].push((f, score)); }
+        let mut seen = vec![false; files.len()];
+        for t in 0..tracks.len() {
+            if chosen[t].is_none() && !choices[t].is_empty() {
+                seen.fill(false);
+                place(t, &choices, &mut seen, &mut owner, &mut chosen);
+            }
+        }
+    }
+    let total = chosen.iter().flatten().map(|(_, score)| score).sum::<f64>();
+    (chosen.into_iter().map(|pair| pair.map(|(f, _)| f)).collect(), total / tracks.len().max(1) as f64)
 }
 
 /// Pairs every track with its own file; None unless every track has one.
@@ -477,17 +530,45 @@ fn assign(tracks: &[TrackInfo], files: &[FileInfo], album: &[String]) -> Option<
     chosen.into_iter().collect::<Option<Vec<_>>>().map(|c| (c, fit))
 }
 
-/// How many of the tracks a folder's files play (in its most common audio format).
-pub fn coverage(tracks: &[WantTrack], files: &[Offer]) -> usize {
-    let infos: Vec<TrackInfo> = tracks.iter().map(|track| TrackInfo::new(track, false)).collect();
-    let mut by_ext: HashMap<String, Vec<FileInfo>> = HashMap::new();
-    for f in files {
-        let ext = extension(&f.path);
-        if AUDIO.contains(&ext.as_str()) {
-            by_ext.entry(ext).or_default().push(FileInfo::new(f, false));
-        }
+/// Prepare the catalogue once for the entire results list, even for a
+/// common album with thousands of folders.
+pub(super) struct Coverage<'a> {
+    tracks: Vec<TrackInfo<'a>>,
+    album: Vec<String>,
+}
+
+impl<'a> Coverage<'a> {
+    pub(super) fn new(tracks: &'a [WantTrack], album: &str) -> Self {
+        let album = all_words(album);
+        let rerecorded = re_recorded(&album);
+        Self { tracks: tracks.iter().map(|t| TrackInfo::new(t, rerecorded)).collect(), album }
     }
-    by_ext.values().map(|group| pairs(&infos, group, &[], false).0.iter().flatten().count()).max().unwrap_or(0)
+
+    /// The indices still unmatched in the best single format. Never count
+    /// two copies of one track or combine different encodings for coverage.
+    pub(super) fn missing(&self, files: &[Offer]) -> Vec<usize> {
+        let folder = files.first().map(|f| all_words(basename(album_folder(&f.path)))).unwrap_or_default();
+        let rerecorded = re_recorded(&folder);
+        if folder.iter().any(|w| is_version(w) && !self.album.contains(w)) {
+            return (0..self.tracks.len()).collect();
+        }
+        let mut by_ext: std::collections::BTreeMap<String, Vec<FileInfo>> = Default::default();
+        for f in files {
+            let ext = extension(&f.path);
+            if AUDIO.contains(&ext.as_str()) {
+                by_ext.entry(ext).or_default().push(FileInfo::new(f, rerecorded));
+            }
+        }
+        by_ext.values().map(|group| {
+            pairs(&self.tracks, group, &self.album, false).0.iter().enumerate()
+                .filter_map(|(i, file)| file.is_none().then_some(i)).collect::<Vec<_>>()
+        }).min_by_key(Vec::len).unwrap_or_else(|| (0..self.tracks.len()).collect())
+    }
+}
+
+#[cfg(test)]
+fn coverage(tracks: &[WantTrack], files: &[Offer]) -> usize {
+    tracks.len() - Coverage::new(tracks, "").missing(files).len()
 }
 
 /// How good a copy is to download, from one of its files: its quality, and how soon and how fast
@@ -503,7 +584,7 @@ fn copy_score(ext: &str, sample: &Offer) -> f64 {
         },
         _ => 10.0,
     };
-    quality + if sample.free_slot { 20.0 } else { 0.0 } + (sample.speed as f64 / 1_000_000.0).clamp(0.0, 1.0) * 12.0
+    quality + if sample.free_slot { 20.0 } else { 0.0 } + (1.0 + sample.speed as f64 / 250_000.0).log2().min(6.0) * 3.0
 }
 
 /// Search results by folder: (user, album folder, extension) → its files in an allowed format.
@@ -745,6 +826,7 @@ fn artist_words(artist: &str) -> Vec<String> {
 
 /// Everything compared about a wanted song, worked out once for all the files checked.
 pub struct SongMatcher {
+    masked: bool,
     title: Vec<String>,
     needed: Vec<String>,
     printed: Vec<String>,
@@ -771,6 +853,7 @@ impl SongMatcher {
             .collect();
         let printed = all_words(&named);
         SongMatcher {
+            masked: want.title.contains('*'),
             re_recorded: re_recorded(&printed) || want.album.as_deref().is_some_and(|album| re_recorded(&all_words(album))),
             printed,
             artists: want.artists.iter().map(|a| artist_words(a)).filter(|w| !w.is_empty()).collect(),
@@ -813,7 +896,7 @@ impl SongMatcher {
         let mut remaining = name.as_slice();
         let mut found = 0;
         for word in &self.needed {
-            if let Some(i) = remaining.iter().position(|w| w == word) {
+            if let Some(i) = remaining.iter().position(|w| title_word(word, w, self.masked)) {
                 found += 1;
                 remaining = &remaining[i + 1..];
             }
@@ -861,7 +944,7 @@ impl SongMatcher {
         }
         // Words in the name that are neither the title, an artist nor a track number: likely another
         // edition or a mislabelled file.
-        let known = |w: &String| title.contains(w) || self.artists.iter().any(|a| a.contains(w)) || w.chars().all(|c| c.is_ascii_digit()) || matches!(w.as_str(), "feat" | "ft" | "featuring" | "the" | "and" | "x");
+        let known = |w: &String| title.iter().any(|t| title_word(t, w, self.masked)) || self.artists.iter().any(|a| a.contains(w)) || w.chars().all(|c| c.is_ascii_digit()) || matches!(w.as_str(), "feat" | "ft" | "featuring" | "the" | "and" | "x");
         // With no duration to disambiguate, a short title cannot merely be
         // part of another song ("Hello" vs "Hello Again", "3" vs "3 - Hello").
         if gap.is_none() && self.needed.len() <= 2 && name.iter()
@@ -1275,6 +1358,35 @@ mod tests {
         assert!(song_matches(&want, &offer("a", r"Music\Drake & 21 Savage\Her Loss\04 - Pussy & Millions.flac", Some(242), None)));
         let mine = song("My Sh*t", "A Boogie wit da Hoodie", Some(128));
         assert!(song_matches(&mine, &offer("a", r"Music\A Boogie Wit Da Hoodie\Artist\05 My Shit.mp3", Some(128), Some(320))));
+    }
+
+    #[test]
+    fn masked_store_titles_match_numbered_album_files_with_variant_spelling() {
+        let tracks = vec![track("F**k A Interview", 1, 158), track("One Two", 2, 120), track("2018", 12, 224)];
+        let mut files = vec![
+            offer("a", "Album/Future - The Real Me - 01 - Fukk a Interview.flac", Some(157), None),
+            offer("a", "Album/Future - The Real Me - 02 - One Two.flac", Some(119), None),
+            offer("a", "Album/Future - The Real Me - 12 - 2018.flac", Some(223), None),
+        ];
+        assert_eq!(coverage(&tracks, &files), 3);
+        assert_eq!(rank(&tracks, "The Real Me", &files, Quality::Lossless).len(), 1);
+        assert!(song_matches(&song("F**k A Interview", "Future", Some(158)), &files[0]));
+        for wrong in ["Fake a Interview", "Fukk a Interview (Live)", "Fukk Another Song"] {
+            files[0].path = format!("Album/Future - The Real Me - 01 - {wrong}.flac");
+            assert_eq!(coverage(&tracks, &files), 2);
+        }
+    }
+
+    #[test]
+    fn overlapping_titles_leave_a_file_for_the_more_specific_song() {
+        let tracks = vec![track("Moon", 1, 141), track("Moon Rising", 2, 145)];
+        let files = vec![
+            offer("a", "Album/Moon Rising.flac", Some(141), None),
+            offer("a", "Album/The Moon.flac", Some(141), None),
+        ];
+        let found = rank(&tracks, "Album", &files, Quality::Any);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].files[1].path, files[0].path);
     }
 
     #[test]

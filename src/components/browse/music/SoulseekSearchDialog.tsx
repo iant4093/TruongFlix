@@ -315,6 +315,10 @@ export default function SoulseekSearchDialog({ release, song = null, onClose, on
               </div>
               {expanded && (
                 <ol className="border-t border-white/[0.06] px-4 py-2 text-xs text-white/60">
+                  {release && !!f.unmatched?.length && <li className="mb-1 border-b border-white/10 py-2 text-amber-100">
+                    Couldn’t match {f.unmatched.slice(0, 3).map(i => release.tracks[i]?.title).join(', ')}
+                    {f.unmatched.length > 3 && ' and ' + (f.unmatched.length - 3) + ' more'}
+                  </li>}
                   {f.files.map((file) => (
                     <li key={file.path} className="flex gap-3 py-1">
                       <span className="min-w-0 flex-1 truncate">{pathInFolder(f.folder, file.path)}</span>

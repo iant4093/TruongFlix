@@ -241,6 +241,7 @@ export interface SharedFolder {
   speed: number;
   /** For an album: how many of its songs the folder has. */
   matched: number | null;
+  unmatched?: number[];
 }
 
 /** A single shared file, from a search for a song. */
@@ -293,7 +294,7 @@ export async function searchSoulseek(query: string, release: CatalogRelease | nu
     if (payload.done) unlisten();
   });
   try {
-    await invoke('slsk_search', { id, query, tracks: release ? tracksOf(release) : null, song });
+    await invoke('slsk_search', { id, query, album: release?.title ?? null, tracks: release ? tracksOf(release) : null, song });
   } catch (e) {
     unlisten();
     throw e;

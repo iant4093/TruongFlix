@@ -39,8 +39,8 @@ export function AlbumView({ album, onClose, onArtist, active = true, hidden, onT
       <Dialog label={album.title} onClose={onClose} active={active} open={true} priority={100} size="xl" align="top" chrome="floating" className="overflow-hidden">
         <div className="relative">
           {/* The cover, blurred, behind the header. */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-80 opacity-60 nf-fade-mask">
-            <CoverArt url={cover} px={100} className="h-full w-full scale-125 blur-3xl" rounded="" eager />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-80 overflow-hidden opacity-60 nf-fade-mask tfm-dither">
+            <CoverArt url={cover} px={300} className="h-full w-full scale-125 blur-3xl" rounded="" eager />
           </div>
           {/* The cover keeps its place whatever the title's length: it's pinned to the top, and
               the title and details lines are kept to two lines and one. */}

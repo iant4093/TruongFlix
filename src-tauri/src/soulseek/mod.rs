@@ -3,7 +3,7 @@
 //! One session, logged in with the user's own Soulseek account (from Settings). An album download
 //! first searches the network for "artist album", then the album alone as needed. It keeps folders that
 //! hold every track of the album's tracklist in an allowed audio format (`matching`), and
-//! downloads the best one: a file that fails is asked for again, and songs one person can't send
+//! schedules tracks across compatible copies. A failed file is retried, and songs one person can’t send
 //! come from the next copy in the same format. Each file is checked, retagged, and the album is
 //! filed into the music folder (`library`). Files arrive in a hidden staging folder inside the
 //! music folder, so the library never sees half an album.
@@ -16,6 +16,7 @@
 
 pub mod library;
 pub mod matching;
+mod parallel;
 mod router;
 
 use library::{AlbumRequest, AlbumSongsRequest, PickedCopy, SongRequest};
@@ -33,7 +34,9 @@ use tauri::{AppHandle, Emitter};
 const SERVER: (&str, u16) = ("server.slsknet.org", 2242);
 /// The hidden folder (inside the music folder) albums are downloaded into before they're filed.
 pub const STAGING: &str = ".truongflix-incoming";
-/// A search stops early once it has a few copies ready to send…
+/// Check for ready senders early. Keep the existing interval before
+/// broadening the search, so this never increases the search rate.
+const READY_AFTER: Duration = Duration::from_secs(2);
 const SEARCH_MIN: Duration = Duration::from_secs(6);
 /// …or any complete copy at all…
 const SEARCH_TIME: Duration = Duration::from_secs(12);
@@ -1106,10 +1109,10 @@ enum AlbumStep {
 /// An artist + album search often has all we need. Avoid spending another
 /// globally paced search on the album alone when the first one succeeds.
 fn album_step(elapsed: Duration, enough_ready: bool, any: bool, fallback: bool) -> AlbumStep {
-    if elapsed < SEARCH_MIN {
-        AlbumStep::Wait
-    } else if enough_ready {
+    if enough_ready && elapsed >= READY_AFTER {
         AlbumStep::Finish
+    } else if elapsed < SEARCH_MIN {
+        AlbumStep::Wait
     } else if fallback {
         AlbumStep::Broaden
     } else if (elapsed >= SEARCH_TIME && any) || elapsed >= SEARCH_MAX {
@@ -1136,6 +1139,8 @@ fn find_copies(client: &Client, req: &AlbumRequest, wants: &[WantTrack], cancel:
         if client.session_loss().is_some() {
             return Err(Stop::Failed("The connection to Soulseek dropped".into()));
         }
+        // Avoid a full ranking pass before the earliest possible decision.
+        if started.elapsed() < READY_AFTER { continue; }
         // Results are only copied and ranked again when new answers have come in.
         let answers = search.answers();
         if answers != seen {
@@ -1154,6 +1159,10 @@ fn find_copies(client: &Client, req: &AlbumRequest, wants: &[WantTrack], cancel:
             AlbumStep::Finish => {}
         }
         if !candidates.is_empty() {
+            // Avoid a known dead end or a peer already serving another job.
+            candidates.sort_by_cached_key(|c| (
+                known(&CANT_REACH_US, &c.user), kept_us_queued(&c.user), load_of(&c.user) > 0,
+            ));
             return Ok(std::mem::take(&mut candidates));
         }
         return Err(Stop::Failed(not_found(req, wants, &offers, &queries)));
@@ -1178,7 +1187,28 @@ fn not_found(req: &AlbumRequest, wants: &[WantTrack], offers: &[Offer], queries:
     for o in &audio {
         folders.entry((o.user.as_str(), matching::album_folder(&o.path))).or_default().push((*o).clone());
     }
-    let best = folders.values().map(|files| matching::coverage(wants, files)).max().unwrap_or(0);
+    let matcher = matching::Coverage::new(wants, &req.album);
+    let mut best = 0;
+    let mut missing = Vec::new();
+    let mut tied = false;
+    for files in folders.values().filter(|files| files.len() <= wants.len() * 2 + 4) {
+        if files.len() < best { continue; }
+        let gaps = matcher.missing(files);
+        let matched = wants.len() - gaps.len();
+        if matched > best {
+            best = matched;
+            missing = gaps;
+            tied = false;
+        } else if matched == best && gaps != missing {
+            tied = true;
+        }
+    }
+    if !tied && missing.len() == 1 {
+        return format!("The closest copy matched {best} of {} songs. Couldn’t match “{}”. Choose a copy to review its files.", wants.len(), wants[missing[0]].title);
+    }
+    if best == wants.len() {
+        return "No folder passed the album edition checks. Choose a copy to review its files.".into();
+    }
     format!(
         "Found {} cop{} on Soulseek, but none with all {} songs of this edition (the closest had {best}). Choose a copy yourself to download one anyway.",
         folders.len(),
@@ -1214,6 +1244,7 @@ pub struct FolderHit {
     pub free_slot: bool,
     pub speed: u32,
     pub matched: Option<usize>,
+    pub unmatched: Vec<usize>,
 }
 
 /// One shared file in a search by hand for a song, and whether it is that song.
@@ -1289,7 +1320,8 @@ fn format_rank(ext: &str) -> u8 {
 
 /// Groups search results into folders of audio, best first: most of the album's songs, then
 /// ready to send, then quality and speed.
-fn folder_hits(offers: &[Offer], tracks: Option<&[WantTrack]>) -> Vec<FolderHit> {
+fn folder_hits(offers: &[Offer], tracks: Option<&[WantTrack]>, album: &str) -> Vec<FolderHit> {
+    let matcher = tracks.map(|t| matching::Coverage::new(t, album));
     let mut groups: HashMap<(String, String), Vec<Offer>> = HashMap::new();
     for o in offers {
         if matching::AUDIO.contains(&extension(&o.path).as_str()) && o.size > 0 {
@@ -1306,8 +1338,10 @@ fn folder_hits(offers: &[Offer], tracks: Option<&[WantTrack]>) -> Vec<FolderHit>
                 *counts.entry(extension(&f.path)).or_default() += 1;
             }
             let format = counts.into_iter().max_by_key(|(ext, n)| (*n, format_rank(ext))).map(|(e, _)| e).unwrap_or_default();
+            let unmatched = matcher.as_ref().map(|m| m.missing(&files)).unwrap_or_default();
             FolderHit {
-                matched: tracks.map(|t| matching::coverage(t, &files)),
+                matched: tracks.map(|t| t.len() - unmatched.len()),
+                unmatched,
                 user,
                 folder,
                 format,
@@ -1334,7 +1368,7 @@ fn folder_hits(offers: &[Offer], tracks: Option<&[WantTrack]>) -> Vec<FolderHit>
 /// With `tracks` (an album's tracklist), each folder says how many of its songs it has; with
 /// `song`, single files come instead of folders, the ones that are that song first.
 #[tauri::command]
-pub fn slsk_search(app: AppHandle, id: String, query: String, tracks: Option<Vec<WantTrack>>, song: Option<WantSong>) -> Result<(), String> {
+pub fn slsk_search(app: AppHandle, id: String, query: String, tracks: Option<Vec<WantTrack>>, album: Option<String>, song: Option<WantSong>) -> Result<(), String> {
     let client = session()?;
     let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
     if !valid_id(&id) || query.is_empty() || query.len() > 200 {
@@ -1350,7 +1384,7 @@ pub fn slsk_search(app: AppHandle, id: String, query: String, tracks: Option<Vec
             let send = |offers: &[Offer], people: usize, done: bool, blocked: Option<String>| {
                 let (folders, files) = match &song {
                     Some(song) => (Vec::new(), file_hits(offers, song)),
-                    None => (folder_hits(offers, tracks.as_deref()), Vec::new()),
+                    None => (folder_hits(offers, tracks.as_deref(), album.as_deref().unwrap_or_default()), Vec::new()),
                 };
                 let _ = app.emit("slsk-search", SearchUpdate { id: id.clone(), folders, files, people, done, blocked });
             };
@@ -1415,11 +1449,28 @@ fn run_job(report: &Reporter, client: &Client, req: &AlbumRequest, cancel: &Atom
     let mut format: Option<String> = None;
     let mut last_error = String::new();
     let mut tried = 0;
-    for (k, candidate) in candidates.iter().enumerate() {
+    let peers = parallel::sources(&candidates);
+    if peers.len() > 1 {
+        parallel::download(report, client, &peers, &wants, cancel, staging, &mut got)?;
+        if got.iter().any(Option::is_some) {
+            format = Some(peers[0].format.clone());
+        }
+        last_error = "some sources stopped sending".into();
+    }
+    // Recover only missing tracks, preferring fresh sources to peers that
+    // timed out. A hand-picked folder and a sole source take this path directly.
+    let mut order: Vec<_> = candidates.iter().enumerate().collect();
+    if peers.len() > 1 {
+        order.sort_by_key(|(_, c)| peers.iter().any(|p| p.user == c.user));
+    }
+    for (attempt, &(k, candidate)) in order.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) { return Err(Stop::Cancelled); }
         let have = got.iter().flatten().count();
+        if have == wants.len() { break; }
         // An album is never a mix of formats: once songs have arrived, only copies in the same
         // format can finish it.
-        if tried == MAX_SOURCES || (have > 0 && format.as_deref() != Some(candidate.format.as_str())) {
+        if tried == MAX_SOURCES { break; }
+        if have > 0 && format.as_deref() != Some(candidate.format.as_str()) {
             continue;
         }
         tried += 1;
@@ -1441,7 +1492,16 @@ fn run_job(report: &Reporter, client: &Client, req: &AlbumRequest, cancel: &Atom
             j.files_done = have;
             j.source = Some(Source { user: candidate.user.clone(), format: candidate.format.clone() });
         });
-        let result = fetch(report, client, &candidate.user, &items, &staging.join(k.to_string()), cancel, &mut got, base, ALBUM_PATIENCE, &mut |_| {});
+        // Keep long waits for the user's choice or the last viable source.
+        let alternatives = tried < MAX_SOURCES && order[attempt + 1..].iter().any(|(_, c)| {
+            c.format == candidate.format && c.user != candidate.user && c.files[0].free_slot
+        });
+        let patience = if alternatives {
+            Patience { queue: Duration::from_secs(20), stall: Duration::from_secs(30) }
+        } else {
+            ALBUM_PATIENCE
+        };
+        let result = fetch(report, client, &candidate.user, &items, &staging.join(k.to_string()), cancel, &mut got, base, patience, &mut |_| {});
         if got.iter().any(Option::is_some) {
             format = Some(candidate.format.clone());
         }
@@ -2137,6 +2197,83 @@ struct Transfer<'a> {
     bytes: u64,
 }
 
+impl<'a> Transfer<'a> {
+    fn start(client: &'a Client, item: &'a Item, dir: &Path) -> Result<Self, String> {
+        let claim = FileClaim::take(client, &item.offer).ok_or(COPY_IN_USE)?;
+        let (status, path) = request_file(client, item, dir, false)?;
+        note(format!("Asked {} for {}", item.offer.user, basename(&item.offer.path)));
+        Ok(Self { _claim: claim, item, status, last: DownloadStatus::Queued, path, tries: 1, done: false, dead: None, started: false, bytes: 0 })
+    }
+
+    fn poll(&mut self, client: &Client, dir: &Path, retry: bool) {
+        let user = self.item.offer.user.as_str();
+        loop {
+            match self.status.try_recv() {
+                Ok(status) => self.last = status,
+                Err(TryRecvError::Empty) => break,
+                // The library closes the channel after a final status.
+                Err(TryRecvError::Disconnected) => {
+                    if !self.last.is_terminal() {
+                        self.last = DownloadStatus::Failed(Some("the transfer stopped".into()));
+                    }
+                    break;
+                }
+            }
+        }
+        let name = basename(&self.item.offer.path);
+        if matches!(self.last, DownloadStatus::InProgress { .. }) && !self.started {
+            self.started = true;
+            note(format!("{user} started sending {name}"));
+        }
+        let problem = match &self.last {
+            DownloadStatus::Completed => match library::verify(&self.path, &extension(&self.item.offer.path), self.item.offer.size, self.item.length_ms) {
+                Ok(()) => {
+                    self.done = true;
+                    note(format!("Got {name} from {user}"));
+                    remember(&SENT_US, user);
+                    return;
+                }
+                Err(e) => e,
+            },
+            DownloadStatus::Failed(Some(reason)) => format!("{user} couldn’t send {name}: {reason}"),
+            DownloadStatus::Failed(None) | DownloadStatus::Cancelled => format!("{user} refused {name}"),
+            DownloadStatus::TimedOut => format!("{user} couldn’t send {name}: timed out"),
+            _ => return,
+        };
+        // "The upload failed on the other side" means that person can't connect back to us:
+        // asking them again fails the same way, so the next copy is tried instead. Other
+        // failures often go through the second time.
+        let hopeless = matches!(&self.last, DownloadStatus::Failed(Some(reason)) if reason.to_lowercase().contains("on the other side"));
+        if hopeless {
+            remember(&CANT_REACH_US, user);
+        }
+        let again = retry && self.tries < FILE_TRIES && !hopeless;
+        note(format!("{problem}{}", if again { " (asking again)" } else { "" }));
+        if again {
+            match request_file(client, self.item, dir, true) {
+                Ok((status, path)) => {
+                    self.status = status;
+                    self.path = path;
+                    self.last = DownloadStatus::Queued;
+                    self.tries += 1;
+                    self.bytes = 0;
+                }
+                Err(e) => self.dead = Some(e),
+            }
+        } else {
+            self.dead = Some(problem);
+        }
+    }
+
+    fn received(&self) -> u64 {
+        match &self.last {
+            _ if self.done => self.item.offer.size,
+            DownloadStatus::InProgress { bytes_downloaded, .. } | DownloadStatus::Paused { bytes_downloaded, .. } => *bytes_downloaded,
+            _ => 0,
+        }
+    }
+}
+
 /// Asks for one file (`again`: after it failed) into its own folder.
 fn request_file(client: &Client, item: &Item, dir: &Path, again: bool) -> Result<(Receiver<DownloadStatus>, PathBuf), String> {
     let target = dir.join(item.index.to_string());
@@ -2223,13 +2360,11 @@ fn fetch(
         if cancel.load(Ordering::SeqCst) {
             return Err(Stop::Cancelled);
         }
-        let Some(claim) = FileClaim::take(client, &item.offer) else {
-            in_use = true;
-            continue;
-        };
-        let (status, path) = request_file(client, item, dir, false).map_err(Stop::Failed)?;
-        note(format!("Asked {user} for {}", basename(&item.offer.path)));
-        transfers.push(Transfer { _claim: claim, item, status, last: DownloadStatus::Queued, path, tries: 1, done: false, dead: None, started: false, bytes: 0 });
+        match Transfer::start(client, item, dir) {
+            Ok(t) => transfers.push(t),
+            Err(e) if e == COPY_IN_USE => in_use = true,
+            Err(e) => return Err(Stop::Failed(e)),
+        }
     }
     let mut last_progress = Instant::now();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -2242,72 +2377,15 @@ fn fetch(
             break Err(Stop::Failed("The connection to Soulseek dropped".into()));
         }
         for t in transfers.iter_mut().filter(|t| !t.done && t.dead.is_none()) {
-            loop {
-                match t.status.try_recv() {
-                    Ok(status) => t.last = status,
-                    Err(TryRecvError::Empty) => break,
-                    // The library closes the channel after a final status.
-                    Err(TryRecvError::Disconnected) => {
-                        if !t.last.is_terminal() {
-                            t.last = DownloadStatus::Failed(Some("the transfer stopped".into()));
-                        }
-                        break;
-                    }
-                }
-            }
-            let name = basename(&t.item.offer.path);
-            if matches!(t.last, DownloadStatus::InProgress { .. }) && !t.started {
-                t.started = true;
-                note(format!("{user} started sending {name}"));
-            }
-            let problem = match &t.last {
-                DownloadStatus::Completed => match library::verify(&t.path, &extension(&t.item.offer.path), t.item.offer.size, t.item.length_ms) {
-                    Ok(()) => {
-                        t.done = true;
-                        note(format!("Got {name} from {user}"));
-                        remember(&SENT_US, user);
-                        got[t.item.index] = Some((t.path.clone(), t.item.offer.size));
-                        on_file(FileEvent::Got { index: t.item.index, path: &t.path });
-                        continue;
-                    }
-                    Err(e) => e,
-                },
-                DownloadStatus::Failed(Some(reason)) => format!("{user} couldn’t send {name}: {reason}"),
-                DownloadStatus::Failed(None) | DownloadStatus::Cancelled => format!("{user} refused {name}"),
-                DownloadStatus::TimedOut => format!("{user} couldn’t send {name}: timed out"),
-                _ => continue,
-            };
-            // "The upload failed on the other side" means that person can't connect back to us:
-            // asking them again fails the same way, so the next copy is tried instead. Other
-            // failures often go through the second time.
-            let hopeless = matches!(&t.last, DownloadStatus::Failed(Some(reason)) if reason.to_lowercase().contains("on the other side"));
-            if hopeless {
-                remember(&CANT_REACH_US, user);
-            }
-            let again = t.tries < FILE_TRIES && !hopeless;
-            note(format!("{problem}{}", if again { " (asking again)" } else { "" }));
-            if again {
-                match request_file(client, t.item, dir, true) {
-                    Ok((status, path)) => {
-                        t.status = status;
-                        t.path = path;
-                        t.last = DownloadStatus::Queued;
-                        t.tries += 1;
-                        t.bytes = 0;
-                    }
-                    Err(e) => t.dead = Some(e),
-                }
-            } else {
-                t.dead = Some(problem);
+            t.poll(client, dir, true);
+            if t.done {
+                got[t.item.index] = Some((t.path.clone(), t.item.offer.size));
+                on_file(FileEvent::Got { index: t.item.index, path: &t.path });
             }
         }
         // Progress is any one transfer moving on (a file that died doesn't count against the rest).
         for t in transfers.iter_mut().filter(|t| t.dead.is_none()) {
-            let now = match &t.last {
-                _ if t.done => t.item.offer.size,
-                DownloadStatus::InProgress { bytes_downloaded, .. } | DownloadStatus::Paused { bytes_downloaded, .. } => *bytes_downloaded,
-                _ => 0,
-            };
+            let now = t.received();
             if now > t.bytes {
                 t.bytes = now;
                 last_progress = Instant::now();
@@ -2473,6 +2551,8 @@ mod tests {
 
     #[test]
     fn skip_album_fallback_only_when_ready_copies_are_available() {
+        assert_eq!(album_step(Duration::from_secs(2), true, true, true), AlbumStep::Finish);
+        assert_eq!(album_step(Duration::from_secs(2), false, true, true), AlbumStep::Wait);
         assert_eq!(album_step(SEARCH_MIN, true, true, true), AlbumStep::Finish);
         assert_eq!(album_step(SEARCH_MIN, false, true, true), AlbumStep::Broaden);
         assert_eq!(album_step(SEARCH_MIN, false, false, true), AlbumStep::Broaden);
@@ -2585,12 +2665,13 @@ mod tests {
             offer("full", "y/Album/CD1/02 - Two.flac", 180),
             offer("full", "y/Album/setup.exe", 0),
         ];
-        let hits = folder_hits(&offers, Some(&wants()));
+        let hits = folder_hits(&offers, Some(&wants()), "Album");
         // Complete copies first, ready-to-send before queued; disc folders join their album; only audio is listed.
         let order: Vec<(&str, &str, Option<usize>, usize)> = hits.iter().map(|h| (h.user.as_str(), h.folder.as_str(), h.matched, h.files.len())).collect();
         assert_eq!(order, [("full", "y/Album", Some(2), 2), ("busy", "m/Album", Some(2), 2), ("half", "x/Album", Some(1), 1)]);
         assert_eq!(hits[2].format, "mp3");
-        assert!(folder_hits(&offers, None).iter().all(|h| h.matched.is_none()));
+        assert_eq!(hits[2].unmatched, [1]);
+        assert!(folder_hits(&offers, None, "").iter().all(|h| h.matched.is_none()));
     }
 
     #[test]
@@ -2617,6 +2698,7 @@ mod tests {
             not_found(&req, &wants(), &half, &queries),
             "Found 2 copies on Soulseek, but none with all 2 songs of this edition (the closest had 1). Choose a copy yourself to download one anyway."
         );
+        assert!(not_found(&req, &wants(), &half[..1], &queries).contains("Couldn’t match “Two”"));
         req.quality = Quality::Any;
         assert!(not_found(&req, &wants(), &half, &queries).starts_with("Found 2 copies"));
     }
@@ -2747,7 +2829,7 @@ mod tests {
         // A folder picked by hand, downloaded as it is: only its audio, with its own names.
         let search = Searching::start(&ours, vec!["test album".into()], None).unwrap();
         std::thread::sleep(Duration::from_secs(3));
-        let hits = folder_hits(&search.offers(), Some(&req.tracks.iter().map(|t| t.want.clone()).collect::<Vec<_>>()));
+        let hits = folder_hits(&search.offers(), Some(&req.tracks.iter().map(|t| t.want.clone()).collect::<Vec<_>>()), &req.album);
         drop(search);
         let hit = hits.iter().find(|h| h.user == "tf_b").expect("the second sharer's folder");
         assert_eq!((hit.matched, hit.files.len(), hit.format.as_str()), (Some(3), 4, "flac"));
