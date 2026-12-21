@@ -10,6 +10,7 @@ use tauri::{
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod pane;
+pub(crate) mod verification;
 #[cfg(feature = "source-browser-smoke")]
 pub mod smoke;
 #[cfg(target_os = "windows")]
@@ -28,6 +29,7 @@ pub struct Session {
     releases: Vec<Release>,
     page: u32,
     challenge_shown: bool,
+    remote: bool,
     rules: Option<Arc<Rules>>,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -256,6 +258,7 @@ pub async fn source_browser_open(
     source_url: String,
     imdb_id: String,
     manual: bool,
+    remote: Option<bool>,
 ) -> Result<source_blocker::Status, String> {
     main_only(&window)?;
     if request_id.len() < 8 || request_id.len() > 100 || !valid_id(&imdb_id) {
@@ -272,6 +275,7 @@ pub async fn source_browser_open(
         releases: vec![],
         page: 1,
         challenge_shown: false,
+        remote: remote == Some(true) && !manual,
         rules: None,
     });
     if let Some(old) = app.get_webview_window(LABEL) {
@@ -322,7 +326,7 @@ pub async fn source_browser_open(
         .title("Source browser · Ad blocking on")
         .visible(false)
         .focused(false)
-        .inner_size(1180.0, 800.0)
+        .inner_size(if remote == Some(true) { 800.0 } else { 1180.0 }, if remote == Some(true) { 600.0 } else { 800.0 })
         .min_inner_size(800.0, 550.0)
         .initialization_script(script)
         .on_navigation(move |url| handle_navigation(&nav_app, &nav_id, url))
@@ -515,6 +519,10 @@ mod tests {
 /// background). Unlike `close_with_library` the library hears it closed, so it isn't left
 /// waiting on a view that's gone when the window comes back.
 pub fn close_for_hidden_library(app: &tauri::AppHandle) {
+    // The isolated remote view has no desktop panel to dismiss.
+    if app.state::<SourceState>().0.lock().unwrap().as_ref().is_some_and(|s| s.remote) {
+        return;
+    }
     if let Some(browser) = app.get_webview_window(LABEL) {
         tauri::async_runtime::spawn(async move {
             let _ = pane::hide(&browser, true).await;

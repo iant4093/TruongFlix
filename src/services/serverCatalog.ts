@@ -7,21 +7,14 @@ import { ApiError, rateLimit, type Caller } from './remotecontrol';
 import { getCatalog, getCatalogLogo, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
 import type { Profile } from '../types/media';
 import type { BrowseTarget } from '../types/browse';
+import { downloads, revokeQueued, runQueued, streamStatus, verificationAction, type RequestState } from './catalogQueue';
 
-type RequestState = {
-  selection: { kind: 'movie' | 'tv'; tmdbId: number; title: string; season: number; episode: number; quality: string };
-  copy?: { resolution: string; bytes: number };
-  started?: boolean;
-  profile: number; session: string; id: string; abort: AbortController;
-  message: string; done: boolean; confirm?: (accept: boolean) => void;
-};
 const openings = new Map<string, { id: string; profile: number; controller: AbortController }>();
-let pending: RequestState | undefined;
 
 function jobView(job: RequestState) {
   return {
     id: job.id, selection: job.selection, copy: job.copy, started: job.started,
-    message: job.message, confirm: !!job.confirm, done: job.done,
+    message: job.message, verification: job.challenge?.token, confirm: !!job.confirm, done: job.done,
   };
 }
 
@@ -30,10 +23,7 @@ export function revokeCatalogRequest(filter: { session?: string; profile?: numbe
     if ((filter.session == null || session === filter.session) && (filter.profile == null || job.profile === filter.profile))
       job.controller.abort();
   }
-  if (!pending || (filter.session != null && pending.session !== filter.session)
-    || (filter.profile != null && pending.profile !== filter.profile)) return;
-  pending.abort.abort();
-  pending = undefined;
+  revokeQueued(filter);
 }
 
 function positive(value: unknown) {
@@ -114,9 +104,16 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
       return await following(profileFor, method === 'POST' ? input.change as import('../lib/following').Action : undefined, true);
     } catch { throw new ApiError(403, 'Could not update Following. Check your permissions and try again.'); }
   }
+  if (path === '/catalog/verification' && method === 'POST') return verificationAction(caller, profileFor, input);
+  if (path === '/catalog/stream/status' && method === 'POST') {
+    rateLimit(caller, 'stream-status', 90, 60000);
+    return streamStatus(session, profile.id, input.request);
+  }
+  const pending = downloads.get(session);
   if (path === '/catalog/status' && method === 'GET') {
     rateLimit(caller, 'catalog-status', 90, 60000);
-    const job = pending?.session === session && pending.profile === profile.id ? pending : null;
+    const job = pending?.profile === profile.id ? pending : null;
+    if (job) job.lastSeen = Date.now();
     const transfers = state.torrents.filter(t => t.requestedBy === profile.id && t.mode === 'download' && t.tmdbId && t.mediaKind && t.purpose !== 'game')
       .sort((a, b) => Number(a.finished) - Number(b.finished) || b.createdAt.localeCompare(a.createdAt))
       .slice(0, 30).map(t => ({ title: t.displayTitle, percent: Math.floor(t.progressPct), kind: t.mediaKind,
@@ -128,7 +125,7 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
     const job = pending;
     if (!job || job.session !== session || job.profile !== profile.id || job.id !== input.request || job.done) throw new ApiError(409, 'Request expired');
     if (input.accept === false) job.abort.abort();
-    else if (input.accept === true && job.confirm) job.confirm(true);
+    else if (input.accept === true && job.confirm) { job.authorize(); job.confirm(true); }
     else throw new ApiError(400, 'Invalid decision');
     job.confirm = undefined;
     return { ok: true };
@@ -201,74 +198,81 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   const data = season && detail.seasons.some(s => s.number === season) ? await getCatalogSeason(detail, season) : null;
   const today = localDateKey();
   const episodes = data?.episodes.filter(e => e.air_date && (e.airTime != null ? e.airTime <= Date.now() : e.air_date <= today)) ?? [];
-  if (method === 'GET') return { detail, season, episodes, allowed, enabled, configured: !!sourceUrl,
+  const complete = !!data?.complete && !!episodes.length && episodes.length === data.episodes.length;
+  if (method === 'GET') return { detail, season, episodes, complete, allowed, enabled, configured: !!sourceUrl,
     upcoming: kind === 'movie' && !!detail.releaseDate && detail.releaseDate > today };
   if (!detail.imdbId || (kind === 'movie' && (!detail.releaseDate || detail.releaseDate > today))) throw new ApiError(409, 'This title is unavailable');
   const quality = input.quality;
   if (quality !== '1080p' && quality !== '4K') throw new ApiError(400, 'Choose a quality');
-  const episode = season ? positive(input.episode) : 0;
-  if (season && !episodes.some(e => e.episode_number === episode)) throw new ApiError(409, 'Choose an aired episode');
+  const pack = input.fullSeason === true;
+  if (pack && (!season || !complete || path !== '/catalog/request')) throw new ApiError(409, 'Choose an aired episode instead.');
+  const episode = season && !pack ? positive(input.episode) : 0;
+  if (episode && !episodes.some(e => e.episode_number === episode)) throw new ApiError(409, 'Choose an aired episode');
   const target: BrowseTarget = { title: detail.title, year: detail.year, imdbId: detail.imdbId, quality,
-    ...(season ? { kind: 'episode', season, episode } : { kind: 'movie' }) };
+    ...(pack ? { kind: 'season', season, expected: episodes.map(e => e.episode_number), complete } : season ? { kind: 'episode', season, episode } : { kind: 'movie' }) };
+  const abort = new AbortController();
+  const authorize = () => {
+    const live = profileFor();
+    const settings = useLibraryStore.getState().settings;
+    if (!settings.remote_downloads || abort.signal.aborted || live.id !== profile.id || live.maturity !== 'all'
+      || !canDownload(live, kind) || settings.browse_source_url !== sourceUrl)
+      throw new ApiError(403, 'Access changed');
+    return live.id;
+  };
+  const job: RequestState = {
+    profile: profile.id, session, abort, authorize, lastSeen: Date.now(), id: path === '/catalog/stream' ? String(input.request) : crypto.randomUUID(),
+    message: 'Finding a copy…', done: false, selection: { kind, tmdbId: id, title: detail.title, season, episode, quality },
+  };
+  authorize();
   if (path === '/catalog/stream') {
     const { acquire, copies } = await import('./automation');
-    const authorize = () => {
-      const live = profileFor();
-      if (live.id !== profile.id || !canDownload(live,kind) || !useLibraryStore.getState().settings.remote_downloads)
-        throw new ApiError(403,'Access changed');
-      return live.id;
-    };
     const slot = {season,episode};
     const playable = () => copies(detail,slot).find(row => !useLibraryStore.getState().blockedDownloads.has(row.file_path));
     authorize();
     if (!playable() && !copies(detail,slot).length) {
-      try { await acquire(detail,slot,quality,true,authorize,{signal}); }
-      catch { if (!playable()) throw new ApiError(409,'Couldn’t start a stream. Try another quality or check Downloads.'); }
+      const cancel = () => abort.abort();
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        await runQueued(job, (signal, verification) => acquire(detail, slot, quality, true, authorize, { signal, verification }));
+      } catch (e) {
+        if (e instanceof ApiError) throw e;
+        if (!playable()) throw new ApiError(409, (e as Error).message === 'Waiting for free space' ? 'Not enough free space on the server to start a stream.' : (e as Error).name === 'SourceSearchError'
+          ? 'The source check ended. Press Play to retry.' : 'Couldn’t start a stream. Try another quality or check Downloads.');
+      } finally { signal?.removeEventListener('abort', cancel); }
     }
     authorize();
     const row = playable();
     if (!row) throw new ApiError(409,'Waiting for this episode to finish downloading.');
     return { type:kind === 'movie' ? 'movie' : 'episode', id:row.id, label:detail.title, resume:-1, sourceQuality:quality };
   }
-  if (pending && !pending.done) throw new ApiError(409, 'The server is checking another selection. Try again shortly.');
-  const abort = new AbortController();
-  const job: RequestState = {
-    profile: profile.id, session, abort, id: crypto.randomUUID(), message: 'Finding a copy…', done: false,
-    selection: { kind, tmdbId: id, title: detail.title, season, episode, quality },
-  };
-  const authorize = () => {
-    const live = profileFor();
-    const settings = useLibraryStore.getState().settings;
-    if (!settings.remote_downloads || abort.signal.aborted || live.id !== profile.id || !canDownload(live, kind) || settings.browse_source_url !== sourceUrl)
-      throw new ApiError(403, 'Access changed');
-    return live.id;
-  };
-  authorize();
-  pending = job;
-  const timer = setTimeout(() => abort.abort(), 180000);
-  void import('./browse').then(({ quickTorrent }) => quickTorrent({
-    sourceUrl, target, item: detail, mode: 'download', signal: abort.signal,
-    verification: challenge => { if (challenge) { job.message = 'The source needs verification on the desktop.'; abort.abort(); } },
-    progress: message => {
-      if (!abort.signal.aborted && message === 'Starting download…') job.message = 'Adding to Library…';
-    },
-    remote: { authorize, confirm: (resolution, bytes) => new Promise(resolve => {
-      job.copy = { resolution, bytes };
-      job.message = detail.title + (season ? ' · S' + season + ' E' + episode : '') + ' · ' + resolution + ' · ' + (bytes / 1073741824).toFixed(2) + ' GB';
-      job.confirm = resolve;
-    }) },
-  })).then(() => { job.started = true; job.message = 'Download started on the server.'; }, error => {
-    if (!job.message.includes('verification on the desktop')) {
-      job.message = error?.message === 'Already available' ? 'Already in Library.' : error?.message === 'Already transferring' ? 'Already in Downloads.'
+  if (downloads.get(session)?.done === false) throw new ApiError(409, 'Finish your current download request first.');
+  downloads.set(session, job);
+  void runQueued(job, async (signal, verification) => {
+    const { quickTorrent } = await import('./browse');
+    return quickTorrent({
+      sourceUrl, target, item: detail, mode: 'download', signal, verification,
+      progress: message => {
+        if (message === 'Starting download…') job.message = 'Adding to Library…';
+        if (message === 'Waiting for the previous search…') job.message = message;
+      },
+      remote: { authorize, confirm: (resolution, bytes, counts) => new Promise<boolean>(resolve => {
+        job.copy = { resolution, bytes, ...counts };
+        job.message = 'Confirm download';
+        job.confirm = resolve;
+      }) },
+    });
+  }).then(() => { job.started = true; job.message = 'Download started on the server.'; }, error => {
+    job.message = abort.signal.aborted ? 'Request cancelled or expired.'
+        : error?.name === 'InsufficientSpace' ? error.message
+        : error?.name === 'SourceSearchError' ? 'The source check ended. Retry your download.'
+        : error?.message === 'Already available' ? 'Already in Library.' : error?.message === 'Already transferring' ? 'Already in Downloads.'
         : error?.message === 'Source busy' ? 'The desktop is using the source. Try again shortly.'
         : error?.name === 'NoReleaseMatch' ? 'No matching copy. Try another quality.'
-        : abort.signal.aborted ? 'Request cancelled or expired.' : 'Could not start this download. Check the server setup.';
-    }
+        : error instanceof ApiError ? error.message : 'Could not start this download. Check the server setup.';
   }).finally(() => {
-    clearTimeout(timer);
     job.done = true;
     job.confirm = undefined;
-    setTimeout(() => { if (pending === job) pending = undefined; }, 60000);
+    setTimeout(() => { if (downloads.get(session) === job) downloads.delete(session); }, 60000);
   });
   return { ok: true, job: jobView(job) };
 }

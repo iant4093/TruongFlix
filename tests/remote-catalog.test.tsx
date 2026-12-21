@@ -51,12 +51,44 @@ it('keeps a server download in the same title through quality selection, confirm
   render(<RemoteCatalog who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: item.title }));
   const title = await screen.findByRole('dialog', { name: item.title });
-  for (const name of ['4K', 'Find a copy for Library', 'Download to Library']) {
+  for (const name of ['4K', 'Download movie to Library', 'Download to Library']) {
     fireEvent.click(await within(title).findByRole('button', { name }));
   }
   expect(await within(title).findByText('25%')).toBeTruthy();
   expect(screen.getByRole('dialog', { name: item.title })).toBe(title);
   expect(stage).toBe('started');
+});
+
+it.each([true, false])('offers season review only for complete seasons and keeps episode downloads explicit (complete=%s)', async complete => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const item = { id: 9, kind: 'tv' as const, title: 'Harbor', year: 2024, overview: '', poster: null, backdrop: null, voteAverage: 7 };
+  const job = { id: 'pending', confirm: true, selection: { ...item, tmdbId: item.id, season: 2 },
+    copy: { resolution: '1080p', bytes: 1000, episodes: 1, skipped: 1 } };
+  const requests: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (path, opts) => {
+    switch (path.split('?')[0]) {
+      case '/catalog/title': return { detail: { ...item, seasons: [{ number: 2 }] }, allowed: true, enabled: true, configured: true,
+        season: 2, complete, episodes: [{ episode_number: 1, title: 'Dawn' }, { episode_number: 2, title: 'Dusk' }] };
+      case '/catalog/request': requests.push(opts?.body); return { job };
+      case '/catalog/status': return { job: requests.length ? job : null, transfers: [] };
+    }
+  });
+  render(<RemoteCatalog initial={item} who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()} />);
+  fireEvent.click(await screen.findByText('1. Dawn'));
+  expect(requests).toHaveLength(0);
+  const pack = screen.queryByRole('button', { name: 'Download season 2' });
+  if (complete) {
+    fireEvent.click(pack!);
+    expect(await screen.findByText(/1 episode to download · Skipping 1 already in Library/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download to Library' })).toBeTruthy();
+    expect(requests).toMatchObject([{ fullSeason: true, season: 2 }]);
+  } else {
+    expect(pack).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Download episode 2: Dusk' }));
+    expect(requests).toMatchObject([{ fullSeason: false, season: 2, episode: 2 }]);
+  }
 });
 
 it('rotates featured artwork on Home and keeps Continue Watching and the catalog in separate shelves', async () => {

@@ -262,6 +262,7 @@ pub fn run() {
             secrets::secret_set,
             secrets::secret_delete,
             source_browser::source_browser_open,
+            source_browser::verification::source_verification,
             source_browser::source_browser_control,
             source_browser::pane::source_browser_place,
             live::live_import,

@@ -1,3 +1,4 @@
+import RemoteVerification from './RemoteVerification';
 import { useRemoteFollowing } from './following';
 import { ListSections } from '../components/common/Following';
 import RemoteCatalog from './RemoteCatalog';
@@ -78,6 +79,10 @@ function offlineProfile(): Who | null {
 
 /** The library in a phone/tablet/computer browser on the home network. */
 export default function RemoteApp() {
+  const [handoff, setHandoff] = useState(() => location.hash.match(/^#verify=([a-f0-9-]{36})$/i)?.[1]);
+  useEffect(() => {
+    if (handoff && location.hash.startsWith('#verify=')) history.replaceState(history.state, '', location.pathname + location.search);
+  }, [handoff]);
   const [signedIn, setSignedIn] = useState(!!getToken());
   const [who, setWho] = useState<Who | null>(() => {
     try {
@@ -264,6 +269,8 @@ export default function RemoteApp() {
   );
   if (!signedIn) return <Login onDone={() => { clearProfile(); setSignedIn(true); }} />;
   if (!who) return <Profiles onPick={choose} onAuthError={onAuthError} />;
+  if (handoff) return <RemoteVerification key={who.id} token={handoff} who={who} companion onAuthError={onAuthError}
+    switchProfile={clearProfile} close={() => setHandoff(undefined)} />;
   if (screen.name === 'play')
     return (
       <RemotePlayer

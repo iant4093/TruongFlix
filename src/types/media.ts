@@ -426,6 +426,7 @@ export interface Settings {
   remote_port: number;
   /** Built-in BitTorrent client settings. */
   torrent_default_mode: TorrentMode;
+  always_confirm_downloads: boolean;
   torrent_delete_after_complete: boolean;
   /** Remove completed, inactive download tasks from history after this many days (0 = keep). */
   torrent_history_days: number;

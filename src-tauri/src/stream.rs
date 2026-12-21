@@ -1077,7 +1077,8 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
         return (503, r#"{"error":"TruongFlix isn't ready"}"#.into());
     }
     let timeout = match req.path.as_str() {
-        "/api/play" | "/api/play/next" | "/api/catalog/trailer" | "/api/music/download" | "/api/catalog/stream" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
+        "/api/play" | "/api/play/next" | "/api/catalog/trailer" | "/api/music/download" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
+        "/api/catalog/stream" => Duration::from_secs(330),
         _ => API_TIMEOUT,
     };
     match tokio::time::timeout(timeout, rx).await {

@@ -181,6 +181,7 @@ it('finds the chosen release even when its seed ranking moves it to another page
     }
     return original(command, args);
   });
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, always_confirm_downloads: true } }));
   const pending = quickTorrent({ item, target, mode: 'download', release: chosen, sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
   await vi.waitFor(() => expect(useLibraryStore.getState().confirmRequest?.message).toContain('/Movies'));
   useLibraryStore.getState().resolveConfirm(true);
@@ -326,7 +327,7 @@ it('ignores a manual browser magnet after the profile selector opens', async () 
   expect(initiateTorrent).not.toHaveBeenCalled();
 });
 
-it('requests inline verification and resumes without showing the quick-search browser window', async () => {
+it('silently passes a short verification and resumes without showing the quick-search browser window', async () => {
   const original = vi.mocked(invoke).getMockImplementation()!;
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === 'source_browser_open') {
@@ -341,7 +342,7 @@ it('requests inline verification and resumes without showing the quick-search br
   });
   const verification = vi.fn();
   await quickTorrent({ item, target, mode: 'stream', sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn(), verification });
-  expect(verification.mock.calls[0][0]).toBe(requestId);
+  expect(verification.mock.calls.some(([id]) => id)).toBe(false);
   expect(verification).toHaveBeenLastCalledWith(null);
   expect(initiateTorrent).toHaveBeenCalledOnce();
   expect(invoke).not.toHaveBeenCalledWith('source_browser_control', expect.objectContaining({ action: 'show' }));
@@ -415,9 +416,21 @@ it('rejects an automatic download when a family profile cannot download movies',
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it.each([false, true])('starts a verified movie without a second prompt by default (web %s)', async web => {
+  const sourceUrl = 'https://source.example';
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  const confirm = vi.fn(async () => true);
+  await quickTorrent({ item, target, mode: 'download', sourceUrl, signal: new AbortController().signal, progress: vi.fn(),
+    remote: web ? { authorize: () => 8, confirm } : undefined });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(useLibraryStore.getState().confirmRequest).toBeNull();
+  expect(invoke).toHaveBeenCalledWith('download_free_bytes', { path: '/Movies' });
+  expect(initiateTorrent).toHaveBeenCalledOnce();
+});
+
 it('asks the phone for confirmation and attributes the verified transfer to its profile while the desktop is locked', async () => {
   const sourceUrl = 'https://source.example';
-  useLibraryStore.setState(s => ({ profileGate: true, settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  useLibraryStore.setState(s => ({ profileGate: true, settings: { ...s.settings, always_confirm_downloads: true, browse_source_url: sourceUrl } }));
   const confirm = vi.fn(async () => true);
   await quickTorrent({ item, target, mode: 'download', sourceUrl, signal: new AbortController().signal, progress: vi.fn(),
     remote: { authorize: () => 8, confirm } });
@@ -427,7 +440,7 @@ it('asks the phone for confirmation and attributes the verified transfer to its 
 
 it('checks phone permissions again after confirmation', async () => {
   const sourceUrl = 'https://source.example';
-  useLibraryStore.setState(s => ({ settings: { ...s.settings, browse_source_url: sourceUrl } }));
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, always_confirm_downloads: true, browse_source_url: sourceUrl } }));
   let authorized = true;
   await expect(quickTorrent({ item, target, mode: 'download', sourceUrl, signal: new AbortController().signal, progress: vi.fn(),
     remote: { authorize: () => { if (!authorized) throw new Error('Revoked'); return 8; },
@@ -484,4 +497,30 @@ describe('source verification recovery', () => {
     expect(requestId).not.toBe(old);
     expect(initiateTorrent).toHaveBeenCalledOnce();
   });
+});
+
+it('confirms verified missing season files on web and checks space again before committing', async () => {
+  const sourceUrl = 'https://source.example';
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, browse_source_url: sourceUrl }, profileGate: true,
+    series: [{ id: 8, tmdb_id: item.id }] as never, episodes: [
+      { series_id: 8, season_number: 1, episode_number: 1, file_path: '/Movies/first.mkv' },
+    ] as never }));
+  sourceRows = [{ ...row, title: 'Example.Show.S01.1080p.WEB' }];
+  let free = 500;
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => command === 'check_paths' ? [true] as never :
+    command === 'download_free_bytes' ? free as never : original(command, args));
+  vi.mocked(inspectTorrentFilesLive).mockResolvedValue({ info_hash: 'abc', name: sourceRows[0].title, total_bytes: 300,
+    is_magnet: true, metadata_ready: true, trackers: [], files: [2, 1].map((ep, index) => ({
+      index, name: 'episode', relative_path: 'Example.Show.S01E0' + ep + '.1080p.mkv', size: ep * 100, is_video: true,
+    })) });
+  const confirm = vi.fn(async () => { free = 100; return true; });
+  await expect(quickTorrent({ item: { ...item, kind: 'tv', title: 'Example Show' },
+    target: { ...target, title: 'Example Show', kind: 'season', season: 1, expected: [1, 2], complete: true },
+    remote: { authorize: () => 8, confirm }, mode: 'download', sourceUrl,
+    signal: new AbortController().signal, progress: vi.fn() })).rejects.toMatchObject({
+      name: 'InsufficientSpace', message: expect.not.stringContaining('/Movies'),
+    });
+  expect(confirm).toHaveBeenCalledWith('1080p', 200, { episodes: 1, skipped: 1 });
+  expect(initiateTorrent).not.toHaveBeenCalled();
 });

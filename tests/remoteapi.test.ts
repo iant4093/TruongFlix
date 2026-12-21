@@ -911,3 +911,116 @@ it('does not expose trailer media to restricted profiles or return native loopba
   expect(JSON.stringify(source)).not.toContain('127.0.0.1');
   lookup.mockRestore();
 });
+
+describe('catalog verification and queuing', () => {
+  const request = (caller = A) => remote.route(caller, 'POST', '/catalog/request', {},
+    { profile: 1, kind: 'movie', id: 123, quality: '4K' });
+  const status = async (caller = A) => (await remote.route(caller, 'GET', '/catalog/status', { profile: '1' }, {}) as {
+    job: { id: string; verification?: string; done: boolean; message: string; started?: boolean } | null;
+  }).job;
+  const check = (caller: typeof A, token: unknown, body: object) =>
+    remote.route(caller, 'POST', '/catalog/verification', {}, { profile: 1, token, ...body });
+  beforeEach(async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    useLibraryStore.setState(s => ({ settings: { ...s.settings, remote_downloads: true, browse_source_url: 'https://source.example' } }));
+    vi.spyOn(await import('../src/services/tmdb'), 'getCatalogDetail').mockResolvedValue({
+      id: 123, title: 'Movie', kind: 'movie', year: 2021, releaseDate: '2021-01-01', imdbId: 'tt1234567', seasons: [],
+    } as never);
+  });
+  afterEach(() => {
+    remote.endRemoteSession(A.session);
+    remote.endRemoteSession(B.session);
+    vi.restoreAllMocks();
+  });
+
+  it('queues viewers, binds a short-lived handoff to one phone, and invalidates it on retry', async () => {
+    const browse = await import('../src/services/browse');
+    const begin = vi.spyOn(browse, 'quickTorrent').mockImplementationOnce(async opts => {
+      opts.verification?.('native-request');
+      await new Promise<void>((_, reject) => opts.signal.addEventListener('abort', () => reject(browse.canceled())));
+    }).mockResolvedValue(undefined);
+    const phone = { session: 'phone', device: 'phone' };
+    await request();
+    await vi.waitFor(async () => expect((await status())?.verification).toBeTruthy());
+    const token = (await status())!.verification;
+    expect(token).not.toBe('native-request');
+    expect(await status(B)).toBeNull();
+    await request(B);
+    expect((await status(B))?.message).toMatch(/previous search/);
+    expect(begin).toHaveBeenCalledTimes(1);
+    await expect(check(phone, 'bogus', { action: 'frame' })).rejects.toMatchObject({ status: 410 });
+    await expect(check(phone, token, { profile: 2, action: 'frame' })).rejects.toMatchObject({ status: 403 });
+    vi.mocked(core.invoke).mockResolvedValueOnce('jpeg');
+    await expect(check(phone, token, { action: 'frame' })).resolves.toMatchObject({ image: 'jpeg' });
+    await expect(check(B, token, { action: 'frame' })).rejects.toMatchObject({ status: 403 });
+    await expect(check(phone, token, { action: 'tap', x: -1, y: 0 })).rejects.toMatchObject({ status: 400 });
+    await check(phone, token, { action: 'tap', x: 0.2, y: 0.7, requestId: 'other' });
+    expect(core.invoke).toHaveBeenLastCalledWith('source_verification', { requestId: 'native-request', tap: [0.2, 0.7] });
+    await expect(check(phone, token, { action: 'retry' })).rejects.toBeTruthy();
+    await check(A, token, { action: 'retry' });
+    await vi.waitFor(async () => expect((await status(B))?.started).toBe(true));
+    expect(begin).toHaveBeenCalledTimes(3);
+    expect(begin.mock.calls[1][0].target).toEqual(begin.mock.calls[0][0].target);
+    await expect(check(phone, token, { action: 'frame' })).rejects.toMatchObject({ status: 410 });
+  });
+
+  it('drops an in-flight frame on sign-out and cancels a queued request without opening it', async () => {
+    const browse = await import('../src/services/browse');
+    const begin = vi.spyOn(browse, 'quickTorrent').mockImplementation(async opts => {
+      opts.verification?.('test');
+      await new Promise<void>((_, reject) => opts.signal.addEventListener('abort', () => reject(browse.canceled())));
+    });
+    await request();
+    await vi.waitFor(async () => expect((await status())?.verification).toBeTruthy());
+    await request(B);
+    remote.endRemoteSession(B.session);
+    let finish!: (frame: string) => void;
+    vi.mocked(core.invoke).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const frame = check(A, (await status())!.verification, { action: 'frame' });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    remote.endRemoteSession(A.session);
+    finish('stale frame');
+    await expect(frame).rejects.toMatchObject({ status: 410 });
+    expect(begin).toHaveBeenCalledOnce();
+    expect(await status()).toBeNull();
+  });
+
+  it('keeps the stream request open until the check is completed', async () => {
+    const automation = await import('../src/services/automation');
+    let ready = false;
+    vi.spyOn(automation, 'copies').mockImplementation(() => ready ? [{ id: 5, file_path: '/private/movie' }] as never : []);
+    let complete!: () => void;
+    vi.spyOn(automation, 'acquire').mockImplementation(async (_, __, ___, ____, _____, opts) => {
+      opts!.verification!('stream-check');
+      await new Promise<void>(resolve => { complete = resolve; });
+      opts!.verification!(null);
+      ready = true;
+      return 'hash';
+    });
+    const body = { profile: 1, request: 'stream', id: 123, kind: 'movie', quality: '1080p' };
+    const play = remote.route(A, 'POST', '/catalog/stream', {}, body);
+    const poll = (caller: typeof A) => remote.route(caller, 'POST', '/catalog/stream/status', {}, body);
+    await vi.waitFor(async () => expect(await poll(A)).toMatchObject({ verification: expect.any(String) }));
+    expect(await poll(B)).toMatchObject({ verification: undefined });
+    complete();
+    await expect(play).resolves.toMatchObject({ id: 5, type: 'movie' });
+    expect(await poll(A)).toMatchObject({ verification: undefined });
+  });
+
+  it('refuses an unaired pack and derives full-season expectations from server metadata', async () => {
+    const tmdb = await import('../src/services/tmdb');
+    vi.mocked(tmdb.getCatalogDetail).mockResolvedValue({ id: 123, title: 'Show', kind: 'tv', imdbId: 'tt1234567', seasons: [{ number: 2 }] } as never);
+    const episodes = [1,2].map(episode_number => ({ episode_number, air_date: '2020-01-01' }));
+    const season = vi.spyOn(tmdb, 'getCatalogSeason').mockResolvedValue({ complete: false, episodes } as never);
+    const begin = vi.spyOn(await import('../src/services/browse'), 'quickTorrent').mockResolvedValue(undefined);
+    const pack = () => remote.route(A, 'POST', '/catalog/request', {}, { profile: 1, id: 123, kind: 'tv', quality: '1080p',
+      season: 2, fullSeason: true, expected: [7], complete: true });
+    await expect(pack()).rejects.toMatchObject({ status: 409 });
+    expect(begin).not.toHaveBeenCalled();
+    season.mockResolvedValue({ complete: true, episodes } as never);
+    await pack();
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledWith(expect.objectContaining({
+      target: expect.objectContaining({ kind: 'season', expected: [1,2], complete: true, season: 2 }),
+    })));
+  });
+});

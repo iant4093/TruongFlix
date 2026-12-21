@@ -14,7 +14,7 @@ const REQUEST: &str = "native-source-smoke";
 const MAGNET: &str = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000&dn=Fixture";
 const MAIN_FIXTURE: &str = "<!doctype html><meta charset='utf-8'><style>html{background:#332641}</style><body style='color:white;font:24px system-ui;padding:60px'>Running native source browser checks…<script>let frame=0;function tick(){document.title='frame:'+ ++frame;requestAnimationFrame(tick)}requestAnimationFrame(tick);</script></body>";
 const DETAIL_FIXTURE: &str = "<!doctype html><meta charset='utf-8'><title>Manual release</title><body style='background:#092238;color:white'><h1>Manual release page</h1><a id='manual-link' href='magnet:?xt=urn:btih:0000000000000000000000000000000000000000&amp;dn=Fixture'>Select test magnet</a></body>";
-const FIXTURE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Security verification</title><style>body{background:#092238;color:white;font:18px system-ui;margin:0;padding:20px}.verifying .qa-ad,.verifying table,#manual-link{display:none}#fixture-verify{padding:60px 20px;text-align:center}button{background:#e50914;border:0;color:white;padding:14px 22px;font-size:18px;border-radius:6px}</style></head><body class="verifying"><div id="fixture-verify"><h1>Verification panel</h1><p>Local fixture — not a CAPTCHA</p><button id="verify-test-page">Continue test</button></div>
+const FIXTURE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Security verification</title><style>body{background:#092238;color:white;font:18px system-ui;margin:0;padding:20px}.verifying .qa-ad,.verifying table,#manual-link{display:none}#fixture-verify{padding:60px 20px;text-align:center}button{position:fixed;top:70%;left:50%;transform:translate(-50%,-50%);background:#e50914;border:0;color:white;padding:14px 22px;font-size:18px;border-radius:6px}</style></head><body class="verifying"><div id="fixture-verify"><h1>Verification panel</h1><p>Local fixture — not a CAPTCHA</p><button id="verify-test-page">Continue test</button></div>
 <div class="qa-ad">This test advertisement must be hidden</div>
 <script src="/source-test-ad.js"></script><script src="/essential.js"></script>
 <table><thead><tr><th>TORRENT NAME</th><th>SIZE</th><th>FILES</th><th>AGE</th><th>SEEDS</th><th>LEECHS</th></tr></thead><tbody><tr><td><a id="release" href="#">Waiting</a><a class="search-magnet-btn" data-id="123" href="javascript:void(0)">Download</a></td><td><span class="add-block">Size</span>1 MB</td><td>1</td><td>Today</td><td><span class="add-block">Seeds</span>25</td><td>0</td></tr></tbody></table>
@@ -103,6 +103,32 @@ async fn check_manual_browser(app: tauri::AppHandle, main: WebviewWindow, loaded
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
     browser.eval("(()=>{const select=()=>document.getElementById('manual-link')?.click();if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',select,{once:true});else select()})()").map_err(|e| e.to_string())
+}
+
+// Exercise the same hidden source surface used by a remote viewer. Only the local
+// test page contains this independent orange target, centered at 12%, 12%.
+async fn remote_probe(app: &tauri::AppHandle, main: &WebviewWindow) -> Result<(), String> {
+    use base64::Engine;
+    let browser = app.get_webview_window(LABEL).ok_or("Missing fixture")?;
+    browser.eval("let probe = document.createElement('button');probe.style.cssText='background:#fa8200;left:12%;top:12%;width:60px;height:60px';probe.onclick=()=>{document.title='Security verification · tapped';probe.remove()};document.body.appendChild(probe)").map_err(|e|e.to_string())?;
+    for i in 0..15 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let encoded = verification::source_verification(app.clone(), main.clone(), REQUEST.into(), None).await?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e|e.to_string())?;
+        let frame = image::load_from_memory(&bytes).map_err(|e|e.to_string())?.into_rgb8();
+        let [r,g,b] = frame.get_pixel(frame.width()*12/100, frame.height()*12/100).0;
+        if r > 210 && (95..165).contains(&g) && b < 40 { break; }
+        if i == 14 { return Err(format!("Missing remote image target ({r}, {g}, {b})")); }
+    }
+    verification::source_verification(app.clone(), main.clone(), REQUEST.into(), Some([0.12,0.12])).await?;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (tx,rx) = tokio::sync::oneshot::channel();
+        let tx = Mutex::new(Some(tx));
+        browser.eval_with_callback("document.title.includes('tapped')",move |v| {let _=tx.lock().unwrap().take().unwrap().send(v);}).map_err(|e|e.to_string())?;
+        if rx.await.is_ok_and(|v|v=="true") { return Ok(()); }
+    }
+    Err("Remote test tap missed".into())
 }
 
 pub fn run() {
@@ -211,7 +237,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         crate::window::configure_main(&main)?;
         *app.state::<SourceState>().0.lock().unwrap() = Some(Session { request_id: REQUEST.into(), origin: origin.clone(), imdb_id: "tt1234567".into(), pending: None, manual: false,
-            releases: vec![], page: 1, challenge_shown: false, rules: Some(rules.clone()) });
+            releases: vec![], page: 1, challenge_shown: false, remote: true, rules: Some(rules.clone()) });
         let event_app = app.handle().clone(); let event_main = main.clone();
         let event_stage = stage.clone();
         let event_done = done.clone(); let event_output = output.clone(); let event_requests = requests.clone();
@@ -224,6 +250,9 @@ pub fn run() {
             if current == 0 && event.kind == "challenge" {
                 let app = event_app.clone(); let main = event_main.clone(); let output = event_output.clone(); let done = event_done.clone();
                 tauri::async_runtime::spawn(async move {
+                    if let Err(error) = remote_probe(&app, &main).await {
+                        done.store(true, Ordering::SeqCst); report(&app, &output, false, &error); return;
+                    }
                     let rect = pane::PaneRect { x:40.0, y:110.0, width:700.0, height:350.0, viewport_width:800.0, viewport_height:550.0 };
                     if let Err(error) = pane::source_browser_place(app.clone(), main.clone(), REQUEST.into(), Some(rect)).await {
                         done.store(true, Ordering::SeqCst); report(&app, &output, false, &error); return;

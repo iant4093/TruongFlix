@@ -532,7 +532,13 @@ export default function TorrentsPage() {
         </Row>
       </Group>
 
-      <Advanced label="History, cache, seeding and network">
+      <Advanced label="Download confirmation, history, cache, seeding and network">
+        <ToggleRow
+          label="Always confirm downloads"
+          description="Ask before saving movies and episodes from Browse on desktop and web. Full seasons always ask. Following stays automatic."
+          checked={settings.always_confirm_downloads}
+          onChange={(v) => void update({ always_confirm_downloads: v })}
+        />
         <Group title="History and seeding">
           <Row label="Automatically clear torrent history" description="Keeps library files and active transfers.">
             <Dropdown

@@ -230,7 +230,7 @@ export async function acquire(
   quality: Quality,
   prime: boolean,
   authorize: () => number,
-  opts: { group?: string; signal?: AbortSignal } = {}
+  opts: { group?: string; signal?: AbortSignal; verification?: (id: string | null) => void } = {}
 ) {
   const key = titleKey(detail) + '/' + slotKey(slot);
   if (busy.has(key)) throw Error('Already preparing');
@@ -241,7 +241,8 @@ export async function acquire(
   if (busy.has(key)) throw Error('Already preparing');
   busy.add(key);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 90000);
+  let needsVerification = false;
+  const timeout = setTimeout(() => controller.abort(), opts.verification ? 180000 : 90000);
   const cancel = () => controller.abort();
   opts.signal?.addEventListener('abort', cancel, { once: true });
   let added = '';
@@ -271,9 +272,11 @@ export async function acquire(
       autoQuality: quality === 'Auto',
       progress: () => {},
       verification: (challenge) => {
-        if (challenge) cancel();
+        if (opts.verification) opts.verification(challenge);
+        else if (challenge) { needsVerification = true; cancel(); }
       },
       remote: {
+        interactive: !!opts.verification,
         authorize: valid,
         confirm: async () => {
           valid();
@@ -303,6 +306,9 @@ export async function acquire(
     });
     if (!added) throw Error('No playable copy');
     return added;
+  } catch (e) {
+    if (needsVerification) throw Error('Source needs verification');
+    throw e;
   } finally {
     opts.signal?.removeEventListener('abort', cancel);
     clearTimeout(timeout);
@@ -588,7 +594,7 @@ async function scanRule(rule: Rule) {
         ? now + 60000
         : retryAt(Math.max(at, h?.since ?? now), now);
       changes[key] = previous ? { ...h, retry, since: h.since ?? now } : { state: 'waiting', retry, since: h?.since ?? now };
-      status = /space|folder|Set up a source/.test(message)
+      status = message === 'Source needs verification' ? 'Verification needed · Retry from the title or wait for the next check' : /space|folder|Set up a source/.test(message)
         ? message
         : name + ' · Waiting for ' + (quality === 'Auto' ? 'a copy' : quality);
       sooner(retry);

@@ -36,6 +36,7 @@
       "remote_downloads",
       "remote_port",
       "torrent_default_mode",
+      "always_confirm_downloads",
       "torrent_delete_after_complete",
       "torrent_history_days",
       "torrent_seed_ratio_limit",

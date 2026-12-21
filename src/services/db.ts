@@ -692,6 +692,7 @@ export async function getSettings(): Promise<Settings> {
     remote_code: map.remote_code ?? '',
     remote_port: Number(map.remote_port) || 8732,
     torrent_default_mode: map.torrent_default_mode === 'stream' ? 'stream' : 'download',
+    always_confirm_downloads: map.always_confirm_downloads === 'true',
     torrent_delete_after_complete: map.torrent_delete_after_complete === 'true',
     torrent_history_days: Math.max(0, Math.floor(Number(map.torrent_history_days) || 0)),
     torrent_seed_ratio_limit: map.torrent_seed_ratio_limit != null ? Number(map.torrent_seed_ratio_limit) || 0 : 0,

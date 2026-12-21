@@ -1,3 +1,4 @@
+import RemoteVerification from './RemoteVerification';
 import RemoteTrailer from './RemoteTrailer';
 import { BrowseTabs } from '../components/browse/BrowseNav';
 import ExploreFilters from '../components/browse/ExploreFilters';
@@ -29,14 +30,14 @@ type Card = SearchResult & { logo?: string | null };
 type Who = { id: number; key?: string };
 type Status = {
   job: {
-    id: string; message: string; confirm: boolean; done: boolean; started?: boolean;
+    id: string; message: string; confirm: boolean; verification?: string; done: boolean; started?: boolean;
     selection: { kind: string; tmdbId: number; title: string; season: number; episode: number; quality: string };
-    copy?: { resolution: string; bytes: number };
+    copy?: { resolution: string; bytes: number; episodes?: number; skipped?: number };
   } | null;
   transfers: { title: string; percent: number; status: string; kind: string; tmdbId: number;
     bytes: number; total: number; speed: number; eta?: number }[];
 };
-type Title = Pick<CatalogSeason, 'episodes'> & { season: number; upcoming?: boolean; detail: CatalogDetail; allowed: boolean; enabled: boolean; configured: boolean };
+type Title = Pick<CatalogSeason, 'episodes'> & { complete?: boolean; season: number; upcoming?: boolean; detail: CatalogDetail; allowed: boolean; enabled: boolean; configured: boolean };
 const chip = (active: boolean) => 'shrink-0 rounded-full px-4 py-2 text-sm font-semibold ' + (active ? 'bg-white text-black' : 'bg-white/10 text-white/80');
 const access = (who: Who) => ({ profile: who.id, key: who.key });
 
@@ -275,7 +276,11 @@ function JobPanel({ job, who, refreshJobs, onAuthError }: Actions & { job: Job }
   };
   const pick = job.selection;
   return <div className="space-y-3 text-sm">
-    {pick && <p className="font-semibold">{pick.title}{pick.season ? ' · S' + pick.season + ' E' + pick.episode : ''}</p>}
+    {job.verification && <RemoteVerification token={job.verification} who={who}
+      close={() => void decision(false)} onAuthError={onAuthError} />}
+    {pick && <p className="font-semibold">{pick.title}{pick.episode ? ' · S' + pick.season + ' E' + pick.episode : pick.season ? ' · Season ' + pick.season : ''}</p>}
+    {job.confirm && job.copy?.episodes && <p>{job.copy.episodes} {job.copy.episodes === 1 ? 'episode' : 'episodes'} to download
+      {!!job.copy.skipped && ' · Skipping ' + job.copy.skipped + ' already in Library'}</p>}
     <div role="status" className="flex items-center gap-2 text-white/80">
       {job.started ? <Check size={18} className="text-green-400" /> : !job.confirm && !job.done && <Loader2 size={16} className="animate-spin" />}
       {job.confirm && job.copy ? [job.copy.resolution, formatBytes(job.copy.bytes)].join(' · ') : job.message}
@@ -320,6 +325,7 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
     return () => controller.abort();
   }, [item, season, who, retry, onAuthError]);
   const opening = useRef<AbortController>();
+  const [streamStatus, setStreamStatus] = useState<{ verification?: string; message?: string }>();
   useEffect(() => () => opening.current?.abort(), [item]);
   useLayoutEffect(() => {
     if (busy || error || job?.confirm) controls.current?.scrollIntoView?.({ block: 'nearest' });
@@ -333,26 +339,37 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
       void api('/catalog/stream/cancel', {body:{...access(who),request},keepalive:true}).catch(() => {});
     }, {once:true});
     opening.current = ctrl;
+    const watch = async () => {
+      if (opening.current !== ctrl || ctrl.signal.aborted) return;
+      try {
+        const result = await api<{ verification?: string; message?: string }>('/catalog/stream/status', {
+          body: { ...access(who), request }, signal: ctrl.signal, timeout: 7000,
+        });
+        if (opening.current === ctrl && !ctrl.signal.aborted) setStreamStatus(result);
+      } catch (e) { if (!ctrl.signal.aborted) onAuthError(e); }
+      if (opening.current === ctrl && !ctrl.signal.aborted) setTimeout(watch, 1300);
+    };
+    setTimeout(watch, 1200);
 
     setBusy(true);
     fail('');
     try {
       const target = await api<import('./types').RemotePlayable>('/catalog/stream', {
         body: { ...access(who), request, kind:item.kind, id:item.id, season:info?.season, episode, quality },
-        signal:ctrl.signal, timeout:170000,
+        signal:ctrl.signal, timeout:335000,
       });
       if (!ctrl.signal.aborted) { close(); actions.startStream(target); }
     } catch (e) {
       if (!ctrl.signal.aborted) { fail(errorMessage(e)); onAuthError(e); }
-    } finally { if (opening.current === ctrl) { opening.current = undefined; setBusy(false); } }
+    } finally { if (opening.current === ctrl) { opening.current = undefined; setStreamStatus(undefined); setBusy(false); } }
   }
-  async function request(episode?: number) {
+  async function request(episode?: number, fullSeason = false) {
     if (locked) return;
     fail('');
     setBusy(true);
 
     try {
-      const result = await api<{ job: Job }>('/catalog/request', { body: { ...access(who), kind: item.kind, id: item.id, quality, season: info?.season, episode } });
+      const result = await api<{ job: Job }>('/catalog/request', { body: { ...access(who), kind: item.kind, id: item.id, quality, season: info?.season, episode, fullSeason } });
       refreshJobs(result.job);
     } catch (e) {
       fail(errorMessage(e));
@@ -382,7 +399,7 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
               <Play size={19} fill="currentColor" />Play
             </button>}
           {item.kind === 'movie' &&
-            <button className="nf-btn-info min-h-11 max-sm:px-4" aria-label="Find a copy for Library" onClick={() => void request()}>
+            <button className="nf-btn-info min-h-11 max-sm:px-4" aria-label="Download movie to Library" onClick={() => void request()}>
               <Download size={18} />Download
             </button>}
           <div role="group" aria-label="Quality" className="flex rounded-full bg-black/40 p-1 max-sm:[&>button]:px-2">
@@ -406,7 +423,10 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
           {(!info || (season && season !== info.season)) && <button className="ml-2 underline" onClick={() => setRetry(x => x + 1)}>Retry</button>}</p>}
         {statusError && <p role="status">{statusError}</p>}
         {busy && opening.current ?
-          <div role="status" className="flex items-center justify-between gap-3 text-sm"><Loader2 size={18} className="animate-spin" />Preparing stream…
+          <div role="status" className="flex items-center justify-between gap-3 text-sm">
+            {streamStatus?.verification && <RemoteVerification token={streamStatus.verification} who={who}
+              onAuthError={onAuthError} close={() => opening.current?.abort()} />}
+            <Loader2 size={18} className="animate-spin" />{streamStatus?.message || 'Preparing stream…'}
             <button className="nf-btn-ghost" onClick={() => opening.current?.abort()}>Cancel</button>
           </div> : busy ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} className="animate-spin" />Finding a copy…</p> :
           job && (current || !job.done) && <>
@@ -429,25 +449,28 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
         ]} />
       </div>
       {allowed && item.kind === 'tv' && info && !locked && <>
-        <div className="flex items-center justify-between">
-          <h3 className="text-lg font-semibold">Episodes</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="mr-auto text-lg font-semibold">Episodes</h3>
           <Dropdown<number> className="max-w-[58%]" align="right" ariaLabel="Season" value={season ?? info.season ?? 1}
             onChange={setSeason} options={info.detail.seasons.map(s => ({value: s.number, label: s.name || 'Season ' + s.number}))} />
+          {info.complete && (season == null || info.season === season) &&
+            <button className="nf-btn-info min-h-11 text-sm" onClick={() => void request(undefined, true)}>
+              <Download size={17} />Download season {info.season}
+            </button>}
         </div>
         {season != null && info.season !== season ? !error && <div className="h-12 animate-pulse rounded bg-white/5" /> :
           info.episodes.length ? info.episodes.map(e =>
           <div key={e.episode_number} className="flex items-center gap-3 border-t border-white/10 pt-4">
-          <button aria-label={'Find episode ' + e.episode_number + ': ' + e.title}
-            className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left text-sm"
-            onClick={() => void request(e.episode_number)}>
+          <div className="flex min-w-0 flex-1 items-center gap-3 p-1 text-sm">
             {e.still_path && <img alt="" loading="lazy" className="aspect-video w-1/4 rounded object-cover" src={e.still_path} />}
             <span className="min-w-0 flex-1"><span className="font-semibold">{e.episode_number}. {e.title}</span>
               {e.runtime && <span className="ml-2 text-xs text-white/60">{e.runtime} min</span>}
               {e.overview && <span className="mt-1 line-clamp-2 text-xs text-white/60">{e.overview}</span>}
             </span>
-            <span className="rounded-full bg-white/10 p-2.5 group-hover:bg-white/20"><Download size={16} /></span>
-          </button>
+          </div>
           {actions.startStream && <button className="nf-glass size-10" title="Stream on this device" aria-label={'Stream episode ' + e.episode_number} onClick={() => void stream(e.episode_number)}><Play size={17} className="fill-white" /></button>}
+          <button className="nf-glass size-11" title="Download to Library" aria-label={'Download episode ' + e.episode_number + ': ' + e.title}
+            onClick={() => void request(e.episode_number)}><Download size={17} /></button>
           </div>) : <p>No aired episodes available.</p>}
       </>}
       {!!detail?.cast?.length && <People who={who} open={key => { close(); open(key); }} select={select}
