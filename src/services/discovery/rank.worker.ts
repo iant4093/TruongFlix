@@ -1,6 +1,6 @@
-import { rank, rankCategory, type Pool, type RankInput } from './rank';
+import { rank, rankCategory, rankMore, type Pool, type RankInput } from './rank';
 
-type CategoryJob = { key: string; pools: Pool[]; profile?: Omit<RankInput, 'pools'> };
+type CategoryJob = { key: string | string[]; pools: Pool[]; profile?: Omit<RankInput, 'pools'> };
 let profile: CategoryJob['profile'];
 
 self.onmessage = (event: MessageEvent<RankInput | CategoryJob>) => {
@@ -8,7 +8,8 @@ self.onmessage = (event: MessageEvent<RankInput | CategoryJob>) => {
   if ('key' in job) {
     if (job.profile) profile = job.profile;
     if (!profile) throw new Error('Missing discovery profile');
-    self.postMessage(rankCategory({ ...profile, pools: job.pools }, job.key));
+    const input = { ...profile, pools: job.pools };
+    self.postMessage(Array.isArray(job.key) ? rankMore(input, job.key) : rankCategory(input, job.key));
   } else {
     self.postMessage(rank(job));
   }

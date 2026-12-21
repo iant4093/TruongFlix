@@ -63,6 +63,11 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   if (profile.maturity !== 'all') throw new ApiError(403, 'Catalog unavailable for this profile');
   const state = useLibraryStore.getState();
   const session = caller.session;
+  if (path === '/catalog/discover/more' && method === 'GET') {
+    rateLimit(caller, 'discovery-more', 40, 60000);
+    const { moreDiscovery } = await import('./discovery/server');
+    return moreDiscovery(profileFor, input);
+  }
   if (path === '/catalog/ratings' && (method === 'GET' || method === 'POST')) {
     rateLimit(caller, 'catalog-ratings', 40, 60000);
     const db = await import('./db');

@@ -3,7 +3,8 @@ import { recommendationHistory, recommendationFeedback, listSavedBrowseTitles } 
 import { cachedLogo } from '../catalogArtwork';
 import { localDateKey } from '../airdates';
 import { discover } from './feed';
-import { rank, type Pool } from './rank';
+import { homeContinuation } from './continuation';
+import { rank, type Pool, type Shelf } from './rank';
 import { trainingFor } from './profile';
 import { ApiError } from '../remotecontrol';
 
@@ -20,7 +21,7 @@ export async function serverDiscovery(profile: Profile, kind: 'movie' | 'tv', au
     if (!active) return false;
     try {
       const live = authorize();
-      return live.id === profile.id && live.maturity === 'all';
+      return live.id === profile.id && live.created_at === profile.created_at && live.maturity === 'all';
     } catch { return false; }
   };
   let pools: Pool[] = [];
@@ -37,7 +38,16 @@ export async function serverDiscovery(profile: Profile, kind: 'movie' | 'tv', au
     active = false;
     clearTimeout(timer);
   }
-  const rows = rank({ kind, seeds: training, owned, suppressed, pools, name: profile.name, today: localDateKey() });
+  const input = { kind, seeds: training, owned, suppressed, pools, name: profile.name, today: localDateKey() };
+  const rows = rank(input);
+  if (!rows.length) return [];
+  const cursor = crypto.randomUUID();
+  const read = homeContinuation(input, rows, () => streams.has(cursor));
+  remember(cursor, { id: profile.id, created: profile.created_at, kind, read, step: 0 });
+  return publicRows(rows, kind).map((row, i) => i === 0 ? { ...row, cursor } : row);
+}
+
+function publicRows(rows: Shelf[], kind: 'movie' | 'tv') {
   return rows.map(({ key, title, reasons, items }) => ({
     key, title, reasons,
     items: items.slice(0, 32).map(({ id, title, poster, backdrop, genres, overview, voteAverage, year, releaseDate }) => ({
@@ -45,4 +55,47 @@ export async function serverDiscovery(profile: Profile, kind: 'movie' | 'tv', au
       logo: cachedLogo(kind + ':' + id)?.logo ?? null,
     })),
   }));
+}
+
+// The paired browser receives an opaque cursor, never the ranking inputs.
+// Keep one replayable answer per active feed in case a response is lost.
+interface Stream {
+  id: number; created: string; kind: 'movie' | 'tv'; step: number;
+  expiry?: ReturnType<typeof setTimeout>;
+  read: ReturnType<typeof homeContinuation>;
+  last?: { rows: ReturnType<typeof publicRows>; more: boolean };
+}
+const streams = new Map<string, Stream>();
+
+function remember(cursor: string, stream: Stream) {
+  clearTimeout(stream.expiry);
+  streams.delete(cursor);
+  if (streams.size >= 8) {
+    const oldest = streams.keys().next().value!;
+    clearTimeout(streams.get(oldest)?.expiry);
+    streams.delete(oldest);
+  }
+  stream.expiry = setTimeout(() => streams.delete(cursor), 60 * 60 * 1000);
+  streams.set(cursor, stream);
+}
+
+export async function moreDiscovery(authorize: () => Profile, input: Record<string, unknown>) {
+  const cursor = String(input.cursor);
+  const step = Number(input.step);
+  const stream = streams.get(cursor);
+  if (!stream || stream.kind !== input.kind)
+    throw new ApiError(410, 'Refresh Home to keep browsing.');
+  const check = () => {
+    const profile = authorize();
+    if (profile.id !== stream.id || profile.created_at !== stream.created || profile.maturity !== 'all')
+      throw new ApiError(403, 'Access changed');
+  };
+  check();
+  if (step === stream.step && stream.last) return stream.last;
+  if (step !== stream.step + 1 || stream.last?.more === false) throw new ApiError(400, 'Invalid discovery page');
+  const batch = await stream.read();
+  check();
+  stream.step = step;
+  remember(cursor, stream);
+  return stream.last = { rows: publicRows(batch.rows, stream.kind), more: batch.more };
 }

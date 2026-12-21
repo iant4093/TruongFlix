@@ -4,6 +4,7 @@ import { ListSections } from '../common/Following';
 import { localFollowing, asSearch } from '../../services/automation';
 import type { TorrentMode } from '../../types/media';
 import { titleMatches } from '../../lib/titleMatches';
+import MoreHomeRows, { HomeRow } from './MoreHomeRows';
 import TitlePager from './TitlePager';
 import { useScoreFilter } from '../../hooks/usePublicScores';
 import { useEffect, useMemo, useState } from 'react';
@@ -268,12 +269,15 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
           : home && visibleFeed ? (
             <div className="-mx-[4.348%]">
               {!!resume.length && <MediaRow title="Continue Watching" entries={resume} />}
-              {discovery.rows.map(row => (
-                <Slider memoryKey={row.key} key={row.key} shape="wide" title={row.title} count={row.items.length} perPage={perPage}
+              {discovery.rows.map((row, index) => <HomeRow key={row.key} defer={index >= 8}>{near =>
+                <Slider memoryKey={row.key} shape="wide" title={row.title} count={row.items.length} perPage={perPage}
                   onSeeAll={row.loadPage || row.items.length > perPage ? () => category.showAll(row.key) : undefined}
                   onNearEnd={row.loadPage ? () => prefetchShelf(row) : undefined}
-                  itemKey={i => titleKey(row.items[i])} renderItem={i => poster(row.items[i], true)} />
-              ))}
+                  itemKey={i => titleKey(row.items[i])} renderItem={i => near ? poster(row.items[i], true) :
+                    <div aria-hidden className="aspect-video rounded-sm bg-white/5" />} />
+              }</HomeRow>)}
+              {discovery.loadMore && <MoreHomeRows key={discovery.rows.length} load={discovery.loadMore}
+                blocked={!!selected || sourceOpen || covered} />}
             </div>
           ) : <div aria-busy={stale || undefined} className={`transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
             {!!other.length && <div className="mb-7"><PosterGrid landscape items={other} itemKey={i => i.key} renderItem={item => <MediaCard item={item} />} /></div>}

@@ -210,9 +210,16 @@ export function rank(input: RankInput): Shelf[] {
   const broad = scores.available.filter(i => !used.has(i.id) && !scores.avoid(i) &&
     ['trending', 'popular', 'top', 'new', 'gems', 'genre', 'limited'].some(tag => sources.get(i.id)?.has(tag)));
   const nextTheme = themePicker(broad, scores.day, favorites);
+  // This budget is just for first paint. Scrolling requests another small
+  // set of rows without re-ranking or moving the ones already displayed.
+  let previews = Math.min(7, 1 + Math.floor(broad.length / 22));
   const showTheme = () => {
+    if (!previews) return false;
     const theme = nextTheme(used);
-    if (theme) take(theme.key, theme.title, theme.items, theme.min);
+    if (!theme) return false;
+    take(theme.key, theme.title, theme.items, theme.min);
+    previews--;
+    return true;
   };
   showTheme();
   show('genre');
@@ -226,9 +233,7 @@ export function rank(input: RankInput): Shelf[] {
   for (const pool of pools) if (['top', 'popular', 'upcoming'].includes(pool.source)) poolRow(pool);
   // Give the regular charts first claim on their previews. Turn the
   // remaining catalog into additional carousels before extending any row.
-  for (let theme = nextTheme(used); theme; theme = nextTheme(used)) {
-    take(theme.key, theme.title, theme.items, theme.min);
-  }
+  while (showTheme()) { /* Fill the remaining preview slots. */ }
   if (!rows.length) take('explore', 'Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), category('explore', scores), 1);
   // Share overlapping candidates fairly. Each cursor only moves forward.
   let pending = rows.map(row => ({ ...row, next: 0 }));
@@ -259,4 +264,22 @@ export function rank(input: RankInput): Shelf[] {
     }
     return { key, title, items, reasons };
   });
+}
+
+// Only a small window of unseen public candidates enters each pass. Reuse
+// Home's taste model, exclusions and theme definitions on every device.
+export function rankMore(input: RankInput, previous: string[]): Shelf[] {
+  const { available, avoid, favorites, day } = rankCandidates(input);
+  const next = themePicker(available.filter(i => !avoid(i)), day, favorites, new Set(previous));
+  const used = new Set<number>();
+  const rows: Shelf[] = [];
+  while (rows.length < 3) {
+    const theme = next(used);
+    if (!theme) break;
+    const { key, title } = theme;
+    const items = theme.items.filter(i => !used.has(i.id)).slice(0, 16);
+    items.forEach(i => used.add(i.id));
+    rows.push({ key, title, items, reasons: Object.fromEntries(items.map(i => [i.id, title])) });
+  }
+  return rows;
 }

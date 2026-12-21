@@ -1,9 +1,10 @@
 import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { localDateKey } from '../services/airdates';
 import { recommendationFeedback, recommendationHistory } from '../services/db';
 import { discover } from '../services/discovery/feed';
-import { categoryShelves, type DiscoveryShelf } from '../services/discovery/category';
+import { homeContinuation } from '../services/discovery/continuation';
+import { categoryBuilder, pageRanker, type DiscoveryShelf } from '../services/discovery/category';
 export type { DiscoveryShelf } from '../services/discovery/category';
 import { rank, type RankInput, type Shelf } from '../services/discovery/rank';
 import type { SearchResult } from '../services/tmdb';
@@ -13,8 +14,26 @@ import { trainingFor } from '../services/discovery/profile';
 export { libraryTitle } from '../services/discovery/profile';
 
 export const tasteChanged = 'truongflix:taste';
-interface Result { scope: string; apiKey: string; rows: DiscoveryShelf[]; failed: boolean }
+interface Result {
+  apiKey: string; rows: DiscoveryShelf[]; failed: boolean;
+  revision: string; libraryVersion: number; input?: RankInput; expanded?: boolean;
+  next?: () => Promise<{ rows: DiscoveryShelf[]; more: boolean }>;
+}
 const previous = new WeakMap<Profile, Map<string, Result>>();
+
+// A background artwork/analysis scan also increments libraryVersion. Recheck
+// history and ownership, but preserve deep scroll when the signals are equal.
+function sameSignals(input: RankInput, { training, owned, suppressed }: ReturnType<typeof trainingFor>) {
+  return owned.length === input.owned.length && owned.every((id, i) => id === input.owned[i]) &&
+    suppressed.length === input.suppressed?.length && suppressed.every((id, i) => id === input.suppressed![i]) &&
+    training.length === input.seeds.length && training.every((seed, i) => {
+      const old = input.seeds[i];
+      return seed.item.kind === old.item.kind && seed.item.id === old.item.id && seed.item.title === old.item.title &&
+        seed.reason === old.reason && seed.watched === old.watched && seed.season === old.season &&
+        // Time decay changes weights fractionally even between consecutive reads.
+        seed.lastWatchedDay === old.lastWatchedDay && Math.abs(seed.weight - old.weight) < 0.0001;
+    });
+}
 
 export function invalidateDiscovery(profile: Profile) {
   previous.delete(profile);
@@ -30,24 +49,33 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
   const [version, setVersion] = useState(0);
   const retry = () => setVersion(v => v + 1);
   const scope = homeScope(profile.id, kind, profile.created_at);
-  const [result, setResult] = useState<Result>();
+  const [, render] = useState(0);
+  const [refreshing, setRefreshing] = useState(true);
+  const today = localDateKey();
+  const revision = useMemo(() => JSON.stringify([today, saved?.map(s => [s.kind, s.id])]), [today, saved]);
   useEffect(() => {
     const update = (event: Event) => {
       const id = (event as CustomEvent<number>).detail;
       if (id && id !== profile.id) return;
-      setResult(undefined);
+      previous.delete(profile);
       setVersion(v => v + 1);
     };
     window.addEventListener(tasteChanged, update);
     return () => window.removeEventListener(tasteChanged, update);
-  }, [profile.id]);
+  }, [profile]);
   useEffect(() => {
     if (!enabled || !key || !saved) return;
     // A new ranking would replace the category's page cursors and collapse
     // its scroll height on return. Refresh once the viewer leaves the grid.
     const snapshot = previous.get(profile)?.get(kind);
-    if (categoryOpen && snapshot?.apiKey === key && snapshot.rows.length) return;
+    if (snapshot?.apiKey === key && snapshot.rows.length &&
+        (categoryOpen || (snapshot.expanded && snapshot.revision === revision && !snapshot.failed && snapshot.libraryVersion === libraryVersion))) {
+      setRefreshing(false);
+      return;
+    }
+    setRefreshing(true);
     let active = true;
+    let finished = false;
     let worker: Worker | undefined;
     let timeout: number | undefined;
     function stopWorker() {
@@ -62,11 +90,23 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
     const valid = () => active && sameProfile();
     function show(rows: Shelf[], failed: boolean, input?: RankInput) {
       if (!valid()) return;
-      const value = { scope, apiKey: key, rows: input ? categoryShelves(input, rotateSuggestions(scope, rows), sameProfile) : rows, failed };
+      const value: Result = { apiKey: key, rows, failed, revision, libraryVersion, input };
+      if (input && rows.length) {
+        const ranker = pageRanker(input);
+        const categories = categoryBuilder(input, sameProfile, ranker);
+        value.rows = categories(rotateSuggestions(scope, rows));
+        let next: ReturnType<typeof homeContinuation> | undefined;
+        value.next = async () => {
+          next ??= homeContinuation(input, rows, sameProfile, ranker);
+          const batch = await next();
+          return { rows: categories(rotateSuggestions(scope, batch.rows)), more: batch.more };
+        };
+      }
       const cache = previous.get(profile) ?? new Map();
       cache.set(kind, value);
       previous.set(profile, cache);
-      setResult(value);
+      render(n => n + 1);
+      if (finished) setRefreshing(false);
     }
     async function run() {
       const [history, feedback] = await Promise.all([
@@ -75,7 +115,14 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
       ]);
       if (!valid()) return;
       const library = useLibraryStore.getState().items;
-      const { training, suppressed, owned } = trainingFor(kind, history, feedback, saved!, library);
+      const signals = trainingFor(kind, history, feedback, saved!, library);
+      const latest = previous.get(profile)?.get(kind);
+      if (latest?.expanded && !latest.failed && latest.apiKey === key && latest.revision === revision &&
+          latest.input && sameSignals(latest.input, signals)) {
+        latest.libraryVersion = libraryVersion;
+        return;
+      }
+      const { training, suppressed, owned } = signals;
       await discover(profile.id, kind, training, valid, (pools, failed) => {
         const input: RankInput = { kind, seeds: training, suppressed, pools, name: profile.name, owned, today: localDateKey() };
         stopWorker();
@@ -103,10 +150,23 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
         show(rank(input), failed, input);
       });
     }
-    void run().catch(() => show([], true));
+    void run().catch(() => show([], true)).finally(() => {
+      finished = true;
+      if (valid() && !worker) setRefreshing(false);
+    });
     return () => { active = false; stopWorker(); };
-  }, [scope, kind, enabled, key, profile, saved, version, libraryVersion, categoryOpen]);
+  }, [scope, kind, enabled, key, profile, saved, version, revision, categoryOpen, libraryVersion]);
   const cached = previous.get(profile)?.get(kind);
-  const current = result?.scope === scope && result.apiKey === key ? result : cached?.apiKey === key ? cached : undefined;
-  return { scope, rows: current?.rows ?? [], loading: !current, failed: !!current?.failed, retry };
+  const current = cached?.apiKey === key ? cached : undefined;
+  const loadMore = enabled && saved && !refreshing && !categoryOpen && current?.revision === revision && current.next ? async () => {
+    const batch = await current.next!();
+    // A profile change, refreshed ranking or second observer may have
+    // replaced this exact snapshot while the request was in flight.
+    if (previous.get(profile)?.get(kind) !== current) return false;
+    previous.get(profile)!.set(kind, { ...current, expanded: true,
+      rows: [...current.rows, ...batch.rows], next: batch.more ? current.next : undefined });
+    render(n => n + 1);
+    return !!batch.rows.length;
+  } : undefined;
+  return { scope, rows: current?.rows ?? [], loading: !current, failed: !!current?.failed, retry, loadMore };
 }

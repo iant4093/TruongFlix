@@ -84,3 +84,41 @@ it('rotates the desktop shelf before creating category cursors and keeps every c
     vi.useRealTimers();
   }
 });
+
+it('retains appended carousels and See all on Back, but never across profile changes', async () => {
+  const tmdb = await import('../src/services/tmdb');
+  const getCatalog = vi.spyOn(tmdb, 'getCatalog').mockImplementation(async (_kind, _list, _page, _query, filters) => ({
+    items: Array.from({ length: 20 }, (_, i) => ({ ...film, id: i + 100, genres: [filters?.genre ?? 'Drama'] })),
+    pages: 5,
+  }));
+  const view = renderHook(open => useDiscovery('movie', true, saved, open), { initialProps: false });
+  try {
+    await waitFor(() => expect(view.result.current.loadMore).toBeTypeOf('function'));
+    const first = view.result.current.rows[0];
+    expect(getCatalog).not.toHaveBeenCalled();
+    await act(async () => { await view.result.current.loadMore!(); });
+    const added = view.result.current.rows[1];
+    expect(added.loadPage).toBeTypeOf('function');
+    expect(getCatalog).toHaveBeenCalledTimes(2);
+    await added.loadPage!(1);
+    expect(getCatalog).toHaveBeenLastCalledWith('movie', 'discover', 1, '', { genre: added.items[0].genres![0] });
+    expect(view.result.current.rows[0]).toBe(first);
+    view.rerender(true);
+    expect(view.result.current.loadMore).toBeUndefined();
+    view.rerender(false);
+    expect(view.result.current.rows[1]).toBe(added);
+    await act(async () => useLibraryStore.setState({ libraryVersion: 1 }));
+    expect(view.result.current.rows[1]).toBe(added);
+    expect(view.result.current.loadMore).toBeTypeOf('function');
+    expect(discover).toHaveBeenCalledTimes(1);
+    await act(async () => useLibraryStore.setState({ libraryVersion: 2, items: [{ kind: 'movie', tmdbId: 100 }] as MediaItem[] }));
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(view.result.current.rows).toHaveLength(1);
+    await act(async () => {
+      useLibraryStore.setState({ activeProfile: { id: 2, name: 'Other', maturity: 'all' } as Profile });
+    });
+    expect(view.result.current.rows).toHaveLength(1);
+    expect(view.result.current.rows[0]).not.toBe(first);
+    expect(recommendationHistory).toHaveBeenLastCalledWith(2);
+  } finally { getCatalog.mockRestore(); }
+});

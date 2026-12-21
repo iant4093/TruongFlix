@@ -1,3 +1,4 @@
+import MoreHomeRows, { HomeRow } from '../components/browse/MoreHomeRows';
 import TitlePager from '../components/browse/TitlePager';
 import { CatalogActions, useCardMenu } from './RemoteMenus';
 import { contextActions, copyText } from '../lib/contextActions';
@@ -55,6 +56,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
 }) {
   const ratings = useContext(Ratings);
   const [ranked, setRanked] = useState<RankedShelf[]>([]);
+  const [continuation, setContinuation] = useState<{ cursor: string; step: number }>();
   const [searchKind, setKind] = useState<'movie' | 'tv'>('movie');
   const kind = media ?? searchKind;
   const [list, setList] = useState('trending');
@@ -119,7 +121,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     return () => { clearTimeout(timer); controller.abort(); };
   }, [first, ranked, kind, who, seed?.tmdbId, seed?.title, second?.tmdbId, second?.title]);
   useLayoutEffect(() => { filter({}); setSource('discover'); }, [kind, list]);
-  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); setRanked([]); }, [query, scope, list, filters, source]);
+  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); setRanked([]); setContinuation(undefined); }, [query, scope, list, filters, source]);
   useEffect(() => {
     if (initial || personal) { setLoading(false); fail(''); return; }
     const controller = new AbortController();
@@ -129,15 +131,17 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     const timer = setTimeout(() => {
       const load = async (): Promise<CatalogPage> => {
         if (profileFeed && discover && page === 1) {
-          const rows = await api<RankedShelf[]>('/catalog/discover' + qs({ ...access(who), kind }), { signal, timeout: 8500 })
+          const rows = await api<(RankedShelf & { cursor?: string })[]>('/catalog/discover' + qs({ ...access(who), kind }), { signal, timeout: 8500 })
             .catch(() => null);
           if (signal.aborted) throw signal.reason;
           if (Array.isArray(rows) && rows[0]?.items.length) {
             const rotated = rotateSuggestions(scope, rows);
             setRanked(rotated);
+            setContinuation(rows[0].cursor ? { cursor: rows[0].cursor, step: 1 } : undefined);
             return { items: rotated[0].items, pages: 1 };
           }
           setRanked([]);
+          setContinuation(undefined);
         }
         return api<CatalogPage>('/catalog' + qs({ ...access(who), kind, page, list: list === 'discover' ? source : list, q: query,
           genre: filters.genre, year: filters.year, rating: filters.rating, language: filters.language, limited: filters.limited ? 1 : undefined }), { signal, timeout: 15000 });
@@ -190,6 +194,19 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const decisions = { saved, onListChange, startStream, who, refreshJobs, onAuthError };
   if (initial) return selected ? <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close}
     open={open} library={byId} status={status} statusError={statusError} {...decisions} /> : null;
+  const loadMoreRows = async () => {
+    const batch = await api<{ rows: RankedShelf[]; more: boolean }>('/catalog/discover/more' +
+      qs({ ...access(who), kind, ...continuation }), { timeout: 20000 }).catch(error => {
+        onAuthError(error);
+        if (error.status === 410) refresh(n => n + 1);
+        throw error;
+      });
+    const additions = rotateSuggestions(scope, batch.rows);
+    setRanked(current => current === ranked ? [...current, ...additions] : current);
+    setContinuation(current => current && current === continuation
+      ? batch.more ? { cursor: current.cursor, step: current.step + 1 } : undefined : current);
+    return !!additions.length;
+  };
   const retryPage = error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>;
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
@@ -250,8 +267,11 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     {page === 1 && retryPage}
     </div>
     {discover && continuing.length > 0 && <Row scope={'discover-' + kind} row={{ title: 'Continue Watching', items: continuing }} open={open} />}
-    {shelves && ranked.length > 0 && ranked.map(row =>
-      <CatalogRail key={kind + row.key} title={row.title} scope={kind} items={row.items} select={select} library={byId} />)}
+    {shelves && ranked.map((row, index) => <HomeRow key={kind + row.key} defer={index >= 8}>{near =>
+      <CatalogRail title={row.title} scope={kind} items={row.items} select={select} library={byId} near={near} />
+    }</HomeRow>)}
+    {shelves && continuation && <MoreHomeRows key={continuation.cursor + ':' + ranked.length}
+      blocked={loading || !!selected || transfers} load={loadMoreRows} />}
     {shelves && !ranked.length && result && <>
       <CatalogRail title="Trending this week" scope={kind} items={result.items} select={select} library={byId}
         more={!loading && !error && page < result.pages ? () => setPage(p => p + 1) : undefined} />
@@ -584,7 +604,8 @@ function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i
   </button>;
 }
 
-function CatalogRail({ title, items, select, scope, library, more }: {
+function CatalogRail({ title, items, select, scope, library, more, near = true }: {
+  near?: boolean;
   more?: () => void;
   title: string; items: Card[]; select: (i: Card) => void; scope: string; library: Map<string, RemoteItem>;
 }) {
@@ -593,7 +614,8 @@ function CatalogRail({ title, items, select, scope, library, more }: {
     {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} className={width} aria-hidden>
       <div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
     {items.map(i => <div key={i.id} className={width}>
-      <Tile item={i} local={library.has(i.kind + ':' + i.id)} select={select} />
+      {near ? <Tile item={i} local={library.has(i.kind + ':' + i.id)} select={select} /> :
+        <div aria-hidden className="pb-[2.625rem] lg:pb-0"><div className="aspect-video rounded-md bg-white/5" /></div>}
     </div>)}
     {more && <button className="nf-btn-info my-auto shrink-0" onClick={more}>More trending titles <ChevronRight size={16} /></button>}
   </Shelf>;
