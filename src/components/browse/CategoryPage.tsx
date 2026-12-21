@@ -1,3 +1,4 @@
+import { useRatingPages } from '../../hooks/useRatingPages';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import type { DiscoveryShelf } from '../../hooks/useDiscovery';
@@ -83,6 +84,8 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
       if (pending.current === job) { pending.current = undefined; setLoading(false); }
     }
   };
+  const moreRatings = useRatingPages(rating ? JSON.stringify([shelf.key, query, genre, year, rating]) : '',
+    result.page, items.length, !loading && !error && !blocked && result.more && result.page > 0, load);
   const auto = !filtered && sort === 'recommended' && emptyPages < 3 && typeof IntersectionObserver !== 'undefined';
   useEffect(() => {
     if (loading || error || blocked || !result.more) return;
@@ -121,7 +124,7 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
     {result.more && <div ref={sentinel} className="flex min-h-24 items-center justify-center gap-3">
       {loading ? <LoadingState inline label="Loading titles…" /> : <>
         {error && <p role="alert" className="text-sm text-nf-secondary">{error}</p>}
-        {(!auto || error) && <button className="nf-btn-ghost" onClick={() => void load()}>
+        {(!auto || error) && <button className="nf-btn-ghost" onClick={rating && !error ? moreRatings : load}>
           {error ? <><RefreshCw className="h-4 w-4" />Retry</> : 'Load more titles'}
         </button>}
       </>}

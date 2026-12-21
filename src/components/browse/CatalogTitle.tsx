@@ -35,6 +35,8 @@ import Artwork from '../common/Artwork';
 import BackdropFade from '../common/BackdropFade';
 import CriticScores from '../common/CriticScores';
 import ImdbRating from '../common/ImdbRating';
+import RatingLink from '../common/RatingLink';
+import { ratingUrl } from '../../lib/ratingLinks';
 import MaturityRating from '../common/MaturityRating';
 import { formatRuntime } from '../../store/selectors';
 import useCatalogRatings from '../../hooks/useCatalogRatings';
@@ -434,8 +436,9 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-h-6">
             {selected && <span className="text-xs font-semibold uppercase tracking-wide text-nf-muted">Series</span>}
             <ImdbRating rating={imdbRating} votes={imdbVotes} imdbId={detail?.imdbId} showVotes size="md" />
-            {imdbRating == null && tmdbRating > 0 && <span className="inline-flex items-center gap-1.5"><Star className="h-3.5 w-3.5 fill-current text-amber-300" />{tmdbRating.toFixed(1)}<span className="text-xs text-nf-muted">TMDB</span></span>}
-            <CriticScores rt={rtScore ?? publicScores?.rt ?? null} metacritic={metacritic ?? publicScores?.metacritic ?? null} letterboxd={publicScores?.letterboxd} size="md" />
+            {imdbRating == null && tmdbRating > 0 && <RatingLink site="TMDB" title={`TMDB: ${tmdbRating.toFixed(1)}/10`}
+              href={ratingUrl('tmdb', { ...item, tmdbId: item.id })} className="inline-flex items-center gap-1.5"><Star className="h-3.5 w-3.5 fill-current text-amber-300" />{tmdbRating.toFixed(1)}<span className="text-xs text-nf-muted">TMDB</span></RatingLink>}
+            <CriticScores item={{ ...item, tmdbId: item.id }} ids={publicScores} rt={rtScore ?? publicScores?.rt ?? null} metacritic={metacritic ?? publicScores?.metacritic ?? null} letterboxd={publicScores?.letterboxd} size="md" />
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm font-medium text-nf-secondary">
             {selected ? <span>{[selection, date(selected.air_date), selected.runtime ? formatRuntime(selected.runtime) : null].filter(Boolean).join(' · ')}</span>

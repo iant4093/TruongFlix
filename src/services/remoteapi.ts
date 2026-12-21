@@ -491,6 +491,7 @@ function lite(i: MediaItem, extra: Partial<RemoteItem> = {}): RemoteItem {
     backdrop: i.backdrop,
     logo: i.logo,
     certification: i.certification,
+    imdbId: i.imdbId,
     imdbRating: i.imdbRating,
     rtScore: i.rtScore,
     metacritic: i.metacritic,
@@ -1366,10 +1367,10 @@ export async function route(caller: Caller, method: string, path: string, query:
     const [scores, imdb] = await Promise.all([
       lookupPublicScores(kind, id),
       settings.imdb_enabled && query.imdb === '1'
-        ? getImdbId(kind, id).then(key => key ? cachedTitleRating(key) : null).catch(() => null)
+        ? getImdbId(kind, id).then(async key => key ? { id: key, score: await cachedTitleRating(key) } : null).catch(() => null)
         : null,
     ]);
-    return { ...scores, imdb: imdb?.rating ?? null };
+    return { ...scores, imdb: imdb?.score?.rating ?? null, imdbId: imdb?.id };
   }
   if (method === 'GET' && path === '/library') return library(p());
   if (method === 'GET' && path === '/title') return title(p(), query.item);

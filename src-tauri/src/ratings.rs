@@ -1,12 +1,16 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
+use std::{io::Read, time::Duration};
 
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Scores {
     rt: Option<u8>,
     metacritic: Option<u8>,
     letterboxd: Option<f64>,
+    rt_slug: Option<String>,
+    metacritic_slug: Option<String>,
+    letterboxd_slug: Option<String>,
 }
 
 fn claim(statement: &Value) -> Option<&str> {
@@ -118,23 +122,68 @@ async fn film_rating(client: &reqwest::Client, slug: Option<&str>, tmdb: u32) ->
     aggregate(&html, "Movie", 5.0).filter(|n| *n > 0.0)
 }
 
+const MAX_BODY: usize = 3_000_000;
+
+// Limit both the wire response and the decoded document. Keep compression
+// local to ratings requests, without changing media streams or downloads.
+fn decode_gzip(buf: &[u8]) -> Option<Vec<u8>> {
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(buf)
+        .take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut decoded)
+        .ok()?;
+    (decoded.len() <= MAX_BODY).then_some(decoded)
+}
+
 async fn read(client: &reqwest::Client, url: String) -> Option<Vec<u8>> {
-    let mut res = client.get(url).send().await.ok()?;
+    let mut res = client
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .send()
+        .await
+        .ok()?;
+    let compressed = res
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|v| v == "gzip");
     if !res.status().is_success() {
         return None;
     }
     let mut buf = Vec::new();
     while let Some(chunk) = res.chunk().await.ok()? {
-        if buf.len() + chunk.len() > 3_000_000 {
+        if buf.len() + chunk.len() > MAX_BODY {
             return None;
         }
         buf.extend_from_slice(&chunk);
     }
-    Some(buf)
+    if compressed {
+        decode_gzip(&buf)
+    } else {
+        Some(buf)
+    }
+}
+
+// Keep identifiers separate from the score. Wikidata often has both, so
+// a clickable badge doesn't have to wait for a second visit to that site.
+fn title_scores(claims: &Value, movie: bool) -> Scores {
+    let mut scores = parse_claims(claims);
+    scores.rt_slug =
+        identifier(claims, "P1258", if movie { "m/" } else { "tv/" }).map(str::to_owned);
+    scores.metacritic_slug =
+        identifier(claims, "P1712", if movie { "movie/" } else { "tv/" }).map(str::to_owned);
+    if movie {
+        scores.letterboxd_slug = identifier(claims, "P6127", "").map(str::to_owned);
+    }
+    scores
 }
 
 #[tauri::command]
-pub async fn public_scores(entity: String, movie: bool, tmdb: u32) -> Option<Scores> {
+pub async fn public_scores(
+    entity: String,
+    movie: bool,
+    tmdb: u32,
+    only: Option<Vec<String>>,
+) -> Option<Scores> {
     if !(2..=14).contains(&entity.len())
         || !entity.starts_with('Q')
         || !entity[1..].bytes().all(|b| b.is_ascii_digit())
@@ -164,19 +213,30 @@ pub async fn public_scores(entity: String, movie: bool, tmdb: u32) -> Option<Sco
     if !claims.is_object() {
         return None;
     }
-    let mut scores = parse_claims(claims);
+    let mut scores = title_scores(claims, movie);
+    let requested = |source: &str| {
+        only.as_ref()
+            .is_none_or(|sites| sites.iter().any(|s| s == source))
+    };
     let (media, rt_prefix, mc_prefix) = if movie {
         ("Movie", "m/", "movie/")
     } else {
         ("TVSeries", "tv/", "tv/")
     };
-    let rt = identifier(claims, "P1258", rt_prefix)
-        .filter(|_| scores.rt.is_none())
+    let rt = scores
+        .rt_slug
+        .as_deref()
+        .filter(|_| scores.rt.is_none() && requested("rt"))
         .map(|slug| format!("https://www.rottentomatoes.com/{rt_prefix}{slug}"));
-    let mc = identifier(claims, "P1712", mc_prefix)
-        .filter(|_| scores.metacritic.is_none())
+    let mc = scores
+        .metacritic_slug
+        .as_deref()
+        .filter(|_| scores.metacritic.is_none() && requested("metacritic"))
         .map(|slug| format!("https://www.metacritic.com/{mc_prefix}{slug}/"));
-    let lb = identifier(claims, "P6127", "").filter(|_| movie);
+    let lb = scores
+        .letterboxd_slug
+        .as_deref()
+        .filter(|_| requested("letterboxd"));
     let (tomatoes, meta, film) = tokio::join!(
         critic(client, rt, media),
         critic(client, mc, media),
@@ -215,6 +275,41 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn exposes_matching_title_slugs_even_for_scores_already_in_wikidata() {
+        let claims = serde_json::json!({
+          "P444":[{"mainsnak":{"datavalue":{"value":"87%"}},"qualifiers":{"P447":[{"datavalue":{"value":{"id":"Q105584"}}}]}}],
+          "P1258":[{"mainsnak":{"datavalue":{"value":"m/the_film_2023"}}}],
+          "P1712":[{"mainsnak":{"datavalue":{"value":"movie/the-film"}}}],
+          "P6127":[{"mainsnak":{"datavalue":{"value":"the-film-2023"}}}]
+        });
+        let scores = serde_json::to_value(title_scores(&claims, true)).unwrap();
+        assert_eq!(scores["rt"], 87);
+        assert_eq!(scores["rtSlug"], "the_film_2023");
+        assert_eq!(scores["metacriticSlug"], "the-film");
+        assert_eq!(scores["letterboxdSlug"], "the-film-2023");
+        let tv = title_scores(&claims, false);
+        assert!(
+            tv.rt_slug.is_none() && tv.metacritic_slug.is_none() && tv.letterboxd_slug.is_none()
+        );
+    }
+
+    #[test]
+    fn decodes_compressed_scores_with_a_hard_size_limit() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        for size in [200, MAX_BODY + 1] {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&vec![b'x'; size]).unwrap();
+            let bytes = encoder.finish().unwrap();
+            assert_eq!(
+                decode_gzip(&bytes).map(|d| d.len()),
+                (size <= MAX_BODY).then_some(size)
+            );
+        }
+        assert!(decode_gzip(b"invalid").is_none());
     }
 
     #[test]

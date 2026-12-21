@@ -76,7 +76,7 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
         <p className="text-shadow line-clamp-1 border-l-4 border-nf-red pl-2.5 text-sm font-semibold lg:text-base">{slide.reason}</p>
         <Headline slide={slide} who={who} />
         <div className="text-shadow flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm font-semibold">
-          <RemoteScores who={who} kind={title.kind} id={title.id} item={local} />
+          <RemoteScores who={who} title={title.title} kind={title.kind} id={title.id} item={local} />
           {title.year && <span>{title.year}</span>}
           {local && <span>{runtimeLabel(local)}</span>}
           {local?.badges?.slice(0, 2).map(b =>

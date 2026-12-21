@@ -1,3 +1,4 @@
+import { useRatingPages } from '../hooks/useRatingPages';
 import { CheckNotice } from '../components/common/AutoChecks';
 import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
 import { SuggestionVisibility, useHomeObserver, useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
@@ -58,7 +59,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const [source, setSource] = useState<CatalogList>('discover');
   const [filters, filter] = useState<CatalogFilters>({});
   const [page, setPage] = useState(1);
-  const [result, setResult] = useState<CatalogPage>();
+  const [result, setResult] = useState<CatalogPage & { page: number; scope: string }>();
   const [selected, select] = useState<SearchResult | undefined>(initial);
   const close = () => { select(undefined); dismiss?.(); };
   useBackToClose(!!selected && !initial, close);
@@ -80,6 +81,10 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const rated = ratings?.rows?.filter(r => r.item.kind === kind);
   const profileFeed = !!saved;
   const scope = homeScope(who.id, kind, who.profile?.generation);
+  const filterScope = JSON.stringify([scope, list, source, query, filters]);
+  const moreRatings = useRatingPages(filters.rating && !discover && !personal ? filterScope : '', page,
+    result?.items.length ?? 0, !initial && !selected && !loading && !error && result?.scope === filterScope &&
+      result.page === page && page < result.pages, () => setPage(page + 1));
   const observe = useHomeObserver(discover && !selected && !initial && ranked.length ? scope : null);
   const first = discover ? result?.items[0] as Card | undefined : undefined;
   const featured = useMemo(() => {
@@ -141,15 +146,15 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
         .then(data => {
           if (signal.aborted) return;
           setResult(prev => {
-            if (!prev || page === 1) return data;
+            if (!prev || page === 1) return { ...data, page, scope: filterScope };
             const ids = new Set(prev.items.map(i => i.id));
-            return { ...data, items: [...prev.items, ...data.items.filter(i => !ids.has(i.id))] };
+            return { ...data, page, scope: filterScope, items: [...prev.items, ...data.items.filter(i => !ids.has(i.id))] };
           });
         }).catch(e => { if (!signal.aborted) { fail(errorMessage(e)); onAuthError(e); } })
         .finally(() => { if (!signal.aborted) setLoading(false); });
-    }, query ? 330 : 0);
+    }, query && page === 1 ? 330 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [who, query, page, list, kind, filters, source, retry, onAuthError, discover, personal, profileFeed, revision, scope]);
+  }, [who, query, page, list, kind, filters, source, retry, onAuthError, discover, personal, profileFeed, revision, scope, filterScope]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -250,7 +255,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     {personal && (ratings?.error ? <button className="nf-btn-ghost" onClick={ratings.retry}>Retry loading ratings</button> :
       !rated?.length && <p className="text-white/60">{rated ? 'Discover learns from what you watch. Any ratings you add will appear here.' : 'Loading ratings…'}</p>)}
     {!personal && !loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
-    {!shelves && !loading && !error && result && page < result.pages && <button className={chip(false)} onClick={() => setPage(p => p + 1)}>Show more</button>}
+    {!shelves && !loading && !error && result && page < result.pages && <button className={chip(false)} onClick={moreRatings}>Show more</button>}
     </div>
     </SuggestionVisibility.Provider>
     {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
@@ -445,7 +450,7 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
         {rows.length > 0 && <TransferList rows={rows} library={library} fallback={item} open={key => { close(); open(key); }} />}
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <RemoteScores who={who} kind={item.kind} id={item.id} />
+        <RemoteScores who={who} title={item.title} kind={item.kind} id={item.id} />
         <p className="text-sm text-white/75">{[item.year, detail?.certification, detail?.runtime && detail.runtime + ' min', detail?.seasons?.length && detail.seasons.length + (detail.seasons.length === 1 ? ' season' : ' seasons')].filter(Boolean).join(' · ')}</p>
       </div>
       <div className="grid gap-4 md:grid-cols-[1.6fr_1fr] md:gap-8">

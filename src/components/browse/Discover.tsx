@@ -4,6 +4,7 @@ import { ListSections } from '../common/Following';
 import { localFollowing, asSearch } from '../../services/automation';
 import type { TorrentMode } from '../../types/media';
 import { titleMatches } from '../../lib/titleMatches';
+import { useRatingPages } from '../../hooks/useRatingPages';
 import { useScoreFilter } from '../../hooks/usePublicScores';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -161,10 +162,11 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
     (item.poster || item.backdrop) && item.title.trim() && item.title !== 'Untitled' && item.year), [feed.items, searching]);
   const [score, setScore] = useSectionState('criticFilter', '');
   const scoring = settings.public_scores && view === 'explore' && !!score;
-  const { matches: scored, checking, missing } = useScoreFilter(explore, scoring ? score : '');
+  const ratingFilter = view === 'explore' && (scoring || !!filters.rating);
+  const { matches: scored, checking, missing, checked } = useScoreFilter(explore, scoring ? score : '', ownedByTmdb, feed.stale || !!selected || sourceOpen);
   const [expandedSearch, expandSearch] = useState('');
   const ranked = view === 'explore' && searching && !feed.stale ? titleMatches(query, scored) : null;
-  const collapsed = !!ranked?.other.length && expandedSearch !== normalizedQuery;
+  const collapsed = !ratingFilter && !!ranked?.other.length && expandedSearch !== normalizedQuery;
   const results = ranked?.best ? [ranked.best, ...ranked.related, ...(collapsed ? [] : ranked.other)] : scored;
   const matches = (title: string) => title.toLocaleLowerCase().includes(normalizedQuery);
   const saved = (savedTitles ?? []).filter(i => matches(i.title) && (listFilter === 'all' || listFilter === i.kind ||
@@ -176,6 +178,14 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const loading = ratings ? false : savedOnly ? savedTitles === null && !savedError : home ? discovery.loading : feed.loading;
   const stale = !home && !collection && feed.stale;
   const error = ratings ? ratingsError : savedOnly ? savedError : home ? discovery.failed ? 'Could not refresh recommendations.' : '' : feed.error;
+  // Start the next page while the last few checks finish if even all
+  // positive answers would leave the grid sparse. The same four lanes
+  // resume outstanding lookups first.
+  const pendingRatings = scoring ? explore.length - checked : 0;
+  const moreRatings = useRatingPages(ratingFilter ? feed.scope + ':' + score : '', feed.page, scored.length,
+    !stale && !loading && !error && !selected && !sourceOpen && feed.page > 0 && feed.page < feed.pages &&
+      (!checking || (pendingRatings <= 3 && scored.length + pendingRatings < 12)),
+    feed.loadMore);
   useEffect(() => { setSelected(null); }, [kind, list, query, view]);
   useEffect(() => {
     if (!browseEntry || browseEntry.item.kind !== kind) return;
@@ -255,7 +265,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
         {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList}
           score={settings.public_scores ? score : undefined} setScore={setScore} />}
         {scoring && (checking || missing > 0) && <p className="mb-4 text-sm text-nf-secondary" role="status">
-          {checking ? 'Checking ratings…' : `${missing} with no available score`}
+          {checking ? `Checking ratings… ${checked} of ${explore.length} checked · ${scored.length} matched` : `${missing} with no available score`}
         </p>}
         {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
         {firstLoad
@@ -291,13 +301,13 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
           {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
           {ratings && !normalizedQuery ? 'Discover learns from what you watch. Any ratings you add will appear here.' : savedOnly && !normalizedQuery ? 'Save a title from Home or Library to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
         </div>}
-        {!!ranked?.other.length && <button className="nf-btn-ghost mx-auto my-6 flex" aria-expanded={!collapsed}
+        {!ratingFilter && !!ranked?.other.length && <button className="nf-btn-ghost mx-auto my-6 flex" aria-expanded={!collapsed}
           onClick={() => expandSearch(collapsed ? normalizedQuery : '')}>
           {collapsed ? 'Show other results' : 'Hide other results'}
         </button>}
         {!collapsed && !home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
           scoring || feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
-            ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" disabled={checking} onClick={feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
+            ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" onClick={ratingFilter ? moreRatings : feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
             : <div ref={sentinel} aria-hidden="true" className="h-1" />
         )}
       </motion.div>

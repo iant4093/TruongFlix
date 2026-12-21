@@ -176,7 +176,7 @@ it('fills category rows across pages, skips a duplicate page and releases the fi
   expect(Observer.all.some(o => o.connected)).toBe(false);
 });
 
-it('filters Explore by Letterboxd without paging through the catalog or treating absent scores as matches', async () => {
+it('caps sparse rating searches at three pages and skips repeated lookups for unavailable scores', async () => {
   const { invoke } = await import('@tauri-apps/api/core');
   const { getWikidataId } = await import('../src/services/tmdb');
   vi.mocked(getWikidataId).mockImplementation(async (_, id) => 'Q' + id);
@@ -190,11 +190,16 @@ it('filters Explore by Letterboxd without paging through the catalog or treating
   fireEvent.click(screen.getByRole('button', { name: 'Letterboxd ≥ 4 ★' }));
   fireEvent.click(screen.getByRole('button', { name: 'Rotten Tomatoes ≥ 75%' }));
   fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(3));
   await screen.findByText('1 with no available score');
+  expect(getWikidataId).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole('button', { name: 'Remove Rotten Tomatoes ≥ 75%' }));
   expect(screen.queryByRole('button', { name: 'View Title 754' })).toBeNull();
   expect(screen.getByRole('button', { name: 'View Title 753' })).toBeTruthy();
-  expect(getCatalog).toHaveBeenCalledTimes(1);
+  expect(getCatalog).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(6));
+  expect(getWikidataId).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
   expect(screen.getByRole('button', { name: 'View Title 754' })).toBeTruthy();
 });
@@ -219,4 +224,51 @@ it('shares hover and detail requests and keeps good ratings through a failed ref
   await act(async () => { render(<Badge />); });
   expect(invoke).toHaveBeenCalledTimes(2);
   expect(screen.getByText('4.1')).toBeTruthy();
+});
+
+it('shows library scores immediately, searches beyond weak pages and only fetches the missing source', async () => {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { getWikidataId } = await import('../src/services/tmdb');
+  vi.mocked(getCatalog).mockImplementation(async (_kind, _list, page = 1) =>
+    ({ items: page === 1 ? [title(8010), title(8011), title(8012)] : [title(8011 + page)], pages: 3 }));
+  useLibraryStore.setState({ items: [{ ...title(8010), tmdbId: 8010, rtScore: 94 },
+    { ...title(8011), tmdbId: 8011, rtScore: 0 }] as never });
+  vi.mocked(getWikidataId).mockImplementation(async (_, id) => 'Q' + id);
+  let finish!: (value: { rt: number }) => void;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd !== 'public_scores') return;
+    const id = (args as { tmdb: number }).tmdb;
+    if (id === 8012) return new Promise(resolve => { finish = resolve; });
+    return { rt: id === 8013 ? 93 : 46 };
+  });
+  render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  await screen.findByRole('button', { name: 'View Title 8012' });
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rotten Tomatoes ≥ 90%' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  expect(screen.getByRole('button', { name: 'View Title 8010' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'View Title 8011' })).toBeNull();
+  await screen.findByText(/2 of 3 checked/);
+  await act(async () => finish({ rt: 60 }));
+  await screen.findByRole('button', { name: 'View Title 8013' });
+  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(screen.queryByText(/Checking ratings/)).toBeNull());
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'public_scores').map(([, args]) => args)).toEqual(
+    [8012, 8013, 8014].map(tmdb => ({ movie: true, tmdb, entity: 'Q' + tmdb, only: ['rt'] })));
+});
+
+it('does not let a partial filter lookup suppress other scores when opening a title', async () => {
+  const { lookupPublicScores } = await import('../src/hooks/usePublicScores');
+  const { getWikidataId } = await import('../src/services/tmdb');
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(getWikidataId).mockResolvedValue('Q4200');
+  vi.mocked(invoke).mockResolvedValueOnce({ rt: 90, rtSlug: 'my_movie' })
+    .mockResolvedValueOnce({ metacritic: 73, letterboxd: 3.8, rtSlug: 'https://other.test/', metacriticSlug: 'my-movie' });
+  const first = lookupPublicScores('movie', 4200, ['rt']);
+  const all = lookupPublicScores('movie', 4200);
+  expect(await first).toMatchObject({ rt: 90 });
+  expect(await all).toMatchObject({ rt: 90, rtSlug: 'my_movie', metacritic: 73, metacriticSlug: 'my-movie', letterboxd: 3.8 });
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith('public_scores', expect.objectContaining({ only: ['metacritic', 'letterboxd'] }));
 });

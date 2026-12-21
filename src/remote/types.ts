@@ -24,6 +24,7 @@ export interface RemoteItem {
   backdrop: string | null;
   logo: string | null;
   certification: string | null;
+  imdbId?: string | null;
   imdbRating: number | null;
   rtScore?: number | null;
   metacritic?: number | null;
