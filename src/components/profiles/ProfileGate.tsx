@@ -1,3 +1,4 @@
+import { clearHomeRotation } from '../../services/discovery/rotation';
 import ProfileForm from './ProfileForm';
 import Dialog from '../common/Dialog';
 import { useRef, useState } from 'react';
@@ -195,6 +196,7 @@ function ProfileEditor({ profile, onDone, canDelete, onDirty }: { profile: Profi
     await db.deleteProfile(profile.id);
     removeProfileImports(profile.id);
     try {
+      clearHomeRotation(localStorage, profile.id);
       localStorage.removeItem('music:saved-albums:' + profile.id);
       localStorage.removeItem('music:hidden-artists:' + profile.id);
     } catch { /* Window storage may be disabled. */ }

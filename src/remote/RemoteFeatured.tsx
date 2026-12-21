@@ -1,3 +1,4 @@
+import { useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
 import { useEffect, useRef, useState } from 'react';
 import { Info, Play } from 'lucide-react';
 import FeaturedControls from '../components/home/FeaturedControls';
@@ -60,6 +61,7 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
     }, 12000);
     return () => clearInterval(timer);
   }, [watching, rotating, blocked, count]);
+  useSuggestionVisibility(root, slides[index % count]?.title.id ?? 0);
   if (!count) return null;
   const slide = slides[index % count];
   const { title, local } = slide;

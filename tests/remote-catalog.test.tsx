@@ -1,3 +1,4 @@
+import { homeScope, rememberShown } from '../src/services/discovery/rotation';
 import Navigation from '../src/components/layout/Navigation';
 import { useState } from 'react';
 import Library, { defaultView } from '../src/remote/RemoteLibrary';
@@ -204,4 +205,32 @@ it('switches media scopes without carrying the old Movies highlight over to Libr
   expect(props.setView).toHaveBeenCalledWith('music');
   rerender(<Navigation {...props} view="mylist" />);
   expect(screen.queryByText('Movies')).toBeNull();
+});
+
+it('rotates browser picks and their explanations locally without sending impression data to the server', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const scope = homeScope(8, 'movie', 'generation-8');
+  try {
+    vi.setSystemTime(new Date(2026, 11, 10));
+    rememberShown(scope, [30]);
+    vi.setSystemTime(new Date(2026, 11, 11));
+    const requests: string[] = [];
+    vi.mocked(api).mockImplementation(async (path) => {
+      requests.push(path);
+      if (path.startsWith('/catalog/discover')) return [{ key: 'picks', title: 'Picks',
+        reasons: { 30: 'Previous suggestion', 31: 'A fresh suggestion' },
+        items: [30, 31].map(id => ({ id, title: 'Movie ' + id, kind: 'movie', backdrop: '/backdrop', logo: '/logo', year: 2025 })) }];
+      return {};
+    });
+    const who = { id: 8, profile: { generation: 'generation-8' } };
+    render(<RemoteCatalog who={who} library={[]} open={vi.fn()} play={vi.fn()} saved={{ items: [], toggle: vi.fn(), error: false, changed: vi.fn(), retry: vi.fn() }} onAuthError={vi.fn()} />);
+    const hero = await screen.findByRole('region', { name: 'Featured titles' });
+    expect(within(hero).getByText('A fresh suggestion')).toBeTruthy();
+    expect(requests.filter(s => s.startsWith('/catalog/discover'))).toEqual(['/catalog/discover?profile=8&kind=movie']);
+    expect(screen.getByRole('button', { name: 'Movie 30' })).toBeTruthy();
+  } finally {
+    localStorage.removeItem(scope);
+    vi.useRealTimers();
+  }
 });

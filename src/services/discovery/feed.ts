@@ -32,12 +32,21 @@ function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
   }
   list('trending', 'Trending This Week');
   if (!movie) list('new', 'Airing This Week');
-  const { anchors, genres, people, confidence } = interests(kind, seeds);
-  const first = anchors[0];
-  // Keep the second row for another interest, not a second anchor from the
-  // same genre. A thin history only gets one related row.
-  const other = first && confidence >= 1 / 3 && anchors.find(s => s.item.genres?.length &&
-    !s.item.genres.some(g => first.item.genres?.includes(g)));
+  const { anchors, genres, groups, people, confidence } = interests(kind, seeds);
+  const day = Math.floor(Date.parse(localDateKey()) / 86400000);
+  // Rotate established interests within the same two source requests. Two
+  // distinct tastes can still share broad tags like Drama.
+  const offset = groups.length ? day % groups.length : 0;
+  const rotation = [...groups.slice(offset), ...groups.slice(0, offset)];
+  const first = (rotation.length && anchors.find(s => s.item.genres?.includes(rotation[0]))) || anchors[0];
+  let other: Seed | undefined;
+  for (const genre of rotation.slice(1)) {
+    other = anchors.find(s => s !== first && s.item.genres?.includes(genre) && !s.item.genres.includes(rotation[0]));
+    if (other) break;
+  }
+  if (!other && first && confidence >= 1 / 3) {
+    other = anchors.find(s => s.item.genres?.length && !s.item.genres.some(g => first.item.genres?.includes(g)));
+  }
   for (const seed of [first, other]) {
     if (seed) jobs.push({ source: 'related', title: 'Because you ' + seed.reason + ' ' + seed.item.title,
       param: String(seed.item.id) });
@@ -45,10 +54,9 @@ function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
   list('top', 'Top Rated');
   jobs.push({ source: 'gems', title: 'Hidden Gems' });
   list('popular', movie ? 'Popular Movies' : 'Popular Series');
-  const favorite = genres.repeated.find(g => Object.hasOwn(genreIds[kind], g));
+  const favorite = [...rotation, ...genres.repeated].find(g => Object.hasOwn(genreIds[kind], g));
   if (favorite) jobs.push({ source: 'genre', title: favorite + ' Favorites', param: favorite });
-  const day = Math.floor(Date.parse(localDateKey()) / 86400000);
-  const explore = spotlight(kind, day, genres.totals);
+  const explore = spotlight(kind, day, genres.totals, favorite);
   if (explore) jobs.push({ source: 'genre', title: 'Spotlight on ' + explore, param: explore });
   const person = people.repeated[0];
   if (person) jobs.push({ source: 'person', title: 'More from ' + person, param: person });

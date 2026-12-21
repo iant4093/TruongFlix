@@ -61,7 +61,7 @@ function embeddings(items: SearchResult[]) {
 export const LABEL_WEIGHT = 0.65;
 export interface Example { item: SearchResult; weight: number }
 
-export function fitTaste(examples: Example[], candidates: SearchResult[]) {
+export function fitTaste(examples: Example[], candidates: SearchResult[], groups: string[] = []) {
   const corpus = [...examples.map(e => e.item), ...candidates];
   const vectors = embeddings(corpus);
   const mean = new Float32Array(DIM);
@@ -75,6 +75,15 @@ export function fitTaste(examples: Example[], candidates: SearchResult[]) {
   ]);
   for (const [i, e] of examples.entries()) add(mean, vectors[i], e.weight);
   normalize(mean);
+  // Reuse the same 96-dimensional embeddings. A smaller recurring interest
+  // can match a plot even if it barely moves the overall profile average.
+  const centers = groups.map(genre => {
+    const center = new Float32Array(DIM);
+    for (const [i, e] of examples.entries()) {
+      if (e.weight >= LABEL_WEIGHT && e.item.genres?.includes(genre)) add(center, vectors[i], e.weight);
+    }
+    return { genre, center: normalize(center) };
+  });
 
   // Fit a regularized logistic classifier once there is evidence on both sides.
   // Saves alone shouldn't be treated as completed plays or negative examples.
@@ -101,7 +110,14 @@ export function fitTaste(examples: Example[], candidates: SearchResult[]) {
     learned,
     score: (index: number) => {
       const i = examples.length + index;
-      return 0.32 * dot(mean, vectors[i]) + (learned ? 0.27 * Math.tanh(logit(i)) : 0);
+      const overall = dot(mean, vectors[i]);
+      const baseline = Math.max(0, overall);
+      let best = baseline;
+      for (const { genre, center } of centers) {
+        if (candidates[index].genres?.includes(genre)) best = Math.max(best, dot(center, vectors[i]));
+      }
+      const similarity = overall + 0.5 * (best - baseline);
+      return 0.32 * similarity + (learned ? 0.27 * Math.tanh(logit(i)) : 0);
     },
   };
 }

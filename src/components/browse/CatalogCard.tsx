@@ -1,3 +1,4 @@
+import { useSuggestionVisibility } from '../../hooks/useSuggestionVisibility';
 import { canDownload } from '../../lib/downloadAccess';
 import { localDateKey } from '../../services/airdates';
 import { usePublicScores, warmScores } from '../../hooks/usePublicScores';
@@ -52,6 +53,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
     // Share the detail request with both the preview and a subsequent click.
     void getCatalogDetail(item).catch(() => {});
   });
+  useSuggestionVisibility(intent.ref, item.id);
   const logo = useCatalogLogo(item, owned?.logo, intent.ref);
   const [failed, setFailed] = useState<string[]>([]);
   const image = [resize(owned?.backdrop, 'w780'), resize(item.backdrop, 'w780'), item.poster]

@@ -1,4 +1,5 @@
 import { timeoutSignal } from '../lib/timeout';
+import { clearHomeRotation } from '../services/discovery/rotation';
 
 /** Tiny client for the TruongFlix media server's `/api`. */
 
@@ -20,7 +21,13 @@ export class ApiStatusError extends Error {
 }
 
 export const getToken = () => localStorage.getItem(TOKEN) ?? '';
-export const setToken = (t: string) => (t ? localStorage.setItem(TOKEN, t) : localStorage.removeItem(TOKEN));
+export function setToken(t: string) {
+  if (t) localStorage.setItem(TOKEN, t);
+  else {
+    localStorage.removeItem(TOKEN);
+    clearHomeRotation(localStorage);
+  }
+}
 
 /** `keepalive`: the request still completes if the page is closing (saving progress on the way out). */
 /** `timeout`: give up after this many ms (default 45 s). */

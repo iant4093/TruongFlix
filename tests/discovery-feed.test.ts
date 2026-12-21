@@ -182,3 +182,28 @@ it('continues Top Picks across broad charts and related titles within the three-
   expect(tmdb.getRecommendations).toHaveBeenCalledTimes(1);
   expect(vi.mocked(tmdb.getCatalog).mock.calls.map(call => call[1]).sort()).toEqual(['popular', 'trending']);
 });
+
+it('rotates distinct interests across days without extra catalog sources or feedback', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(db.readDiscoveryCache).mockImplementation(async key => ({
+      time: Date.now(), items: key.includes(':detail:') ? [] : [film],
+    }));
+    const seeds = Array.from({ length: 8 }, (_, i) => ({
+      reason: 'watched', watched: true, weight: 0.95,
+      item: { ...film, id: i + 1, genres: ['Drama', i < 6 ? 'Crime' : 'Romance'] },
+    }));
+    const load = async (day: number) => {
+      vi.setSystemTime(new Date(2026, 11, day, 12));
+      let rows: Pool[] = [];
+      await discover(1, 'movie', seeds, () => true, data => { rows = data; });
+      const related = rows.filter(p => p.source === 'related');
+      expect(related.map(p => p.param).sort()).toEqual(['1', '7']);
+      expect(rows.filter(p => p.source === 'genre')).toHaveLength(2);
+      return rows.find(p => p.title.endsWith(' Favorites'))?.param;
+    };
+    const first = await load(14);
+    expect(await load(14)).toBe(first);
+    expect([first, await load(15)].sort()).toEqual(['Crime', 'Romance']);
+  } finally { vi.useRealTimers(); }
+});

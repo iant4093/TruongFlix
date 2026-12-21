@@ -106,8 +106,8 @@ function rankCandidates({ kind, seeds, pools, today, owned, suppressed }: RankIn
     if (seed.weight < -0.3) excluded.add(seed.item.id);
     if (seed.watched || seed.weight >= 1.3) watched.add(seed.item.id);
   }
-  const { examples, personal, confidence, negativeConfidence, genres, people, avoid } = interests(kind, seeds);
-  const favorites = new Set(genres.repeated.slice(0, 3));
+  const { examples, personal, confidence, negativeConfidence, genres, groups, people, avoid } = interests(kind, seeds);
+  const favorites = new Set(groups.length ? groups : genres.repeated.slice(0, 3));
   const sources = new Map<number, Set<string>>();
   const titles = new Map<number, SearchResult>();
   for (const pool of pools) for (const item of pool.items) {
@@ -120,7 +120,7 @@ function rankCandidates({ kind, seeds, pools, today, owned, suppressed }: RankIn
   // Credits can include undated projects with no poster. Merge all sources
   // before screening cards so a sparse credit cannot erase a complete hit.
   const candidates = [...titles.values()].filter(i => i.poster && i.year && i.title?.trim() && i.title !== 'Untitled');
-  const model = examples.length ? fitTaste(examples, candidates) : null;
+  const model = examples.length ? fitTaste(examples, candidates, groups) : null;
   const upcoming = (i: SearchResult) => !!i.releaseDate && i.releaseDate > today;
   const seen = (i: SearchResult) => known.has(keyOf(i)) || watched.has(i.id);
   const day = Math.floor(Date.parse(today) / 86400000);
@@ -142,7 +142,7 @@ function rankCandidates({ kind, seeds, pools, today, owned, suppressed }: RankIn
   const score = (item: SearchResult) => scores.get(item.id)!;
   const ranked = candidates.sort((a, b) => score(b) - score(a));
   const available = ranked.filter(item => !seen(item) && !upcoming(item));
-  return { personal, confidence, favorites, sources, available, ranked, upcoming, seen, avoid, score, day };
+  return { personal, confidence, favorites, groups, sources, available, ranked, upcoming, seen, avoid, score, day };
 }
 
 type Ranked = ReturnType<typeof rankCandidates>;
@@ -153,7 +153,7 @@ function category(key: string, scores: Ranked, pool?: Pool, used?: Set<number>) 
   const { available, ranked, upcoming, seen, favorites, avoid, confidence, score } = scores;
   const fresh = (i: SearchResult) => !used?.has(i.id);
   switch (key) {
-    case 'picks': return diversify(available.filter(i => fresh(i) && !avoid(i)), score, confidence);
+    case 'picks': return diversify(available.filter(i => fresh(i) && !avoid(i)), score, confidence, scores.groups);
     case 'different': return available.filter(i => i.genres?.length && !avoid(i) && !i.genres.some(g => favorites.has(g)));
     case 'gems': return available.filter(i => i.voteAverage >= 7 && (i.votes ?? 0) >= 40 && (i.votes ?? 0) < 1500);
     case 'explore': return ranked.filter(i => !seen(i));

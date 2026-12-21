@@ -3,7 +3,7 @@ import type { SearchResult } from '../tmdb';
 // Only rerank the visible prefix. A shared secondary genre also counts, so
 // swapping the order of the same two tags doesn't fool the diversity rule.
 // There is no quota to fill with weak matches in a narrow or offline catalog.
-export function diversify(items: SearchResult[], score: (item: SearchResult) => number, confidence: number) {
+export function diversify(items: SearchResult[], score: (item: SearchResult) => number, confidence: number, groups: string[] = []) {
   const remaining = [...items];
   const result: SearchResult[] = [];
   const counts = new Map<string, number>();
@@ -17,7 +17,10 @@ export function diversify(items: SearchResult[], score: (item: SearchResult) => 
       const item = remaining[i];
       const genres = tags(item);
       const overlap = genres.reduce((sum, g) => sum + (counts.get(g) ?? 0), 0) / genres.length;
-      const value = score(item) - penalty * overlap;
+      // Give a competitive title from another established interest a chance
+      // in the first few slots, once per interest. Never force a poor match.
+      const uncovered = groups.some(g => !counts.has(g) && genres.includes(g));
+      const value = score(item) - penalty * overlap + (uncovered ? 0.16 * confidence : 0);
       if (value > bestScore) {
         best = i;
         bestScore = value;

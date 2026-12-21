@@ -29,6 +29,30 @@ function preferences(examples: Seed[], field: 'genres' | 'people') {
   return { totals, repeated, score };
 }
 
+// Find up to three independently supported tastes. Two genres attached to
+// the same films aren't separate interests. Skip an umbrella such as Drama
+// if it would obscure two distinct groups of crime and romance titles.
+function distinctInterests(examples: Seed[], repeated: string[]) {
+  const positives = examples.filter(s => s.weight >= LABEL_WEIGHT);
+  if (positives.length < 4) return [];
+  const groups = repeated.map(genre => ({
+    genre, members: new Set(positives.filter(s => s.item.genres?.includes(genre))),
+  }));
+  const independent = (a: typeof groups[number], b: typeof groups[number]) => {
+    const smaller = Math.min(a.members.size, b.members.size);
+    let overlap = 0;
+    for (const seed of a.members) if (b.members.has(seed)) overlap++;
+    return smaller - overlap >= 2 && overlap <= smaller / 2;
+  };
+  const selected: typeof groups = [];
+  for (const group of groups) {
+    if (!selected.length && !groups.some(other => independent(group, other))) continue;
+    if (selected.every(other => independent(group, other))) selected.push(group);
+    if (selected.length === 3) break;
+  }
+  return selected.map(g => g.genre);
+}
+
 // taste() has already collapsed episodes, rewatches, saves and ratings by title.
 // Use the same evidence to select catalog sources and to rank their results.
 export function interests(kind: Kind, seeds: Seed[]) {
@@ -69,12 +93,13 @@ export function interests(kind: Kind, seeds: Seed[]) {
   }
   const genres = preferences(examples, 'genres');
   const people = preferences(examples, 'people');
+  const groups = distinctInterests(examples, genres.repeated);
   // Shrink normalized plot, cast, genre and related-title boosts together.
   // Eight independent completions give the personal signal half strength.
   const evidence = strong + hints;
   const confidence = evidence / (8 + evidence);
   return {
-    examples, anchors, genres, people, confidence, personal: strong > 0,
+    examples, anchors, genres, groups, people, confidence, personal: strong > 0,
     // A single unfinished title must not disqualify an entire genre.
     avoid: (item: SearchResult) => item.genres?.some(g => disliked.has(g)) && genres.score(item.genres) < 0,
     negativeConfidence: negative / (8 + negative),
@@ -83,9 +108,14 @@ export function interests(kind: Kind, seeds: Seed[]) {
 
 // Use one existing genre query to explore outside the profile. Keep it stable
 // all day and share the public genre cache across profiles.
-export function spotlight(kind: Kind, day: number, totals: Map<string, number>) {
+export function spotlight(kind: Kind, day: number, totals: Map<string, number>, favorite?: string) {
   const choices = ['Comedy', 'Mystery', 'Animation', 'Science Fiction', 'Documentary', 'Action & Adventure',
-    'Crime', 'Adventure', 'Drama', 'Sci-Fi & Fantasy', 'Thriller', 'Family']
-    .filter(g => Object.hasOwn(genreIds[kind], g) && !totals.has(g));
-  return choices[day % choices.length];
+    'Crime', 'Adventure', 'Drama', 'Sci-Fi & Fantasy', 'Thriller', 'Family', 'Fantasy', 'Romance', 'Action', 'Horror']
+    .filter(g => Object.hasOwn(genreIds[kind], g) && g !== favorite && (totals.get(g) ?? 0) >= 0);
+  if (!choices.length) return;
+  // Once every genre has appeared, explore less frequent interests instead
+  // of losing the spotlight for viewers with broad histories.
+  const unseen = choices.filter(g => !totals.has(g));
+  const pool = unseen.length ? unseen : choices.sort((a, b) => totals.get(a)! - totals.get(b)!).slice(0, 4);
+  return pool[day % pool.length];
 }

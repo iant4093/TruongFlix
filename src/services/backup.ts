@@ -1,3 +1,4 @@
+import { clearHomeRotation } from './discovery/rotation';
 import { invoke } from '@tauri-apps/api/core';
 import manifest from './backupManifest.json';
 
@@ -93,6 +94,7 @@ export function finishRestore(storage: Keys & Pick<Storage, 'setItem'> & Partial
       // Storage may be unavailable during startup.
     }
     if (!alreadyApplied) {
+      clearHomeRotation(storage);
       for (const key of manifest.localStorage.carry) {
         const value = restored.local?.[key];
         try {

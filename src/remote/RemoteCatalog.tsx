@@ -1,3 +1,5 @@
+import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
+import { SuggestionVisibility, useHomeObserver, useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
 import RemoteVerification from './RemoteVerification';
 import RemoteTrailer from './RemoteTrailer';
 import { BrowseTabs } from '../components/browse/BrowseNav';
@@ -27,7 +29,7 @@ import { useBackToClose } from './backStack';
 import { errorMessage } from '../lib/errors';
 
 type Card = SearchResult & { logo?: string | null };
-type Who = { id: number; key?: string };
+type Who = { id: number; key?: string; profile?: { generation?: string } };
 type Status = {
   job: {
     id: string; message: string; confirm: boolean; verification?: string; done: boolean; started?: boolean;
@@ -76,6 +78,8 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const revision = discover ? ratings?.revision : 0;
   const rated = ratings?.rows?.filter(r => r.item.kind === kind);
   const profileFeed = !!saved;
+  const scope = homeScope(who.id, kind, who.profile?.generation);
+  const observe = useHomeObserver(discover && !selected && !initial && ranked.length ? scope : null);
   const first = discover ? result?.items[0] as Card | undefined : undefined;
   const featured = useMemo(() => {
     const art = result?.items.filter(item => item.backdrop).slice(0, 5);
@@ -109,7 +113,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     return () => { clearTimeout(timer); controller.abort(); };
   }, [first, ranked, kind, who, seed?.tmdbId, seed?.title, second?.tmdbId, second?.title]);
   useLayoutEffect(() => { filter({}); setSource('discover'); }, [kind, list]);
-  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); setRanked([]); }, [query, kind, list, filters, source]);
+  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); setRanked([]); }, [query, scope, list, filters, source]);
   useEffect(() => {
     if (initial || personal) { setLoading(false); fail(''); return; }
     const controller = new AbortController();
@@ -123,8 +127,9 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
             .catch(() => null);
           if (signal.aborted) throw signal.reason;
           if (Array.isArray(rows) && rows[0]?.items.length) {
-            setRanked(rows);
-            return { items: rows[0].items, pages: 1 };
+            const rotated = rotateSuggestions(scope, rows);
+            setRanked(rotated);
+            return { items: rotated[0].items, pages: 1 };
           }
           setRanked([]);
         }
@@ -143,7 +148,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
         .finally(() => { if (!signal.aborted) setLoading(false); });
     }, query ? 330 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [who, query, page, list, kind, filters, source, retry, onAuthError, discover, personal, profileFeed, revision]);
+  }, [who, query, page, list, kind, filters, source, retry, onAuthError, discover, personal, profileFeed, revision, scope]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -181,6 +186,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
   return <section className="pb-6">
+    <SuggestionVisibility.Provider value={observe}>
     {billboard && (featured.length ? <RemoteFeatured trailers key={kind} who={who} saved={saved}
       slides={featured.map((title, i) => ({
         title, local: byId.get(title.kind + ':' + title.id), reason: ranked[0]?.reasons?.[title.id] || ranked[0]?.title || 'Trending this week · #' + (i + 1),
@@ -240,10 +246,11 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
       {loading && Array.from({ length: 6 }, (_, i) => <div key={'s'+i} className="aspect-video rounded-md bg-white/10 motion-safe:animate-pulse" />)}
     </div>}
     {personal && (ratings?.error ? <button className="nf-btn-ghost" onClick={ratings.retry}>Retry loading ratings</button> :
-      !rated?.length && <p className="text-white/60">{rated ? 'Rate a title to personalize your recommendations.' : 'Loading ratings…'}</p>)}
+      !rated?.length && <p className="text-white/60">{rated ? 'Discover learns from what you watch. Any ratings you add will appear here.' : 'Loading ratings…'}</p>)}
     {!personal && !loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
     {!shelves && !loading && !error && result && page < result.pages && <button className={chip(false)} onClick={() => setPage(p => p + 1)}>Show more</button>}
     </div>
+    </SuggestionVisibility.Provider>
     {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
       status={status} statusError={statusError} {...decisions} />}
   </section>;
@@ -502,7 +509,9 @@ function People({ who, open, select, query, cast }: {
 }
 
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
-  return <button className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
+  const root = useRef<HTMLButtonElement>(null);
+  useSuggestionVisibility(root, item.id);
+  return <button ref={root} className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
     <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
       {(item.backdrop || item.poster) && <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
         src={(item.backdrop || item.poster || '').replace('/w1280/', '/w780/')} />}

@@ -261,3 +261,47 @@ it('does not reuse a single related source for an extra themed row', () => {
     pools: [{ source: 'related', title: 'Because you watched', param: '1', items }] });
   expect(rows.map(r => r.key)).toEqual(['picks', 'related:1']);
 });
+
+it('keeps a smaller recurring interest visible without ratings, even when every movie shares a tag', () => {
+  const crime = 'A detective investigates evidence from a murder conspiracy';
+  const romance = 'A wedding planner falls in love at a romantic festival';
+  const history = Array.from({ length: 20 }, (_, i) => ({
+    ...watched, tmdbId: i + 1, genres: ['Drama', i < 18 ? 'Crime' : 'Romance'], overview: i < 18 ? crime : romance,
+  }));
+  const seeds = taste('movie', history, [], [], now);
+  const { examples, groups } = interests('movie', seeds);
+  expect(groups).toEqual(['Crime', 'Romance']);
+  const items = Array.from({ length: 30 }, (_, i) => ({
+    ...item(i + 100, 'Drama', i < 24 ? crime : romance), genres: ['Drama', i < 24 ? 'Crime' : 'Romance'],
+  }));
+  const model = fitTaste(examples, items, groups);
+  expect(model.learned).toBe(false);
+  expect(model.score(24)).toBeGreaterThan(fitTaste(examples, items).score(24));
+  const input = { ...profile, seeds, pools: [{ ...pool, items }] };
+  const [top] = rank(input);
+  expect(top.items.slice(0, 5).some(i => i.genres?.includes('Romance'))).toBe(true);
+  expect(top.items.slice(0, 5).some(i => i.genres?.includes('Crime'))).toBe(true);
+  expect(rankCategory(input, 'picks').slice(0, 5)).toEqual(top.items.slice(0, 5));
+  // Removing a watch must also retire a group that no longer has support.
+  const fewer = taste('movie', history.slice(0, -1), [], [], now);
+  expect(interests('movie', fewer).groups).toEqual([]);
+});
+
+it('does not split one repeated genre combination into multiple tastes or learn them from a watchlist', () => {
+  const history = [1, 2, 3, 4].map(tmdbId => ({ ...watched, tmdbId, genres: ['Action', 'Adventure'] }));
+  const seeds = taste('movie', history, [], [item(11, 'Crime'), item(12, 'Crime')], now);
+  expect(interests('movie', seeds).groups).toEqual([]);
+  const mixed = Array.from({ length: 20 }, (_, i) => ({ ...watched, tmdbId: i + 1,
+    genres: [['Horror', 'Animation', 'Comedy', 'Romance'][i % 4]] }));
+  expect(interests('movie', taste('movie', mixed, [], [], now)).groups).toHaveLength(3);
+});
+
+it('keeps the spotlight exploring when every genre has been sampled', () => {
+  const totals = new Map(['Comedy', 'Mystery', 'Animation', 'Documentary', 'Action & Adventure',
+    'Crime', 'Drama', 'Sci-Fi & Fantasy', 'Family'].map((g, i) => [g, i - 1] as const));
+  const choices = new Set(Array.from({ length: 7 }, (_, day) => spotlight('tv', day, totals, 'Mystery')));
+  expect(choices.size).toBe(4);
+  expect(choices.has('Mystery')).toBe(false);
+  expect(choices.has('Comedy')).toBe(false);
+  expect(choices.has('Family')).toBe(false);
+});

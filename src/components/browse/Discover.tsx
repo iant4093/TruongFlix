@@ -1,3 +1,4 @@
+import { SuggestionVisibility, useHomeObserver } from '../../hooks/useSuggestionVisibility';
 import Dropdown from '../common/Dropdown';
 import { ListSections } from '../common/Following';
 import { localFollowing, asSearch } from '../../services/automation';
@@ -213,7 +214,11 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
     const meta = [date ? 'Coming ' + date : item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ');
     return <CatalogCard expand={expand} item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)} actions={cardActions} />;
   };
+  const covered = useLibraryStore(s => !!s.playerSession || s.settingsOpen || !!s.detailKey || !!s.actor || !!s.overlay || !!s.addTorrentModal?.open);
+  const observe = useHomeObserver(home && !category.selected && !selected && !sourceOpen && !covered && discovery.rows.length
+    ? discovery.scope : null);
   return <div className="pb-20">
+    <SuggestionVisibility.Provider value={observe}>
     {category.selected ? <CategoryPage key={category.selected.key} shelf={category.selected} back={category.back}
       onBack={category.goBack} renderItem={poster} blocked={!!selected || sourceOpen} /> : <>
     {hasHero && <div className="relative">
@@ -284,7 +289,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
         {visibleFeed && loading && !firstLoad && !stale && <LoadingState inline label="Loading titles…" className="justify-center py-12" />}
         {visibleFeed && !checking && !loading && !stale && !error && !data.length && !other.length && <div className="py-20 text-center text-white/50">
           {savedOnly ? <Bookmark className="mx-auto mb-4 h-10 w-10" /> : <Film className="mx-auto mb-4 h-10 w-10" />}
-          {ratings && !normalizedQuery ? 'Rate a movie or show to personalize Discover.' : savedOnly && !normalizedQuery ? 'Save a title from Home or Library to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
+          {ratings && !normalizedQuery ? 'Discover learns from what you watch. Any ratings you add will appear here.' : savedOnly && !normalizedQuery ? 'Save a title from Home or Library to find it here.' : feed.page < feed.pages && !home && !collection ? 'No matches on the pages searched so far.' : 'No titles found.'}
         </div>}
         {!!ranked?.other.length && <button className="nf-btn-ghost mx-auto my-6 flex" aria-expanded={!collapsed}
           onClick={() => expandSearch(collapsed ? normalizedQuery : '')}>
@@ -298,6 +303,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
       </motion.div>
     </section>
     </>}
+    </SuggestionVisibility.Provider>
     {selected && <CatalogTitle key={titleKey(selected.item)} item={selected.item} reason={selectedRow?.reasons?.[selected.item.id]} initialAction={selected.quick} initialEpisode={selected.episode} suspended={sourceOpen}
       save={{ isSaved: (selection) => isSaved(selected.item, selection), pending: savedTitles === null || saving, onToggle: (item, selection) => void toggleSave(item, selection) }}
       onClose={() => setSelected(null)} onSource={() => setSourceOpen(true)} />}

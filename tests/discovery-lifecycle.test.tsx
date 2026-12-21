@@ -1,3 +1,4 @@
+import { homeScope, rememberShown } from '../src/services/discovery/rotation';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useDiscovery } from '../src/hooks/useDiscovery';
@@ -60,4 +61,26 @@ it('keeps category page cursors across a tab switch and refreshes the feed on Ba
   expect(discover).toHaveBeenCalledTimes(1);
   restored.rerender(false);
   await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+});
+
+it('rotates the desktop shelf before creating category cursors and keeps every card available', async () => {
+  const items = Array.from({ length: 20 }, (_, i) => ({ ...film, id: i + 1 }));
+  vi.mocked(discover).mockImplementation(async (_, _kind, _seeds, _valid, publish) =>
+    publish([{ title: 'Trending', source: 'trending', items }], false));
+  const scope = homeScope(1, 'movie');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 10));
+    rememberShown(scope, [1, 2]);
+    vi.setSystemTime(new Date(2026, 11, 11));
+    const { result } = renderHook(() => useDiscovery('movie', true, saved));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const row = result.current.rows[0];
+    expect(row.items[0].id).toBe(3);
+    expect(row.items).toHaveLength(20);
+    expect(row.loadPage).toBeTypeOf('function');
+  } finally {
+    localStorage.removeItem(scope);
+    vi.useRealTimers();
+  }
 });

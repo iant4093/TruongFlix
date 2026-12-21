@@ -504,7 +504,7 @@ it('lets a profile undo a hidden recommendation from Your ratings', async () => 
   const undo = screen.getByRole('menuitemcheckbox', { name: 'Not interested', checked: true });
   fireEvent.click(undo);
   await waitFor(() => expect(db.setRecommendationFeedback).toHaveBeenCalledWith(1, expect.objectContaining({ id: item.id }), null));
-  await screen.findByText('Rate a movie or show to personalize Discover.');
+  await screen.findByText('Discover learns from what you watch. Any ratings you add will appear here.');
 });
 
 it('keeps title ratings and library tools compact and returns focus to the trigger', async () => {

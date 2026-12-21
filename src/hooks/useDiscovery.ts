@@ -1,3 +1,4 @@
+import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
 import { useEffect, useState } from 'react';
 import { localDateKey } from '../services/airdates';
 import { recommendationFeedback, recommendationHistory } from '../services/db';
@@ -28,7 +29,7 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
   const key = useLibraryStore(s => s.settings.tmdb_api_key);
   const [version, setVersion] = useState(0);
   const retry = () => setVersion(v => v + 1);
-  const scope = profile.id + ':' + kind;
+  const scope = homeScope(profile.id, kind, profile.created_at);
   const [result, setResult] = useState<Result>();
   useEffect(() => {
     const update = (event: Event) => {
@@ -61,7 +62,7 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
     const valid = () => active && sameProfile();
     function show(rows: Shelf[], failed: boolean, input?: RankInput) {
       if (!valid()) return;
-      const value = { scope, apiKey: key, rows: input ? categoryShelves(input, rows, sameProfile) : rows, failed };
+      const value = { scope, apiKey: key, rows: input ? categoryShelves(input, rotateSuggestions(scope, rows), sameProfile) : rows, failed };
       const cache = previous.get(profile) ?? new Map();
       cache.set(kind, value);
       previous.set(profile, cache);
@@ -107,5 +108,5 @@ export function useDiscovery(kind: SearchResult['kind'], enabled: boolean, saved
   }, [scope, kind, enabled, key, profile, saved, version, libraryVersion, categoryOpen]);
   const cached = previous.get(profile)?.get(kind);
   const current = result?.scope === scope && result.apiKey === key ? result : cached?.apiKey === key ? cached : undefined;
-  return { rows: current?.rows ?? [], loading: !current, failed: !!current?.failed, retry };
+  return { scope, rows: current?.rows ?? [], loading: !current, failed: !!current?.failed, retry };
 }
