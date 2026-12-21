@@ -2,7 +2,8 @@ import type { SearchResult } from '../tmdb';
 import type { FeedbackSignal, HistorySignal } from '../../types/recommendations';
 import { fitTaste, type Example } from './model';
 import { interests } from './interests';
-import { diversify, themeShelf } from './diversity';
+import { diversify } from './diversity';
+import { matchesTheme, themePicker } from './themes';
 
 type Kind = SearchResult['kind'];
 export const keyOf = (item: SearchResult) => item.kind + ':' + item.id;
@@ -152,6 +153,7 @@ type Ranked = ReturnType<typeof rankCandidates>;
 function category(key: string, scores: Ranked, pool?: Pool, used?: Set<number>) {
   const { available, ranked, upcoming, seen, favorites, avoid, confidence, score } = scores;
   const fresh = (i: SearchResult) => !used?.has(i.id);
+  if (key.startsWith('theme:')) return available.filter(i => !avoid(i) && matchesTheme(i, key));
   switch (key) {
     case 'picks': return diversify(available.filter(i => fresh(i) && !avoid(i)), score, confidence, scores.groups);
     case 'different': return available.filter(i => i.genres?.length && !avoid(i) && !i.genres.some(g => favorites.has(g)));
@@ -207,14 +209,20 @@ export function rank(input: RankInput): Shelf[] {
   // second shelf about the very same watch.
   const broad = scores.available.filter(i => !used.has(i.id) && !scores.avoid(i) &&
     ['trending', 'popular', 'top', 'new', 'gems'].some(tag => sources.get(i.id)?.has(tag)));
-  const theme = themeShelf(broad, scores.day, favorites);
-  if (theme) take(theme.key, theme.title, theme.items);
+  const nextTheme = themePicker(broad, scores.day, favorites);
+  const showTheme = () => {
+    const theme = nextTheme(used);
+    if (theme) take(theme.key, theme.title, theme.items, theme.min);
+  };
+  showTheme();
   show('genre');
   show('limited');
   take('gems', 'Hidden Gems', category('gems', scores));
+  showTheme();
   show('person');
   if (related[1]) poolRow(related[1]);
   if (favorites.size) take('different', 'Something Different', category('different', scores));
+  showTheme();
   for (const pool of pools) if (['top', 'popular', 'upcoming'].includes(pool.source)) poolRow(pool);
   if (!rows.length) take('explore', 'Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), category('explore', scores), 1);
   // Share overlapping candidates fairly. Each cursor only moves forward.

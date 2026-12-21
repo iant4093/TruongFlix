@@ -32,30 +32,3 @@ export function diversify(items: SearchResult[], score: (item: SearchResult) => 
   }
   return result.concat(remaining);
 }
-
-// Assemble a shelf from the cards already fetched for the page. These are
-// intersections of real catalog tags, not guesses from a plot or a title.
-const themes = [
-  ['Crime Thrillers', 'Crime', 'Thriller'],
-  ['Romantic Comedies', 'Romance', 'Comedy'],
-  ['Sci-Fi Adventures', 'Science Fiction', 'Adventure'],
-  ['Action Comedies', 'Action', 'Comedy'],
-  ['Family Animation', 'Family', 'Animation'],
-  ['Mystery Dramas', 'Mystery', 'Drama'],
-  ['Crime Dramas', 'Crime', 'Drama'],
-  ['Animated Adventures', 'Animation', 'Action & Adventure'],
-  ['Sci-Fi & Fantasy Dramas', 'Sci-Fi & Fantasy', 'Drama'],
-  ['Action & Adventure Comedies', 'Action & Adventure', 'Comedy'],
-];
-
-export function themeShelf(items: SearchResult[], day: number, favorites: Set<string>) {
-  // Rotate ties daily, but prefer a crossover with an established interest.
-  const offset = day % themes.length;
-  const choices = [...themes.slice(offset), ...themes.slice(0, offset)];
-  const support = ([, a, b]: string[]) => Number(favorites.has(a)) + Number(favorites.has(b));
-  choices.sort((a, b) => support(b) - support(a));
-  for (const [title, a, b] of choices) {
-    const matches = items.filter(i => i.genres?.includes(a) && i.genres.includes(b));
-    if (matches.length >= 8) return { key: 'theme:' + a + '+' + b, title, items: matches };
-  }
-}

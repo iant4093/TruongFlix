@@ -207,3 +207,16 @@ it('rotates distinct interests across days without extra catalog sources or feed
     expect([first, await load(15)].sort()).toEqual(['Crime', 'Romance']);
   } finally { vi.useRealTimers(); }
 });
+
+it('keeps the story filter and profile exclusions on subsequent theme pages', async () => {
+  const { categoryShelves } = await import('../src/services/discovery/category');
+  const hit = { ...film, overview: 'An undercover agent goes missing.' };
+  const items = Array.from({ length: 8 }, (_, i) => ({ ...hit, id: 10 + i }));
+  const input = { kind: 'movie' as const, seeds: [], owned: ['movie:21'], name: 'A', today: '2026-12-10',
+    pools: [{ source: 'popular' as const, title: 'Popular', items }] };
+  const [shelf] = categoryShelves(input, rank(input), () => true);
+  expect(shelf.title).toBe('Spies & Undercover Missions');
+  expect(tmdb.getCatalog).not.toHaveBeenCalled();
+  vi.mocked(tmdb.getCatalog).mockResolvedValue({ items: [film, { ...hit, id: 20 }, { ...hit, id: 21 }], pages: 2 });
+  expect((await shelf.loadPage!(1)).items.map(i => i.id)).toEqual([20]);
+});

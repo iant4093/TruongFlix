@@ -133,7 +133,7 @@ export function categoryShelves(input: RankInput, rows: Shelf[], valid: () => bo
     const streams = row.key === 'picks'
       ? [sources.find(s => s.key.startsWith('related:')) ?? sources.find(s => s.key === 'top'),
         ...sources.filter(s => s.key === 'popular' || s.key === 'trending')]
-      : row.key === 'different' ? sources.filter(s => s.key === 'popular' || s.key === 'top')
+      : row.key === 'different' || row.key.startsWith('theme:') ? sources.filter(s => s.key === 'popular' || s.key === 'top')
       : sources.filter(s => s.key === (row.key === 'explore' ? 'popular' : row.key));
     const selected = streams.filter(s => s !== undefined);
     if (!selected.length) return row;

@@ -305,3 +305,31 @@ it('keeps the spotlight exploring when every genre has been sampled', () => {
   expect(choices.has('Comedy')).toBe(false);
   expect(choices.has('Family')).toBe(false);
 });
+
+it('mixes specific stories, language and era rows without history, reusing titles or guessing from names', () => {
+  const items = Array.from({ length: 100 }, (_, i) => {
+    if (i < 10) return item(i + 1, 'Crime', 'A crew plans a bank robbery.');
+    if (i < 22) return { ...item(i + 1), language: 'ko' };
+    if (i < 34) return { ...item(i + 1, 'Comedy'), year: 1998 };
+    return { ...item(i + 1), title: 'Heist', overview: 'Someone opens a bank account.' };
+  });
+  const input: RankInput = { ...profile, pools: [{ source: 'popular', title: 'Popular', items }], owned: ['movie:1'], suppressed: [2] };
+  const rows = rank(input);
+  const themes = rows.filter(r => r.key.startsWith('theme:'));
+  expect(themes.map(r => r.title).sort()).toEqual(['Comedies from the 1990s', 'Heists & Con Artists', 'Korean-Language Dramas']);
+  expect(themes.find(r => r.title.startsWith('Heists'))!.items.every(i => i.id >= 3 && i.id <= 10)).toBe(true);
+  const ids = rows.flatMap(r => r.items.map(i => i.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const row of themes) expect(rankCategory(input, row.key)).toEqual(expect.arrayContaining(row.items));
+  expect(rank(input)).toEqual(rows);
+  const tomorrow = rank({ ...input, today: '2026-12-13' }).filter(r => r.key.startsWith('theme:'));
+  expect(tomorrow[0].key).not.toBe(themes[0].key);
+});
+
+it('keeps sparse TV themes off Home and uses plot keywords even when the summary is missing', () => {
+  const items = Array.from({ length: 9 }, (_, i) =>
+    ({ ...item(i + 1), kind: 'tv' as const, keywords: [i < 5 ? 'time loop' : 'school'] }));
+  const input: RankInput = { ...profile, kind: 'tv', pools: [{ source: 'popular', title: 'Shows', items }] };
+  expect(rank(input)[0].title).toBe('Time Travel & Parallel Worlds');
+  expect(rank({ ...input, suppressed: [1] }).some(r => r.key.startsWith('theme:'))).toBe(false);
+});
