@@ -51,7 +51,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
     window.addEventListener('scroll', cancel, { passive: true, capture: true });
     timer.current = window.setTimeout(() => {
       cancel();
-      if (el !== ref.current || el.closest('[inert]') || keyboardNavigating() || isOpenRef.current()) return;
+      if (document.querySelector('[data-context-menu]') || el !== ref.current || el.closest('[inert]') || keyboardNavigating() || isOpenRef.current()) return;
       const r = el.getBoundingClientRect();
       if (Math.abs(r.left - first.left) > 0.5 || Math.abs(r.top - first.top) > 0.5) return;
       if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= navHeight() || r.top >= window.innerHeight) return;
@@ -76,7 +76,7 @@ export function useHoverIntentCore(open: (rect: HoverRect) => void, isOpen: () =
         // Wait out row paging and smooth scrolling: open only when the card has stopped moving.
         timer.current = window.setTimeout(() => {
           timer.current = null;
-          if (!holdsFocus(el) || !keyboardNavigating()) return;
+          if (!holdsFocus(el) || !keyboardNavigating() || document.querySelector('[data-context-menu]')) return;
           const r = el.getBoundingClientRect();
           if (Math.abs(r.left - first.left) > 0.5 || Math.abs(r.top - first.top) > 0.5) return settle(120);
           if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= navHeight() || r.top >= window.innerHeight) return;
@@ -122,7 +122,10 @@ function useDismiss(onClose: () => void) {
  * The expanded hover card frame: 16:9 artwork on top, a row of round buttons, then metadata.
  * Fixed-positioned over the card it grew from, clamped at the row edges like Netflix.
  */
-export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, children, label }: {
+export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, children, label, itemKey, episodeId, onContextMenu }: {
+  itemKey?: string;
+  episodeId?: number;
+  onContextMenu?: React.MouseEventHandler<HTMLDivElement>;
   rect: HoverRect;
   onClose: () => void;
   /** Artwork (and overlays) filling the 16:9 top area. */
@@ -182,6 +185,9 @@ export function HoverCardFrame({ rect, onClose, media, onMediaClick, actions, ch
       role={label ? 'group' : undefined}
       aria-label={label}
       data-hover-card=""
+      data-context-title={itemKey}
+      data-context-episode={episodeId}
+      onContextMenu={onContextMenu}
       onMouseLeave={onClose}
       {...hoverCard}
       style={{ position: 'fixed', top: layout.top, left: layout.left, width: layout.width, transformOrigin: layout.origin }}

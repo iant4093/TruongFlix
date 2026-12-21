@@ -1,3 +1,4 @@
+import { contextActions } from '../../lib/contextActions';
 import { PlayerButton, SkipTen } from './PlayerButton';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNext, EndScreen, KeepButton, useCreditsStart } from './UpNext';
@@ -1170,7 +1171,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { castPicker, playerPrompt } = useLibraryStore.getState();
-      if (castPicker || !isPlayerShortcut(e)) return;
+      if (castPicker || document.querySelector('[data-context-menu]') || !isPlayerShortcut(e)) return;
       noteUserActivity();
       if (playerPrompt) {
         if (e.key === 'Enter' || e.key === ' ') dismissPrompt();
@@ -1264,6 +1265,22 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
       exit={{ opacity: 0 }}
       transition={{ duration: 0.25 }}
       data-tv-player=""
+      onContextMenu={event => {
+        if (prompt || !state?.loaded || useLibraryStore.getState().castPicker) return;
+        poke();
+        contextActions(event, session.title, [
+          { label: state.paused ? 'Play' : 'Pause', icon: state.paused ? Play : Pause, onSelect: togglePause },
+          { label: state.muted ? 'Unmute' : 'Mute', icon: state.muted ? Volume2 : VolumeX, onSelect: () => playerCommand('cycle', 'mute') },
+          'divider',
+          { label: 'Audio & subtitles', icon: MessageSquareText, onSelect: () => setPanel('tracks') },
+          { label: 'Playback speed', icon: Gauge, onSelect: () => setPanel('speed') },
+          { label: 'Chapters & skip markers', icon: ListVideo, onSelect: () => setPanel('chapters') },
+          { label: 'Sleep timer', icon: Timer, onSelect: () => setPanel('sleep') },
+          'divider',
+          { label: 'Mini player', icon: PictureInPicture2, onSelect: () => enterMini() },
+          { label: fullscreen ? 'Exit full screen' : 'Full screen', icon: fullscreen ? Minimize : Maximize, onSelect: () => toggleFullscreen().then(setFullscreen) },
+        ]);
+      }}
       onMouseMove={poke}
       onClick={() => {
         noteUserActivity();

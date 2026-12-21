@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../../../lib/contextActions';
 import { Children, isValidElement, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Download, Music } from 'lucide-react';
 import { MusicCatalogClient } from './CatalogClient';
@@ -110,7 +111,10 @@ export function ArtistPortrait({ artist, className = '', px = 300, eager = false
 
 export function ArtistBubble({ artist, onOpen }: { artist: CatalogArtist; onOpen: (artist: CatalogArtist) => void }) {
   return (
-    <button type="button" onClick={() => onOpen(artist)} className="group flex w-full min-w-0 flex-col items-center gap-3 text-center outline-none" title={artist.name}>
+    <button type="button" onClick={() => onOpen(artist)} onContextMenu={event => contextActions(event, artist.name, [
+      { label: 'View artist', icon: Music, onSelect: () => onOpen(artist) },
+      copyText(artist.name, 'Copy artist name'),
+    ])} className="group flex w-full min-w-0 flex-col items-center gap-3 text-center outline-none" title={artist.name}>
       <ArtistPortrait artist={artist} className="nf-poster w-full max-w-40 text-3xl shadow-lg motion-safe:transition-transform motion-safe:group-hover:scale-[1.025]" />
       <span className="line-clamp-2 text-sm font-semibold leading-tight">{artist.name}</span>
     </button>
@@ -128,7 +132,11 @@ export function AlbumTile({ album, state, onOpen, rank, className = '' }: { albu
   const busy = !!job && !['done', 'failed', 'cancelled'].includes(job.state);
   const progress = job && job.total > 0 ? Math.min(1, job.bytes / job.total) : 0;
   return (
-    <button type="button" onClick={() => onOpen(album)} className={`group block min-w-0 text-left outline-none ${className}`} title={`${album.title} · ${album.artist}`}>
+    <button type="button" onClick={() => onOpen(album)} onContextMenu={event => contextActions(event, album.title, [
+      { label: 'View album', icon: Music, onSelect: () => onOpen(album) },
+      copyText(album.title, 'Copy album title'),
+      copyText(album.artist, 'Copy artist name'),
+    ])} className={`group block min-w-0 text-left outline-none ${className}`} title={`${album.title} · ${album.artist}`}>
       <div className="nf-poster relative rounded-md motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:-translate-y-0.5">
         <CoverArt url={album.cover} className="shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition duration-150 group-hover:brightness-110" />
         {rank != null && <span className="absolute bottom-1.5 left-2 text-4xl font-black leading-none text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">{rank}</span>}

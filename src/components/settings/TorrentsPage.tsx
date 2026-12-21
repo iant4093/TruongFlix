@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../../lib/contextActions';
 import SourceSettings from '../browse/SourceSettings';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -7,6 +8,7 @@ import {
   Clock,
   FolderOpen,
   HardDriveDownload,
+  Info,
   Magnet,
   Pause,
   Play,
@@ -146,15 +148,9 @@ export default function TorrentsPage() {
     [settings.media_directories],
   );
 
-  const openMatchedTitle = (t: TorrentItem) => {
-    const libItem =
-      (t.movieId != null ? items.find((i) => i.kind === 'movie' && (i.id === t.movieId || i.versions.some((v) => v.id === t.movieId))) : null) ??
-      (t.seriesId != null ? items.find((i) => i.kind === 'tv' && i.id === t.seriesId) : null);
-    if (libItem) {
-      setSettingsOpen(false);
-      openDetail(libItem.key);
-    }
-  };
+  const matchedTitle = (t: TorrentItem) =>
+    (t.movieId != null ? items.find((i) => i.kind === 'movie' && (i.id === t.movieId || i.versions.some((v) => v.id === t.movieId))) : null) ??
+    (t.seriesId != null ? items.find((i) => i.kind === 'tv' && i.id === t.seriesId) : null);
 
   const handleSetDefaultHandler = async () => {
     setRegisteringOs(true);
@@ -282,16 +278,40 @@ export default function TorrentsPage() {
             const expiry = t.mode === 'stream' ? formatExpiryRemaining(t.expiresAt, false) : null;
             const revealTarget = t.filePaths[0] || t.savePath;
 
+            const title = matchedTitle(t);
+            const open = () => {
+              if (!title) return;
+              setSettingsOpen(false);
+              openDetail(title.key);
+            };
+            const playable = t.finished || canStreamTorrent(t);
+            const play = () => { setSettingsOpen(false); void playTorrentByHash(t.infoHash); };
+            const canToggle = (t.inSession || (!t.finished && t.source.startsWith('magnet:'))) && !t.seedingStopped;
+            const resume = t.paused || t.error;
+            const toggle = () => resume
+              ? runTransferAction(t, 'resume', () => resumeTorrent(t.infoHash))
+              : runTransferAction(t, 'pause', () => pauseTorrent(t.infoHash));
+
             return (
-              <Block key={t.infoHash} className="space-y-2.5">
+              <Block key={t.infoHash} className="space-y-2.5" onContextMenu={event => contextActions(event, t.name, [
+                playable && { label: t.finished ? 'Play' : 'Stream now', icon: Play, onSelect: play },
+                !!title && { label: 'Open in Library', icon: Info, onSelect: open },
+                canToggle && { label: resume ? t.error && !t.paused ? 'Retry' : 'Resume' : 'Pause',
+                  icon: resume ? Play : Pause, disabled: busy, onSelect: toggle },
+                (t.mode === 'stream' || saving) && { label: saving ? 'Saving…' : 'Keep in Library', icon: HardDriveDownload,
+                  disabled: busy, onSelect: () => keepStreamPermanently(t.infoHash) },
+                'divider',
+                !!revealTarget && { label: 'Show in ' + FILE_MANAGER_NAME, icon: FolderOpen, onSelect: () => revealInFileManager(revealTarget) },
+                copyText(t.name, 'Copy transfer name'),
+              ])}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => openMatchedTitle(t)}
+                        onClick={open} disabled={!title}
                         className="truncate text-left text-sm font-semibold text-white hover:underline"
-                        title="Open in library"
+                        title={title ? "Open in library" : t.name}
                       >
                         {t.name}
                       </button>
@@ -376,13 +396,10 @@ export default function TorrentsPage() {
 
                 {/* Action buttons */}
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  {(t.finished || canStreamTorrent(t)) && (
+                  {playable && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSettingsOpen(false);
-                        void playTorrentByHash(t.infoHash);
-                      }}
+                      onClick={play}
                       className="nf-btn-red h-9 border border-transparent px-3 py-0 text-xs"
                     >
                       <Play className="h-3.5 w-3.5 fill-current" />
@@ -390,14 +407,14 @@ export default function TorrentsPage() {
                     </button>
                   )}
 
-                  {(t.inSession || (!t.finished && t.source.startsWith('magnet:'))) && !t.seedingStopped && (
+                  {canToggle && (
                     // A torrent stopped by an error (disk full, a share that dropped) offers Retry.
                     t.paused || t.error ? (
-                      <button type="button" disabled={busy} onClick={() => void runTransferAction(t, 'resume', () => resumeTorrent(t.infoHash))} className="nf-btn-ghost h-8 px-2.5 py-0 text-xs">
+                      <button type="button" disabled={busy} onClick={toggle} className="nf-btn-ghost h-8 px-2.5 py-0 text-xs">
                         <Play className="h-3.5 w-3.5" /> {t.error && !t.paused ? 'Retry' : 'Resume'}
                       </button>
                     ) : (
-                      <button type="button" disabled={busy} onClick={() => void runTransferAction(t, 'pause', () => pauseTorrent(t.infoHash))} className="nf-btn-ghost h-8 px-2.5 py-0 text-xs">
+                      <button type="button" disabled={busy} onClick={toggle} className="nf-btn-ghost h-8 px-2.5 py-0 text-xs">
                         <Pause className="h-3.5 w-3.5" /> Pause
                       </button>
                     )

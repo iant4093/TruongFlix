@@ -166,7 +166,7 @@ export default function DetailModal() {
           <DetailContent item={item} season={season} onSeasonChange={setSeason} />
         </motion.div>
         {episode && (
-          <motion.div key={episode.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }}>
+          <motion.div data-context-title={item.key} data-context-episode={episode.id} key={episode.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }}>
             <EpisodeDetail series={item} episode={episode} episodes={episodes} />
           </motion.div>
         )}
@@ -238,7 +238,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
   return (
     <>
       {/* Header */}
-      <div className="relative aspect-video w-full">
+      <div data-context-title={item.key} className="relative aspect-video w-full">
         <Artwork
           src={resize(item.backdrop, 'w1280')}
           srcSet={backdropSrcSet(item.backdrop)}
@@ -723,6 +723,7 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
           return (
             <div
               key={ep.id}
+              data-context-title={item.key} data-context-episode={ep.id}
               className="group relative flex w-full cursor-pointer items-center gap-5 rounded-md border-b border-nf-border px-6 py-6 text-left transition-colors last:border-b-0 hover:bg-nf-cardHover"
             >
               <button type="button" aria-label={`Episode details for ${ep.title}`} onClick={() => openEpisode(ep.id)}
@@ -957,7 +958,7 @@ function MoreLikeThis({ item }: { item: MediaItem }) {
       <div className="grid grid-cols-3 gap-4">
         {similar.map((s) => (
           <div
-            key={s.key}
+            key={s.key} data-context-title={s.key}
             className="relative cursor-pointer overflow-hidden rounded-md bg-nf-card transition-colors hover:bg-nf-cardHover"
           >
             <button type="button" aria-label={`View ${s.title}`} onClick={() => openDetail(s.key)}

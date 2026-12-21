@@ -1,3 +1,5 @@
+import { contextActions, copyText } from '../../lib/contextActions';
+import { listAction, watchTrailer } from '../common/ContextMenu';
 import { useSuggestionVisibility } from '../../hooks/useSuggestionVisibility';
 import { canDownload } from '../../lib/downloadAccess';
 import { localDateKey } from '../../services/airdates';
@@ -68,9 +70,22 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
   const quick = !inLibrary && actions.onQuick && !selection && (!item.releaseDate || item.releaseDate <= localDateKey());
   const start = (mode: TorrentMode) => { close(); actions.onQuick?.(item, mode); };
   const playable = owned && inLibrary && !selection;
+  const menu = (event: React.MouseEvent) => {
+    const label = selection ? item.title + ' · S' + selection.season + ' E' + selection.episode : item.title;
+    contextActions(event, label, [
+      playable && { label: 'Play', icon: Play, onSelect: () => playItem(owned) },
+      quick && { label: item.kind === 'tv' ? 'Play first episode' : 'Play', icon: Play, onSelect: () => start('stream') },
+      { label: selection ? 'Episode details' : 'More info', icon: Info, onSelect: open },
+      !selection && watchTrailer(item),
+      quick && allowed && { label: item.kind === 'tv' ? 'Download first episode' : 'Download', icon: Download, onSelect: () => start('download') },
+      'divider',
+      actions.onSave && listAction(saved, () => actions.onSave?.(item, selection)),
+      copyText(label),
+    ]);
+  };
   const hover = useLibraryStore(s => s.hover && 'catalog' in s.hover && s.hover.catalog === token ? s.hover.rect : null);
   return <>
-    <button type="button" onClick={open} onFocus={expand ? intent.onFocus : undefined} onBlur={intent.onBlur}
+    <button type="button" onClick={open} onContextMenu={menu} onFocus={expand ? intent.onFocus : undefined} onBlur={intent.onBlur}
       data-tv-card-host="" className="relative block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
       <div ref={intent.ref} onPointerMove={expand ? intent.onPointerMove : undefined} onPointerLeave={intent.onPointerLeave}
         data-tv-card="" className={`relative aspect-video w-full overflow-hidden rounded-sm bg-[#232323] ${expand ? '' : 'nf-poster'}`}>
@@ -80,7 +95,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
         <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold">{badge}</span>}
     </button>
     {mounted && createPortal(<AnimatePresence onExitComplete={() => setMounted(false)}>
-      {hover && <HoverCardFrame rect={hover} onClose={close} onMediaClick={open} media={artwork(true)} label={item.title}
+      {hover && <HoverCardFrame onContextMenu={menu} rect={hover} onClose={close} onMediaClick={open} media={artwork(true)} label={item.title}
         actions={<>
           {playable ? <HoverButton primary caption="Play" label="Play" onClick={() => { close(); void playItem(owned); }}>
             <Play className="ml-0.5 h-4 w-4 fill-black" strokeWidth={0} />

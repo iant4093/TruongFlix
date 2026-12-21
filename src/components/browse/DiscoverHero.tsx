@@ -1,9 +1,11 @@
+import { contextActions, copyText } from '../../lib/contextActions';
+import { listAction, watchTrailer } from '../common/ContextMenu';
 import { useSuggestionVisibility } from '../../hooks/useSuggestionVisibility';
 import { cachedLogo } from '../../services/catalogArtwork';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import FeaturedControls from '../home/FeaturedControls';
-import { Bookmark } from 'lucide-react';
+import { Bookmark, Info } from 'lucide-react';
 import { getCatalogDetail, type SearchResult } from '../../services/tmdb';
 import type { CatalogDetail } from '../../types/browse';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -42,7 +44,12 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
   const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
 
   return (
-    <section ref={root} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero">
+    <section ref={root} onContextMenu={event => contextActions(event, item.title, [
+      { label: 'More info', icon: Info, onSelect: () => onSelect(item) },
+      watchTrailer(item),
+      watchlist && !watchlist.pending && listAction(watchlist.isSaved(item), () => watchlist.toggle(item)),
+      copyText(item.title),
+    ])} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero">
       <FeaturedSlide watchlist={watchlist} key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
         multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
       <FeaturedControls item="title" rotating={rotating} onRotate={setRotation} move={move} position={position} count={count} />

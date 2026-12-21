@@ -10,7 +10,7 @@ import type { MusicTrack } from '../types';
 import ScrollingText from './ScrollingText';
 import Lyrics from './Lyrics';
 import QueuePanel from './QueuePanel';
-import TrackMenu from './TrackMenu';
+import TrackMenu, { openTrackMenuAt } from './TrackMenu';
 import { Cover, PlayPauseIcon, RoundButton, Scrubber, VolumeSlider } from './ui';
 import { errorMessage } from '../../lib/errors';
 
@@ -217,8 +217,9 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
         className={compact ? 'text-white/85' : 'text-lg text-white/85 sm:text-[1.15rem]'} />
     </TrackMenu>
   );
+  const trackMenu = (event: React.MouseEvent) => openTrackMenuAt(event, [track], { onBrowse: browse });
   const info = (
-    <div data-music-row="info" className="flex items-center gap-3">
+    <div data-music-row="info" onContextMenu={trackMenu} className="flex items-center gap-3">
       {title(false)}
       <RoundButton label={track.favourite ? 'Remove from Favourites' : 'Favourite'} active={track.favourite} onClick={fav} className="h-10 w-10">
         <Heart className={`h-5 w-5 ${track.favourite ? 'fill-[#ff5270] text-[#ff5270]' : ''}`} />
@@ -263,7 +264,7 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
 
   const artwork = (size: string) => (
     <motion.div
-      layoutId="tfm-art"
+      layoutId="tfm-art" onContextMenu={trackMenu}
       layout
       animate={{ scale: playing || reduce ? 1 : 0.86 }}
       transition={reduce ? { duration: 0 } : { scale: { type: 'spring', stiffness: 160, damping: 20 }, layout: layoutSpring }}
@@ -341,7 +342,7 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
           // volume fold away and the controls glide down; closing it plays the same in reverse.
           <div className="flex min-h-0 flex-1 flex-col">
             {panel ? (
-              <div data-music-row="info" className="flex items-center gap-3 px-6 pb-2">
+              <div data-music-row="info" onContextMenu={trackMenu} className="flex items-center gap-3 px-6 pb-2">
                 <motion.div layoutId="tfm-art" layout transition={{ layout: layoutSpring }} className="h-14 w-14 shrink-0">
                   <Cover art={track.art} className="h-full w-full shadow-lg" rounded="rounded-md" />
                 </motion.div>

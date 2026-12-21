@@ -1,5 +1,6 @@
+import { contextActions, copyText } from '../../lib/contextActions';
 import { Children, useLayoutEffect, useRef, type MutableRefObject, type CSSProperties, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Play, Plus, RefreshCw, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Info, Play, Plus, RefreshCw, Star } from 'lucide-react';
 import { ensureVisible } from '../../lib/spatialNav';
 import { BrowseTabs } from '../browse/BrowseNav';
 import SearchField from '../common/SearchField';
@@ -71,7 +72,10 @@ export function MatchCard({ event, league, artwork, feeds, onOpen, favorite }: {
   event: Match; league: string; artwork: Artwork; feeds: number; onOpen: () => void; favorite: boolean;
 }) {
   const broadcast = event.broadcasts.join(' · ');
-  return <article data-nav-tile="" className="group relative min-w-0 overflow-hidden rounded-xl transition-shadow hover:ring-2 hover:ring-white/75">
+  return <article onContextMenu={e => contextActions(e, event.name, [
+    { label: 'View event', icon: Info, onSelect: onOpen },
+    copyText(event.name, 'Copy event name'),
+  ])} data-nav-tile="" className="group relative min-w-0 overflow-hidden rounded-xl transition-shadow hover:ring-2 hover:ring-white/75">
     <button data-nav-primary="" onClick={onOpen} className="block h-full w-full text-left" title={event.name}>
       <EventScoreboard event={event} league={league} artwork={artwork}>
         <div className="flex min-h-14 items-end gap-2">
@@ -97,7 +101,12 @@ export function ChannelTile({ name, subtitle, artwork, onPlay, favorite, onFavor
 }) {
   const words = name.trim().split(/\s+/);
   const mark = words.length > 1 ? words.slice(0, 3).map(w => /^\d+$/.test(w) ? w : w[0]).join('') : name;
-  return <div data-nav-tile="" className="group flex min-w-0 items-center gap-1 rounded-xl bg-white/[.065] pr-2 transition-colors hover:bg-white/[.12]">
+  return <div onContextMenu={e => contextActions(e, name, [
+    { label: selected == null ? 'Play channel' : selected ? 'In multiview' : 'Add to multiview', icon: selected == null ? Play : Plus, disabled: selected, onSelect: onPlay },
+    { label: favorite ? 'Remove from favorites' : 'Add to favorites', icon: Star, onSelect: onFavorite },
+    retry && { label: 'Retry channel', icon: RefreshCw, onSelect: retry },
+    copyText(name, 'Copy channel name'),
+  ])} data-nav-tile="" className="group flex min-w-0 items-center gap-1 rounded-xl bg-white/[.065] pr-2 transition-colors hover:bg-white/[.12]">
     <button data-nav-primary="" onClick={onPlay} aria-label={selected == null ? `Play ${name}` : `Add ${name} to multiview`}
       aria-pressed={selected} className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-3 text-left">
       <span className="relative grid h-14 w-16 shrink-0 place-items-center overflow-hidden rounded-lg bg-black/25">

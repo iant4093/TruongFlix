@@ -104,6 +104,8 @@ function PreviewCard({ hover }: { hover: HoverState }) {
   return (
     <HoverCardFrame
       rect={hover.rect}
+      itemKey={item.key}
+      episodeId={hover.episodeId}
       onClose={close}
       onMediaClick={() => openDetail(item.key)}
       media={<>

@@ -119,6 +119,11 @@ function SectionFrame({ section, children }: { section: string; children: ReactN
   </div>;
 }
 
+function browseMusic() {
+  forgetSection('music');
+  useLibraryStore.getState().setView('music');
+}
+
 export default function App() {
   const ready = useLibraryStore((s) => s.ready);
   const init = useLibraryStore((s) => s.init);
@@ -389,8 +394,8 @@ export default function App() {
         </DesktopChecks>
         <MiniPlayer />
         {/* A video (full screen or in the mini player) has the bottom of the window to itself. */}
-        {!videoOpen && <MusicMiniBar />}
-        <Suspense fallback={null}><MusicFullPlayer onBrowse={() => { forgetSection('music'); useLibraryStore.getState().setView('music'); }} /></Suspense>
+        {!videoOpen && <MusicMiniBar onBrowse={browseMusic} />}
+        <Suspense fallback={null}><MusicFullPlayer onBrowse={browseMusic} /></Suspense>
         <MusicOverlays />
         <CastBar />
         <CastPicker />

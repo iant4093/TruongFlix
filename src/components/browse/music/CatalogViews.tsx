@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../../../lib/contextActions';
 import { useMemo, useState, useContext, type ReactNode, type ComponentType } from 'react';
 import { AlertCircle, Download, Music2, RefreshCw } from 'lucide-react';
 import { MusicStream } from './MusicStream';
@@ -46,9 +47,14 @@ interface ViewProps {
 export function ChartRow({ song, onAlbum, pending, downloading, download }: {
   song: ChartSong; onAlbum: ViewProps['onAlbum']; pending: boolean; downloading: boolean; download?: () => void;
 }) {
-  return <div data-nav-tile="" className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
+  const open = () => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null });
+  return <div onContextMenu={event => contextActions(event, song.title, [
+    { label: 'View album', icon: Music2, onSelect: open },
+    download && { label: downloading ? 'Downloading' : 'Download song', icon: Download, disabled: pending || downloading, onSelect: download },
+    copyText(song.title + ' — ' + song.artist, 'Copy song and artist'),
+  ])} data-nav-tile="" className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
     <button data-nav-primary="" data-tv-card-host="" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pr-2 text-left" type="button"
-    onClick={() => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null })}>
+    onClick={open}>
     <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.market?.toUpperCase() ?? song.rank}</span>
     <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />
     <span className="min-w-0"><span className="block truncate text-sm font-semibold">{song.title}</span>

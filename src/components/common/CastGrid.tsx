@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../../lib/contextActions';
 import { UserRound } from 'lucide-react';
 import type { CastMember } from '../../types/media';
 import Artwork from './Artwork';
@@ -23,6 +24,11 @@ export default function CastGrid<T extends CastMember>({
             type="button"
             key={person.id ?? person.name + index}
             data-cast=""
+            onContextMenu={event => contextActions(event, person.name, [
+              onOpen && { label: 'View filmography', icon: UserRound, onSelect: () => onOpen(person) },
+              copyText(person.name, 'Copy name'),
+              !!person.character && copyText(person.character, 'Copy character name'),
+            ])}
             className="group flex min-w-0 flex-col overflow-hidden rounded-xl bg-white/[.055] text-left transition-colors enabled:hover:bg-white/10 aria-pressed:bg-white/15"
             disabled={!onOpen}
             aria-pressed={selected === undefined ? undefined : selected === person.id}

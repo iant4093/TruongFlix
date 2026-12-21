@@ -111,6 +111,7 @@ function MediaCard({ item, entry }: Props) {
       item,
       subtitle: entry?.episode ? `${epLabel(entry.episode)} “${entry.episode.title}”` : undefined,
       progress: entry?.progress,
+      episodeId: entry?.episode?.id,
     }),
     [item, entry],
   );
@@ -132,6 +133,7 @@ function MediaCard({ item, entry }: Props) {
         onBlur={hover.onBlur}
         data-tv-card=""
         data-item-key={item.key}
+        data-context-episode={entry?.episode?.id}
         data-torrent-downloading={isDownloading ? 'true' : undefined}
         className="relative aspect-video w-full cursor-pointer overflow-hidden rounded-sm bg-[#232323]"
       >

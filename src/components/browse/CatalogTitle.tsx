@@ -1,3 +1,5 @@
+import { contextActions, copyText } from '../../lib/contextActions';
+import { listAction } from '../common/ContextMenu';
 import { FollowButton } from '../common/Following';
 import { localFollowing } from '../../services/automation';
 import CastCards from '../common/CastCards';
@@ -325,7 +327,16 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   const selected = episodeOpen ? entry : null;
   const cover = resize(selected?.still_path, 'original') || detail?.backdrop || item.backdrop || item.poster;
   return <CatalogDialog title={item.title} onClose={onClose} onEscape={browsing ? closeManual : selected && !busy ? backToSeries : undefined} active={!suspended}>
-    <div className="relative grid items-end rounded-t-xl bg-nf-surface before:col-start-1 before:row-start-1 before:aspect-video before:min-h-[280px] before:w-full">
+    <div onContextMenu={event => contextActions(event, selected ? item.title + ' · ' + selection : item.title, [
+      !upcoming && (!local.download || local.target) && { label: resume ? 'Resume' : 'Play', icon: Play,
+        disabled: busy || library.checking || (!local.target && !ready), onSelect: () => run('stream', scope, quality) },
+      !selected && { label: 'Watch trailer', icon: Clapperboard, disabled: busy, onSelect: () => setTrailer(true) },
+      local.download ? { label: 'View progress', icon: Download, onSelect: transfers }
+        : allowed && !upcoming && !inLibrary && { label: local.cached ? 'Keep in Library' : 'Download', icon: Download,
+          disabled: (!ready && !local.cached) || busy || library.checking, onSelect: () => run('download', scope, quality) },
+      save && !save.pending && listAction(saved, () => save.onToggle(detail ?? item, saveSelection)),
+      copyText(selected ? item.title + ' · ' + selection + ' · ' + selected.title : item.title),
+    ])} className="relative grid items-end rounded-t-xl bg-nf-surface before:col-start-1 before:row-start-1 before:aspect-video before:min-h-[280px] before:w-full">
       <div className="absolute inset-0 overflow-hidden rounded-t-xl">
         <Artwork key={cover} src={cover} alt="" eager className="absolute inset-0 h-full w-full" />
         <BackdropFade />
@@ -487,7 +498,14 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
             const status = copy.download ? (copy.download.paused ? 'Paused' : 'Downloading') + ' · ' + Math.floor(100 * copy.download.progress) + '%'
               : copy.watched ? 'Watched' : copy.target ? copy.cached ? 'Cached' : 'In library' : '';
             const facts = [date(e.air_date), e.runtime ? e.runtime + ' min' : '', status].filter(Boolean).join(' · ');
-            return <li key={n} className={`flex items-center gap-3 rounded-md py-4 pl-3 pr-2 ${episode === n ? 'bg-white/[0.065] shadow-[inset_3px_0_0_#e50914]' : 'hover:bg-white/[0.035]'}`}>
+            return <li key={n} onContextMenu={event => contextActions(event, 'S' + season + ' E' + n + ' · ' + e.title, [
+              !future && (!copy.download || copy.target) && { label: copy.progress ? 'Resume episode' : 'Play episode', icon: Play,
+                disabled: busy || library.checking || (!copy.target && !detail.imdbId), onSelect: () => startEpisode('stream') },
+              !future && (copy.download ? { label: 'View progress', icon: Download, onSelect: transfers }
+                : allowed && (!copy.target || copy.cached) && { label: copy.cached ? 'Keep in Library' : 'Download episode', icon: Download,
+                  disabled: busy || !detail.imdbId || library.checking, onSelect: () => startEpisode('download') }),
+              copyText(e.title, 'Copy episode title'),
+            ])} className={`flex items-center gap-3 rounded-md py-4 pl-3 pr-2 ${episode === n ? 'bg-white/[0.065] shadow-[inset_3px_0_0_#e50914]' : 'hover:bg-white/[0.035]'}`}>
               <button type="button" disabled={busy} aria-label={'Select episode ' + n} aria-pressed={episode === n}
                 onClick={event => selectEpisode(n, event.currentTarget)} className="flex min-w-0 flex-1 items-center gap-4 rounded-lg p-2 text-left">
                 <span className="relative hidden aspect-video w-36 shrink-0 overflow-hidden rounded-md sm:block">

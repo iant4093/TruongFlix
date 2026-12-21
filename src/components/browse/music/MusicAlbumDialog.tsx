@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../../../lib/contextActions';
 import { canDownload } from '../../../lib/downloadAccess';
 import { isAdmin } from '../../../services/profilelock';
 import { useMemo, useState } from 'react';
@@ -50,17 +51,10 @@ function Tracklist({ release, selected, quality }: { quality: MusicQuality; rele
             {release.tracks
               .filter((t) => t.disc === disc)
               .map((t) => (
-                <li key={`${t.disc}-${t.position}`} aria-current={selected && selected === t.id ? true : undefined} className="flex items-center gap-4 rounded-md px-2 py-2.5 hover:bg-white/[0.05] aria-[current=true]:bg-white/10 aria-[current=true]:text-[#ff6578]">
-                  <span className="w-6 text-right text-sm tabular-nums text-white/45">{t.position}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm">{t.title}</span>
-                    {t.artist && t.artist !== release.artist && <span className="block truncate text-xs text-white/50">{t.artist}</span>}
-                  </span>
-                  <span className="text-sm tabular-nums text-white/45">{clock(t.lengthMs)}</span>
-                  <TrackAction release={release} track={t} quality={quality} enabled={enabled && !albumBusy}
-                    job={songs.get(albumKey(t.title, t.artist || release.artist))}
-                    owned={owned.get(albumKey(t.title, t.artist || release.artist))} />
-                </li>
+                <AlbumTrack key={`${t.disc}-${t.position}`} selected={!!selected && selected === t.id}
+                  release={release} track={t} quality={quality} enabled={enabled && !albumBusy}
+                  job={songs.get(albumKey(t.title, t.artist || release.artist))}
+                  owned={owned.get(albumKey(t.title, t.artist || release.artist))} />
               ))}
           </ol>
         </li>
@@ -69,7 +63,8 @@ function Tracklist({ release, selected, quality }: { quality: MusicQuality; rele
   );
 }
 
-function TrackAction({ release, track, quality, enabled, owned, job }: {
+function AlbumTrack({ release, track, quality, enabled, owned, job, selected }: {
+  selected: boolean;
   release: CatalogRelease; track: CatalogTrack; quality: MusicQuality; enabled: boolean; owned?: number; job?: AlbumJob;
 }) {
   const [starting, setStarting] = useState(false);
@@ -84,19 +79,26 @@ function TrackAction({ release, track, quality, enabled, owned, job }: {
       setStarting(false);
     }
   };
-  const style = 'nf-circle-btn h-8 w-8';
-  if (owned != null) return <button className={style} aria-label={'Play ' + track.title} onClick={() => playTracks([owned])}>
-    <Play size={14} className="fill-current" />
-  </button>;
-  if (!enabled) return null;
-  if (job) return <button className={style} aria-label={'Cancel download of ' + track.title}
-    disabled={!isAdmin(viewer) && viewer?.id !== job.requestedBy} onClick={() => void cancelAlbumJob(job.id)}>
-    <X size={15} />
-  </button>;
-  return <button className={style} aria-label={'Download ' + track.title} title={'Download ' + track.title}
-    disabled={starting} onClick={() => void start()}>
-    {starting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-  </button>;
+  const action = owned != null ? { label: 'Play', icon: Play, disabled: false, onSelect: () => playTracks([owned]) }
+    : !enabled ? null
+    : job ? { label: 'Cancel download of', icon: X, disabled: !isAdmin(viewer) && viewer?.id !== job.requestedBy, onSelect: () => cancelAlbumJob(job.id) }
+    : { label: 'Download', icon: Download, disabled: starting, onSelect: start };
+  return <li aria-current={selected || undefined} onContextMenu={event => contextActions(event, track.title, [
+    action && !action.disabled && { ...action, label: owned != null ? 'Play song' : job ? 'Cancel download' : 'Download song', danger: owned == null && !!job },
+    copyText(track.title + ' — ' + (track.artist || release.artist), 'Copy song and artist'),
+    copyText(release.title, 'Copy album title'),
+  ])} className="flex items-center gap-4 rounded-md px-2 py-2.5 hover:bg-white/[0.05] aria-[current=true]:bg-white/10 aria-[current=true]:text-[#ff6578]">
+    <span className="w-6 text-right text-sm tabular-nums text-white/45">{track.position}</span>
+    <span className="min-w-0 flex-1">
+      <span className="block truncate text-sm">{track.title}</span>
+      {track.artist && track.artist !== release.artist && <span className="block truncate text-xs text-white/50">{track.artist}</span>}
+    </span>
+    <span className="text-sm tabular-nums text-white/45">{clock(track.lengthMs)}</span>
+    {action && <button className="nf-circle-btn h-8 w-8" aria-label={action.label + ' ' + track.title}
+      title={action.label + ' ' + track.title} disabled={action.disabled} onClick={() => void action.onSelect()}>
+      {starting ? <Loader2 size={15} className="animate-spin" /> : <action.icon size={15} className={owned != null ? 'fill-current' : ''} />}
+    </button>}
+  </li>;
 }
 
 function AlbumActions({ release, quality, setQuality, onClose, onPick }: { quality: MusicQuality; setQuality: (quality: MusicQuality) => void; release: CatalogRelease; onClose: () => void; onPick: () => void }) {

@@ -1,6 +1,10 @@
+import { contextActions, copyText } from '../../lib/contextActions';
+import { useLibraryStore } from '../../store/useLibraryStore';
+import { isAdmin } from '../../services/profilelock';
+import { launchGame } from '../jobs';
 import type { ReactNode, RefObject } from 'react';
 import PosterGrid from '../../components/common/PosterGrid';
-import { AlertTriangle, ArrowLeft, Download, Loader2, CheckCircle2, Play } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Download, Info, Loader2, CheckCircle2, Play } from 'lucide-react';
 import { Slider, useItemsPerRow } from '../../components/home/MediaRow';
 import ProgressBar from '../../components/common/ProgressBar';
 import { RowSkeleton } from '../../components/common/Skeleton';
@@ -23,7 +27,14 @@ export function GamePoster({ game, openers, caption = false }: { game: GameCard;
   const Badge = failed ? AlertTriangle : job ? Loader2 : downloading ? Download : running ? Play : CheckCircle2;
   const tone = failed ? 'text-amber-300' : downloading ? 'text-nf-download-text' : running || ready || installed ? 'text-nf-green' : 'text-white';
   return (
-    <button type="button" data-tv-card-host="" onClick={() => openers.onOpen(game)} aria-label={`View ${game.title}${status ? ` — ${status}` : ''}`}
+    <button type="button" data-tv-card-host="" onClick={() => openers.onOpen(game)}
+      onContextMenu={event => contextActions(event, game.title, [
+        installed && owned.status !== 'uninstall_cleanup' && { label: running ? 'Playing' : 'Play', icon: Play,
+          disabled: running || !owned.exePath, onSelect: () => launchGame(owned.id) },
+        { label: 'Game details', icon: Info, onSelect: () => openers.onOpen(game) },
+        ready && isAdmin(useLibraryStore.getState().activeProfile) && { label: 'Install', icon: Download, onSelect: () => openers.onInstall(owned) },
+        copyText(game.title),
+      ])} aria-label={`View ${game.title}${status ? ` — ${status}` : ''}`}
       className="block w-full min-w-0 rounded-lg text-left">
       <div data-tv-card="" className="nf-poster relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#232323]">
         <GameCover url={game.cover} title={game.title} className={`h-full w-full transition-opacity duration-300 ${busy ? 'opacity-60' : ''}`} />

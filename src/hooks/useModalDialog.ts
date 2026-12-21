@@ -36,7 +36,7 @@ export function topDialogRoot(): HTMLElement | null {
 }
 
 function ownsFocus(root: HTMLElement, target: Element) {
-  if (root.contains(target)) return true;
+  if (root.contains(target) || target.closest('[data-context-menu]')) return true;
   // Dropdowns and action menus are portalled to body and keep their owner via aria-controls.
   return [...root.querySelectorAll('[aria-expanded="true"][aria-controls]')].some((control) => {
     const ids = control.getAttribute('aria-controls')?.split(/\s+/) ?? [];

@@ -1,6 +1,7 @@
+import { contextActions, copyText } from '../../lib/contextActions';
 import { CheckNotice, CheckBadge } from '../common/AutoChecks';
 import { useMemo, useState } from 'react';
-import { Download, Film, Music, Pause, Play, X, Check } from 'lucide-react';
+import { Download, Film, Info, Music, Pause, Play, X, Check } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { isAdmin } from '../../services/profilelock';
 import { cancelAlbumJob, isActive, useMusicDownloads } from '../../services/musicDownloads';
@@ -89,7 +90,20 @@ export default function Downloads() {
       const button = 'nf-circle-btn h-9 w-9 disabled:opacity-40';
       const playable = video && video.purpose !== 'game' && !video.deletingFiles && profile?.maturity === 'all'
         && (done || canStreamTorrent(video));
-      return <div key={key} className="relative grid grid-cols-[3.5rem_minmax(0,1fr)_auto_5.5rem] items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
+      const open = () => { if (item) { close(); useLibraryStore.getState().openDetail(item.key); } };
+      const play = () => { if (video) { close(); void playTorrentByHash(video.infoHash); } };
+      const resumable = video?.paused || video?.error;
+      const canPause = video && (video.inSession || video.pendingPaused);
+      const canCancel = manage && (video ? canCancelDownload(video) : isActive(jobs[key]));
+      return <div key={key} onContextMenu={event => contextActions(event, title, [
+        playable && { label: 'Play', icon: Play, onSelect: play },
+        item && { label: 'Open in Library', icon: Info, onSelect: open },
+        manage && canPause && { label: resumable ? 'Resume download' : 'Pause download', icon: resumable ? Play : Pause,
+          disabled: !!busy, onSelect: () => control(row, resumable ? 'resume' : 'pause') },
+        copyText(title),
+        canCancel && 'divider',
+        canCancel && { label: 'Cancel download', icon: X, danger: true, disabled: !!busy, onSelect: () => control(row, 'cancel') },
+      ])} className="relative grid grid-cols-[3.5rem_minmax(0,1fr)_auto_5.5rem] items-center gap-4 rounded-xl bg-white/[.045] p-3 transition-colors hover:bg-white/[.08]">
         <div className={`relative grid w-14 shrink-0 place-items-center overflow-hidden rounded-md bg-white/[.07] text-white/75 ${video ? 'aspect-[2/3]' : 'aspect-square'}`}>
           <Icon size={21} />
           {row.cover && <img key={row.cover} className="absolute inset-0 h-full w-full object-cover" loading="lazy"
@@ -98,7 +112,7 @@ export default function Downloads() {
         <div className="min-w-0">
           {item ? <button type="button" title={title} aria-label={'Open ' + title + ' in Library'}
             className="block w-full truncate text-left font-semibold after:absolute after:inset-0 after:z-[1] after:rounded-xl hover:underline focus-visible:after:ring-2"
-            onClick={() => { close(); useLibraryStore.getState().openDetail(item.key); }}>{title}</button>
+            onClick={open}>{title}</button>
             : <p title={title} className="truncate font-semibold">{title}</p>}
           {!done && <ProgressBar label={title} className="mt-2" value={progress} rounded animated />}
           <p className="mt-1.5 text-xs tabular-nums text-white/60">{[row.detail, row.total > 0 && (done ? formatBytes(row.total) : formatBytes(row.bytes) + ' of ' + formatBytes(row.total))].filter(Boolean).join(' · ')}</p>
@@ -108,16 +122,16 @@ export default function Downloads() {
         </span>
         <div className="relative z-[2] flex flex-col items-center justify-center gap-2 empty:pointer-events-none">
           {playable && <button type="button" aria-label={'Play ' + title} className="nf-btn-play h-9 w-full justify-center rounded-full px-3 py-0 text-sm"
-            onClick={() => { close(); void playTorrentByHash(video.infoHash); }}>
+            onClick={play}>
             <Play className="h-4 w-4 fill-current" />Play
           </button>}
           {manage && <div className="flex gap-2">
-            {video && (video.inSession || video.pendingPaused) && <button className={button} disabled={!!busy}
+            {canPause && <button className={button} disabled={!!busy}
               aria-label={(video.paused || video.error ? 'Resume ' : 'Pause ') + title} title={video.paused || video.error ? 'Resume' : 'Pause'}
               onClick={() => void control(row, video.paused || video.error ? 'resume' : 'pause')}>
               {video.paused || video.error ? <Play size={15} /> : <Pause size={15} />}
             </button>}
-            {(video ? canCancelDownload(video) : isActive(jobs[key])) && <button className={button} disabled={!!busy}
+            {canCancel && <button className={button} disabled={!!busy}
               aria-label={'Cancel ' + title} title="Cancel download" onClick={() => void control(row, 'cancel')}><X size={16} /></button>}
           </div>}
         </div>

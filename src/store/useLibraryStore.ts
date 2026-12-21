@@ -34,6 +34,7 @@ export interface HoverState {
   rect: { top: number; left: number; width: number; height: number };
   /** Optional override (e.g. Continue Watching shows the episode label + progress). */
   subtitle?: string;
+  episodeId?: number;
   progress?: number;
 }
 

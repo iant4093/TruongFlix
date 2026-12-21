@@ -1,3 +1,6 @@
+import { contextActions, copyText } from '../../lib/contextActions';
+import { listAction, watchTrailer } from '../common/ContextMenu';
+import { Info, UserRound } from 'lucide-react';
 import { titleMatches } from '../../lib/titleMatches';
 import { useEffect, useMemo, useState } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -65,7 +68,13 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
   return <div className="space-y-8 px-[4%] pb-20 pt-6">
     {best && <section key={titleKey(best)} className="tf-enter">
       <h2 className={heading}>Top match</h2>
-      <div className="flex max-w-5xl items-center gap-7">
+      <div className="flex max-w-5xl items-center gap-7" data-context-title={bestCopy?.key}
+        onContextMenu={bestCopy ? undefined : event => contextActions(event, best.title, [
+          { label: 'More info', icon: Info, onSelect: () => select(best) },
+          watchTrailer(best),
+          actions.onSave && listAction(isSaved(best), () => actions.onSave?.(best)),
+          copyText(best.title),
+        ])}>
         <div className="w-[38%] max-w-[380px] shrink-0">{bestCopy ? <MediaCard item={bestCopy} /> : renderCard(best)}</div>
         <div className="min-w-0">
           <h3 className="line-clamp-2 text-2xl font-bold tracking-tight">{best.title}</h3>
@@ -79,6 +88,10 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
       <h2 className={heading}>People</h2>
       <div className="grid grid-cols-4 gap-4 lg:grid-cols-8">
         {people.map(person => <button key={person.id} type="button" className="group min-w-0 rounded-lg"
+          onContextMenu={event => contextActions(event, person.name, [
+            { label: 'View filmography', icon: UserRound, onSelect: () => useLibraryStore.getState().openActor(person) },
+            copyText(person.name, 'Copy name'),
+          ])}
           onClick={() => useLibraryStore.getState().openActor(person)}>
           <span className="mx-auto grid aspect-square w-4/5 max-w-28 place-items-center overflow-hidden rounded-full bg-white/10 text-2xl transition-shadow group-hover:ring-2 group-hover:ring-white">
             {person.profile ? <img src={person.profile} alt="" className="h-full w-full object-cover object-top" /> : person.name[0]}

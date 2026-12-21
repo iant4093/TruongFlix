@@ -14,6 +14,7 @@ import { useDismiss } from './ui';
 import { errorMessage } from '../../lib/errors';
 
 export interface MenuContext {
+  onBrowse?: () => void;
   /** Shown inside this playlist: offers "Remove from Playlist" for this position. */
   playlistId?: number;
   position?: number;
@@ -28,7 +29,8 @@ export function closeTrackPointMenu() {
   usePointMenu.setState({ at: null });
 }
 
-export function openTrackMenuAt(event: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation: () => void }, tracks: MusicTrack[], context?: MenuContext) {
+export function openTrackMenuAt(event: { shiftKey?: boolean; clientX: number; clientY: number; preventDefault: () => void; stopPropagation: () => void }, tracks: MusicTrack[], context?: MenuContext) {
+  if (event.shiftKey) return;
   event.preventDefault();
   event.stopPropagation();
   usePointMenu.setState({ at: { x: event.clientX, y: event.clientY, tracks, context } });
@@ -39,7 +41,7 @@ export function TrackPointMenu() {
   const live = usePointMenu((s) => s.at);
   const { shown: at, closing } = useLeaving(live, 240);
   if (!at) return null;
-  return <Menu key={`${at.x}:${at.y}`} anchor={null} point={at} tracks={at.tracks} context={at.context} close={closeTrackPointMenu} closing={closing} />;
+  return <Menu key={`${at.x}:${at.y}`} anchor={null} point={at} onBrowse={at.context?.onBrowse} tracks={at.tracks} context={at.context} close={closeTrackPointMenu} closing={closing} />;
 }
 
 /** Finder on a Mac, File Explorer elsewhere (the desktop app only runs on the two). */
