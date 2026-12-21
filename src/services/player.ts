@@ -106,7 +106,7 @@ export async function play(target: PlayTarget, check?: () => void) {
   if (!(await ensureReachable(target.filePath)) || intent !== playbackIntent) return;
   check?.();
   const { settings, toast } = useLibraryStore.getState();
-  if (settings.player_engine !== 'vlc') {
+  if (settings.player_engine !== 'vlc' || target.queue?.length) {
     const status = await engineStatus();
     if (intent !== playbackIntent) return;
     if (status.available) {
@@ -116,6 +116,7 @@ export async function play(target: PlayTarget, check?: () => void) {
       return playBuiltin(target, intent, check);
     }
   }
+  if (target.queue?.length) toast('Continuous playback requires the built-in player. Opening the first title in VLC.', 'info');
   return playInVlc(target, intent, check);
 }
 
@@ -466,8 +467,46 @@ async function closeVlcThrough(through: number) {
 // Built-in player
 // ---------------------------------------------------------------------------
 
-/** Titles, artwork and the "next episode" for the player chrome. */
+/** Resolve each queued ID again against the active profile before advancing. */
+function queuedTarget(items: import('../lib/library').QueueItem[]): PlayTarget | null {
+  const state = useLibraryStore.getState();
+  for (const [index, t] of items.entries()) {
+    const row =
+      t.type === 'movie' ? state.movies.find((m) => m.id === t.id) : state.episodes.find((e) => e.id === t.id);
+    if (!row || state.incompleteFiles.has(row.file_path)) continue;
+    const visible = state.items.some((i) =>
+      'series_id' in row
+        ? i.kind === 'tv' && i.id === row.series_id
+        : i.kind === 'movie' && (i.id === row.id || i.versions.some((v) => v.id === row.id))
+    );
+    if (visible)
+      return {
+        type: t.type,
+        id: t.id,
+        filePath: row.file_path,
+        startTime: t.resume,
+        label: t.label,
+        queue: items.slice(index + 1),
+      };
+  }
+  return null;
+}
+
+export async function playQueue(items: import('../lib/library').QueueItem[]) {
+  const target = queuedTarget(items);
+  if (target) await play(target);
+}
+
 function describe(target: PlayTarget): PlayerSession {
+  const session = describeTitle(target);
+  if (target.queue) {
+    const next = queuedTarget(target.queue);
+    return { ...session, next, nextLabel: next?.label ?? null };
+  }
+  return session;
+}
+
+function describeTitle(target: PlayTarget): PlayerSession {
   const { items, episodes, episodesBySeries, blockedDownloads } = useLibraryStore.getState();
   if (target.type === 'movie') {
     const item = items.find((i) => i.kind === 'movie' && (i.id === target.id || i.versions.some((v) => v.id === target.id))) ?? null;

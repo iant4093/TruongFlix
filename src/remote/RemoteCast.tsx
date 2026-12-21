@@ -12,16 +12,18 @@ import { useBackToClose } from './backStack';
 
 type Bio = { person: PersonInfo | null; credits: { item: RemoteItem; role: string }[] };
 type Actions = { who: RemoteWho; open: (key: string) => void; select?: (item: SearchResult) => void };
-export default function RemoteCast({ people, title, ...actions }: Actions & { people: CastMember[]; title?: string }) {
+export default function RemoteCast({ people, title, inline, ...actions }: Actions & { people: CastMember[]; title?:string; inline?: boolean }) {
   const [actor, choose] = useState<CastMember>();
   useBackToClose(!!actor, () => choose(undefined));
   return <>
-    <CastGrid title={title} people={people} onOpen={choose} />
+    {inline ? people.map((person,n) => <span key={person.id??person.name}>
+      {n>0 && ', '}<button className="rounded hover:underline" onClick={() => choose(person)}>{person.name}</button>
+    </span>) : <CastGrid title={title} people={people} onOpen={choose} />}
     {actor && createPortal(<PersonPage actor={actor} {...actions} close={() => choose(undefined)} />, document.body)}
   </>;
 }
 
-function PersonPage({ actor, who, open, select, close }: Actions & { actor: CastMember; close: () => void }) {
+export function PersonPage({ actor, who, open, select, close }: Actions & { actor: CastMember; close: () => void }) {
   const menu = useCardMenu();
   const [bio, setBio] = useState<Bio>();
   const [titles, setTitles] = useState<SearchResult[]>();
@@ -47,7 +49,7 @@ function PersonPage({ actor, who, open, select, close }: Actions & { actor: Cast
     return () => controller.abort();
   }, [who.id, who.key, browse, actor, attempt]);
 
-  return <ActorDialog actor={{ name: actor.name, profile: actor.profile_path }} person={bio?.person ?? null}
+  return <ActorDialog actor={{ id:actor.id, name: actor.name, profile: actor.profile_path }} person={bio?.person ?? null}
     onLocalMenu={(event, key) => {
       const credit = bio?.credits.find(c => c.item.key === key);
       if (credit) menu(event, credit.item, () => { close(); open(key); });

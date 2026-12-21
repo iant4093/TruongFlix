@@ -1,3 +1,4 @@
+import {TitleActions} from '../components/library/Actions';
 import RemoteTrailer from './RemoteTrailer';
 import { useRemoteFollowing } from './following';
 import { FollowButton } from '../components/common/Following';
@@ -153,6 +154,7 @@ export default function TitlePage({
                 {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton owned client={follow} item={{...item,id:item.tmdbId}} />}
                 <RemoteRating item={asTitle(item)} />
                 {who.profile.maturity === 'all' && !!item.tmdbId && <RemoteTrailer who={who} item={asTitle(item)} />}
+                <TitleActions item={item} season={season}/>
                 <MyListButton who={who} item={item} onChange={(added) => onListChange(item, added)} />
                 {item.kind === 'movie' && data.play.type === 'movie' && (
                   <DownloadButton compact who={who} target={{ type: 'movie', id: data.play.id, title: item.title, subtitle: null, artwork: item.backdrop ?? item.poster, itemKey: item.key }} onOpenDownloads={openDownloads} />
@@ -189,7 +191,9 @@ export default function TitlePage({
           <TitleFacts rows={[
             ['Genres', item.genres.join(', ')],
             ['Cast', people.slice(0, 3).map(p => p.name).join(', ')],
-            [crew[0]?.role === 'Creator' ? 'Creator' : 'Director', crew.map(c => c.name).join(', ')],
+            [crew[0]?.role === 'Creator' ? 'Creator' : 'Director', !!crew.length && <RemoteCast inline
+              people={crew.map(p => ({ id:p.id, name:p.name, job:p.role??undefined, profile_path:p.photo }))}
+              who={who} open={open} select={searchPerson}/>],
           ]} />
         </div>
 

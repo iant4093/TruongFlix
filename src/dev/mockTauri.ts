@@ -471,7 +471,38 @@ const savedBrowseTitles = new Map<number, (import('../services/tmdb').SearchResu
 
 const feedback = new Map<string, { item: string; value: string }>();
 const catalogCache = new Map<string, { time: number; items: string }>();
+const shelves = new Map<unknown, unknown>();
+const favoritePeople = new Map<string, { profile: unknown; data: unknown }>();
+const libraryArtwork = new Map<unknown, unknown>();
+let listSequence = 0;
+const userLists = new Map<
+  unknown,
+  { id: number; profile_id: unknown; data: unknown; shared: unknown; version: number }
+>();
 function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
+  if (/library_preferences|favorite_people|artwork_overrides|user_collections/.test(q) && !q.startsWith('CREATE')) {
+    const [id, key, data, owner] = values;
+    if (q.startsWith('SELECT')) {
+      if (q.includes('library_preferences')) return shelves.has(id) ? [{ settings: shelves.get(id) }] : [];
+      if (q.includes('favorite_people')) return [...favoritePeople.values()].filter((p) => p.profile === id);
+      if (q.includes('artwork_overrides')) return [...libraryArtwork].map(([item, data]) => ({ item, data }));
+      return [...userLists.values()]
+        .reverse()
+        .filter((l) => (q.includes('WHERE id=') ? l.id === id : l.profile_id === id || l.shared));
+    }
+    const remove = q.startsWith('DELETE');
+    if (q.includes('library_preferences')) remove ? shelves.delete(id) : shelves.set(id, key);
+    else if (q.includes('favorite_people'))
+      remove ? favoritePeople.delete(id + '-' + key) : favoritePeople.set(id + '-' + key, { profile: id, data });
+    else if (q.includes('artwork_overrides')) remove ? libraryArtwork.delete(id) : libraryArtwork.set(id, key);
+    else if (remove) userLists.delete(key);
+    else if (q.startsWith('UPDATE')) {
+      const list = userLists.get(data);
+      if (!list || list.profile_id !== owner || list.version !== values[4]) return [0, 0];
+      Object.assign(list, { data: id, shared: key, version: list.version + 1 });
+    } else userLists.set(++listSequence, { id: listSequence, profile_id: id, data: key, shared: data, version: 1 });
+    return [1, listSequence];
+  }
   if (q.includes('browse_feedback')) {
     const [profile, kind, id, item, value] = values;
     const key = [profile, kind, id].join(':');

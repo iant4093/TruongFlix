@@ -3,7 +3,7 @@ export { catalogGenres } from '../lib/catalogGenres';
 import { rememberLogo } from './catalogArtwork';
 import type { CastMember, CollectionPart } from '../types/media';
 import type { EpisodeMetadata, MovieExtras, MovieMetadata, SeriesExtras, SeriesMetadata } from './db';
-import { saveSeasonCache } from './db';
+import { getDb, saveSeasonCache } from './db';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
 import { getAirSchedule, localDateKey, mergeNextEpisode, mergeSeasonAirDates, seasonNeedsSchedule, type ShowIds } from './airdates';
 import { timeoutSignal } from '../lib/timeout';
@@ -189,6 +189,7 @@ interface TmdbMovie {
   genres?: { name: string }[];
   poster_path?: string | null;
   backdrop_path?: string | null;
+  production_companies?: { name: string }[];
   credits?: TmdbCredits;
   images?: { logos?: TmdbImage[] };
   imdb_id?: string | null;
@@ -231,6 +232,7 @@ interface TmdbTv {
   poster_path?: string | null;
   backdrop_path?: string | null;
   created_by?: { id: number; name: string; profile_path?: string | null }[];
+  production_companies?: { name: string }[];
   credits?: TmdbCredits;
   images?: { logos?: TmdbImage[] };
   external_ids?: { imdb_id?: string | null; tvdb_id?: number | null };
@@ -359,6 +361,7 @@ export async function getMovieDetails(tmdbId: number): Promise<MovieMetadata> {
     append_to_response: 'credits,images,release_dates,videos,keywords',
     include_image_language: 'en,null',
   });
+  await storeStudios('movie', d);
   return {
     tmdb_id: d.id,
     title: d.title,
@@ -597,6 +600,7 @@ export async function getSeriesDetails(tmdbId: number, includeSchedule = true): 
     append_to_response: 'credits,images,external_ids,content_ratings,videos',
     include_image_language: 'en,null',
   });
+  await storeStudios('tv', d);
   const extras = seriesExtras(d);
   return {
     tmdb_id: d.id,
@@ -876,4 +880,29 @@ export async function getCatalogSeason(detail: CatalogDetail, season: number): P
     && episodes.every((e) => !!e.air_date && e.air_date < today)
     && new Set(episodes.map((e) => e.episode_number)).size === declared;
   return { episodes, complete };
+}
+
+async function storeStudios(kind: string, d: TmdbMovie | TmdbTv) {
+  if (!d.production_companies?.length) return;
+  try {
+    await (
+      await getDb()
+    ).execute('INSERT OR REPLACE INTO library_studios (item, studios) VALUES ($1,$2)', [
+      kind + ':' + d.id,
+      JSON.stringify(d.production_companies.map((c) => c.name)),
+    ]);
+  } catch (error) {
+    console.warn('Studio cache', error);
+  }
+}
+
+export async function artworkOptions(kind: 'movie' | 'tv', id: number) {
+  const data = await request<Record<string, TmdbImage[]>>(`/${kind}/${id}/images`);
+  const urls = (type: string, size: 'w500' | 'w1280') =>
+    (data[type] ?? [])
+      .filter((i) => type !== 'logos' || i.file_path.endsWith('.png'))
+      .sort((a, b) => Number(b.iso_639_1 === 'en') - Number(a.iso_639_1 === 'en'))
+      .slice(0, 80)
+      .map((i) => img(i.file_path, size)!);
+  return { poster: urls('posters', 'w500'), backdrop: urls('backdrops', 'w1280'), logo: urls('logos', 'w500') };
 }

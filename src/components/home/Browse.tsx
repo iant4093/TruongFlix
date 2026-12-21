@@ -1,22 +1,19 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, FolderOpen } from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
 import type { MediaItem, TorrentItem } from '../../types/media';
 import { useLibraryStore, type View } from '../../store/useLibraryStore';
-import { continueWatching, genreBuckets, seededShuffle } from '../../store/selectors';
+import { continueWatching, seededShuffle } from '../../store/selectors';
 import { isAdmin } from '../../services/profilelock';
 import { isActiveDownload, torrentForItem } from '../../services/torrents';
 import HeroBillboard from './HeroBillboard';
 import MediaCard from './MediaCard';
 import MediaRow, { useItemsPerRow, type RowEntry } from './MediaRow';
 import Top10Row from './Top10Row';
-import PosterGrid from '../common/PosterGrid';
-import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
+import LibraryBrowser from '../library/Browser';
+import { useLibrary } from '../library/Provider';
 
 const SESSION_SEED = Math.floor(Math.random() * 100000);
-const PRIORITY_GENRES = ['Action & Adventure', 'Sci-Fi', 'Drama', 'Comedy'];
 const wrap = (items: MediaItem[]): RowEntry[] => items.map((item) => ({ item }));
-const byNewest = (a: MediaItem, b: MediaItem) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id;
-
 /** Fields that change while something plays (every few seconds): no row but Continue Watching uses them. */
 const PROGRESS_FIELDS = new Set(['progressSeconds', 'durationSeconds', 'watched', 'lastWatchedAt']);
 function sameExceptProgress(a: MediaItem, b: MediaItem) {
@@ -95,146 +92,62 @@ function DownloadingRow({ items }: { items: MediaItem[] }) {
   return <MediaRow title="Downloading Now" entries={entries} />;
 }
 
-interface LibraryRow {
-  title: string;
-  entries: RowEntry[];
-  all?: RowEntry[];
-  top10?: MediaItem[];
-}
-
 /** Home / TV Shows / Movies pages: hero billboard + Netflix rows. */
 export function BrowseView({ view }: { view: Extract<View, 'home' | 'tv' | 'movies'> }) {
-  const allItems = useLibraryStore((s) => s.items);
-  const episodesBySeries = useLibraryStore((s) => s.episodesBySeries);
+  // Playback ticks update the store every few seconds. Refresh the offscreen
+  // library once on return, keeping mini-player browsing live.
+  const current = useLibraryStore((s) => (s.playerSession && !s.playerMini ? null : s.items));
+  const currentEpisodes = useLibraryStore((s) => (s.playerSession && !s.playerMini ? null : s.episodesBySeries));
+  const previous = useRef(useLibraryStore.getState().items);
+  const previousEpisodes = useRef(useLibraryStore.getState().episodesBySeries);
+  if (current) previous.current = current;
+  if (currentEpisodes) previousEpisodes.current = currentEpisodes;
+  const allItems = previous.current,
+    episodesBySeries = previousEpisodes.current;
   const blocked = useLibraryStore((s) => s.blockedDownloads);
-  const imdbEnabled = useLibraryStore((s) => s.settings.imdb_enabled);
-  const collections = useLibraryStore((s) => s.collections);
+  const lib = useLibrary();
+  const open = useLibraryStore((s) => s.openDetail);
+  const actor = useLibraryStore((s) => s.openActor);
+  const overlay = useLibraryStore((s) => s.setOverlay);
+  const browse = useLibraryStore((s) => s.openBrowseEntry);
+  const blockedUI = useLibraryStore((s) => !!(s.detailKey || s.hover || s.playerSession || s.actor));
 
   const items = useMemo(
     () => (view === 'home' ? allItems : allItems.filter((i) => i.kind === (view === 'tv' ? 'tv' : 'movie'))),
-    [allItems, view],
+    [allItems, view]
   );
 
   const catalog = useCatalog(items);
   const picked = useMemo(() => pickFeatured(catalog, SESSION_SEED + view.length), [catalog, view]);
-  // Shown with its current progress, so the billboard's Play resumes where you are now.
-  const featured = useMemo(() => (picked ? items.find((i) => i.key === picked.key) ?? picked : null), [picked, items]);
-
-  // Continue Watching follows progress live; it's the only row that shows it.
-  const continueRow = useMemo(
-    (): LibraryRow => ({
-      title: 'Continue Watching for You',
-      entries: continueWatching(items, episodesBySeries, blocked).map((entry) => ({ item: entry.item, entry })),
-    }),
-    [items, episodesBySeries, blocked],
+  const byKey = useMemo(() => new Map(allItems.map((i) => [i.key, i])), [allItems]);
+  const featured = picked && byKey.get(picked.key);
+  const progress = useMemo(
+    () => new Map(continueWatching(items, episodesBySeries, blocked).map((entry) => [entry.item.key, entry])),
+    [items, episodesBySeries, blocked]
   );
-
-  const catalogRows = useMemo(() => {
-    const items = catalog;
-    const out: LibraryRow[] = [];
-    const noun = view === 'tv' ? 'TV Shows' : view === 'movies' ? 'Movies' : '';
-
-    const recent = wrap([...items].sort(byNewest));
-    out.push({ title: view === 'home' ? 'Recently Added' : `New ${noun} in Your Library`, entries: recent.slice(0, 24), all: recent });
-
-    const score = (i: MediaItem) => (imdbEnabled && i.imdbRating != null ? i.imdbRating : i.voteAverage);
-    const rated = items.filter((i) => i.matched && score(i) > 0).sort((a, b) => score(b) - score(a));
-    const usesImdb = imdbEnabled && rated.slice(0, 10).every((i) => i.imdbRating != null);
-    if (rated.length >= 3) {
-      out.push({
-        title:
-          (view === 'home' ? 'Top 10 Highest Rated in Your Library' : `Top 10 ${noun} in Your Library`) +
-          (usesImdb ? ' on IMDb' : ''),
-        entries: [],
-        top10: rated.slice(0, 10),
-      });
-    }
-
-    if (view === 'home') {
-      const myList = items.filter((i) => i.myList);
-      out.push({ title: 'My List', entries: wrap(myList) });
-      out.push({ title: 'TV Shows', entries: wrap(seededShuffle(items.filter((i) => i.kind === 'tv'), SESSION_SEED + 1)) });
-      out.push({ title: 'Movies', entries: wrap(seededShuffle(items.filter((i) => i.kind === 'movie'), SESSION_SEED + 2)) });
-    }
-
-    // Franchise rows ("The Matrix Collection") in watch order, when you own at least two films.
-    if (view !== 'tv') {
-      const byCollection = new Map<number, MediaItem[]>();
-      for (const i of items) if (i.kind === 'movie' && i.collectionId) byCollection.set(i.collectionId, [...(byCollection.get(i.collectionId) ?? []), i]);
-      const groups = [...byCollection.entries()].filter(([, list]) => list.length >= 2);
-      groups.sort((a, b) => b[1].length - a[1].length);
-      for (const [id, list] of groups.slice(0, 6)) {
-        const c = collections.find((x) => x.id === id);
-        let order: number[] = [];
-        try {
-          order = c?.parts ? (JSON.parse(c.parts) as { tmdb_id: number }[]).map((p) => p.tmdb_id) : [];
-        } catch {
-          /* fall back to release year */
-        }
-        const rank = (i: MediaItem) => {
-          const at = order.indexOf(i.tmdbId ?? -1);
-          return at >= 0 ? at : 1000 + (i.year ?? 0);
-        };
-        out.push({ title: c?.name ?? list[0].collectionName ?? 'Collection', entries: wrap([...list].sort((a, b) => rank(a) - rank(b))) });
-      }
-    }
-
-    // Dynamic genre rows, with Netflix's staple categories first.
-    const genreMap = new Map<string, MediaItem[]>();
-    for (const item of items)
-      for (const g of genreBuckets(item.genres)) {
-        const list = genreMap.get(g);
-        if (list) list.push(item);
-        else genreMap.set(g, [item]);
-      }
-    const minCount = items.length > 30 ? 3 : 1;
-    const genreNames = [...genreMap.keys()]
-      .filter((g) => genreMap.get(g)!.length >= minCount)
-      .sort((a, b) => {
-        const pa = PRIORITY_GENRES.indexOf(a);
-        const pb = PRIORITY_GENRES.indexOf(b);
-        if (pa !== -1 || pb !== -1) return (pa === -1 ? 99 : pa) - (pb === -1 ? 99 : pb);
-        return genreMap.get(b)!.length - genreMap.get(a)!.length;
-      })
-      .slice(0, 12);
-
-    const uhd = items.filter((i) => i.tech.resolution === '4K' || i.tech.hdr_format);
-    genreNames.forEach((g, idx) => {
-      out.push({ title: noun ? `${g} ${noun}` : g, entries: wrap(seededShuffle(genreMap.get(g)!, SESSION_SEED + idx + 10)) });
-      if (idx === 1) out.push({ title: '4K Ultra HD & HDR Collection', entries: wrap(uhd) });
-    });
-    if (genreNames.length < 2) out.push({ title: '4K Ultra HD & HDR Collection', entries: wrap(uhd) });
-
-    out.push({ title: 'Unidentified Files · Fix Match', entries: wrap(items.filter((i) => !i.matched)) });
-    return out;
-  }, [catalog, view, imdbEnabled, collections]);
-  const rows = useMemo(() => [continueRow, ...catalogRows].filter((r) => r.entries.length || r.top10?.length), [continueRow, catalogRows]);
-
-  const { selected, showAll, back, goBack } = useRowCategory(view, rows, useCategoryLocation());
-
+  const continuing = useMemo(() => [...progress.values()].map((e) => e.item), [progress]);
   if (!items.length) return <EmptyLibrary />;
-  if (selected) {
-    const all = selected.all ?? selected.entries;
-    return <section className="min-h-screen px-[4%] pb-16 pt-24">
-      <button type="button" ref={back} onClick={goBack} className="mb-4 inline-flex items-center gap-2 text-sm text-nf-secondary hover:text-white">
-        <ArrowLeft className="h-4 w-4" />Back to {view === 'home' ? 'Library' : view === 'tv' ? 'TV Shows' : 'Movies'}
-      </button>
-      <h1 className="mb-6 text-3xl font-bold">{selected.title}</h1>
-      <PosterGrid items={all} landscape itemKey={row => row.item.key}
-        renderItem={row => <MediaCard item={row.item} entry={row.entry} />} />
-    </section>;
-  }
-
   return (
-    <>
-      {featured && <HeroBillboard key={featured.key} item={featured} />}
-      <div className={`relative z-10 flow-root pb-16 ${featured ? '-mt-32' : 'pt-24'}`}>
-        <DownloadingRow items={items} />
-        {rows.map((r) =>
-          r.top10 ? <Top10Row key={r.title} title={r.title} items={r.top10} /> : <MediaRow key={r.title} title={r.title} entries={r.entries} onSeeAll={showAll} />,
-        )}
-      </div>
-    </>
+    <LibraryBrowser
+      key={view}
+      section={view}
+      items={allItems}
+      updated={episodesBySeries}
+      continuing={continuing}
+      open={open}
+      person={actor}
+      hero={featured && <HeroBillboard key={featured.key} item={featured} />}
+      downloads={<DownloadingRow items={catalog} />}
+      health={() => overlay('health')}
+      blocked={blockedUI}
+      missing={
+        lib?.unrestricted ? (p) => browse({ item: { ...p, kind: 'movie', id: p.tmdb_id, voteAverage: 0 } }) : undefined
+      }
+      wide={(i, cw) => <MediaCard item={byKey.get(i.key)!} entry={cw ? progress.get(i.key) : undefined} />}
+      top={(top) => (
+        <Top10Row title={'Top ' + top.length + ' in Your Library'} items={top.map((i) => byKey.get(i.key)!)} />
+      )}
+    />
   );
 }
 

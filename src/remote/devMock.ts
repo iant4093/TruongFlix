@@ -3,6 +3,7 @@
  * remote) can be previewed with `npm run dev` at http://localhost:1420/remote.html?mock.
  */
 import type { RemoteDownload, RemoteItem, RemoteLibrary, RemoteLive, RemoteNowPlaying, RemoteProfile, RemoteQualities, RemoteTitle } from './types';
+import { empty, identity, personKey, type Preferences, type Mutation, type QueueRequest } from '../lib/library';
 import type { Quality } from '../lib/quality';
 import { mockArtUrl, mockMusicRoute } from '../music/mock';
 
@@ -10,7 +11,7 @@ const MOCK_BYTES = 40 * 1024 * 1024;
 let polls = 0;
 
 const profiles: RemoteProfile[] = [
-  { id: 1, name: 'Ian', color: '#E50914', maturity: 'all', locked: false, offlineAllowed: true, generation: 'preview' },
+  { id: 1, name: 'Ian', admin: true, color: '#E50914', maturity: 'all', locked: false, offlineAllowed: true, generation: 'preview' },
   { id: 2, name: 'Kids', color: '#F5B70A', maturity: 'kids', locked: false, offlineAllowed: true, generation: 'preview' },
 ];
 
@@ -127,7 +128,69 @@ function command(action: string, value: unknown) {
   return 200;
 }
 
+const shelves = new Map<number, Preferences>();
+let revision = 1;
+function previewShelves(path: string, body: Record<string, unknown>) {
+  const profile = Number(body.profile);
+  const prefs = shelves.get(profile) ?? structuredClone(empty);
+  const find = (key: string) => items.find((i) => identity(i) === key);
+  if (path === '/shelves/index')
+    return {
+      facts: Object.fromEntries(
+        items.map((i, n) => [
+          identity(i),
+          {
+            added: new Date(Date.now() - n * 86400000).toISOString(),
+            minutes: i.runtime,
+            left: i.runtime,
+            resolution: i.badges?.[0],
+            video: 'HEVC',
+            sound: ['Atmos'],
+            audio: ['eng'],
+            subtitles: ['eng', 'spa'],
+            bytes: 8 * 1024 ** 3,
+          },
+        ])
+      ),
+      franchises: [],
+    };
+  if (path === '/shelves/artwork') {
+    const i = find(String(body.item));
+    return {
+      poster: [i?.poster].filter(Boolean),
+      backdrop: [i?.backdrop].filter(Boolean),
+      logo: [i?.logo].filter(Boolean),
+    };
+  }
+  if (path === '/shelves/queue')
+    return (body.query as QueueRequest).keys.flatMap((k) => {
+      const i = find(k);
+      return i
+        ? [{ key: k, label: i.title, type: i.kind === 'movie' ? 'movie' : 'episode', id: i.tmdbId, resume: 0 }]
+        : [];
+    });
+  if (path === '/shelves/change') {
+    const c = body.change as Mutation;
+    if (c.action === 'settings') prefs.settings = c.settings;
+    if (c.action === 'save')
+      prefs.lists = [
+        { ...c.list, id: c.list.id || revision, version: c.list.version + 1 },
+        ...prefs.lists.filter((l) => l.id !== c.list.id),
+      ];
+    if (c.action === 'delete') prefs.lists = prefs.lists.filter((l) => l.id !== c.id);
+    if (c.action === 'favorite')
+      prefs.people = [
+        ...(c.add ? [c.person] : []),
+        ...prefs.people.filter((p) => personKey(p) !== personKey(c.person)),
+      ];
+    if (c.action === 'art') prefs.art[c.key] = c.art;
+    shelves.set(profile, prefs);
+    revision++;
+  }
+  return body.since === String(revision) ? null : { ...prefs, revision: String(revision) };
+}
 function answer(method: string, path: string, body: Record<string, unknown>): [number, unknown] {
+  if (path.startsWith('/shelves')) return [200, previewShelves(path,body)];
   if (path === '/login') return [200, { token: 'dev' }];
   if (path === '/profiles') return [200, profiles];
   if (path === '/profile/access') return [200, profiles.find((p) => p.id === Number(body.profile)) ?? profiles[0]];

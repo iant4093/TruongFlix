@@ -68,6 +68,7 @@ export interface RemoteLibrary {
 }
 
 export interface RemotePlayable {
+  queue?: import('../lib/library').QueueItem[];
   sourceQuality?: import('../lib/following').Quality;
   streak?: number;
   type: 'movie' | 'episode';

@@ -312,6 +312,7 @@ export interface MediaItem {
 
 /** What actually gets handed to VLC. */
 export interface PlayTarget {
+  queue?: import('../lib/library').QueueItem[];
   type: PlayableType;
   id: number;
   filePath: string;

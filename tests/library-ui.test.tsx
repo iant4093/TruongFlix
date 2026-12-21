@@ -1,0 +1,109 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import LibraryBrowser from '../src/components/library/Browser';
+import { LibraryProvider } from '../src/components/library/Provider';
+import { shelfPlan } from '../src/components/library/Shelves';
+import { groupsFor } from '../src/components/library/Collections';
+import { consumeBack } from '../src/remote/backStack';
+import { empty, identity, type LibraryClient, type Preferences } from '../src/lib/library';
+import { buildMovieItem } from '../src/store/selectors';
+import { movie } from './fixtures';
+
+const a = buildMovieItem([{ ...movie, tmdb_id: 90, genres: '["Adventure"]' }]);
+const b = buildMovieItem([{ ...movie, id: 2, title: 'Another', tmdb_id: 91, watched: 1, genres: '["Drama"]' }]);
+const prefs = { ...empty, revision: 'one' };
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+it('uses viewer filters for pinned smart collections and retains a customized genre order', () => {
+  const list = {
+    id: 2,
+    name: 'On deck',
+    members: [],
+    owner: 1,
+    description: '',
+    shared: false,
+    version: 1,
+    rule: { filter: { status: 'Unwatched' }, sort: 'Title', desc: false },
+  } as const;
+  const p: Preferences = {
+    ...prefs,
+    lists: [{ ...list, members: [] }],
+    settings: { pins: [2], order: ['genre-Adventure', 'list-2'], hidden: ['recent'], hideWatched: true },
+  };
+  const groups = groupsFor([a, b], p.lists, []);
+  const plan = shelfPlan('home', [a, b], [], groups, p, 20000);
+  expect(plan.visible.slice(0, 2).map((r) => r.title)).toEqual(['Adventure', 'On deck']);
+  expect(plan.visible.every((r) => r.id !== 'recent' && !r.items.includes(b))).toBe(true);
+  expect(groups[0].items).toEqual([a]);
+  expect(groupsFor([{ ...a, watched: true }, b], p.lists, [])[0].items).toEqual([]);
+});
+
+it('navigates from filters to a smart collection without popping the screen underneath', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const save = vi.fn<LibraryClient['save']>(async (change) => {
+    if (change.action !== 'save') throw Error('unexpected change');
+    return { ...prefs, revision: 'two', lists: [{ ...change.list, id: 3, version: 1 }] };
+  });
+  const queue = vi.fn(async () => [{ id: 1, type: 'movie' as const, label: 'Sintel', resume: 0 }]);
+  const client: LibraryClient = {
+    read: async () => prefs,
+    save,
+    queue,
+    artwork: vi.fn(),
+    index: async () => ({ facts: {}, franchises: [] }),
+  };
+  const play = vi.fn();
+  const pop = vi.fn(() => consumeBack());
+  window.addEventListener('popstate', pop);
+  try {
+    render(
+      <LibraryProvider web profile={1} unrestricted admin client={client} play={play}>
+        <LibraryBrowser
+          section="movies"
+          items={[a, b]}
+          continuing={[]}
+          hero={null}
+          wide={() => null}
+          top={() => null}
+          open={vi.fn()}
+          person={vi.fn()}
+        />
+      </LibraryProvider>
+    );
+    const button = (name: string) => screen.getByRole('button', { name });
+    await waitFor(() => expect(button('Surprise me').hasAttribute('disabled')).toBe(false));
+    fireEvent.click(button('All titles'));
+    fireEvent.click(button('Filters'));
+    fireEvent.click(button('Unwatched'));
+    await waitFor(() => expect(history.state?.tf).toBe('overlay'));
+    fireEvent.click(button('Save as collection'));
+    const editor = await screen.findByRole('dialog', { name: 'Save smart collection' });
+    fireEvent.change(within(editor).getByLabelText('Collection name'), { target: { value: 'On deck' } });
+    await waitFor(() => expect(history.state?.tf).toBe('overlay'));
+    fireEvent.click(button('Save'));
+    await screen.findByRole('button', { name: 'Play all' });
+    expect(pop.mock.results.map((r) => r.value)).toEqual([true, true]);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        list: expect.objectContaining({
+          name: 'On deck',
+          rule: expect.objectContaining({ filter: { kind: 'movie', status: 'Unwatched' } }),
+        }),
+      })
+    );
+    fireEvent.click(button('Play all'));
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+    expect(queue).toHaveBeenCalledWith({ keys: [identity(a)] });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(button('New collection')).toBeTruthy();
+  } finally {
+    window.removeEventListener('popstate', pop);
+  }
+});

@@ -95,6 +95,7 @@
       "live_viewing"
     ],
     "optional": [
+      "library_preferences", "favorite_people", "user_collections", "artwork_overrides", "library_studios",
       "browse_feedback",
       "music_artists",
       "music_albums",

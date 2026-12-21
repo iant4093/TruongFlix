@@ -115,7 +115,7 @@ function useAutoAdvance(session: PlayerSession | null) {
   const mini = useLibraryStore(s => s.playerMini);
   const prompt = useLibraryStore(s => s.playerPrompt);
   const guest = useDesktopParty(s => !!s.state?.members.some(m => m.you && !m.host));
-  const eligible = session?.target.type === 'episode' && profile?.maturity === 'all';
+  const eligible = !session?.target.queue && session?.target.type === 'episode' && profile?.maturity === 'all';
   const reached = useLibraryStore(s => {
     const ps = s.playerState;
     return !!ps?.duration && (ps.eof || ps.time >= prepareAt(ps.duration)) && s.sleepTimer?.mode !== 'episode';
@@ -1447,7 +1447,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
 
             <div className="relative flex items-center gap-4">
               {session.next && (
-                <ControlButton label={`Next episode: ${session.nextLabel}`} onClick={() => void playBuiltin(session.next!)}>
+                <ControlButton label={`${session.target.queue ? 'Next title' : 'Next episode'}: ${session.nextLabel}`} onClick={() => void playBuiltin(session.next!)}>
                   <SkipForward className="size-7 fill-white" />
                 </ControlButton>
               )}

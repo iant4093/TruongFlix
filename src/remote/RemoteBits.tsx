@@ -132,17 +132,17 @@ export function CardInfo({ item }: { item: Cover }) {
 }
 
 /** Compact posters on phones, landscape title art on desktop. */
-export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]' }: { item: Cover & (RemoteItem | import('../services/tmdb').SearchResult); onClick: () => void; className?: string }) {
+export function Poster({ item, onClick, landscape, className = 'w-28 sm:w-36 md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]' }: { landscape?: boolean; item: Cover & (RemoteItem | import('../services/tmdb').SearchResult); onClick: () => void; className?: string }) {
   const menu = useCardMenu();
-  const art = item.poster ?? item.backdrop;
+  const art = landscape ? item.backdrop ?? item.poster : item.poster ?? item.backdrop;
   return (
     <button data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
-      <div data-tv-card="" className="relative aspect-[2/3] overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 md:aspect-video">
+      <div data-tv-card="" className={`relative overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 ${landscape ? "aspect-video" : "aspect-[2/3] md:aspect-video"}`}>
         {art && <picture>
           {item.backdrop && <source media="(min-width: 768px)" sizes="(min-width: 1280px) 20vw, 33vw" srcSet={backdropSrcSet(item.backdrop) ?? item.backdrop} />}
           <img src={art} loading="lazy" decoding="async" alt="" className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-105" />
         </picture>}
-        <div className={`absolute inset-0 items-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-3 ${item.poster ? 'hidden md:flex' : 'flex'}`}>
+        <div className={`absolute inset-0 items-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-3 ${item.poster && !landscape ? 'hidden md:flex' : 'flex'}`}>
           {item.logo && art ? <Img src={item.logo} alt={item.title} className="max-h-[40%] max-w-[66%] object-contain object-left drop-shadow-lg" />
             : <span className="text-shadow line-clamp-2 text-sm font-bold">{item.title}</span>}
         </div>

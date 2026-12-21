@@ -8,7 +8,8 @@ import TasteButtons from '../browse/TasteButtons';
 import { libraryTitle } from '../../hooks/useDiscovery';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import TitleMenu, { titleMenuItem } from '../common/TitleMenu';
+import {TitleActions} from '../library/Actions';
+import { titleMenuItem } from '../common/TitleMenu';
 import Dialog from '../common/Dialog';
 import IconButton from '../common/IconButton';
 import Badge from '../common/Badge';
@@ -22,7 +23,6 @@ import {
   Clock,
   Download,
   ArrowUpRight,
-  Ellipsis,
   FolderOpen,
   HardDriveDownload,
   Pause,
@@ -306,8 +306,8 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
               </button>
             )}
             {/* Library housekeeping is for admins: a kid could otherwise delete files or open the media folder. */}
-            {adultTools && (
-              <TitleMenu label="More actions" trigger={<Ellipsis className="h-5 w-5" />} className="nf-circle-btn h-11 w-11">
+            <TitleActions item={item} season={season ?? episodes.find(e=>e.id===target?.id)?.season_number}>
+              {adultTools && <>
                 <button type="button" role="menuitem" onClick={() => openFixMatch(item.key)} className={titleMenuItem}>
                   <Wrench className="h-4 w-4" />Fix match
                 </button>
@@ -319,8 +319,8 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
                 )}
                 <div role="separator" className="my-1 border-t border-white/10" />
                 <DeleteMediaButton inMenu target={{ kind: item.kind, item }} versionId={versionId} onDeleted={() => openDetail(null)} />
-              </TitleMenu>
-            )}
+              </>}
+            </TitleActions>
           </div>
         </div>
       </div>

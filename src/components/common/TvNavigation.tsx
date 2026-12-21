@@ -97,7 +97,7 @@ function goBack() {
 /** LB/RB: the open dialog's tabs (e.g. the Settings sidebar), else the navbar sections. */
 function cycleTabs(step: 1 | -1) {
   const scope = topDialogRoot();
-  const container = scope ? scope.querySelector<HTMLElement>('[data-nav-tabs]') : document.activeElement?.closest<HTMLElement>('[data-media-tabs]') ?? document.querySelector<HTMLElement>('header [data-nav-tabs]');
+  const container = scope ? scope.querySelector<HTMLElement>('[data-nav-tabs]') : document.activeElement?.closest<HTMLElement>('[data-library-tabs], [data-media-tabs]') ?? document.querySelector<HTMLElement>('header [data-nav-tabs]');
   if (!container) return;
   const items = navigableIn(container);
   if (!items.length) return;

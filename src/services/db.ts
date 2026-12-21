@@ -151,6 +151,19 @@ const SCHEMA = [
     maturity TEXT NOT NULL DEFAULT 'all',  -- 'kids' | 'teen' | 'all'
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS library_preferences (
+    profile_id INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE, settings TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS favorite_people (
+    profile_id INTEGER REFERENCES profiles(id) ON DELETE CASCADE, person TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(profile_id, person)
+  )`,
+  `CREATE TABLE IF NOT EXISTS user_collections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    shared INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS artwork_overrides (item TEXT PRIMARY KEY, data TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS library_studios (item TEXT PRIMARY KEY, studios TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS browse_saved (
     profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK (kind IN ('movie', 'tv')),
@@ -856,6 +869,9 @@ export async function deleteProfile(id: number) {
   await exec('DELETE FROM browse_feedback WHERE profile_id = $1', [id]);
   await exec('DELETE FROM profile_state WHERE profile_id = $1', [id]);
   await exec('DELETE FROM watch_log WHERE profile_id = $1', [id]);
+  for (const table of ['user_collections', 'favorite_people', 'library_preferences']) {
+    await exec(`DELETE FROM ${table} WHERE profile_id = $1`, [id]);
+  }
   await exec('DELETE FROM profiles WHERE id = $1', [id]);
   await removeOrphanedMusic(await getDb());
 }
@@ -975,6 +991,23 @@ export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
       params,
     ) : [],
   ]);
+  // Keep user artwork independent of provider refreshes and file versions.
+  const art = new Map((await select<{item: string; data: string}[]>(
+    'SELECT item, data FROM artwork_overrides' + (scope ? ' WHERE item=$1' : ''),
+    scope ? [movies.length ? 'movie:' + movies[0].tmdb_id : 'tv:' + series[0]?.tmdb_id] : [],
+  )).map(row => [row.item, row.data]));
+  if (art.size) for (const [kind, rows] of [['movie', movies], ['tv', series]] as const) {
+    for (const row of rows) {
+      const chosen = art.get(kind + ':' + row.tmdb_id);
+      if (!chosen) continue;
+      let paths: import('../lib/library').Art;
+      try { paths = JSON.parse(chosen); } catch { continue; }
+      if (!paths) continue;
+      if (paths.poster) row.poster_path = paths.poster;
+      if (paths.backdrop) row.backdrop_path = paths.backdrop;
+      if (paths.logo) row.logo_path = paths.logo;
+    }
+  }
   const nextDurationCache = scope ? undefined : new Map<string, number | null>();
   const result = {
     movies: movies.map((m) => withState<MovieRow>(m, mediaDuration(m.media_info, nextDurationCache))),

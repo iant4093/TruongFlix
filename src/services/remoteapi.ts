@@ -1,3 +1,4 @@
+import { libraryClient } from './library';
 import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
 import { invoke } from '@tauri-apps/api/core';
@@ -1371,6 +1372,19 @@ export async function route(caller: Caller, method: string, path: string, query:
         : null,
     ]);
     return { ...scores, imdb: imdb?.score?.rating ?? null, imdbId: imdb?.id };
+  }
+  if (path === '/shelves' || path.startsWith('/shelves/')) {
+    const auth = () => p(403);
+    auth();
+    rateLimit(caller, 'library-tools', 120, 60000);
+    const client = libraryClient(auth, () => libraryFor(auth()));
+    if (method === 'GET' && path === '/shelves') return client.read(query.since ?? '');
+    if (method === 'GET' && path === '/shelves/index') return client.index();
+    if (method === 'GET' && path === '/shelves/artwork') return client.artwork(query.item);
+    if (method === 'POST' && path === '/shelves/change')
+      return client.save(body.change as import('../lib/library').Mutation);
+    if (method === 'POST' && path === '/shelves/queue')
+      return client.queue(body.query as import('../lib/library').QueueRequest);
   }
   if (method === 'GET' && path === '/library') return library(p());
   if (method === 'GET' && path === '/title') return title(p(), query.item);

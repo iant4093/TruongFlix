@@ -1,3 +1,6 @@
+import LibraryBrowser from '../src/components/library/Browser';
+import { sendKey } from '../src/components/common/TvNavigation';
+import { runTvAction } from '../src/remote/tvActions';
 import FullPlayer from '../src/music/components/FullPlayer';
 import CatalogDialog from '../src/components/browse/CatalogDialog';
 import MiniBar from '../src/music/components/MiniBar';
@@ -276,6 +279,43 @@ try {
     const bounds = overlay.getBoundingClientRect();
     if (bounds.top !== 0 || bounds.bottom !== window.innerHeight || overlay.scrollTop !== offset)
       throw Error('Search result spacing clipped the title dialog');
+  }
+  // The Library uses the same direction keys as physical remotes and
+  // controller actions, including text entry without a hardware keyboard.
+  for (const web of [true, false]) {
+    const dispose = web ? installArrowNavigation() : null;
+    flushSync(() => root.render(<>
+      {!web && <TvNavigation />}
+      <LibraryBrowser key={String(web)} section="home" items={[item]} continuing={[]} hero={null}
+        top={() => null} wide={() => <button>Sintel</button>} open={() => {}} person={() => {}} />
+    </>));
+    const control = (name: string) => document.querySelector<HTMLElement>(`[aria-label="${name}"]`)!;
+    const press = (action: 'accept'|'back'|'down'|'right') =>
+      flushSync(() => { if (web) runTvAction(action); else sendKey({accept:'Enter',back:'Escape',down:'ArrowDown',right:'ArrowRight'}[action]); });
+    const client = web ? 'web' : 'desktop';
+    control('Shelves').focus();
+    web ? remote(39) : press('right');
+    if (document.activeElement !== control('All titles')) throw Error(client + ' cannot reach the Library grid');
+    press('accept');
+    if (!control('Sintel')) throw Error(client + ' cannot open the Library grid');
+    const filters = [...document.querySelectorAll<HTMLButtonElement>('.tf-library button')].find(b => b.textContent?.trim()==='Filters')!;
+    filters.focus();
+    press('accept');
+    control('Title contains').focus();
+    press('accept');
+    const dialogs = () => document.querySelectorAll('[data-library-panel] [role="dialog"]');
+    if (dialogs().length !== 2) throw Error(client + ' cannot open the controller keyboard');
+    const letter = [...dialogs()[1].querySelectorAll('button')].find(b => b.textContent === 'Q')!;
+    letter.focus();
+    press('right');
+    if (document.activeElement?.textContent !== 'W') throw Error(client + ' keypad direction');
+    press('accept');
+    if (!dialogs()[1].textContent?.includes('W▏')) throw Error(client + ' keypad selection');
+    press('back');
+    if (dialogs().length !== 1 || document.activeElement !== control('Title contains')) throw Error(client + ' keypad Back');
+    press('back');
+    if (dialogs().length || document.activeElement !== filters) throw Error(client + ' filters Back');
+    dispose?.();
   }
   output.textContent = 'Passed';
 } catch (error) {

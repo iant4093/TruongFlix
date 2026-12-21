@@ -28,7 +28,9 @@ import RemoteMusicBrowse from './RemoteMusicBrowse';
 import { RemoteMusicPlayer, RemoteMusicSection, selectRemoteMusic } from './RemoteMusic';
 import { pause as pauseMusic, setBarHidden, useMusicPlayer } from '../music/player';
 import { EqBars } from '../music/components/ui';
-import Library, { defaultView } from './RemoteLibrary';
+import { LibraryProvider } from '../components/library/Provider';
+import { browserLibrary } from './libraryClient';
+import Library from './RemoteLibrary';
 import { useRatings, Ratings } from './RemoteRatings';
 import { useSaved } from './RemoteSaved';
 import { asTitle } from './RemoteFeatured';
@@ -100,6 +102,10 @@ export default function RemoteApp() {
   const [offlineProblem, setOfflineProblem] = useState('');
   // The phone's own Back button (and the swipe-back gesture) goes back one screen, as in an app,
   // instead of leaving the browser app: each screen away from Home has a history entry to return to.
+  const [detail, setDetail] = useState<string>();
+  const atHome = useRef(true);
+  atHome.current = screen.name === 'home';
+  const away = screen.name !== 'home' || !!detail;
   const pushed = useRef(false);
   const popped = useRef(false);
   useEffect(() => {
@@ -108,23 +114,24 @@ export default function RemoteApp() {
       if (!pushed.current) return;
       pushed.current = false;
       popped.current = true;
-      setScreen((cur) => (cur.name === 'play' ? (cur.from ?? { name: 'home' }) : { name: 'home' }));
+      if (atHome.current) setDetail(undefined);
+      else setScreen((cur) => (cur.name === 'play' ? (cur.from ?? { name: 'home' }) : { name: 'home' }));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
   useEffect(() => {
     if (offlineEntry) return;
-    if (screen.name !== 'home' && !pushed.current) {
+    if (away && !pushed.current) {
       history.pushState({ tf: true }, '');
       pushed.current = true;
-    } else if (screen.name === 'home' && pushed.current && !popped.current) {
+    } else if (!away && pushed.current && !popped.current) {
       // Back inside the app: drop the entry, so the phone's Back doesn't need pressing twice.
       pushed.current = false;
       history.back();
     }
     popped.current = false;
-  }, [screen.name]);
+  }, [screen.name, away, detail]);
   // A video takes over from the music.
   useEffect(() => {
     if (screen.name === 'play') pauseMusic();
@@ -134,6 +141,7 @@ export default function RemoteApp() {
   }, [signedIn, who]);
 
   const choose = (w: Who | null) => {
+    setDetail(undefined);
     selectRemoteMusic(w);
     setWho(w);
     // Progress saved offline while this profile's unlock had expired goes out with the new one.
@@ -148,6 +156,7 @@ export default function RemoteApp() {
     setScreen({ name: 'home' });
   };
   const clearProfile = useCallback(() => {
+    setDetail(undefined);
     selectRemoteMusic(null);
     selectOfflineLibrary();
     setWho(null);
@@ -315,7 +324,7 @@ export default function RemoteApp() {
           })
         }
       /> :
-    <Browse key={who.id}
+    <Browse key={who.id} detail={detail} showDetail={setDetail}
       who={who}
       screen={screen}
       open={(key) => setScreen({ name: 'title', key })}
@@ -371,6 +380,7 @@ function Login({ onDone }: { onDone: () => void }) {
 }
 
 function Browse({
+  detail, showDetail,
   who,
   screen,
   open: openTitle,
@@ -382,6 +392,8 @@ function Browse({
 }: {
   who: Who;
   screen: Screen;
+  detail?: string;
+  showDetail: (key?:string) => void;
   open: (key: string) => void;
   play: (t: RemotePlayable, season?: number | null, scrollTop?: number) => void;
   back: () => void;
@@ -389,6 +401,7 @@ function Browse({
   openDownloads: () => void;
   onAuthError: (e: unknown) => void;
 }) {
+  const libraryClient = useMemo(() => browserLibrary(who), [who]);
   const [switching, switcher] = useState(false);
   const [lib, setLib] = useState<RemoteLibrary | null>(null);
   const [retry, refreshLibrary] = useState(0);
@@ -407,7 +420,6 @@ function Browse({
   const kindKey = 'tf-remote-kind:' + who.id;
   const [catalogKind, chooseKind] = useState<'movie' | 'tv'>(() => sessionStorage.getItem(kindKey) === 'tv' ? 'tv' : 'movie');
   const [homeRevision, resetHome] = useState(0);
-  const [view, changeView] = useState(defaultView);
   const inLibrary = tab === 'home' || tab === 'movies' || tab === 'tv';
   const [listFilter, setListFilter] = useState('all');
   const listed = lib?.rows.find(r => r.title === 'My List')?.items ?? [];
@@ -422,10 +434,10 @@ function Browse({
   // player or Downloads.
   const page = query ? (tab === 'listen' ? 'music-search' : 'search') : tab === 'catalog' ? 'catalog:' + catalogKind : 'tab:' + tab;
   const setTab = (next: Tab) => {
+    if (detail) showDetail(undefined);
     if (next === 'music' || next === 'listen') setBarHidden(false);
     saveScroll(page);
     setTabState(next);
-    if (next !== tab) changeView({ ...defaultView, grid: inLibrary && view.grid });
     sessionStorage.setItem('tf-remote-tab:' + who.id, next);
     setQuery(null);
   };
@@ -548,6 +560,9 @@ function Browse({
 
   const current = tab === 'catalog' || tab === 'listen' ? 'browse' : tab;
   return (
+    <LibraryProvider web route={{detail, show:showDetail}} generation={who.profile.generation} profile={who.id} admin={!!who.profile.admin&&catalog} unrestricted={catalog} client={libraryClient}
+      onArt={() => { fetchedAt.current.at=0; refreshLibrary(n=>n+1); }}
+      play={([first,...queue])=>{ if (first) play({...first, queue}); }}>
     <Ratings.Provider value={ratings}>
     <CardMenus who={who} saved={catalog ? saved : undefined} library={lib?.all} play={playKey} onListChange={updateList}
       onWatched={() => { fetchedAt.current.at = 0; refreshLibrary(n => n + 1); }}>
@@ -644,7 +659,7 @@ function Browse({
           </ListSections>
         </div>
       )}
-      {query == null && lib && inLibrary && <Library trailers={catalog} blocked={screen.name === 'title'} lib={lib} tab={tab} view={view} change={changeView} who={who}
+      {query == null && lib && inLibrary && <Library trailers={catalog} blocked={screen.name === 'title'} lib={lib} tab={tab} select={catalog?showFollowed:undefined} who={who}
         play={key => void playKey(key)} open={open} onListChange={updateList}
       />}
       </div>
@@ -659,6 +674,6 @@ function Browse({
       {remote}
     </div>
     </CardMenus>
-    </Ratings.Provider>
+    </Ratings.Provider></LibraryProvider>
   );
 }

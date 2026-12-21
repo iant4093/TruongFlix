@@ -1,3 +1,4 @@
+import {FavoritePerson} from '../library/Actions';
 import { useState, type ReactNode } from 'react';
 import { Info, User } from 'lucide-react';
 import type { PersonInfo, SearchResult } from '../../services/tmdb';
@@ -14,7 +15,7 @@ type Credit = {
 };
 export function ActorDialog({ actor, person, browse, credits, close, openLocal, onLocalMenu, children }: {
   onLocalMenu?: (e: React.MouseEvent, key: string) => void;
-  actor: { name: string; profile?: string | null }; person: PersonInfo | null; browse: boolean; credits: Credit[];
+  actor: { id?:number; name: string; profile?: string | null }; person: PersonInfo | null; browse: boolean; credits: Credit[];
   close: () => void; openLocal: (key: string) => void; children: ReactNode;
 }) {
   const [bioOpen, setBioOpen] = useState(false);
@@ -43,6 +44,7 @@ export function ActorDialog({ actor, person, browse, credits, close, openLocal, 
               {born && <span>Born {born}</span>}
               {person?.place_of_birth && <span>{person.place_of_birth}</span>}
             </div>
+            <FavoritePerson person={{id:actor.id??person?.id, name:person?.name??actor.name,profile:photo}}/>
             {person?.biography && (
               <div>
                 <p className={`text-[15px] leading-relaxed text-nf-soft ${bioOpen ? '' : 'line-clamp-5'}`}>{person.biography}</p>

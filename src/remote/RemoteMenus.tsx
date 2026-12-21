@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { Bookmark, BookmarkMinus, Clapperboard, Eye, EyeOff, Info, Play, RotateCcw } from 'lucide-react';
+import { Bookmark, BookmarkMinus, Clapperboard, Eye, EyeOff, Info, ListPlus, Play, RotateCcw } from 'lucide-react';
+import { Membership } from '../components/library/Actions';
+import { useLibrary } from '../components/library/Provider';
 import MenuPopup, { type MenuState } from '../components/common/MenuPopup';
 import { contextActions, copyText, requestedActions, type ContextAction } from '../lib/contextActions';
 import { installTouchMenus, menuOrigin, requestMenu } from '../lib/cardPress';
@@ -93,6 +95,8 @@ export function CardMenus({ children, who, saved, library, play, onListChange, o
   play: (key: string, restart?: boolean) => Promise<void>;
   onListChange: (item: RemoteItem, value: boolean) => void;
 }) {
+  const lib = useLibrary();
+  const [collection, choose] = useState<RemoteItem>();
   const [trailer, watch] = useState<SearchResult>();
   const watchAction: Watch = (type, id, watched) => {
     const generation = who.profile?.generation;
@@ -129,12 +133,14 @@ export function CardMenus({ children, who, saved, library, play, onListChange, o
       open && { label: 'More info', icon: Info, onSelect: open },
       saved && !!title.id && { label: 'Watch trailer', icon: Clapperboard, onSelect: () => watch(title) },
       (local || saved) && { label: added ? 'Remove from My List' : 'Add to My List', icon: added ? BookmarkMinus : Bookmark, onSelect: toggle },
+      local && lib?.ready && { label: 'Add to collection', icon: ListPlus, onSelect: () => choose(local) },
       local?.kind === 'movie' && watchAction('movie', Number(local.key.split('-')[1]), !!local.watched),
       'divider', copyText(item.title),
     ]);
   };
   return <Cards.Provider value={menu}>
     <WatchActions.Provider value={watchAction}>{children}</WatchActions.Provider>
+    {collection && <Membership item={collection} close={() => choose(undefined)} />}
     {trailer && <RemoteTrailerView who={who} item={trailer} close={() => watch(undefined)} />}
   </Cards.Provider>;
 }

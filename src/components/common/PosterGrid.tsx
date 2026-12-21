@@ -6,8 +6,8 @@ const WINDOW_LIMIT = 100;
 
 // Keep the full scroll height but mount only the viewport and nearby rows.
 // Measure real tracks to account for zoom, breakpoints and caption heights.
-export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = false, completeRows = false }: {
-  items: T[]; itemKey: (item: T) => string; renderItem: (item: T) => ReactNode; landscape?: boolean; completeRows?: boolean;
+export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = false, completeRows = false, density, list }: {
+  density?: string; list?: boolean; items: T[]; itemKey: (item: T) => string; renderItem: (item: T) => ReactNode; landscape?: boolean; completeRows?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState({ start: 0, end: WINDOW_LIMIT, top: 0, bottom: 0 });
@@ -73,9 +73,12 @@ export default function PosterGrid<T>({ items, itemKey, renderItem, landscape = 
       window.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', resize);
     };
-  }, [large, length, landscape]);
+  }, [large, length, landscape, density, list]);
   const { start, end, top, bottom } = large && range.start < length ? range : { start: 0, end: large ? WINDOW_LIMIT : length, top: 0, bottom: 0 };
-  return <div ref={root} className={`grid gap-x-4 gap-y-7 ${landscape
+  return <div ref={root} className={list ? 'grid grid-cols-1 gap-2' : `grid gap-x-4 gap-y-7 ${density==='Large'
+    ? landscape?'grid-cols-2 md:grid-cols-3 xl:grid-cols-4':'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+    : density==='Small' ? landscape?'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7':'grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-9'
+    : landscape
     ? 'grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
     : 'grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7'}`}
     style={{ paddingTop: top, paddingBottom: bottom, overflowAnchor: 'none' }}>

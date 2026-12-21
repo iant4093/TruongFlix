@@ -26,7 +26,7 @@ function stepRange(input: HTMLInputElement, delta: number) {
 }
 
 function moveTab(root: HTMLElement, step: number) {
-  const group = document.activeElement?.closest<HTMLElement>('[data-media-tabs], [data-nav-tabs]')
+  const group = document.activeElement?.closest<HTMLElement>('[data-library-tabs], [data-media-tabs], [data-nav-tabs]')
     ?? root.querySelector<HTMLElement>('[data-nav-tabs]');
   if (!group || !root.contains(group)) return;
   const tabs = navigableIn(group);

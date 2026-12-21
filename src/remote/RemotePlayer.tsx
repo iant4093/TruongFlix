@@ -344,6 +344,10 @@ export default function RemotePlayer({
           streamToken.current = s.token;
           watched.current = { last: 0, total: 0, acknowledged: 0 };
           choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
+          if (target.queue) {
+            const [next,...queue] = target.queue;
+            s.next = next ? {...next,queue} : null;
+          }
           setStream(s);
           setOffset(s.offset);
           setTime(s.start - s.offset);
@@ -788,7 +792,7 @@ export default function RemotePlayer({
 
   const [guest,setGuest] = useState(false);
   const [picks,setPicks] = useState<import('../components/player/UpNext').Suggestion[]>([]);
-  const prepare = !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
+  const prepare = !target.queue && !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
     !!duration && (ended || absolute >= prepareAt(duration));
   const {info,retry} = useNext(stream?.token,prepare,(signal,quality) => api('/play/next',{
     body:{...base,token:stream?.token,quality:quality ?? target.sourceQuality},signal,timeout:170000,
@@ -1461,7 +1465,7 @@ export default function RemotePlayer({
 
             <div className="flex items-center gap-1 max-[699px]:justify-between sm:gap-2 lg:gap-4">
               {stream?.next && (
-                <PlayerButton responsive onClick={() => void playNext()} label="Next episode" title={`Next: ${stream.next.label}`}>
+                <PlayerButton responsive onClick={() => void playNext()} label={target.queue ? "Next title" : "Next episode"} title={`Next: ${stream.next.label}`}>
                   <SkipForward className="size-5 fill-white lg:size-7" />
                 </PlayerButton>
               )}

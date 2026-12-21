@@ -830,3 +830,22 @@ html.player-mode [data-hover-card] {
   .tf-title-actions .tf-title-tools { gap: .2rem; }
   .tf-title-tools :is(.nf-circle-btn, .nf-glass) { width: 2.5rem; height: 2.5rem; }
 }
+
+@media (max-width: 639px) {
+  [data-library-panel] {
+    padding: 0.75rem;
+  }
+  [data-library-panel] [role="dialog"] > div {
+    padding-inline: 1rem;
+  }
+  [data-library-panel] .nf-btn-play {
+    width: 100%;
+    justify-content: center;
+  }
+  [data-library-panel] .nf-btn-ghost {
+    padding-inline: 0.75rem;
+  }
+  .tf-library [role="group"][aria-label="Library view"] button {
+    padding-inline: clamp(0.25rem, 2vw, 0.5rem);
+  }
+}

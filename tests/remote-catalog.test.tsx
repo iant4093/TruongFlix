@@ -1,7 +1,6 @@
 import { homeScope, rememberShown } from '../src/services/discovery/rotation';
 import Navigation from '../src/components/layout/Navigation';
-import { useState } from 'react';
-import Library, { defaultView } from '../src/remote/RemoteLibrary';
+import Library from '../src/remote/RemoteLibrary';
 import { useSaved } from '../src/remote/RemoteSaved';
 import { Ratings, useRatings } from '../src/remote/RemoteRatings';
 import type { RemoteItem } from '../src/remote/types';
@@ -165,12 +164,8 @@ it('keeps Library browsing within its media type and filters the full grid with 
   const show = { ...movie, key: 'tv-1', kind: 'tv', title: 'Green' } as RemoteItem;
   const all = [movie, show, { ...movie, title: 'Yellow', key: 'movie-2', watched: false }];
   const open = vi.fn();
-  function Movies() {
-    const [view, change] = useState(defaultView);
-    return <Library lib={{ all, featured: show, rows: [{ title: 'Recently Added', items: all }] }} tab="movies"
-      who={{ id: 1 }} view={view} change={change} open={open} play={vi.fn()} onListChange={vi.fn()} />;
-  }
-  render(<Movies />);
+  render(<Library lib={{ all, featured: show, rows: [{ title: 'Recently Added', items: all }] }} tab="movies"
+    who={{ id: 1 }} open={open} play={vi.fn()} onListChange={vi.fn()} />);
   expect(screen.getByRole('heading', { name: 'Blue' })).toBeTruthy();
   expect(screen.queryByLabelText('Green')).toBeNull();
   fireEvent.click(screen.getByLabelText('All titles'));

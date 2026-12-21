@@ -14,6 +14,7 @@ import {
   FolderOpen,
   Info,
   ListVideo,
+  ListPlus,
   Play,
   Plus,
   RotateCcw,
@@ -34,7 +35,7 @@ import type { MediaItem, EpisodeRow } from '../../types/media';
 import type { SearchResult } from '../../services/tmdb';
 import TrailerPlayer from '../player/TrailerPlayer';
 
-const useMenu = create<{ menu: MenuState | null; trailer: SearchResult | null }>(() => ({ menu: null, trailer: null }));
+export const useMenu = create<{ collection?: MediaItem; menu: MenuState | null; trailer: SearchResult | null }>(() => ({ menu: null, trailer: null }));
 
 export function watchTrailer(item: SearchResult): ContextAction {
   return { label: 'Watch trailer', icon: Clapperboard, onSelect: () => useMenu.setState({ trailer: item }) };
@@ -80,7 +81,7 @@ function titleItems(item: MediaItem, episode?: EpisodeRow): ContextItem[] {
   if (!episode && item.tmdbId) items.push(watchTrailer({ ...item, id: item.tmdbId }));
   const save = listAction(item.myList, () => s.toggleMyList(item));
   if (episode) save.label = item.myList ? 'Remove series from My List' : 'Add series to My List';
-  items.push('divider', save);
+  items.push('divider', save, { label: 'Add to collection', icon: ListPlus, onSelect: () => useMenu.setState({ collection: item }) });
   if (target && (episode || item.kind === 'movie')) {
     const watched = episode ? !!episode.watched : item.watched;
     items.push({
@@ -276,7 +277,7 @@ export function initContextMenu(): () => void {
       s.profileGate !== prev.profileGate ||
       s.pinRequest !== prev.pinRequest
     ) {
-      useMenu.setState({ menu: null, trailer: null });
+      useMenu.setState({ menu: null, trailer: null, collection: undefined });
     } else if (
       s.view !== prev.view ||
       s.detailKey !== prev.detailKey ||

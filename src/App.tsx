@@ -7,6 +7,7 @@ import { useLibraryStore } from './store/useLibraryStore';
 import Downloads from './components/layout/Downloads';
 import { BrowseTabs } from './components/browse/BrowseNav';
 import Navbar, { Wordmark } from './components/layout/Navbar';
+import DesktopLibrary from './components/library/DesktopLibrary';
 import { BrowseView, MyListView, SearchView } from './components/home/Browse';
 import HoverPreview from './components/home/HoverPreview';
 import Toasts from './components/common/Toasts';
@@ -351,6 +352,7 @@ export default function App() {
       <div id="app-root" className="relative min-h-screen bg-nf-bg">
         {/* Stays mounted (just hidden) during playback so scroll position and open pages survive. */}
         <DesktopChecks quiet={overlay || videoOpen || (launchIntro && !introDone)}>
+        <DesktopLibrary>
         <div id="app-shell">
           <Navbar />
           {/* Pages scroll clear of the music bar while it shows. */}
@@ -391,6 +393,7 @@ export default function App() {
             </AnimatePresence>
           </Suspense>
         </div>
+        </DesktopLibrary>
         </DesktopChecks>
         <MiniPlayer />
         {/* A video (full screen or in the mini player) has the bottom of the window to itself. */}
