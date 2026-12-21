@@ -13,6 +13,17 @@ const pairs = [
   ['Fantasy Adventures', 'Fantasy', 'Adventure'],
   ['Crime Mysteries', 'Crime', 'Mystery'],
   ['Crime Dramas', 'Crime', 'Drama'],
+  ['Romantic Dramas', 'Romance', 'Drama'],
+  ['Horror Thrillers', 'Horror', 'Thriller'],
+  ['Mysteries with a Dark Side', 'Horror', 'Mystery'],
+  ['Animated Fantasy', 'Animation', 'Fantasy'],
+  ['Animated Comedies', 'Animation', 'Comedy'],
+  ['Sci-Fi Action', 'Science Fiction', 'Action'],
+  ['Family Adventures', 'Family', 'Adventure'],
+  ['Sci-Fi & Fantasy Adventures', 'Sci-Fi & Fantasy', 'Action & Adventure'],
+  ['Action & Adventure Dramas', 'Action & Adventure', 'Drama'],
+  ['Animated Sci-Fi & Fantasy', 'Animation', 'Sci-Fi & Fantasy'],
+  ['War & Politics Dramas', 'War & Politics', 'Drama'],
   ['Animated Adventures', 'Animation', 'Action & Adventure'],
   ['Sci-Fi & Fantasy Dramas', 'Sci-Fi & Fantasy', 'Drama'],
   ['Action & Adventure Comedies', 'Action & Adventure', 'Comedy'],
@@ -32,6 +43,13 @@ const stories: [string, string, RegExp][] = [
   ['school', 'High School Days', /\b(high school|boarding school|classmates?|schoolgirls?|schoolboys?)\b/i],
   ['love', 'Falling in Love', /\b(fall(?:s|ing)? in love|love (?:story|affair|triangle)|forbidden love|star.crossed lovers)\b/i],
   ['court', 'In the Courtroom', /\b(courtrooms?|prosecutors?|jurors?|defen[cs]e attorne(?:y|ys)|on trial for|criminal trials?)\b/i],
+  ['missing', 'Gone Without a Trace', /\b(missing (?:person|child|daughter|son|girl|boy|woman)|disappears? without a trace|vanish(?:es|ed)? without a trace|mysterious disappearance)\b/i],
+  ['escape', 'Prison Breaks & Fugitives', /\b(fugitives?|prison (?:break|escape)|escape[sd]? from (?:a )?prison|escaped convicts?)\b/i],
+  ['powers', 'Superheroes & Secret Identities', /\b(superhero(?:es)?|supervillains?|superhuman (?:abilities|powers?|strength)|secret identit(?:y|ies))\b/i],
+  ['undead', 'Vampires & the Undead', /\b(vampires?|zombies?|undead|living dead)\b/i],
+  ['end', 'After the Apocalypse', /\b(post[- ]?apocalyptic|after the apocalypse|remnants? of humanity|survivors? of (?:a |the )?(?:global |nuclear )?(?:apocalypse|catastrophe))\b/i],
+  ['stage', 'Life in the Spotlight', /\b(rock (?:stars?|bands?)|pop stars?|pop idols?|aspiring (?:singers?|musicians?|actors?)|boy bands?|concert tours?)\b/i],
+  ['sports', 'The Road to the Championship', /\b(championship (?:games?|match(?:es)?|titles?)|world cup|olympic (?:games|gold|medals?)|boxing champion|playoffs?)\b/i],
   ['war', 'Stories from the Front Lines', /\b(soldiers?|battlefields?|prisoners? of war|world war (?:i{1,2}|[12])|wartime)\b/i],
 ];
 
@@ -41,6 +59,7 @@ const languages = new Map(Object.entries({
 }));
 const labels = new Map(Object.entries({
   Drama: 'Dramas', Comedy: 'Comedies', Action: 'Action', Romance: 'Romance', Thriller: 'Thrillers',
+  Fantasy: 'Fantasy', Family: 'Family Favorites', Documentary: 'Documentaries',
   Mystery: 'Mysteries', Animation: 'Animation', Horror: 'Horror', Crime: 'Crime Stories', Adventure: 'Adventures',
   'Science Fiction': 'Sci-Fi', 'Sci-Fi & Fantasy': 'Sci-Fi & Fantasy', 'Action & Adventure': 'Action & Adventure',
 }));
@@ -56,6 +75,10 @@ function themesFor(item: SearchResult, add: (key: string, title: string, family:
     const label = labels.get(genre);
     if (!label) continue;
     if (language) add(item.language + ':' + genre, language + '-Language ' + label, 'language', 5);
+    if (item.language && !['en', 'xx', 'und'].includes(item.language))
+      add('world:' + genre, 'International ' + label, 'world', 8);
+    if (item.voteAverage >= 7.5 && (item.votes ?? 0) >= 500)
+      add('rated:' + genre, 'Highly Rated ' + label, 'rated', 8);
     if (decade) add(decade + ':' + genre, label + ' from the ' + decade + 's', 'decade', 6);
   }
   for (const [title, a, b] of pairs) if (genres.has(a) && genres.has(b)) add(a + '+' + b, title, 'pair', 8);
@@ -77,22 +100,31 @@ export function themePicker(items: SearchResult[], day: number, favorites: Set<s
   const options = [...groups.values()].filter(g => g.items.length >= g.min)
     .sort((a, b) => a.key.localeCompare(b.key));
 
-  // Rotate among viable ideas, with a small preference for established interests.
-  // The feed still has to reserve room for general charts in a small catalogue.
-  const offset = day % (options.length || 1);
-  const choices = [...options.slice(offset), ...options.slice(0, offset)].map(group => ({
-    ...group, priority: (group.family === 'pair' ? 0 : 2) +
-      Number(group.items.some(i => i.genres?.some(g => favorites.has(g)))),
-  })).sort((a, b) => b.priority - a.priority);
+  // Rotate within each priority so a less specific fallback can't stall
+  // the daily rotation of stories, languages and eras.
+  const tiers = new Map<number, typeof options>();
+  for (const group of options) {
+    const base = ['world', 'rated'].includes(group.family) ? 0 : group.family === 'pair' ? 2 : 4;
+    const priority = base + Number(group.items.some(i => i.genres?.some(g => favorites.has(g))));
+    if (!tiers.has(priority)) tiers.set(priority, []);
+    tiers.get(priority)!.push(group);
+  }
+  const choices = [...tiers].sort(([a], [b]) => b - a).flatMap(([priority, tier]) => {
+    const offset = day % tier.length;
+    return [...tier.slice(offset), ...tier.slice(0, offset)].map(group => ({ ...group, priority }));
+  });
   const usedFamilies = new Set<string>();
-  let remaining = Math.min(3, 1 + Math.floor(items.length / 36));
+  // Budget the extra rows from the actual number of unwatched candidates.
+  let remaining = Math.min(7, 1 + Math.floor(items.length / 22));
   return (used: Set<number>) => {
     if (!remaining) return;
     const available = choices.filter(c => {
       const count = c.items.reduce((n, i) => n + Number(!used.has(i.id)), 0);
       return count >= c.min && count >= c.items.length / 2;
     });
-    const choice = available.find(c => !usedFamilies.has(c.family)) ?? available[0];
+    const specific = available.filter(c => c.priority >= 2);
+    const pool = specific.length ? specific : available;
+    const choice = pool.find(c => !usedFamilies.has(c.family)) ?? pool[0];
     if (choice) {
       usedFamilies.add(choice.family);
       choices.splice(choices.indexOf(choice), 1);

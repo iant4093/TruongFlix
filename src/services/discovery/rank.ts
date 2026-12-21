@@ -208,7 +208,7 @@ export function rank(input: RankInput): Shelf[] {
   // Do not turn the leftovers of a single related or actor row into a
   // second shelf about the very same watch.
   const broad = scores.available.filter(i => !used.has(i.id) && !scores.avoid(i) &&
-    ['trending', 'popular', 'top', 'new', 'gems'].some(tag => sources.get(i.id)?.has(tag)));
+    ['trending', 'popular', 'top', 'new', 'gems', 'genre', 'limited'].some(tag => sources.get(i.id)?.has(tag)));
   const nextTheme = themePicker(broad, scores.day, favorites);
   const showTheme = () => {
     const theme = nextTheme(used);
@@ -224,6 +224,11 @@ export function rank(input: RankInput): Shelf[] {
   if (favorites.size) take('different', 'Something Different', category('different', scores));
   showTheme();
   for (const pool of pools) if (['top', 'popular', 'upcoming'].includes(pool.source)) poolRow(pool);
+  // Give the regular charts first claim on their previews. Turn the
+  // remaining catalog into additional carousels before extending any row.
+  for (let theme = nextTheme(used); theme; theme = nextTheme(used)) {
+    take(theme.key, theme.title, theme.items, theme.min);
+  }
   if (!rows.length) take('explore', 'Explore ' + (kind === 'movie' ? 'Movies' : 'TV Shows'), category('explore', scores), 1);
   // Share overlapping candidates fairly. Each cursor only moves forward.
   let pending = rows.map(row => ({ ...row, next: 0 }));

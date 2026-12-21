@@ -333,3 +333,28 @@ it('keeps sparse TV themes off Home and uses plot keywords even when the summary
   expect(rank(input)[0].title).toBe('Time Travel & Parallel Worlds');
   expect(rank({ ...input, suppressed: [1] }).some(r => r.key.startsWith('theme:'))).toBe(false);
 });
+
+it.each(['movie', 'tv'] as const)('adds distinct %s carousels beyond three themes without displacing the charts', kind => {
+  const stories = ['A missing child', 'A prison escape', 'A vampire', 'A secret identity',
+    'A pop star', 'A detective', 'A heist', 'A ghost', 'A time loop'];
+  const batch = (offset: number, length: number) => Array.from({ length }, (_, i) => ({
+    ...item(offset + i, 'Drama', stories[Math.floor(i / 14)]), kind,
+  }));
+  const input: RankInput = { ...profile, kind, owned: [kind + ':1'], suppressed: [2], pools: [
+    { source: 'top', title: 'Top Rated', items: batch(1, 80) },
+    { source: 'popular', title: 'Popular', items: batch(100, 126) },
+  ] };
+  const rows = rank(input);
+  const themes = rows.filter(r => r.key.startsWith('theme:'));
+  expect(themes).toHaveLength(7);
+  expect(rows.map(r => r.key)).toEqual(expect.arrayContaining(['top', 'popular']));
+  expect(new Set(rows.map(r => r.title)).size).toBe(rows.length);
+  const ids = rows.flatMap(r => r.items.map(i => i.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).not.toContain(1);
+  expect(ids).not.toContain(2);
+  for (const theme of themes) {
+    expect(theme.items.length).toBeGreaterThanOrEqual(5);
+    expect(rankCategory(input, theme.key)).toEqual(expect.arrayContaining(theme.items));
+  }
+});
