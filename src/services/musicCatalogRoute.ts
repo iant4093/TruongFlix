@@ -36,6 +36,12 @@ export async function musicCatalogRoute(caller: Caller, authorize: () => Profile
       case 'songs': return catalog.topSongs();
       case 'albums': return catalog.topAlbums();
       case 'pool': return catalog.chartPool();
+      case 'more': {
+        const source = term(input.q);
+        if (!catalog.validMusicSource(source)) throw new ApiError(400, 'Invalid music source');
+        return catalog.moreMusic(source);
+      }
+      case 'search-more': return catalog.searchMusic(term(input.q), true);
       case 'search': return catalog.searchMusic(term(input.q));
       case 'artist': return catalog.artistDetail({ id: storeId(input.id), name: term(input.q) });
       case 'photo': return catalog.artistPhoto(storeId(input.id));

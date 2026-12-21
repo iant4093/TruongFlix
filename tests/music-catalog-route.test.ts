@@ -12,7 +12,11 @@ const { settings, release, job, album, song, cancel, lookup } = vi.hoisted(() =>
     album: vi.fn(async () => job), song: vi.fn(async () => job), cancel: vi.fn(), lookup: vi.fn(async () => release),
   };
 });
-vi.mock('../src/services/musicCatalog', () => ({ albumDetail: lookup, chartCountry: () => 'US' }));
+vi.mock('../src/services/musicCatalog', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/services/musicCatalog')>(),
+  albumDetail: lookup, chartCountry: () => 'US', moreMusic: vi.fn(async source => [source]),
+  searchMusic: vi.fn(async (query, expanded) => [query, expanded]),
+}));
 vi.mock('../src/services/musicDownloads', () => ({
   downloadFolder: () => '/music', downloadAlbum: album, downloadTrack: song, cancelAlbumJob: cancel,
   isActive: () => true, useMusicDownloads: { getState: () => ({ jobs: {
@@ -65,4 +69,14 @@ it('only lists and cancels the viewer’s transfers, without peer or path detail
   await expect(stop('other')).rejects.toMatchObject({ status: 404 });
   await stop('abc');
   expect(cancel).toHaveBeenCalledExactlyOnceWith('abc');
+});
+
+it('allows only bounded public music pages and full-access profiles to continue browsing remotely', async () => {
+  const read = (view: string, q: string, profile: Profile = viewer) =>
+    musicCatalogRoute(caller, () => profile, 'GET', '/music/catalog', { view, q });
+  await expect(read('more', 'songs:jp')).resolves.toEqual(['songs:jp']);
+  await expect(read('more', 'artists:12,34')).resolves.toEqual(['artists:12,34']);
+  await expect(read('search-more', ' sample ')).resolves.toEqual(['sample', true]);
+  await expect(read('more', 'artists:12,34&entity=song')).rejects.toMatchObject({ status: 400 });
+  await expect(read('more', 'albums:fr', { ...viewer, maturity: 'kids' })).rejects.toMatchObject({ status: 403 });
 });

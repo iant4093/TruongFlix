@@ -60,3 +60,69 @@ it('gives the local market priority and caps repeated song placements for an alb
 it('keeps re-recorded albums distinct when checking library ownership', () => {
   expect(albumKey("Red (Taylor’s Version)", 'Artist')).not.toBe(albumKey('Red', 'Artist'));
 });
+
+it('uses repeat evidence before branching out, and keeps deeper releases available in See all', () => {
+  const releases = Array.from({ length: 8 }, (_, i) => album('A', 'Rock', String(i)));
+  const related = album('C', 'Alternative');
+  const pool = [...releases, related, album('D', 'Country'), album('E', 'Rock')];
+  const one = listeningExamples([track('A', 'Rock', 1), track('A', 'Rock', 2)]);
+  expect(musicPicks(one, pool, new Set())).not.toContain(related);
+  const two = listeningExamples([track('A', 'Rock', 1), track('B', 'Rock', 2)]);
+  const picks = musicPicks(two, pool, new Set(), pool.length, true);
+  expect(picks).toContain(related);
+  expect(new Set(picks.slice(0, 3).map(a => a.artist)).size).toBe(3);
+  expect(picks.filter(a => a.artist === 'A')).toHaveLength(8);
+  expect(picks.some(a => a.artist === 'D')).toBe(false);
+});
+
+it('keeps exploring broad after a single listen, excluding already owned albums and filler', async () => {
+  const { explorationMix } = await import('../src/services/musicDiscovery');
+  const rock = album('Rock band', 'Rock');
+  const pool = [...Array.from({ length: 15 }, (_, i) => album('Pop ' + i, 'Pop')), rock,
+    album('Echo', 'Pop', 'Karaoke night')];
+  const owned = new Set([albumKey('Pop 3', 'Pop 3')]);
+  const mix = explorationMix(listeningExamples([track('Rock band', 'Rock', 1)]), pool, owned);
+  expect(mix.slice(0, 3)).toEqual(pool.slice(0, 3));
+  expect(mix[5]).toBe(rock);
+  expect(new Set(mix).size).toBe(15);
+  expect(mix).not.toContain(pool[3]);
+  expect(mix).not.toContain(pool.at(-1));
+});
+
+it('pages through bounded batches of public chart artists and normalizes localized chart genres', async () => {
+  const { musicSources, moreMusic, validMusicSource } = await import('../src/services/musicCatalog');
+  const candidates = Array.from({ length: 17 }, (_, i) => album(String(i + 1), 'Rock'));
+  const sources = musicSources('rock', [...candidates, candidates[0], album('43', 'Pop')], 'de');
+  expect(sources.slice(0, 3)).toEqual(['artists:1,2,3,4,5,6,7,8', 'artists:9,10,11,12,13,14,15,16', 'artists:17']);
+  expect(sources).not.toContain('albums:de');
+  expect(musicSources('discover', candidates, 'us')).toEqual(musicSources('picks', candidates, 'us'));
+  expect(sources.every(validMusicSource)).toBe(true);
+  for (const bad of ['artists:1,2,3,4,5,6,7,8,9', 'artists:1&limit=9', 'artists:0', 'albums:foo', 'songs:us:jp'])
+    await expect(moreMusic(bad)).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
+  vi.mocked(invoke).mockResolvedValueOnce({ results: [{ wrapperType: 'artist' },
+    { wrapperType: 'collection', collectionId: 41, collectionName: 'Album', artistName: 'Artist' }] });
+  expect((await moreMusic(sources[0])).albums.map(a => a.id)).toEqual(['41']);
+  expect(invoke).toHaveBeenCalledWith('music_catalog', expect.objectContaining({
+    url: 'https://itunes.apple.com/lookup?id=1,2,3,4,5,6,7,8&entity=album&limit=12&country=us',
+  }));
+  vi.mocked(invoke).mockResolvedValueOnce({ feed: { results: [{ id: '42', name: '春',
+    genres: [{ genreId: '34', name: 'ミュージック' }, { genreId: '21', name: 'ロック' }] }] } });
+  expect((await moreMusic('albums:jp')).albums[0].genres).toEqual(['Rock']);
+});
+
+it('requests larger searches only when expanded and never marks the expanded result as pageable', async () => {
+  const { searchMusic } = await import('../src/services/musicCatalog');
+  vi.mocked(invoke).mockImplementation(async (_, args) => {
+    const url = new URL((args as { url: string }).url);
+    if (url.searchParams.get('entity') !== 'album') return { results: [] };
+    return { results: Array.from({ length: Number(url.searchParams.get('limit')) }, (_, i) =>
+      ({ collectionId: i + 1, collectionName: 'Album ' + i, artistName: 'A' })) };
+  });
+  const preview = await searchMusic('A');
+  expect(preview.albums).toHaveLength(50);
+  expect(preview.hasMore).toBe(true);
+  const expanded = await searchMusic('A', true);
+  expect(expanded.albums).toHaveLength(200);
+  expect(expanded.hasMore).toBe(false);
+});

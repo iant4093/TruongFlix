@@ -1,0 +1,130 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MusicCatalogClient, type CatalogClient } from '../src/components/browse/music/CatalogClient';
+import { MusicGrid } from '../src/components/browse/music/MusicArt';
+import { MusicStream } from '../src/components/browse/music/MusicStream';
+import { SearchResults } from '../src/components/browse/music/CatalogViews';
+import { albumKey, type CatalogAlbum, type MusicBatch } from '../src/services/musicCatalog';
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const album = (id: string, artist = 'Band ' + id, title = 'Record ' + id): CatalogAlbum => ({
+  id, artist, title, artistId: id, genres: ['Rock'], type: 'Album', cover: null, year: 2020,
+});
+const batch = (...albums: CatalogAlbum[]): MusicBatch => ({ albums, songs: [] });
+const tiles = (list: CatalogAlbum[]) => list.map(a => <span key={a.id}>{a.title}</span>);
+const pool = [album('1'), album('2')];
+const props = {
+  blocked: new Set(['hidden']), owned: new Set([albumKey('Record 4', 'Band 4')]),
+  publicPool: pool, shown: pool, tiles, bubbles: () => [], songs: () => [],
+  examples: [{ artist: 'Private artist', year: 2022, genre: 'Rock', weight: 2 }],
+};
+
+function mockScroll() {
+  let next: IntersectionObserverCallback | undefined;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(readonly callback: IntersectionObserverCallback) {}
+    observe(node: Element) { if (node.textContent === 'Show more') next = this.callback; }
+    disconnect() { if (next === this.callback) next = undefined; }
+  });
+  return () => act(() => {
+    const cb = next!;
+    cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+  });
+}
+
+it('scrolls through cached tiles before fetching, appends once and keeps personal data out of requests', async () => {
+  const scroll = mockScroll();
+  const moreMusic = vi.fn(async () => batch(album('1'), album('12', 'Band 2', 'Record 2 (Clean)'),
+    album('3', 'Hidden'), album('4'), album('5', 'Artist', 'Karaoke Night'), album('6')));
+  const items = tiles(Array.from({ length: 60 }, (_, i) => album(String(100 + i))));
+  render(<MusicCatalogClient.Provider value={{ moreMusic, chartCountry: () => 'us' } as CatalogClient}>
+    <MusicGrid items={items} name="test" footer={<MusicStream page="discover" {...props} />} />
+  </MusicCatalogClient.Provider>);
+  expect(screen.queryByText('Record 159')).toBeNull();
+  scroll();
+  expect(screen.getByText('Record 159')).toBeTruthy();
+  expect(moreMusic).not.toHaveBeenCalled();
+  scroll();
+  await screen.findByText('Record 6');
+  expect(moreMusic.mock.calls).toEqual([['artists:1,2']]);
+  expect(screen.getAllByText(/^Record /)).toHaveLength(61);
+  expect(screen.queryByText('Karaoke Night')).toBeNull();
+});
+
+it('retries the same page without losing earlier music and stops automatic requests after sparse batches', async () => {
+  const moreMusic = vi.fn().mockResolvedValueOnce(batch(album('9'))).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue(batch({ ...album('10'), genres: ['Pop'] }));
+  const view = render(<MusicCatalogClient.Provider value={{ moreMusic, chartCountry: () => 'gb' } as CatalogClient}>
+    <MusicStream page="rock" {...props} />
+  </MusicCatalogClient.Provider>);
+  fireEvent.click(screen.getByText('Show more'));
+  await screen.findByText('Record 9');
+  fireEvent.click(screen.getByText('Show more'));
+  await screen.findByRole('alert');
+  expect(screen.getByText('Record 9')).toBeTruthy();
+  fireEvent.click(screen.getByText('Retry'));
+  await screen.findByText('Show more');
+  expect(moreMusic.mock.calls.slice(1)).toEqual([['albums:de'], ['albums:de']]);
+  expect(screen.queryByText('Record 10')).toBeNull();
+  const observe = vi.fn();
+  vi.stubGlobal('IntersectionObserver', class { observe = observe; disconnect() {} });
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByText('Show more'));
+    await screen.findByText('Show more');
+  }
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(view.getByText('Record 9')).toBeTruthy();
+});
+
+it('does not append a late delivery to another collection', async () => {
+  let finish!: (answer: MusicBatch) => void;
+  const moreMusic = vi.fn(() => new Promise<MusicBatch>(resolve => { finish = resolve; }));
+  const collection = (page: string) => <MusicCatalogClient.Provider value={{ moreMusic, chartCountry: () => 'ca' } as CatalogClient}>
+    <MusicStream key={page} page={page} {...props} />
+  </MusicCatalogClient.Provider>;
+  const view = render(collection('picks'));
+  fireEvent.click(screen.getByText('Show more'));
+  await waitFor(() => expect(moreMusic).toHaveBeenCalledTimes(1));
+  view.rerender(collection('new'));
+  await act(async () => { finish(batch(album('42'))); });
+  expect(screen.queryByText('Record 42')).toBeNull();
+  expect(screen.getByText('Show more')).toBeTruthy();
+});
+
+it('only expands a full search near its end and removes alternate editions from the continuation', async () => {
+  const searchMusic = vi.fn(async (_query: string, expanded = false) => ({
+    albums: expanded ? [album('12', 'Band 1', 'Record 1 (Clean)'), album('7')] : [album('1')],
+    songs: [], artists: [], hasMore: !expanded,
+  }));
+  render(<MusicCatalogClient.Provider value={{ searchMusic } as CatalogClient}>
+    <SearchResults query="sample" onAlbum={vi.fn()} onArtist={vi.fn()} tileState={() => ({ owned: false })} />
+  </MusicCatalogClient.Provider>);
+  await screen.findByText('Record 1');
+  expect(searchMusic).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Show more'));
+  await screen.findByText('Record 7');
+  expect(searchMusic).toHaveBeenLastCalledWith('sample', true);
+  expect(screen.queryByText(/Clean/)).toBeNull();
+  expect(screen.getByText('Record 1')).toBeTruthy();
+  expect(screen.queryByText('Show more')).toBeNull();
+});
+
+it('labels international additions separately and keeps the national chart and song identity intact', async () => {
+  const local = { id: '1', title: 'Original', artist: 'A', albumId: '22', rank: 1, cover: null };
+  const foreign = { ...local, id: '3', title: 'Fresh', albumId: '55', market: 'gb' };
+  const moreMusic = vi.fn(async () => ({ albums: [], songs: [
+    { ...local, id: '2', market: 'gb' }, foreign, { ...local, id: '4', artist: 'Hidden' },
+  ] }));
+  render(<MusicCatalogClient.Provider value={{ moreMusic, chartCountry: () => 'us' } as CatalogClient}>
+    <MusicStream page="songs" {...props} hits={[local]} songs={songs => songs.map(s => <span key={s.id}>
+      {s.market} {s.title} {s.albumId}
+    </span>)} />
+  </MusicCatalogClient.Provider>);
+  fireEvent.click(screen.getByText('Show more'));
+  await screen.findByText('Around the world');
+  expect(screen.getByText('gb Fresh 55')).toBeTruthy();
+  expect(screen.queryByText(/Original/)).toBeNull();
+  expect(moreMusic).toHaveBeenCalledWith('songs:gb');
+});

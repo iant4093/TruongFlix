@@ -18,6 +18,7 @@ import { openRoute, openTab } from '../music/nav';
 import { api, qs } from './api';
 import type { RemoteWho } from './RemoteBits';
 import { errorMessage } from '../lib/errors';
+import { SectionMemory } from '../lib/sectionMemory';
 import { ensureVisible } from '../lib/spatialNav';
 import { useBackToClose } from './backStack';
 
@@ -44,7 +45,8 @@ function musicClient(who: RemoteWho, country: string): CatalogClient {
     api<T>('/music/catalog' + qs({ view, id, q, profile: who.id, key: who.key }));
   return {
     chartCountry: () => country, topSongs: () => read('songs'), topAlbums: () => read('albums'),
-    chartPool: () => read('pool'), searchMusic: q => read('search', undefined, q),
+    chartPool: () => read('pool'), moreMusic: source => read('more', undefined, source),
+    searchMusic: (q, expanded) => read(expanded ? 'search-more' : 'search', undefined, q),
     artistDetail: artist => read('artist', artist.id, artist.name), artistPhoto: id => read('photo', id),
     albumDetail: id => read('album', id), albumsByName: q => read('artist-albums', undefined, q),
   };
@@ -148,7 +150,10 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   });
   const actions = { onAlbum: (a: CatalogAlbum) => { fail(''); setAlbum(a); }, tileState, onArtist: (a: CatalogArtist) => { remember(); setArtist(a); } };
   const alert = error && <p role="alert" className="py-3 text-sm text-red-300">{error}</p>;
-  return <MusicCatalogClient.Provider value={client}>
+  // Preserve the loaded public batches so a TV remote can return focus to
+  // an artist far below the first page. Scroll/focus are managed above.
+  return <SectionMemory key={who.id} section={'remote:music:' + who.id} active={false}>
+    <MusicCatalogClient.Provider value={client}>
     <div ref={content} className="px-[4%] pb-12">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         {nested ? <button className="nf-btn-ghost" onClick={() => artist ? setArtist(undefined) : setCollection('')}>
@@ -222,5 +227,6 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
         </div>)}
       </Dialog>}
     </div>
-  </MusicCatalogClient.Provider>;
+    </MusicCatalogClient.Provider>
+  </SectionMemory>;
 }

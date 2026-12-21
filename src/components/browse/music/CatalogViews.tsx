@@ -1,14 +1,16 @@
-import { useMemo, useRef, useContext, type ReactNode, type ComponentType } from 'react';
+import { useMemo, useState, useContext, type ReactNode, type ComponentType } from 'react';
 import { AlertCircle, Download, Music2, RefreshCw } from 'lucide-react';
-import { MusicCatalogClient } from './CatalogClient';
+import { MusicStream } from './MusicStream';
+import { MusicCatalogClient, type CatalogClient } from './CatalogClient';
 import { useSectionState } from '../../../lib/sectionMemory';
 import { useMusicPlayer } from '../../../music/player';
 import { albumKey, artistsFrom, GENRES, genresIn, inGenre, recentFrom, type CatalogAlbum, type CatalogArtist, type ChartSong } from '../../../services/musicCatalog';
-import { artistKey, listeningExamples, musicPicks, suggestible } from '../../../services/musicDiscovery';
+import { artistKey, explorationMix, listeningExamples, musicPicks, spreadArtists, suggestible } from '../../../services/musicDiscovery';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import { Bone } from '../../common/Skeleton';
-import { ALBUM_GRID, AlbumTile, ArtistBubble, CoverArt, GridSkeleton, MusicGrid, SHELF_TILE, Shelf, type TileState } from './MusicArt';
+import { ALBUM_GRID, AutoMore, AlbumTile, ArtistBubble, CoverArt, GridSkeleton, MusicGrid, SHELF_TILE, Shelf, type TileState } from './MusicArt';
 
+const EMPTY: CatalogAlbum[] = [];
 const CHART_TTL = 3 * 3600_000;
 
 export function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
@@ -47,7 +49,7 @@ export function ChartRow({ song, onAlbum, pending, downloading, download }: {
   return <div data-nav-tile="" className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
     <button data-nav-primary="" data-tv-card-host="" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pr-2 text-left" type="button"
     onClick={() => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null })}>
-    <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.rank}</span>
+    <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.market?.toUpperCase() ?? song.rank}</span>
     <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />
     <span className="min-w-0"><span className="block truncate text-sm font-semibold">{song.title}</span>
       <span className="block truncate text-sm text-white/55">{song.artist}</span></span>
@@ -79,30 +81,51 @@ export function Home({ SongRow, activeMusic, page, blocked, owned, onAlbum, onAr
   const more = selected && favourites.includes(selected) ? selected : null;
   const releases = useCatalogQuery(more && (discover || page === 'more') ? 'by-name:' + more : null, () => albumsByName(more!));
   const unseen = releases.data?.filter(a => suggestible(a) && !blocked.has(artistKey(a.artist)) && !owned.has(albumKey(a.title, a.artist)));
-  const picks = useMemo(() => musicPicks(examples, pool ?? [], owned, 100), [examples, pool, owned]);
+  const picks = useMemo(() => musicPicks(examples, pool ?? [], owned, pool?.length, !discover), [examples, pool, owned, discover]);
   const fresh = useMemo(() => pool && recentFrom(pool).sort((a, b) => b.released!.localeCompare(a.released!)), [pool]);
   const artists = useMemo(() => pool && artistsFrom(pool), [pool]);
-  const top = charts.data?.filter(a => !blocked.has(artistKey(a.artist)));
-  const hits = songs.data?.filter(s => !blocked.has(artistKey(s.artist)));
+  const top = useMemo(() => charts.data?.filter(a => !blocked.has(artistKey(a.artist))), [charts.data, blocked]);
+  const hits = useMemo(() => songs.data?.filter(s => !blocked.has(artistKey(s.artist))), [songs.data, blocked]);
+  const genreRows = useMemo(() => {
+    const used = new Set([...(top ?? []).slice(0, 16), ...(fresh ?? []).slice(0, 16), ...picks.slice(0, 16)].map(a => a.id));
+    return genres.map(genre => {
+      const candidates = spreadArtists(pool!.filter(a => inGenre(a, genre.key)));
+      const preview = candidates.filter(a => !used.has(a.id)).slice(0, 16);
+      // A small genre should still be browsable even if it overlaps a chart.
+      if (preview.length < 6) preview.push(...candidates.filter(a => used.has(a.id)).slice(0, 6 - preview.length));
+      preview.forEach(a => used.add(a.id));
+      return { ...genre, preview, candidates };
+    });
+  }, [pool, genres, top, fresh, picks]);
+  const explore = useMemo(() => {
+    if (!discover || !pool) return EMPTY;
+    const shown = new Set([...genreRows.flatMap(g => g.preview), ...(top ?? []).slice(0, 16),
+      ...(fresh ?? []).slice(0, 16), ...(picks.length >= 3 ? picks.slice(0, 16) : [])].map(a => albumKey(a.title, a.artist)));
+    return explorationMix(examples, pool.filter(a => !shown.has(albumKey(a.title, a.artist))), owned);
+  }, [discover, pool, genreRows, top, fresh, picks, examples, owned]);
   const tiles = (albums: CatalogAlbum[], ranked = false) => albums.map(a =>
     <AlbumTile key={a.id} album={a} rank={ranked ? a.chartRank : undefined} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />);
   const bubbles = (list: CatalogArtist[]) => list.map(a => <ArtistBubble key={a.id} artist={a} onOpen={onArtist} />);
+  const stream = (shown: CatalogAlbum[]) => <MusicStream key={page + COUNTRY} page={page} publicPool={raw.data ?? EMPTY}
+    shown={shown} hits={page === 'songs' ? hits : undefined} examples={examples} blocked={blocked} owned={owned} tiles={tiles} bubbles={bubbles}
+    songs={list => list.map(song => <SongRow key={song.id} song={song} activeMusic={activeMusic} onAlbum={onAlbum} />)} />;
   if (!discover) {
     const genre = GENRES.find(g => g.key === page);
     const title = genre?.label ?? ({ songs: 'Top songs', albums: 'Top albums', artists: 'Popular artists',
       picks: 'Made for you', new: 'New releases', more: more ?? 'More from your artists' } as Record<string, string>)[page];
     const query = page === 'songs' ? songs : page === 'albums' ? charts : page === 'more' ? releases : raw;
-    const albums = page === 'albums' ? top : page === 'picks' ? picks : page === 'new' ? fresh : page === 'more' ? unseen : pool?.filter(a => inGenre(a, page));
+    const albums = page === 'albums' ? top : page === 'picks' ? picks : page === 'new' ? fresh : page === 'more' ? unseen : page === 'artists' ? pool : genreRows.find(g => g.key === page)?.candidates;
     const list = page === 'artists' ? bubbles(artists ?? []) : tiles(albums ?? [], page === 'albums');
+    const footer = page !== 'more' && stream(albums ?? EMPTY);
     return <section>
       <h2 className="text-2xl font-bold">{title}</h2>
       <p className="mb-6 mt-1 text-sm text-nf-secondary">{page === 'songs' || page === 'albums' ? 'Apple Music · ' + COUNTRY :
         page === 'new' ? 'Charting albums and EPs released in the last six weeks' :
-        page === 'picks' ? 'From your plays and favorites' : page === 'more' ? 'Releases outside your library' : 'Across Apple Music charts'}</p>
+        page === 'picks' ? 'From your plays and favorites' : page === 'more' ? 'Releases outside your library' : genre ? 'From the charts and artist catalogs' : 'Across Apple Music charts'}</p>
       {query.error ? <ShelfError message={query.error} retry={query.retry} /> : query.loading ? <GridSkeleton /> :
-        page === 'songs' && hits?.length ? <ol className="grid gap-x-10 md:grid-cols-2 xl:grid-cols-3">
-          {hits.map(song => <li key={song.rank}><SongRow song={song} activeMusic={activeMusic} onAlbum={onAlbum} /></li>)}
-        </ol> : list.length ? <MusicGrid key={page} name={page} items={list} artists={page === 'artists'} /> :
+        page === 'songs' ? <><ol className="grid gap-x-10 md:grid-cols-2 xl:grid-cols-3">
+          {hits?.map(song => <li key={song.rank}><SongRow song={song} activeMusic={activeMusic} onAlbum={onAlbum} /></li>)}
+        </ol>{footer}</> : list.length || footer ? <MusicGrid key={page} name={page} items={list} artists={page === 'artists'} footer={footer} /> :
           <p className="py-16 text-center text-white/50">Nothing here right now.</p>}
     </section>;
   }
@@ -168,11 +191,15 @@ export function Home({ SongRow, activeMusic, page, blocked, owned, onAlbum, onAr
       {!!artists?.length && <Shelf title="Popular artists" subtitle="Across Apple Music charts" round onSeeAll={see('artists', artists)}>
         {bubbles(artists.slice(0, 16))}
       </Shelf>}
-      {pool && genres.map(g => (
+      {genreRows.map(g => (
         <Shelf key={g.key} title={g.label} onSeeAll={() => onMore(g.key)}>
-          {tiles(pool.filter(a => inGenre(a, g.key)).slice(0, 16))}
+          {tiles(g.preview)}
         </Shelf>
       ))}
+      {pool && <section className="[overflow-anchor:none]">
+        <h2 className="nf-row-title mb-4">Keep exploring</h2>
+        <MusicGrid key="explore" name="explore" items={tiles(explore)} footer={stream(pool)} />
+      </section>}
     </>
   );
 }
@@ -200,10 +227,13 @@ const clock = (ms: number | null) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
-export function SearchResults({ query, onAlbum, onArtist, tileState }: ViewProps & { query: string; onArtist: (a: CatalogArtist) => void }) {
+type SearchProps = ViewProps & { query: string; onArtist: (a: CatalogArtist) => void };
+type Matches = Awaited<ReturnType<CatalogClient['searchMusic']>>;
+
+export function SearchResults(props: SearchProps) {
+  const { query } = props;
   const { searchMusic } = useContext(MusicCatalogClient);
   const results = useCatalogQuery(`search:${query.toLowerCase()}`, () => searchMusic(query));
-  const top = useRef<HTMLDivElement>(null);
   if (results.error) return <ShelfError message={`Search didn’t work: ${results.error}`} retry={results.retry} />;
   const data = results.data;
   if (data && !data.albums.length && !data.artists.length && !data.songs.length)
@@ -213,15 +243,42 @@ export function SearchResults({ query, onAlbum, onArtist, tileState }: ViewProps
         No albums, artists or songs match “{query}”.
       </div>
     );
+  return <>
+    <SearchPage {...props} data={data} />
+    {data?.hasMore && <MoreResults key={query} {...props} first={data} />}
+  </>;
+}
+
+// Only pay for a larger search if the first result set was full and the
+// listener reached its end. Append unique matches below the existing songs.
+function MoreResults({ first, ...props }: SearchProps & { first: Matches }) {
+  const { searchMusic } = useContext(MusicCatalogClient);
+  const [active, setActive] = useState(false);
+  const { query } = props;
+  const results = useCatalogQuery(active ? 'search-more:' + query.toLowerCase() : null, () => searchMusic(query, true));
+  if (!active) return <AutoMore load={() => setActive(true)} />;
+  if (results.error) return <ShelfError message="Couldn’t load more results." retry={results.retry} />;
+  if (!results.data) return <GridSkeleton count={7} />;
+  const extra = <T extends { id: string; title: string; artist: string }>(before: T[], after: T[]) => {
+    const ids = new Set(before.map(a => a.id));
+    const keys = new Set(before.map(a => albumKey(a.title, a.artist)));
+    return after.filter(a => !ids.has(a.id) && !keys.has(albumKey(a.title, a.artist)));
+  };
+  const data = { albums: extra(first.albums, results.data.albums), songs: extra(first.songs, results.data.songs),
+    artists: results.data.artists.filter(a => !first.artists.some(b => b.id === a.id)), hasMore: false };
+  return <SearchPage {...props} data={data} more />;
+}
+
+function SearchPage({ data, onAlbum, onArtist, tileState, more }: SearchProps & { data: Matches | null; more?: boolean }) {
   return (
-    <div ref={top}>
+    <div>
       {(!data || data.artists.length > 0) && (
-        <Shelf title="Artists" loading={!data} round>
+        <Shelf title={more ? 'More artists' : 'Artists'} loading={!data} round>
           {data?.artists.map((a) => <ArtistBubble key={a.id} artist={a} onOpen={onArtist} />)}
         </Shelf>
       )}
-      <section className="mb-10">
-        <h3 className="mb-3 text-xl font-bold tracking-tight">Albums</h3>
+      {(!more || !!data?.albums.length) && <section className="mb-10">
+        <h3 className="mb-3 text-xl font-bold tracking-tight">{more ? 'More albums' : 'Albums'}</h3>
         {!data ? (
           <GridSkeleton count={7} />
         ) : data.albums.length ? (
@@ -233,9 +290,9 @@ export function SearchResults({ query, onAlbum, onArtist, tileState }: ViewProps
         ) : (
           <p className="text-sm text-white/45">No albums.</p>
         )}
-      </section>
-      <section className="mb-10">
-        <h3 className="mb-3 text-xl font-bold tracking-tight">Songs</h3>
+      </section>}
+      {(!more || !!data?.songs.length) && <section className="mb-10">
+        <h3 className="mb-3 text-xl font-bold tracking-tight">{more ? 'More songs' : 'Songs'}</h3>
         {!data ? (
           <div className="space-y-2">
             {Array.from({ length: 5 }, (_, i) => (
@@ -268,7 +325,7 @@ export function SearchResults({ query, onAlbum, onArtist, tileState }: ViewProps
         ) : (
           <p className="text-sm text-white/45">No songs.</p>
         )}
-      </section>
+      </section>}
     </div>
   );
 }

@@ -201,13 +201,37 @@ export function GridSkeleton({ count = 14 }: { count?: number }) {
 }
 
 
-/** Large charts and artist lists grow in batches. Only nearby tiles request images. */
-export function MusicGrid({ name, items, artists = false }: { name: string; items: ReactNode[]; artists?: boolean }) {
+// Remount after each batch so a tall screen can keep filling. The button
+// also works with a remote, keyboard or web view without IntersectionObserver.
+export function AutoMore({ load, auto = true }: { load: () => void; auto?: boolean }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const action = useRef(load);
+  action.current = load;
+  useEffect(() => {
+    if (!auto || !button.current || typeof IntersectionObserver === 'undefined') return;
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (active && entries.some(e => e.isIntersecting)) {
+        active = false;
+        observer.disconnect();
+        action.current();
+      }
+    }, { rootMargin: '0px 0px 900px 0px' });
+    observer.observe(button.current);
+    return () => { active = false; observer.disconnect(); };
+  }, [auto]);
+  return <button ref={button} type="button" className="nf-btn-ghost mx-auto my-6 flex" onClick={load}>Show more</button>;
+}
+
+/** Reveal cached tiles before requesting more. Only nearby tiles request images. */
+export function MusicGrid({ name, items, artists = false, songs = false, footer }: {
+  name: string; items: ReactNode[]; artists?: boolean; songs?: boolean; footer?: ReactNode;
+}) {
   const [limit, setLimit] = useSectionState('music:grid:' + name, 56);
   return <>
-    <div className={artists ? 'grid grid-cols-3 gap-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : ALBUM_GRID}>
+    <div className={songs ? 'grid gap-x-10 md:grid-cols-2 xl:grid-cols-3' : artists ? 'grid grid-cols-3 gap-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : ALBUM_GRID}>
       {items.slice(0, limit)}
     </div>
-    {items.length > limit && <button className="nf-btn-ghost mx-auto my-6 flex" onClick={() => setLimit(n => n + 56)}>Show more</button>}
+    {items.length > limit ? <AutoMore key={limit} load={() => setLimit(limit + 56)} /> : footer}
   </>;
 }

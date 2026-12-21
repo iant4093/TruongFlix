@@ -19,7 +19,7 @@ function genreKey(name: string) {
   return aliases.get(key) ?? key;
 }
 
-interface Example { artist: string; genre: string | null; year: number | null; weight: number }
+export interface Example { artist: string; genre: string | null; year: number | null; weight: number }
 const era = (year: number) => String(Math.floor(year / 10));
 
 // A smoothed categorical Naive Bayes ranker. Compare the distribution of
@@ -67,7 +67,28 @@ export function listeningExamples(tracks: MusicTrack[], now = Date.now()) {
   return [...albums.values()].sort((a, b) => b.weight - a.weight).slice(0, 512);
 }
 
-export function musicPicks(examples: Example[], albums: CatalogAlbum[], owned: Set<string>, limit = 20) {
+// One release per artist before circling back. A preview can stop after
+// two rounds, while long lists still include deeper cuts.
+export function spreadArtists(albums: CatalogAlbum[], rounds = Infinity) {
+  const counts = new Map<string, number>();
+  const buckets: CatalogAlbum[][] = [];
+  for (const album of albums) {
+    const artist = artistKey(album.artist);
+    const n = counts.get(artist) ?? 0;
+    if (n >= rounds) continue;
+    counts.set(artist, n + 1);
+    (buckets[n] ??= []).push(album);
+  }
+  return buckets.flat();
+}
+
+const adjacent = new Map([
+  ['alternative', ['rock', 'singer']], ['rock', ['alternative']], ['singer', ['country', 'alternative']],
+  ['country', ['singer']], ['hiphop', ['rnb']], ['rnb', ['hiphop', 'pop']],
+  ['pop', ['rnb', 'dance', 'kpop']], ['dance', ['pop']], ['kpop', ['pop']],
+]);
+
+export function musicPicks(examples: Example[], albums: CatalogAlbum[], owned: Set<string>, limit = 20, deep = false) {
   if (!examples.length) return [];
   const taste = features(), base = features();
   for (const e of examples) taste.add(e.artist, e.genre ? [e.genre] : [], e.year, e.weight);
@@ -76,24 +97,45 @@ export function musicPicks(examples: Example[], albums: CatalogAlbum[], owned: S
   function lift(field: 'artist' | 'genre' | 'decade', key: string) {
     return Math.log(taste[field].probability(key) / base[field].probability(key));
   }
+  // Borrow a neighboring genre only after more than one artist supports it.
+  const artists = new Map<string, Set<string>>();
+  for (const e of examples) if (e.genre) {
+    const genre = genreKey(e.genre);
+    if (!artists.has(genre)) artists.set(genre, new Set());
+    artists.get(genre)!.add(artistKey(e.artist));
+  }
+  const neighbors = new Set([...artists].flatMap(([g, names]) => names.size >= 2 ? adjacent.get(g) ?? [] : []));
   const ranked = candidates.flatMap((a, index) => {
     const artist = artistKey(a.artist);
-    const genres = (a.genres ?? []).map(genreKey).filter(taste.genre.has);
-    if (!taste.artist.has(artist) && !genres.length) return [];
+    const tags = (a.genres ?? []).map(genreKey);
+    const genres = tags.filter(taste.genre.has);
+    if (!taste.artist.has(artist) && !genres.length && !tags.some(g => neighbors.has(g))) return [];
     const score = (taste.artist.has(artist) ? 3 + Math.max(-1, lift('artist', artist)) : 0)
       + Math.max(-1, ...genres.map(g => lift('genre', g)))
       + (a.year && taste.decade.has(era(a.year)) ? 0.25 * lift('decade', era(a.year)) : 0)
-      + 1 / Math.sqrt(index + 1);
-    return [{ a, score, artist }];
+      + 1 / Math.sqrt(index + 1) - (a.type === 'Single' ? 0.3 : 0);
+    return [{ a, score }];
   }).sort((a, b) => b.score - a.score);
-  const counts = new Map<string, number>();
-  const picks: CatalogAlbum[] = [];
-  for (const { a, artist } of ranked) {
-    const count = counts.get(artist) ?? 0;
-    if (count >= 2) continue;
-    counts.set(artist, count + 1);
-    picks.push(a);
-    if (picks.length === limit) break;
+  return spreadArtists(ranked.map(r => r.a), deep ? Infinity : 2).slice(0, limit);
+}
+
+// Let the listener's habits influence the open-ended mix gradually. Even
+// a long history leaves space for artists outside the familiar genres.
+export function explorationMix(examples: Example[], albums: CatalogAlbum[], owned: Set<string>) {
+  const eligible = albums.filter(a => suggestible(a) && !owned.has(albumKey(a.title, a.artist)));
+  const broad = spreadArtists(eligible.slice().sort((a, b) => Number(a.type === 'Single') - Number(b.type === 'Single')));
+  if (!examples.length) return broad;
+  const picks = musicPicks(examples, eligible, owned, eligible.length, true);
+  const artists = new Set(examples.map(e => artistKey(e.artist))).size;
+  const interval = artists >= 6 ? 2 : artists >= 2 ? 3 : 6;
+  const result = new Set<CatalogAlbum>();
+  let p = 0;
+  for (const album of broad) {
+    if ((result.size + 1) % interval === 0) {
+      while (p < picks.length && result.has(picks[p])) p++;
+      if (p < picks.length) result.add(picks[p++]);
+    }
+    result.add(album);
   }
-  return picks;
+  return spreadArtists([...result]);
 }

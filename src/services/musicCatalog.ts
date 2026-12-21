@@ -169,7 +169,18 @@ const FEEDS = 'https://rss.marketingtools.apple.com/api/v2';
 /** The numeric id at the end of a store link (".../album/name/1097861387?i=1097861390"). */
 export const idFromLink = (href: unknown) => /\/(?:id)?(\d+)(?:\?|$)/.exec(String(href ?? ''))?.[1] ?? null;
 
-const genreNames = (r: Json) => list(r.genres).map((g) => str(g.name)).filter((g): g is string => !!g && g !== 'Music');
+// Chart labels are localized per storefront. Keep one vocabulary for the
+// genre filters and taste model even when the next chart calls Rock ロック.
+const chartGenres = new Map(Object.entries({
+  5: 'Classical', 6: 'Country', 7: 'Electronic', 8: 'Holiday', 10: 'Singer/Songwriter', 11: 'Jazz', 12: 'Latin',
+  14: 'Pop', 15: 'R&B/Soul', 16: 'Soundtrack', 17: 'Dance', 18: 'Hip-Hop/Rap', 20: 'Alternative',
+  21: 'Rock', 27: 'J-Pop', 51: 'K-Pop',
+}));
+const genreNames = (r: Json) => list(r.genres).flatMap(g => {
+  const id = str(g.genreId);
+  const name = chartGenres.get(id ?? '') ?? str(g.name);
+  return name && id !== '34' && name !== 'Music' ? [name] : [];
+});
 
 /** Albums from a most-played albums feed, in chart order. */
 export function feedAlbums(feed: unknown): CatalogAlbum[] {
@@ -226,6 +237,7 @@ export async function topAlbums(): Promise<CatalogAlbum[]> {
 }
 
 export interface ChartSong {
+  market?: string;
   id: string;
   rank: number;
   title: string;
@@ -234,8 +246,8 @@ export interface ChartSong {
   cover: string | null;
 }
 
-export async function topSongs(): Promise<ChartSong[]> {
-  const data = await within(mostPlayed(chartCountry(), 'songs'), 8000);
+export async function topSongs(country = chartCountry()): Promise<ChartSong[]> {
+  const data = await within(mostPlayed(country, 'songs'), 8000);
   const songs = list((data?.feed as Json | undefined)?.results).flatMap((r, i) => {
     const albumId = idFromLink(r.url);
     const id = str(r.id);
@@ -250,6 +262,64 @@ export async function topSongs(): Promise<ChartSong[]> {
 
 /** Countries whose charts fill the genre rows (big English-language markets, plus the user's). */
 const POOL_COUNTRIES = ['us', 'gb', 'ca', 'au'];
+
+// Each continuation reads a single public chart or a bounded batch of
+// discographies. The choice of artists comes from public charts only.
+const MARKETS = [...POOL_COUNTRIES, 'de', 'mx', 'jp', 'fr', 'br', 'kr', 'za', 'ie', 'es', 'in', 'it',
+  'nz', 'se', 'nl', 'ng', 'ph', 'tw', 'ar', 'pl', 'th', 'co', 'id', 'no', 'cl', 'dk', 'fi', 'pt', 'be'];
+const ARTIST_BATCH = 8;
+const artistIdPattern = /^[1-9]\d{0,15}$/;
+export function validMusicSource(source: string) {
+  const [kind, param, ...extra] = source.split(':');
+  if (!param || extra.length) return false;
+  if (kind === 'artists') {
+    const ids = param.split(',');
+    return ids.length <= ARTIST_BATCH && ids.every(id => artistIdPattern.test(id));
+  }
+  return (kind === 'albums' || kind === 'songs') && MARKETS.includes(param);
+}
+
+export interface MusicBatch { albums: CatalogAlbum[]; songs: ChartSong[] }
+export async function moreMusic(source: string): Promise<MusicBatch> {
+  if (!validMusicSource(source)) throw new Error('Unknown music source.');
+  const [kind, param] = source.split(':');
+  if (kind === 'songs') return { songs: (await topSongs(param)).map(s => ({ ...s, market: param })), albums: [] };
+  if (kind === 'albums') {
+    const albums = feedAlbums(await within(mostPlayed(param, 'albums'), 8000));
+    if (!albums.length) throw new Error('This album chart couldn’t be reached.');
+    return { albums, songs: [] };
+  }
+  const data = await catalog(API + '/lookup?id=' + param + '&entity=album&limit=12&country=' + chartCountry());
+  const albums = list(data?.results).flatMap(r => {
+    const album = r.wrapperType === 'collection' ? albumFrom(r) : null;
+    return album ? [album] : [];
+  });
+  return { albums: uniqueAlbums(albums), songs: [] };
+}
+
+export function musicSources(page: string, publicPool: CatalogAlbum[], country: string) {
+  const chart = page === 'songs' || page === 'albums';
+  const markets = MARKETS.filter(cc => cc !== country.toLowerCase() && (chart || !POOL_COUNTRIES.includes(cc)));
+  // Start narrower categories where there are likely to be enough matches
+  // to fill a screen before sparse-page protection kicks in.
+  const preferred = new Map([
+    ['kpop', ['kr', 'jp', 'tw', 'th', 'ph']], ['jpop', ['jp', 'tw', 'kr']],
+    ['latin', ['mx', 'es', 'co', 'cl', 'ar']], ['country', ['ie', 'nz']],
+  ]).get(page) ?? [];
+  const position = (cc: string) => preferred.includes(cc) ? preferred.indexOf(cc) : preferred.length;
+  markets.sort((a, b) => position(a) - position(b));
+  const charts = markets.map(cc => (page === 'songs' ? 'songs:' : 'albums:') + cc);
+  if (chart || page === 'artists' || page === 'new') return charts;
+  const genre = GENRES.find(g => g.key === page);
+  const pool = genre ? publicPool.filter(a => inGenre(a, page)) : publicPool;
+  const ids = [...new Set(pool.flatMap(a => a.artistId && artistIdPattern.test(a.artistId) ? [a.artistId] : []))];
+  const batches: string[] = [];
+  for (let i = 0; i < ids.length; i += ARTIST_BATCH) {
+    batches.push('artists:' + ids.slice(i, i + ARTIST_BATCH).join(','));
+  }
+  if (genre) return [...batches, ...charts];
+  return Array.from({ length: Math.max(charts.length, batches.length) }, (_, i) => [batches[i], charts[i]]).flat().filter(Boolean);
+}
 
 /**
  * Albums people are streaming most, ranked by how high they and their songs chart in the user's
@@ -323,6 +393,9 @@ export const GENRES: { key: string; label: string; names: string[] }[] = [
   { key: 'latin', label: 'Latin', names: ['Latin', 'Urbano latino', 'Música Mexicana', 'Regional Mexicano', 'Pop Latino', 'Reggaeton'] },
   { key: 'dance', label: 'Dance & Electronic', names: ['Dance', 'Electronic', 'House', 'Techno', 'Electronica'] },
   { key: 'kpop', label: 'K-Pop', names: ['K-Pop'] },
+  { key: 'jpop', label: 'J-Pop', names: ['J-Pop'] },
+  { key: 'jazz', label: 'Jazz', names: ['Jazz', 'Contemporary Jazz', 'Smooth Jazz'] },
+  { key: 'classical', label: 'Classical', names: ['Classical', 'Classical Crossover'] },
   { key: 'singer', label: 'Singer/Songwriter', names: ['Singer/Songwriter', 'Folk'] },
   { key: 'soundtrack', label: 'Soundtracks', names: ['Soundtrack', 'Original Score'] },
   { key: 'holiday', label: 'Holiday', names: ['Holiday', 'Christmas', 'Christmas: Pop'] },
@@ -386,12 +459,12 @@ export function albumFrom(r: Json): CatalogAlbum | null {
   };
 }
 
-export async function searchMusic(query: string): Promise<{ albums: CatalogAlbum[]; artists: CatalogArtist[]; songs: CatalogSong[] }> {
+export async function searchMusic(query: string, expanded = false) {
   const term = encodeURIComponent(query.trim());
   const country = chartCountry();
   const [albumData, songData] = await Promise.all([
-    catalog(`${API}/search?term=${term}&media=music&entity=album&limit=50&country=${country}`),
-    catalog(`${API}/search?term=${term}&media=music&entity=song&limit=40&country=${country}`),
+    catalog(`${API}/search?term=${term}&media=music&entity=album&limit=${expanded ? 200 : 50}&country=${country}`),
+    catalog(`${API}/search?term=${term}&media=music&entity=song&limit=${expanded ? 200 : 40}&country=${country}`),
   ]);
   const albumRows = list((albumData as Json | null)?.results);
   const songRows = list((songData as Json | null)?.results).filter((r) => r.wrapperType === 'track' && r.kind === 'song');
@@ -416,7 +489,8 @@ export async function searchMusic(query: string): Promise<{ albums: CatalogAlbum
     const nameWords = norm(name).split(' ');
     if (words.length && words.every((w) => nameWords.some((n) => n.startsWith(w)))) artists.set(id, { id, name, detail: str(r.primaryGenreName) ?? undefined });
   }
-  return { albums, artists: [...artists.values()].slice(0, 10), songs };
+  return { albums, artists: [...artists.values()].slice(0, expanded ? 30 : 10), songs,
+    hasMore: !expanded && (albumRows.length >= 50 || songRows.length >= 40) };
 }
 
 /** "℗ 1997 XL Recordings Ltd" → "XL Recordings Ltd". */
@@ -503,7 +577,7 @@ export function artistPhoto(id: string): Promise<string | null> {
 
 /** Only requested after the listener explicitly chooses an artist. */
 export async function albumsByName(artist: string) {
-  const data = await catalog(`${API}/search?term=${encodeURIComponent(artist)}&media=music&entity=album&attribute=artistTerm&limit=50&country=${chartCountry()}`);
+  const data = await catalog(`${API}/search?term=${encodeURIComponent(artist)}&media=music&entity=album&attribute=artistTerm&limit=200&country=${chartCountry()}`);
   return uniqueAlbums(list(data?.results).flatMap(r => {
     const album = albumFrom(r);
     return album && norm(album.artist) === norm(artist) ? [album] : [];
