@@ -24,6 +24,7 @@ export type Rule = Title & {
 export type History = {
   state: 'waiting' | 'fetching' | 'ready' | 'skipped' | 'notified';
   retry: number;
+  verification?: { origin: string; imdbId: string };
   hash?: string;
   quality?: Quality;
   previous?: string;
@@ -105,6 +106,18 @@ export type Following = {
   approvals: boolean;
   paused: boolean;
 };
+export type CheckAction = 'status' | 'start' | 'cancel';
+export type CheckStatus = {
+  count: number;
+  busy?: boolean;
+  running?: boolean;
+  verified?: boolean;
+  token?: string;
+  // Native pane identifiers are only returned to the desktop client.
+  native?: string;
+  phoneOrigin?: string;
+};
+export type CheckClient = (action: CheckAction, request?: string) => Promise<CheckStatus>;
 export type FollowClient = (action?: Action) => Promise<Following>;
 export const titleKey = (t: Pick<Title, 'kind' | 'id'>) => t.kind + ':' + t.id;
 export const slotKey = (s: Pick<Slot, 'season' | 'episode'>) => s.season + ':' + s.episode;

@@ -1,3 +1,4 @@
+import { CheckNotice } from '../components/common/AutoChecks';
 import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
 import { SuggestionVisibility, useHomeObserver, useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
 import RemoteVerification from './RemoteVerification';
@@ -216,6 +217,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     </div>
     {(transfers || (job && !job.done && !selected)) && <div className="space-y-3 rounded-xl bg-white/[.07] p-4 text-sm">
       <h2 className="font-semibold">Server downloads</h2>
+      <CheckNotice />
       {statusError && <p role="status">{statusError}</p>}
       {job && !selected && <JobPanel key={job.id} job={job} {...decisions} />}
       {transfers && status && !job && !status.transfers.length && <p>No recent downloads</p>}

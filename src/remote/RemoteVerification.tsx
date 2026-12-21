@@ -12,18 +12,19 @@ type Props = {
   token: string;
   close: () => void;
   companion?: boolean;
+  parentHandlesBack?: boolean;
   switchProfile?: () => void;
   onAuthError: (error: unknown) => void;
 };
 
-function PhoneCode({ token }: { token: string }) {
+export function PhoneCode({ token, origin = location.origin }: { token: string; origin?: string }) {
   const src = useMemo(() => {
     const qr = qrcode(0, 'M');
     // The fragment stays out of HTTP requests. The phone must authenticate separately.
-    qr.addData(location.origin + '/#verify=' + token);
+    qr.addData(origin + '/#verify=' + token);
     qr.make();
     return qr.createDataURL(6, 24);
-  }, [token]);
+  }, [origin, token]);
   return <div className="flex flex-wrap items-center justify-center gap-6 rounded-xl bg-black/25 p-5">
     <img src={src} className="w-56 max-w-full rounded-lg" alt="Scan to verify on your phone" />
     <div className="max-w-56 space-y-2"><p className="text-lg font-semibold">Scan with your phone</p>
@@ -34,7 +35,7 @@ function PhoneCode({ token }: { token: string }) {
 type Frame = { busy?: boolean; image?: string };
 // A retry changes the check token. Keep one Back entry across that handoff.
 export default function RemoteVerification(props: Props) {
-  useBackToClose(true, props.close);
+  useBackToClose(!props.parentHandlesBack, props.close);
   return <Panel key={props.token} {...props} />;
 }
 

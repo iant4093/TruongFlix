@@ -1,3 +1,4 @@
+import DesktopChecks from './components/layout/DesktopChecks';
 import { isAdmin } from './services/profilelock';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig } from 'framer-motion';
@@ -344,6 +345,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <div id="app-root" className="relative min-h-screen bg-nf-bg">
         {/* Stays mounted (just hidden) during playback so scroll position and open pages survive. */}
+        <DesktopChecks quiet={overlay || videoOpen || (launchIntro && !introDone)}>
         <div id="app-shell">
           <Navbar />
           {/* Pages scroll clear of the music bar while it shows. */}
@@ -384,6 +386,7 @@ export default function App() {
             </AnimatePresence>
           </Suspense>
         </div>
+        </DesktopChecks>
         <MiniPlayer />
         {/* A video (full screen or in the mini player) has the bottom of the window to itself. */}
         {!videoOpen && <MusicMiniBar />}

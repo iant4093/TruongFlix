@@ -67,3 +67,28 @@ it('offers a copy search for a released movie and waits for explicit confirmatio
   expect(client).toHaveBeenCalledWith(expect.objectContaining({ action: 'follow', id: 5, download: true }));
   await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
+
+it('shows one reminder per profile during the cooldown and keeps Verify now in Following', async () => {
+  const { default: AutoChecks } = await import('../src/components/common/AutoChecks');
+  localStorage.removeItem('tf-auto-notified:3');
+  const client = vi.fn(async (action: string, _id?: string) =>
+    action === 'start' ? { count: 3, running: true, token: 'test' } : { count: 3 });
+  const view = () => <AutoChecks client={client} profile={3}
+    panel={({ close }) => <button onClick={close}>Cancel verification</button>}>
+    <ListSections client={async () => ({ ...data, rules: [movie] })} filter={null} open={vi.fn()}>Saved</ListSections>
+  </AutoChecks>;
+  const first = render(view());
+  expect(await screen.findByText('3 downloads are waiting for the same check.')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Dismiss notification'));
+  first.unmount();
+  render(view());
+  await vi.waitFor(() => expect(client).toHaveBeenCalledTimes(2));
+  expect(screen.queryByLabelText('Dismiss notification')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Following' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Verify now' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel verification' }));
+  const start = client.mock.calls.find(([action]) => action === 'start');
+  expect(client).toHaveBeenCalledWith('cancel', start?.[1]);
+  expect(await screen.findByRole('button', { name: 'Verify now' })).toBeTruthy();
+  localStorage.removeItem('tf-auto-notified:3');
+});

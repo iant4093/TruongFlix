@@ -104,6 +104,12 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
       return await following(profileFor, method === 'POST' ? input.change as import('../lib/following').Action : undefined, true);
     } catch { throw new ApiError(403, 'Could not update Following. Check your permissions and try again.'); }
   }
+  if (path === '/catalog/auto-check' && method === 'POST') {
+    rateLimit(caller, 'auto-check', 90, 60000);
+    if (input.action === 'start') rateLimit(caller, 'auto-check-start', 8, 60000);
+    const { autoCheck } = await import('./autoCheck');
+    return autoCheck(profileFor, input.action, input.request, session);
+  }
   if (path === '/catalog/verification' && method === 'POST') return verificationAction(caller, profileFor, input);
   if (path === '/catalog/stream/status' && method === 'POST') {
     rateLimit(caller, 'stream-status', 90, 60000);

@@ -199,3 +199,46 @@ it('reports current progress for the signed-in profile without scheduling or dis
   expect(automation()).toEqual(a);
   expect(quickTorrent).not.toHaveBeenCalled();
 });
+
+it('persists source blocks per episode and wakes only blocked searches when the shared check succeeds', async () => {
+  const { pendingChecks, resumeVerified } = await import('../src/services/automation');
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 2, 3, 20));
+  vi.mocked(getCatalogDetail).mockResolvedValue({ ...detail, imdbId: 'tt0012345' });
+  await following(() => admin, { action: 'follow', kind: 'tv', id: 100, download: true, backfill: true });
+  useLibraryStore.setState(s => ({ profiles: [admin], settings: {
+    ...s.settings, browse_source_url: 'https://example.org', media_directories: ['/TV'], remote_downloads: true,
+  }}));
+  vi.mocked(quickTorrent).mockImplementation(async opts => {
+    opts.verification?.('challenge');
+    expect(opts.signal.aborted).toBe(true);
+    throw Error('Cancelled');
+  });
+  await checkFollowing();
+  expect(pendingChecks(admin, true)).toMatchObject({ count: 1, imdbId: 'tt0012345' });
+  vi.advanceTimersByTime(61000);
+  await checkFollowing();
+  expect(pendingChecks(admin, true).count).toBe(2);
+  expect(pendingChecks(user, true).count).toBe(0);
+  const state = automation();
+  const unrelated = { state: 'waiting' as const, retry: Date.now() + hour };
+  state.history['1/tv:100/2:1'] = unrelated;
+  useLibraryStore.setState(s => ({ settings: { ...s.settings, automation: JSON.stringify(state) } }));
+  await resumeVerified('https://other.example.org');
+  expect(pendingChecks(admin, false).count).toBe(2);
+  await resumeVerified('https://example.org');
+  expect(pendingChecks(admin, false).count).toBe(0);
+  expect(automation().rules[0].check).toBe(0);
+  expect(automation().history['1/tv:100/2:1']).toEqual(unrelated);
+  const downloads: string[] = [];
+  vi.mocked(quickTorrent).mockImplementation(async opts => {
+    const id = opts.target.kind === 'episode' ? String(opts.target.episode) : 'unexpected';
+    downloads.push(id);
+    opts.background!.added(id);
+  });
+  await checkFollowing();
+  await checkFollowing();
+  expect(downloads).toEqual(['1','2']);
+  expect(automation().history['1/tv:100/2:1']).toEqual(unrelated);
+  expect(automation().history['1/tv:100/1:2'].state).toBe('fetching');
+});

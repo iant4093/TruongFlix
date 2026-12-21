@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { abortable, browseSource, cancelSourceBrowser, candidateMatches, quickTorrent, searchTorrentReleases, validateSourceUrl } from '../src/services/browse';
+import { abortable, checkSourceAccess, browseSource, cancelSourceBrowser, candidateMatches, quickTorrent, searchTorrentReleases, validateSourceUrl } from '../src/services/browse';
 import { initiateTorrent, inspectTorrentFilesLive } from '../src/services/torrents';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { BrowseTarget, SourceEvent } from '../src/types/browse';
@@ -457,6 +457,22 @@ describe('source verification recovery', () => {
       return undefined as never;
     });
   };
+
+  it('ends an automatic download check at results without selecting a release', async () => {
+    vi.useFakeTimers();
+    waiting();
+    const show = vi.fn();
+    const access = checkSourceAccess('https://source.example', target.imdbId, new AbortController().signal, () => 1, show);
+    await vi.advanceTimersByTimeAsync(0);
+    emit({ payload: { requestId, kind: 'challenge' } });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(show).toHaveBeenCalledWith(requestId);
+    emit({ payload: { requestId, kind: 'results', releases: [row] } });
+    await access;
+    expect(show).toHaveBeenLastCalledWith(null);
+    expect(inspectTorrentFilesLive).not.toHaveBeenCalled();
+    expect(initiateTorrent).not.toHaveBeenCalled();
+  });
 
   it('gives a late challenge a fresh deadline once and closes the expired browser', async () => {
     vi.useFakeTimers();

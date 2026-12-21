@@ -1,3 +1,4 @@
+import { CheckNotice, CheckBadge } from '../common/AutoChecks';
 import { useMemo, useState } from 'react';
 import { Download, Film, Music, Pause, Play, X, Check } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -15,6 +16,7 @@ export function DownloadsButton() {
   return <button type="button" className="relative p-2 hover:text-white/75" title="Downloads" aria-label="Downloads"
     onClick={() => useLibraryStore.getState().setDownloadsOpen(true)}>
     <Download className="h-5 w-5" />
+    <CheckBadge />
     {(active || music) && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-nf-red" />}
   </button>;
 }
@@ -78,6 +80,7 @@ export default function Downloads() {
   const count = rows.filter(row => !row.done && row.status !== 'Needs attention' && row.status !== 'Paused').length;
   const paused = rows.filter(row => row.status === 'Paused').length;
   return <Dialog title="Downloads" open onClose={close} priority={105} size="lg">
+    <CheckNotice />
     <p className="mb-3 text-sm text-nf-secondary">{count ? count + ' in progress' : 'No downloads in progress'}{paused ? ' · ' + paused + ' paused' : ''} · {rows.filter(r => r.done).length} complete</p>
     <div className="space-y-2">{rows.map(row => {
       const { key, icon: Icon, title, progress, done, status, video } = row;

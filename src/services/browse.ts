@@ -284,7 +284,12 @@ const SOURCE_PAGES = 3;
 const SOURCE_PAGE_SIZE = 50;
 const RELEASE_PICKER_LIMIT = 5;
 
-async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSession, signal: AbortSignal, valid: () => void) => Promise<T>) {
+type SourceOptions = Pick<ReleaseSearchOptions, 'signal' | 'progress' | 'verification' | 'background' | 'onSlow' | 'sourceUrl'> & {
+  remote?: Pick<NonNullable<ReleaseSearchOptions['remote']>, 'authorize' | 'interactive'>;
+  checkOnly?: boolean;
+};
+
+async function withSource<T>(opts: SourceOptions, run: (session: SourceSession, signal: AbortSignal, valid: () => void) => Promise<T>) {
   const interactiveWeb = opts.remote && (!opts.background || !!opts.background.prime && !!opts.remote.interactive);
   if (interactiveWeb || (!opts.remote && remoteController)) {
     const waiting = () => interactiveWeb ? activeController : remoteController;
@@ -308,10 +313,13 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
     if (opts.remote) { opts.remote.authorize(); return; }
     if (s.activeProfile?.id !== profile || s.activeProfile?.maturity !== 'all' || s.profileGate) throw canceled();
   };
+  let challenged = false;
+  let verified = false;
   let reveal: ReturnType<typeof setTimeout> | undefined;
   const session = new SourceSession(signal, (event) => {
     clearTimeout(reveal);
     if (event.kind === 'challenge') {
+      challenged = true;
       // Most checks resolve on their own. Don't flash a panel or interrupt an unattended job.
       reveal = setTimeout(() => {
         if (signal.aborted) return;
@@ -320,6 +328,10 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
       }, 4000);
     }
     if (event.kind === 'results' || event.kind === 'magnet') {
+      if (challenged && !opts.checkOnly && !signal.aborted) {
+        challenged = false;
+        verified = true;
+      }
       opts.verification?.(null);
       opts.progress('Finding releases for your selection…');
     }
@@ -330,7 +342,23 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
     if (remoteController === controller) remoteController = null;
     opts.verification?.(null); session.close(); opts.signal.removeEventListener('abort', cancel);
     if (activeController === controller) activeController = null;
+    // Release the shared browser before waking background searches.
+    if (verified && !challenged && !signal.aborted)
+      window.dispatchEvent(new CustomEvent('tf-source-verified', { detail: validateSourceUrl(opts.sourceUrl) }));
   }
+}
+
+// A shared check stops at search results. Only the scheduler can select a
+// release, re-check permissions, storage and download windows, or start a job.
+export async function checkSourceAccess(sourceUrl: string, imdbId: string, signal: AbortSignal,
+  authorize: () => number, verification: (id: string | null) => void) {
+  return withSource({ sourceUrl, signal, remote: { authorize }, verification, checkOnly: true, progress: () => {} },
+    async (session, _signal, valid) => {
+      valid();
+      await session.open(sourceUrl, imdbId, false, true);
+      await sourcePage(session, 1);
+      valid();
+    });
 }
 
 function requireCompleteSeason(target: BrowseTarget) {

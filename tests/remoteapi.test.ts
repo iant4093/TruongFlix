@@ -933,6 +933,57 @@ describe('catalog verification and queuing', () => {
     vi.restoreAllMocks();
   });
 
+  it('shares one background check, keeps the source private and rechecks access before resuming', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const { automation } = await import('../src/services/automation');
+    const { localCheck } = await import('../src/services/autoCheck');
+    const browse = await import('../src/services/browse');
+    const state = automation();
+    for (const id of [21, 22]) {
+      state.rules.push({ id, kind: 'movie', mode: 'download', owner: 1, revision: String(id), upcoming: [], check: Date.now() + 100000 } as never);
+      state.history['1/movie:' + id + '/0:0'] = { state: 'waiting', retry: Date.now() + 100000,
+        verification: { origin: 'https://source.example', imdbId: 'tt12345' + id } };
+    }
+    useLibraryStore.setState(s => ({ activeProfile: s.profiles[0], settings: { ...s.settings, automation: JSON.stringify(state) },
+      updateSettings: async patch => useLibraryStore.setState(prev => ({ settings: { ...prev.settings, ...patch } })) }));
+    const run = (action: string, caller = A, id = 'tab1') => remote.route(caller, 'POST', '/catalog/auto-check', {},
+      { profile: 1, request: id, action, imdbId: 'tt0000000', sourceUrl: 'https://different.example' }) as Promise<{ count: number; token?: string }>;
+    let complete!: () => void;
+    const probe = vi.spyOn(browse, 'checkSourceAccess').mockImplementation(async (_url, _imdb, signal, authorize, show) => {
+      authorize();
+      show('native-only');
+      await new Promise<void>((resolve, reject) => {
+        complete = resolve;
+        signal.addEventListener('abort', () => reject(browse.canceled()));
+      });
+    });
+    await expect(run('start')).resolves.toMatchObject({ count: 2, running: true });
+    await vi.waitFor(async () => expect((await run('status')).token).toBeTruthy());
+    expect(probe.mock.calls[0].slice(0, 2)).toEqual(['https://source.example', 'tt1234521']);
+    await expect(run('start', B)).resolves.toEqual({ count: 2, busy: true });
+    await expect(run('start', A, 'tab2')).resolves.toEqual({ count: 2, busy: true });
+    await expect(localCheck('start', 'desktop')).resolves.toEqual({ count: 2, busy: true });
+    expect(probe).toHaveBeenCalledTimes(1);
+    const status = await run('status');
+    expect(Object.keys(status).sort()).toEqual(['count', 'running', 'token']);
+    await run('cancel', B);
+    await check(B, status.token, { action: 'frame' });
+    expect(core.invoke).toHaveBeenLastCalledWith('source_verification', { requestId: 'native-only', tap: null });
+    await run('cancel');
+    await expect(check(B, status.token, { action: 'frame' })).rejects.toMatchObject({ status: 410 });
+    await run('start');
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    useLibraryStore.setState(s => ({ settings: { ...s.settings, remote_downloads: false } }));
+    complete();
+    await vi.waitFor(async () => expect(await run('status')).toEqual({ count: 0 }));
+    expect(automation().history['1/movie:21/0:0'].verification).toBeDefined();
+    await localCheck('start', 'desktop');
+    await vi.waitFor(async () => expect(await localCheck('status', 'desktop')).toMatchObject({ count: 2, native: 'native-only' }));
+    complete();
+    await vi.waitFor(() => expect(automation().rules.map(r => r.check)).toEqual([0, 0]));
+    expect(Object.values(automation().history).every(h => !h.verification && h.retry === 0)).toBe(true);
+  });
+
   it('queues viewers, binds a short-lived handoff to one phone, and invalidates it on retry', async () => {
     const browse = await import('../src/services/browse');
     const begin = vi.spyOn(browse, 'quickTorrent').mockImplementationOnce(async opts => {

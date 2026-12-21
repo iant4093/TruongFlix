@@ -1,3 +1,4 @@
+import { CheckNotice } from '../components/common/AutoChecks';
 import { leavingClass, useLeaving } from '../lib/leaving';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Check, CircleCheck, Download, Loader2, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
@@ -213,6 +214,7 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
         <h1 className="text-2xl font-bold">Offline downloads</h1>
       </header>
       <div className="mx-auto max-w-3xl px-4">
+        {!offlineEntry && online && <CheckNotice />}
         {!offlineEntry && !window.isSecureContext && <p className="mb-4 text-sm text-nf-secondary">Keep this tab open to watch downloads offline over HTTP. Use the secure address from Devices to reopen Downloads without the PC.</p>}
         {!offlineEntry && window.isSecureContext && allowReopen && <a href="/offline" className="mb-4 inline-block text-sm underline">Open the page you can bookmark for offline downloads</a>}
         {!online && <p className="mb-4 rounded bg-white/10 px-3 py-2 text-sm text-nf-secondary">You’re offline. Downloaded titles still play.</p>}

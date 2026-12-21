@@ -136,7 +136,8 @@ export async function following(getProfile: () => Profile, input?: Action, web =
           old.status = 'Checking…';
           for (const [key, h] of Object.entries(a.history)) {
             if (!key.startsWith(owner + '/' + titleKey(old) + '/')) continue;
-            if (h.state === 'waiting' || (input.action === 'retry' && h.state === 'skipped')) delete a.history[key];
+            if (h.verification) h.retry = 0;
+            else if (h.state === 'waiting' || (input.action === 'retry' && h.state === 'skipped')) delete a.history[key];
           }
         }
         old.revision = crypto.randomUUID();
@@ -171,6 +172,7 @@ function followedTitles(a: Automation, owner: number): FollowedTitle[] {
   for (const rule of a.rules) {
     if (rule.owner === owner) titles.set(titleKey(rule), { ...rule, skipped: 0, transfers: [] });
   }
+  const origin = configuredOrigin();
   const byHash = new Map(store().torrents.filter(t => t.mode === 'download' && t.requestedBy === owner && t.purpose !== 'game')
     .map(t => [t.infoHash, t]));
   const add = (r: Snapshot, t: TorrentItem, name: string) => {
@@ -185,6 +187,7 @@ function followedTitles(a: Automation, owner: number): FollowedTitle[] {
     const r = titles.get(title);
     if (profile !== String(owner) || !r || r.mode !== 'download') continue;
     if (h.state === 'skipped') r.skipped++;
+    if (origin && h.verification?.origin === origin) r.status = 'Verification needed';
     const t = h.state === 'fetching' && h.hash && byHash.get(h.hash);
     if (!t || !slot) continue;
     const [season, episode] = slot.split(':').map(Number);
@@ -316,6 +319,61 @@ export async function acquire(
   }
 }
 
+function configuredOrigin() {
+  try { return new URL(store().settings.browse_source_url).origin; }
+  catch { return ''; }
+}
+
+function blocked(a: Automation, origin: string) {
+  const rules = new Map(a.rules.filter(r => r.mode === 'download').map(r => [r.owner + '/' + titleKey(r), r]));
+  const result: { key: string; rule: Rule; imdbId: string }[] = [];
+  for (const [key, h] of Object.entries(a.history)) {
+    if (!origin || !['waiting', 'ready'].includes(h.state) || h.verification?.origin !== origin || !/^tt\d{5,12}$/.test(h.verification.imdbId)) continue;
+    const rule = rules.get(key.slice(0, key.lastIndexOf('/')));
+    if (rule) result.push({ key, rule, imdbId: h.verification.imdbId });
+  }
+  return result;
+}
+
+// A profile sees only its own pending searches. An admin can resolve a shared
+// source check for the server without exposing other viewers' selections.
+export function pendingChecks(user: Profile, web: boolean) {
+  const sourceUrl = store().settings.browse_source_url;
+  const empty = { sourceUrl, count: 0, imdbId: '' };
+  if (user.maturity !== 'all' || (web && !store().settings.remote_downloads)) return empty;
+  const a = automation();
+  if (a.prefs.paused || !a.rules.length) return empty;
+  const items = blocked(a, configuredOrigin()).filter(({ rule }) => {
+    if (user.role !== 'admin' && (rule.owner !== user.id || !canDownload(user, rule.kind))) return false;
+    const owner = store().profiles.find(p => p.id === rule.owner);
+    return owner?.maturity === 'all' && (rule.approved || (canDownload(owner, rule.kind) && (!rule.web || store().settings.remote_downloads)));
+  });
+  return { sourceUrl, count: items.length, imdbId: items[0]?.imdbId ?? '' };
+}
+
+// Clear only challenge backoff. Missing releases, skipped episodes and all
+// ordinary scheduling limits keep their original semantics.
+const expedited = new Map<string, Set<string>>();
+export async function resumeVerified(origin: string) {
+  if (!origin || configuredOrigin() !== origin || !blocked(automation(), origin).length) return;
+  const revisions = new Map<string, Set<string>>();
+  await change(a => {
+    if (configuredOrigin() !== origin) return;
+    for (const { key, rule } of blocked(a, origin)) {
+      delete a.history[key].verification;
+      a.history[key].retry = 0;
+      rule.check = 0;
+      rule.status = 'Checking downloads…';
+      const keys = revisions.get(rule.revision) ?? new Set<string>();
+      keys.add(key);
+      revisions.set(rule.revision, keys);
+    }
+  });
+  for (const [revision, keys] of revisions) expedited.set(revision, keys);
+  window.dispatchEvent(new Event('tf-following-change'));
+  if (started && expedited.size) wake();
+}
+
 function permitted(rule: Rule) {
   const s = store();
   const live = automation();
@@ -399,7 +457,7 @@ function canRun(p: Preferences) {
   );
 }
 const is4k = (r: MovieRow | EpisodeRow) => /2160p|\b4k\b|uhd/i.test(r.raw_filename + ' ' + r.resolution);
-async function scanRule(rule: Rule) {
+async function scanRule(rule: Rule, priority?: Set<string>) {
   const now = Date.now();
   const { history, prefs } = automation();
   const detail = await lookup(rule);
@@ -412,6 +470,8 @@ async function scanRule(rule: Rule) {
   }
   const slots = schedule(detail, guide, rule);
   const upcoming = slots.filter((s) => s.at > now);
+  const historyKey = (slot: Slot) => rule.owner + '/' + titleKey(rule) + '/' + slotKey(slot);
+  if (priority) slots.sort((a, b) => Number(priority.has(historyKey(b))) - Number(priority.has(historyKey(a))));
   const changes: Record<string, History> = {};
   let status = upcoming.length
     ? label(upcoming[0]) + ' · ' + upcoming[0].date
@@ -421,6 +481,7 @@ async function scanRule(rule: Rule) {
         ? 'Series complete'
         : 'Waiting for the next air date';
   let next = now + (['Ended', 'Canceled'].includes(detail.status) ? 24 : 6) * hour;
+  const remaining = new Set<string>();
   let actionTaken = false;
   let notify = '';
   const sooner = (n: number) => {
@@ -428,7 +489,7 @@ async function scanRule(rule: Rule) {
   };
   for (const slot of slots) {
     if (!store().activeProfile) throw Error('Profile changed');
-    const key = rule.owner + '/' + titleKey(rule) + '/' + slotKey(slot);
+    const key = historyKey(slot);
     const h = history[key];
     if (h?.state === 'skipped') {
       status = label(slot) + ' skipped';
@@ -576,17 +637,22 @@ async function scanRule(rule: Rule) {
       continue;
     }
     if (actionTaken || !canRun(prefs)) {
+      // Save each new transfer before the next episode. Revisit this series
+      // promptly if more of its verified episodes can run now.
+      if (actionTaken && priority?.has(key) && canRun(prefs)) remaining.add(key);
       if (!actionTaken) status = prefs.paused ? 'Downloads paused' : 'Waiting for download window';
       sooner(now + 60000);
       continue;
     }
     actionTaken = true;
     permitted(rule);
+    const sourceOrigin = configuredOrigin();
     try {
       const hash = await acquire(detail, slot, quality, false, () => permitted(rule));
       changes[key] = { state: 'fetching', hash, previous, quality, retry: 0, since: now };
       localStorage.setItem(receipt(hash), 'pending');
       status = 'Downloading ' + name;
+      if (h?.verification?.origin === sourceOrigin) void resumeVerified(sourceOrigin).catch(console.warn);
       sooner(now + 60000);
     } catch (error) {
       const message = (error as Error).message;
@@ -594,7 +660,12 @@ async function scanRule(rule: Rule) {
         ? now + 60000
         : retryAt(Math.max(at, h?.since ?? now), now);
       changes[key] = previous ? { ...h, retry, since: h.since ?? now } : { state: 'waiting', retry, since: h?.since ?? now };
-      status = message === 'Source needs verification' ? 'Verification needed · Retry from the title or wait for the next check' : /space|folder|Set up a source/.test(message)
+      if (message === 'Source needs verification' && sourceOrigin && configuredOrigin() === sourceOrigin) {
+        changes[key].verification = { origin: sourceOrigin, imdbId: detail.imdbId };
+      } else if (/busy|checking a download|cancelled|abort/i.test(message) && h?.verification) {
+        changes[key].verification = h.verification;
+      } else delete changes[key].verification;
+      status = changes[key].verification ? 'Verification needed' : /space|folder|Set up a source/.test(message)
         ? message
         : name + ' · Waiting for ' + (quality === 'Auto' ? 'a copy' : quality);
       sooner(retry);
@@ -604,9 +675,10 @@ async function scanRule(rule: Rule) {
     const live = a.rules.find((r) => r.revision === rule.revision);
     if (!live) return;
     Object.assign(a.history, changes);
-    Object.assign(live, { status, upcoming: upcoming.slice(0, 30), check: next, homeRelease: detail.homeRelease,
+    Object.assign(live, { status, upcoming: upcoming.slice(0, 30), check: remaining.size ? 0 : next, homeRelease: detail.homeRelease,
       ended: ['Ended', 'Canceled'].includes(detail.status) });
   });
+  if (remaining.size) expedited.set(rule.revision, remaining);
   window.dispatchEvent(new Event('tf-following-change'));
   if (notify && store().activeProfile?.id === rule.owner && !store().profileGate && !store().playerSession)
     store().toast(rule.title + ' · ' + notify, 'success');
@@ -628,9 +700,12 @@ export async function checkFollowing() {
           if (!profiles.some((p) => key.startsWith(p.id + '/'))) delete a.history[key];
         }
       });
+    const revision = expedited.keys().next().value;
+    const priority = revision ? expedited.get(revision) : undefined;
+    if (revision) expedited.delete(revision);
     const rule = rules
-      .filter((r) => r.check <= now && r.mode !== 'request' && profiles.some((p) => p.id === r.owner && p.maturity === 'all'))
-      .sort((a, b) => a.check - b.check)[0];
+      .filter((r) => (r.check <= now || r.revision === revision) && r.mode !== 'request' && profiles.some((p) => p.id === r.owner && p.maturity === 'all'))
+      .sort((a, b) => Number(b.revision === revision) - Number(a.revision === revision) || a.check - b.check)[0];
     if (!rule) return;
     try {
       const device = navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean }> };
@@ -641,7 +716,7 @@ export async function checkFollowing() {
         });
         return;
       }
-      await scanRule(rule);
+      await scanRule(rule, rule.revision === revision ? priority : undefined);
     } catch (e) {
       await change((a) => {
         const live = a.rules.find((r) => r.revision === rule.revision);
@@ -653,6 +728,8 @@ export async function checkFollowing() {
     }
   } finally {
     running = false;
+    if (started && expedited.size && navigator.onLine && store().activeProfile && store().profiles.length && automation().rules.length)
+      window.setTimeout(wake, 250);
   }
 }
 const wake = () => void checkFollowing().catch((e) => console.warn('[following]', e));
@@ -660,6 +737,9 @@ let started = false;
 export function startFollowing() {
   if (started) return;
   started = true;
+  window.addEventListener('tf-source-verified', e => {
+    void resumeVerified((e as CustomEvent<string>).detail).catch(console.warn);
+  });
   wake();
   window.setInterval(wake, 15000);
   window.addEventListener('online', wake);

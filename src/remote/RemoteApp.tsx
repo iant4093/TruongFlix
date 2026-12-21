@@ -1,3 +1,5 @@
+import AutoChecks, { CheckBadge } from '../components/common/AutoChecks';
+import type { CheckClient } from '../lib/following';
 import RemoteVerification from './RemoteVerification';
 import { useRemoteFollowing } from './following';
 import { ListSections } from '../components/common/Following';
@@ -260,6 +262,14 @@ export default function RemoteApp() {
     };
   }, [clearProfile]);
 
+  const check = useCallback<CheckClient>(async (action, request) => {
+    try {
+      return await api('/catalog/auto-check', {
+        body: { profile: who?.id, key: who?.key, action, request }, timeout: 8000, keepalive: action === 'cancel',
+      });
+    } catch (e) { onAuthError(e); throw e; }
+  }, [who, onAuthError]);
+
   if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 px-6 text-center">
       <Wordmark className="text-5xl" />
@@ -283,8 +293,9 @@ export default function RemoteApp() {
         onPlay={(t) => setScreen({ name: 'play', target: t, from: screen.from })}
       />
     );
-  if (screen.name === 'downloads')
-    return (
+  return <AutoChecks key={who.id} web profile={!offlineEntry && who.profile.maturity === 'all' ? who.id : undefined}
+    client={check} panel={({ status, close }) => <RemoteVerification parentHandlesBack who={who} token={status.token!} close={close} onAuthError={onAuthError} />}>
+    {screen.name === 'downloads' ?
       <DownloadsPage
         who={who}
         back={() => { if (offlineEntry) location.assign('/'); else setScreen({ name: 'home' }); }}
@@ -298,9 +309,7 @@ export default function RemoteApp() {
             from: { name: 'downloads' },
           })
         }
-      />
-    );
-  return (
+      /> :
     <Browse key={who.id}
       who={who}
       screen={screen}
@@ -313,8 +322,8 @@ export default function RemoteApp() {
       switchProfile={choose}
       openDownloads={() => setScreen({ name: 'downloads' })}
       onAuthError={onAuthError}
-    />
-  );
+    />}
+  </AutoChecks>;
 }
 
 function Login({ onDone }: { onDone: () => void }) {
@@ -559,7 +568,8 @@ function Browse({
         }}
         status={<MusicPill />}>
         <TvControls compact />
-        <button onClick={openDownloads} aria-label="Downloads" title="Offline downloads" className="p-1.5">
+        <button onClick={openDownloads} aria-label="Downloads" title="Downloads" className="relative p-1.5">
+          <CheckBadge />
           <Download className="h-5 w-5" />
         </button>
         <button onClick={() => switcher(true)} title="Switch profile" aria-label="Switch profile">

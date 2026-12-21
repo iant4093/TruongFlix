@@ -2,11 +2,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { ApiError, rateLimit, type Caller } from './remotecontrol';
 import type { Profile } from '../types/media';
 
-export type RequestState = {
+export type RequestState = QueueJob & {
   selection: { kind: 'movie' | 'tv'; tmdbId: number; title: string; season: number; episode: number; quality: string };
   copy?: { resolution: string; bytes: number; episodes?: number; skipped?: number };
   started?: boolean;
+};
+export type QueueJob = {
   lastSeen: number;
+  checkOnly?: boolean;
+  allowPhone?: () => boolean;
   profile: number; session: string; id: string; abort: AbortController;
   message: string; done: boolean; confirm?: (accept: boolean) => void;
   authorize: () => number;
@@ -17,7 +21,7 @@ export type RequestState = {
 };
 
 export const downloads = new Map<string, RequestState>();
-const queued = new Set<RequestState>();
+const queued = new Set<QueueJob>();
 let tail = Promise.resolve();
 
 export function revokeQueued(filter: { session?: string; profile?: number }) {
@@ -35,7 +39,7 @@ export function revokeQueued(filter: { session?: string; profile?: number }) {
 
 // The browser is shared. Only one request can own it, including during a
 // challenge. Revalidate after waiting and on every handoff, even for retries.
-export async function runQueued<T>(job: RequestState, run: (signal: AbortSignal, verification: (id: string | null) => void) => Promise<T>) {
+export async function runQueued<T>(job: QueueJob, run: (signal: AbortSignal, verification: (id: string | null) => void) => Promise<T>) {
   if (queued.size >= 8 || [...queued].some(other => other.session === job.session && !other.abort.signal.aborted))
     throw new ApiError(409, 'Finish the current search before starting another.');
   if (queued.size) job.message = 'Waiting for the previous search…';
@@ -91,7 +95,7 @@ export async function runQueued<T>(job: RequestState, run: (signal: AbortSignal,
 }
 
 export function streamStatus(session: string, profile: number, id: unknown) {
-  const job = [...queued].find(j => j.session === session && j.profile === profile && j.id === id && downloads.get(session) !== j);
+  const job = [...queued].find(j => !j.checkOnly && j.session === session && j.profile === profile && j.id === id && downloads.get(session) !== j);
   job?.authorize();
   if (job) job.lastSeen = Date.now();
   return { message: job?.message, verification: job?.challenge?.token };
@@ -106,6 +110,7 @@ export async function verificationAction(caller: Caller, profileFor: () => Profi
   const validate = () => {
     if (job.challenge !== check || check.expires <= Date.now() || job.abort.signal.aborted)
       throw new ApiError(410, 'This check has ended.');
+    if (job.allowPhone && !job.allowPhone()) throw new ApiError(403, 'Phone verification is unavailable.');
     if (profileFor().id !== job.profile || job.authorize() !== job.profile)
       throw new ApiError(403, 'Use the same profile as the requesting device.');
   };

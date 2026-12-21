@@ -1,3 +1,4 @@
+import { CheckNotice } from './AutoChecks';
 import { createPortal } from 'react-dom';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Bell, BellRing, Film, Pin, RefreshCw, RotateCcw, SlidersHorizontal, Tv, X } from 'lucide-react';
@@ -427,6 +428,7 @@ function SectionsBody({ client, children, open, filter }: Sections) {
       <div hidden={!saved}>{children}</div>
       {!saved && (
         <>
+          <CheckNotice />
           {data?.paused && <p className="mb-4 text-sm text-amber-200">Automatic downloads are paused.</p>}
           {!!data?.requests.length && (
             <section className="mb-6 space-y-2">
