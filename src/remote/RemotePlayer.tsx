@@ -728,7 +728,11 @@ export default function RemotePlayer({
     setControls(true);
     if (hideTimer.current) window.clearTimeout(hideTimer.current);
     hideTimer.current = window.setTimeout(() => {
-      if (!video.current?.paused && !panel) setControls(false);
+      if (!video.current?.paused && !panel) {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.closest('[data-tv-transport]') && container.current?.contains(active)) active.blur();
+        setControls(false);
+      }
     }, 3500);
   }, [panel]);
 
@@ -900,6 +904,7 @@ export default function RemotePlayer({
       } else if ((k === 'n' || k === 'N') && stream?.next) {
         void playNext();
       } else if (k === 'Escape') {
+        e.preventDefault();
         if (panel) setPanel(null);
         else void exit();
       }
@@ -1141,6 +1146,7 @@ export default function RemotePlayer({
       {/* Audio & Subtitles / Speed / Chapters popovers */}
       {menu.shown && stream && (
         <div
+          aria-hidden={menu.closing || undefined}
           data-player-menu={menu.closing ? undefined : ''}
           key={menu.shown}
           className={`nf-pop-in ${leavingClass(menu.closing)} absolute inset-x-3 bottom-24 z-30 mx-auto max-w-xl rounded-xl border border-white/15 bg-[#181818]/95 p-4 shadow-2xl backdrop-blur max-[539px]:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] max-[539px]:max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] max-[539px]:overflow-y-auto sm:inset-x-auto sm:right-6 sm:w-[440px]`}
@@ -1343,7 +1349,7 @@ export default function RemotePlayer({
       )}
 
       {/* Top & bottom player chrome */}
-      <div className={`group/player-chrome pointer-events-none absolute inset-0 transition-opacity duration-300 ${controlsShown ? 'opacity-100' : 'opacity-0 has-[:focus-visible]:opacity-100 has-[:focus-visible]:transition-none'}`}>
+      <div data-tv-transport="" className={`group/player-chrome pointer-events-none absolute inset-0 transition-opacity duration-300 ${controlsShown ? 'opacity-100' : 'opacity-0 has-[:focus-visible]:opacity-100 has-[:focus-visible]:transition-none'}`}>
         <div className={`absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/85 to-transparent px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))] ${chromePointer}`}>
           <button onClick={() => void exit()} aria-label="Back" title="Back (Esc)" className="nf-glass size-10">
             <ArrowLeft className="size-6" />
@@ -1363,7 +1369,7 @@ export default function RemotePlayer({
           {/* Timeline scrubber with buffer bar & chapter ticks */}
           <div className="flex items-center gap-3">
             <span className="w-12 text-right font-mono text-xs tabular-nums sm:w-14">{formatClock(shown)}</span>
-            <div className="group relative flex h-9 flex-1 items-center">
+            <div className="group relative flex h-9 flex-1 items-center rounded-full has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-white">
               <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-1.5">
                 <div className="absolute inset-y-0 left-0 bg-white/35" style={{ width: `${bufferedPct}%` }} />
                 <div className="absolute inset-y-0 left-0 bg-nf-red" style={{ width: `${progressPct}%` }} />
@@ -1382,6 +1388,7 @@ export default function RemotePlayer({
               <input
                 ref={timeline}
                 type="range"
+                data-tv-seek=""
                 aria-label="Seek"
                 min={0}
                 max={Math.max(1, duration)}

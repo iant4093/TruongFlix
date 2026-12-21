@@ -96,13 +96,13 @@ export function MyListButton({ who, item, round = false, labelled = false, onCha
   );
   if (round)
     return (
-      <button type="button" disabled={busy} onClick={() => void toggle()} aria-pressed={on} className="nf-press flex flex-col items-center gap-1 text-xs text-white/85">
+      <button data-tv-secondary="" type="button" disabled={busy} onClick={() => void toggle()} aria-pressed={on} className="nf-press flex flex-col items-center gap-1 text-xs text-white/85">
         {icon}
         My List
       </button>
     );
   return (
-    <button type="button" disabled={busy} onClick={() => void toggle()} aria-pressed={on} aria-label={on ? 'Remove from My List' : 'Add to My List'} title={on ? 'Remove from My List' : 'Add to My List'} className={labelled ? 'nf-press nf-btn-info w-full justify-center py-3 text-lg sm:w-auto sm:px-6' : 'nf-press nf-circle-btn h-12 w-12 shrink-0'}>
+    <button data-tv-secondary="" type="button" disabled={busy} onClick={() => void toggle()} aria-pressed={on} aria-label={on ? 'Remove from My List' : 'Add to My List'} title={on ? 'Remove from My List' : 'Add to My List'} className={labelled ? 'nf-press nf-btn-info w-full justify-center py-3 text-lg sm:w-auto sm:px-6' : 'nf-press nf-circle-btn h-12 w-12 shrink-0'}>
       {icon}
       {labelled && 'My List'}
     </button>

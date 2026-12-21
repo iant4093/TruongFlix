@@ -22,7 +22,13 @@ export default function TrailerView({ item, onClose, resolveTrailer }: { item: S
   const wake = () => {
     show(true);
     clearTimeout(idle.current);
-    idle.current = window.setTimeout(() => show(false), 3000);
+    idle.current = window.setTimeout(() => {
+      if (video.current && !video.current.paused && document.documentElement.classList.contains('tv-focus')
+        && controlsRef.current?.closest('[role="dialog"]')?.contains(document.activeElement)) {
+        controlsRef.current.focus({ preventScroll: true });
+      }
+      show(false);
+    }, 3000);
   };
   useEffect(() => {
     window.addEventListener('keydown', wake, true);

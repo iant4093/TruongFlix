@@ -30,6 +30,9 @@ const output = document.querySelector('output')!;
 const root = createRoot(document.querySelector('main')!);
 const item = buildMovieItem([movie]);
 const keys = [0, 1, 2];
+const remote = (keyCode: number) => document.activeElement!.dispatchEvent(
+  new KeyboardEvent('keydown', { key: 'Unidentified', keyCode, bubbles: true, cancelable: true }),
+);
 const arrow = (key: string) => document.activeElement!.dispatchEvent(
   new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
 );
@@ -55,15 +58,28 @@ try {
     // leave the top of the artwork cropped even after another Up.
     window.scrollTo(0, 220);
     discover.focus({ preventScroll: true });
-    arrow('ArrowUp');
+    web ? remote(38) : arrow('ArrowUp');
     if (document.activeElement !== preview || window.scrollY || !document.documentElement.matches('.tv-mode.tv-focus'))
       throw Error('Incomplete preview return on ' + (web ? 'web' : 'desktop'));
-    arrow('ArrowUp');
+    web ? remote(38) : arrow('ArrowUp');
     if (!document.activeElement?.closest('header') || window.scrollY) throw Error('Header above preview');
     arrow('ArrowDown');
     if (document.activeElement !== preview) throw Error('Lost preview action');
     arrow('ArrowDown');
     if (document.activeElement !== discover) throw Error('Lost current browse tab');
+    if (web) {
+      // Some TV browsers provide only numeric codes, including OK. Route
+      // through the real DOM focus geometry and ensure OK clicks exactly once.
+      remote(39);
+      const ratings = document.querySelectorAll<HTMLButtonElement>('[data-browse-tab]')[1];
+      if (document.activeElement !== ratings) throw Error('Remote could not switch tabs');
+      let clicks = 0;
+      ratings.addEventListener('click', () => { clicks++; });
+      remote(13);
+      if (clicks !== 1) throw Error('Remote OK must select once');
+      remote(37);
+      if (document.activeElement !== discover) throw Error('Remote lost current tab');
+    }
     dispose?.();
   }
   flushSync(() => root.render(<>

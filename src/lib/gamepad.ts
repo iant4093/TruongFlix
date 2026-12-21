@@ -97,13 +97,24 @@ export interface GamepadLoopOptions {
   onAction: (action: PadAction) => void;
   onConnect?: (pad: Gamepad) => void;
   onDisconnect?: () => void;
+  onUnavailable?: () => void;
 }
 
-const connectedPads = () => (navigator.getGamepads?.() ?? []).filter((p): p is Gamepad => !!p && p.connected);
-
 /** Starts listening for controllers. Returns a stop function. */
-export function startGamepadLoop({ onAction, onConnect, onDisconnect }: GamepadLoopOptions): () => void {
-  if (typeof navigator === 'undefined' || !navigator.getGamepads) return () => {};
+export function startGamepadLoop({ onAction, onConnect, onDisconnect, onUnavailable }: GamepadLoopOptions): () => void {
+  if (typeof navigator === 'undefined' || !('getGamepads' in navigator)) {
+    onUnavailable?.();
+    return () => {};
+  }
+  const connectedPads = () => {
+    try {
+      return Array.from(navigator.getGamepads()).filter((pad): pad is Gamepad => !!pad && pad.connected);
+    } catch {
+      // A browser can expose the API but reject access under its permissions policy.
+      onUnavailable?.();
+      return [];
+    }
+  };
   const mapper = createPadMapper();
   let frame = 0;
   let running = false;
@@ -113,6 +124,7 @@ export function startGamepadLoop({ onAction, onConnect, onDisconnect }: GamepadL
     if (!pads.length) {
       running = false;
       mapper.reset();
+      onDisconnect?.();
       return;
     }
     for (const action of mapper.update(pads, performance.now())) onAction(action);
@@ -128,12 +140,21 @@ export function startGamepadLoop({ onAction, onConnect, onDisconnect }: GamepadL
     run();
   };
   const disconnected = () => {
-    if (!connectedPads().length) onDisconnect?.();
+    if (!connectedPads().length && running) {
+      cancelAnimationFrame(frame);
+      running = false;
+      mapper.reset();
+      onDisconnect?.();
+    }
   };
 
   window.addEventListener('gamepadconnected', connected);
   window.addEventListener('gamepaddisconnected', disconnected);
-  if (connectedPads().length) run();
+  const initial = connectedPads()[0];
+  if (initial) {
+    onConnect?.(initial);
+    run();
+  }
 
   return () => {
     window.removeEventListener('gamepadconnected', connected);

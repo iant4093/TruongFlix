@@ -26,8 +26,19 @@ export default function BrowserLivePlayer({ who, channel, title, close, onAuthEr
   const reveal = () => {
     show(true);
     clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => show(false), 3000);
+    timer.current = window.setTimeout(() => {
+      // Never leave OK pointing at an invisible exit or fullscreen button.
+      if (video.current && !video.current.paused && document.documentElement.classList.contains('tv-focus')) {
+        frame.current?.querySelector<HTMLElement>('[data-nav-autofocus]')?.focus({ preventScroll: true });
+      }
+      show(false);
+    }, 3000);
   };
+  useEffect(() => {
+    if (!loading && !error && document.documentElement.classList.contains('tv-focus')) {
+      frame.current?.querySelector<HTMLElement>('[data-nav-autofocus]')?.focus({ preventScroll: true });
+    }
+  }, [loading, error]);
   useLayoutEffect(() => {
     const dialog = frame.current!;
     const unlock = lockPageScroll();
@@ -167,7 +178,7 @@ export default function BrowserLivePlayer({ who, channel, title, close, onAuthEr
           {title && <p className="truncate text-sm text-white/70">{channel.name}</p>}</div>
       </div>
       {!error && <div data-nav-row="" className={`absolute inset-x-0 bottom-0 flex items-center gap-3 bg-gradient-to-t from-black/90 to-transparent px-[4%] pb-[max(1rem,env(safe-area-inset-bottom))] pt-12 transition-opacity ${chrome}`}>
-        <button className="nf-circle-btn h-11 w-11" aria-label={paused ? 'Play live' : 'Pause'} onClick={toggle} disabled={loading}>
+        <button data-nav-autofocus="" className="nf-circle-btn h-11 w-11" aria-label={paused ? 'Play live' : 'Pause'} onClick={toggle} disabled={loading}>
           {paused ? <Play fill="currentColor" /> : <Pause fill="currentColor" />}</button>
         <button className="nf-circle-btn h-11 w-11" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => mute(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</button>
         <span className="ml-auto flex items-center gap-2 text-xs font-bold uppercase tracking-widest"><span className="h-2 w-2 rounded-full bg-nf-red" />Live</span>

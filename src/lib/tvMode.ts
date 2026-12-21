@@ -36,11 +36,12 @@ export function trackPointerMotion() {
 }
 
 /** Keep shared TV sizing and focus styles in sync in both app shells. */
-export function bindTvClasses() {
+export function bindTvClasses({ focusAtStandardSize = false } = {}) {
   const classes = document.documentElement.classList;
   function apply(s: TvModeState) {
     classes.toggle('tv-mode', isTvActive(s));
-    classes.toggle('tv-focus', s.setting !== 'off' && s.keyboard);
+    // The web app lets viewers choose normal sizing and keep D-pad navigation.
+    classes.toggle('tv-focus', (focusAtStandardSize || s.setting !== 'off') && s.keyboard);
   }
   apply(useTvMode.getState());
   const unsubscribe = useTvMode.subscribe(apply);

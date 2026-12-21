@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Download, X } from 'lucide-react';
 import { BrowseTabs } from '../components/browse/BrowseNav';
 import { MusicCatalogClient, type CatalogClient } from '../components/browse/music/CatalogClient';
@@ -18,6 +18,7 @@ import { openRoute, openTab } from '../music/nav';
 import { api, qs } from './api';
 import type { RemoteWho } from './RemoteBits';
 import { errorMessage } from '../lib/errors';
+import { ensureVisible } from '../lib/spatialNav';
 import { useBackToClose } from './backStack';
 
 type Status = { allowed: boolean; enabled: boolean; configured: boolean; country: string; quality: MusicQuality; jobs: MusicTransfer[] };
@@ -109,6 +110,27 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   useBackToClose(!!album, () => setAlbum(undefined));
   useBackToClose(downloads, () => showDownloads(false));
   const nested = !!artist || !!collection;
+  const content = useRef<HTMLDivElement>(null);
+  const origins = useRef(new Map<string, { label: string; y: number }>());
+  const route = artist ? 'artist' : collection || 'home';
+  function remember() {
+    const active = document.activeElement;
+    if (!active || !content.current?.contains(active) || !document.documentElement.classList.contains('tv-focus')) return;
+    const label = active.getAttribute('aria-label') || active.textContent;
+    if (label) origins.current.set(route, { label, y: window.scrollY });
+  }
+  useLayoutEffect(() => {
+    const origin = origins.current.get(route);
+    origins.current.delete(route);
+    if (!origin || !document.documentElement.classList.contains('tv-focus')) return;
+    const target = Array.from(content.current?.querySelectorAll('button') ?? [])
+      .find(button => (button.getAttribute('aria-label') || button.textContent) === origin.label);
+    if (target) {
+      window.scrollTo({ top: origin.y, behavior: 'instant' });
+      target.focus({ preventScroll: true });
+      ensureVisible(target);
+    }
+  }, [route]);
   const choice = quality ?? status?.quality ?? 'lossless';
   const start = async (id: string, track?: string) => {
     if (pending || !enabled) return;
@@ -124,10 +146,10 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   const tileState = (a: CatalogAlbum) => ({
     owned: owned.has(albumKey(a.title, a.artist)), job: active.find(j => j.releaseId === 'itunes:' + a.id),
   });
-  const actions = { onAlbum: (a: CatalogAlbum) => { fail(''); setAlbum(a); }, tileState, onArtist: setArtist };
+  const actions = { onAlbum: (a: CatalogAlbum) => { fail(''); setAlbum(a); }, tileState, onArtist: (a: CatalogArtist) => { remember(); setArtist(a); } };
   const alert = error && <p role="alert" className="py-3 text-sm text-red-300">{error}</p>;
   return <MusicCatalogClient.Provider value={client}>
-    <div className="px-[4%] pb-12">
+    <div ref={content} className="px-[4%] pb-12">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         {nested ? <button className="nf-btn-ghost" onClick={() => artist ? setArtist(undefined) : setCollection('')}>
           <ChevronLeft size={18} />Back to music</button> :
@@ -150,7 +172,7 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
            {['songs','albums'].map(c => <Chip key={c} active={c === chart} onClick={() => setChart(c)}>{c === 'songs' ? 'Songs' : 'Albums'}</Chip>)}
          </div>}
          <Home page={collection || (tab === 'charts' ? chart : tab)} blocked={empty} owned={owned} activeMusic={activeMusic}
-           onMore={setCollection} SongRow={Song} {...actions} />
+           onMore={key => { remember(); setCollection(key); }} SongRow={Song} {...actions} />
        </SongAction.Provider>}
       {album && <AlbumView album={album} onClose={() => setAlbum(undefined)}
         onArtist={a => { setAlbum(undefined); setArtist(a); }} saved={saved.some(a => a.id === album.id)}

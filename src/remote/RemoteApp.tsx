@@ -4,6 +4,7 @@ import RemoteCatalog from './RemoteCatalog';
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
+import TvControls from './TvControls';
 import { useLeaving } from '../lib/leaving';
 import { Download } from 'lucide-react';
 import Dropdown from '../components/common/Dropdown';
@@ -343,6 +344,7 @@ function Login({ onDone }: { onDone: () => void }) {
       <button onClick={() => void submit()} disabled={code.length !== 6 || busy} className="nf-btn-red mt-6 w-56 py-3 text-lg disabled:opacity-50">
         Continue
       </button>
+      <TvControls />
     </div>
   );
 }
@@ -549,6 +551,7 @@ function Browse({
           }
         }}
         status={<MusicPill />}>
+        <TvControls compact />
         <button onClick={openDownloads} aria-label="Downloads" title="Offline downloads" className="p-1.5">
           <Download className="h-5 w-5" />
         </button>

@@ -6,6 +6,7 @@ import type { Profile } from '../types/media';
 import { errorMessage } from '../lib/errors';
 import ProfileAvatar from '../components/common/ProfileAvatar';
 import ProfileForm from '../components/profiles/ProfileForm';
+import TvControls from './TvControls';
 import Dialog from '../components/common/Dialog';
 import { useBackToClose } from './backStack';
 
@@ -120,6 +121,7 @@ export default function Profiles({ onPick, onAuthError, current, close }: {
       {owner?.locked ? <button className="nf-btn-info" onClick={() => ask({ viewer: owner, manage: true })}>Manage Profiles</button> :
         owner && <p className="text-center text-sm text-white/65">To add a viewer, choose Manage Profiles → Add Profile on your server computer and set your admin PIN.</p>}
       {!profiles && (error ? <button className="nf-btn-ghost" onClick={() => { fail(''); refresh(n => n + 1); }}>Try again</button> : <p>Loading profiles…</p>)}
+      {(profiles || error) && <TvControls />}
     </>}
     {error && !editing && <p role="alert" className="text-red-300">{error}</p>}
   </div>;

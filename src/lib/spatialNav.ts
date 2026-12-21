@@ -188,7 +188,7 @@ export function initialTarget(root = scopeRoot(), remembered?: HTMLElement | nul
   }
   const visible = all.filter((el) => inViewport(el) && !el.closest('[data-nav-fixed]'));
   // Land on content rather than a dialog's close button (Back closes it anyway).
-  const content = visible.filter((el) => !/^(close|cancel)$/i.test(el.getAttribute('aria-label') ?? ''));
+  const content = visible.filter((el) => !/^(close( menu)?|cancel)$/i.test(el.getAttribute('aria-label') ?? ''));
   const pool = content.length ? content : visible.length ? visible : all;
   return pool.slice().sort((a, b) => {
     const ra = a.getBoundingClientRect();
