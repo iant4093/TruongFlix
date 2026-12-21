@@ -680,6 +680,7 @@ async function scanRule(rule: Rule, priority?: Set<string>) {
   });
   if (remaining.size) expedited.set(rule.revision, remaining);
   window.dispatchEvent(new Event('tf-following-change'));
+  if(notify)void import('./maintenance').then(m=>m.announce('release',rule.title+' · '+notify));
   if (notify && store().activeProfile?.id === rule.owner && !store().profileGate && !store().playerSession)
     store().toast(rule.title + ' · ' + notify, 'success');
 }

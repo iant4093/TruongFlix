@@ -1,3 +1,6 @@
+import {QueueContents} from '../components/library/Queue';
+import {ListVideo as QueueIcon} from 'lucide-react';
+import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { contextActions, copyText } from '../lib/contextActions';
 import { Rewind, FastForward } from 'lucide-react';
 import { PlayerButton, SkipTen } from '../components/player/PlayerButton';
@@ -43,7 +46,7 @@ import WatchTogether from './WatchTogether';
 import { setVideoOwnsMediaSession } from '../music/player';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
-type Panel = 'tracks' | 'speed' | 'chapters' | 'quality' | null;
+type Panel = 'queue' | 'tracks' | 'speed' | 'chapters' | 'quality' | null;
 const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
 
 const REPORT_MS = 10_000;
@@ -112,6 +115,20 @@ export default function RemotePlayer({
   // frame at the requested position. Keep the target across rapid switches.
   const initialPosition = useRef<number | null>(null);
 
+  const waiting=useVideoQueue.getState();
+  const queueRef=useRef(target.queue??(waiting.owner===who.id&&waiting.tracks.length?waiting.tracks.filter(t=>t.id!==target.id||t.type!==target.type):undefined));
+  useEffect(()=>{
+    if(offline)return;
+    const state=useVideoQueue.getState();
+    queueRef.current=target.queue??(state.owner===who.id&&state.tracks.length?state.tracks.filter(t=>t.id!==target.id||t.type!==target.type):undefined);
+    if(queueRef.current||waiting.owner!==who.id)replaceQueue(who.id,queueRef.current??[]);
+    return useVideoQueue.subscribe(({owner,tracks})=>{
+      if(owner!==who.id)return;
+      queueRef.current=tracks;
+      const [next,...queue]=tracks;
+      setStream(s=>s?{...s,next:next?{...next,queue}:null}:null);
+    })
+  },[who.id,offline,target.type,target.id,target.alternate]);
   const [stream, setStream] = useState<RemoteStream | null>(null);
   /** Where playback last was (seconds into the title), for saving after the video element is gone. */
   const lastPos = useRef<number | null>(null);
@@ -326,6 +343,7 @@ export default function RemotePlayer({
               ...base,
               operation,
               formats: browserVideoFormats(),
+              alternate:target.alternate,
               forceConversion: forceConversion.current,
               type: target.type,
               id: target.id,
@@ -344,8 +362,8 @@ export default function RemotePlayer({
           streamToken.current = s.token;
           watched.current = { last: 0, total: 0, acknowledged: 0 };
           choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
-          if (target.queue) {
-            const [next,...queue] = target.queue;
+          if (queueRef.current) {
+            const [next,...queue] = queueRef.current;
             s.next = next ? {...next,queue} : null;
           }
           setStream(s);
@@ -491,7 +509,7 @@ export default function RemotePlayer({
     return () => {
       loadSeq.current++;
     };
-  }, [target.type, target.id]);
+  }, [target.type, target.id,target.alternate]);
 
   // The lock screen, Control Center and headphones control this video (not the music it paused).
   useEffect(() => {
@@ -792,7 +810,7 @@ export default function RemotePlayer({
 
   const [guest,setGuest] = useState(false);
   const [picks,setPicks] = useState<import('../components/player/UpNext').Suggestion[]>([]);
-  const prepare = !target.queue && !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
+  const prepare = !queueRef.current && !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
     !!duration && (ended || absolute >= prepareAt(duration));
   const {info,retry} = useNext(stream?.token,prepare,(signal,quality) => api('/play/next',{
     body:{...base,token:stream?.token,quality:quality ?? target.sourceQuality},signal,timeout:170000,
@@ -1169,13 +1187,14 @@ export default function RemotePlayer({
         >
           <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
             <h3 className="text-sm font-bold uppercase tracking-wider text-white/90">
-              {menu.shown === 'tracks' ? 'Audio & Subtitles' : menu.shown === 'speed' ? 'Playback Speed' : menu.shown === 'quality' ? 'Quality' : 'Chapters'}
+              {menu.shown==='queue'?'Queue and playback info':menu.shown === 'tracks' ? 'Audio & Subtitles' : menu.shown === 'speed' ? 'Playback Speed' : menu.shown === 'quality' ? 'Quality' : 'Chapters'}
             </h3>
             <button onClick={() => setPanel(null)} aria-label="Close menu" className="rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-white">
               <X className="h-4 w-4" />
             </button>
           </div>
 
+          {menu.shown==='queue'&&<QueueContents details={stream?.details}/>}
           {menu.shown === 'tracks' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1465,7 +1484,7 @@ export default function RemotePlayer({
 
             <div className="flex items-center gap-1 max-[699px]:justify-between sm:gap-2 lg:gap-4">
               {stream?.next && (
-                <PlayerButton responsive onClick={() => void playNext()} label={target.queue ? "Next title" : "Next episode"} title={`Next: ${stream.next.label}`}>
+                <PlayerButton responsive onClick={() => void playNext()} label={queueRef.current ? "Next title" : "Next episode"} title={`Next: ${stream.next.label}`}>
                   <SkipForward className="size-5 fill-white lg:size-7" />
                 </PlayerButton>
               )}
@@ -1476,6 +1495,7 @@ export default function RemotePlayer({
                   {(stream?.sid ?? 0) > 0 && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-nf-red" />}
                 </PlayerButton>
               )}
+              {!guest&&!offline&&<PlayerButton responsive onClick={()=>setPanel(panel==='queue'?null:'queue')} label="Queue and playback info" title="Queue and playback info" active={panel==='queue'}><QueueIcon className="size-5 lg:size-7"/></PlayerButton>}
               <PlayerButton responsive onClick={() => setPanel(p => p === 'speed' ? null : 'speed')}
                 label="Playback speed" title={`Playback speed · ${speed}×`} active={panel === 'speed'}>
                 <Gauge className="size-5 lg:size-7" />

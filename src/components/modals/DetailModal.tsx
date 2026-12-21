@@ -517,7 +517,8 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             </div>
           )}
 
-          {item.tagline && <p className="text-sm italic text-nf-secondary">{item.tagline}</p>}
+          {(item.metadata?.edition||!!item.metadata?.tags?.length)&&<p className="text-sm text-white/70">{[item.metadata?.edition,...(item.metadata?.tags??[])].filter(Boolean).join(' · ')}</p>}
+            {item.tagline && <p className="text-sm italic text-nf-secondary">{item.tagline}</p>}
           <TitleSummary text={item.overview || 'No synopsis available.'} />
           {!item.matched && (
             <p className="text-sm text-nf-secondary">

@@ -5,6 +5,7 @@ import type { RemoteWho } from './RemoteBits';
 export function browserLibrary(who: RemoteWho): LibraryClient {
   const auth = { profile: who.id, key: who.key };
   return {
+    files: (item, height) => api('/shelves/files', { body: { ...auth, item, height } }),
     read: (since) => api('/shelves' + qs({ ...auth, since })),
     index: () => api('/shelves/index' + qs(auth)),
     artwork: (item) => api('/shelves/artwork' + qs({ ...auth, item })),

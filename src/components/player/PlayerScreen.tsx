@@ -1,3 +1,6 @@
+import {QueueContents} from '../library/Queue';
+import {ListVideo as QueueIcon} from 'lucide-react';
+import {playbackDetails} from '../../services/mediainfo';
 import { contextActions } from '../../lib/contextActions';
 import { PlayerButton, SkipTen } from './PlayerButton';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -76,7 +79,7 @@ const THUMB_WIDTH = 320;
 const MAX_THUMBS = 400;
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
-type Panel = 'tracks' | 'speed' | 'sleep' | 'chapters' | 'party' | null;
+type Panel = 'queue' | 'tracks' | 'speed' | 'sleep' | 'chapters' | 'party' | null;
 
 /** Full-window Netflix-style player chrome drawn over the native video surface. */
 export default function PlayerScreen() {
@@ -1273,6 +1276,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
           { label: state.muted ? 'Unmute' : 'Mute', icon: state.muted ? Volume2 : VolumeX, onSelect: () => playerCommand('cycle', 'mute') },
           'divider',
           { label: 'Audio & subtitles', icon: MessageSquareText, onSelect: () => setPanel('tracks') },
+          { label:'Queue and playback info',icon:QueueIcon,onSelect:()=>setPanel('queue') },
           { label: 'Playback speed', icon: Gauge, onSelect: () => setPanel('speed') },
           { label: 'Chapters & skip markers', icon: ListVideo, onSelect: () => setPanel('chapters') },
           { label: 'Sleep timer', icon: Timer, onSelect: () => setPanel('sleep') },
@@ -1454,6 +1458,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               <ControlButton label={playerControlTitles.tracks} onClick={() => setPanel(panel === 'tracks' ? null : 'tracks')} active={panel === 'tracks'}>
                 <MessageSquareText className="size-7" />
               </ControlButton>
+              <ControlButton label="Queue and playback info" onClick={()=>setPanel(panel==='queue'?null:'queue')} active={panel==='queue'}><QueueIcon className="size-6"/></ControlButton>
               <ControlButton label="Playback speed" onClick={() => setPanel(panel === 'speed' ? null : 'speed')} active={panel === 'speed'}>
                 <Gauge className="size-7" />
               </ControlButton>
@@ -1481,7 +1486,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                     transition={{ duration: 0.15 }}
                     className="absolute bottom-full right-0 mb-3"
                   >
-                    {panel === 'party' ? (
+                    {panel==='queue'?<div className="max-h-[60vh] w-[min(26rem,80vw)] overflow-auto rounded-xl bg-nf-menu p-5 shadow-modal"><QueueContents details={playbackDetails(row??undefined,'Direct · Built-in player')}/></div>:panel === 'party' ? (
                       <WatchTogetherMenu onClose={() => setPanel(null)} />
                     ) : panel === 'tracks' ? (
                       <TracksPanel tracks={tracks} state={state} />

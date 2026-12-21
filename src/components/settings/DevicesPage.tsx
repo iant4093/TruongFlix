@@ -1,3 +1,4 @@
+import {Dashboard} from './ServerTools';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import qrcode from 'qrcode-generator';
@@ -162,6 +163,7 @@ export default function DevicesPage() {
           </>
         )}
       </Group>
+      <Dashboard/>
       {settings.remote_access && info && <SignedInBrowsers />}
       {settings.remote_access && info && <AwayFromHome port={info.port} onStatus={setTailscale} />}
       <Group title="In the background">

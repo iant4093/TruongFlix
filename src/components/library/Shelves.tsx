@@ -1,7 +1,9 @@
+import Dropdown from '../common/Dropdown';
 import { useState } from 'react';
 import { Check, User } from 'lucide-react';
 import {
   defaults,
+  showResume,
   identity,
   results,
   ultra,
@@ -170,6 +172,10 @@ export function shelfPlan(
   };
   for (const row of rows) {
     if (settings.hidden.includes(row.id)) continue;
+    if (row.id === 'continue') {
+      include({ ...row, items: row.items.filter((i) => showResume(i, settings)) });
+      continue;
+    }
     if (row.id === 'franchises') {
       for (const g of groups
         .filter((g) => g.franchise && g.items.length >= 2)
@@ -279,6 +285,40 @@ export function Customize({
       {issue}
       {toggle('Show featured titles', !s.noHero, () => set({ ...s, noHero: !s.noHero }))}
       {toggle('Hide watched titles on shelves', !!s.hideWatched, () => set({ ...s, hideWatched: !s.hideWatched }))}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span>Hide inactive Continue Watching titles after</span>
+        <Dropdown
+          ariaLabel="Hide inactive titles"
+          align="right"
+          value={String(s.resumeDays ?? 0)}
+          options={[0, 7, 14, 30, 60, 90, 180, 365].map((n) => ({
+            value: String(n),
+            label: n ? n + ' days' : 'Never',
+          }))}
+          onChange={(v) => set({ ...s, resumeDays: Number(v) })}
+        />
+      </div>
+      {!!s.dismissed?.length && (
+        <div className="my-3 rounded-lg bg-white/5 p-3 text-sm">
+          <button className="nf-btn-ghost" onClick={() => set({ ...s, dismissed: [] })}>
+            Restore all hidden titles ({s.dismissed.length})
+          </button>
+          {s.dismissed.map((k) => {
+            const item = rows.flatMap((r) => r.items).find((i) => identity(i) === k);
+            return (
+              item && (
+                <button
+                  key={k}
+                  className="block w-full truncate p-2 text-left"
+                  onClick={() => set({ ...s, dismissed: s.dismissed?.filter((id) => id !== k) })}
+                >
+                  Restore · {item.title}
+                </button>
+              )
+            );
+          })}
+        </div>
+      )}
       {toggle('Use portrait posters on shelves', !!s.portrait, () => set({ ...s, portrait: !s.portrait }))}
       <div className="mt-2 flex flex-wrap items-center gap-1 text-sm">
         <span className="mr-auto">Grid size on this device</span>

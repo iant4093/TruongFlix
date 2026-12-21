@@ -40,7 +40,7 @@ export async function prepareEpisode(
   const s = store();
   const current = s.episodes.find((e) => e.id === id);
   const series = current && s.series.find((t) => t.id === current.series_id);
-  if (!current || !series?.tmdb_id || current.season_number < 1 || p.maturity !== 'all') return {};
+  if (!current || !series?.tmdb_id || current.season_number < 1 || p.video_access || p.maturity !== 'all') return {};
   const session = torrentForFile(current.file_path, s.torrents);
   const allowed = () => {
     const settings = automation().prefs;

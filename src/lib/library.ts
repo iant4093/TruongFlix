@@ -6,7 +6,20 @@ export type Mode = 'Shelves' | 'All titles' | 'Collections';
 export type Layout = 'Posters' | 'Landscape' | 'List';
 export type Person = { id?: number; name: string; profile?: string | null };
 export type Art = Partial<Record<'poster' | 'backdrop' | 'logo', string>>;
+export type Edits = {
+  title?: string;
+  sortTitle?: string;
+  overview?: string;
+  year?: number;
+  genres?: string[];
+  tags?: string[];
+  edition?: string;
+};
 export type Facts = {
+  library?: string[];
+  tags?: string[];
+  edition?: string;
+  sortTitle?: string;
   added: string;
   score?: number;
   last?: string;
@@ -68,6 +81,8 @@ export type Filter = {
   director?: string;
   studio?: string;
   location?: string;
+  library?: string;
+  tag?: string;
   size?: number;
   copies?: boolean;
   missingSubs?: boolean;
@@ -93,6 +108,8 @@ export type ShelfSettings = {
   noHero?: boolean;
   hideWatched?: boolean;
   portrait?: boolean;
+  resumeDays?: number;
+  dismissed?: string[];
 };
 export const defaults: ShelfSettings = { hidden: [], order: [], pins: [] };
 export type Preferences = {
@@ -102,9 +119,15 @@ export type Preferences = {
   art: Record<string, Art>;
   revision: string;
   artVersion?: string;
+  edits?: Record<string, Edits>;
+  clips?: Entry[];
 };
 export const empty: Preferences = { settings: defaults, lists: [], people: [], art: {}, revision: '' };
 export type Mutation =
+  | { action: 'local'; key: string }
+  | { action: 'reset'; key: string }
+  | { action: 'edit'; keys: string[]; patch: Edits; appendTags?: boolean }
+  | { action: 'refresh'; keys: string[] }
   | { action: 'settings'; settings: ShelfSettings }
   | { action: 'favorite'; person: Person; add: boolean }
   | { action: 'save'; list: List }
@@ -129,7 +152,11 @@ export function matches(i: Entry, f: Filter) {
     (f.status === '4K & HDR' && !ultra(i))
   )
     return false;
-  if (f.query && !fold(i.title).includes(fold(f.query.trim()))) return false;
+  if (
+    f.query &&
+    !fold([i.title, a?.edition, ...(a?.tags ?? [])].filter(Boolean).join(' ')).includes(fold(f.query.trim()))
+  )
+    return false;
   if (f.genres?.length && !f.genres.some((g) => i.genres.includes(g))) return false;
   const minutes = i.runtime ?? a?.minutes;
   if (
@@ -147,6 +174,8 @@ export function matches(i: Entry, f: Filter) {
     (f.video && f.video !== a?.video) ||
     (f.audio && !a?.audio?.includes(f.audio)) ||
     (f.subtitles && !a?.subtitles?.includes(f.subtitles)) ||
+    (f.library && !a?.library?.includes(f.library)) ||
+    (f.tag && !a?.tags?.includes(f.tag)) ||
     (f.location && !a?.locations?.includes(f.location)) ||
     (f.studio && !a?.studios?.includes(f.studio)) ||
     (f.copies && !a?.copies) ||
@@ -181,7 +210,7 @@ function value(i: Entry, sort: Sort) {
           ? 1080
           : parseInt(i.facts?.resolution ?? '') || null;
     default:
-      return i.title;
+      return i.facts?.sortTitle || i.title;
   }
 }
 const collate = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
@@ -238,7 +267,14 @@ export function surprisePool(items: Entry[], mode: string) {
 }
 
 export type LibraryIndex = { facts: Record<string, Facts>; franchises: Franchise[] };
-export type QueueItem = { key?: string; id: number; type: 'movie' | 'episode'; label: string; resume: number };
+export type QueueItem = {
+  alternate?: string;
+  key?: string;
+  id: number;
+  type: 'movie' | 'episode';
+  label: string;
+  resume: number;
+};
 export type QueueRequest = {
   first?: boolean;
   keys: string[];
@@ -246,9 +282,18 @@ export type QueueRequest = {
   season?: number;
 };
 export interface LibraryClient {
+  files?: (item: string, height?: 480 | 720) => Promise<QueueItem[]>;
   read: (since: string) => Promise<Preferences | null>;
   save: (change: Mutation) => Promise<Preferences>;
   index: () => Promise<LibraryIndex>;
   artwork: (key: string) => Promise<Options>;
   queue: (query: QueueRequest) => Promise<QueueItem[]>;
 }
+
+export function showResume(item: Entry, settings: ShelfSettings, now = Date.now()) {
+  if (settings.dismissed?.includes(identity(item))) return false;
+  const last = item.facts?.last ?? item.lastWatchedAt;
+  const stamp = last ? Date.parse(last.includes(' ') ? last.replace(' ', 'T') + 'Z' : last) : NaN;
+  return !settings.resumeDays || !Number.isFinite(stamp) || now - stamp <= settings.resumeDays * 86400000;
+}
+export const queueKey = (i: QueueItem) => (i.type === 'episode' ? 'episode-' + i.id : (i.key ?? 'movie-' + i.id));

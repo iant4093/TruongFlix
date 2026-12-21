@@ -1,3 +1,5 @@
+import {useLibrary} from '../../components/library/Provider';
+import {showResume} from '../../lib/library';
 import { SuggestionVisibility, useHomeObserver } from '../../hooks/useSuggestionVisibility';
 import Dropdown from '../common/Dropdown';
 import { ListSections } from '../common/Following';
@@ -144,7 +146,8 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const home = view === 'discover' && !searching;
   const [filters, setFilters] = useSectionState<CatalogFilters>('filters', {});
   const perPage = useItemsPerRow();
-  const resume = useMemo(() => home ? continueWatching(items, episodes, blocked).map(entry => ({ item: entry.item, entry })) : [], [home, items, episodes, blocked]);
+  const prefs=useLibrary()?.prefs.settings;
+  const resume = useMemo(() => home ? continueWatching(items, episodes, blocked).filter(({item})=>!prefs||showResume(item,prefs)).map(entry => ({ item: entry.item, entry })) : [], [home, items, episodes, blocked,prefs]);
   const { savedTitles, isSaved, saving, savedError, toggleSave } = useMyList(profileId, savedRetry);
   const [selected, setSelected] = useState<(BrowseEntry & { quick?: TorrentMode }) | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);

@@ -1,3 +1,4 @@
+import { inside } from '../lib/videoAccess';
 import { invoke } from '@tauri-apps/api/core';
 import Database from '@tauri-apps/plugin-sql';
 import { hashPin, isPlainPin, storedPin } from './pin';
@@ -162,6 +163,9 @@ const SCHEMA = [
     id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     shared INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS metadata_overrides (item TEXT PRIMARY KEY, data TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS server_tasks (task TEXT PRIMARY KEY, stamp INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS video_libraries (root TEXT PRIMARY KEY, name TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS artwork_overrides (item TEXT PRIMARY KEY, data TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS library_studios (item TEXT PRIMARY KEY, studios TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS browse_saved (
@@ -365,6 +369,7 @@ ADDED_COLUMNS.watch_log = [
 
 // Profile limits (added after profiles shipped).
 ADDED_COLUMNS.profiles = [
+  ['video_access', 'TEXT'],
   ['download_mask', 'INTEGER NOT NULL DEFAULT 7'],
   ['role', "TEXT NOT NULL DEFAULT 'user'"],
   ['daily_limit', 'INTEGER NOT NULL DEFAULT 0'],
@@ -991,14 +996,31 @@ export async function loadLibrary(p = activeProfile, scope?: LibraryScope) {
       params,
     ) : [],
   ]);
+  const [overrides,folders] = await Promise.all([
+    select<{item:string;data:string}[]>('SELECT item,data FROM metadata_overrides'),
+    select<{root:string;name:string}[]>('SELECT root,name FROM video_libraries'),
+  ]);
+  const edits = new Map(overrides.map(r=>[r.item,r.data]));
+  for (const row of [...movies,...episodes]) row.libraries=folders.filter(f=>inside(row.file_path,f.root)).map(f=>f.name);
+  for (const [kind,rows] of [['movie', movies],['tv',series]] as const) for (const row of rows) {
+    const data=edits.get(row.tmdb_id && row.tmdb_id>0 ? kind+':'+row.tmdb_id : kind+'-'+row.id);
+    if(!data) continue;
+    try {
+      const value:import('../lib/library').Edits=JSON.parse(data);
+      if(value.title) row.title=value.title;
+      if(value.overview) row.overview=value.overview;
+      if(value.year) row.year=value.year;
+      if(value.genres) row.genres=JSON.stringify(value.genres);
+      row.metadata=value;
+    } catch { /* ignore damaged metadata in an imported library */ }
+  }
   // Keep user artwork independent of provider refreshes and file versions.
   const art = new Map((await select<{item: string; data: string}[]>(
-    'SELECT item, data FROM artwork_overrides' + (scope ? ' WHERE item=$1' : ''),
-    scope ? [movies.length ? 'movie:' + movies[0].tmdb_id : 'tv:' + series[0]?.tmdb_id] : [],
+    'SELECT item, data FROM artwork_overrides', [],
   )).map(row => [row.item, row.data]));
   if (art.size) for (const [kind, rows] of [['movie', movies], ['tv', series]] as const) {
     for (const row of rows) {
-      const chosen = art.get(kind + ':' + row.tmdb_id);
+      const chosen = art.get(row.tmdb_id&&row.tmdb_id>0?kind+':'+row.tmdb_id:kind+'-'+row.id);
       if (!chosen) continue;
       let paths: import('../lib/library').Art;
       try { paths = JSON.parse(chosen); } catch { continue; }
@@ -1605,6 +1627,13 @@ export const COMPLETED_RATIO = 0.9;
 
 export type ProgressOutcome = 'ignored' | 'progress' | 'completed';
 
+export async function resetResume(profile:number,type:'movie'|'episode',ids:number[]) {
+  const stamp=watchTimestamp(Date.now());
+  for(const part of chunks(ids,400)) await exec(
+    'UPDATE profile_state SET progress_seconds=0,last_watched_at=NULL,watch_changed_at=$1 WHERE profile_id=$2 AND media_type=$3 AND watched=0 AND media_id IN ('+part.map((_,j)=>'$'+(j+4)).join(',')+')',
+    [stamp,profile,type,...part]
+  );
+}
 function watchTimestamp(at: number): string {
   return new Date(at).toISOString().replace('T', ' ').slice(0, -1);
 }

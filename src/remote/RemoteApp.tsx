@@ -340,7 +340,7 @@ export default function RemoteApp() {
   </AutoChecks>;
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+export function Login({ onDone,standalone=false }: { onDone: () => void;standalone?:boolean }) {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -359,7 +359,7 @@ function Login({ onDone }: { onDone: () => void }) {
   return (
     <div className="nf-fade flex min-h-[100dvh] flex-col items-center justify-center px-6 text-center">
       <Wordmark className="text-5xl" />
-      <p className="mt-6 max-w-sm text-nf-secondary">Enter the access code shown in TruongFlix on your computer, under Settings › Devices.</p>
+      <p className="mt-6 max-w-sm text-nf-secondary">{standalone?'Enter the six-digit access code for this server.':'Enter the access code shown in TruongFlix on your computer, under Settings › Devices.'}</p>
       {!window.isSecureContext && <p className="mt-3 max-w-sm text-sm text-amber-200">This connection uses HTTP. Sign in only on a network you trust.</p>}
       <input
         value={code}

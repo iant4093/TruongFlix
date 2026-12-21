@@ -1,3 +1,5 @@
+import {requestQueue} from '../../lib/videoQueue';
+import {ListEnd,ListStart} from 'lucide-react';
 import MenuPopup, { type MenuState } from './MenuPopup';
 import { menuOrigin } from '../../lib/cardPress';
 import { create } from 'zustand';
@@ -81,6 +83,8 @@ function titleItems(item: MediaItem, episode?: EpisodeRow): ContextItem[] {
   if (!episode && item.tmdbId) items.push(watchTrailer({ ...item, id: item.tmdbId }));
   const save = listAction(item.myList, () => s.toggleMyList(item));
   if (episode) save.label = item.myList ? 'Remove series from My List' : 'Add series to My List';
+  if(target&&!s.incompleteFiles.has(target.filePath)&&!s.blockedDownloads.has(target.filePath))items.push({ label:'Play next',icon:ListStart,onSelect:()=>requestQueue(episode?'episode-'+episode.id:item,true) },
+      { label:'Add to queue',icon:ListEnd,onSelect:()=>requestQueue(episode?'episode-'+episode.id:item,false) });
   items.push('divider', save, { label: 'Add to collection', icon: ListPlus, onSelect: () => useMenu.setState({ collection: item }) });
   if (target && (episode || item.kind === 'movie')) {
     const watched = episode ? !!episode.watched : item.watched;

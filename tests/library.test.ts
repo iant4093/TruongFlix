@@ -164,3 +164,43 @@ it('persists admin artwork over a provider refresh and restores automatic choice
   await host.save({ action: 'art', key, art: {} });
   expect((await loadLibrary(1)).movies[0].poster_path).toBe('refreshed.jpg');
 });
+
+it('saves specific episodes across reloads and filters clips by viewer permissions', async () => {
+  const keys = ['episode-3', identity(one), 'episode-2'];
+  const prefs = await host.save({ action: 'save', list: { ...list, members: keys, cover: 'episode-3' } });
+  expect(prefs.lists[0].members).toEqual(keys);
+  expect(prefs.clips?.map((i) => i.episodeRef)).toEqual([2, 3]);
+  expect((await host.queue({ keys })).map((t) => t.id)).toEqual([3, 1, 2]);
+  expect((await kid.read(''))!.clips).toEqual([]);
+  expect((await kid.queue({ keys })).map((t) => t.id)).toEqual([1]);
+  await expect(
+    kid.save({ action: 'save', list: { ...list, shared: false, owner: 2, members: keys } })
+  ).rejects.toThrow();
+});
+it('retains manual metadata through provider updates, unlocks individual fields and checks admin access', async () => {
+  const key = identity(one);
+  const change = {
+    action: 'edit' as const,
+    keys: [key],
+    patch: { title: 'Edited', year: 1999, genres: ['Drama'], tags: ['Night'], sortTitle: 'AAA' },
+  };
+  await expect(kid.save(change)).rejects.toThrow();
+  await host.save(change);
+  await (await getDb()).execute("UPDATE movies SET title='New provider name' WHERE id=1");
+  expect((await loadLibrary(1)).movies[0]).toMatchObject({ title: 'Edited', year: 1999, genres: '["Drama"]' });
+  await host.save({ ...change, patch: { title: '', tags: ['Night', 'Rain'] }, appendTags: true });
+  expect((await loadLibrary(1)).movies[0]).toMatchObject({
+    title: 'New provider name',
+    metadata: { tags: ['Night', 'Rain'], sortTitle: 'AAA' },
+  });
+  await expect(host.save({ ...change, patch: { year: 12 } })).rejects.toThrow();
+});
+it('resets unfinished positions just for the active profile', async () => {
+  const db = await getDb();
+  await db.execute(
+    "INSERT INTO profile_state(profile_id,media_type,media_id,progress_seconds) VALUES(1,'movie',1,100),(2,'movie',1,220)"
+  );
+  await host.save({ action: 'reset', key: identity(one) });
+  expect((await loadLibrary(1)).movies[0].progress_seconds).toEqual(0);
+  expect((await loadLibrary(2)).movies[0].progress_seconds).toEqual(220);
+});

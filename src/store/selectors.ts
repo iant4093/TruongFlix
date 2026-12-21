@@ -56,6 +56,7 @@ function movieToItem(m: MovieRow, all: MovieRow[] = [m]): MediaItem {
     .sort((a, b) => qualityScore(b) - qualityScore(a))
     .map((v) => ({ id: v.id, filePath: v.file_path, label: versionLabel(v), tech: techOf(v), fileSize: v.file_size }));
   return {
+    metadata:m.metadata, libraries:[...new Set(all.flatMap(row=>row.libraries??[]))],
     key: `movie-${m.id}`,
     kind: 'movie',
     id: m.id,
@@ -106,6 +107,7 @@ function seriesToItem(s: SeriesRow, eps: EpisodeRow[]): MediaItem {
   const seasons = new Set(eps.map((e) => e.season_number));
   const { episodes } = episodeChoices(eps);
   return {
+    metadata:s.metadata, libraries:[...new Set(eps.flatMap(row=>row.libraries??[]))],
     key: `tv-${s.id}`,
     kind: 'tv',
     id: s.id,

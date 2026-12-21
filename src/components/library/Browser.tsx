@@ -35,6 +35,12 @@ import { FilterBar, FilterDialog } from './Filters';
 import { CollectionHeader, Collections, groupsFor, ListEditor, type Group } from './Collections';
 import { Customize, PeopleShelf, shelfPlan } from './Shelves';
 import Statistics from './Statistics';
+import { ListVideo, PenLine } from 'lucide-react';
+import { useVideoQueue } from '../../lib/videoQueue';
+import { queueKey } from '../../lib/library';
+import { QueueContents } from './Queue';
+import Field from './Field';
+import Metadata from './Metadata';
 import { newList } from './Actions';
 
 type Props = {
@@ -64,6 +70,23 @@ const modes: Mode[] = ['Shelves', 'All titles', 'Collections'];
 const layouts: Layout[] = ['Posters', 'Landscape', 'List'];
 const reset: Rule = { filter: {}, sort: 'Title', desc: false };
 
+function PosterArt({ item: i, list = false }: { item: Entry; list?: boolean }) {
+  return (
+    <span
+      data-tv-card=""
+      className={'relative block aspect-[2/3] overflow-hidden rounded-md ' + (list ? 'w-12 shrink-0' : 'w-full')}
+    >
+      <Artwork
+        src={i.poster ?? i.backdrop}
+        alt=""
+        fallbackTitle={i.title}
+        className="size-full transition-transform group-hover:scale-105"
+      />
+      {i.watched && <Check size={20} className="absolute right-1 top-1 rounded-full bg-black/75 p-0.5" />}
+    </span>
+  );
+}
+
 function Poster({
   item: i,
   open,
@@ -77,6 +100,7 @@ function Poster({
 }) {
   const tags = [
     i.year,
+    i.facts?.edition,
     i.runtime ? formatDuration(i.runtime * 60) : null,
     i.facts?.resolution,
     i.facts?.hdr,
@@ -96,18 +120,7 @@ function Poster({
       }
       onClick={() => open(i.key)}
     >
-      <span
-        data-tv-card=""
-        className={'relative block aspect-[2/3] overflow-hidden rounded-md ' + (list ? 'w-12 shrink-0' : 'w-full')}
-      >
-        <Artwork
-          src={i.poster ?? i.backdrop}
-          alt=""
-          fallbackTitle={i.title}
-          className="size-full transition-transform group-hover:scale-105"
-        />
-        {i.watched && <Check size={20} className="absolute right-1 top-1 rounded-full bg-black/75 p-0.5" />}
-      </span>
+      <PosterArt item={i} list={list} />
       <span className={'block min-w-0 flex-1 ' + (list ? '' : 'mt-2')}>
         <span className="block truncate text-sm font-semibold">{i.title}</span>
         <span className="block truncate text-xs text-white/60">
@@ -125,7 +138,7 @@ function Surprise({ items, close }: { items: Entry[]; close: () => void }) {
   const lib = useLibrary()!;
   const { run, busy, issue } = useTask();
   const dismiss = usePanelBack(close);
-  const [selection, set] = useState<{ item: Entry; target: QueueItem; mode: string }>();
+  const [selection, set] = useState<{ item: Entry; target: QueueItem }>();
   const [tried, mark] = useState(new Set<string>());
   const pick = (mode: string) =>
     run(async () => {
@@ -141,66 +154,84 @@ function Surprise({ items, close }: { items: Entry[]; close: () => void }) {
         });
         const item = batch.find((i) => identity(i) === target?.key) ?? batch[0];
         if (target) {
-          set({ item, target, mode });
+          set({ item, target });
           mark(new Set([...(tried.has(item.key) ? [] : tried), item.key]));
           return;
         }
       }
       throw Error('No available files in this selection. Try another choice.');
     });
+  const [mode, choose] = useState('Anything');
+  useEffect(() => {
+    void pick('Anything');
+  }, []);
+  const i = selection?.item;
   return (
     <Panel
       managed
       title="Surprise me"
       close={close}
       footer={
-        selection ? (
-          <div className="flex flex-wrap gap-2">
-            <button className="nf-btn-ghost" onClick={() => set(undefined)}>
-              Back
-            </button>
-            <button className="nf-btn-ghost" disabled={busy} onClick={() => pick(selection.mode)}>
-              Pick another
-            </button>
-            <button
-              className="nf-btn-play"
-              onClick={() => {
-                dismiss(() => lib.play([selection.target]));
-              }}
-            >
-              <Play size={16} fill="currentColor" />
-              Play
-            </button>
-          </div>
-        ) : undefined
+        <div className="grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto">
+          <button className="nf-btn-ghost" disabled={busy} onClick={() => pick(mode)}>
+            <Shuffle size={16} />
+            Pick another
+          </button>
+          <button
+            className="nf-btn-play max-sm:!px-2"
+            disabled={busy || !selection}
+            onClick={() => selection && dismiss(() => lib.play([selection.target]))}
+          >
+            <Play size={16} fill="currentColor" />
+            Play
+          </button>
+        </div>
       }
     >
-      {selection ? (
-        <div>
-          <Artwork
-            src={selection.item.backdrop ?? selection.item.poster}
-            alt=""
-            className="aspect-video w-full rounded-lg"
-          />
-          <h3 className="mt-4 text-xl font-bold">{selection.target.label}</h3>
-          <p className="mt-2 line-clamp-4 text-white/70">{selection.item.overview}</p>
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <Dropdown
+          ariaLabel="Pick from"
+          value={mode}
+          options={['Anything', ...availableModes]
+            .filter((m) => m === 'Anything' || surprisePool(items, m).length > 0)
+            .map((value) => ({ value, label: value }))}
+          onChange={(m) => {
+            if (!busy) {
+              choose(m);
+              set(undefined);
+              void pick(m);
+            }
+          }}
+        />
+        {busy && (
+          <span role="status" className="text-xs text-white/60">
+            Choosing…
+          </span>
+        )}
+      </div>
+      <div aria-live="polite" className="flex items-center gap-4 sm:gap-6">
+        <div className="w-[38%] max-w-[12rem] shrink-0">
+          {i ? <PosterArt item={i} /> : <div className="aspect-[2/3] rounded-md bg-white/5" />}
         </div>
-      ) : (
-        ['Anything', ...availableModes].map(
-          (mode) =>
-            surprisePool(items, mode).length > 0 && (
-              <button key={mode} className={titleMenuItem} disabled={busy} onClick={() => pick(mode)}>
-                <Shuffle size={16} />
-                {mode}
-              </button>
-            )
-        )
-      )}
-      {busy && (
-        <p role="status" className="text-sm text-white/60">
-          Checking availability…
-        </p>
-      )}
+        {i && (
+          <div className="min-w-0">
+            <h3 className="text-lg font-bold leading-tight sm:text-2xl">{i.title}</h3>
+            <p className="mt-2 text-sm text-white/70">
+              {[i.year, i.runtime ? formatDuration(i.runtime * 60) : null, i.imdbRating ? '★ ' + i.imdbRating : null]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+            {selection?.target.type === 'episode' && (
+              <p className="mt-2 text-sm font-semibold">
+                {selection.target.label.replace(i.title, '').replace(/^[ ·—-]+/, '')}
+              </p>
+            )}
+            <p className="mt-2 text-xs text-white/60">{i.genres.slice(0, 3).join(' · ')}</p>
+            <p className="mt-3 hidden text-sm leading-relaxed text-white/80 sm:line-clamp-5">{i.overview}</p>
+          </div>
+        )}
+      </div>
+      {i && <p className="mt-4 line-clamp-4 text-sm text-white/80 sm:hidden">{i.overview}</p>}
       {issue}
     </Panel>
   );
@@ -233,7 +264,10 @@ export default function LibraryBrowser({
   const [index, setIndex] = useState(initial);
   const [err, error] = useState('');
   const [retry, refresh] = useState(0);
-  const [dialog, panel] = useState<'filters' | 'stats' | 'custom' | 'surprise'>();
+  const { run, busy, issue } = useTask();
+  const [name, setName] = useState('');
+  const tracks = useVideoQueue((s) => s.tracks);
+  const [dialog, panel] = useState<'queue' | 'metadata' | 'filters' | 'stats' | 'custom' | 'surprise'>();
   const [edit, editor] = useState<List>();
   const [localDetail, showLocal] = useSectionState<string | undefined>(key + ':detail', undefined);
   const { detail, show } = lib?.route ?? { detail: localDetail, show: showLocal };
@@ -271,7 +305,11 @@ export default function LibraryBrowser({
   }, [client, items, updated, retry]);
   const all = useMemo(() => items.map((i) => ({ ...i, facts: index.facts[identity(i)] ?? i.facts })), [items, index]);
   const local = useMemo(() => all.filter((i) => inSection(i, section)), [all, section]);
-  const groups = useMemo(() => groupsFor(local, prefs.lists, index.franchises), [local, prefs.lists, index.franchises]);
+  const clips = useMemo(() => prefs.clips?.filter((i) => inSection(i, section)) ?? [], [prefs.clips, section]);
+  const groups = useMemo(
+    () => groupsFor(local, prefs.lists, index.franchises, clips),
+    [local, prefs.lists, index.franchises, clips]
+  );
   const { rows, visible } = useMemo(
     () => shelfPlan(section, local, continuing, groups, prefs),
     [section, local, continuing, groups, prefs]
@@ -284,6 +322,19 @@ export default function LibraryBrowser({
   const filtered = useMemo(() => (mode === 'All titles' ? results(local, rule) : local), [local, rule, mode]);
   const grid = group?.items ?? row?.items ?? (browsing ? [] : filtered);
   const close = () => panel(undefined);
+  const play = (keys: string[]) =>
+    run(async () => {
+      if (!lib) return;
+      const queue: QueueItem[] = [];
+      for (let n = 0; n < keys.length; n += 1000)
+        queue.push(...(await lib.client.queue({ keys: keys.slice(n, n + 1000) })));
+      if (!queue.length) throw Error('No playable files available.');
+      close();
+      lib.play(queue);
+    });
+  const showItem = (key: string) => (key.startsWith('episode-') ? void play([key]) : open(key));
+  const managed = grid.filter((i) => !i.episodeRef);
+  const dismissQueue = usePanelBack(close, dialog === 'queue');
   const change = (next: Mode) => {
     show(undefined);
     switchMode(next);
@@ -407,6 +458,38 @@ export default function LibraryBrowser({
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {shuffle}
             <TitleMenu label="Library options" className="nf-circle-btn size-10" trigger={<Ellipsis size={18} />}>
+              <button role="menuitem" className={titleMenuItem} disabled={!lib?.ready} onClick={() => panel('queue')}>
+                <ListVideo size={16} />
+                Play queue · {tracks.length}
+              </button>
+              {!group && !!grid.length && (
+                <>
+                  <button
+                    role="menuitem"
+                    className={titleMenuItem}
+                    disabled={busy || !lib?.ready}
+                    onClick={() => play(grid.map(identity))}
+                  >
+                    <Play size={16} />
+                    Play all
+                  </button>
+                  <button
+                    role="menuitem"
+                    className={titleMenuItem}
+                    disabled={busy || !lib?.ready}
+                    onClick={() => play(shuffled(grid.map(identity)))}
+                  >
+                    <Shuffle size={16} />
+                    Shuffle all
+                  </button>
+                </>
+              )}
+              {lib?.admin && managed.length > 0 && (
+                <button role="menuitem" className={titleMenuItem} onClick={() => panel('metadata')}>
+                  <PenLine size={16} />
+                  Manage metadata
+                </button>
+              )}
               <button role="menuitem" className={titleMenuItem} disabled={!lib?.ready} onClick={() => panel('custom')}>
                 <SlidersHorizontal size={16} />
                 Customize Library
@@ -422,6 +505,12 @@ export default function LibraryBrowser({
             </TitleMenu>
           </div>
         </div>
+        {dialog !== 'queue' && (
+          <div className="px-[4%]">
+            {issue}
+            {busy && <p role="status">Checking availability…</p>}
+          </div>
+        )}
         {err && (
           <button className="mx-[4%] mb-5 text-sm text-white/70" onClick={() => refresh((n) => n + 1)}>
             Library details unavailable · Retry
@@ -452,7 +541,11 @@ export default function LibraryBrowser({
                   onSeeAll={r.group || r.items.length > per ? () => select(r.id) : undefined}
                   itemKey={(n) => r.items[n].key}
                   renderItem={(n) =>
-                    portrait ? <Poster menu={menu} item={r.items[n]} open={open} /> : wide(r.items[n], isContinue)
+                    portrait || r.items[n].episodeRef ? (
+                      <Poster menu={r.items[n].episodeRef ? undefined : menu} item={r.items[n]} open={showItem} />
+                    ) : (
+                      wide(r.items[n], isContinue)
+                    )
                   }
                 />
               );
@@ -507,10 +600,15 @@ export default function LibraryBrowser({
                   list={layout === 'List'}
                   itemKey={identity}
                   renderItem={(i) =>
-                    layout === 'Landscape' ? (
+                    layout === 'Landscape' && !i.episodeRef ? (
                       wide(i, false)
                     ) : (
-                      <Poster menu={menu} item={i} open={open} list={layout === 'List'} />
+                      <Poster
+                        menu={i.episodeRef ? undefined : menu}
+                        item={i}
+                        open={showItem}
+                        list={layout === 'List'}
+                      />
                     )
                   }
                 />
@@ -519,6 +617,58 @@ export default function LibraryBrowser({
           </div>
         )}
       </div>
+      {dialog === 'metadata' && !!managed.length && <Metadata items={managed} close={close} />}
+      {dialog === 'queue' && lib && (
+        <Panel
+          managed
+          title="Play queue"
+          close={close}
+          footer={
+            !!tracks.length && (
+              <button
+                className="nf-btn-play"
+                disabled={busy}
+                onClick={() => dismissQueue(() => void play(tracks.map(queueKey)))}
+              >
+                <Play size={16} />
+                Play queue
+              </button>
+            )
+          }
+        >
+          <QueueContents />
+          {!!tracks.length && (
+            <div className="mt-5 flex flex-wrap gap-2">
+              <Field
+                aria-label="Collection name"
+                value={name}
+                change={setName}
+                placeholder="Collection name"
+                maxLength={80}
+                className="nf-input min-w-0 flex-1"
+              />
+              <button
+                className="nf-btn-ghost"
+                disabled={busy || !name.trim()}
+                onClick={() =>
+                  run(async () => {
+                    await lib.save({
+                      action: 'save',
+                      list: { ...newList(lib.profile), name: name.trim(), members: tracks.map(queueKey) },
+                    });
+                    setName('');
+                    close();
+                    change('Collections');
+                  })
+                }
+              >
+                Save as collection
+              </button>
+            </div>
+          )}
+          {issue}
+        </Panel>
+      )}
       {dialog === 'filters' && (
         <FilterDialog
           initial={rule.filter}
@@ -554,7 +704,7 @@ export default function LibraryBrowser({
       {edit && (
         <ListEditor
           initial={edit}
-          items={all}
+          items={[...all, ...clips]}
           close={() => editor(undefined)}
           done={(id) => {
             editor(undefined);

@@ -1,3 +1,5 @@
+import {useLibrary} from '../components/library/Provider';
+import {showResume} from '../lib/library';
 import MoreHomeRows, { HomeRow } from '../components/browse/MoreHomeRows';
 import TitlePager from '../components/browse/TitlePager';
 import { CatalogActions, useCardMenu } from './RemoteMenus';
@@ -93,7 +95,8 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     const art = result?.items.filter(item => item.backdrop).slice(0, 5);
     return art?.length ? art : first ? [first] : [];
   }, [first, result]);
-  const continuing = resume?.items.filter(i => i.kind === kind) ?? [];
+  const prefs=useLibrary()?.prefs.settings;
+  const continuing = resume?.items.filter(i => i.kind === kind && (!prefs||showResume(i,prefs))) ?? [];
   useEffect(() => {
     setRails([]);
     if (!first || ranked.length) return;

@@ -1087,3 +1087,16 @@ describe('catalog verification and queuing', () => {
     })));
   });
 });
+
+it('checks folder permissions for library reads, title URLs, playback and progress', async () => {
+ const {useLibraryStore}=await import('../src/store/useLibraryStore');
+ const restricted={...adult,role:'user',video_access:JSON.stringify(['/Movies/Sintel'])};
+ useLibraryStore.setState({profiles:[restricted] as never});
+ const library=await remote.route(A,'GET','/library',{profile:'1'},{});
+ expect(library).toMatchObject({all:[{title:rated.title}]});
+ await expect(remote.route(A,'GET','/title',{profile:'1',item:'movie-2'},{})).rejects.toMatchObject({status:404});
+ await expect(play(A,1,2)).rejects.toMatchObject({status:404});
+ await expect(play(A,1,1)).resolves.toMatchObject({token:'tok1'});
+ await expect(remote.route(A,'POST','/progress',{},{profile:1,id:2,type:'movie',time:100,duration:1000,token:'tok1'})).rejects.toThrow();
+ expect(db.recordProgress).not.toHaveBeenCalled();
+});

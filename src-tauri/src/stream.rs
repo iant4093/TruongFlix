@@ -831,6 +831,7 @@ async fn write_response<W: tokio::io::AsyncWrite + Unpin>(conn: &mut W, mut byte
         if written == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
         }
+        crate::server_tools::count_bytes(written);
         bytes = &bytes[written..];
     }
     Ok(())
@@ -3513,5 +3514,46 @@ mod tests {
             .filter_map(|l| l.strip_prefix("#EXTINF:")?.strip_suffix(',')?.parse::<f64>().ok())
             .sum();
         assert!((sum - 1441.5).abs() < 0.01, "sum={sum}");
+    }
+}
+
+/// Keep a ready MP4 outside the temporary streaming folders. A changed source
+/// gets a new cache key and an unfinished conversion is never served.
+#[tauri::command]
+pub async fn optimize_video(
+    app: AppHandle,
+    source: PathBuf,
+    height: u32,
+    options: StreamOptions,
+) -> Result<(), String> {
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    if ACTIVE.swap(true, Ordering::AcqRel) {
+        return Err("A video is already being optimized".into());
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            ACTIVE.store(false, Ordering::Release);
+        }
+    }
+    let _release = Release;
+    let dir = crate::server_tools::optimized_dir(&app, &source, height)?;
+    let options = sanitize_options(options)?;
+    if options.format != "mp4" {
+        return Err("Expected an MP4 conversion".into());
+    }
+    let ready = dir.join(MP4_READY);
+    if ready.is_file() {
+        return Ok(());
+    }
+    let job = spawn_mp4_job(&source, &options, &dir, None)?;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let status = download_status(Some(&job), &ready);
+        match status.state {
+            "ready" => return Ok(()),
+            "failed" => return Err(status.error.unwrap_or_else(|| "Conversion stopped".into())),
+            _ => {}
+        }
     }
 }

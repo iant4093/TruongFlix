@@ -1,3 +1,4 @@
+import { filterVideoLibrary } from '../lib/videoAccess';
 import { ownKey, withBuiltInKeys } from '../services/builtInKeys';
 import { create } from 'zustand';
 import * as db from '../services/db';
@@ -379,7 +380,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const request = ++libraryRequest;
     const profileId = get().activeProfile?.id;
     if (profileId == null && get().profileGate) return;
-    const [{ movies, series, episodes }, collections] = await Promise.all([db.loadLibrary(profileId), db.listCollections()]);
+    const [{ movies, series, episodes }, collections] = await Promise.all([db.loadLibrary(profileId).then(data=>filterVideoLibrary(data,get().activeProfile??undefined)), db.listCollections()]);
     if (request !== libraryRequest || profileId !== get().activeProfile?.id) return;
     const episodesBySeries = groupEpisodes(episodes);
     const all = buildItems(movies, series, episodesBySeries, get().blockedDownloads);

@@ -1,3 +1,5 @@
+import {requestQueue} from '../lib/videoQueue';
+import {ListEnd,ListStart} from 'lucide-react';
 import {TitleActions} from '../components/library/Actions';
 import RemoteTrailer from './RemoteTrailer';
 import { useRemoteFollowing } from './following';
@@ -185,6 +187,7 @@ export default function TitlePage({
 
         <div className="grid gap-4 pt-2 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] md:gap-8">
           <div className="space-y-2">
+            {(item.metadata?.edition||!!item.metadata?.tags?.length)&&<p className="text-sm text-white/70">{[item.metadata?.edition,...(item.metadata?.tags??[])].filter(Boolean).join(' · ')}</p>}
             {item.tagline && <p className="text-sm italic text-white/65">{item.tagline}</p>}
             <p className="text-[15px] leading-relaxed text-white/90">{item.overview}</p>
           </div>
@@ -272,6 +275,8 @@ function EpisodeRow({
     <div data-context-card="" onContextMenu={event => contextActions(event, target.label, [
       { label: e.progress && !e.watched ? 'Resume episode' : 'Play episode', icon: Play, onSelect: () => play(target) },
       !!e.progress && !e.watched && { label: 'Play from beginning', icon: RotateCcw, onSelect: () => play({ ...target, resume: 0 }) },
+      { label:'Play next',icon:ListStart,onSelect:()=>requestQueue('episode-'+e.id,true) },
+      { label:'Add to queue',icon:ListEnd,onSelect:()=>requestQueue('episode-'+e.id,false) },
       watchAction('episode', e.id, e.watched),
       { label: 'Play on ' + pc, icon: Monitor, disabled: busy, onSelect: () => playOnPc(target) },
       'divider', copyText(target.label),

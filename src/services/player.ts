@@ -1,3 +1,4 @@
+import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -95,6 +96,7 @@ export async function play(target: PlayTarget, check?: () => void) {
   if (refuseUnfinishedDownload(target)) return;
   const intent = ++playbackIntent;
   const profile = useLibraryStore.getState().activeProfile;
+  if(profile?.video_access&&!describe(target).itemKey)return;
   noteUserActivity(); // a title picked by hand starts a fresh "still watching" count
   const limit = await limitStatus(profile, pendingSeconds);
   if (intent !== playbackIntent) return;
@@ -106,7 +108,7 @@ export async function play(target: PlayTarget, check?: () => void) {
   if (!(await ensureReachable(target.filePath)) || intent !== playbackIntent) return;
   check?.();
   const { settings, toast } = useLibraryStore.getState();
-  if (settings.player_engine !== 'vlc' || target.queue?.length) {
+  if (settings.player_engine !== 'vlc' || target.queue?.length || target.alternate) {
     const status = await engineStatus();
     if (intent !== playbackIntent) return;
     if (status.available) {
@@ -116,6 +118,7 @@ export async function play(target: PlayTarget, check?: () => void) {
       return playBuiltin(target, intent, check);
     }
   }
+  if(target.alternate){toast('Extras and optimized copies require the built-in player.', 'error');return}
   if (target.queue?.length) toast('Continuous playback requires the built-in player. Opening the first title in VLC.', 'info');
   return playInVlc(target, intent, check);
 }
@@ -371,9 +374,9 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, c
   if (refuseUnfinishedDownload(target)) return;
   const profileId = store.activeProfile?.id;
   try {
-    const [subtitlePath, sourcePath] = await Promise.all([subtitleFor(target), resolvePlaybackSource(target.filePath)]);
+    const [subtitlePath, sourcePath] = await Promise.all([target.extra?null:subtitleFor(target), resolvePlaybackSource(target.filePath)]);
     const profile = useLibraryStore.getState().activeProfile;
-    if (intent !== playbackIntent || profile?.id !== profileId || (profile && profile.maturity !== 'all' && !describe(target).itemKey)) return;
+    if (intent !== playbackIntent || profile?.id !== profileId || (profile && (profile.maturity !== 'all'||profile.video_access) && !describe(target).itemKey)) return;
     const limit = await limitStatus(profile, pendingSeconds);
     if (intent !== playbackIntent || useLibraryStore.getState().activeProfile?.id !== profileId) return;
     if (limit.blocked && profile) {
@@ -481,6 +484,7 @@ function queuedTarget(items: import('../lib/library').QueueItem[]): PlayTarget |
     );
     if (visible)
       return {
+        alternate:t.alternate,
         type: t.type,
         id: t.id,
         filePath: row.file_path,
@@ -492,13 +496,27 @@ function queuedTarget(items: import('../lib/library').QueueItem[]): PlayTarget |
   return null;
 }
 
+useVideoQueue.subscribe(({owner,tracks})=>{
+  const store=useLibraryStore.getState();
+  const session=store.playerSession;
+  if(!session||session.target.type==='live'||store.activeProfile?.id!==owner||playingFor!==owner||session.target.queue===tracks)return;
+  const next=queuedTarget(tracks);
+  store.setPlayerSession({...session,target:{...session.target,queue:tracks},next,nextLabel:next?.label??null});
+});
+
 export async function playQueue(items: import('../lib/library').QueueItem[]) {
   const target = queuedTarget(items);
-  if (target) await play(target);
+  if (target?.alternate){
+    const profile=useLibraryStore.getState().activeProfile;
+    const file=await (await import('./companions')).companion(target.filePath,target.alternate);
+    if(!profile||profile!==useLibraryStore.getState().activeProfile||(!file.optimized&&profile.maturity!=='all'))return;
+    await play({...target,filePath:file.path,extra:!file.optimized});
+  }else if (target) await play(target);
 }
 
 function describe(target: PlayTarget): PlayerSession {
   const session = describeTitle(target);
+  if(target.extra)return {...session,title:target.label,subtitle:null,next:null,nextLabel:null};
   if (target.queue) {
     const next = queuedTarget(target.queue);
     return { ...session, next, nextLabel: next?.label ?? null };
@@ -544,7 +562,7 @@ function describeTitle(target: PlayTarget): PlayerSession {
 /** Saves the current position of the built-in player's item (resume point / watched). */
 async function saveBuiltinProgress(finished = false) {
   const { playerSession, playerState, patchProgress } = useLibraryStore.getState();
-  if (!playerSession || playerSession.target.type === 'live' || !playerState?.loaded || !playerState.duration) return;
+  if (!playerSession || playerSession.target.type === 'live' || playerSession.target.extra || !playerState?.loaded || !playerState.duration) return;
   const { type, id } = playerSession.target;
   const time = playerState.eof || finished ? playerState.duration : playerState.time;
   const profile = playingFor;
@@ -575,7 +593,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
     await flushLiveTime(); liveTick = null;
   }
   if (intent !== playbackIntent) return;
-  if (store.activeProfile && store.activeProfile.maturity !== 'all' && !describe(target).itemKey) return;
+  if (store.activeProfile && (store.activeProfile.maturity !== 'all'||store.activeProfile.video_access) && !describe(target).itemKey) return;
   if (vlcSession || pendingVlc !== null) {
     await closeVlcThrough(intent - 1).catch(() => {});
     if (intent !== playbackIntent) return;
@@ -584,7 +602,10 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
   playingFor = store.activeProfile?.id;
   const generation = ++openGeneration;
   const loadId = crypto.randomUUID();
+  const pending=useVideoQueue.getState();
+  if(!target.queue&&playingFor===pending.owner&&pending.tracks.length)target={...target,queue:pending.tracks.filter(t=>t.type!==target.type||t.id!==target.id)};
   store.setPlayerSession({ ...describe(target), loadId });
+  if(playingFor&&target.queue)replaceQueue(playingFor,target.queue);
   store.setPlayerState(null);
   store.setPlayerTracks([]);
   store.setPlayerChapters([]);

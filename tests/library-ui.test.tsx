@@ -107,3 +107,43 @@ it('navigates from filters to a smart collection without popping the screen unde
     window.removeEventListener('popstate', pop);
   }
 });
+
+it('previews a poster immediately, changes picks without autoplay and plays only on request', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const play = vi.fn();
+  const picks: string[] = [];
+  const client: LibraryClient = {
+    read: async () => prefs,
+    save: vi.fn(),
+    index: async () => ({ facts: {}, franchises: [] }),
+    artwork: vi.fn(),
+    queue: async ({ keys }) => {
+      picks.push(keys[0]);
+      return [{ key: keys[0], type: 'movie', id: picks.length, label: 'Pick', resume: 0 }];
+    },
+  };
+  render(
+    <LibraryProvider profile={1} unrestricted admin client={client} play={play}>
+      <LibraryBrowser
+        section="movies"
+        items={[a, b]}
+        continuing={[]}
+        hero={null}
+        wide={() => null}
+        top={() => null}
+        open={vi.fn()}
+        person={vi.fn()}
+      />
+    </LibraryProvider>
+  );
+  const button = (name: string) => screen.getByRole('button', { name });
+  await waitFor(() => expect(button('Surprise me').hasAttribute('disabled')).toBe(false));
+  fireEvent.click(button('Surprise me'));
+  const dialog = await screen.findByRole('dialog', { name: 'Surprise me' });
+  await waitFor(() => expect(dialog.querySelector('[data-tv-card]')?.className).toContain('aspect-[2/3]'));
+  fireEvent.click(button('Pick another'));
+  await waitFor(() => expect(new Set(picks).size).toBe(2));
+  expect(play).not.toHaveBeenCalled();
+  fireEvent.click(button('Play'));
+  expect(play).toHaveBeenCalledWith([expect.objectContaining({ key: picks[1] })]);
+});

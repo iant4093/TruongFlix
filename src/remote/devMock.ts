@@ -162,6 +162,7 @@ function previewShelves(path: string, body: Record<string, unknown>) {
       logo: [i?.logo].filter(Boolean),
     };
   }
+  if(path==='/shelves/files')return [];
   if (path === '/shelves/queue')
     return (body.query as QueueRequest).keys.flatMap((k) => {
       const i = find(k);

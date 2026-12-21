@@ -1,3 +1,4 @@
+mod server_tools;
 mod audio;
 mod background;
 mod backup;
@@ -302,6 +303,9 @@ pub fn run() {
             nowplaying::media_session_update,
             nowplaying::media_session_clear,
             scanner::scan_media_folders,
+            server_tools::clean_optimized,
+            server_tools::server_usage,
+            server_tools::companions, server_tools::local_metadata, server_tools::notify_hook, stream::optimize_video,
             scanner::check_paths,
             disk::download_free_bytes,
             scanner::check_path_status,

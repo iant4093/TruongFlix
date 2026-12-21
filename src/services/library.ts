@@ -1,7 +1,8 @@
+import { companions, optimize, localMetadata } from './companions';
 import { invoke } from '@tauri-apps/api/core';
-import { getDb, listCollections } from './db';
+import { updateMovieMetadata, upsertSeries, getDb, listCollections, resetResume } from './db';
 import { parseMediaInfo } from './mediainfo';
-import { artworkOptions } from './tmdb';
+import { getMovieDetails, getSeriesDetails, artworkOptions } from './tmdb';
 import { episodeChoices, episodeTarget, playTargetFor } from '../store/selectors';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaItem, Profile, SeasonEpisodeInfo } from '../types/media';
@@ -60,7 +61,19 @@ function checkRule(rule: Rule, allowLocations: boolean) {
     else if (['copies', 'missingSubs', 'unmatched'].includes(key)) check(typeof value === 'boolean');
     else
       check(
-        (['query', 'quality', 'sound', 'video', 'audio', 'subtitles', 'person', 'director', 'studio'].includes(key) ||
+        ([
+          'tag',
+          'library',
+          'query',
+          'quality',
+          'sound',
+          'video',
+          'audio',
+          'subtitles',
+          'person',
+          'director',
+          'studio',
+        ].includes(key) ||
           (key === 'location' && allowLocations)) &&
           typeof value === 'string' &&
           value.length <= 200
@@ -82,9 +95,39 @@ async function preferences(profile: Profile, catalog: () => Promise<Catalog>): P
     ),
     admin(profile) ? db.select<{ item: string; data: string }[]>('SELECT item, data FROM artwork_overrides', []) : [],
   ]);
-  const restricted = profile.maturity !== 'all';
-  const allowed = restricted || rows.some((r) => r.profile_id !== profile.id) ? (await catalog()).items : null;
-  const ids = new Set(allowed?.map(identity));
+  const restricted = profile.maturity !== 'all' || !!profile.video_access;
+  const episodeRefs = new Set(
+    rows.flatMap((r) => parse<List | null>(r.data, null)?.members ?? []).filter((k) => k.startsWith('episode-'))
+  );
+  const current =
+    restricted || episodeRefs.size || rows.some((r) => r.profile_id !== profile.id) ? await catalog() : null;
+  const allowed = current?.items;
+  const clips = (allowed ?? []).flatMap((i) =>
+    i.kind !== 'tv'
+      ? []
+      : (current?.bySeries.get(i.id) ?? [])
+          .filter((e) => episodeRefs.has('episode-' + e.id))
+          .map((e) => ({
+            kind: 'tv' as const,
+            key: 'episode-' + e.id,
+            episodeRef: e.id,
+            title: episodeTarget(e, i).label,
+            year: i.year,
+            overview: e.overview ?? '',
+            poster: i.poster,
+            backdrop: e.still_path || i.backdrop,
+            myList: false,
+            genres: i.genres,
+            watched: !!e.watched,
+            runtime: e.runtime,
+            seasonCount: 0,
+            imdbRating: null,
+            logo: null,
+            certification: i.certification,
+            tagline: null,
+          }))
+  );
+  const ids = new Set([...(allowed ?? []).map(identity), ...clips.map((c) => c.key)]);
   const lists: List[] = [];
   for (const row of rows) {
     const value = parse<List | null>(row.data, null);
@@ -100,6 +143,14 @@ async function preferences(profile: Profile, catalog: () => Promise<Catalog>): P
   const cast = restricted ? new Set(allowed?.flatMap((i) => i.cast.map(personKey))) : null;
   return {
     revision: stamp,
+    clips,
+    edits: admin(profile)
+      ? Object.fromEntries(
+          (await db.select<{ item: string; data: string }[]>('SELECT item,data FROM metadata_overrides', [])).map(
+            (r) => [r.item, parse(r.data, {})]
+          )
+        )
+      : undefined,
     artVersion: revisionPrefix + '-' + artChanges,
     settings: parse(prefs[0]?.settings, defaults),
     lists,
@@ -116,6 +167,87 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
   const id = profile.id;
   const stale = 'This collection changed on another device. Reopen it to see the latest version.';
   switch (change.action) {
+    case 'local': {
+      check(admin(profile));
+      const { items, bySeries } = await catalog();
+      const item = items.find((i) => identity(i) === change.key);
+      const target = item && playTargetFor(item, bySeries, useLibraryStore.getState().incompleteFiles);
+      if (!item || !target) throw Error('Video unavailable.');
+      const { edits, art } = await localMetadata(target.filePath, item.kind === 'tv');
+      for (const [table, fields] of [
+        ['metadata_overrides', edits],
+        ['artwork_overrides', art],
+      ] as const) {
+        check(admin(authorize()));
+        if (!Object.keys(fields).length) continue;
+        const [old] = await db.select<{ data: string }[]>('SELECT data FROM ' + table + ' WHERE item=$1', [change.key]);
+        await db.execute('INSERT OR REPLACE INTO ' + table + '(item,data) VALUES($1,$2)', [
+          change.key,
+          JSON.stringify({ ...fields, ...parse(old?.data, {}) }),
+        ]);
+      }
+      break;
+    }
+    case 'edit':
+    case 'refresh': {
+      check(admin(profile) && strings(change.keys, 3000) && change.keys.length);
+      const index = new Map((await catalog()).items.map((i) => [identity(i), i]));
+      for (const key of new Set(change.keys)) {
+        const item = index.get(key);
+        if (!item) throw Error('Title unavailable');
+        check(admin(authorize()));
+        if (change.action === 'refresh') {
+          if (!item.tmdbId || item.tmdbId < 1) continue;
+          if (item.kind === 'movie') {
+            const details = await getMovieDetails(item.tmdbId);
+            check(admin(authorize()));
+            for (const v of item.versions) await updateMovieMetadata(v.id, details);
+          } else {
+            const details = await getSeriesDetails(item.tmdbId);
+            check(admin(authorize()));
+            await upsertSeries(details, null);
+          }
+          continue;
+        }
+        const [old] = await db.select<{ data: string }[]>('SELECT data FROM metadata_overrides WHERE item=$1', [key]);
+        const updated = parse<import('../lib/library').Edits>(old?.data, {});
+        for (const [field, value] of Object.entries(change.patch)) {
+          const many = ['tags', 'genres'].includes(field);
+          check(many || ['title', 'sortTitle', 'overview', 'edition', 'year'].includes(field));
+          if (value == null || value === '' || (many && Array.isArray(value) && !value.length)) {
+            delete updated[field as keyof typeof updated];
+            continue;
+          }
+          if (many) {
+            check(strings(value, 100));
+            if (field === 'tags' && change.appendTags) {
+              updated.tags = [...new Set([...(updated.tags ?? []), ...(value as string[])])];
+              continue;
+            }
+          } else if (field === 'year')
+            check(typeof value === 'number' && Number.isInteger(value) && value >= 1800 && value < 3000);
+          else check(typeof value === 'string' && value.length <= (field === 'overview' ? 12000 : 300));
+          Object.assign(updated, { [field]: value });
+        }
+        await db.execute('INSERT OR REPLACE INTO metadata_overrides(item,data) VALUES($1,$2)', [
+          key,
+          JSON.stringify(updated),
+        ]);
+      }
+      break;
+    }
+    case 'reset': {
+      const { items, bySeries } = await catalog();
+      const item = items.find((i) => identity(i) === change.key);
+      if (!item) throw Error('Title unavailable');
+      authorize();
+      await resetResume(
+        profile.id,
+        item.kind === 'movie' ? 'movie' : 'episode',
+        item.kind === 'movie' ? item.versions.map((v) => v.id) : (bySeries.get(item.id) ?? []).map((e) => e.id)
+      );
+      break;
+    }
     case 'settings': {
       const s = change.settings;
       check(
@@ -132,6 +264,8 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
         hideWatched: !!s.hideWatched,
         noHero: !!s.noHero,
         portrait: !!s.portrait,
+        resumeDays: [7, 14, 30, 60, 90, 180, 365].includes(s.resumeDays ?? 0) ? s.resumeDays : undefined,
+        dismissed: strings(s.dismissed, 10000) ? s.dismissed : [],
       };
       await db.execute('INSERT OR REPLACE INTO library_preferences(profile_id,settings) VALUES ($1,$2)', [
         id,
@@ -196,7 +330,11 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
       );
       check(strings(l.members, 3000) && (!l.shared || profile.maturity === 'all'));
       if (l.rule) checkRule(l.rule, admin(profile) && !l.shared);
-      const allowed = new Set((await catalog()).items.map(identity));
+      const current = await catalog();
+      const allowed = new Set(current.items.map(identity));
+      if (l.members.some((k) => k.startsWith('episode-')))
+        for (const i of current.items)
+          if (i.kind === 'tv') for (const e of current.bySeries.get(i.id) ?? []) allowed.add('episode-' + e.id);
       const members = l.rule ? [] : [...new Set(l.members)];
       if (l.id) {
         const [prev] = await db.select<{ data: string }[]>(
@@ -237,7 +375,7 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
       throw Error('Unknown library action');
   }
   changes++;
-  if (change.action === 'art') {
+  if (['local', 'art', 'reset', 'edit', 'refresh'].includes(change.action)) {
     artChanges++;
     await useLibraryStore.getState().reload();
   }
@@ -302,6 +440,10 @@ async function technicalIndex(profile: Profile, { items, bySeries }: Catalog): P
     if (i.collectionId) groups.add(i.collectionId);
     facts[identity(i)] = {
       added: i.createdAt,
+      library: i.libraries,
+      sortTitle: i.metadata?.sortTitle,
+      tags: i.metadata?.tags,
+      edition: i.metadata?.edition,
       score: settings.imdb_enabled && i.imdbRating != null ? i.imdbRating : i.voteAverage,
       last: i.lastWatchedAt ?? undefined,
       partial:
@@ -349,6 +491,31 @@ async function technicalIndex(profile: Profile, { items, bySeries }: Catalog): P
 
 export function libraryClient(authorize: () => Profile, catalog: () => Promise<Catalog>): LibraryClient {
   return {
+    async files(key, height) {
+      const { items, bySeries } = await catalog();
+      const item = items.find((i) => identity(i) === key);
+      const state = useLibraryStore.getState();
+      const target = item && playTargetFor(item, bySeries, state.incompleteFiles);
+      if (!item || !target || state.incompleteFiles.has(target.filePath)) throw Error('Video unavailable.');
+      if (height !== undefined) {
+        check(admin(authorize()) && (height === 480 || height === 720));
+        const row = (target.type === 'movie' ? state.movies : state.episodes).find((r) => r.id === target.id);
+        if (!row) throw Error('Source unavailable');
+        optimize(row, height);
+      }
+      const files = await companions(target.filePath);
+      const user = authorize();
+      return files
+        .filter((f) => f.optimized || user.maturity === 'all')
+        .map((f) => ({
+          id: target.id,
+          key,
+          type: target.type,
+          label: f.label,
+          alternate: f.id,
+          resume: f.optimized ? target.startTime : 0,
+        }));
+    },
     async read(since) {
       const p = authorize();
       if (since === revision()) return null;
@@ -368,13 +535,22 @@ export function libraryClient(authorize: () => Profile, catalog: () => Promise<C
       return artworkOptions(item.kind, item.tmdbId);
     },
     async queue(q) {
-      check(strings(q.keys, 3000) && (!q.episodes || ['all', 'watched', 'unwatched', 'one'].includes(q.episodes)));
+      check(strings(q.keys, 100000) && (!q.episodes || ['all', 'watched', 'unwatched', 'one'].includes(q.episodes)));
       check(q.season == null || (Number.isSafeInteger(q.season) && q.season >= 0));
       const { items, bySeries } = await catalog();
       const index = new Map(items.map((i) => [identity(i), i]));
       const { incompleteFiles } = useLibraryStore.getState();
+      const episodes = new Map<number, ReturnType<typeof episodeTarget>>();
+      if (q.keys.some((k) => k.startsWith('episode-')))
+        for (const item of items)
+          if (item.kind === 'tv')
+            for (const e of bySeries.get(item.id) ?? []) episodes.set(e.id, episodeTarget(e, item));
       const targets = [...new Set(q.keys)]
         .flatMap((k) => {
+          if (k.startsWith('episode-')) {
+            const episode = episodes.get(Number(k.slice(8)));
+            return episode ? [{ ...episode, key: k }] : [];
+          }
           const item = index.get(k);
           if (!item) return [];
           if (q.episodes && item.kind === 'tv') {

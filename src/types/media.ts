@@ -26,6 +26,8 @@ export interface TechInfo {
 
 /** SQLite row shapes (booleans come back as 0/1 integers). */
 export interface MovieRow extends TechInfo, ImdbInfo {
+  libraries?:string[];
+  metadata?:import("../lib/library").Edits;
   id: number;
   tmdb_id: number | null;
   file_path: string;
@@ -71,6 +73,8 @@ export interface MovieRow extends TechInfo, ImdbInfo {
 }
 
 export interface SeriesRow extends ImdbInfo {
+  libraries?:string[];
+  metadata?:import("../lib/library").Edits;
   imdb_season_ratings: string | null;
   id: number;
   tmdb_id: number;
@@ -100,6 +104,8 @@ export interface SeriesRow extends ImdbInfo {
 }
 
 export interface EpisodeRow extends TechInfo, ImdbInfo {
+  libraries?:string[];
+  metadata?:import("../lib/library").Edits;
   id: number;
   series_id: number;
   tmdb_episode_id: number | null;
@@ -175,6 +181,7 @@ export interface MovieVersion {
 
 export type Maturity = 'kids' | 'teen' | 'all';
 export interface Profile {
+  video_access?:string|null;
   role?: 'admin' | 'user';
   download_mask?: number;
   id: number;
@@ -258,6 +265,8 @@ export type PlayableType = 'movie' | 'episode';
 
 /** Unified, UI-friendly view of a movie or a TV series. */
 export interface MediaItem {
+  metadata?:import('../lib/library').Edits;
+  libraries?:string[];
   key: string; // e.g. "movie-12" / "tv-4"
   kind: MediaKind;
   id: number;
@@ -312,6 +321,8 @@ export interface MediaItem {
 
 /** What actually gets handed to VLC. */
 export interface PlayTarget {
+  alternate?:string;
+  extra?:boolean;
   queue?: import('../lib/library').QueueItem[];
   type: PlayableType;
   id: number;

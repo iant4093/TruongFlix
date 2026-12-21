@@ -29,7 +29,7 @@ export default function DesktopLibrary({ children }: { children: ReactNode }) {
   if (!profile) return <>{children}</>;
   return (
     <LibraryProvider
-      key={profile.id + profile.maturity}
+      key={profile.id + profile.maturity + (profile.video_access ?? '')}
       profile={profile.id}
       admin={isAdmin(profile)}
       client={client}

@@ -152,6 +152,7 @@ export default function App() {
         }
       })
       .then(async () => {
+        void import('./services/maintenance').then(m=>m.startMaintenance()).catch(e=>console.warn('Cannot start server tasks',e));
         void autoPurgeTrash().catch((e) => console.warn('[trash] auto-purge failed', e));
         void import('./services/playlistImport').then((m) => m.initPlaylistImports()).catch((e) => console.warn('[playlist imports]', e));
         void initTorrentService()

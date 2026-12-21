@@ -1,3 +1,5 @@
+import {playbackDetails} from './mediainfo';
+import { permitsVideo,filterVideoLibrary } from '../lib/videoAccess';
 import { libraryClient } from './library';
 import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
@@ -120,10 +122,11 @@ const waitLabel = (ms: number) => {
  * started one may control it. Offline viewings play a saved copy, so only they don't count
  * toward `MAX_REMOTE_STREAMS`.
  */
+type StreamSummary={extra?:boolean;device:string;title:string;duration:number;progress?:number};
 type SessionKind = 'play' | 'download' | 'offline';
 const sessions = new Map<
   string,
-  { session: string; profile: number; type: 'movie' | 'episode' | 'live'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
+  { summary?:StreamSummary;session: string; profile: number; type: 'movie' | 'episode' | 'live'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
 type CheckStream = (claim?: 'conversion' | 'started') => void;
@@ -312,7 +315,7 @@ function mimeFor(path: string) {
 const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 function samePermissions(before: Profile, after: Profile | undefined) {
-  return before.pin === after?.pin && before.maturity === after?.maturity && before.daily_limit === after?.daily_limit
+  return before.video_access===after?.video_access && before.role===after?.role && before.pin === after?.pin && before.maturity === after?.maturity && before.daily_limit === after?.daily_limit
     && before.bedtime === after?.bedtime && before.wake_time === after?.wake_time;
 }
 
@@ -350,7 +353,7 @@ function profileFor(caller: Caller, id: unknown, unlock: unknown, missingStatus 
 }
 
 async function libraryFor(profile: Profile, scope?: db.LibraryScope) {
-  const { movies, series, episodes } = await db.loadLibrary(profile.id, scope);
+  const { movies, series, episodes } = filterVideoLibrary(await db.loadLibrary(profile.id, scope),profile);
   const bySeries = groupEpisodes(episodes);
   const items = buildItems(movies, series, bySeries, useLibraryStore.getState().incompleteFiles).filter((i) => allowedForMaturity(i, profile.maturity));
   return { movies, episodes, bySeries, items };
@@ -390,7 +393,7 @@ async function mediaIdentity(type: 'movie' | 'episode', id: number) {
 }
 
 function allowsMedia(profile: Profile, media: MediaIdentity) {
-  return allowedForMaturity({ certification: media.certification || null } as MediaItem, profile.maturity);
+  return permitsVideo(profile,media.file_path) && allowedForMaturity({ certification: media.certification || null } as MediaItem, profile.maturity);
 }
 
 async function mediaVersion(media: MediaIdentity) {
@@ -424,6 +427,22 @@ async function assertMedia(media: MediaIdentity, version: unknown, file: unknown
 function ownedStream(token: unknown, caller: Caller) {
   const entry = sessions.get(String(token ?? ''));
   return entry && entry.session === caller.session ? entry : null;
+}
+
+export function serverActivity(){
+ const state=useLibraryStore.getState();
+ if(state.profileGate||state.activeProfile?.role!=='admin'||state.activeProfile.maturity!=='all')return [];
+ return [...sessions.entries()].flatMap(([token,s])=>{
+  if(!s.summary)return [];
+  const info=s.summary;
+  return [{profile:state.profiles.find(p=>p.id===s.profile)?.name,device:info.device,title:info.title,kind:s.kind,
+    converted:s.convert,progress:info.progress??(info.duration?(s.lastTime??0)/info.duration:0),
+    stop:()=>{
+     const current=useLibraryStore.getState();
+     if(current.activeProfile?.role==='admin'&&current.activeProfile.maturity==='all'&&!current.profileGate&&sessions.get(token)===s)stopStream(token)
+    }
+  }]
+ });
 }
 
 const preparingNext = new Map<string, AbortController>();
@@ -482,7 +501,7 @@ function nextAirLabel(i: MediaItem): string | null {
 
 function lite(i: MediaItem, extra: Partial<RemoteItem> = {}): RemoteItem {
   return {
-    key: i.key,
+    key: i.key, lastWatchedAt:i.lastWatchedAt,metadata:i.metadata,libraries:i.libraries,
     tmdbId: i.tmdbId,
     kind: i.kind,
     title: i.title,
@@ -609,7 +628,9 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   }));
   const cast = item.cast.filter((c) => !c.job);
   const crew = item.cast.filter((c) => c.job === 'Director' || c.job === 'Creator');
-  const candidates = useLibraryStore.getState().allItems.filter((candidate) => allowedForMaturity(candidate, profile.maturity));
+  const candidates = profile.video_access || useLibraryStore.getState().activeProfile?.video_access
+    ? (await libraryFor(profile)).items
+    : useLibraryStore.getState().allItems.filter((candidate) => allowedForMaturity(candidate, profile.maturity));
   const related = (candidate: MediaItem) => lite(candidate, { myList: false, watched: false });
   const parts = item.kind === 'movie' && item.collectionId ? candidates.filter((i) => i.kind === 'movie' && i.collectionId === item.collectionId) : [];
   const ratings: Record<number, number> = {};
@@ -637,6 +658,7 @@ function channelTag(channels: number | null): string | null {
 }
 
 interface PlayOptions {
+  alternate?:string;
   forceConversion?: boolean;
   start?: number;
   aid?: number;
@@ -689,13 +711,16 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const releaseSource = holdSource(row.file_path);
   if (!partial && !(await ensureReachable(row.file_path, true))) throw new ApiError(503, 'The PC couldn’t reconnect to the network folder.');
   check();
-  const source = partial ? await resolvePlayablePathOrStream(row.file_path) : row.file_path;
+  const alternate=opts.alternate?await (await import('./companions')).companion(row.file_path,opts.alternate):undefined;
+  const extra=!!alternate&&!alternate.optimized;
+  if(extra&&profile.maturity!=='all')throw new ApiError(403,'Extra unavailable');
+  const source = alternate?alternate.path:partial ? await resolvePlayablePathOrStream(row.file_path) : row.file_path;
   const probe = await probeStream(source).catch(() => null);
   const defaultAudio = probe?.audio.find((a) => a.selected) ?? probe?.audio.find((a) => a.default) ?? probe?.audio[0] ?? null;
   const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : (defaultAudio?.id ?? null);
 
   const registeredId = 2147483647;
-  const savedPath = await db.getSelectedSubtitlePath(type, id).catch(() => null);
+  const savedPath = extra?null:await db.getSelectedSubtitlePath(type, id).catch(() => null);
   const matching = savedPath ? probe?.subs.find((sub) => sub.external_filename === savedPath) : undefined;
   const registered = savedPath && !matching
     && (await invoke<boolean[]>('check_paths', { paths: [savedPath] }).catch(() => []))?.[0] ? savedPath : null;
@@ -719,11 +744,12 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
   const defaultAid = defaultAudio?.id ?? null;
   // Direct-play metadata may be stale or omit the transfer function entirely.
-  const forceConvert = partial || opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
+  const forceConvert = extra||partial || opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
   const needsConversion = forceConvert || chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
-  const choices = qualityChoices(row, needsConversion, opts.formats);
+  const playbackRow=alternate?{...row,file_path:source,file_size:null,hdr_format:null,segments:null,media_info:extra?null:JSON.stringify({duration:probe?.duration,width:probe?.width,height:probe?.height,video_codec:'h264',audio:[{codec:'aac',default:true}],subs:[]})}:row;
+  const choices = qualityChoices(playbackRow, needsConversion, opts.formats);
   const quality = resolveQuality(opts.quality, choices);
-  const plan = planStream(row, 'browser', {
+  const plan = planStream(playbackRow, 'browser', {
     formats: opts.formats,
     forceConvert,
     aid: chosenAid,
@@ -754,7 +780,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     releaseStream(token);
     throw e;
   }
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play', convert, mediaVersion: version, releaseSource, operation: opts.operation });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play',summary:{extra,device:caller.device,title:alternate?.label??row.title,duration:probe?.duration||durationOf(row)}, convert, mediaVersion: version, releaseSource, operation: opts.operation });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
@@ -775,7 +801,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   if (registered) subTracks.push({ id: registeredId, label: 'Downloaded subtitle', detail: 'Downloaded', selected: chosenSid === registeredId });
 
   const chapters = probe?.chapters?.length ? probe.chapters : (parseMediaInfo(row.media_info)?.chapters ?? []);
-  const segments = parseSegments(row.segments).map(({ kind, start: s, end }) => ({ kind, start: s, end }));
+  const segments = parseSegments(extra?null:row.segments).map(({ kind, start: s, end }) => ({ kind, start: s, end }));
   const duration = probe?.duration || durationOf(row);
   let keepEpisodes = false;
   if (type === 'episode' && settings.remote_downloads && profile.maturity === 'all') {
@@ -787,22 +813,24 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   return {
     token,
     mediaVersion: version,
+    details:{...playbackDetails(playbackRow,convert?'Converted · HLS':'Direct play',!convert?'':extra?'Bonus video compatibility':partial?'Download in progress':chosenSid?'Rendered subtitles':chosenAid!==defaultAid?'Alternate audio':probe?.colour==='hdr'||probe?.colour==='dolbyvision'?'HDR conversion':opts.forceConversion?'Device requested conversion':!choices.asIs?'Unsupported source format':'Selected quality'),
+      'Selected audio':audioTracks.find(t=>t.selected)?.label??'Default','Selected subtitles':subTracks.find(t=>t.selected)?.label??'Off'},
     url: url.path,
     offset: url.offset,
     duration,
     keepEpisodes, askAfter: settings.still_watching_after,
     mode: plan.format === 'direct' ? 'direct' : 'hls',
-    title: titleText,
-    subtitle,
+    title:extra?alternate!.label:titleText,
+    subtitle:extra?null:subtitle,
     start: resume,
-    next,
+    next:extra?null:next,
     aid: chosenAid,
     sid: chosenSid,
     audioTracks,
     subTracks,
     chapters,
     segments,
-    stinger,
+    stinger:extra?null:stinger,
     subStyle,
     quality,
     qualities: qualityOptions(row, choices),
@@ -875,7 +903,7 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
     throw e;
   }
   const convert = options.format !== 'direct';
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'download', convert, operation, releaseSource });
+  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'download',summary:{device:caller.device,title:row.title,duration:durationOf(row)}, convert, operation, releaseSource });
   const duration = durationOf(row);
   const { title: titleText, subtitle, stinger, itemKey } = describe(row, type, items, bySeries);
   return {
@@ -909,6 +937,7 @@ async function downloadProgress(caller: Caller, token: unknown): Promise<RemoteD
   if (st.state !== 'converting') s.conversionDone = true;
   // Encoder errors can mention files on the PC; browsers get a plain message.
   const diskError = 'The PC doesn’t have enough free disk space to convert this download. Try a lower quality or free up space.';
+  if(s.summary)s.summary.progress=st.progress;
   return { state: st.state, progress: st.progress, error: st.state === 'failed' ? (st.error === diskError ? diskError : 'The PC couldn’t convert this video. Try another quality.') : null };
 }
 
@@ -982,7 +1011,7 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   // saving it undid whatever happened since (finishing the film on the PC un-finished it).
   const sameTitle = !!stream && stream.profile === profile.id && stream.type === type && stream.id === id;
   const still = sameTitle && stream!.lastTime != null && Math.abs(time - stream!.lastTime) < 1;
-  if (!still && !(localPlayback && body.unchanged === true)) {
+  if (!stream?.summary?.extra&&!still && !(localPlayback && body.unchanged === true)) {
     const outcome = await db.recordProgress(type, id, time, duration, profile.id, at);
     if (outcome !== 'ignored' && useLibraryStore.getState().activeProfile?.id === profile.id) {
       useLibraryStore.getState().patchProgress(type, id, time, duration, undefined, at);
@@ -1343,12 +1372,12 @@ export async function route(caller: Caller, method: string, path: string, query:
   }
   if (method === 'GET' && path === '/profiles') {
     const generation = await db.recoveryGeneration();
-    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.pin && !x.daily_limit && !x.bedtime, generation }));
+    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.video_access&&!x.pin && !x.daily_limit && !x.bedtime, generation }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);
   if (method === 'GET' && path === '/profile/access') {
     const profile = p(403);
-    return { maturity: profile.maturity, offlineAllowed: !profile.pin && !profile.daily_limit && !profile.bedtime };
+    return { maturity: profile.maturity, offlineAllowed: !profile.video_access&&!profile.pin && !profile.daily_limit && !profile.bedtime };
   }
   if (method === 'GET' && path === '/scores') {
     const profile = p(403);
@@ -1357,7 +1386,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     if ((kind !== 'movie' && kind !== 'tv') || !Number.isSafeInteger(id) || id < 1 || id > 2147483647)
       throw new ApiError(400, 'Invalid title');
     rateLimit(caller, 'scores', 40, 60_000);
-    if (profile.maturity !== 'all') {
+    if (profile.maturity !== 'all'||profile.video_access) {
       const local = /^(movie|tv)-(\d+)$/.exec(query.item);
       if (!local || local[1] !== kind) throw new ApiError(404, 'Not found');
       const { items } = await libraryFor(profile, { type: kind, id: Number(local[2]) });
@@ -1378,6 +1407,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     auth();
     rateLimit(caller, 'library-tools', 120, 60000);
     const client = libraryClient(auth, () => libraryFor(auth()));
+    if(method==='POST'&&path==='/shelves/files')return client.files!(String(body.item),body.height as 480|720|undefined);
     if (method === 'GET' && path === '/shelves') return client.read(query.since ?? '');
     if (method === 'GET' && path === '/shelves/index') return client.index();
     if (method === 'GET' && path === '/shelves/artwork') return client.artwork(query.item);
@@ -1392,6 +1422,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     const profile = p();
     const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
     return withStreamSlot(caller, profile, 'play', operation, (check, holdSource) => play(caller, profile, body.type === 'episode' ? 'episode' : 'movie', Number(body.id), {
+      alternate:typeof body.alternate==='string'?body.alternate:undefined,
       start: body.start != null ? Number(body.start) : undefined,
       aid: body.aid != null ? Number(body.aid) : undefined,
       sid: body.sid != null ? Number(body.sid) : undefined,

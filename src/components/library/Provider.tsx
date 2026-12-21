@@ -1,3 +1,4 @@
+import { appendQueue, replaceQueue, useVideoQueue } from '../../lib/videoQueue';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { empty, type LibraryClient, type Preferences, type Mutation, type QueueItem } from '../../lib/library';
 import { errorMessage } from '../../lib/errors';
@@ -21,6 +22,33 @@ export const LibraryContext = createContext<Library | null>(null);
 export const useLibrary = () => useContext(LibraryContext);
 
 export function LibraryProvider({ children, ...access }: Access & { children: ReactNode }) {
+  const [notice, notify] = useState('');
+  useEffect(() => {
+    let live = true;
+    const owner = access.profile;
+    if (useVideoQueue.getState().owner !== owner) replaceQueue(owner, []);
+    const add = async (event: Event) => {
+      const { key, front } = (event as CustomEvent).detail;
+      try {
+        const tracks = await access.client.queue({ keys: [key] });
+        if (!live) return;
+        if (!tracks.length) throw Error('This file is unavailable.');
+        appendQueue(owner, tracks, front);
+        notify((front ? 'Playing next · ' : 'Added to queue · ') + tracks[0].label);
+      } catch (e) {
+        if (live) notify(errorMessage(e));
+      }
+    };
+    window.addEventListener('tf-queue', add);
+    return () => {
+      live = false;
+      window.removeEventListener('tf-queue', add);
+    };
+  }, [access.profile, access.client]);
+  useEffect(() => {
+    const t = setTimeout(() => notify(''), 3000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [prefs, set] = useState(empty);
   const [issue, failed] = useState('');
   const revision = useRef('');
@@ -77,6 +105,16 @@ export function LibraryProvider({ children, ...access }: Access & { children: Re
   return (
     <LibraryContext.Provider value={{ ...access, prefs, save, ready: !!prefs.revision }}>
       {children}
+      {notice &&
+        createPortal(
+          <div
+            role="status"
+            className="pointer-events-none fixed bottom-8 left-1/2 z-[200] -translate-x-1/2 rounded-lg bg-nf-menu px-5 py-3 text-white shadow-modal"
+          >
+            {notice}
+          </div>,
+          document.body
+        )}
       {issue && (
         <button
           type="button"

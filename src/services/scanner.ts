@@ -434,6 +434,7 @@ export async function runScan(opts: ScanOptions = {}) {
         await writeMatch(async () => {
           if (scanMatchVersion !== matchVersion || manualMatches) return;
           await match.save();
+          if(match.kind==='tv'&&!index.has(file.file_path)&&index.size)void import('./maintenance').then(m=>m.announce('episode','Episode added · '+file.file_path.split(/[\\\\/]/).at(-1)));
           // A moved file may now read as the other kind. Move its personal state with it.
           const known = was ?? index.get(file.file_path);
           if (known && (match.kind === 'movie') !== (known.type === 'movie') && (await settleKind(file.file_path, known))) kindChanged = true;

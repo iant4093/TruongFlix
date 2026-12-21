@@ -178,3 +178,16 @@ export function describeStreams(info: MediaInfo): { video: string; audio: string
 export function formatSize(bytes: number | null | undefined): string {
   return bytes ? formatBytes(bytes) : '';
 }
+
+export function playbackDetails(row:{media_info:string|null;file_size:number|null;video_codec:string|null;resolution:string|null;audio_codec:string|null}|undefined,mode:string,reason=''){
+ const info=parseMediaInfo(row?.media_info);
+ const data=info&&!info.error?describeStreams(info):undefined;
+ const bytes=info?.size??row?.file_size;
+ return {
+   Playback:mode,Reason:reason,
+   Video:data?.video??[row?.resolution,row?.video_codec].filter(Boolean).join(' · '),
+   'Source bitrate':bytes&&info?.duration?(8*bytes/info.duration/1e6).toFixed(1)+' Mbps average':'',
+   Audio:data?.audio.join(' / ')||row?.audio_codec||'',
+   Subtitles:info?.subs?.map(s=>s.lang||s.title||s.codec).filter(Boolean).join(', ')||'',
+ };
+}

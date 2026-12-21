@@ -14,6 +14,10 @@ export interface RemoteProfile {
 }
 
 export interface RemoteItem {
+  lastWatchedAt?:string|null;
+  episodeRef?:number;
+  metadata?:import('../lib/library').Edits;
+  libraries?:string[];
   tmdbId?: number | null;
   key: string;
   kind: 'movie' | 'tv';
@@ -68,6 +72,8 @@ export interface RemoteLibrary {
 }
 
 export interface RemotePlayable {
+  alternate?:string;
+  extra?:boolean;
   queue?: import('../lib/library').QueueItem[];
   sourceQuality?: import('../lib/following').Quality;
   streak?: number;
@@ -187,6 +193,7 @@ export interface RemoteQualities {
 }
 
 export interface RemoteStream {
+  details?: Record<string,string>;
   keepEpisodes?: boolean;
   askAfter?: number;
   token: string;

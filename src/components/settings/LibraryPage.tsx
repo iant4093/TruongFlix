@@ -1,3 +1,5 @@
+import Tasks from './Tasks';
+import {Libraries} from './ServerTools';
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
@@ -61,6 +63,8 @@ export default function LibraryPage() {
         </Block>
       </Group>
 
+      <Libraries/>
+      <Tasks/>
       <NetworkShares />
 
       <Group title="Scanning">

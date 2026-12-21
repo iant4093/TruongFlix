@@ -68,6 +68,8 @@ export function FilterDialog({
       video: distinct(items.map((i) => i.facts?.video)),
       audio: distinct(items.flatMap((i) => i.facts?.audio ?? [])),
       subtitles: distinct(items.flatMap((i) => i.facts?.subtitles ?? [])),
+      library: distinct(items.flatMap((i) => i.facts?.library ?? [])),
+      tag: distinct(items.flatMap((i) => i.facts?.tags ?? [])),
       studio: distinct(items.flatMap((i) => i.facts?.studios ?? [])),
       location: distinct(items.flatMap((i) => i.facts?.locations ?? [])),
       person: distinct(items.flatMap((i) => i.facts?.people ?? [])),
@@ -196,6 +198,8 @@ export function FilterDialog({
               {picker('video', 'Video codec')}
               {picker('audio', 'Audio language')}
               {picker('subtitles', 'Subtitle language')}
+              {picker('library', 'Library')}
+              {picker('tag', 'Tag')}
               {picker('studio', 'Studio')}
               {picker('location', 'Storage folder')}
               {picker('person', 'Actor')}

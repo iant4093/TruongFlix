@@ -66,6 +66,7 @@ export function rateLimit(caller: Caller, kind: string, max: number, windowMs: n
 function authorize(profile: Profile, itemKey?: string | null) {
   const { activeProfile: pc, playerSession: session, items } = useLibraryStore.getState();
   if (!pc || (pc.id !== profile.id && pc.pin)) throw new ApiError(403, OTHER_PROFILE);
+  if(pc.id!==profile.id&&profile.video_access&&session?.target.type!=='live')throw new ApiError(403,OTHER_PROFILE);
   if (pc.id === profile.id || profile.maturity === 'all') return;
   // Live TV and casts carry no rating this can check: only unrestricted profiles see those.
   const key = itemKey ?? (session?.target.type !== 'live' ? session?.itemKey : null);

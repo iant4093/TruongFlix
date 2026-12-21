@@ -28,8 +28,8 @@ export type Group = {
   missing?: CollectionPart[];
   art?: string | null;
 };
-export function groupsFor(items: Entry[], lists: List[], franchises: Franchise[]) {
-  const index = indexEntries(items);
+export function groupsFor(items: Entry[], lists: List[], franchises: Franchise[], clips: Entry[] = []) {
+  const index = indexEntries([...items, ...clips]);
   const groups: Group[] = lists.map((list) => {
     const contents = members(list, items, index);
     return {

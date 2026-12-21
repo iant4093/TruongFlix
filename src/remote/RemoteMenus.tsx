@@ -1,3 +1,5 @@
+import {requestQueue} from '../lib/videoQueue';
+import {ListEnd,ListStart} from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Bookmark, BookmarkMinus, Clapperboard, Eye, EyeOff, Info, ListPlus, Play, RotateCcw } from 'lucide-react';
 import { Membership } from '../components/library/Actions';
@@ -133,6 +135,8 @@ export function CardMenus({ children, who, saved, library, play, onListChange, o
       open && { label: 'More info', icon: Info, onSelect: open },
       saved && !!title.id && { label: 'Watch trailer', icon: Clapperboard, onSelect: () => watch(title) },
       (local || saved) && { label: added ? 'Remove from My List' : 'Add to My List', icon: added ? BookmarkMinus : Bookmark, onSelect: toggle },
+      local && lib?.ready && { label:'Play next',icon:ListStart,onSelect:()=>requestQueue(local,true) },
+      local && lib?.ready && { label:'Add to queue',icon:ListEnd,onSelect:()=>requestQueue(local,false) },
       local && lib?.ready && { label: 'Add to collection', icon: ListPlus, onSelect: () => choose(local) },
       local?.kind === 'movie' && watchAction('movie', Number(local.key.split('-')[1]), !!local.watched),
       'divider', copyText(item.title),

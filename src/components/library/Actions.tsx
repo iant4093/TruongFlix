@@ -1,3 +1,7 @@
+import { ListStart, ListEnd, EyeOff, RotateCcw, PenLine } from 'lucide-react';
+import { requestQueue } from '../../lib/videoQueue';
+import Versions from './Versions';
+import Metadata from './Metadata';
 import Field from './Field';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Check, Ellipsis, Heart, Images, ListPlus, Plus, Shuffle } from 'lucide-react';
@@ -251,7 +255,11 @@ export function TitleActions({
   children?: ReactNode;
 }) {
   const lib = useLibrary();
-  const [panel, set] = useState<'list' | 'art' | 'shuffle'>();
+  const [panel, set] = useState<'versions' | 'list' | 'art' | 'shuffle' | 'metadata' | 'reset' | 'hide'>();
+  const { run, busy, issue } = useTask();
+  const dismissed = lib?.prefs.settings.dismissed ?? [];
+  const key = identity(item);
+  const hidden = dismissed.includes(key);
   const close = () => set(undefined);
   if (!lib?.ready && !children) return null;
   return (
@@ -263,6 +271,34 @@ export function TitleActions({
               <ListPlus size={16} />
               Add to collection
             </button>
+            <button role="menuitem" className={titleMenuItem} onClick={() => requestQueue(item, true)}>
+              <ListStart size={16} />
+              Play next
+            </button>
+            <button role="menuitem" className={titleMenuItem} onClick={() => requestQueue(item)}>
+              <ListEnd size={16} />
+              Add to queue
+            </button>
+            <button role="menuitem" className={titleMenuItem} onClick={() => set('hide')}>
+              <EyeOff size={16} />
+              {hidden ? 'Restore to' : 'Hide from'} Continue Watching
+            </button>
+            <button role="menuitem" className={titleMenuItem} onClick={() => set('reset')}>
+              <RotateCcw size={16} />
+              Reset progress
+            </button>
+            {lib.client.files && (
+              <button role="menuitem" className={titleMenuItem} onClick={() => set('versions')}>
+                <ListPlus size={16} />
+                Extras and versions
+              </button>
+            )}
+            {lib.admin && (
+              <button role="menuitem" className={titleMenuItem} onClick={() => set('metadata')}>
+                <PenLine size={16} />
+                Edit metadata
+              </button>
+            )}
             {item.kind === 'tv' && (
               <button role="menuitem" className={titleMenuItem} onClick={() => set('shuffle')}>
                 <Shuffle size={16} />
@@ -280,6 +316,49 @@ export function TitleActions({
         )}
         {children}
       </TitleMenu>
+      {panel === 'versions' && <Versions item={item} close={close} />}
+      {panel === 'metadata' && <Metadata items={[item]} close={close} />}
+      {(panel === 'reset' || panel === 'hide') && lib && (
+        <Panel
+          title={panel === 'reset' ? 'Reset progress?' : 'Continue Watching'}
+          close={close}
+          footer={
+            <>
+              <button className="nf-btn-ghost" onClick={close}>
+                Cancel
+              </button>
+              <button
+                className="nf-btn-play"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    if (panel === 'reset') await lib.save({ action: 'reset', key });
+                    else
+                      await lib.save({
+                        action: 'settings',
+                        settings: {
+                          ...lib.prefs.settings,
+                          dismissed: hidden ? dismissed.filter((k) => k !== key) : [...dismissed, key],
+                        },
+                      });
+                    close();
+                  })
+                }
+              >
+                {panel === 'reset' ? 'Reset' : hidden ? 'Restore' : 'Hide'}
+              </button>
+            </>
+          }
+        >
+          <h4 className="mb-2 font-semibold">{item.title}</h4>
+          {panel === 'reset'
+            ? 'Clear unfinished playback positions for this profile? Completed titles and watch history will stay intact.'
+            : hidden
+              ? 'Show this title when it has something to resume.'
+              : 'Hide this title for this profile and keep your progress. Restore it in Customize Library.'}
+          {issue}
+        </Panel>
+      )}
       {panel === 'list' && <Membership item={item} close={close} />}
       {panel === 'art' && <ArtworkPicker item={item} close={close} />}
       {panel === 'shuffle' && <ShuffleShow item={item} season={season} close={close} />}
