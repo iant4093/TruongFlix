@@ -234,3 +234,27 @@ it('rotates browser picks and their explanations locally without sending impress
     vi.useRealTimers();
   }
 });
+
+it('fills a remote rating search past three empty pages and keeps the active minimum', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const pages: number[] = [];
+  const hit = { id: 900, kind: 'movie', title: 'High Water', genres: [], year: 2026, voteAverage: 9 };
+  vi.mocked(api).mockImplementation(async path => {
+    if (!path.startsWith('/catalog?')) return { job: null, transfers: [] };
+    const query = new URLSearchParams(path.split('?')[1]);
+    if (query.get('rating') !== '9') return { items: [], pages: 1 };
+    const page = Number(query.get('page'));
+    pages.push(page);
+    return { items: page === 4 ? [hit, hit] : [], pages: 4 };
+  });
+  render(<RemoteCatalog who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()} />);
+  for (const name of ['Explore', 'Filters', '9+', 'Apply filters']) {
+    fireEvent.click(await screen.findByRole('button', { name }));
+  }
+  await screen.findByRole('button', { name: 'High Water' });
+  expect(pages).toEqual([1, 2, 3, 4]);
+  expect(screen.getByText('End of results · 1 title')).toBeTruthy();
+});

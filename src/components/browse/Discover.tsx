@@ -4,9 +4,9 @@ import { ListSections } from '../common/Following';
 import { localFollowing, asSearch } from '../../services/automation';
 import type { TorrentMode } from '../../types/media';
 import { titleMatches } from '../../lib/titleMatches';
-import { useRatingPages } from '../../hooks/useRatingPages';
+import TitlePager from './TitlePager';
 import { useScoreFilter } from '../../hooks/usePublicScores';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Bookmark, Film, RefreshCw } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -147,10 +147,12 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const { savedTitles, isSaved, saving, savedError, toggleSave } = useMyList(profileId, savedRetry);
   const [selected, setSelected] = useState<(BrowseEntry & { quick?: TorrentMode }) | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
-  const sentinel = useRef<HTMLDivElement>(null);
   const canDiscover = !!settings.tmdb_api_key;
+  const [score, setScore] = useSectionState('criticFilter', '');
+  const scoring = settings.public_scores && view === 'explore' && !!score;
+  const ratingFilter = view === 'explore' && (scoring || !!filters.rating);
   const feed = useCatalogFeed(kind, list, collection ? '' : query, settings.tmdb_api_key, profileId, !collection && !home,
-    view === 'explore' && Object.keys(filters).length ? filters : undefined);
+    view === 'explore' && Object.keys(filters).length ? filters : undefined, ratingFilter);
   const location = useCategoryLocation();
   const discovery = useDiscovery(kind, home && canDiscover, savedTitles ?? (savedError ? EMPTY : null), !!location[0]);
   const category = useRowCategory('browse', !canDiscover ? [] : discovery.loading ? null : discovery.rows, location, !!selected || sourceOpen, row => row.key);
@@ -160,9 +162,6 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   // provider has no art. For Explore, skip unfinished catalogue entries.
   const explore = useMemo(() => searching ? feed.items : feed.items.filter(item =>
     (item.poster || item.backdrop) && item.title.trim() && item.title !== 'Untitled' && item.year), [feed.items, searching]);
-  const [score, setScore] = useSectionState('criticFilter', '');
-  const scoring = settings.public_scores && view === 'explore' && !!score;
-  const ratingFilter = view === 'explore' && (scoring || !!filters.rating);
   const { matches: scored, checking, missing, checked } = useScoreFilter(explore, scoring ? score : '', ownedByTmdb, feed.stale || !!selected || sourceOpen);
   const [expandedSearch, expandSearch] = useState('');
   const ranked = view === 'explore' && searching && !feed.stale ? titleMatches(query, scored) : null;
@@ -182,28 +181,24 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   // positive answers would leave the grid sparse. The same four lanes
   // resume outstanding lookups first.
   const pendingRatings = scoring ? explore.length - checked : 0;
-  const moreRatings = useRatingPages(ratingFilter ? feed.scope + ':' + score : '', feed.page, scored.length,
-    !stale && !loading && !error && !selected && !sourceOpen && feed.page > 0 && feed.page < feed.pages &&
-      (!checking || (pendingRatings <= 3 && scored.length + pendingRatings < 12)),
-    feed.loadMore);
+  const pagingReady = !stale && !loading && !error && !selected && !sourceOpen &&
+    (!checking || (explore.length >= 12 && pendingRatings <= 3 && scored.length + pendingRatings < 12));
   useEffect(() => { setSelected(null); }, [kind, list, query, view]);
   useEffect(() => {
     if (!browseEntry || browseEntry.item.kind !== kind) return;
     setSelected(browseEntry);
     useLibraryStore.getState().clearBrowseEntry();
   }, [browseEntry, kind]);
-  useEffect(() => {
-    const target = sentinel.current;
-    if (collapsed || scoring || !target || typeof IntersectionObserver === 'undefined' || home || collection || loading || error || selected || sourceOpen || !feed.page || feed.page >= feed.pages) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) feed.loadMore();
-    }, { rootMargin: '0px 0px 320px 0px' });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [collapsed, scoring, home, collection, loading, error, selected, sourceOpen, feed.page, feed.pages, feed.loadMore]);
   useEffect(() => () => cancelSourceBrowser(), []);
 
   const visibleFeed = collection || canDiscover;
+  const pagingError = !!error && !home && !collection && feed.page > 0;
+  const errorNotice = visibleFeed && error && <div role="alert" className="my-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70">
+    <span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span>
+    <button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry(value => value + 1) : home ? discovery.retry : feed.retry}>
+      <RefreshCw className="h-4 w-4" />Retry
+    </button>
+  </div>;
   // Reuse the current kind's loaded billboard so tabs keep their position.
   // Opening Explore directly should never require loading recommendations.
   const discoverFeatured = !savedOnly && canDiscover ? picks.filter(item => item.backdrop).slice(0, 5) : [];
@@ -261,13 +256,13 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
         <p className="my-5 text-nf-secondary">{admin ? 'Connect TMDB under Ratings & Data in Settings to discover movies and TV shows.' : 'Ask an admin to connect the movie and TV catalog.'}</p>
         {admin && <button className="nf-btn-red" onClick={() => useLibraryStore.getState().setSettingsOpen(true, 'ratings')}>Connect TMDB</button>}
       </div>}
-      <motion.div key={view} className="tf-section">
+      <motion.div key={view} className="tf-section [overflow-anchor:none]">
         {view === 'explore' && canDiscover && <ExploreFilters searching={searching} kind={kind} filters={filters} setFilters={setFilters} list={list} setList={setList}
           score={settings.public_scores ? score : undefined} setScore={setScore} />}
         {scoring && (checking || missing > 0) && <p className="mb-4 text-sm text-nf-secondary" role="status">
           {checking ? `Checking ratings… ${checked} of ${explore.length} checked · ${scored.length} matched` : `${missing} with no available score`}
         </p>}
-        {visibleFeed && error && <div role="alert" className="mb-6 flex items-center gap-3 rounded border border-white/15 bg-white/5 p-4 text-sm text-white/70"><span>{!collection && data.length ? (feed.page ? 'Could not load more titles. ' : 'Showing cached titles. ') : ''}{error}</span><button className="nf-btn-ghost ml-auto" onClick={collection ? () => setSavedRetry((value) => value + 1) : home ? discovery.retry : feed.retry}><RefreshCw className="h-4 w-4" />Retry</button></div>}
+        {!pagingError && errorNotice}
         {firstLoad
           ? <SkeletonStatus label="Loading titles…">{home ? <div className="-mx-[4.348%]"><RowSkeleton perPage={perPage} shape="landscape" /></div> : <PosterGridSkeleton wide count={14} className={GRID} />}</SkeletonStatus>
           : home && visibleFeed ? (
@@ -305,11 +300,13 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
           onClick={() => expandSearch(collapsed ? normalizedQuery : '')}>
           {collapsed ? 'Show other results' : 'Hide other results'}
         </button>}
-        {!collapsed && !home && !collection && !loading && !error && feed.page > 0 && feed.page < feed.pages && (
-          scoring || feed.manual || !data.length || typeof IntersectionObserver === 'undefined'
-            ? <button type="button" className="nf-btn-ghost mx-auto my-6 flex" onClick={ratingFilter ? moreRatings : feed.loadMore}>{feed.manual ? 'Search more titles' : 'Show more'}</button>
-            : <div ref={sentinel} aria-hidden="true" className="h-1" />
-        )}
+        {ratingFilter && checking && !loading && !!data.length &&
+          <LoadingState inline label="Checking more ratings…" className="justify-center py-8" />}
+        {pagingError && errorNotice}
+        {!collapsed && !home && !collection && feed.page > 0 &&
+          <TitlePager key={feed.scope + ':' + score} page={feed.page} count={data.length} more={feed.page < feed.pages}
+            mode={ratingFilter ? 'ratings' : feed.manual || !data.length || typeof IntersectionObserver === 'undefined' ? 'manual' : 'auto'}
+            label={!ratingFilter && feed.manual ? 'Search more titles' : 'Show more'} ready={pagingReady} load={feed.loadMore} />}
       </motion.div>
     </section>
     </>}

@@ -137,10 +137,9 @@ it('continues past sparse Explore pages and falls back to backdrop art without l
   render(<Discover />);
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
-  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole('button', { name: 'View Title 2' })).toBeNull();
-  fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
   const card = await screen.findByRole('button', { name: 'View Title 3' });
+  expect(getCatalog).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole('button', { name: 'View Title 2' })).toBeNull();
   expect(card.querySelector('img')?.getAttribute('src')).toBe('/still.jpg');
   fireEvent.error(card.querySelector('img')!);
   expect(card.querySelector('img')?.getAttribute('src')).toBe('/poster.jpg');
@@ -176,13 +175,64 @@ it('fills category rows across pages, skips a duplicate page and releases the fi
   expect(Observer.all.some(o => o.connected)).toBe(false);
 });
 
-it('caps sparse rating searches at three pages and skips repeated lookups for unavailable scores', async () => {
+it('keeps scrolling TMDB matches and makes Show more look beyond empty and duplicate pages', async () => {
+  const pages: number[] = [];
+  vi.mocked(getCatalog).mockImplementation(async (_kind, _list, page = 1, _q, filters) => {
+    if (!filters?.rating) return { items: [title(1)], pages: 1 };
+    pages.push(page);
+    const ids = page === 1 ? Array.from({ length: 12 }, (_, i) => i + 1) :
+      page === 2 || page === 5 ? [] : page === 3 ? [12] : [page + 10];
+    return { items: ids.map(id => ({ ...title(id), voteAverage: 9 })), pages: 6 };
+  });
+  render(<Discover />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
+  fireEvent.click(screen.getByRole('button', { name: '8+' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  await screen.findByRole('button', { name: 'View Title 12' });
+  expect(pages).toEqual([1]);
+  const bottom = await sentinel();
+  act(() => { bottom.enter(); bottom.enter(); });
+  await screen.findByRole('button', { name: 'View Title 14' });
+  expect(pages).toEqual([1, 2, 3, 4]);
+  act(() => bottom.enter());
+  fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+  await screen.findByRole('button', { name: 'View Title 16' });
+  expect(pages).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+});
+
+it('continues filtered categories across low ratings and retries the same page on a failure', async () => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  let fail = true;
+  const loadPage = vi.fn(async (page: number) => {
+    if (page === 4 && fail) { fail = false; throw new Error('Offline'); }
+    return { items: [{ ...title(100 + page), voteAverage: page === 5 ? 9 : 6 }], pages: 5 };
+  });
+  const shelf = { key: 'top', title: 'Top Rated', items: Array.from({ length: 12 }, (_, i) =>
+    ({ ...title(i + 1), voteAverage: 9 })), loadPage };
+  render(<CategoryPage shelf={shelf} onBack={vi.fn()} back={{ current: null }} blocked={false}
+    renderItem={item => <span>{item.title}</span>} />);
+  await screen.findByText('Title 101');
+  fireEvent.click(screen.getByRole('button', { name: 'Minimum rating' }));
+  fireEvent.click(await screen.findByRole('option', { name: '8+ on TMDB' }));
+  const bottom = await sentinel();
+  act(() => bottom.enter());
+  await screen.findByRole('alert');
+  expect(screen.queryByText('Title 101')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText('Title 105');
+  expect(loadPage.mock.calls.flat()).toEqual([1, 2, 3, 4, 4, 5]);
+});
+
+it('bounds fruitless scans, resumes at the next page and reuses missing scores', async () => {
   const { invoke } = await import('@tauri-apps/api/core');
   const { getWikidataId } = await import('../src/services/tmdb');
   vi.mocked(getWikidataId).mockImplementation(async (_, id) => 'Q' + id);
   vi.mocked(invoke).mockImplementation(async (command, args) => command === 'public_scores' ?
-    { rt: 88, letterboxd: (args as { tmdb: number }).tmdb === 753 ? 4.1 : null } : null);
-  vi.mocked(getCatalog).mockResolvedValue({ items: [title(753), title(754)], pages: 12 });
+    { rt: 88, letterboxd: (args as { tmdb: number }).tmdb !== 754 ? 4.1 : null } : null);
+  vi.mocked(getCatalog).mockImplementation(async (_kind, _list, page = 1) =>
+    ({ items: page === 12 ? [title(755)] : [title(753), title(754)], pages: 12 }));
   render(<Discover />);
   fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
   await screen.findByRole('button', { name: 'View Title 754' });
@@ -190,16 +240,15 @@ it('caps sparse rating searches at three pages and skips repeated lookups for un
   fireEvent.click(screen.getByRole('button', { name: 'Letterboxd ≥ 4 ★' }));
   fireEvent.click(screen.getByRole('button', { name: 'Rotten Tomatoes ≥ 75%' }));
   fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
-  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(3));
+  fireEvent.click(await screen.findByRole('button', { name: 'Keep searching' }));
+  await screen.findByRole('button', { name: 'View Title 755' });
+  expect(vi.mocked(getCatalog).mock.calls.map(args => args[2])).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
   await screen.findByText('1 with no available score');
-  expect(getWikidataId).toHaveBeenCalledTimes(2);
+  expect(getWikidataId).toHaveBeenCalledTimes(3);
   fireEvent.click(screen.getByRole('button', { name: 'Remove Rotten Tomatoes ≥ 75%' }));
   expect(screen.queryByRole('button', { name: 'View Title 754' })).toBeNull();
   expect(screen.getByRole('button', { name: 'View Title 753' })).toBeTruthy();
-  expect(getCatalog).toHaveBeenCalledTimes(3);
-  fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
-  await waitFor(() => expect(getCatalog).toHaveBeenCalledTimes(6));
-  expect(getWikidataId).toHaveBeenCalledTimes(2);
+  expect(getCatalog).toHaveBeenCalledTimes(12);
   fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
   expect(screen.getByRole('button', { name: 'View Title 754' })).toBeTruthy();
 });

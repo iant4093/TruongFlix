@@ -1,4 +1,4 @@
-import { useRatingPages } from '../../hooks/useRatingPages';
+import TitlePager from './TitlePager';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import type { DiscoveryShelf } from '../../hooks/useDiscovery';
@@ -84,8 +84,6 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
       if (pending.current === job) { pending.current = undefined; setLoading(false); }
     }
   };
-  const moreRatings = useRatingPages(rating ? JSON.stringify([shelf.key, query, genre, year, rating]) : '',
-    result.page, items.length, !loading && !error && !blocked && result.more && result.page > 0, load);
   const auto = !filtered && sort === 'recommended' && emptyPages < 3 && typeof IntersectionObserver !== 'undefined';
   useEffect(() => {
     if (loading || error || blocked || !result.more) return;
@@ -121,13 +119,14 @@ export default function CategoryPage({ shelf, back, onBack, renderItem, blocked 
     {(filtered || sort !== 'recommended') && <p className="mb-4 text-sm text-nf-secondary">{items.length} of {result.items.length} loaded titles</p>}
     <PosterGrid landscape completeRows={result.more && auto && !error} items={items} itemKey={i => String(i.id)} renderItem={renderItem} />
     {!items.length && !loading && <p className="py-10 text-center text-nf-secondary">No matching titles on these pages.</p>}
-    {result.more && <div ref={sentinel} className="flex min-h-24 items-center justify-center gap-3">
-      {loading ? <LoadingState inline label="Loading titles…" /> : <>
-        {error && <p role="alert" className="text-sm text-nf-secondary">{error}</p>}
-        {(!auto || error) && <button className="nf-btn-ghost" onClick={rating && !error ? moreRatings : load}>
-          {error ? <><RefreshCw className="h-4 w-4" />Retry</> : 'Load more titles'}
-        </button>}
+    {(result.more || !!rating) && <div ref={sentinel} className="flex min-h-24 items-center justify-center gap-3">
+      {loading && <LoadingState inline label="Loading titles…" />}
+      {error && <>
+        <p role="alert" className="text-sm text-nf-secondary">{error}</p>
+        <button className="nf-btn-ghost" onClick={load}><RefreshCw className="h-4 w-4" />Retry</button>
       </>}
+      {!auto && result.page > 0 && <TitlePager mode={rating ? 'ratings' : 'manual'} more={result.more} label="Load more titles" key={JSON.stringify([shelf.key, query, genre, year, rating])}
+        page={result.page} count={items.length} ready={!loading && !error && !blocked} load={load} />}
     </div>}
   </section>;
 }

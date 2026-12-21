@@ -7,13 +7,14 @@ const cache = new Map<string, Page & { time: number }>();
 let cacheKey = '';
 const FRESH_MS = 15 * 60_000;
 /** `stale`: the items are the previous list's, kept on screen until the new one arrives. */
-interface Feed { scope: string; items: SearchResult[]; page: number; pages: number; loading: boolean; error: string; stale: boolean }
+interface Feed { scope: string; items: SearchResult[]; page: number; pages: number; loading: boolean; error: string; stale: boolean; emptyPage?: boolean }
 interface Cursor { scope: string; page: number; pages: number; pending: boolean; failedPage: number }
 
 const dedupe = (items: SearchResult[]) => [...new Map(items.map((item) => [`${item.kind}:${item.id}`, item])).values()];
 
-export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, query: string, apiKey: string, profileId: number | undefined, allowed: boolean, filters?: CatalogFilters) {
+export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, query: string, apiKey: string, profileId: number | undefined, allowed: boolean, filters?: CatalogFilters, ratingFilter = false) {
   const manual = !!(query.trim() && (filters?.genre || filters?.rating || filters?.language));
+  const skipEmpty = manual || ratingFilter;
   const filterKey = JSON.stringify(filters);
   const scope = JSON.stringify([kind, list, query.trim().toLowerCase(), profileId, allowed, filterKey]);
   const cursor = useRef<Cursor | null>(null);
@@ -32,17 +33,17 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       cache.set(key, { ...result, time: result === saved ? saved.time : Date.now() });
       if (cache.size > 30) cache.delete(cache.keys().next().value!);
       current.page = page;
-      current.pages = result.items.length || manual ? result.pages : page;
+      current.pages = result.pages;
       current.failedPage = 0;
       setFeed((f) => ({ scope, items: dedupe(page === 1 ? result.items : [...f.items, ...result.items]),
-        page, pages: current.pages, loading: false, error: '', stale: false }));
+        page, pages: current.pages, emptyPage: !result.items.length, loading: false, error: '', stale: false }));
     } catch (e) {
       if (cursor.current !== current) return;
       current.failedPage = page;
       // Never leave the previous list's titles up under an error for this one.
       setFeed((f) => ({ ...f, scope, items: f.stale ? [] : f.items, loading: false, error: errorMessage(e), stale: false }));
     } finally { if (cursor.current === current) current.pending = false; }
-  }, [kind, list, query, apiKey, scope, allowed, pageKey, filters, manual]);
+  }, [kind, list, query, apiKey, scope, allowed, pageKey, filters]);
   useEffect(() => {
     if (cacheKey !== apiKey) { cache.clear(); cacheKey = apiKey; }
     const current: Cursor = { scope, page: 0, pages: 1, pending: false, failedPage: 0 };
@@ -54,15 +55,17 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       // and the scroll position come back exactly as they were.
       let items = first.items;
       let page = 1;
-      let pages = first.items.length || manual ? first.pages : 1;
+      let pages = first.pages;
+      let emptyPage = !first.items.length;
       for (let next = cache.get(pageKey(2)); next && page < pages && Date.now() - next.time < FRESH_MS; next = cache.get(pageKey(page + 1))) {
         items = [...items, ...next.items];
         page += 1;
-        pages = next.items.length || manual ? next.pages : page;
+        pages = next.pages;
+        emptyPage = !next.items.length;
       }
       current.page = page;
       current.pages = pages;
-      setFeed({ scope, items: dedupe(items), page, pages, loading: false, error: '', stale: false });
+      setFeed({ scope, items: dedupe(items), page, pages, emptyPage, loading: false, error: '', stale: false });
       return () => { if (cursor.current === current) cursor.current = null; };
     }
     // Keep the previous titles visible (marked stale) until this list arrives, unless a cached copy can show now.
@@ -71,13 +74,16 @@ export default function useCatalogFeed(kind: 'movie' | 'tv', list: CatalogList, 
       : { scope, items: enabled ? f.items : [], page: 0, pages: 1, loading: enabled, error: '', stale: enabled && f.items.length > 0 });
     const timer = window.setTimeout(() => void load(1), query.trim() ? 300 : 0);
     return () => { clearTimeout(timer); if (cursor.current === current) cursor.current = null; };
-  }, [load, scope, apiKey, manual]);
+  }, [load, scope, apiKey, pageKey, allowed]);
   const loadMore = useCallback(() => {
     const current = cursor.current;
-    if (current && current.scope === scope && current.page > 0 && current.page < current.pages && !current.failedPage) void load(current.page + 1);
-  }, [load, scope]);
+    if (!current || current.scope !== scope || current.page !== feed.page || current.failedPage) return;
+    if ((skipEmpty || !feed.emptyPage) && current.page > 0 && current.page < current.pages) void load(current.page + 1);
+  }, [load, scope, feed.page, feed.emptyPage, skipEmpty]);
   const retry = useCallback(() => { const current = cursor.current; if (current?.failedPage) void load(current.failedPage, true); }, [load]);
   // Before the effect for a new scope runs, show the previous titles as stale rather than an empty grid.
   const view: Feed = feed.scope === scope ? feed : { ...feed, scope, page: 0, pages: 1, loading: true, error: '', stale: feed.items.length > 0 };
-  return { ...view, manual, loadMore, retry };
+  // Changing a local score filter must not reset the cursor or discard an
+  // in-flight request. Only unfiltered feeds treat an empty page as the end.
+  return { ...view, pages: view.emptyPage && !skipEmpty ? view.page : view.pages, manual, loadMore, retry };
 }

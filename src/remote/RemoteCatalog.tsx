@@ -1,4 +1,4 @@
-import { useRatingPages } from '../hooks/useRatingPages';
+import TitlePager from '../components/browse/TitlePager';
 import { CheckNotice } from '../components/common/AutoChecks';
 import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
 import { SuggestionVisibility, useHomeObserver, useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
@@ -82,9 +82,6 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const profileFeed = !!saved;
   const scope = homeScope(who.id, kind, who.profile?.generation);
   const filterScope = JSON.stringify([scope, list, source, query, filters]);
-  const moreRatings = useRatingPages(filters.rating && !discover && !personal ? filterScope : '', page,
-    result?.items.length ?? 0, !initial && !selected && !loading && !error && result?.scope === filterScope &&
-      result.page === page && page < result.pages, () => setPage(page + 1));
   const observe = useHomeObserver(discover && !selected && !initial && ranked.length ? scope : null);
   const first = discover ? result?.items[0] as Card | undefined : undefined;
   const featured = useMemo(() => {
@@ -146,9 +143,10 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
         .then(data => {
           if (signal.aborted) return;
           setResult(prev => {
-            if (!prev || page === 1) return { ...data, page, scope: filterScope };
-            const ids = new Set(prev.items.map(i => i.id));
-            return { ...data, page, scope: filterScope, items: [...prev.items, ...data.items.filter(i => !ids.has(i.id))] };
+            const previous = page > 1 && prev?.scope === filterScope ? prev.items : [];
+            const ids = new Set(previous.map(i => i.id));
+            const additions = data.items.filter(i => !ids.has(i.id) && ids.add(i.id));
+            return { ...data, page, scope: filterScope, items: [...previous, ...additions] };
           });
         }).catch(e => { if (!signal.aborted) { fail(errorMessage(e)); onAuthError(e); } })
         .finally(() => { if (!signal.aborted) setLoading(false); });
@@ -189,6 +187,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const decisions = { saved, onListChange, startStream, who, refreshJobs, onAuthError };
   if (initial) return selected ? <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close}
     open={open} library={byId} status={status} statusError={statusError} {...decisions} /> : null;
+  const retryPage = error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>;
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
   return <section className="pb-6">
@@ -230,7 +229,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     </div>}
     {(!!query || list === 'discover') && <ExploreFilters key={kind} kind={kind} searching={!!query}
       filters={filters} setFilters={filter} list={source} setList={setSource} setScore={() => {}} />}
-    {error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>}
+    {page === 1 && retryPage}
     </div>
     {discover && continuing.length > 0 && <Row scope={'discover-' + kind} row={{ title: 'Continue Watching', items: continuing }} open={open} />}
     {shelves && ranked.length > 0 && ranked.map(row =>
@@ -255,7 +254,10 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     {personal && (ratings?.error ? <button className="nf-btn-ghost" onClick={ratings.retry}>Retry loading ratings</button> :
       !rated?.length && <p className="text-white/60">{rated ? 'Discover learns from what you watch. Any ratings you add will appear here.' : 'Loading ratings…'}</p>)}
     {!personal && !loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
-    {!shelves && !loading && !error && result && page < result.pages && <button className={chip(false)} onClick={moreRatings}>Show more</button>}
+    {page > 1 && retryPage}
+    {!shelves && !personal && result?.scope === filterScope && <TitlePager key={filterScope} page={result.page}
+      count={result.items.length} more={result.page < result.pages} mode={filters.rating ? 'ratings' : 'manual'}
+      ready={!selected && !loading && !error && result.page === page} load={() => setPage(page + 1)} />}
     </div>
     </SuggestionVisibility.Provider>
     {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
