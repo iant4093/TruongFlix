@@ -58,9 +58,10 @@ jobs:
       - name: Build and exercise the Linux image
         run: |
           docker build -f server/Dockerfile -t truongflix:ci .
-          server=$(docker run -d --rm -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media truongflix:ci)
-          trap 'docker stop "$server"' EXIT
-          curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:18732/ | grep data-standalone
+          server=$(docker run -d -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media truongflix:ci)
+          trap 'docker logs "$server"; docker rm -fv "$server"' EXIT
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 http://127.0.0.1:18732/ -o "$RUNNER_TEMP/server.html"
+          grep -q data-standalone "$RUNNER_TEMP/server.html"
           curl -fsS -H 'Content-Type: application/json' -d '{"code":"174216"}' http://127.0.0.1:18732/api/login | grep -q token
           docker exec "$server" ffmpeg -version
           mkdir -p packages standalone
