@@ -1,0 +1,569 @@
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { mkdir, readdir, realpath, stat, readFile, rm, mkdtemp } from 'node:fs/promises';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const random = () => randomBytes(20).toString('hex');
+const dist = fileURLToPath(new URL('../dist/', import.meta.url));
+const formats = {
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ts': 'video/mp2t',
+  '.m3u8': 'application/vnd.apple.mpegurl',
+};
+function requireValue(value, status = 400, message = 'Invalid request') {
+  if (!value) throw Object.assign(Error(message), { status });
+}
+function send(res, value, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(value));
+}
+async function file(req, res, path) {
+  const size = (await stat(path)).size;
+  const range = req.headers.range;
+  let start = 0,
+    end = size - 1;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (m) {
+      start = m[1] ? Number(m[1]) : Math.max(size - Number(m[2]), 0);
+      end = m[1] && m[2] ? Math.min(end, Number(m[2])) : end;
+    }
+    if (!m || start > end) {
+      res.writeHead(416, { 'Content-Range': 'bytes */' + size });
+      res.end();
+      return;
+    }
+    res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + size);
+  }
+  res.writeHead(range ? 206 : 200, {
+    'Accept-Ranges': 'bytes',
+    'Content-Length': end - start + 1,
+    'Content-Type': formats[extname(path).toLowerCase()] ?? 'application/octet-stream',
+  });
+  if (req.method === 'HEAD' || !size) return res.end();
+  const reader = createReadStream(path, { start, end });
+  res.on('close', () => reader.destroy());
+  reader.on('error', () => res.destroy()).pipe(res);
+}
+async function bodyOf(req) {
+  if (req.method !== 'POST') return {};
+  requireValue(req.headers['content-type']?.startsWith('application/json'));
+  const chunks = [];
+  let n = 0;
+  for await (const chunk of req) {
+    n += chunk.length;
+    requireValue(n <= 512000, 413);
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks));
+  } catch {
+    requireValue(false);
+  }
+}
+
+export async function startServer({
+  media,
+  data,
+  code,
+  host = '127.0.0.1',
+  port = 8732,
+  profiles = [{ name: 'Home' }],
+  scanMinutes = 30,
+}) {
+  requireValue(typeof code === 'string' && /^\d{6}$/.test(code), 400, 'Set TF_CODE to six digits.');
+  const root = await realpath(media);
+  await mkdir(data, { recursive: true });
+  const storage = await realpath(data);
+  requireValue(storage !== root && !storage.startsWith(root + sep), 400, 'Keep the data directory outside media.');
+  const db = new DatabaseSync(join(storage, 'server.sqlite'));
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY,path TEXT UNIQUE); CREATE TABLE IF NOT EXISTS progress(profile INTEGER,id INTEGER,seconds REAL,duration REAL,stamp INTEGER,PRIMARY KEY(profile,id)); CREATE TABLE IF NOT EXISTS preferences(profile INTEGER PRIMARY KEY,value TEXT)'
+  );
+  const insert = db.prepare('INSERT OR IGNORE INTO files(path) VALUES(?)');
+  const getId = db.prepare('SELECT id FROM files WHERE path=?');
+  let entries = new Map(),
+    scanning = false;
+  async function scan() {
+    if (scanning) return;
+    scanning = true;
+    const next = new Map();
+    async function walk(path) {
+      for (const e of await readdir(path, { withFileTypes: true })) {
+        if (e.name.startsWith('.') || e.isSymbolicLink()) continue;
+        const full = join(path, e.name);
+        if (e.isDirectory()) {
+          if (!/^(extras|featurettes|deleted scenes|bonus|trailers)$/i.test(e.name)) await walk(full);
+          continue;
+        }
+        if (!e.isFile() || !/\.(mp4|m4v|mkv|avi|mov|webm|ts|mpg)$/i.test(e.name)) continue;
+        const info = await stat(full).catch(() => null);
+        if (!info?.size) continue;
+        const stem = basename(full, extname(full));
+        const episode = /^(.*?)[ ._-]*s(\d{1,3})e(\d{1,4})(.*)$/i.exec(stem);
+        const name = episode?.[1] || (episode ? basename(path) : stem);
+        const year = name.match(/(?:^|[ (._])((?:19|20)\d\d)\b/);
+        const title = name.slice(0, year?.index).replace(/[._]/g, ' ').trim() || stem;
+        const relative = full.slice(root.length + 1);
+        insert.run(relative);
+        const { id } = getId.get(relative);
+        const group = episode
+          ? 'tv:' + relative.split(sep)[0].replace(e.name, '') + ':' + title.toLowerCase()
+          : 'movie:' + id;
+        insert.run('/' + group);
+        const key = episode ? 'tv-' + getId.get('/' + group).id : 'movie-' + id;
+        next.set(id, {
+          id,
+          key,
+          relative,
+          full,
+          title,
+          year: year ? Number(year[1]) : null,
+          type: episode ? 'episode' : 'movie',
+          season: Number(episode?.[2]),
+          episode: Number(episode?.[3]),
+          label: episode ? title + ' · S' + episode[2] + ' E' + episode[3] + episode[4].replace(/[._]/g, ' ') : title,
+          bytes: info.size,
+          added: info.mtime.toISOString(),
+        });
+      }
+    }
+    try {
+      await walk(root);
+      entries = next;
+    } finally {
+      scanning = false;
+    }
+  }
+  await scan();
+  const clients = new Map(),
+    streams = new Map(),
+    attempts = new Map();
+  function end(token) {
+    const s = streams.get(token);
+    if (!s) return;
+    streams.delete(token);
+    s.process?.kill();
+    if (s.dir) void rm(s.dir, { recursive: true, force: true }).catch(() => {});
+  }
+  const watch = setInterval(() => {
+    const now = Date.now();
+    for (const [k, s] of streams) if (s.expires < now) end(k);
+    for (const [k, c] of clients) if (c.expires < now) clients.delete(k);
+    for (const [k, a] of attempts) if (a.until < now) attempts.delete(k);
+  }, 60000);
+  const scanner =
+    scanMinutes > 0
+      ? setInterval(
+          () => void scan().catch(() => console.warn('Scan failed. Check the media mount.')),
+          scanMinutes * 60000
+        )
+      : null;
+  const allowed = (f, p) =>
+    f && (!profiles[p - 1]?.folders || profiles[p - 1].folders.some((name) => f.relative.startsWith(name + sep)));
+  function catalog(p) {
+    const items = new Map();
+    const states = new Map(
+      db
+        .prepare('SELECT * FROM progress WHERE profile=?')
+        .all(p)
+        .map((r) => [r.id, r])
+    );
+    for (const f of entries.values()) {
+      if (!allowed(f, p)) continue;
+      if (!items.has(f.key))
+        items.set(f.key, {
+          key: f.key,
+          kind: f.type === 'movie' ? 'movie' : 'tv',
+          title: f.title,
+          year: f.year,
+          poster: null,
+          backdrop: null,
+          overview: '',
+          runtime: null,
+          seasonCount: 0,
+          certification: null,
+          imdbRating: null,
+          logo: null,
+          genres: [],
+          files: [],
+        });
+      const state = states.get(f.id);
+      items
+        .get(f.key)
+        .files.push({
+          ...f,
+          resume: state?.seconds ?? 0,
+          stamp: state?.stamp ?? 0,
+          watched: !!state && state.seconds >= state.duration * 0.9,
+          duration: state?.duration ?? 0,
+        });
+    }
+    for (const item of items.values()) {
+      item.files.sort((a, b) => a.season - b.season || a.episode - b.episode);
+      item.seasonCount = item.kind === 'tv' ? new Set(item.files.map((f) => f.season)).size : 0;
+      const last = item.files.reduce((a, b) => (a.stamp > b.stamp ? a : b));
+      item.watched = item.files.every((f) => f.watched);
+      item.current = last.stamp && !last.watched ? last : item.files.find((f) => !f.watched) || item.files[0];
+      item.progress = item.current.duration && !item.current.watched ? item.current.resume / item.current.duration : 0;
+      item.lastWatchedAt = last.stamp ? new Date(last.stamp).toISOString() : null;
+    }
+    return items;
+  }
+  const lite = ({ files, current, ...item }) => item;
+  const target = (f) => ({ key: f.key, label: f.label, id: f.id, type: f.type, resume: f.watched ? 0 : f.resume });
+  const readPrefs = (p) =>
+    JSON.parse(db.prepare('SELECT value FROM preferences WHERE profile=?').get(p)?.value ?? 'null') ?? {
+      revision: '1',
+      settings: { order: [], hidden: [], pins: [], portrait: true },
+      lists: [],
+      people: [],
+      art: {},
+    };
+  async function handle(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
+    if (path === '/') {
+      const html = await readFile(join(dist, 'remote.html'), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' });
+      return res.end(html.replace('<html ', '<html data-standalone="true" '));
+    }
+    if (/^\/assets\/[\w.-]+\.(js|css|woff2|png|webp|svg|jpg)$/.test(path) || path === '/favicon.svg')
+      return file(req, res, join(dist, path));
+    const mediaUrl = /^\/stream\/([a-f0-9]+)\/(file|index\.m3u8|\d+\.ts)$/.exec(path);
+    if (mediaUrl) {
+      const [, token, name] = mediaUrl;
+      const s = streams.get(token);
+      requireValue(s && s.expires > Date.now() && clients.has(s.client), 404);
+      s.expires = Date.now() + 3600000;
+      if (name === 'file') {
+        requireValue(!s.dir && (await realpath(s.f.full)) === s.f.full, 404);
+        return file(req, res, s.f.full);
+      }
+      requireValue(s.dir, 404);
+      return file(req, res, join(s.dir, name));
+    }
+    requireValue(path.startsWith('/api/'), 404);
+    requireValue(!req.headers.origin || new URL(req.headers.origin).host === req.headers.host, 403);
+    const body = await bodyOf(req);
+    const q = { ...Object.fromEntries(url.searchParams), ...body };
+    const ip = req.socket.remoteAddress;
+    if (path === '/api/login' || path === '/api/unlock') {
+      const limit = attempts.get(ip);
+      requireValue(!limit || limit.count < 8 || limit.until < Date.now(), 429, 'Try again in a minute.');
+      attempts.set(ip, {
+        count: limit && limit.until > Date.now() ? limit.count + 1 : 1,
+        until: limit?.until > Date.now() ? limit.until : Date.now() + 60000,
+      });
+    }
+    if (path === '/api/login') {
+      requireValue(body.code === code, 401, 'Incorrect access code.');
+      const token = random();
+      clients.set(token, { expires: Date.now() + 86400000, keys: new Map() });
+      return send(res, { token });
+    }
+    const client = req.headers['x-tf-token'];
+    const user = clients.get(client);
+    requireValue(user && user.expires > Date.now(), 401, 'Sign in again.');
+    if (path === '/api/profiles')
+      return send(
+        res,
+        profiles.map((p, i) => ({ id: i + 1, name: p.name, locked: !!p.pin, color: '#b91c1c', maturity: 'all' }))
+      );
+    if (path === '/api/stop') {
+      if (streams.get(body.token)?.client === client) end(body.token);
+      return send(res, { ok: true });
+    }
+    const profile = Number(q.profile);
+    const viewer = profiles[profile - 1];
+    requireValue(!!viewer, 403);
+    if (path === '/api/unlock') {
+      requireValue(!viewer.pin || String(viewer.pin) === body.pin, 403, 'Incorrect PIN');
+      const key = random();
+      user.keys.set(profile, key);
+      return send(res, { key });
+    }
+    requireValue(!viewer.pin || (user.keys.get(profile) && q.key === user.keys.get(profile)), 403, 'Profile locked');
+    if (path === '/api/progress') {
+      const s = streams.get(body.token);
+      requireValue(s && s.client === client && s.profile === profile && s.f.id === body.id, 403);
+      if (Number.isFinite(body.time) && Number.isFinite(body.duration) && body.duration > 0 && body.time >= 0) {
+        db.prepare('INSERT OR REPLACE INTO progress VALUES(?,?,?,?,?)').run(
+          profile,
+          s.f.id,
+          Math.min(body.time, body.duration),
+          body.duration,
+          Date.now()
+        );
+      }
+      s.expires = Date.now() + 3600000;
+      return send(res, { ok: true });
+    }
+    const index = catalog(profile);
+    const titles = [...index.values()];
+    if (path === '/api/library')
+      return send(res, {
+        featured: null,
+        all: titles.map(lite),
+        rows: [
+          {
+            title: 'Continue Watching',
+            items: titles
+              .filter((t) => t.lastWatchedAt && !t.watched)
+              .sort((a, b) => b.lastWatchedAt.localeCompare(a.lastWatchedAt))
+              .map(lite),
+          },
+        ],
+      });
+    if (path === '/api/title') {
+      const t = index.get(q.item);
+      requireValue(t, 404);
+      return send(res, {
+        item: lite(t),
+        play: target(t.current),
+        cast: [],
+        episodes:
+          t.kind === 'movie'
+            ? []
+            : t.files.map((f) => ({
+                ...target(f),
+                title: f.label,
+                season: f.season,
+                episode: f.episode,
+                watched: f.watched,
+              })),
+      });
+    }
+    if (path === '/api/shelves/index') {
+      return send(res, {
+        facts: Object.fromEntries(
+          titles.map((t) => [
+            t.key,
+            {
+              added: t.current.added,
+              last: t.lastWatchedAt,
+              bytes: t.files.reduce((n, f) => n + f.bytes, 0),
+              library: [t.current.relative.includes(sep) ? t.current.relative.split(sep)[0] : 'Media'],
+            },
+          ])
+        ),
+        franchises: [],
+      });
+    }
+    const episodeKeys = new Map(
+      titles.filter((t) => t.kind === 'tv').flatMap((t) => t.files.map((f) => ['episode-' + f.id, { t, f }]))
+    );
+    if (path === '/api/shelves/queue') {
+      const r = body.query;
+      const tracks = r.keys.flatMap((k) => {
+        if (episodeKeys.has(k)) return [target(episodeKeys.get(k).f)];
+        const t = index.get(k);
+        if (!t) return [];
+        if (!r.episodes || t.kind === 'movie') return [target(t.current)];
+        return t.files
+          .filter(
+            (f) =>
+              (r.season == null || r.season === f.season) &&
+              (r.episodes !== 'watched' || f.watched) &&
+              (r.episodes !== 'unwatched' || !f.watched)
+          )
+          .map(target);
+      });
+      if (r.episodes)
+        for (let i = tracks.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+        }
+      return send(res, r.first || r.episodes === 'one' ? tracks.slice(0, 1) : tracks);
+    }
+    if (path === '/api/shelves' || path === '/api/shelves/change') {
+      const prefs = readPrefs(profile);
+      const c = body.change;
+      if (c) {
+        if (c.action === 'save') {
+          const l = c.list;
+          requireValue(l.name && Array.isArray(l.members) && l.members.length <= 3000);
+          const old = prefs.lists.find((v) => v.id === l.id);
+          requireValue(!l.id || old?.version === l.version, 409);
+          prefs.lists = [
+            { ...l, owner: profile, id: l.id || Date.now(), shared: false, version: l.version + 1 },
+            ...prefs.lists.filter((v) => v.id !== l.id),
+          ];
+        } else if (c.action === 'delete') prefs.lists = prefs.lists.filter((v) => v.id !== c.id);
+        else if (c.action === 'settings') prefs.settings = c.settings;
+        else if (c.action === 'reset') {
+          const t = index.get(c.key);
+          requireValue(t, 404);
+          for (const f of t.files)
+            if (!f.watched) db.prepare('DELETE FROM progress WHERE profile=? AND id=?').run(profile, f.id);
+        } else requireValue(false);
+        prefs.revision = random();
+        prefs.artVersion = prefs.revision;
+        db.prepare('INSERT OR REPLACE INTO preferences VALUES(?,?)').run(profile, JSON.stringify(prefs));
+      }
+      const members = new Set(prefs.lists.flatMap((l) => l.members));
+      prefs.clips = [...episodeKeys]
+        .filter(([k]) => members.has(k))
+        .map(([key, { t, f }]) => ({ ...lite(t), key, episodeRef: f.id, title: f.label }));
+      return send(res, prefs.revision === q.since ? null : prefs);
+    }
+    if (path === '/api/play/next') return send(res, {});
+    if (path === '/api/play') {
+      const f = entries.get(body.id);
+      requireValue(
+        allowed(f, profile) && body.type === f.type && (await realpath(f.full)) === f.full,
+        404,
+        'File unavailable.'
+      );
+      const t = index.get(f.key);
+      const pos = t.files.findIndex((v) => v.id === f.id);
+      const token = random();
+      const s = { client, profile, f, expires: Date.now() + 3600000 };
+      const direct = !body.forceConversion && /\.(mp4|m4v|webm)$/i.test(f.full);
+      const start = Math.max(0, Number(body.start ?? target(t.files[pos]).resume) || 0);
+      let duration = 0;
+      try {
+        const { stdout } = await promisify(execFile)(
+          'ffprobe',
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f.full],
+          { timeout: 5000 }
+        );
+        duration = Number(stdout) || 0;
+      } catch {}
+      if (body.prevToken && streams.get(body.prevToken)?.client === client) end(body.prevToken);
+      for (const [key, old] of streams) if (old.client === client && old.profile === profile) end(key);
+      if (!direct) {
+        requireValue([...streams.values()].filter((v) => v.dir).length < 3, 429, 'All conversion slots are busy.');
+        s.dir = await mkdtemp(join(storage, 'hls-'));
+        const args = [
+          '-nostdin',
+          '-loglevel',
+          'error',
+          '-ss',
+          String(start),
+          '-i',
+          f.full,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0?',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-pix_fmt',
+          'yuv420p',
+          '-force_key_frames',
+          'expr:gte(t,n_forced*4)',
+          '-c:a',
+          'aac',
+          '-ac',
+          '2',
+          '-f',
+          'hls',
+          '-hls_time',
+          '4',
+          '-hls_playlist_type',
+          'event',
+          '-hls_flags',
+          'temp_file',
+          '-hls_segment_filename',
+          '%06d.ts',
+          'index.m3u8',
+        ];
+        s.process = spawn('ffmpeg', args, { cwd: s.dir, stdio: 'ignore' });
+        s.process.on('error', () => {
+          s.failed = true;
+        });
+        s.process.on('exit', (v) => {
+          if (v) s.failed = true;
+        });
+      }
+      streams.set(token, s);
+      if (!direct) {
+        let ready = false;
+        for (let i = 0; i < 150 && !s.failed && streams.has(token); i++) {
+          if (await stat(join(s.dir, 'index.m3u8')).catch(() => null)) {
+            ready = true;
+            break;
+          }
+          await delay(100);
+        }
+        if (!ready) {
+          end(token);
+          requireValue(false, 503, 'Could not convert this video. Check FFmpeg on the server.');
+        }
+      }
+      return send(res, {
+        token,
+        url: '/stream/' + token + '/' + (direct ? 'file' : 'index.m3u8'),
+        start,
+        offset: direct ? 0 : start,
+        duration,
+        mode: direct ? 'direct' : 'hls',
+        title: f.label,
+        subtitle: null,
+        aid: null,
+        sid: 0,
+        chapters: [],
+        audioTracks: [],
+        subTracks: [],
+        segments: [],
+        subStyle: { size: 'medium', background: 'none' },
+        quality: { res: 'original', level: 'high' },
+        qualities: [],
+        next: t.files[pos + 1] ? target(t.files[pos + 1]) : null,
+        details: { Playback: direct ? 'Direct play' : 'HLS · FFmpeg', Source: extname(f.full).slice(1).toUpperCase() },
+      });
+    }
+    requireValue(false, 404, 'Unavailable on this server.');
+  }
+  const server = createServer((req, res) =>
+    handle(req, res).catch((e) =>
+      res.headersSent ? res.destroy() : send(res, { error: e.status ? e.message : 'Request failed' }, e.status || 500)
+    )
+  );
+  server.on('close', () => {
+    clearInterval(watch);
+    if (scanner) clearInterval(scanner);
+    for (const k of streams.keys()) end(k);
+    db.close();
+  });
+  await new Promise((yes, no) => server.once('error', no).listen(port, host, yes));
+  return server;
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const env = process.env;
+  const running = await startServer({
+    code: env.TF_CODE,
+    host: env.TF_HOST,
+    port: Number(env.TF_PORT || 8732),
+    media: env.TF_MEDIA || '/media',
+    data: env.TF_DATA || '/data',
+    profiles: env.TF_PROFILES ? JSON.parse(env.TF_PROFILES) : undefined,
+  });
+  console.log('TruongFlix listening on port ' + running.address().port);
+  for (const signal of ['SIGINT', 'SIGTERM'])
+    process.on(signal, () => {
+      running.close();
+      running.closeAllConnections();
+    });
+}

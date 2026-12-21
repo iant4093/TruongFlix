@@ -7,18 +7,20 @@ import { registerOfflineShell } from './offlineShell';
 import '../index.css';
 
 // `npm run dev` → /remote.html?mock previews the browser app without the desktop app.
+const standalone=document.documentElement.hasAttribute('data-standalone');
+const Standalone=React.lazy(()=>import('./Standalone'));
 const ready = import.meta.env.DEV && new URLSearchParams(location.search).has('mock') ? import('./devMock').then((m) => m.installRemoteMock()) : Promise.resolve();
 
 void ready.then(() =>
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <RemoteApp />
+      {standalone?<React.Suspense><Standalone/></React.Suspense>:<RemoteApp/>}
     </React.StrictMode>,
   ),
 );
 
 const disposeNav = installArrowNavigation();
 if (import.meta.hot) import.meta.hot.dispose(disposeNav);
-startUpdateCheck();
+if(!standalone)startUpdateCheck();
 
-void registerOfflineShell()?.catch((error) => console.warn('[offline shell]', error));
+if(!standalone)void registerOfflineShell()?.catch((error) => console.warn('[offline shell]', error));

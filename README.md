@@ -324,6 +324,14 @@ cd src-tauri && TRUONGFLIX_PLAYER_PROBE=1 cargo run --example player_smoke -- /p
 
 For debugging playback in the app, run `TRUONGFLIX_PLAYER_DEBUG=1 npm run app:dev`, which logs frame and state information.
 
+## Video libraries and TV clients
+
+Use **Library → Library options** to play filtered results, edit a queue, save a collection or manage metadata. Open a title’s **More actions** menu to hide it from Continue Watching, reset unfinished playback, or find extras and optimized versions. In a title folder, place videos in a Deleted Scenes, Extras, Bonus or Featurettes subfolder. Import poster.jpg, fanart.jpg and movie.nfo from Extras and versions. Local edits stay in the library database.
+
+An administrator can name video folders, control family profile access and schedule maintenance under **Settings → Movies & TV**. **Settings → Devices** shows active video streams, conversion activity, system usage and recent viewing.
+
+See the [standalone Linux and Docker server](server/README.md) and [Android TV, Fire TV, Apple TV and Roku setup](tv/README.md) for additional ways to watch.
+
 ## CI and releases
 
 Pull requests and pushes to `main` run:

@@ -1,0 +1,11 @@
+*
+!package*.json
+!src/
+!public/
+!index.html
+!remote.html
+!postcss.config.js
+!tailwind.config.js
+!tsconfig.json
+!vite.config.ts
+!server/server.mjs

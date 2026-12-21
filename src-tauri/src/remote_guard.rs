@@ -112,6 +112,11 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 /// "iPhone · Safari" from a User-Agent, for the signed-in devices list.
 pub fn describe_device(user_agent: &str) -> String {
     let ua = user_agent;
+    for name in ["Android TV", "Apple TV", "Roku"] {
+        if ua == format!("TruongFlix {name}") {
+            return name.to_string();
+        }
+    }
     let device = if ua.contains("iPhone") {
         "iPhone"
     } else if ua.contains("iPad") {

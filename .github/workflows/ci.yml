@@ -31,6 +31,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: node --test server/server.test.mjs
       - name: Check TV focus in Chrome
         run: |
           node_modules/.bin/vite --host 127.0.0.1 --port 14588 &
@@ -45,6 +46,36 @@ jobs:
         env:
           VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           VITE_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+
+  companion:
+    name: Package standalone server and Roku channel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the Linux image
+        run: |
+          docker build -f server/Dockerfile -t truongflix:ci .
+          server=$(docker run -d --rm -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media truongflix:ci)
+          trap 'docker stop "$server"' EXIT
+          curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:18732/ | grep data-standalone
+          curl -fsS -H 'Content-Type: application/json' -d '{"code":"174216"}' http://127.0.0.1:18732/api/login | grep -q token
+          docker exec "$server" ffmpeg -version
+          mkdir -p packages standalone
+          docker cp "$server:/app/dist" standalone/
+          docker cp "$server:/app/server" standalone/
+          cp server/README.md standalone/
+          tar -czf packages/TruongFlix-Server.tar.gz -C standalone .
+          (cd tv/roku && zip -q -r ../../packages/TruongFlix-Roku.zip manifest components source images)
+          unzip -t packages/TruongFlix-Roku.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-server
+          path: packages/
+          retention-days: 7
+          if-no-files-found: error
 
   build:
     name: Build (${{ matrix.name }})
@@ -294,7 +325,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [build, companion]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -357,6 +388,8 @@ jobs:
               if (!signature) throw new Error(`Missing updater signature for ${platform}`);
               platforms[platform] = { signature, url: url(file) };
             }
+            required("TruongFlix-Server.tar.gz");
+            required("TruongFlix-Roku.zip");
             const notes = fs.readFileSync("release-notes.txt", "utf8").trim() || `TruongFlix ${v}`;
             const manifest = { version: v, notes, pub_date: new Date().toISOString(), platforms };
             fs.writeFileSync("release-assets/latest.json", JSON.stringify(manifest, null, 2));
