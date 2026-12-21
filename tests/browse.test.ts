@@ -434,3 +434,54 @@ it('checks phone permissions again after confirmation', async () => {
       confirm: async () => { authorized = false; return true; } } })).rejects.toThrow('Revoked');
   expect(initiateTorrent).not.toHaveBeenCalled();
 });
+
+describe('source verification recovery', () => {
+  const waiting = () => {
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command !== 'source_browser_open') return original(command, args);
+      requestId = (args as { requestId: string }).requestId;
+      return undefined as never;
+    });
+  };
+
+  it('gives a late challenge a fresh deadline once and closes the expired browser', async () => {
+    vi.useFakeTimers();
+    waiting();
+    const verification = vi.fn();
+    const onSlow = vi.fn();
+    const lookup = searchTorrentReleases({ target, sourceUrl: 'https://source.example',
+      signal: new AbortController().signal, progress: vi.fn(), verification, onSlow });
+    const expired = expect(lookup).rejects.toMatchObject({ name: 'SourceSearchError', message: expect.stringMatching(/Verification expired/) });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(onSlow).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(73_000);
+    emit({ payload: { requestId, kind: 'challenge' } });
+    await vi.advanceTimersByTimeAsync(89_999);
+    emit({ payload: { requestId, kind: 'challenge' } });
+    expect(verification.mock.calls).toEqual([[requestId]]);
+    await vi.advanceTimersByTimeAsync(1);
+    await expired;
+    expect(verification).toHaveBeenLastCalledWith(null);
+    expect(invoke).toHaveBeenCalledWith('source_browser_control', expect.objectContaining({ requestId, action: 'close' }));
+    emit({ payload: { requestId, kind: 'results', releases: [row] } });
+    expect(verification).toHaveBeenCalledTimes(2);
+    expect(initiateTorrent).not.toHaveBeenCalled();
+  });
+
+  it.each(['error', 'closed'] as const)('makes a source %s during a check retryable and keeps a fresh attempt independent', async kind => {
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    waiting();
+    const first = run();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('source_browser_open', expect.anything()));
+    const old = requestId;
+    emit({ payload: { requestId, kind: 'challenge' } });
+    emit({ payload: { requestId, kind } });
+    await expect(first).rejects.toMatchObject({ name: 'SourceSearchError', message: expect.stringMatching(/Verification was interrupted/) });
+    expect(initiateTorrent).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockImplementation(original);
+    await run();
+    expect(requestId).not.toBe(old);
+    expect(initiateTorrent).toHaveBeenCalledOnce();
+  });
+});

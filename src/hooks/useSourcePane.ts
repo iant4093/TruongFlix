@@ -1,12 +1,11 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { reveal } from '../lib/scroll';
 import { topDialogRoot } from './useModalDialog';
 
 type Rect = { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number };
 
 /** Keeps the isolated native source view inside its visible slot, clear of trusted controls. */
-export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: string | null, scrollIntoView = false) {
+export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: string | null) {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -58,7 +57,6 @@ export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: s
     window.addEventListener('resize', schedule);
     window.addEventListener('scroll', schedule, true);
     document.addEventListener('visibilitychange', measure);
-    if (scrollIntoView) reveal(element, 'center');
     measure();
     return () => {
       stopped = true; pending = undefined; cancelAnimationFrame(frame); observer.disconnect(); menus.disconnect();
@@ -67,6 +65,6 @@ export default function useSourcePane(slot: RefObject<HTMLElement>, requestId: s
       document.removeEventListener('visibilitychange', measure);
       void invoke('source_browser_place', { requestId, rect: null }).catch(() => {});
     };
-  }, [requestId, attempt, scrollIntoView, slot]);
+  }, [requestId, attempt, slot]);
   return { error, retry: () => setAttempt((value) => value + 1) };
 }

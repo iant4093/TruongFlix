@@ -15,6 +15,9 @@ import { canStreamTorrent, initiateTorrent, inspectTorrentFilesLive, pickDestina
 
 export const canceled = () => new DOMException('Canceled', 'AbortError');
 class ReleaseCaptureError extends Error {}
+class SourceSearchError extends Error {
+  name = 'SourceSearchError';
+}
 const abort = (signal: AbortSignal) => { if (signal.aborted) throw canceled(); };
 export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   abort(signal);
@@ -40,14 +43,16 @@ class SourceSession {
   private waiter: ((e: SourceEvent) => void) | null = null;
   private closed = false;
   private page = 1;
-  constructor(readonly signal: AbortSignal, private onEvent?: (event: SourceEvent) => void) {}
+  constructor(readonly signal: AbortSignal, private onEvent?: (event: SourceEvent) => void, private onSlow?: () => void) {}
   async open(sourceUrl: string, imdbId: string, manual: boolean) {
     abort(this.signal);
     this.signal.addEventListener('abort', this.close, { once: true });
     this.unlisten = await listen<SourceEvent>('source-browser', ({ payload }) => {
       if (payload.requestId !== this.id || this.closed || this.signal.aborted) return;
       if (!manual && payload.kind === 'results' && (payload.page ?? 1) !== this.page) return;
-      this.onEvent?.(payload);
+      // Manual browsing stays interactive after ready. Inline events belong to
+      // the pending lookup only, never to file checks or a transfer in progress.
+      if (manual) this.onEvent?.(payload);
       if (this.waiter) this.waiter(payload);
       else if (!manual || ['ready', 'error', 'closed'].includes(payload.kind)) this.queue.push(payload);
     });
@@ -64,31 +69,54 @@ class SourceSession {
   }
   async wait(kind: SourceEvent['kind'], timeout = 60_000, matches: (event: SourceEvent) => boolean = () => true): Promise<SourceEvent> {
     abort(this.signal);
-    const consume = (e: SourceEvent) => {
-      if (e.kind === 'error') {
-        if (e.releaseId) {
-          if (kind === 'magnet' && matches(e)) throw new ReleaseCaptureError(e.message);
-          return false;
-        }
-        throw new Error(e.message || 'The source browser could not complete this request.');
-      }
-      if (e.kind === 'closed') throw canceled();
-      return e.kind === kind && matches(e);
-    };
-    while (this.queue.length) { const e = this.queue.shift()!; if (consume(e)) return e; }
     return new Promise((resolve, reject) => {
-      const cleanup = () => { clearTimeout(timer); this.signal.removeEventListener('abort', stop); this.waiter = null; };
-      const stop = () => { cleanup(); reject(canceled()); };
-      const timer = window.setTimeout(() => {
-        cleanup();
-        const message = 'The source took too long. Complete any verification in the title dialog, or browse torrents manually.';
-        reject(kind === 'magnet' ? new ReleaseCaptureError(message) : new Error(message));
-      }, timeout);
+      let verifying = false;
+      // Some failed checks never show a recognizable verification page.
+      const slow = kind === 'results' && this.onSlow ? window.setTimeout(this.onSlow, 12_000) : undefined;
+      const cleanup = () => {
+        clearTimeout(slow);
+        clearTimeout(timer);
+        this.signal.removeEventListener('abort', stop);
+        this.waiter = null;
+      };
+      const fail = (error: Error) => { cleanup(); reject(error); };
+      const stop = () => fail(canceled());
+      const expire = () => {
+        if (verifying) fail(new SourceSearchError('Verification expired. Retry the search to start a new check.'));
+        else if (kind === 'magnet') fail(new ReleaseCaptureError('The source took too long to return this release.'));
+        else fail(new SourceSearchError('The source took too long to respond. Please try again.'));
+      };
+      let timer = window.setTimeout(expire, timeout);
       this.signal.addEventListener('abort', stop, { once: true });
       this.waiter = (e) => {
-        try { if (consume(e)) { cleanup(); resolve(e); } }
-        catch (error) { cleanup(); reject(error); }
+        if (kind !== 'ready' && e.kind === 'challenge') {
+          if (verifying) return;
+          // Give the viewer a full window even if the page was slow or the
+          // challenge appeared during a short release lookup. Never extend on repeats.
+          verifying = true;
+          clearTimeout(slow);
+          clearTimeout(timer);
+          timer = window.setTimeout(expire, 90_000);
+          this.onEvent?.(e);
+          return;
+        }
+        if (e.kind === 'closed' || e.kind === 'error') {
+          if (e.kind === 'error' && e.releaseId && (kind !== 'magnet' || !matches(e))) return;
+          if (verifying) return fail(new SourceSearchError('Verification was interrupted. Retry the search to continue.'));
+          if (e.kind === 'closed') return fail(new SourceSearchError('The source browser closed. Please try again.'));
+          if (!e.releaseId) return fail(new SourceSearchError(e.message || 'The source browser could not complete this request.'));
+          return fail(new ReleaseCaptureError(e.message));
+        }
+        if (verifying && kind === 'magnet' && e.kind === 'results') {
+          return fail(new SourceSearchError('The source reloaded during verification. Retry the search to check your selection.'));
+        }
+        if (e.kind !== kind || !matches(e)) return;
+        cleanup();
+        if (kind === 'results' || verifying) this.onEvent?.(e);
+        resolve(e);
       };
+      // Native events sometimes arrive before the open/navigation command resolves.
+      while (this.queue.length && this.waiter) this.waiter(this.queue.shift()!);
     });
   }
   close = () => {
@@ -243,6 +271,7 @@ export interface ReleaseSearchOptions {
   target: BrowseTarget; sourceUrl: string;
   signal: AbortSignal; progress: (message: string) => void;
   verification?: (requestId: string | null) => void;
+  onSlow?: () => void;
 }
 
 export interface QuickOptions extends ReleaseSearchOptions {
@@ -273,8 +302,11 @@ async function withSource<T>(opts: ReleaseSearchOptions, run: (session: SourceSe
   };
   const session = new SourceSession(signal, (event) => {
     if (event.kind === 'challenge') { opts.verification?.(session.id); opts.progress('Complete the verification below to continue.'); }
-    if (event.kind === 'results') { opts.verification?.(null); opts.progress('Finding releases for your selection…'); }
-  });
+    if (event.kind === 'results' || event.kind === 'magnet') {
+      opts.verification?.(null);
+      opts.progress('Finding releases for your selection…');
+    }
+  }, opts.onSlow);
   try { return await run(session, signal, valid); }
   finally {
     if (remoteController === controller) remoteController = null;

@@ -108,7 +108,8 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   };
   const [whole, setWhole] = useState(false);
   const [browsing, setBrowsing] = useState(false);
-  const [verification, setVerification] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<{ id: string | null; retry: () => void } | null>(null);
+  const [failedSearch, setFailedSearch] = useState<{ mode: TorrentMode; subject: BrowseScope; quality: Quality; release?: SourceRelease } | null>(null);
   const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
   const [committing, setCommitting] = useState(false);
@@ -158,7 +159,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
     ...s, imdbId: detail!.imdbId, title: detail!.title, year: detail!.year, quality: q === 'Auto' ? '1080p' : q,
   });
   const search = useReleaseSearch(admin && pickerOpen && ready && !browsing && !suspended ? makeTarget(compare, quality) : null, sourceUrl, quality === 'Auto', busy);
-  const clear = () => { setError(''); setFallback(null); setBrowsing(false); };
+  const clear = () => { setError(''); setFailedSearch(null); setFallback(null); setBrowsing(false); };
   const closeOptions = () => { setPickerOpen(false); setBrowsing(false); focusAndReveal(pickerButton.current); };
   const closeManual = () => { setBrowsing(false); focusAndReveal(pickerButton.current); };
   const openOptions = () => {
@@ -170,8 +171,9 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
     });
   };
   useEffect(() => {
-    if ((busy || error) && !verification) reveal(statusRef.current);
-  }, [busy, error, verification]);
+    if (search.error) reveal(pickerRef.current);
+    else if ((busy || error) && !recovery?.id) reveal(statusRef.current);
+  }, [busy, error, recovery, search.error]);
   const pendingSetup = useRef<{ mode: TorrentMode; scope: BrowseScope; quality: Quality } | null>(null);
   const run = async (mode: TorrentMode, subject: BrowseScope, q: Quality, release?: SourceRelease) => {
     requested.current = undefined;
@@ -192,6 +194,12 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
     if (!cache && !target && !detail?.imdbId) return;
     const abort = new AbortController();
     controller.current = abort;
+    let restart = false;
+    const retryLookup = () => {
+      if (abort.signal.aborted || controller.current !== abort) return;
+      restart = true;
+      abort.abort();
+    };
     setBusy(true);
     setProgress(target ? 'Opening your library copy…' : 'Finding a copy…');
     try {
@@ -219,9 +227,15 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         });
       } else {
         await quickTorrent({ item: detail!, sourceUrl, mode, target: makeTarget(subject, q), autoQuality: q === 'Auto', release,
-          signal: abort.signal, verification: id => { if (active.current) setVerification(id); },
+          signal: abort.signal,
+          onSlow: () => {
+            if (active.current && !abort.signal.aborted) setRecovery({ id: null, retry: retryLookup });
+          },
+          verification: id => {
+            if (active.current && !abort.signal.aborted) setRecovery(id ? { id, retry: retryLookup } : null);
+          },
           progress: message => {
-            if (!active.current) return;
+            if (!active.current || abort.signal.aborted) return;
             if (message === 'Preparing playback…' || message === 'Starting download…') setCommitting(true);
             setProgress(/^(Checking release|Verifying )/.test(message) ? 'Checking the files…' : message);
           },
@@ -230,11 +244,18 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
     } catch (e) {
       if (active.current && !abort.signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) {
         setError(errorMessage(e));
+        if (e instanceof Error && e.name === 'SourceSearchError') setFailedSearch({ mode, subject, quality: q, release });
         if (q === '4K' && e instanceof Error && e.name === 'NoReleaseMatch') setFallback({ mode, scope: subject });
       }
     } finally {
       controller.current = null;
-      if (active.current) { setBusy(false); setProgress(''); setCommitting(false); setVerification(null); }
+      if (active.current) {
+        setBusy(false); setProgress(''); setCommitting(false); setRecovery(null);
+        // Wait for the old session to release the native browser before starting
+        // a fresh check with the same intent, including an explicitly chosen copy.
+        const state = useLibraryStore.getState();
+        if (restart && state.activeProfile?.id === profile && !state.profileGate) void run(mode, subject, q, release);
+      }
     }
   };
   useEffect(() => {
@@ -365,9 +386,9 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
     <div className="px-6 pb-9 pt-2 md:px-12">
       <div ref={pickerRef} className="scroll-mt-16">
         {admin && pickerOpen && <ReleasePicker id={pickerId} selection={comparingPack ? 'Season ' + season : selection}
-          quality={quality} busy={busy} releases={search.releases} searching={search.searching} error={search.error}
+          quality={quality} busy={busy} releases={search.releases} searching={search.searching} slow={search.slow} error={search.error}
           always={always} whole={comparingPack} allowSeason={complete && ready}
-          message={busy && !search.releases?.length ? 'Checking your selection…' : browsing ? 'Manual browsing is open below.' : upcoming ? 'Not released yet.' : !sourceUrl ? 'Connect a source to compare copies.' : !ready ? detail && (!detail.imdbId || seasonData) ? 'Automatic matching is unavailable for this selection.' : 'Waiting for title and episode details.' : undefined}
+          message={recovery?.id || search.verification ? 'Waiting for verification below.' : busy && !search.releases?.length ? 'Checking your selection…' : browsing ? 'Manual browsing is open below.' : upcoming ? 'Not released yet.' : !sourceUrl ? 'Connect a source to compare copies.' : !ready ? detail && (!detail.imdbId || seasonData) ? 'Automatic matching is unavailable for this selection.' : 'Waiting for title and episode details.' : undefined}
           onClose={closeOptions} onQuality={chooseQuality} onWhole={value => { clear(); setWhole(value); }}
           onAlways={value => {
             setAlways(value);
@@ -380,13 +401,18 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
         {admin && pickerOpen && browsing && !suspended && detail && <SourceBrowser item={detail} sourceUrl={sourceUrl} onBack={closeManual} onSelected={onClose} />}
       </div>
       <div ref={statusRef} className="scroll-mt-16">
-        {busy && <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-white/15 bg-white/5 p-4">
-          <p className="flex min-w-0 items-center gap-2 break-words text-sm"><Spinner className="h-4 w-4" tone="inherit" />{progress}</p>
+        {busy && !recovery?.id && <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-white/15 bg-white/5 p-4">
+          <p className="flex min-w-0 items-center gap-2 break-words text-sm"><Spinner className="h-4 w-4" tone="inherit" />{recovery ? 'Still waiting for the source…' : progress}</p>
+          {recovery && <button type="button" className="nf-btn-info text-sm" onClick={recovery.retry}>Retry search</button>}
           {!committing && <button className="nf-btn-ghost shrink-0 text-sm" onClick={() => controller.current?.abort()}>Cancel search</button>}
         </div>}
-        {(verification || search.verification) && <SourceVerification requestId={(verification || search.verification)!} />}
+        {recovery?.id ? <SourceVerification requestId={recovery.id} onRetry={recovery.retry}
+          onCancel={() => { controller.current?.abort(); requestAnimationFrame(() => focusAndReveal(primary.current ?? pickerButton.current)); }} /> :
+          search.verification && <SourceVerification requestId={search.verification} onRetry={search.refresh}
+            onCancel={() => { search.cancel(); focusAndReveal(pickerRef.current?.querySelector('[aria-pressed=true]') ?? null); }} />}
         {error && <div role="alert" className="mb-5 space-y-2 text-sm leading-relaxed">
           <p className="text-red-300">{error}</p>
+          {failedSearch && <button className="nf-btn-info" onClick={() => void run(failedSearch.mode, failedSearch.subject, failedSearch.quality, failedSearch.release)}>Retry search</button>}
           {fallback && <button className="nf-btn-ghost" onClick={() => { setQuality('1080p'); void run(fallback.mode, fallback.scope, '1080p'); }}>Try 1080p</button>}
           {admin && error.includes('library folder') && <button className="nf-btn-ghost" onClick={() => { onClose(); useLibraryStore.getState().setSettingsOpen(true, 'library'); }}>Library settings</button>}
           {admin && !pickerOpen && <button className="nf-btn-ghost ml-2" onClick={openOptions}>Show options</button>}

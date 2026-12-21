@@ -55,10 +55,10 @@ export function QualitySwitch({ quality, busy, onQuality, buttons }: {
   </div>;
 }
 
-export default function ReleasePicker({ id, selection, busy, quality, releases, searching, error, message, always, whole, allowSeason,
+export default function ReleasePicker({ id, selection, busy, quality, releases, searching, slow, error, message, always, whole, allowSeason,
   onClose, onQuality, onAlways, onWhole, onRefresh, onCancel, onManual, onConnect, onSelect }: {
   id: string; selection: string; busy: boolean; quality: Quality; releases?: SourceRelease[];
-  searching: boolean; error?: string; message?: string; always: boolean; whole: boolean; allowSeason: boolean;
+  searching: boolean; slow?: boolean; error?: string; message?: string; always: boolean; whole: boolean; allowSeason: boolean;
   onClose: () => void; onQuality: (q: Quality) => void; onAlways: (v: boolean) => void; onWhole: (v: boolean) => void;
   onRefresh: () => void; onCancel: () => void; onManual?: () => void; onConnect?: () => void;
   onSelect: (mode: TorrentMode, release: SourceRelease) => void;
@@ -76,7 +76,9 @@ export default function ReleasePicker({ id, selection, busy, quality, releases, 
       {allowSeason && <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="accent-nf-red" disabled={busy} checked={whole} onChange={e => onWhole(e.target.checked)} />Compare season packs</label>}
     </div>
     {message ? <p className="my-3 text-sm text-nf-secondary">{message}</p> : searching ?
-      <div className="my-4 flex items-center gap-2 text-sm"><Spinner className="h-4 w-4" tone="inherit" /><span role="status">Finding available copies…</span>
+      <div className="my-4 flex flex-wrap items-center gap-2 text-sm"><Spinner className="h-4 w-4" tone="inherit" />
+        <span role="status">{slow ? 'Still waiting for the source…' : 'Finding available copies…'}</span>
+        {slow && <button type="button" className="nf-btn-info text-sm" onClick={onRefresh}>Retry search</button>}
         <button className="ml-auto nf-btn-ghost text-sm" onClick={() => { onCancel(); buttons.current?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({ preventScroll: true }); }}>Cancel search</button>
       </div> : <>
       {error && <p role="alert" className="my-3 text-sm text-red-300">{error}</p>}
@@ -88,7 +90,7 @@ export default function ReleasePicker({ id, selection, busy, quality, releases, 
     <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-white/10 pt-4 text-xs text-nf-secondary">
       {onConnect && <button type="button" className="nf-btn-info px-3 text-sm" disabled={busy} onClick={onConnect}>Connect a source</button>}
       {onManual && <button type="button" className="flex items-center gap-2 text-sm text-white" disabled={busy} onClick={onManual}><Search className="h-4 w-4" />Browse torrents manually</button>}
-      {!message && !searching && <button className="flex items-center gap-1.5 hover:text-white" disabled={busy} onClick={onRefresh}><RefreshCw className="h-3.5 w-3.5" />Refresh</button>}
+      {!message && !searching && <button className="flex items-center gap-1.5 hover:text-white" disabled={busy} onClick={onRefresh}><RefreshCw className="h-3.5 w-3.5" />{error ? 'Retry search' : 'Refresh'}</button>}
       <label className="ml-auto flex items-center gap-2"><input className="accent-nf-red" type="checkbox" checked={always} onChange={e => onAlways(e.target.checked)} />Always show options</label>
     </div>
   </section>;

@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it('clips the native verification view away from the close control and hides it on unmount', async () => {
-  const view = render(<SourceVerification requestId="request-fixture" />);
+  const view = render(<SourceVerification requestId="request-fixture" onRetry={vi.fn()} onCancel={vi.fn()} />);
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('source_browser_place', { requestId: 'request-fixture', rect: {
     x: 40, y: 64, width: 700, height: 336, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
   } }));
@@ -30,12 +30,16 @@ it('clips the native verification view away from the close control and hides it 
 });
 it('offers a retry if the native panel cannot be displayed', async () => {
   vi.mocked(invoke).mockRejectedValueOnce(new Error('Native view unavailable'));
-  render(<SourceVerification requestId="request-fixture" />);
+  const restart = vi.fn();
+  render(<SourceVerification requestId="request-fixture" onRetry={restart} onCancel={vi.fn()} />);
   await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', { name: 'Retry verification' }));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   const shown = vi.mocked(invoke).mock.calls.filter(([, args]) => (args as { rect: unknown }).rect != null);
   expect(shown).toHaveLength(2);
+  expect(restart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry verification' }));
+  expect(restart).toHaveBeenCalledOnce();
 });
 
 it('keeps the manual browser within the title and hides native content under menus and dialogs', async () => {

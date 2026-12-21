@@ -750,3 +750,60 @@ it('plays the split trailer used for autoplay and disposes it before a combined 
     load.mockRestore();
   }
 });
+
+it('can retry or cancel a stalled verification without changing episode, quality or release', async () => {
+  const release = { id: '17', imdbId: detail.imdbId, title: 'Example.S01E02.2160p.WEB', seeders: 320, size: '3 GB' };
+  vi.mocked(searchTorrentReleases).mockResolvedValue([release]);
+  vi.mocked(quickTorrent).mockImplementation(({ signal, verification }) => new Promise((_, reject) => {
+    verification?.(crypto.randomUUID());
+    signal.addEventListener('abort', () => reject(new DOMException('Canceled', 'AbortError')), { once: true });
+  }));
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Select episode 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  fireEvent.click(screen.getByRole('button', { name: '4K' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Download ' + release.title }));
+  const retry = await screen.findByRole('button', { name: 'Retry verification' });
+  const first = vi.mocked(quickTorrent).mock.calls[0][0];
+  fireEvent.click(retry);
+  await waitFor(() => expect(quickTorrent).toHaveBeenCalledTimes(2));
+  const second = vi.mocked(quickTorrent).mock.calls[1][0];
+  expect(first.signal.aborted).toBe(true);
+  expect(second.signal.aborted).toBe(false);
+  expect(second).toMatchObject({ mode: 'download', release, target: { episode: 2, season: 1, quality: '4K' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
+  await waitFor(() => expect(screen.queryByText('Verify to continue')).toBeNull());
+  expect(second.signal.aborted).toBe(true);
+  expect(quickTorrent).toHaveBeenCalledTimes(2);
+});
+
+it('restarts a comparison after a failed check and ignores stale results from the first request', async () => {
+  let finish!: (rows: never[]) => void;
+  vi.mocked(searchTorrentReleases).mockImplementationOnce(({ verification }) => new Promise(resolve => {
+    finish = resolve;
+    verification?.('first');
+  })).mockRejectedValueOnce(new Error('Verification expired.')).mockResolvedValue([]);
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  await screen.findByRole('button', { name: 'Select episode 1' });
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry verification' }));
+  expect(vi.mocked(searchTorrentReleases).mock.calls[0][0].signal.aborted).toBe(true);
+  await screen.findByText('Verification expired.');
+  await act(async () => finish([]));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry search' }));
+  await screen.findByText(/No matching copies found/);
+  expect(searchTorrentReleases).toHaveBeenCalledTimes(3);
+  expect(quickTorrent).not.toHaveBeenCalled();
+});
+
+it('offers the same Play action after verification expires', async () => {
+  vi.mocked(quickTorrent).mockRejectedValueOnce(Object.assign(new Error('Verification expired.'), { name: 'SourceSearchError' }))
+    .mockResolvedValueOnce(undefined);
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Select episode 2' }));
+  fireEvent.click(screen.getByRole('button', { name: /Play E2/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry search' }));
+  await waitFor(() => expect(screen.queryByText('Verification expired.')).toBeNull());
+  expect(quickTorrent).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(quickTorrent).mock.calls[1][0]).toMatchObject({ mode: 'stream', target: { episode: 2 } });
+});

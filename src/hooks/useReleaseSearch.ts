@@ -9,6 +9,7 @@ interface Result {
   verification?: string | null;
   error?: string;
   searching: boolean;
+  slow?: boolean;
 }
 
 // Automatic comparisons may be interrupted by a different episode, manual
@@ -32,6 +33,7 @@ export default function useReleaseSearch(target: BrowseTarget | null, sourceUrl:
       try {
         const releases = await searchTorrentReleases({
           target: target!, autoQuality, sourceUrl, signal, progress: () => {},
+          onSlow: () => { if (!signal.aborted) setState({ key, searching: true, slow: true }); },
           verification: verification => { if (!signal.aborted) setState({ key, searching: true, verification }); },
         });
         if (!signal.aborted) setState({ key, releases, searching: false });
@@ -46,5 +48,10 @@ export default function useReleaseSearch(target: BrowseTarget | null, sourceUrl:
     current.current?.abort();
     if (key) setState(prev => prev?.key === key && !prev.searching ? prev : { key, searching: false });
   }
-  return { ...(state?.key === key ? state : { key, searching: !!key && !paused }), cancel, refresh: () => setVersion(v => v + 1) };
+  function refresh() {
+    // Invalidate the old browser immediately, before a late result can win.
+    current.current?.abort();
+    setVersion(v => v + 1);
+  }
+  return { ...(state?.key === key ? state : { key, searching: !!key && !paused }), cancel, refresh };
 }
