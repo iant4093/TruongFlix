@@ -254,7 +254,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   );
 }
 
-export function SongRow({ song, onAlbum, activeMusic }: { activeMusic: Set<string>; song: ChartSong; onAlbum: (album: CatalogAlbum) => void }) {
+export function SongRow({ song, onAlbum, activeMusic, featured }: { featured?: boolean; activeMusic: Set<string>; song: ChartSong; onAlbum: (album: CatalogAlbum) => void }) {
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, 'music') && !!s.settings.music_directories.length);
   const [pending, setPending] = useState(false);
   const downloading = activeMusic.has('itunes:' + song.albumId) || activeMusic.has(albumKey(song.title, song.artist));
@@ -274,5 +274,5 @@ export function SongRow({ song, onAlbum, activeMusic }: { activeMusic: Set<strin
       setPending(false);
     }
   }
-  return <ChartRow song={song} onAlbum={onAlbum} pending={pending} downloading={downloading} download={allowed ? download : undefined} />;
+  return <ChartRow song={song} featured={featured} onAlbum={onAlbum} pending={pending} downloading={downloading} download={allowed ? download : undefined} />;
 }

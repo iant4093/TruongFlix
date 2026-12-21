@@ -126,40 +126,77 @@ export interface TileState {
   job?: Pick<AlbumJob, 'state' | 'total' | 'bytes'>;
 }
 
+const explicitBadge = <span className="mr-1.5 inline-flex h-4 w-4 translate-y-[-1px] items-center justify-center rounded-sm bg-white/25 align-middle text-[10px] font-bold" title="Explicit">E</span>;
+
+// Both charts use the original position, even when an earlier entry is hidden.
+export function ChartLeader({ rank, item }: {
+  rank: number; item: { title: string; artist: string; cover: string | null; explicit?: boolean };
+}) {
+  const first = rank === 1;
+  return <div className={`nf-poster group/leader relative isolate flex h-full w-full items-center overflow-hidden rounded-xl bg-neutral-800 text-left ring-1 ring-inset ring-white/10 ${first
+    ? 'min-h-48 gap-3 px-[5%] py-5 md:min-h-56' : 'gap-3 px-4 py-3 lg:gap-5 lg:px-6 lg:py-4'}`}>
+    <div className="pointer-events-none absolute inset-0 -z-10">
+      <CoverArt url={item.cover} px={100} className="h-full w-full scale-150 blur-xl" rounded="" />
+      <div className={`absolute inset-0 ${first ? 'bg-gradient-to-r from-black/80 via-black/55 to-black/10' : 'bg-gradient-to-r from-black/30 via-black/65 to-black/55'}`} />
+    </div>
+    {!first && <>
+      <span className="w-[1em] shrink-0 text-center text-4xl font-black italic leading-none lg:text-6xl">{rank}</span>
+      <CoverArt url={item.cover} px={200} className="w-16 shrink-0 shadow-lg lg:w-20 xl:w-24" />
+    </>}
+    <div className={`min-w-0 flex-1 drop-shadow ${first ? '' : 'pr-7'}`}>
+      {first && <div className="mb-3 flex items-baseline text-7xl font-black italic leading-[0.85] tracking-tighter lg:text-8xl">
+        <span className="text-[0.46em]" aria-hidden>#</span>{rank}
+      </div>}
+      <div className={`line-clamp-2 break-words font-bold leading-tight tracking-tight ${first ? 'text-xl lg:text-3xl' : 'text-base lg:text-xl'}`}>
+        {item.explicit && explicitBadge}{item.title}
+      </div>
+      <div className={`mt-1 truncate text-white/75 ${first ? 'text-sm lg:text-lg' : 'text-sm lg:text-base'}`}>{item.artist}</div>
+    </div>
+    {first && <div className="relative mr-[9%] w-[34%] max-w-60 shrink-0 -rotate-6">
+      <div aria-hidden className="absolute inset-[1%] translate-x-[28%] rounded-full bg-neutral-950 shadow-xl motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover/leader:translate-x-[39%] motion-safe:group-hover/leader:rotate-45"
+        style={{ backgroundImage: 'repeating-radial-gradient(circle, transparent 0 2px, #ffffff13 2px 3px), conic-gradient(#090909, #535355 14%, #111 25%, #050505 48%, #555 64%, #111 75%, #090909)' }} />
+      <CoverArt url={item.cover} px={500} rounded="rounded" className="w-full shadow-[0_10px_28px_rgba(0,0,0,0.45)]" />
+    </div>}
+  </div>;
+}
+
 /** An album: square cover, title and artist, with "in your library" and download progress. */
-export function AlbumTile({ album, state, onOpen, rank, className = '' }: { album: CatalogAlbum; state?: TileState; onOpen: (album: CatalogAlbum) => void; rank?: number; className?: string }) {
+export function AlbumTile({ album, state, onOpen, rank, featured, className = '' }: {
+  album: CatalogAlbum; state?: TileState; onOpen: (album: CatalogAlbum) => void; rank?: number; featured?: boolean; className?: string;
+}) {
   const job = state?.job;
   const busy = !!job && !['done', 'failed', 'cancelled'].includes(job.state);
   const progress = job && job.total > 0 ? Math.min(1, job.bytes / job.total) : 0;
+  const status = state?.owned ? (
+    <span className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-emerald-300" title="In your library">
+      <Check className="h-3.5 w-3.5" strokeWidth={3} />
+      <span className="sr-only">In your library</span>
+    </span>
+  ) : busy ? (
+    <span className="absolute right-1.5 top-1.5 flex h-6 items-center gap-1 rounded-full bg-black/75 px-2 text-[11px] font-semibold" title="Downloading">
+      <Download className="h-3 w-3" />
+      {job.state === 'downloading' ? `${Math.round(progress * 100)}%` : '…'}
+    </span>
+  ) : null;
   return (
     <button type="button" onClick={() => onOpen(album)} onContextMenu={event => contextActions(event, album.title, [
       { label: 'View album', icon: Music, onSelect: () => onOpen(album) },
       copyText(album.title, 'Copy album title'),
       copyText(album.artist, 'Copy artist name'),
-    ])} className={`group block min-w-0 text-left outline-none ${className}`} title={`${album.title} · ${album.artist}`}>
-      <div className="nf-poster relative rounded-md motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:-translate-y-0.5">
-        <CoverArt url={album.cover} className="shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition duration-150 group-hover:brightness-110" />
-        {rank != null && <span className="absolute bottom-1.5 left-2 text-4xl font-black leading-none text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">{rank}</span>}
-        {state?.owned ? (
-          <span className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-emerald-300" title="In your library">
-            <Check className="h-3.5 w-3.5" strokeWidth={3} />
-            <span className="sr-only">In your library</span>
-          </span>
-        ) : busy ? (
-          <span className="absolute right-1.5 top-1.5 flex h-6 items-center gap-1 rounded-full bg-black/75 px-2 text-[11px] font-semibold" title="Downloading">
-            <Download className="h-3 w-3" />
-            {job.state === 'downloading' ? `${Math.round(progress * 100)}%` : '…'}
-          </span>
-        ) : null}
-      </div>
-      <p className="mt-2 truncate text-sm font-semibold">
-        {album.explicit && <span className="mr-1.5 inline-flex h-4 w-4 translate-y-[-1px] items-center justify-center rounded-sm bg-white/25 align-middle text-[10px] font-bold" title="Explicit">E</span>}
-        {album.title}
-      </p>
-      <p className="truncate text-xs text-white/55">
-        {album.artist}
-        {album.year ? ` · ${album.year}` : ''}
-      </p>
+    ])} className={`group relative block min-w-0 text-left outline-none ${featured ? 'h-full' : ''} ${className}`} title={`${album.title} · ${album.artist}`}>
+      {featured && rank != null ? <><ChartLeader item={album} rank={rank} />{status}</> : <>
+        <div className="nf-poster relative rounded-md motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:-translate-y-0.5">
+          <CoverArt url={album.cover} className="shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition duration-150 group-hover:brightness-110" />
+          {status}
+        </div>
+        <div className="mt-2 flex items-center gap-2">
+          {rank != null && <span className={`shrink-0 pr-0.5 text-3xl font-black italic leading-none tracking-tighter ${rank <= 3 ? 'text-white' : 'text-white/60'}`}>{rank}</span>}
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold">{album.explicit && explicitBadge}{album.title}</p>
+            <p className="truncate text-xs text-white/55">{album.artist}{album.year ? ` · ${album.year}` : ''}</p>
+          </div>
+        </div>
+      </>}
     </button>
   );
 }
@@ -237,9 +274,11 @@ export function MusicGrid({ name, items, artists = false, songs = false, footer 
 }) {
   const [limit, setLimit] = useSectionState('music:grid:' + name, 56);
   return <>
-    <div className={songs ? 'grid gap-x-10 md:grid-cols-2 xl:grid-cols-3' : artists ? 'grid grid-cols-3 gap-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : ALBUM_GRID}>
+    {songs ? <ol className="grid gap-x-10 md:grid-cols-2 xl:grid-cols-3">
+      {items.slice(0, limit).map((item, i) => <li key={isValidElement(item) ? item.key : i} className="min-w-0">{item}</li>)}
+    </ol> : <div className={artists ? 'grid grid-cols-3 gap-6 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7' : ALBUM_GRID}>
       {items.slice(0, limit)}
-    </div>
+    </div>}
     {items.length > limit ? <AutoMore key={limit} load={() => setLimit(limit + 56)} /> : footer}
   </>;
 }

@@ -1,9 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MusicCatalogClient, type CatalogClient } from '../src/components/browse/music/CatalogClient';
-import { MusicGrid } from '../src/components/browse/music/MusicArt';
 import { MusicStream } from '../src/components/browse/music/MusicStream';
-import { SearchResults } from '../src/components/browse/music/CatalogViews';
+import { ChartRow, Home, SearchResults } from '../src/components/browse/music/CatalogViews';
 import { albumKey, type CatalogAlbum, type MusicBatch } from '../src/services/musicCatalog';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -40,7 +39,7 @@ it('scrolls through cached tiles before fetching, appends once and keeps persona
     album('3', 'Hidden'), album('4'), album('5', 'Artist', 'Karaoke Night'), album('6')));
   const items = tiles(Array.from({ length: 60 }, (_, i) => album(String(100 + i))));
   render(<MusicCatalogClient.Provider value={{ moreMusic, chartCountry: () => 'us' } as CatalogClient}>
-    <MusicGrid items={items} name="test" footer={<MusicStream page="discover" {...props} />} />
+    <MusicStream page="discover" initial={items} {...props} />
   </MusicCatalogClient.Provider>);
   expect(screen.queryByText('Record 159')).toBeNull();
   scroll();
@@ -50,6 +49,7 @@ it('scrolls through cached tiles before fetching, appends once and keeps persona
   await screen.findByText('Record 6');
   expect(moreMusic.mock.calls).toEqual([['artists:1,2']]);
   expect(screen.getAllByText(/^Record /)).toHaveLength(61);
+  expect(screen.getByText('Record 159').nextElementSibling).toBe(screen.getByText('Record 6'));
   expect(screen.queryByText('Karaoke Night')).toBeNull();
 });
 
@@ -75,6 +75,10 @@ it('retries the same page without losing earlier music and stops automatic reque
     await screen.findByText('Show more');
   }
   expect(observe).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/No new music/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Show more'));
+  await screen.findByText('Show more');
+  expect(observe).toHaveBeenCalledTimes(2);
   expect(view.getByText('Record 9')).toBeTruthy();
 });
 
@@ -127,4 +131,29 @@ it('labels international additions separately and keeps the national chart and s
   expect(screen.getByText('gb Fresh 55')).toBeTruthy();
   expect(screen.queryByText(/Original/)).toBeNull();
   expect(moreMusic).toHaveBeenCalledWith('songs:gb');
+});
+
+it('keeps chart positions, track links and album state when a top artist is hidden', async () => {
+  const rows = [1, 2, 3, 4].map(chartRank => ({ ...album(String(chartRank)), chartRank }));
+  const songs = rows.map(a => ({ ...a, title: 'Song ' + a.id, albumId: 'album-' + a.id, rank: a.chartRank }));
+  const client = { chartCountry: () => 'us', topSongs: async () => songs, topAlbums: async () => rows } as CatalogClient;
+  const onAlbum = vi.fn();
+  const chart = (page: string) => <MusicCatalogClient.Provider value={client}>
+    <Home page={page} onAlbum={onAlbum} onMore={vi.fn()} onArtist={vi.fn()} activeMusic={new Set()}
+      blocked={new Set(['band 2'])} owned={new Set()} tileState={a => ({ owned: a.id === '1' })}
+      SongRow={props => <ChartRow {...props} downloading={false} pending={false} />} />
+  </MusicCatalogClient.Provider>;
+  const view = render(chart('songs'));
+  fireEvent.click(await screen.findByText('Song 1'));
+  expect(onAlbum).toHaveBeenLastCalledWith(expect.objectContaining({ selectedTrackId: '1', id: 'album-1' }));
+  expect(screen.queryByText('Song 2')).toBeNull();
+  expect(screen.getByText('Song 3').closest('button')?.textContent).toContain('3Song 3');
+  expect(screen.getAllByText('Song 4')).toHaveLength(1);
+  view.rerender(chart('albums'));
+  fireEvent.click(await screen.findByText('Record 1'));
+  expect(onAlbum).toHaveBeenLastCalledWith(rows[0]);
+  expect(screen.getByTitle('In your library')).toBeTruthy();
+  expect(screen.queryByText('Record 2')).toBeNull();
+  expect(screen.getByText('Record 3').closest('button')?.textContent).toContain('3Record 3');
+  expect(screen.getAllByText('Record 4')).toHaveLength(1);
 });

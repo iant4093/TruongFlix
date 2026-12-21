@@ -11,6 +11,7 @@ import { AutoMore, MusicGrid } from './MusicArt';
 
 interface StreamProps {
   page: string;
+  initial?: ReactNode[];
   publicPool: CatalogAlbum[];
   shown: CatalogAlbum[];
   hits?: ChartSong[];
@@ -102,6 +103,10 @@ export function MusicStream(props: StreamProps) {
   const order = useMemo(() => batchRanker(page, examples, blocked, owned), [page, examples, blocked, owned]);
   const more = useMemo(() => continuation({ page, shown, hits, blocked }, pages.map(p => p.batch), order),
     [page, shown, hits, blocked, pages, order]);
+  // After a run of duplicate releases a manual request should restart
+  // automatic paging, even if the next market also overlaps.
+  const [resumeAt, setResumeAt] = useState(0);
+  const paused = more.empty >= 3 && pages.length - resumeAt >= 3;
   const footer = result.error ? <div role="alert" className="flex items-center justify-center gap-3 py-6 text-sm text-white/65">
     Couldn’t load more music.
     <button type="button" className="nf-btn-ghost" onClick={result.retry}>Retry</button>
@@ -110,12 +115,22 @@ export function MusicStream(props: StreamProps) {
       setRequest(undefined);
     }}>Skip</button>
   </div> : request ? <p role="status" className="py-6 text-center text-sm text-white/60">Loading more music…</p> :
-    next && <AutoMore key={next} auto={more.empty < 3} load={() => setRequest(next)} />;
+    next && <>
+      {paused && <p role="status" className="mt-6 text-center text-sm text-white/60">No new music in the last three batches.</p>}
+      <AutoMore key={next} auto={!paused} load={() => {
+        if (paused) setResumeAt(pages.length);
+        setRequest(next);
+      }} />
+    </>;
   const list = useMemo(() => page === 'artists' ? props.bubbles(more.artists) :
     page === 'songs' ? props.songs(more.songs) : props.tiles(more.albums), [page, more, props.bubbles, props.songs, props.tiles]);
+  // Continuations share the same grid tracks and reveal limit. Starting a
+  // second grid strands the last few tiles on a row of their own.
+  if (page !== 'songs' && page !== 'albums') return <MusicGrid name={name} items={[...(props.initial ?? []), ...list]}
+    artists={page === 'artists'} footer={footer} />;
   if (!list.length) return footer;
   return <div className="mt-8 [overflow-anchor:none]">
-    {(page === 'songs' || page === 'albums') && <h3 className="nf-row-title mb-4">Around the world</h3>}
-    <MusicGrid name={name} items={list} artists={page === 'artists'} songs={page === 'songs'} footer={footer} />
+    <h3 className="nf-row-title mb-4">Around the world</h3>
+    <MusicGrid name={name} items={list} songs={page === 'songs'} footer={footer} />
   </div>;
 }

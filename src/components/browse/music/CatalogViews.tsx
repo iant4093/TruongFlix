@@ -1,6 +1,6 @@
 import { contextActions, copyText } from '../../../lib/contextActions';
 import { useMemo, useState, useContext, type ReactNode, type ComponentType } from 'react';
-import { AlertCircle, Download, Music2, RefreshCw } from 'lucide-react';
+import { AlertCircle, AudioLines, Disc3, Download, Music2, RefreshCw } from 'lucide-react';
 import { MusicStream } from './MusicStream';
 import { MusicCatalogClient, type CatalogClient } from './CatalogClient';
 import { useSectionState } from '../../../lib/sectionMemory';
@@ -9,7 +9,7 @@ import { albumKey, artistsFrom, GENRES, genresIn, inGenre, recentFrom, type Cata
 import { artistKey, explorationMix, listeningExamples, musicPicks, spreadArtists, suggestible } from '../../../services/musicDiscovery';
 import useCatalogQuery from '../../../hooks/useCatalogQuery';
 import { Bone } from '../../common/Skeleton';
-import { ALBUM_GRID, AutoMore, AlbumTile, ArtistBubble, CoverArt, GridSkeleton, MusicGrid, SHELF_TILE, Shelf, type TileState } from './MusicArt';
+import { ALBUM_GRID, AutoMore, AlbumTile, ArtistBubble, ChartLeader, CoverArt, GridSkeleton, MusicGrid, SHELF_TILE, Shelf, type TileState } from './MusicArt';
 
 const EMPTY: CatalogAlbum[] = [];
 const CHART_TTL = 3 * 3600_000;
@@ -44,7 +44,8 @@ interface ViewProps {
   tileState: (album: CatalogAlbum) => TileState;
 }
 
-export function ChartRow({ song, onAlbum, pending, downloading, download }: {
+export function ChartRow({ song, onAlbum, pending, downloading, download, featured }: {
+  featured?: boolean;
   song: ChartSong; onAlbum: ViewProps['onAlbum']; pending: boolean; downloading: boolean; download?: () => void;
 }) {
   const open = () => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null });
@@ -52,24 +53,27 @@ export function ChartRow({ song, onAlbum, pending, downloading, download }: {
     { label: 'View album', icon: Music2, onSelect: open },
     download && { label: downloading ? 'Downloading' : 'Download song', icon: Download, disabled: pending || downloading, onSelect: download },
     copyText(song.title + ' — ' + song.artist, 'Copy song and artist'),
-  ])} data-nav-tile="" className="group/song flex items-center rounded-lg pr-2 transition-colors hover:bg-white/10 focus-within:bg-white/10">
-    <button data-nav-primary="" data-tv-card-host="" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pr-2 text-left" type="button"
-    onClick={open}>
-    <span className="w-6 shrink-0 text-center text-sm font-semibold tabular-nums text-white/65">{song.market?.toUpperCase() ?? song.rank}</span>
-    <CoverArt url={song.cover} px={100} className="w-12 shrink-0" />
-    <span className="min-w-0"><span className="block truncate text-sm font-semibold">{song.title}</span>
-      <span className="block truncate text-sm text-white/55">{song.artist}</span></span>
+  ])} data-nav-tile="" className={`group/song relative flex items-center rounded-lg ${featured ? 'h-full' : 'pr-1 transition-colors hover:bg-white/10 focus-within:bg-white/10'}`}>
+    <button data-nav-primary="" data-tv-card-host="" className={`min-w-0 flex-1 text-left ${featured
+      ? 'h-full rounded-xl' : 'flex items-center gap-3 rounded-lg py-2.5 pr-1'}`} type="button" onClick={open}>
+      {featured ? <ChartLeader item={song} rank={song.rank} /> : <>
+        <span className={`w-8 shrink-0 text-center font-bold tabular-nums ${song.market ? 'text-xs text-white/65' :
+          song.rank <= 3 ? 'text-2xl italic text-white' : 'text-base text-white/60'}`}>{song.market?.toUpperCase() ?? song.rank}</span>
+        <CoverArt url={song.cover} px={100} className="w-12 shrink-0 shadow-md transition-transform motion-safe:group-hover/song:scale-105" />
+        <span className="min-w-0"><span className="block truncate text-sm font-semibold">{song.title}</span>
+          <span className="block truncate text-sm text-white/55">{song.artist}</span></span>
+      </>}
     </button>
     {download && <button type="button" aria-label={'Download ' + song.title} title="Download song" disabled={pending || downloading}
       onClick={download}
-      className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-opacity hover:bg-white/15 focus-visible:ring-inset ${pending || downloading ? '' : '[@media(hover:hover)]:opacity-0 group-hover/song:!opacity-100 group-focus-within/song:!opacity-100'}`}>
+      className={`grid h-10 w-10 shrink-0 place-items-center rounded-full transition-opacity hover:bg-white/15 focus-visible:ring-inset ${featured ? 'absolute right-2 top-2 bg-black/50' : ''} ${pending || downloading ? '' : '[@media(hover:hover)]:opacity-0 group-hover/song:!opacity-100 group-focus-within/song:!opacity-100'}`}>
       {pending || downloading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-5 w-5" />}
     </button>}
   </div>;
 }
 
 export function Home({ SongRow, activeMusic, page, blocked, owned, onAlbum, onArtist, onMore, tileState }: ViewProps & {
-  SongRow: ComponentType<{ song: ChartSong; activeMusic: Set<string>; onAlbum: ViewProps['onAlbum'] }>;
+  SongRow: ComponentType<{ song: ChartSong; featured?: boolean; activeMusic: Set<string>; onAlbum: ViewProps['onAlbum'] }>;
   activeMusic: Set<string>; page: string; blocked: Set<string>; owned: Set<string>; onArtist: (a: CatalogArtist) => void; onMore: (key: string) => void;
 }) {
   const { topAlbums, topSongs, chartPool, albumsByName, chartCountry } = useContext(MusicCatalogClient);
@@ -109,29 +113,50 @@ export function Home({ SongRow, activeMusic, page, blocked, owned, onAlbum, onAr
       ...(fresh ?? []).slice(0, 16), ...(picks.length >= 3 ? picks.slice(0, 16) : [])].map(a => albumKey(a.title, a.artist)));
     return explorationMix(examples, pool.filter(a => !shown.has(albumKey(a.title, a.artist))), owned);
   }, [discover, pool, genreRows, top, fresh, picks, examples, owned]);
-  const tiles = (albums: CatalogAlbum[], ranked = false) => albums.map(a =>
-    <AlbumTile key={a.id} album={a} rank={ranked ? a.chartRank : undefined} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />);
+  const tiles = (albums: CatalogAlbum[], ranked = false, featured = false) => albums.map(a =>
+    <AlbumTile key={a.id} album={a} featured={featured} rank={ranked ? a.chartRank : undefined} state={tileState(a)} onOpen={onAlbum} className={SHELF_TILE} />);
   const bubbles = (list: CatalogArtist[]) => list.map(a => <ArtistBubble key={a.id} artist={a} onOpen={onArtist} />);
-  const stream = (shown: CatalogAlbum[]) => <MusicStream key={page + COUNTRY} page={page} publicPool={raw.data ?? EMPTY}
-    shown={shown} hits={page === 'songs' ? hits : undefined} examples={examples} blocked={blocked} owned={owned} tiles={tiles} bubbles={bubbles}
-    songs={list => list.map(song => <SongRow key={song.id} song={song} activeMusic={activeMusic} onAlbum={onAlbum} />)} />;
+  const tracksFor = (list: ChartSong[], featured = false) => list.map(song =>
+    <SongRow key={song.id} song={song} featured={featured} activeMusic={activeMusic} onAlbum={onAlbum} />);
+  const stream = (shown: CatalogAlbum[], initial?: ReactNode[]) => <MusicStream key={page + COUNTRY} page={page} initial={initial}
+    publicPool={raw.data ?? EMPTY} shown={shown} hits={page === 'songs' ? hits : undefined} examples={examples}
+    blocked={blocked} owned={owned} tiles={tiles} bubbles={bubbles} songs={tracksFor} />;
+  if (page === 'songs' || page === 'albums') {
+    const songChart = page === 'songs';
+    const query = songChart ? songs : charts;
+    const Icon = songChart ? AudioLines : Disc3;
+    const leaders = songChart ? tracksFor((hits ?? []).filter(s => s.rank <= 3), true)
+      : tiles((top ?? []).filter(a => a.chartRank && a.chartRank <= 3), true, true);
+    const rest = songChart ? tracksFor((hits ?? []).filter(s => s.rank > 3))
+      : tiles((top ?? []).filter(a => !a.chartRank || a.chartRank > 3), true);
+    return <section className="[overflow-anchor:none]">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-3xl font-bold tracking-tight">{songChart ? 'Top songs' : 'Top albums'}</h2>
+        <div className="flex items-center gap-2 text-sm font-medium text-white/70">
+          <Icon className={songChart ? 'text-rose-400' : 'text-amber-300'} size={20} />Apple Music · {COUNTRY}
+        </div>
+      </div>
+      {query.error ? <ShelfError message={query.error} retry={query.retry} /> : query.loading ? <GridSkeleton /> : <>
+        {!!leaders.length && <div className={`mb-7 grid gap-3 ${leaders.length === 3
+          ? 'md:grid-cols-[1.15fr_1fr] md:grid-rows-2 md:[&>*:first-child]:row-span-2'
+          : leaders.length === 2 ? 'md:grid-cols-2' : ''}`}>{leaders}</div>}
+        <MusicGrid key={page} name={page} items={rest} songs={songChart} footer={stream(top ?? EMPTY)} />
+      </>}
+    </section>;
+  }
   if (!discover) {
     const genre = GENRES.find(g => g.key === page);
-    const title = genre?.label ?? ({ songs: 'Top songs', albums: 'Top albums', artists: 'Popular artists',
-      picks: 'Made for you', new: 'New releases', more: more ?? 'More from your artists' } as Record<string, string>)[page];
-    const query = page === 'songs' ? songs : page === 'albums' ? charts : page === 'more' ? releases : raw;
-    const albums = page === 'albums' ? top : page === 'picks' ? picks : page === 'new' ? fresh : page === 'more' ? unseen : page === 'artists' ? pool : genreRows.find(g => g.key === page)?.candidates;
-    const list = page === 'artists' ? bubbles(artists ?? []) : tiles(albums ?? [], page === 'albums');
-    const footer = page !== 'more' && stream(albums ?? EMPTY);
-    return <section>
+    const title = genre?.label ?? ({ artists: 'Popular artists', picks: 'Made for you', new: 'New releases',
+      more: more ?? 'More from your artists' } as Record<string, string>)[page];
+    const query = page === 'more' ? releases : raw;
+    const albums = page === 'picks' ? picks : page === 'new' ? fresh : page === 'more' ? unseen : page === 'artists' ? pool : genreRows.find(g => g.key === page)?.candidates;
+    const list = page === 'artists' ? bubbles(artists ?? []) : tiles(albums ?? []);
+    return <section className="[overflow-anchor:none]">
       <h2 className="text-2xl font-bold">{title}</h2>
-      <p className="mb-6 mt-1 text-sm text-nf-secondary">{page === 'songs' || page === 'albums' ? 'Apple Music · ' + COUNTRY :
-        page === 'new' ? 'Charting albums and EPs released in the last six weeks' :
+      <p className="mb-6 mt-1 text-sm text-nf-secondary">{page === 'new' ? 'Charting albums and EPs released in the last six weeks' :
         page === 'picks' ? 'From your plays and favorites' : page === 'more' ? 'Releases outside your library' : genre ? 'From the charts and artist catalogs' : 'Across Apple Music charts'}</p>
       {query.error ? <ShelfError message={query.error} retry={query.retry} /> : query.loading ? <GridSkeleton /> :
-        page === 'songs' ? <><ol className="grid gap-x-10 md:grid-cols-2 xl:grid-cols-3">
-          {hits?.map(song => <li key={song.rank}><SongRow song={song} activeMusic={activeMusic} onAlbum={onAlbum} /></li>)}
-        </ol>{footer}</> : list.length || footer ? <MusicGrid key={page} name={page} items={list} artists={page === 'artists'} footer={footer} /> :
+        page !== 'more' ? stream(albums ?? EMPTY, list) : list.length ? <MusicGrid key={page} name={page} items={list} /> :
           <p className="py-16 text-center text-white/50">Nothing here right now.</p>}
     </section>;
   }
@@ -182,7 +207,7 @@ export function Home({ SongRow, activeMusic, page, blocked, owned, onAlbum, onAr
       {songs.error ? <ShelfError message={songs.error} retry={songs.retry} /> :
         <Shelf title="Top songs" subtitle={'Apple Music · ' + COUNTRY} loading={songs.loading} songs onSeeAll={see('songs', hits)}>
           {Array.from({ length: Math.ceil(Math.min(hits?.length ?? 0, 24) / 3) }, (_, i) => (
-            <div key={i}>{hits!.slice(i * 3, i * 3 + 3).map(song => <SongRow key={song.rank} song={song} activeMusic={activeMusic} onAlbum={onAlbum} />)}</div>
+            <div key={i}>{tracksFor(hits!.slice(i * 3, i * 3 + 3))}</div>
           ))}
         </Shelf>}
       {charts.error ? <ShelfError message={charts.error} retry={charts.retry} /> :
@@ -204,7 +229,7 @@ export function Home({ SongRow, activeMusic, page, blocked, owned, onAlbum, onAr
       ))}
       {pool && <section className="[overflow-anchor:none]">
         <h2 className="nf-row-title mb-4">Keep exploring</h2>
-        <MusicGrid key="explore" name="explore" items={tiles(explore)} footer={stream(pool)} />
+        {stream(pool, tiles(explore))}
       </section>}
     </>
   );

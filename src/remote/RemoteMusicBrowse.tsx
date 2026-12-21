@@ -33,9 +33,9 @@ const tabs = [
 ] as const;
 const empty = new Set<string>();
 const SongAction = createContext<{ start?: (id: string, track?: string) => void; pending: string }>({ pending: '' });
-function Song({ song, activeMusic, onAlbum }: { song: ChartSong; activeMusic: Set<string>; onAlbum: (a: CatalogAlbum) => void }) {
+function Song({ song, activeMusic, onAlbum, featured }: { featured?: boolean; song: ChartSong; activeMusic: Set<string>; onAlbum: (a: CatalogAlbum) => void }) {
   const { start, pending } = useContext(SongAction);
-  return <ChartRow song={song} onAlbum={onAlbum} pending={pending === song.id}
+  return <ChartRow song={song} featured={featured} onAlbum={onAlbum} pending={pending === song.id}
     downloading={activeMusic.has('itunes:' + song.albumId) || activeMusic.has(albumKey(song.title, song.artist))}
     download={start && (() => start(song.albumId, song.id))} />;
 }
