@@ -1,7 +1,10 @@
 import { readDiscoveryCache, writeDiscoveryCache, enrichDiscoveryHistory } from '../db';
 import { getCatalogDetail, type SearchResult } from '../tmdb';
 import { preview } from './category';
-import { preferences, poolKey, type Pool, type Seed } from './rank';
+import { enrichCard, poolKey, type Pool, type Seed } from './rank';
+import { interests, spotlight } from './interests';
+import { localDateKey } from '../airdates';
+import { genreIds } from '../../lib/catalogGenres';
 
 type Kind = SearchResult['kind'];
 type Task = Omit<Pool, 'items'>;
@@ -29,26 +32,25 @@ function tasksFor(kind: Kind, seeds: Seed[]): Task[] {
   }
   list('trending', 'Trending This Week');
   if (!movie) list('new', 'Airing This Week');
-  const favorites = seeds.filter(s => s.item.kind === kind && s.weight > 0 && s.item.id > 0);
-  for (const { item, reason } of favorites.slice(0, 2)) {
-    jobs.push({ source: 'related', title: 'Because you ' + reason + ' ' + item.title,
-      param: String(item.id) });
+  const { anchors, genres, people, confidence } = interests(kind, seeds);
+  const first = anchors[0];
+  // Keep the second row for another interest, not a second anchor from the
+  // same genre. A thin history only gets one related row.
+  const other = first && confidence >= 1 / 3 && anchors.find(s => s.item.genres?.length &&
+    !s.item.genres.some(g => first.item.genres?.includes(g)));
+  for (const seed of [first, other]) {
+    if (seed) jobs.push({ source: 'related', title: 'Because you ' + seed.reason + ' ' + seed.item.title,
+      param: String(seed.item.id) });
   }
   list('top', 'Top Rated');
   jobs.push({ source: 'gems', title: 'Hidden Gems' });
   list('popular', movie ? 'Popular Movies' : 'Popular Series');
-  const genres = new Set<string>();
-  for (const [g, score] of preferences(seeds.slice(0, 256), 'genres')) {
-    if (score <= 0 || genres.size === 2) break;
-    const genre = movie ? ({ 'Sci-Fi & Fantasy': 'Science Fiction', 'Action & Adventure': 'Action', 'War & Politics': 'War' } as Record<string,string>)[g] ?? g
-      : ({ 'Science Fiction': 'Sci-Fi & Fantasy', Fantasy: 'Sci-Fi & Fantasy', Action: 'Action & Adventure', Adventure: 'Action & Adventure', War: 'War & Politics' } as Record<string,string>)[g] ?? g;
-    if ((movie && ['Kids', 'News', 'Reality', 'Soap', 'Talk'].includes(genre)) ||
-      (!movie && ['History', 'Horror', 'Music', 'Romance', 'TV Movie', 'Thriller'].includes(genre))) continue;
-    genres.add(genre);
-  }
-  if (!genres.size) genres.add(movie ? 'Thriller' : 'Mystery');
-  for (const genre of genres) jobs.push({ source: 'genre', title: genre + ' Favorites', param: genre });
-  const person = preferences(favorites.slice(0, 40), 'people').find(([, weight]) => weight > 0)?.[0];
+  const favorite = genres.repeated.find(g => Object.hasOwn(genreIds[kind], g));
+  if (favorite) jobs.push({ source: 'genre', title: favorite + ' Favorites', param: favorite });
+  const day = Math.floor(Date.parse(localDateKey()) / 86400000);
+  const explore = spotlight(kind, day, genres.totals);
+  if (explore) jobs.push({ source: 'genre', title: 'Spotlight on ' + explore, param: explore });
+  const person = people.repeated[0];
   if (person) jobs.push({ source: 'person', title: 'More from ' + person, param: person });
   if (!movie) jobs.push({ source: 'limited', title: 'Limited Series' });
   list('upcoming', 'Coming Soon');
@@ -89,7 +91,7 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
   }
   const needsTags = best.map(s => s.watched && !s.item.keywords);
   const enriched = details.map(d => d?.items[0] && publicDetail(d.items[0]));
-  best.forEach((s, i) => { if (enriched[i]) s.item = enriched[i]; });
+  best.forEach((s, i) => { if (enriched[i]) s.item = enrichCard(s.item, enriched[i]); });
   const snapshot = () => {
     const result = pools.map(pool => ({ ...pool }));
     const returning = enriched.filter((d, i): d is Detail =>
@@ -133,7 +135,8 @@ export async function discover(profileId: number, kind: Kind, seeds: Seed[], val
           [publicDetail(await getCatalogDetail(s.item))], valid);
         if (!valid()) return;
         if (detail) {
-          s.item = enriched[i] = publicDetail(detail);
+          enriched[i] = publicDetail(detail);
+          s.item = enrichCard(s.item, enriched[i]);
           changed = true;
         }
       } catch { /* The recorded snapshot still works. */ }

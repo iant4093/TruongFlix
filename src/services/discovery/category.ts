@@ -128,8 +128,11 @@ export function categoryShelves(input: RankInput, rows: Shelf[], valid: () => bo
   });
   return rows.map(row => {
     if (row.key === 'returning') return row;
+    // Continue the blend with two broad sources. A single related title
+    // and the daily genre spotlight shouldn't control the entire grid.
     const streams = row.key === 'picks'
-      ? [sources.find(s => s.key.startsWith('related:')), sources.find(s => s.key.startsWith('genre:')), sources.find(s => s.key === 'popular')]
+      ? [sources.find(s => s.key.startsWith('related:')) ?? sources.find(s => s.key === 'top'),
+        ...sources.filter(s => s.key === 'popular' || s.key === 'trending')]
       : row.key === 'different' ? sources.filter(s => s.key === 'popular' || s.key === 'top')
       : sources.filter(s => s.key === (row.key === 'explore' ? 'popular' : row.key));
     const selected = streams.filter(s => s !== undefined);

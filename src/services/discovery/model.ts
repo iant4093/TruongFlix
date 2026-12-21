@@ -56,6 +56,9 @@ function embeddings(items: SearchResult[]) {
   });
 }
 
+// A recent completion or explicit rating can train the classifier. Weaker
+// evidence still contributes to the plot vector, without becoming a label.
+export const LABEL_WEIGHT = 0.65;
 export interface Example { item: SearchResult; weight: number }
 
 export function fitTaste(examples: Example[], candidates: SearchResult[]) {
@@ -75,7 +78,7 @@ export function fitTaste(examples: Example[], candidates: SearchResult[]) {
 
   // Fit a regularized logistic classifier once there is evidence on both sides.
   // Saves alone shouldn't be treated as completed plays or negative examples.
-  const train = examples.map((e, i) => ({ ...e, i })).filter(e => Math.abs(e.weight) >= 0.1);
+  const train = examples.map((e, i) => ({ ...e, i })).filter(e => Math.abs(e.weight) >= LABEL_WEIGHT);
   const negatives = train.filter(e => e.weight < 0).length;
   const positives = train.length - negatives;
   const learned = train.length >= 10 && Math.min(positives, negatives) >= 2;

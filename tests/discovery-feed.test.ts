@@ -137,3 +137,48 @@ it('keeps the same profile and falls back to local ranking if the category worke
     expect(terminate).toHaveBeenCalledTimes(1);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it('uses a neutral genre spotlight and requires independent support for actor and genre rows', async () => {
+  vi.mocked(db.readDiscoveryCache).mockResolvedValue({ time: Date.now(), items: [film] });
+  const anchor = { item: { ...film, genres: ['Comedy', 'Drama'], people: ['Actor', 'Actor'] },
+    weight: 1.6, reason: 'watched', watched: true };
+  const rowsFor = async (seeds: typeof anchor[]) => {
+    let rows: Pool[] = [];
+    await discover(1, 'movie', seeds, () => true, result => { rows = result; });
+    return rows;
+  };
+  const saved = await rowsFor([{ ...anchor, weight: 0.4, reason: 'saved', watched: false }]);
+  expect(saved.some(p => p.source === 'related' || p.source === 'person')).toBe(false);
+  const one = await rowsFor([anchor]);
+  expect(one.filter(p => p.source === 'related')).toHaveLength(1);
+  expect(one.some(p => p.source === 'person')).toBe(false);
+  const genres = one.filter(p => p.source === 'genre');
+  expect(genres).toHaveLength(1);
+  expect(genres[0].title).toMatch(/^Spotlight on /);
+  expect(anchor.item.genres).not.toContain(genres[0].param);
+  const similar = [3, 4].map(id => ({ ...anchor, item: { ...anchor.item, id } }));
+  const different = { ...anchor, item: { ...film, id: 5, genres: ['Crime'], people: ['Other'] } };
+  const many = await rowsFor([anchor, ...similar, different]);
+  expect(many.filter(p => p.source === 'related').map(p => p.param)).toEqual(['2', '5']);
+  expect(many.filter(p => p.source === 'person').map(p => p.param)).toEqual(['Actor']);
+  expect(many.filter(p => p.source === 'genre').map(p => p.title)).toContain('Comedy Favorites');
+  expect(tmdb.getCatalog).not.toHaveBeenCalled();
+});
+
+it('continues Top Picks across broad charts and related titles within the three-source budget', async () => {
+  const { categoryShelves } = await import('../src/services/discovery/category');
+  vi.mocked(tmdb.getCatalog).mockImplementation(async (_, list) => ({
+    items: [{ ...film, id: list === 'trending' ? 3 : 4 }], pages: 1,
+  }));
+  vi.mocked(tmdb.getRecommendations).mockResolvedValue({ items: [{ ...film, id: 5 }], pages: 1 });
+  const pools = (['genre', 'related', 'popular', 'trending', 'top'] as const).map(source => ({
+    source, title: source, items: [], param: source === 'related' ? '2' : source === 'genre' ? 'Comedy' : undefined,
+  }));
+  const input = { kind: film.kind, name: 'Sam', today: '2026-12-12', owned: [], pools,
+    seeds: [{ item: film, weight: 1, watched: true, reason: 'watched' }] };
+  const [row] = categoryShelves(input, [{ key: 'picks', title: 'Top Picks', items: [] }], () => true);
+  const page = await row.loadPage!(1);
+  expect(page.items.map(i => i.id).sort()).toEqual([3, 4, 5]);
+  expect(tmdb.getRecommendations).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(tmdb.getCatalog).mock.calls.map(call => call[1]).sort()).toEqual(['popular', 'trending']);
+});

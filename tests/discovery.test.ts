@@ -1,6 +1,7 @@
 import { expect, it, vi, afterEach } from 'vitest';
-import { rank, taste, type Pool, type RankInput } from '../src/services/discovery/rank';
+import { rank, rankCategory, taste, type Pool, type RankInput } from '../src/services/discovery/rank';
 import { fitTaste } from '../src/services/discovery/model';
+import { interests, spotlight } from '../src/services/discovery/interests';
 import type { HistorySignal } from '../src/types/recommendations';
 import { getCatalog, setApiKey, type SearchResult } from '../src/services/tmdb';
 
@@ -161,4 +162,102 @@ it('can still find gems in overlapping cached catalogs without a dedicated respo
   expect(ids).not.toContain(51);
   expect(ids).not.toContain(52);
   expect(rows.find(row => row.title === 'Trending')?.items).toHaveLength(36);
+});
+
+it('keeps the first five picks broad after one watch and learns from independent completions', () => {
+  const genres = ['Mystery', 'Action', 'Romance', 'Drama', 'Comedy', 'Adventure', 'Crime', 'Thriller'];
+  const plots = ['A missing detective investigates an unsolved crime', 'secret agent chases enemies',
+    'lovers discover romance', 'people tell stories', 'fun at a wedding', 'hunting lost treasure',
+    'violent gang warfare', 'winter survival thriller'];
+  const source = (source: Pool['source'], start: number): Pool => ({
+    source, title: source, items: Array.from({ length: source === 'gems' ? 60 : 40 }, (_, i) => {
+      const index = source === 'related' ? 0 : i % genres.length;
+      return { ...item(start + i, genres[index], plots[index]), votes: 1000, backdrop: '/wide.jpg',
+        voteAverage: source === 'related' ? 6.7 + (i % 6) / 10 : 7 + (i * 17 % 14) / 10 };
+    }),
+  });
+  const pools = [source('trending', 100), source('popular', 200), source('related', 300), source('top', 400), source('gems', 500)];
+  const picks = (count: number) => {
+    const history = Array.from({ length: count }, (_, i) => ({ ...watched, tmdbId: i + 1, overview: plots[0] }));
+    return rank({ ...profile, pools, seeds: taste('movie', history, [], [], now) })[0].items.slice(0, 5).map(i => i.genres![0]);
+  };
+  const early = picks(1);
+  expect(new Set(early).size).toBeGreaterThanOrEqual(4);
+  expect(early).toContain('Mystery');
+  expect(picks(1)).toEqual(early);
+  const established = picks(12);
+  expect(established.filter(g => g === 'Mystery').length).toBeGreaterThan(early.filter(g => g === 'Mystery').length);
+  expect(new Set(established).size).toBeGreaterThan(1);
+});
+
+it('keeps weak history from claiming favorites or activating the classifier', () => {
+  const saved = Array.from({ length: 30 }, (_, i) => item(i + 100, 'Comedy'));
+  const negatives = [200, 201].map(id => ({ item: item(id), value: 'dislike' as const }));
+  const other = { ...item(202, 'Comedy'), kind: 'tv' as const };
+  const seeds = taste('movie', [{ ...watched, seconds: 3100 }], [...negatives, { item: other, value: 'love' }], saved, now);
+  const rows = rank({ ...profile, pools: [pool], seeds });
+  expect(rows[0].key).toBe('trending');
+  expect(rows.some(r => r.key === 'picks' || r.key === 'different')).toBe(false);
+  expect(Object.values(rows[0].reasons!)).not.toContain('Because you enjoy Comedy');
+  expect(fitTaste(seeds, pool.items).learned).toBe(false);
+});
+
+it('hides an exact title without treating its genre or an old partial watch as a veto', () => {
+  const seeds = taste('movie', [watched, { ...watched, tmdbId: 70, day: '2026-10-01', seconds: 200, genres: ['Comedy'] }],
+    [{ item: item(80, 'Drama'), value: 'hide' }], [], now);
+  const items = [item(80), item(81), item(82, 'Comedy'), item(83, 'Mystery')];
+  const [row] = rank({ ...profile, seeds, pools: [{ ...pool, items }] });
+  expect(row.key).toBe('picks');
+  expect(row.items.map(i => i.id).sort()).toEqual([81, 82, 83]);
+});
+
+it('assembles one themed shelf from eligible genre intersections and never repeats its titles', () => {
+  const items = Array.from({ length: 20 }, (_, i) => ({ ...item(i + 1), genres: ['Crime', 'Thriller'] }));
+  const catalog: Pool = { source: 'popular', title: 'Popular', items: [
+    ...items, item(88, 'Crime'), item(89, 'Thriller'), { ...items[0], id: 90, releaseDate: '2027-01-01' },
+  ] };
+  const rows = rank({ ...profile, pools: [catalog], owned: ['movie:2'], suppressed: [3] });
+  const row = rows.find(r => r.title === 'Crime Thrillers')!;
+  expect(row.items.length).toBeGreaterThanOrEqual(8);
+  expect(row.items.every(i => i.genres?.includes('Crime') && i.genres.includes('Thriller'))).toBe(true);
+  const ids = rows.flatMap(r => r.items.map(i => i.id));
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const id of [2, 3, 90]) expect(ids).not.toContain(id);
+  expect(rank({ ...profile, pools: [{ ...catalog, items: items.slice(0, 7) }] }).some(r => r.key.startsWith('theme:'))).toBe(false);
+});
+
+it('sorts chart categories by what they promise even with strong personal preferences', () => {
+  const seeds = taste('movie', Array.from({ length: 15 }, (_, i) => ({ ...watched, tmdbId: 100 + i })), [], [], now);
+  const items = [item(1, 'Mystery'), { ...item(2, 'Drama'), voteAverage: 9 }, { ...item(3), voteAverage: 8 }];
+  const ids = (source: Pool['source'], titles = items) => rankCategory({
+    ...profile, seeds, pools: [{ source, title: source, items: titles }],
+  }, source).map(i => i.id);
+  expect(ids('top')).toEqual([2, 3, 1]);
+  expect(ids('popular')).toEqual([1, 2, 3]);
+  expect(ids('upcoming', items.map((i, index) => ({ ...i, releaseDate: ['2027-03-01', '2027-02-01', '2027-01-01'][index] })))).toEqual([3, 2, 1]);
+});
+
+it('counts a binge once, gives ratings more weight and caps other formats and bulk saves', () => {
+  const episode = { ...watched, kind: 'tv' as const, season: 1 };
+  const binge = Array.from({ length: 40 }, (_, episodeNumber) => ({ ...episode, episode: episodeNumber + 1 }));
+  const series = { ...item(1, 'Mystery'), kind: 'tv' as const };
+  const one = interests('tv', taste('tv', [episode], [], [], now));
+  const season = interests('tv', taste('tv', binge, [], [], now));
+  const loved = interests('tv', taste('tv', binge, [{ item: series, value: 'love' }], [], now));
+  const saved = Array.from({ length: 100 }, (_, i) => ({ ...series, id: 10 + i, genres: ['Drama'] }));
+  const hints = interests('tv', taste('tv', [watched], [], saved, now));
+  expect(season.confidence).toBe(one.confidence);
+  expect(season.genres.repeated).toEqual([]);
+  expect(loved.confidence).toBeGreaterThan(one.confidence);
+  expect(hints.confidence).toBeLessThanOrEqual(one.confidence + 1e-10);
+  expect(hints.personal).toBe(false);
+  expect(hints.anchors).toEqual([]);
+  expect(spotlight('tv', 20, hints.genres.totals)).not.toBe(spotlight('tv', 21, hints.genres.totals));
+});
+
+it('does not reuse a single related source for an extra themed row', () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({ ...item(i + 2), genres: ['Crime', 'Drama'] }));
+  const rows = rank({ ...profile, seeds: taste('movie', [watched], [], [], now),
+    pools: [{ source: 'related', title: 'Because you watched', param: '1', items }] });
+  expect(rows.map(r => r.key)).toEqual(['picks', 'related:1']);
 });
