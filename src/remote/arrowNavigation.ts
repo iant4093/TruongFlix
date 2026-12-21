@@ -2,21 +2,23 @@ import {
   arrowLeavesElement, configureSpatialNav, ensureVisible, initialTarget, isNavigable,
   moveFocus, noteFocus, scopeRoot, type Direction,
 } from '../lib/spatialNav';
+import { bindTvClasses, trackPointerMotion, useTvMode } from '../lib/tvMode';
 
 const arrows: Record<string, Direction> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
 function overlay() {
-  return document.querySelector<HTMLElement>('dialog[open]')
-    ?? [...document.querySelectorAll<HTMLElement>('[role="dialog"], [data-player-menu]')].at(-1)
+  return [...document.querySelectorAll<HTMLElement>('dialog[open]')].at(-1)
+    ?? [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [data-player-menu]')]
+      .filter(el => !el.closest('[hidden], [inert], [aria-hidden="true"]')).at(-1)
     ?? document.querySelector<HTMLElement>('[data-tv-player]');
 }
 
 /** The browser bundle shares desktop geometry without importing the native player or library store. */
 export function installArrowNavigation() {
   configureSpatialNav({ scope: overlay });
-  const html = document.documentElement;
+  const unbind = bindTvClasses();
   const previous = new WeakMap<HTMLElement, HTMLElement>();
-  const keyboard = () => html.classList.contains('tv-focus');
+  const keyboard = () => useTvMode.getState().keyboard;
   let frame = 0;
   const restore = () => {
     if (!keyboard()) return;
@@ -25,8 +27,9 @@ export function installArrowNavigation() {
       if (!keyboard()) return;
       const root = scopeRoot();
       // The song menu is portalled outside Now Playing and owns its focus.
-      if (document.activeElement?.closest('[role="menu"]')) return;
-      if (document.activeElement !== document.body && root.contains(document.activeElement)) return;
+      const active = document.activeElement;
+      if (active?.closest('[role="menu"]')) return;
+      if (active !== document.body && active !== root && root.contains(active)) return;
       const target = initialTarget(root, previous.get(root));
       if (target) {
         target.focus({ preventScroll: true });
@@ -36,7 +39,12 @@ export function installArrowNavigation() {
   };
   const focus = (event: FocusEvent) => {
     const el = event.target;
-    if (el instanceof HTMLElement && !el.closest('[role="menu"]') && isNavigable(el)) {
+    if (!(el instanceof HTMLElement) || el.closest('[role="menu"]')) return;
+    // A modal may initially focus its panel. Give the ring to an action
+    // after mount, unless the dialog already chose its own control.
+    if (el.matches('[role="dialog"], [role="alertdialog"]') && el.tabIndex < 0) {
+      restore();
+    } else if (isNavigable(el)) {
       noteFocus(el);
       previous.set(scopeRoot(), el);
     }
@@ -46,6 +54,8 @@ export function installArrowNavigation() {
     const active = document.activeElement;
     const dir = arrows[e.key];
     if (!dir) {
+      // WebKit can remove a collection's focused button without a focusout.
+      if (e.key === 'Enter' || e.key === 'Escape') restore();
       if (e.key === 'Escape' && !document.querySelector('dialog[open], [aria-modal="true"], [data-tv-player]') && history.state?.tf) {
         e.preventDefault();
         history.back();
@@ -59,11 +69,18 @@ export function installArrowNavigation() {
     const root = scopeRoot();
     if (root.matches('[data-tv-player]') && !root.contains(active) && dir !== 'down') return;
     e.preventDefault();
-    html.classList.add('tv-focus');
+    if (!keyboard()) useTvMode.setState({ keyboard: true, engaged: true });
     moveFocus(dir);
   };
-  const pointer = () => html.classList.remove('tv-focus');
-  const move = (e: PointerEvent) => { if (e.movementX || e.movementY) pointer(); };
+  // As on desktop, motion hides the ring. Wait for a click or touch before
+  // resizing the layout so a moving pointer doesn't move the target under it.
+  const pointer = () => {
+    if (keyboard() || useTvMode.getState().engaged) useTvMode.setState({ keyboard: false, engaged: false });
+  };
+  const moved = trackPointerMotion();
+  const move = (e: PointerEvent) => {
+    if (moved(e) && keyboard()) useTvMode.setState({ keyboard: false });
+  };
   document.addEventListener('keydown', key);
   document.addEventListener('focusin', focus);
   document.addEventListener('focusout', restore);
@@ -78,5 +95,6 @@ export function installArrowNavigation() {
     document.removeEventListener('pointermove', move);
     configureSpatialNav({ scope: () => null });
     pointer();
+    unbind();
   };
 }

@@ -321,6 +321,62 @@ describe('arrow-only controls', () => {
     }
   });
 
+  it('keeps the preview action clear of a bottom player, then shows the top when leaving for the navbar', () => {
+    const { home, grid, rowEls } = rows();
+    rowEls[0].dataset.navHero = '';
+    const info = grid[0][0];
+    const bar = place(document.createElement('div'), 0, 520, 800, 60);
+    bar.dataset.browserBar = '';
+    document.body.append(bar);
+    vi.stubGlobal('scrollY', 300);
+    const html = document.documentElement;
+    Object.defineProperty(html, 'scrollHeight', { value: 2000, configurable: true });
+    html.classList.add('tv-focus');
+    try {
+      grid[1][0].focus();
+      moveFocus('up');
+      expect(document.activeElement).toBe(info);
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 48, behavior: 'instant' });
+      moveFocus('up');
+      expect(document.activeElement).toBe(home);
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: 'instant' });
+    } finally {
+      html.classList.remove('tv-focus');
+      Reflect.deleteProperty(html, 'scrollHeight');
+    }
+  });
+
+  it('visits each stacked browser navigation row and exits TV mode on pointer input', async () => {
+    const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
+    const dispose = installArrowNavigation();
+    try {
+      const { home, grid } = rows();
+      const header = document.querySelector('header')!;
+      const main = place(document.createElement('nav'), 0, 55);
+      main.dataset.navTabs = '';
+      const media = place(document.createElement('nav'), 0, 110);
+      media.dataset.navFixed = media.dataset.mediaTabs = '';
+      header.append(main, media);
+      const library = button(main, 'Library', 100, 55, 70, 35);
+      const movies = button(media, 'Movies', 150, 110, 70, 35);
+      grid[0][0].dataset.navAutofocus = '';
+      home.focus();
+      for (const target of [library, movies, grid[0][0]]) {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        expect(document.activeElement).toBe(target);
+      }
+      expect(document.documentElement.matches('.tv-mode.tv-focus')).toBe(true);
+      const move = (screenX: number) => document.dispatchEvent(new MouseEvent('pointermove', { screenX }));
+      move(100);
+      move(100);
+      expect(document.documentElement.matches('.tv-mode.tv-focus')).toBe(true);
+      move(120);
+      expect(document.documentElement.matches('.tv-mode:not(.tv-focus)')).toBe(true);
+      document.dispatchEvent(new Event('pointerdown'));
+      expect(document.documentElement.matches('.tv-mode, .tv-focus')).toBe(false);
+    } finally { dispose(); }
+  });
+
   it('keeps browser arrows in the active sheet, then resumes navigation on the page', async () => {
     const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
     const dispose = installArrowNavigation();

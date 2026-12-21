@@ -697,7 +697,11 @@ html.player-mode [data-hover-card] {
 
 /* Keep web previews inside their tile, so a pointer can move down the row freely. */
 .tf-card-preview { display: none; }
-@media (hover: hover) and (pointer: fine) and (min-width: 768px) {
+@media (min-width: 768px) {
+  @media (hover: hover) and (pointer: fine) {
+    html:not(.tv-focus) button:hover > [data-tv-card] { --preview: 1; }
+  }
+  html.tv-focus button:focus > [data-tv-card] { --preview: 1; }
   .tf-card-preview {
     display: flex;
     position: absolute;
@@ -706,20 +710,18 @@ html.player-mode [data-hover-card] {
     justify-content: flex-end;
     padding: 0.8rem;
     background: linear-gradient(transparent 5%, rgb(14 14 14 / .88) 67%, #101010);
-    opacity: 0;
+    opacity: var(--preview, 0);
     pointer-events: none;
-    transition: opacity .15s;
+    transition: opacity .15s calc(.22s * var(--preview, 0));
   }
-  [data-tv-card]:has(> .tf-card-preview) > :is(div,span):not(.tf-card-preview,[title],[role]) {
-    transition: opacity .15s;
+  [data-tv-card]:has(> .tf-card-preview) > :is(div,span,img.absolute):not(.tf-card-preview,[title],[role]) {
+    opacity: calc(1 - var(--preview, 0));
+    transition: opacity .15s calc(.22s * var(--preview, 0));
   }
-  button:hover [data-tv-card]:has(> .tf-card-preview) > :is(div,span):not(.tf-card-preview,[title],[role]) {
-    opacity: 0;
-    transition-delay: .22s;
-  }
-  button:hover .tf-card-preview { opacity: 1; transition-delay: .22s; }
   @media (prefers-reduced-motion: no-preference) {
-    .tf-card-preview > span { transform: translateY(.35rem); transition: transform .18s; }
-    button:hover .tf-card-preview > span { transform: none; transition-delay: .22s; }
+    .tf-card-preview > span {
+      transform: translateY(calc(.35rem * (1 - var(--preview, 0))));
+      transition: transform .18s calc(.22s * var(--preview, 0));
+    }
   }
 }

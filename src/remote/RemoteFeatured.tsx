@@ -64,7 +64,7 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
   const slide = slides[index % count];
   const { title, local } = slide;
   const key = local?.key ?? title.kind + ':' + title.id;
-  return <section ref={root} aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero tf-remote-hero">
+  return <section ref={root} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero tf-remote-hero">
     <img key={key} alt="" src={title.backdrop || title.poster || undefined} srcSet={backdropSrcSet(title.backdrop)} sizes="100vw" {...{ fetchpriority: 'high' }}
         className="nf-fade absolute inset-0 h-full w-full object-cover object-[center_25%]" />
     <div className="absolute inset-0 bg-gradient-to-r from-black/70 via-black/15 to-transparent max-lg:hidden" />
@@ -84,8 +84,8 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
         {title.overview && <p className="nf-billboard-overview">{title.overview}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2 lg:gap-3">
-        {local && <button className="nf-btn-play" onClick={() => play(local.key)}><Play size={21} fill="currentColor" />{slide.resume ? 'Resume' : 'Play'}</button>}
-        <button className="nf-btn-info whitespace-nowrap" onClick={() => open(slide)}><Info size={23} /><span className="max-sm:hidden">More Info</span><span className="sm:hidden">Info</span></button>
+        {local && <button data-nav-autofocus="" className="nf-btn-play" onClick={() => play(local.key)}><Play size={21} fill="currentColor" />{slide.resume ? 'Resume' : 'Play'}</button>}
+        <button data-nav-autofocus={local ? undefined : ''} className="nf-btn-info whitespace-nowrap" onClick={() => open(slide)}><Info size={23} /><span className="max-sm:hidden">More Info</span><span className="sm:hidden">Info</span></button>
         {trailers && title.id > 0 && <RemoteTrailer item={title} who={who} onWatch={watch} />}
         {local ? <MyListButton key={key} who={who} item={local} onChange={on => onListChange?.(local, on)} /> :
           saved && <SaveButton key={key} saved={saved} item={title} />}

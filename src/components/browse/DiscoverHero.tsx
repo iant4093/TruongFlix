@@ -39,7 +39,7 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
   const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
 
   return (
-    <section aria-label="Featured titles" className="nf-billboard nf-video-hero browse-hero">
+    <section aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero">
       <FeaturedSlide watchlist={watchlist} key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
         multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
       <FeaturedControls item="title" rotating={rotating} onRotate={setRotation} move={move} position={position} count={count} />

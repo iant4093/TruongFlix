@@ -2,7 +2,7 @@ import { IS_MAC } from '../../lib/platform';
 import { useEffect } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { topDialogRoot } from '../../hooks/useModalDialog';
-import { isTvActive, useTvMode } from '../../lib/tvMode';
+import { bindTvClasses, isTvActive, trackPointerMotion, useTvMode } from '../../lib/tvMode';
 import { scrollBehavior } from '../../lib/scroll';
 import { startGamepadLoop, type PadAction } from '../../lib/gamepad';
 import {
@@ -195,13 +195,6 @@ function handlePad(action: PadAction) {
   }
 }
 
-function applyClasses() {
-  const s = useTvMode.getState();
-  const enabled = s.setting !== 'off';
-  root().classList.toggle('tv-mode', isTvActive(s));
-  root().classList.toggle('tv-focus', enabled && s.keyboard);
-}
-
 /**
  * TV mode: arrow-key / remote / controller navigation, the focus ring, the larger layout and
  * cursor hiding. Mounted once at the app root.
@@ -214,12 +207,11 @@ export default function TvNavigation() {
   }, [setting]);
 
   useEffect(() => {
-    applyClasses();
-    const unsubscribe = useTvMode.subscribe(applyClasses);
+    const unsubscribe = bindTvClasses();
     configureSpatialNav({ scope: () => playerMenu() ?? playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ?? playerRoot() ?? topDialogRoot() ?? document.querySelector<HTMLElement>('[data-now-playing]'), closeHover: closeHovers });
     return () => {
       unsubscribe();
-      root().classList.remove('tv-mode', 'tv-focus', 'tv-cursor-hidden');
+      root().classList.remove('tv-cursor-hidden');
     };
   }, []);
 
@@ -346,16 +338,14 @@ export default function TvNavigation() {
   // Mouse: moving it shows the cursor and the normal hover behaviour again.
   useEffect(() => {
     if (setting === 'off') return;
-    let last: { x: number; y: number } | null = null;
+    const moved = trackPointerMotion();
     let idle = 0;
     const scheduleHide = () => {
       window.clearTimeout(idle);
       idle = window.setTimeout(hideCursor, CURSOR_IDLE_MS);
     };
     const onMove = (e: MouseEvent) => {
-      const moved = !last || Math.abs(e.screenX - last.x) + Math.abs(e.screenY - last.y) > 3;
-      last = { x: e.screenX, y: e.screenY };
-      if (!moved || (!e.movementX && !e.movementY && useTvMode.getState().keyboard)) return;
+      if (!moved(e)) return;
       root().classList.remove('tv-cursor-hidden');
       if (useTvMode.getState().keyboard) useTvMode.setState({ keyboard: false });
       if (isTvActive(useTvMode.getState())) scheduleHide();

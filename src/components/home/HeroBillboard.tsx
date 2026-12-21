@@ -16,7 +16,7 @@ export default function HeroBillboard({ item }: { item: MediaItem }) {
   const trailer = useBannerTrailer(item, enabled, playing);
 
   return (
-    <section className="nf-billboard nf-video-hero">
+    <section data-nav-hero="" className="nf-billboard nf-video-hero">
       <BillboardMedia title={item.title} backdrop={item.backdrop} trailer={trailer} />
       <BillboardCopy
         key={item.key}

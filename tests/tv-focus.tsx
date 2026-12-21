@@ -10,6 +10,9 @@ import Dropdown from '../src/components/common/Dropdown';
 import { AlbumTile } from '../src/components/browse/music/MusicArt';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import DiscoverHero from '../src/components/browse/DiscoverHero';
+import RemoteFeatured from '../src/remote/RemoteFeatured';
+import { installArrowNavigation } from '../src/remote/arrowNavigation';
 import TvNavigation from '../src/components/common/TvNavigation';
 import MediaCard from '../src/components/home/MediaCard';
 import { BrowseTabs } from '../src/components/browse/BrowseNav';
@@ -32,6 +35,37 @@ const arrow = (key: string) => document.activeElement!.dispatchEvent(
 );
 
 try {
+  const title = { title: 'Featured', kind: 'movie' as const, id: 0, year: null, poster: null, backdrop: null, overview: '', voteAverage: 0 };
+  for (const web of [true, false]) {
+    const dispose = web ? installArrowNavigation() : null;
+    flushSync(() => root.render(<>
+      {!web && <TvNavigation />}
+      <header data-nav-fixed="" className="fixed top-0"><button>Home</button></header>
+      {web ? <RemoteFeatured slides={[{ title, reason: 'Trending' }]} who={{ id: 1 }} play={() => {}} open={() => {}} />
+        : <DiscoverHero titles={[title]} blocked onSelect={() => {}} />}
+      <div className="h-[150vh] px-[4%]">
+        <BrowseTabs ariaLabel="Browse" value="discover" onChange={() => {}}
+          options={[{ value: 'discover', label: 'Discover' }, { value: 'ratings', label: 'Ratings' }]} />
+        <button>First title</button>
+      </div>
+    </>));
+    const preview = document.querySelector<HTMLButtonElement>('.nf-btn-info')!;
+    const discover = document.querySelector<HTMLButtonElement>('[data-browse-tab]')!;
+    // More Info is still on screen. The usual nearest-edge scroll would
+    // leave the top of the artwork cropped even after another Up.
+    window.scrollTo(0, 220);
+    discover.focus({ preventScroll: true });
+    arrow('ArrowUp');
+    if (document.activeElement !== preview || window.scrollY || !document.documentElement.matches('.tv-mode.tv-focus'))
+      throw Error('Incomplete preview return on ' + (web ? 'web' : 'desktop'));
+    arrow('ArrowUp');
+    if (!document.activeElement?.closest('header') || window.scrollY) throw Error('Header above preview');
+    arrow('ArrowDown');
+    if (document.activeElement !== preview) throw Error('Lost preview action');
+    arrow('ArrowDown');
+    if (document.activeElement !== discover) throw Error('Lost current browse tab');
+    dispose?.();
+  }
   flushSync(() => root.render(<>
     <TvNavigation />
     <BrowseTabs ariaLabel="Browse" value="discover" onChange={() => {}}

@@ -189,7 +189,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
       !error && <div className="nf-billboard browse-hero tf-remote-hero bg-white/5 motion-safe:animate-pulse" />)}
     <div className={`relative z-10 space-y-4 px-4 pb-5 md:px-[4%] ${billboard ? 'pt-3 lg:-mt-24 lg:pt-0' : 'pt-3'}`}>
     {query.length >= 2 && <People key={query} query={query} who={who} select={select} open={open} />}
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    <div data-nav-row="" className="flex flex-wrap items-center justify-between gap-2">
       {!media && <div className="flex items-center gap-1 rounded-full bg-white/[.06] p-1">
         {(['movie', 'tv'] as const).map(k => {
           const Icon = k === 'movie' ? Film : Tv;
@@ -197,7 +197,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
             onClick={() => setKind(k)}><Icon size={16} className="hidden sm:block" />{k === 'movie' ? 'Movies' : 'TV Shows'}</button>;
         })}
       </div>}
-      {!query && <div data-nav-row="" className={media ? '' : 'order-last w-full lg:order-none lg:w-auto'}>
+      {!query && <div className={media ? '' : 'order-last w-full lg:order-none lg:w-auto'}>
         <BrowseTabs ariaLabel="Browse view" value={list} options={[
           { value: 'trending', label: 'Discover' }, { value: 'discover', label: 'Explore' }, { value: 'ratings', label: 'Ratings' },
         ]} onChange={id => { setList(id); window.scrollTo({ top: 0, behavior: 'instant' }); }} />
@@ -375,10 +375,10 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
     </div>
     <div className="relative space-y-4 px-5 pb-8 pt-2 md:-mt-4 md:px-12">
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        {local && <button className="nf-btn-play" onClick={() => { close(); open(local.key); }}>Open in Library</button>}
+        {local && <button data-nav-autofocus="" className="nf-btn-play" onClick={() => { close(); open(local.key); }}>Open in Library</button>}
         {allowed && !locked && !movieActive && !upcoming && <>
           {item.kind === 'movie' && !local && actions.startStream &&
-            <button className="nf-btn-play min-h-11 max-sm:flex-1" aria-label="Stream on this device" onClick={() => void stream()}>
+            <button data-nav-autofocus="" className="nf-btn-play min-h-11 max-sm:flex-1" aria-label="Stream on this device" onClick={() => void stream()}>
               <Play size={19} fill="currentColor" />Play
             </button>}
           {item.kind === 'movie' &&

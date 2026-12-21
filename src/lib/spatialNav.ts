@@ -6,6 +6,7 @@
  * Markup hooks:
  * - `data-nav-row`      a carousel/row; receives a cancelable `spatialnav:edge` event at its ends.
  * - `data-nav-fixed`    fixed chrome (the navbar); measured in viewport space, never scrolled to.
+ * - `data-nav-hero`     top-of-page preview; reveal the artwork together with its controls.
  * - `data-nav-skip`     never a target (toasts, hidden chevrons).
  * - `data-nav-autofocus` preferred first target when nothing is focused in a scope.
  * - `data-hover-card`   an expanded hover card; only reachable from the card under it.
@@ -387,26 +388,29 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
 
   // Leaving fixed chrome downwards: go back to where you were on the page if it's still in view.
   if (dir === 'down' && pageScope && from.closest('[data-nav-fixed]')) {
-    const tabs = document.querySelector<HTMLElement>('[data-media-tabs]');
-    if (tabs && !tabs.contains(from) && tabs.getBoundingClientRect().top > fromBox.top + 10) {
-      const target = navigableIn(tabs).find(el => el.matches('[aria-current="page"],[aria-pressed="true"],[aria-selected="true"]')) ?? navigableIn(tabs)[0];
+    // Narrow web layouts stack main navigation above the media tabs.
+    for (const tabs of document.querySelectorAll<HTMLElement>('[data-nav-fixed] [data-nav-tabs], [data-media-tabs]')) {
+      if (tabs.contains(from) || tabs.getBoundingClientRect().top <= fromBox.top + 10) continue;
+      const items = navigableIn(tabs);
+      const target = items.find(el => el.matches('[aria-current="page"],[aria-pressed="true"],[aria-selected="true"]')) ?? items[0];
       if (target) { focusTarget(target); return { moved: true, target }; }
     }
     const below = pool.filter(el => el.closest('[data-nav-fixed]') && el.getBoundingClientRect().top >= fromBox.bottom - 1);
     const nextLine = pickNearest(fromBox, below.map(item => ({ item, box: boxOf(item, pageScope) })), dir);
     if (nextLine) { focusTarget(nextLine); return { moved: true, target: nextLine }; }
-    const back = lastContent && lastContent.isConnected && isNavigable(lastContent) && inViewport(lastContent) ? lastContent : null;
-    if (back) {
+    // At the top, always go through the preview, even if a stale shelf
+    // selection still peeks into view or the actions are below a short screen.
+    const hero = window.scrollY === 0 ? pool.find(el => el.matches('[data-nav-hero] [data-nav-autofocus]')) : null;
+    const back = lastContent && isNavigable(lastContent) && (hero
+      ? lastContent.closest('[data-nav-hero]')
+      : inViewport(lastContent));
+    const visible = pool.filter(el => !el.closest('[data-nav-fixed]') && inViewport(el));
+    const target = back ? lastContent : hero ?? visible.find(el => el.matches('[data-nav-autofocus]'))
+      ?? visible.find(el => el.matches('[data-browse-tab][aria-pressed="true"]'));
+    if (target) {
       hooks.closeHover();
-      focusTarget(back);
-      return { moved: true, target: back };
-    }
-    const visible = pool.filter((el) => !el.closest('[data-nav-fixed]') && inViewport(el));
-    const preferred = visible.find((el) => el.matches('[data-nav-autofocus]'));
-    if (preferred) {
-      hooks.closeHover();
-      focusTarget(preferred);
-      return { moved: true, target: preferred };
+      focusTarget(target);
+      return { moved: true, target };
     }
     if (visible.length) pool = visible.concat(pool.filter((el) => el.closest('[data-nav-fixed]')));
   }
@@ -446,9 +450,14 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
   // Entering a tab list (navbar, settings sidebar) lands on the current tab.
   const tabs = target.closest<HTMLElement>('[data-nav-tabs], [data-media-tabs]');
   if (tabs && !tabs.contains(from)) {
-    const current = tabs.querySelector<HTMLElement>('[aria-current="page"], [aria-current="true"], [aria-selected="true"]');
+    const current = tabs.querySelector<HTMLElement>('[aria-current="page"], [aria-current="true"], [aria-selected="true"], [data-browse-tab][aria-pressed="true"]');
     if (current && isNavigable(current)) target = current;
   }
+
+  // Even on a short screen where the preview controls don't fit at scrollY=0,
+  // going up to the header should always reveal the top of the preview.
+  if (pageScope && dir === 'up' && from.closest('[data-nav-hero]') && target.closest('[data-nav-fixed]') && window.scrollY)
+    window.scrollTo({ top: 0, behavior: 'instant' });
 
   column = horizontal(dir) ? null : { x, origin: target };
   hooks.closeHover();
@@ -508,13 +517,20 @@ export function ensureVisible(el: HTMLElement) {
   const inset = Math.max(NAV_INSET, ...[...document.querySelectorAll('[data-nav-fixed]')].map(n => n.getBoundingClientRect().bottom));
   const bars = document.querySelectorAll('[data-music-bar], [data-browser-bar]');
   const bottomEdge = Math.min(window.innerHeight, ...[...bars].map(b => b.getBoundingClientRect()).filter(r => r.height).map(r => r.top));
-  if (el.closest('[data-live-browser]') && (top < inset + 58 || bottom > bottomEdge - 24)) {
+  // A visible More Info button can still be hundreds of pixels below the
+  // start of the artwork. Reveal it all, unless a fixed player would cover
+  // the action or the viewport is too short to fit it.
+  const hero = el.closest('[data-nav-hero]');
+  if (hero) {
+    const offset = Math.max(0, bottom + window.scrollY + 8 - bottomEdge);
+    delta = Math.min(offset, Math.max(0, top + window.scrollY - inset - 8)) - window.scrollY;
+  } else if (el.closest('[data-live-browser]') && (top < inset + 58 || bottom > bottomEdge - 24)) {
     // Give the next event breathing room and keep context on both sides.
     delta = (top + bottom - inset - bottomEdge) / 2;
   } else if (top < inset + 8) delta = top - inset - SCROLL_MARGIN;
   else if (bottom > bottomEdge - SCROLL_MARGIN) delta = Math.min(bottom - bottomEdge + SCROLL_MARGIN, top - inset - 8);
   // At the top of the page, show the billboard rather than stopping just under the navbar.
-  if (!el.closest('[data-live-browser]') && bottom - top < window.innerHeight && bottom + window.scrollY < bottomEdge && delta && window.scrollY + delta < window.innerHeight * 0.35 && delta < 0) delta = -window.scrollY;
+  if (!hero && !el.closest('[data-live-browser]') && bottom - top < window.innerHeight && bottom + window.scrollY < bottomEdge && delta && window.scrollY + delta < window.innerHeight * 0.35 && delta < 0) delta = -window.scrollY;
   if (delta) {
     const last = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     const destination = Math.max(0, Math.min(last, window.scrollY + delta));

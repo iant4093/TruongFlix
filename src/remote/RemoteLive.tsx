@@ -214,7 +214,7 @@ function GameDetails({ event, onWatch, onPc, close, favorite, channels }: {
       </EventScoreboard>
     </div>
     <div className="flex flex-wrap gap-2">
-      <button className="nf-btn-ghost" onClick={channels}>Choose any channel</button>
+      <button data-nav-autofocus={event.status === 'finished' || !event.channels.length ? '' : undefined} className="nf-btn-ghost" onClick={channels}>Choose any channel</button>
       {!!event.teams.length && <button className="nf-btn-ghost" aria-pressed={!!event.favorite} onClick={favorite}>
         <Star size={16} className={event.favorite ? 'fill-yellow-400 text-yellow-400' : ''} /> Favorite teams
       </button>}

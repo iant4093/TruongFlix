@@ -5,7 +5,7 @@ import { focusAndReveal } from '../../lib/scroll';
 export function BrowseTabs<T extends string>({ value, options, onChange, ariaLabel, primary = false }: {
   value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void; ariaLabel: string; primary?: boolean;
 }) {
-  return <div role="group" aria-label={ariaLabel} className={`flex items-stretch ${primary ? 'h-full gap-9' : 'gap-5 sm:gap-7'}`}>
+  return <div data-nav-tabs="" role="group" aria-label={ariaLabel} className={`flex items-stretch ${primary ? 'h-full gap-9' : 'gap-5 sm:gap-7'}`}>
     {options.map(option => <button key={option.value} data-browse-tab="" type="button" aria-pressed={option.value === value}
       onClick={() => { if (option.value !== value) onChange(option.value); }}
       className={`relative -mx-2.5 whitespace-nowrap rounded-lg px-2.5 py-2 font-semibold transition-colors motion-reduce:transition-none ${primary ? 'text-base' : 'text-sm sm:text-base'} ${option.value === value ? 'text-white' : 'text-white/55 hover:text-white/90'}`}>

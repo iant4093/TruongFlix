@@ -48,7 +48,7 @@ export default function GameBillboard({ id, title, detail, cover, eyebrow, extra
   const coverSrc = useCachedImage(shot ? null : cover);
   const skipEntrance = useSkipEntrance();
   return (
-    <section data-nav-row="" aria-label={`Featured: ${title}`} className="nf-billboard nf-video-hero">
+    <section data-nav-row="" aria-label={`Featured: ${title}`} data-nav-hero="" className="nf-billboard nf-video-hero">
       {coverSrc && <div className="absolute inset-0 opacity-50"><FadeImage src={coverSrc} alt="" eager className="h-full w-full scale-110 blur-2xl" /></div>}
       <BillboardMedia title={title} backdrop={backdrop} />
       <motion.div
