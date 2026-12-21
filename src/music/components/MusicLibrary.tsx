@@ -279,7 +279,7 @@ function PinButton({ kind, id, phone }: { kind: MusicPinKind; id: number; phone:
 
 export function AlbumCard({ album, className = 'w-40 sm:w-44 shrink-0' }: { album: MusicAlbum; className?: string }) {
   return (
-    <div className={`group text-left ${className}`} onContextMenu={(e) => openTrackMenuAt(e, tracksOf(album.trackIds), { pin: { kind: 'album', id: album.id } })}>
+    <div className={`group text-left ${className}`} data-context-card="" onContextMenu={(e) => openTrackMenuAt(e, tracksOf(album.trackIds), { pin: { kind: 'album', id: album.id } })}>
       <div className="relative">
         <button type="button" onClick={() => openRoute({ page: 'album', id: album.id })} className="tfm-press block w-full rounded-lg" aria-label={`${album.title} by ${album.artist}`}>
           <Cover art={album.art} alt="" className="nf-poster w-full shadow-lg transition group-hover:brightness-90" rounded="rounded-lg" />
@@ -307,7 +307,7 @@ export function PlaylistCard({ playlist, className = 'w-40 sm:w-44 shrink-0' }: 
   const ids = playlist.trackIds.filter((t) => byId.has(t));
   const open = () => openRoute({ page: 'playlist', id: playlist.id });
   return (
-    <div className={`group text-left ${className}`} onContextMenu={(e) => openTrackMenuAt(e, tracksOf(playlist.trackIds), { pin: { kind: 'playlist', id: playlist.id } })}>
+    <div className={`group text-left ${className}`} data-context-card="" onContextMenu={(e) => openTrackMenuAt(e, tracksOf(playlist.trackIds), { pin: { kind: 'playlist', id: playlist.id } })}>
       <div className="relative">
         <button type="button" onClick={open} className="tfm-press block w-full rounded-lg" aria-label={playlist.name}>
           <Mosaic arts={playlistArt(byId, playlist)} className="nf-poster w-full shadow-lg transition group-hover:brightness-90" />

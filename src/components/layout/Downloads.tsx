@@ -95,7 +95,7 @@ export default function Downloads() {
       const resumable = video?.paused || video?.error;
       const canPause = video && (video.inSession || video.pendingPaused);
       const canCancel = manage && (video ? canCancelDownload(video) : isActive(jobs[key]));
-      return <div key={key} onContextMenu={event => contextActions(event, title, [
+      return <div key={key} data-context-card="" onContextMenu={event => contextActions(event, title, [
         playable && { label: 'Play', icon: Play, onSelect: play },
         item && { label: 'Open in Library', icon: Info, onSelect: open },
         manage && canPause && { label: resumable ? 'Resume download' : 'Pause download', icon: resumable ? Play : Pause,

@@ -13,7 +13,7 @@ type Option = ContextItem | false | null | undefined;
 type Request = { title: string; items: ContextItem[] };
 
 // A child (e.g. an episode inside a series) gets first choice as the event bubbles.
-// Only the desktop listener consumes requests. Shared cards keep normal browser menus on the web.
+// Desktop and web listeners consume these requests without importing each other’s app state.
 const requests = new WeakMap<Event, Request>();
 
 export function contextActions(event: MouseEvent, title: string, options: Option[]) {
@@ -26,5 +26,21 @@ export function requestedActions(event: Event) {
 }
 
 export function copyText(text: string, label = 'Copy title'): ContextAction {
-  return { label, icon: Copy, onSelect: () => navigator.clipboard.writeText(text) };
+  return { label, icon: Copy, onSelect: () => {
+    if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+    // LAN servers over HTTP do not get the async Clipboard API.
+    const input = document.createElement('textarea');
+    const focused = document.activeElement;
+    input.value = text;
+    input.readOnly = true;
+    input.style.cssText = 'position:fixed;top:0;opacity:0';
+    (focused?.closest('[role="dialog"]') ?? document.body).append(input);
+    try {
+      input.select();
+      if (!document.execCommand?.('copy')) throw new Error('Copy unavailable in this browser.');
+    } finally {
+      input.remove();
+      if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+    }
+  } };
 }

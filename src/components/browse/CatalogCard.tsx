@@ -85,7 +85,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
   };
   const hover = useLibraryStore(s => s.hover && 'catalog' in s.hover && s.hover.catalog === token ? s.hover.rect : null);
   return <>
-    <button type="button" onClick={open} onContextMenu={menu} onFocus={expand ? intent.onFocus : undefined} onBlur={intent.onBlur}
+    <button type="button" onClick={open} data-context-card="" onContextMenu={menu} onFocus={expand ? intent.onFocus : undefined} onBlur={intent.onBlur}
       data-tv-card-host="" className="relative block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
       <div ref={intent.ref} onPointerMove={expand ? intent.onPointerMove : undefined} onPointerLeave={intent.onPointerLeave}
         data-tv-card="" className={`relative aspect-video w-full overflow-hidden rounded-sm bg-[#232323] ${expand ? '' : 'nf-poster'}`}>

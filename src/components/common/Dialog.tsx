@@ -112,6 +112,7 @@ export default function Dialog({
 
   return (
     <motion.div
+      data-dialog-backdrop={centered ? 'center' : 'top'}
       ref={backdropRef}
       variants={backdrop}
       initial="initial"

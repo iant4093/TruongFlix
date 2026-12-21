@@ -28,7 +28,7 @@ export function GamePoster({ game, openers, caption = false }: { game: GameCard;
   const tone = failed ? 'text-amber-300' : downloading ? 'text-nf-download-text' : running || ready || installed ? 'text-nf-green' : 'text-white';
   return (
     <button type="button" data-tv-card-host="" onClick={() => openers.onOpen(game)}
-      onContextMenu={event => contextActions(event, game.title, [
+      data-context-card="" onContextMenu={event => contextActions(event, game.title, [
         installed && owned.status !== 'uninstall_cleanup' && { label: running ? 'Playing' : 'Play', icon: Play,
           disabled: running || !owned.exePath, onSelect: () => launchGame(owned.id) },
         { label: 'Game details', icon: Info, onSelect: () => openers.onOpen(game) },

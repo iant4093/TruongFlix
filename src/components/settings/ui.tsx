@@ -61,7 +61,7 @@ export function Row({
 
 /** Free-form content inside a group (lists, previews…). */
 export function Block({ children, className = '', onContextMenu }: { children: ReactNode; className?: string; onContextMenu?: React.MouseEventHandler }) {
-  return <div onContextMenu={onContextMenu} className={`px-4 py-3.5 ${className}`}>{children}</div>;
+  return <div data-context-card={onContextMenu ? '' : undefined} onContextMenu={onContextMenu} className={`px-4 py-3.5 ${className}`}>{children}</div>;
 }
 
 export function Advanced({ label, children }: { label: string; children: ReactNode }) {

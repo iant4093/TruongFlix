@@ -1,11 +1,13 @@
 import RemoteTrailer from './RemoteTrailer';
 import { useRemoteFollowing } from './following';
 import { FollowButton } from '../components/common/Following';
+import { useCardMenu, useWatchAction } from './RemoteMenus';
+import { contextActions, copyText } from '../lib/contextActions';
 import { RemoteRating } from './RemoteRatings';
 import { asTitle } from './RemoteFeatured';
 import { TitleFacts } from '../components/common/TitleSummary';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Monitor, Play } from 'lucide-react';
+import { CheckCircle2, Monitor, Play, RotateCcw } from 'lucide-react';
 import RemoteCast from './RemoteCast';
 import Dialog from '../components/common/Dialog';
 import Dropdown from '../components/common/Dropdown';
@@ -26,6 +28,7 @@ type Who = RemoteWho & { profile: RemoteProfile };
  * the cast with photos, seasons with their IMDb ratings, episodes, the collection and More Like This.
  */
 export default function TitlePage({
+  revision = 0,
   who,
   itemKey,
   position,
@@ -39,6 +42,7 @@ export default function TitlePage({
   onListChange,
   searchPerson,
 }: {
+  revision?: number;
   who: Who;
   itemKey: string;
   position?: { season: number | null; scrollTop: number };
@@ -76,7 +80,8 @@ export default function TitlePage({
   };
   useEffect(() => {
     const controller = new AbortController();
-    setData(null);
+    // Watch toggles refresh the same card without discarding its scroll position.
+    setData(previous => previous?.item.key === itemKey ? previous : null);
     setError('');
     api<RemoteTitle>(`/title${qs({ profile: who.id, key: who.key, item: itemKey })}`, { signal: controller.signal })
       .then((d) => {
@@ -84,11 +89,12 @@ export default function TitlePage({
         setData(d);
         const current = d.episodes.find((e) => e.id === d.play?.id);
         const savedSeason = d.episodes.find((episode) => episode.season === position?.season)?.season;
-        setSeason(savedSeason ?? current?.season ?? d.episodes[0]?.season ?? null);
+        setSeason(previous => previous != null && d.episodes.some(e => e.season === previous)
+          ? previous : savedSeason ?? current?.season ?? d.episodes[0]?.season ?? null);
       })
       .catch((e) => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [who.id, who.key, itemKey, position]);
+  }, [who.id, who.key, itemKey, position, revision]);
 
   useLayoutEffect(() => {
     if (backdrop.current) backdrop.current.scrollTop = data ? position?.scrollTop ?? 0 : 0;
@@ -96,6 +102,7 @@ export default function TitlePage({
 
   const seasons = useMemo(() => [...new Set((data?.episodes ?? []).map((e) => e.season))], [data]);
 
+  const menu = useCardMenu();
   const frame = (content: React.ReactNode) => (
     <Dialog onClose={back} priority={50} size="xl" align="top" chrome="floating" active={active}
       label={data?.item.title ?? 'Title details'} className="overflow-hidden" backdropRef={backdrop}
@@ -117,7 +124,9 @@ export default function TitlePage({
   const crew = data.crew ?? [];
   return frame(
     <article className="pb-8">
-      <div className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[56vh]">
+      <div data-context-card="" onContextMenu={e => menu(e, item, undefined, [
+        !!data.play && { label: 'Play on ' + (now.pc ?? 'PC'), icon: Monitor, disabled: pcBusy, onSelect: () => playOnPc(data.play!) },
+      ])} className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[56vh]">
         {(item.backdrop || item.poster) && <img src={item.backdrop || item.poster!} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in h-full w-full object-cover object-top" />}
         <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-[#191919]/20 to-black/30" />
       </div>
@@ -129,7 +138,7 @@ export default function TitlePage({
 
         {data.play && (
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="tf-title-actions flex flex-wrap items-center gap-2">
               <button ref={playButton} data-nav-autofocus="" onClick={() => play(data.play!)} className="nf-press nf-btn-play w-full justify-center py-3 text-lg sm:w-auto sm:px-10">
                 <Play className="h-6 w-6 fill-black" strokeWidth={0} />
                 {resume ? 'Resume' : 'Play'}
@@ -137,9 +146,10 @@ export default function TitlePage({
               </button>
               <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info min-h-12 min-w-0 flex-1 justify-center px-3 py-3 disabled:opacity-60 sm:flex-none sm:px-6">
                 <Monitor className="h-5 w-5 shrink-0" />
-                <span className="truncate">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
+                <span className="hidden truncate sm:block">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
+                <span className="sm:hidden" title={now.pc ?? undefined}>{pcBusy ? 'Starting…' : 'Play on PC'}</span>
               </button>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="tf-title-tools flex flex-wrap items-center gap-2">
                 {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton owned client={follow} item={{...item,id:item.tmdbId}} />}
                 <RemoteRating item={asTitle(item)} />
                 {who.profile.maturity === 'all' && !!item.tmdbId && <RemoteTrailer who={who} item={asTitle(item)} />}
@@ -151,7 +161,7 @@ export default function TitlePage({
             </div>
             {resume && item.progress != null && (
               <div className="flex items-center gap-3 text-xs text-nf-secondary">
-                <ProgressBar value={item.progress} height={3} className="max-w-[220px] flex-1 rounded-sm" />
+                <ProgressBar value={item.progress} height={3} label="Watch progress" className="flex-1 rounded-sm sm:max-w-[220px]" />
                 {current ? `S${current.season}:E${current.episode}` : null}
               </div>
             )}
@@ -249,12 +259,19 @@ function EpisodeRow({
   playOnPc: (t: RemotePlayable) => Promise<void>;
   openDownloads: () => void;
 }) {
+  const watchAction = useWatchAction();
   const [versionId, setVersionId] = useState(episode.id);
   const selected = episode.versions?.find((copy) => copy.id === versionId);
   const e = selected ? { ...episode, ...selected } : episode;
   const target: RemotePlayable = { type: 'episode', id: e.id, label: `S${e.season}:E${e.episode} · ${e.title}`, resume: -1 };
   return (
-    <div className="flex flex-wrap items-center">
+    <div data-context-card="" onContextMenu={event => contextActions(event, target.label, [
+      { label: e.progress && !e.watched ? 'Resume episode' : 'Play episode', icon: Play, onSelect: () => play(target) },
+      !!e.progress && !e.watched && { label: 'Play from beginning', icon: RotateCcw, onSelect: () => play({ ...target, resume: 0 }) },
+      watchAction('episode', e.id, e.watched),
+      { label: 'Play on ' + pc, icon: Monitor, disabled: busy, onSelect: () => playOnPc(target) },
+      'divider', copyText(target.label),
+    ])} className="flex flex-wrap items-center">
       <button onClick={() => play(target)} className="nf-press flex min-w-0 flex-1 gap-3 py-3 text-left">
         <div className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-md bg-white/10 sm:w-40">
           {e.still && <Img src={e.still} alt="" className="h-full w-full object-cover" />}

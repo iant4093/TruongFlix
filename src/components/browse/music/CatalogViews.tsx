@@ -49,7 +49,7 @@ export function ChartRow({ song, onAlbum, pending, downloading, download, featur
   song: ChartSong; onAlbum: ViewProps['onAlbum']; pending: boolean; downloading: boolean; download?: () => void;
 }) {
   const open = () => onAlbum({ id: song.albumId, selectedTrackId: song.id, artist: song.artist, title: song.title, cover: song.cover, year: null, artistId: null, type: null });
-  return <div onContextMenu={event => contextActions(event, song.title, [
+  return <div data-context-card="" onContextMenu={event => contextActions(event, song.title, [
     { label: 'View album', icon: Music2, onSelect: open },
     download && { label: downloading ? 'Downloading' : 'Download song', icon: Download, disabled: pending || downloading, onSelect: download },
     copyText(song.title + ' — ' + song.artist, 'Copy song and artist'),

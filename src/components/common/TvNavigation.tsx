@@ -1,3 +1,4 @@
+import { createSelectHold } from '../../lib/cardPress';
 import { IS_MAC } from '../../lib/platform';
 import { useEffect } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -369,8 +370,25 @@ export default function TvNavigation() {
   // Game controllers.
   useEffect(() => {
     if (setting === 'off') return;
-    return startGamepadLoop({
-      onAction: handlePad,
+    const hold = createSelectHold();
+    const down = (event: KeyboardEvent) => {
+      if (!event.isTrusted || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== 'Enter') return hold.cancel();
+      if (hold.begin('key', () => sendKey('Enter'))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const up = (event: KeyboardEvent) => { if (event.key === 'Enter') hold.release('key'); };
+    window.addEventListener('keydown', down, true);
+    window.addEventListener('keyup', up, true);
+    const stop = startGamepadLoop({
+      onAcceptRelease: () => hold.release('pad'),
+      onAction: action => {
+        if (action !== 'accept') hold.cancel();
+        if (action === 'accept' && hold.begin('pad', () => handlePad(action))) return;
+        handlePad(action);
+      },
       onConnect: () => {
         useTvMode.setState({ controller: true });
         engageAuto();
@@ -379,8 +397,14 @@ export default function TvNavigation() {
           useLibraryStore.getState().toast('Controller connected — TV mode on', 'info');
         }
       },
-      onDisconnect: () => useTvMode.setState({ controller: false }),
+      onDisconnect: () => { hold.cancel(); useTvMode.setState({ controller: false }); },
     });
+    return () => {
+      stop();
+      hold.dispose();
+      window.removeEventListener('keydown', down, true);
+      window.removeEventListener('keyup', up, true);
+    };
   }, [setting]);
 
   return null;

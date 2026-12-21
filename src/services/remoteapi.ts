@@ -1420,6 +1420,19 @@ export async function route(caller: Caller, method: string, path: string, query:
     return { url: url.path, offset: url.offset };
   }
   if (method === 'POST' && path === '/progress') return progress(caller, p(403), body as never);
+  if (method === 'POST' && path === '/watched') {
+    const profile = p();
+    await assertLibrary(body.generation);
+    const { type, id, watched } = body;
+    if ((type !== 'movie' && type !== 'episode') || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || typeof watched !== 'boolean')
+      throw new ApiError(400, 'Invalid watch status');
+    const { items, episodes } = await libraryFor(profile, { type, id });
+    if (!allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
+    await db.setWatched(type, id, watched, profile.id);
+    const state = useLibraryStore.getState();
+    if (state.activeProfile?.id === profile.id) void state.reload().catch(() => state.toast('Could not refresh watch status.', 'error'));
+    return { ok: true };
+  }
   if (method === 'POST' && path === '/mylist') {
     const profile = p();
     const kind = body.kind === 'tv' ? 'tv' : 'movie';

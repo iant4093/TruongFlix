@@ -467,7 +467,7 @@ function SectionsBody({ client, children, open, filter }: Sections) {
           )}
           <div data-nav-grid="" className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
             {data?.rules.map((r) => (
-              <div key={titleKey(r)} onContextMenu={event => menu(event, r)} className="flex min-w-0 items-center gap-2 rounded-xl bg-white/[.055] p-2 pr-3">
+              <div key={titleKey(r)} data-context-card="" onContextMenu={event => menu(event, r)} className="flex min-w-0 items-center gap-2 rounded-xl bg-white/[.055] p-2 pr-3">
                 <button
                   onClick={() => open(r)}
                   className="flex min-w-0 flex-1 items-center gap-4 rounded-lg p-1 text-left hover:bg-white/5"
@@ -513,7 +513,7 @@ function SectionsBody({ client, children, open, filter }: Sections) {
                   <button
                     key={titleKey(rule) + '/' + slot.season + '/' + slot.episode}
                     className="flex min-h-16 w-full items-center gap-4 rounded-lg px-2 py-3 text-left hover:bg-white/5"
-                    onContextMenu={event => menu(event, rule)}
+                    data-context-card="" onContextMenu={event => menu(event, rule)}
                     onClick={() => open(rule)}
                   >
                     <span className="w-24 shrink-0 text-sm font-semibold text-white/75">{shortDate(slot.at)}</span>

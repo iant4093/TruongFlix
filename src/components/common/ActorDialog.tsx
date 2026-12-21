@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
-import { User } from 'lucide-react';
+import { Info, User } from 'lucide-react';
 import type { PersonInfo, SearchResult } from '../../services/tmdb';
+import { contextActions, copyText } from '../../lib/contextActions';
 import { formatRuntime } from '../../store/selectors';
 import Artwork from './Artwork';
 import MaturityRating from './MaturityRating';
@@ -11,7 +12,8 @@ type Credit = {
     kind: 'movie' | 'tv'; runtime: number | null; seasonCount: number };
   role: string;
 };
-export function ActorDialog({ actor, person, browse, credits, close, openLocal, children }: {
+export function ActorDialog({ actor, person, browse, credits, close, openLocal, onLocalMenu, children }: {
+  onLocalMenu?: (e: React.MouseEvent, key: string) => void;
   actor: { name: string; profile?: string | null }; person: PersonInfo | null; browse: boolean; credits: Credit[];
   close: () => void; openLocal: (key: string) => void; children: ReactNode;
 }) {
@@ -63,6 +65,8 @@ export function ActorDialog({ actor, person, browse, credits, close, openLocal, 
               {credits.map(({ item, role }) => (
                 <button
                   key={item.key}
+                  data-context-title={item.key}
+                  onContextMenu={event => onLocalMenu?.(event, item.key)}
                   onClick={() => openLocal(item.key)}
                   className="overflow-hidden rounded-md bg-nf-card text-left transition-colors hover:bg-nf-cardHover"
                 >
@@ -92,13 +96,16 @@ export function ActorDialog({ actor, person, browse, credits, close, openLocal, 
   );
 }
 
-export function Credits({ label, items, onSelect }: { label: string; items: SearchResult[]; onSelect: (item: SearchResult) => void }) {
+export function Credits({ label, items, onSelect, onMenu }: {
+  onMenu?: (e: React.MouseEvent, item: SearchResult) => void;
+  label: string; items: SearchResult[]; onSelect: (item: SearchResult) => void }) {
   const [limit, setLimit] = useState(10);
   if (!items.length) return null;
   return <section aria-label={label}>
     <h3 className="mb-4 text-xl font-semibold">{label}</h3>
     <div className="grid grid-cols-3 gap-4 md:grid-cols-5">
-      {items.slice(0, limit).map(item => <button key={item.id} className="group min-w-0 rounded-md text-left" onClick={() => onSelect(item)}>
+      {items.slice(0, limit).map(item => <button key={item.id} data-context-card="" onContextMenu={e => onMenu ? onMenu(e, item) :
+        contextActions(e, item.title, [{ label: 'More info', icon: Info, onSelect: () => onSelect(item) }, copyText(item.title)])} className="group min-w-0 rounded-md text-left" onClick={() => onSelect(item)}>
         <Artwork src={item.poster ?? item.backdrop} alt="" fallbackTitle={item.title}
           className="aspect-[2/3] w-full rounded-md transition-shadow group-hover:ring-2 group-hover:ring-white" />
         <span className="mt-2 block truncate text-sm font-semibold">{item.title}</span>

@@ -529,9 +529,14 @@ html.player-mode [data-hover-card] {
   [data-browser-app] .app-nav.at-top::before { display: none; }
 }
 @media (max-width: 767px) {
-  [data-browser-app] { --top-row: calc(56px + env(safe-area-inset-top, 0px)); }
+  [data-browser-app] {
+    --top-row: calc(56px + env(safe-area-inset-top, 0px));
+    --primary-row: 38px;
+    --section-row: 44px;
+  }
   [data-browser-app] .app-nav {
     height: var(--top-row);
+    border-bottom: 0;
     padding-top: env(safe-area-inset-top, 0px);
     --nav-search-width: calc(92vw - 38px);
   }
@@ -540,14 +545,22 @@ html.player-mode [data-hover-card] {
   [data-browser-app] [data-nav-tabs] {
     position: absolute;
     inset: 100% 0 auto;
-    height: 40px;
+    height: var(--primary-row);
     padding-inline: 4%;
     background: #141414;
   }
-  [data-browser-app] [data-media-tabs] { top: calc(var(--top-row) + 40px); padding-bottom: 0; }
+  /* Both tab strips belong to the same fixed header. Safari can otherwise
+     composite the second strip separately as its browser bars retract. */
+  [data-browser-app] [data-media-tabs] {
+    position: absolute;
+    top: calc(100% + var(--primary-row));
+    height: var(--section-row);
+    padding-bottom: 0;
+  }
+  [data-browser-app] .app-nav, [data-browser-app] .app-nav [data-media-tabs] { background-color: #141414 !important; }
   [data-browser-app] [data-media-tabs] button { font-size: .8125rem; padding: .5rem .65rem; }
-  [data-browser-app] .tf-browser-main { padding-top: calc(var(--top-row) + 52px); }
-  [data-browser-app]:has([data-media-tabs]) .tf-browser-main { padding-top: calc(var(--top-row) + 88px); }
+  [data-browser-app] .tf-browser-main { padding-top: calc(var(--top-row) + var(--primary-row) + 12px); }
+  [data-browser-app]:has([data-media-tabs]) .tf-browser-main { padding-top: calc(var(--top-row) + var(--primary-row) + var(--section-row)); }
   [data-browser-app] [data-search-open] .app-wordmark,
   [data-browser-app] [data-search-open] [data-nav-search] ~ button { visibility: hidden; }
   [data-browser-app] [data-search-open] [data-nav-search] {
@@ -724,4 +737,96 @@ html.player-mode [data-hover-card] {
       transition: transform .18s calc(.22s * var(--preview, 0));
     }
   }
+}
+
+/* Context actions share a single menu across pointer, touch and TV. */
+[data-context-card], [data-context-card] img {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+@media (pointer: coarse) {
+  [data-context-card] { -webkit-user-select: none; user-select: none; }
+}
+.tf-actions-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgb(0 0 0 / .58);
+  overscroll-behavior: none;
+  touch-action: none;
+}
+.tf-actions-backdrop [data-context-menu] {
+  position: relative;
+  width: min(100%, 28rem);
+  max-width: 100%;
+  max-height: 86svh;
+  border-radius: 1.25rem 1.25rem 0 0;
+  padding: .5rem .75rem max(.75rem,env(safe-area-inset-bottom));
+  font-size: 1rem;
+  touch-action: pan-y;
+}
+.tf-actions-backdrop [data-context-menu] > [title] { font-size: .9375em; margin-block: .75rem; }
+.tf-actions-backdrop [role="menuitem"] { min-height: 3rem; padding-inline: .75rem; }
+.tf-actions-backdrop [role="menuitem"] svg { width: 1.2em; height: 1.2em; }
+.tf-actions-backdrop[data-menu-mode="tv"] { align-items: center; padding: 1rem; }
+.tf-actions-backdrop [data-context-menu="tv"] {
+  font-size: 1.15rem;
+  padding: 1rem;
+  border-radius: 1.25rem;
+}
+.tf-actions-backdrop [data-active] { background: white; color: #141414; }
+.tf-actions-backdrop [data-active] svg { color: inherit; }
+@media (max-width: 767px) {
+  /* Overscan the blur itself, not a child of a scrolling layer. Equal
+     padding keeps the card anchored while browser chrome retracts. */
+  .tf-web [data-dialog-backdrop] {
+    --bleed: max(96px, 15vh);
+    inset-block: calc(-1 * var(--bleed));
+    padding-block: calc(var(--bleed) + 1.5rem);
+    overscroll-behavior: none;
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+  .tf-web [data-dialog-backdrop="top"] {
+    padding-inline: .625rem;
+    padding-top: calc(var(--bleed) + max(.75rem, env(safe-area-inset-top)));
+    padding-bottom: calc(var(--bleed) + max(1.5rem,env(safe-area-inset-bottom)));
+  }
+  .tf-web [data-dialog-backdrop="center"] > [role="dialog"] { max-height: 90svh; }
+}
+@media (max-width: 639px) {
+  /* Do not reflow every shelf on height-only mobile toolbar resizes. */
+  .tf-remote-hero.browse-hero { height: clamp(23rem, 124vw, 36rem); }
+  .tf-title-actions { gap: .75rem .5rem; align-items: stretch; }
+  .tf-title-actions > :is(.nf-btn-play, .nf-btn-info) {
+    flex: 1 1 7rem;
+    min-width: 0;
+    width: auto;
+    min-height: 3rem;
+    padding-inline: .625rem;
+    font-size: .9375rem;
+    line-height: 1.2;
+    gap: .375rem;
+    justify-content: center;
+  }
+  .tf-title-actions > [role="group"] { flex: 1 0 100%; }
+  .tf-title-actions > [role="group"] > button { flex: 1; min-height: 2.25rem; }
+  .tf-title-actions > .nf-btn-play span.text-base { font-size: .8rem; }
+  .tf-title-actions .tf-title-tools {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-evenly;
+    gap: .375rem;
+  }
+  .tf-title-tools :is(.nf-circle-btn, .nf-glass) { width: 2.75rem; height: 2.75rem; }
+}
+@media (max-width: 359px) {
+  .tf-title-actions > :is(.nf-btn-play, .nf-btn-info) { font-size: .875rem; padding-inline: .375rem; }
+  .tf-title-actions .tf-title-tools { gap: .2rem; }
+  .tf-title-tools :is(.nf-circle-btn, .nf-glass) { width: 2.5rem; height: 2.5rem; }
 }

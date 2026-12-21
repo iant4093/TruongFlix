@@ -1,3 +1,4 @@
+import { CardMenus, RemoteMenus } from './RemoteMenus';
 import AutoChecks, { CheckBadge } from '../components/common/AutoChecks';
 import type { CheckClient } from '../lib/following';
 import RemoteVerification from './RemoteVerification';
@@ -283,18 +284,22 @@ export default function RemoteApp() {
     switchProfile={clearProfile} close={() => setHandoff(undefined)} />;
   if (screen.name === 'play')
     return (
-      <RemotePlayer
-        key={screen.offline ? `offline-${screen.offline.id}` : 'stream'}
-        who={who}
-        onRecommendation={key => setScreen({ name:'title', key })}
-        target={screen.target}
-        offline={screen.offline}
-        onExit={() => setScreen(screen.from ?? { name: 'home' })}
-        onPlay={(t) => setScreen({ name: 'play', target: t, from: screen.from })}
-      />
+      <>
+        <RemoteMenus />
+        <RemotePlayer
+          key={screen.offline ? `offline-${screen.offline.id}` : 'stream'}
+          who={who}
+          onRecommendation={key => setScreen({ name:'title', key })}
+          target={screen.target}
+          offline={screen.offline}
+          onExit={() => setScreen(screen.from ?? { name: 'home' })}
+          onPlay={(t) => setScreen({ name: 'play', target: t, from: screen.from })}
+        />
+      </>
     );
   return <AutoChecks key={who.id} web profile={!offlineEntry && who.profile.maturity === 'all' ? who.id : undefined}
     client={check} panel={({ status, close }) => <RemoteVerification parentHandlesBack who={who} token={status.token!} close={close} onAuthError={onAuthError} />}>
+    <RemoteMenus />
     {screen.name === 'downloads' ?
       <DownloadsPage
         who={who}
@@ -438,10 +443,10 @@ function Browse({
     if (screen.name === 'home') saveScroll(page);
     showDownloads();
   };
-  const playKey = async (key: string) => {
+  const playKey = async (key: string, restart = false) => {
     try {
       const t = await api<RemoteTitle>(`/title${qs({ profile: who.id, key: who.key, item: key })}`);
-      if (t.play) play(t.play);
+      if (t.play) play(restart ? { ...t.play, resume: 0 } : t.play);
       else open(key);
     } catch (e) {
       onAuthError(e);
@@ -501,19 +506,22 @@ function Browse({
     setLib((current) => current && applyListChanges(current));
   };
   useEffect(() => {
-    const stale = fetchedAt.current.who !== who || (screen.name === 'home' && Date.now() - fetchedAt.current.at > 20_000);
+    const stale = !fetchedAt.current.at || fetchedAt.current.who !== who || (screen.name === 'home' && Date.now() - fetchedAt.current.at > 20_000);
     if (!stale) return;
     setError('');
     const sent = new Map(listChanges.current);
-    fetchedAt.current = { who, at: Date.now() };
+    const read = { who, at: Date.now() };
+    fetchedAt.current = read;
     api<RemoteLibrary>(`/library${qs({ profile: who.id, key: who.key })}`)
       .then((library) => {
+        if (read !== fetchedAt.current) return;
         for (const [key, change] of sent) {
           if (listChanges.current.get(key) === change) listChanges.current.delete(key);
         }
         setLib(applyListChanges(library));
       })
       .catch((e) => {
+        if (read !== fetchedAt.current) return;
         fetchedAt.current.at = 0;
         onAuthError(e);
         setError(errorMessage(e));
@@ -541,7 +549,9 @@ function Browse({
   const current = tab === 'catalog' || tab === 'listen' ? 'browse' : tab;
   return (
     <Ratings.Provider value={ratings}>
-    <div data-browser-app="" className={`min-h-[100dvh] ${pad}`}>
+    <CardMenus who={who} saved={catalog ? saved : undefined} library={lib?.all} play={playKey} onListChange={updateList}
+      onWatched={() => { fetchedAt.current.at = 0; refreshLibrary(n => n + 1); }}>
+    <div data-browser-app="" className={`min-h-[100svh] ${pad}`}>
       <Navigation view={current} unrestricted={catalog} kind={tab === 'listen' ? 'music' : catalogKind}
         search={query ?? ''} setSearch={value => {
           if (!query && value) {
@@ -642,12 +652,13 @@ function Browse({
           {catalog && followed && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} initial={followed} dismiss={() => showFollowed(undefined)}
             who={who} play={key => void playKey(key)} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {screen.name === 'title' && (
-        <TitlePage key={screen.key} who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle}
+        <TitlePage revision={retry} key={screen.key} who={who} itemKey={screen.key} position={screen.position} back={back} open={open} play={playTitle}
           now={now} active={!remoteOpen} openRemote={() => setRemoteOpen(true)} openDownloads={openDownloads} onListChange={updateList}
           searchPerson={catalog ? item => { back(); showFollowed(item); } : undefined} />
       )}
       {remote}
     </div>
+    </CardMenus>
     </Ratings.Provider>
   );
 }

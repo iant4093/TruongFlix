@@ -1,3 +1,4 @@
+import { useCardMenu } from './RemoteMenus';
 import RankNumber from '../components/common/RankNumber';
 import Dropdown from '../components/common/Dropdown';
 import { useMemo } from 'react';
@@ -58,6 +59,7 @@ export default function Library({ trailers, blocked, lib, tab, view, change, who
   trailers?: boolean; blocked?: boolean; lib: RemoteLibrary; tab: Section; view: View; change: (next: View) => void; who: RemoteWho;
   open: (key: string) => void; play: (key: string) => void; onListChange: (item: RemoteItem, value: boolean) => void;
 }) {
+  const menu = useCardMenu();
   const { rows, all, top, slides, genres } = useMemo(() => librarySection(lib, tab), [lib, tab]);
   const { grid, sort, filter, genre, limit } = view;
   const patch = (updates: Partial<View>) => change({ ...view, limit: 60, ...updates });
@@ -98,7 +100,7 @@ export default function Library({ trailers, blocked, lib, tab, view, change, who
       {rows.slice(0,2).map(row => <Row key={row.title} row={row} open={open} scope={tab} />)}
       {top.length >= 5 && <Shelf title={'Top ' + top.length + ' in your library'} scope={tab}>
         {top.map((item, i) =>
-          <button key={item.key} aria-label={item.title} onClick={() => open(item.key)}
+          <button key={item.key} data-context-card="" onContextMenu={e => menu(e, item, () => open(item.key))} aria-label={item.title} onClick={() => open(item.key)}
             className="relative flex aspect-[1.42] w-full items-stretch rounded-md">
             <div className="relative w-1/2"><RankNumber rank={i + 1} /></div>
             <div data-tv-card="" className="relative -ml-[4%] w-1/2 overflow-hidden rounded-md bg-neutral-800">

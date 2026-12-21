@@ -329,7 +329,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   const selected = episodeOpen ? entry : null;
   const cover = resize(selected?.still_path, 'original') || detail?.backdrop || item.backdrop || item.poster;
   return <CatalogDialog title={item.title} onClose={onClose} onEscape={browsing ? closeManual : selected && !busy ? backToSeries : undefined} active={!suspended}>
-    <div onContextMenu={event => contextActions(event, selected ? item.title + ' · ' + selection : item.title, [
+    <div data-context-card="" onContextMenu={event => contextActions(event, selected ? item.title + ' · ' + selection : item.title, [
       !upcoming && (!local.download || local.target) && { label: resume ? 'Resume' : 'Play', icon: Play,
         disabled: busy || library.checking || (!local.target && !ready), onSelect: () => run('stream', scope, quality) },
       !selected && { label: 'Watch trailer', icon: Clapperboard, disabled: busy, onSelect: () => setTrailer(true) },
@@ -501,7 +501,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
             const status = copy.download ? (copy.download.paused ? 'Paused' : 'Downloading') + ' · ' + Math.floor(100 * copy.download.progress) + '%'
               : copy.watched ? 'Watched' : copy.target ? copy.cached ? 'Cached' : 'In library' : '';
             const facts = [date(e.air_date), e.runtime ? e.runtime + ' min' : '', status].filter(Boolean).join(' · ');
-            return <li key={n} onContextMenu={event => contextActions(event, 'S' + season + ' E' + n + ' · ' + e.title, [
+            return <li key={n} data-context-card="" onContextMenu={event => contextActions(event, 'S' + season + ' E' + n + ' · ' + e.title, [
               !future && (!copy.download || copy.target) && { label: copy.progress ? 'Resume episode' : 'Play episode', icon: Play,
                 disabled: busy || library.checking || (!copy.target && !detail.imdbId), onSelect: () => startEpisode('stream') },
               !future && (copy.download ? { label: 'View progress', icon: Download, onSelect: transfers }

@@ -1608,8 +1608,7 @@ export async function recordProgress(
  * Manually marks a movie/episode watched or unwatched. Watching bumps the series so "Next Up"
  * advances past it; unwatching clears its timestamp so "Next Up" falls back to the prior episode.
  */
-export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean) {
-  const profile = activeProfile;
+export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean, profile = activeProfile) {
   const changedAt = watchTimestamp(Date.now());
   const applied = type === 'episode'
     ? (await setEpisodeVersionsWatched(id, watched, profile, changedAt)) > 0

@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../lib/contextActions';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Download, X } from 'lucide-react';
 import { BrowseTabs } from '../components/browse/BrowseNav';
@@ -202,7 +203,11 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
         tracks={release => <div className="divide-y divide-white/10">
           {release.tracks.map(t => {
             const song = active.find(j => j.kind === 'song' && albumKey(j.album, j.artist) === albumKey(t.title, t.artist || release.artist));
-            return <div key={t.disc + ':' + t.position} className={'flex items-center gap-3 rounded-md p-2 ' + (t.id && album.selectedTrackId === t.id ? 'bg-white/10' : '')}>
+            return <div key={t.disc + ':' + t.position} data-context-card="" onContextMenu={event => contextActions(event, t.title, [
+              song ? { label: 'View downloads', icon: Download, onSelect: () => showDownloads(true) } :
+                !!enabled && !!t.id && { label: 'Download song', icon: Download, disabled: !!pending || activeMusic.has(release.id), onSelect: () => start(album.id, t.id) },
+              copyText(t.title, 'Copy song title'),
+            ])} className={'flex items-center gap-3 rounded-md p-2 ' + (t.id && album.selectedTrackId === t.id ? 'bg-white/10' : '')}>
               <span className="text-sm text-white/60">{t.position}</span>
               <span className="min-w-0 flex-1 truncate">{t.title}</span>
               <span className="text-sm text-white/60">{clock(t.lengthMs)}</span>

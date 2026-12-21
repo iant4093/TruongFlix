@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../lib/contextActions';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import BrowserLivePlayer from './BrowserLivePlayer';
 import { useBackToClose } from './backStack';
@@ -221,6 +222,10 @@ function GameDetails({ event, onWatch, onPc, close, favorite, channels }: {
     </div>
     {event.status !== 'finished' && (event.channels.length ? event.channels.map((channel, i) =>
       <button key={channel.playlistId + '/' + channel.id} data-nav-autofocus={!i ? '' : undefined}
+        data-context-card="" onContextMenu={e => contextActions(e, channel.name, [
+          { label: onPc ? 'Play on PC' : 'Watch channel', icon: onPc ? Monitor : Play, onSelect: () => onWatch(channel) },
+          copyText(channel.name, 'Copy channel name'),
+        ])}
         className={`flex w-full items-center gap-3 rounded-xl p-4 text-left ${!i ? 'bg-white text-black' : 'bg-white/10'}`}
         onClick={() => onWatch(channel)}>
         {onPc ? <Monitor size={18} /> : <Play size={18} fill="currentColor" />}

@@ -174,6 +174,11 @@ function answer(method: string, path: string, body: Record<string, unknown>): [n
     };
     return [200, t];
   }
+  if (method === 'POST' && path === '/watched') {
+    const it = items.find(i => i.key === body.type + '-' + body.id);
+    if (it) { it.watched = !!body.watched; it.progress = 0; }
+    return [200, { ok: true }];
+  }
   if (method === 'POST' && path === '/mylist') {
     const it = items.find((i) => i.kind === body.kind && Number(i.key.split('-')[1]) === Number(body.id));
     if (it) it.myList = !!body.value;

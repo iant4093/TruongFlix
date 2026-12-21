@@ -87,6 +87,7 @@ export function createPadMapper() {
       }
       return out;
     },
+    accepting() { return holds.has('accept'); },
     reset() {
       holds.clear();
     },
@@ -95,13 +96,14 @@ export function createPadMapper() {
 
 export interface GamepadLoopOptions {
   onAction: (action: PadAction) => void;
+  onAcceptRelease?: () => void;
   onConnect?: (pad: Gamepad) => void;
   onDisconnect?: () => void;
   onUnavailable?: () => void;
 }
 
 /** Starts listening for controllers. Returns a stop function. */
-export function startGamepadLoop({ onAction, onConnect, onDisconnect, onUnavailable }: GamepadLoopOptions): () => void {
+export function startGamepadLoop({ onAction, onAcceptRelease, onConnect, onDisconnect, onUnavailable }: GamepadLoopOptions): () => void {
   if (typeof navigator === 'undefined' || !('getGamepads' in navigator)) {
     onUnavailable?.();
     return () => {};
@@ -127,7 +129,10 @@ export function startGamepadLoop({ onAction, onConnect, onDisconnect, onUnavaila
       onDisconnect?.();
       return;
     }
-    for (const action of mapper.update(pads, performance.now())) onAction(action);
+    const accepting = mapper.accepting();
+    const actions = mapper.update(pads, performance.now());
+    if (accepting && !mapper.accepting()) onAcceptRelease?.();
+    for (const action of actions) onAction(action);
     frame = requestAnimationFrame(tick);
   };
   const run = () => {

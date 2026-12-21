@@ -111,7 +111,7 @@ export function ArtistPortrait({ artist, className = '', px = 300, eager = false
 
 export function ArtistBubble({ artist, onOpen }: { artist: CatalogArtist; onOpen: (artist: CatalogArtist) => void }) {
   return (
-    <button type="button" onClick={() => onOpen(artist)} onContextMenu={event => contextActions(event, artist.name, [
+    <button type="button" onClick={() => onOpen(artist)} data-context-card="" onContextMenu={event => contextActions(event, artist.name, [
       { label: 'View artist', icon: Music, onSelect: () => onOpen(artist) },
       copyText(artist.name, 'Copy artist name'),
     ])} className="group flex w-full min-w-0 flex-col items-center gap-3 text-center outline-none" title={artist.name}>
@@ -179,7 +179,7 @@ export function AlbumTile({ album, state, onOpen, rank, featured, className = ''
     </span>
   ) : null;
   return (
-    <button type="button" onClick={() => onOpen(album)} onContextMenu={event => contextActions(event, album.title, [
+    <button type="button" onClick={() => onOpen(album)} data-context-card="" onContextMenu={event => contextActions(event, album.title, [
       { label: 'View album', icon: Music, onSelect: () => onOpen(album) },
       copyText(album.title, 'Copy album title'),
       copyText(album.artist, 'Copy artist name'),

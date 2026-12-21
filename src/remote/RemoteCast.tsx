@@ -1,3 +1,4 @@
+import { useCardMenu } from './RemoteMenus';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ActorDialog, Credits } from '../components/common/ActorDialog';
@@ -21,6 +22,7 @@ export default function RemoteCast({ people, title, ...actions }: Actions & { pe
 }
 
 function PersonPage({ actor, who, open, select, close }: Actions & { actor: CastMember; close: () => void }) {
+  const menu = useCardMenu();
   const [bio, setBio] = useState<Bio>();
   const [titles, setTitles] = useState<SearchResult[]>();
   const [failed, fail] = useState(false);
@@ -46,11 +48,16 @@ function PersonPage({ actor, who, open, select, close }: Actions & { actor: Cast
   }, [who.id, who.key, browse, actor, attempt]);
 
   return <ActorDialog actor={{ name: actor.name, profile: actor.profile_path }} person={bio?.person ?? null}
+    onLocalMenu={(event, key) => {
+      const credit = bio?.credits.find(c => c.item.key === key);
+      if (credit) menu(event, credit.item, () => { close(); open(key); });
+    }}
     browse={browse || !bio} close={close} credits={bio?.credits ?? []} openLocal={key => { close(); open(key); }}>
     <div className="space-y-8 px-5 pb-10 sm:px-10">
       {failed ? <button className="nf-btn-ghost" onClick={() => retry(n => n + 1)}>Retry missing credits</button> :
         !titles ? <p role="status">Loading credits…</p> : !titles.length && <p className="text-nf-secondary">No additional credits available.</p>}
       {select && (['movie', 'tv'] as const).map(kind => <Credits key={kind} label={kind === 'movie' ? 'Movies' : 'TV shows'}
+        onMenu={(event, item) => menu(event, item, () => { close(); select(item); })}
         items={titles?.filter(t => t.kind === kind) ?? []} onSelect={item => { close(); select(item); }} />)}
     </div>
   </ActorDialog>;

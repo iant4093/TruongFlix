@@ -5,7 +5,7 @@ import ProgressBar from '../components/common/ProgressBar';
 import { backdropSrcSet } from '../lib/images';
 import { Slider, useItemsPerRow } from '../components/common/Slider';
 import { rowPosition } from './scrollMemory';
-import { api } from './api';
+import { saveLocalTitle, useCardMenu } from './RemoteMenus';
 import type { RemoteItem, RemoteRow } from './types';
 
 /** The pieces the browser app's screens are built from: images, cards, rows, the billboard. */
@@ -79,8 +79,7 @@ export function MyListButton({ who, item, round = false, labelled = false, onCha
     setBusy(true);
     setOn(next);
     try {
-      await api('/mylist', { body: { profile: who.id, key: who.key, kind: item.kind, id: Number(item.key.split('-')[1]), value: next } });
-      item.myList = next;
+      await saveLocalTitle(who, item, next);
       onChange?.(next);
     } catch {
       setOn(!next);
@@ -133,10 +132,11 @@ export function CardInfo({ item }: { item: Cover }) {
 }
 
 /** Compact posters on phones, landscape title art on desktop. */
-export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]' }: { item: Cover; onClick: () => void; className?: string }) {
+export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(33.333%-5.34px)] lg:w-[calc(25%-6px)] 2xl:w-[calc(20%-6.4px)]' }: { item: Cover & (RemoteItem | import('../services/tmdb').SearchResult); onClick: () => void; className?: string }) {
+  const menu = useCardMenu();
   const art = item.poster ?? item.backdrop;
   return (
-    <button onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
+    <button data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
       <div data-tv-card="" className="relative aspect-[2/3] overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 md:aspect-video">
         {art && <picture>
           {item.backdrop && <source media="(min-width: 768px)" sizes="(min-width: 1280px) 20vw, 33vw" srcSet={backdropSrcSet(item.backdrop) ?? item.backdrop} />}
@@ -157,9 +157,10 @@ export function Poster({ item, onClick, className = 'w-28 sm:w-36 md:w-[calc(33.
 
 /** A wide card (Continue Watching): the backdrop, the title's logo, progress and what's next. */
 export function WideCard({ item, onClick }: { item: RemoteItem; onClick: () => void }) {
+  const menu = useCardMenu();
   const art = item.backdrop ?? item.poster;
   return (
-    <button onClick={onClick} className="nf-press group w-full rounded-md text-left" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
+    <button data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className="nf-press group w-full rounded-md text-left" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
       <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
         {art && <Img src={art} srcSet={backdropSrcSet(item.backdrop)} sizes="(max-width: 640px) 70vw, 300px" alt="" className="h-full w-full object-cover" />}
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />

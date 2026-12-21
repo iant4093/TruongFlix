@@ -97,7 +97,7 @@ export default function MiniBar({ compact = false, className = '', onBrowse }: {
     <div data-music-bar="" className={`pointer-events-none fixed inset-x-0 bottom-0 z-[55] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${className}`}>
       <div className={`tfm-rise pointer-events-auto relative mx-auto flex max-w-5xl items-center gap-3 overflow-hidden rounded-2xl ${compact ? 'h-16' : 'h-[4.5rem] pb-2'} border border-white/10 bg-[#2a2a2c]/95 pl-2 pr-2 shadow-[0_10px_40px_rgba(0,0,0,0.6)] sm:pr-3`}>
         <Progress seekable={!compact} />
-        <button data-music-open="" onContextMenu={event => openTrackMenuAt(event, [track], { onBrowse })} type="button" onClick={() => open(compact ? null : undefined)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left hover:bg-white/10" aria-label={`Now playing: ${track.title} by ${track.artist}. Open the player`}>
+        <button data-music-open="" data-context-card="" onContextMenu={event => openTrackMenuAt(event, [track], { onBrowse })} type="button" onClick={() => open(compact ? null : undefined)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-left hover:bg-white/10" aria-label={`Now playing: ${track.title} by ${track.artist}. Open the player`}>
           <Cover art={track.art} className="h-12 w-12 shrink-0 shadow-md" rounded="rounded-lg" />
           <div key={track.id} className="tfm-fadein min-w-0">
             <ScrollingText text={track.title} className="text-[15px] font-semibold text-white" />

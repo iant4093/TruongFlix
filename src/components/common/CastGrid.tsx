@@ -24,7 +24,7 @@ export default function CastGrid<T extends CastMember>({
             type="button"
             key={person.id ?? person.name + index}
             data-cast=""
-            onContextMenu={event => contextActions(event, person.name, [
+            data-context-card="" onContextMenu={event => contextActions(event, person.name, [
               onOpen && { label: 'View filmography', icon: UserRound, onSelect: () => onOpen(person) },
               copyText(person.name, 'Copy name'),
               !!person.character && copyText(person.character, 'Copy character name'),

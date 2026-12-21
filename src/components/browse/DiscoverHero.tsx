@@ -44,7 +44,7 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
   const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
 
   return (
-    <section ref={root} onContextMenu={event => contextActions(event, item.title, [
+    <section ref={root} data-context-card="" onContextMenu={event => contextActions(event, item.title, [
       { label: 'More info', icon: Info, onSelect: () => onSelect(item) },
       watchTrailer(item),
       watchlist && !watchlist.pending && listAction(watchlist.isSaved(item), () => watchlist.toggle(item)),

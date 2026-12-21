@@ -1,4 +1,6 @@
 import TitlePager from '../components/browse/TitlePager';
+import { CatalogActions, useCardMenu } from './RemoteMenus';
+import { contextActions, copyText } from '../lib/contextActions';
 import { CheckNotice } from '../components/common/AutoChecks';
 import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
 import { SuggestionVisibility, useHomeObserver, useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
@@ -60,8 +62,9 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const [filters, filter] = useState<CatalogFilters>({});
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<CatalogPage & { page: number; scope: string }>();
+  const quick = useRef<{ item: SearchResult; mode: 'stream' | 'download' }>();
   const [selected, select] = useState<SearchResult | undefined>(initial);
-  const close = () => { select(undefined); dismiss?.(); };
+  const close = () => { quick.current = undefined; select(undefined); dismiss?.(); };
   useBackToClose(!!selected && !initial, close);
   const [error, fail] = useState('');
   const [loading, setLoading] = useState(true);
@@ -190,7 +193,22 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const retryPage = error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>;
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
+  const lookup = async (item: SearchResult, signal: AbortSignal) => {
+    if ((job && !job.done) || status?.transfers.some(row => row.kind === item.kind && row.tmdbId === item.id && row.status === 'Downloading')) return [];
+    const info = await api<Title>('/catalog/title' + qs({ ...access(who), kind: item.kind, id: item.id }), { signal });
+    if (!info.allowed || !info.enabled || !info.configured || info.upcoming || !firstAvailable(item, info)) return [];
+    const begin = (mode: 'stream' | 'download') => {
+      quick.current = { item, mode };
+      select(item);
+    };
+    const suffix = item.kind === 'tv' ? ' first episode' : '';
+    return [
+      ...(startStream ? [{ label: 'Stream' + suffix, icon: Play, onSelect: () => begin('stream') }] : []),
+      { label: 'Download' + suffix + ' to Library', icon: Download, onSelect: () => begin('download') },
+    ];
+  };
   return <section className="pb-6">
+    <CatalogActions.Provider value={lookup}>
     <SuggestionVisibility.Provider value={observe}>
     {billboard && (featured.length ? <RemoteFeatured trailers key={kind} who={who} saved={saved}
       slides={featured.map((title, i) => ({
@@ -260,7 +278,8 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
       ready={!selected && !loading && !error && result.page === page} load={() => setPage(page + 1)} />}
     </div>
     </SuggestionVisibility.Provider>
-    {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={() => select(undefined)} open={open} library={byId}
+    </CatalogActions.Provider>
+    {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close} quick={quick} open={open} library={byId}
       status={status} statusError={statusError} {...decisions} />}
   </section>;
 }
@@ -310,7 +329,12 @@ function JobPanel({ job, who, refreshJobs, onAuthError }: Actions & { job: Job }
   </div>;
 }
 
-function CatalogSheet({ saved, onListChange, select, item, close, open, library, status, statusError, ...actions }: Actions & {
+function firstAvailable(item: SearchResult, info: Title) {
+  return item.kind === 'movie' || (info.season === 1 && info.episodes.some(e => e.episode_number === 1));
+}
+
+function CatalogSheet({ quick, saved, onListChange, select, item, close, open, library, status, statusError, ...actions }: Actions & {
+  quick?: React.MutableRefObject<{ item: SearchResult; mode: 'stream' | 'download' } | undefined>;
   saved?: Saved; onListChange?: (item: RemoteItem, added: boolean) => void;
   select: (item: Card) => void; item: Card; close: () => void; open: (key: string) => void; library: Map<string, RemoteItem>; status?: Status; statusError: string;
 }) {
@@ -328,6 +352,7 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
   const job = status?.job;
   const current = job && matches(job, item) ? job : null;
   const rows = status?.transfers.filter(t => t.tmdbId === item.id && t.kind === item.kind) ?? [];
+  const menu = useCardMenu();
   const movieActive = item.kind === 'movie' && (current?.started || rows.some(t => t.status === 'Downloading'));
   const locked = busy || !!(job && !job.done);
   const allowed = info?.allowed && info.enabled && info.configured;
@@ -395,11 +420,27 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
       setBusy(false);
     }
   }
+  // Recheck the selected title and permissions before using the same
+  // stream/download flows as the visible controls, including their progress UI.
+  useEffect(() => {
+    if (!quick?.current || quick.current.item !== item || (!info && !error)) return;
+    const { mode } = quick.current;
+    quick.current = undefined;
+    if (!info || !allowed || locked || movieActive || info.upcoming || !firstAvailable(item, info)) return;
+    const episode = item.kind === 'tv' ? 1 : undefined;
+    if (mode === 'stream') void stream(episode);
+    else void request(episode);
+  }, [item, info, error]);
   const detail = info?.detail;
   const logo = detail?.logo ?? item.logo;
   const upcoming = info?.upcoming;
+  const canRequest = allowed && !locked && !movieActive && !upcoming && item.kind === 'movie';
   return <Dialog label={item.title} onClose={close} priority={50} size="xl" align="top" chrome="floating" className="overflow-hidden">
-    <div className="relative aspect-video max-h-[56vh] w-full overflow-hidden">
+    <div data-context-card="" onContextMenu={event => menu(event, local ?? item, undefined, [
+      local && { label: 'Open in Library', icon: Film, onSelect: () => { close(); open(local.key); } },
+      canRequest && !local && !!actions.startStream && { label: 'Stream on this device', icon: Play, onSelect: () => stream() },
+      canRequest && { label: 'Download to Library · ' + quality, icon: Download, onSelect: () => request() },
+    ])} className="relative aspect-video max-h-[56vh] w-full overflow-hidden">
       <img alt="" src={detail?.backdrop || item.backdrop || item.poster || undefined} className="absolute inset-0 h-full w-full object-cover object-top" />
       <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-black/20 to-transparent" />
       <h2 className="absolute inset-x-5 bottom-3 text-2xl font-bold md:inset-x-12 md:bottom-6 md:text-4xl">
@@ -407,8 +448,8 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
       </h2>
     </div>
     <div className="relative space-y-4 px-5 pb-8 pt-2 md:-mt-4 md:px-12">
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        {local && <button data-nav-autofocus="" className="nf-btn-play" onClick={() => { close(); open(local.key); }}>Open in Library</button>}
+      <div className="tf-title-actions flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {local && <button data-nav-autofocus="" aria-label="Open in Library" className="nf-btn-play" onClick={() => { close(); open(local.key); }}><span className="max-sm:hidden">Open in Library</span><span className="sm:hidden">In Library</span></button>}
         {allowed && !locked && !movieActive && !upcoming && <>
           {item.kind === 'movie' && !local && actions.startStream &&
             <button data-nav-autofocus="" className="nf-btn-play min-h-11 max-sm:flex-1" aria-label="Stream on this device" onClick={() => void stream()}>
@@ -423,11 +464,13 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
               onClick={() => { setQuality(q); localStorage.setItem(preference, q); }}>{q}</button>)}
           </div>
         </>}
+        <div className="tf-title-tools contents">
         <RemoteTrailer who={who} item={item} />
         {local ? <MyListButton who={who} item={local} onChange={on => onListChange?.(local, on)} /> :
           saved && <SaveButton item={item} saved={saved} />}
         <RemoteRating item={item} />
         <FollowButton owned={!!local} item={detail ?? item} client={follow} />
+        </div>
       </div>
       {!info && !error && <div className="h-12 animate-pulse rounded-lg bg-white/5" />}
       {upcoming && <p className="text-sm font-medium">Coming soon · Follow this title for release updates.</p>}
@@ -476,7 +519,11 @@ function CatalogSheet({ saved, onListChange, select, item, close, open, library,
         </div>
         {season != null && info.season !== season ? !error && <div className="h-12 animate-pulse rounded bg-white/5" /> :
           info.episodes.length ? info.episodes.map(e =>
-          <div key={e.episode_number} className="flex items-center gap-3 border-t border-white/10 pt-4">
+          <div key={e.episode_number} data-context-card="" onContextMenu={event => contextActions(event, e.episode_number + '. ' + e.title, [
+            !!actions.startStream && { label: 'Stream episode', icon: Play, onSelect: () => stream(e.episode_number) },
+            { label: 'Download episode · ' + quality, icon: Download, onSelect: () => request(e.episode_number) },
+            'divider', copyText(e.title),
+          ])} className="flex items-center gap-3 border-t border-white/10 pt-4">
           <div className="flex min-w-0 flex-1 items-center gap-3 p-1 text-sm">
             {e.still_path && <img alt="" loading="lazy" className="aspect-video w-1/4 rounded object-cover" src={e.still_path} />}
             <span className="min-w-0 flex-1"><span className="font-semibold">{e.episode_number}. {e.title}</span>
@@ -518,9 +565,10 @@ function People({ who, open, select, query, cast }: {
 }
 
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
+  const menu = useCardMenu();
   const root = useRef<HTMLButtonElement>(null);
   useSuggestionVisibility(root, item.id);
-  return <button ref={root} className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
+  return <button ref={root} data-context-card="" onContextMenu={e => menu(e, item, () => select(item))} className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
     <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
       {(item.backdrop || item.poster) && <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
         src={(item.backdrop || item.poster || '').replace('/w1280/', '/w780/')} />}
@@ -552,11 +600,14 @@ function CatalogRail({ title, items, select, scope, library, more }: {
 }
 
 function TransferList({ rows, library, open, fallback }: { fallback?: Card; rows: Status['transfers']; library: Map<string, RemoteItem>; open: (key: string) => void }) {
+  const menu = useCardMenu();
   return <ul className="divide-y divide-white/10">{rows.map((t, i) => {
     const local = library.get(t.kind + ':' + t.tmdbId);
     const poster = local?.poster || fallback?.poster;
     const more = t.status === 'Complete' && local;
-    return <li key={i} className="flex items-center gap-3 py-3">
+    return <li key={i} data-context-card="" onContextMenu={event => more ? menu(event, local, () => open(local.key))
+      : contextActions(event, t.title || fallback?.title || 'Video', [copyText(t.title || fallback?.title || 'Video')])}
+      className="flex items-center gap-3 py-3">
       {poster ? <img src={poster} alt="" className="h-[72px] w-12 rounded object-cover" /> :
         <div className="grid h-[72px] w-12 place-items-center rounded bg-white/10"><Film size={20} /></div>}
       <div className="min-w-0 flex-1">

@@ -83,7 +83,7 @@ function AlbumTrack({ release, track, quality, enabled, owned, job, selected }: 
     : !enabled ? null
     : job ? { label: 'Cancel download of', icon: X, disabled: !isAdmin(viewer) && viewer?.id !== job.requestedBy, onSelect: () => cancelAlbumJob(job.id) }
     : { label: 'Download', icon: Download, disabled: starting, onSelect: start };
-  return <li aria-current={selected || undefined} onContextMenu={event => contextActions(event, track.title, [
+  return <li aria-current={selected || undefined} data-context-card="" onContextMenu={event => contextActions(event, track.title, [
     action && !action.disabled && { ...action, label: owned != null ? 'Play song' : job ? 'Cancel download' : 'Download song', danger: owned == null && !!job },
     copyText(track.title + ' — ' + (track.artist || release.artist), 'Copy song and artist'),
     copyText(release.title, 'Copy album title'),

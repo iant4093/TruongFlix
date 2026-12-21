@@ -1,3 +1,5 @@
+import { contextActions, copyText } from '../lib/contextActions';
+import { Rewind, FastForward } from 'lucide-react';
 import { PlayerButton, SkipTen } from '../components/player/PlayerButton';
 import './remoteVideo.css';
 import { EndScreen, useNext, KeepButton, useCreditsStart } from '../components/player/UpNext';
@@ -964,7 +966,16 @@ export default function RemotePlayer({
   const chromePointer = controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto';
 
   return (
-    <div ref={container} data-tv-player="" className="nf-fade fixed inset-0 select-none bg-black text-white" onPointerMove={(event) => { if (event.pointerType === 'mouse') poke(); }}>
+    <div ref={container} data-tv-player="" onContextMenu={event => contextActions(event, target.label, [
+      { label: paused ? 'Play' : 'Pause', icon: paused ? Play : Pause, onSelect: toggle },
+      { label: 'Back 10 seconds', icon: Rewind, onSelect: () => seekTo(absolute - 10) },
+      { label: 'Forward 10 seconds', icon: FastForward, onSelect: () => seekTo(absolute + 10) },
+      { label: muted ? 'Unmute' : 'Mute', icon: VolumeIcon, onSelect: () => { if (video.current) video.current.muted = !video.current.muted; } },
+      'divider',
+      canPip && { label: 'Picture in picture', icon: PictureInPicture2, onSelect: togglePip },
+      { label: isFullscreen ? 'Exit full screen' : 'Full screen', icon: isFullscreen ? Minimize : Maximize, onSelect: fullscreen },
+      copyText(target.label),
+    ])} className="nf-fade fixed inset-0 select-none bg-black text-white" onPointerMove={(event) => { if (event.pointerType === 'mouse') poke(); }}>
       <video
         ref={video}
         playsInline

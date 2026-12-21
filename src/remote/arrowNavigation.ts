@@ -1,3 +1,4 @@
+import { createSelectHold } from '../lib/cardPress';
 import {
   arrowLeavesElement, configureSpatialNav, ensureVisible, initialTarget, isNavigable,
   moveFocus, noteFocus, scopeRoot, type Direction,
@@ -62,6 +63,11 @@ export function installArrowNavigation() {
   const engage = () => {
     if (!keyboard()) useTvMode.setState({ keyboard: true, engaged: true });
   };
+  const hold = createSelectHold();
+  const release = (event: KeyboardEvent) => {
+    if (tvAction(event) === 'accept') hold.release('key');
+  };
+  window.addEventListener('keyup', release, true);
   const accept = inputGate();
   const repeatable = new Set<TvAction>(['up', 'down', 'left', 'right', 'seekBack', 'seekForward']);
   const capture = (e: KeyboardEvent) => {
@@ -87,6 +93,12 @@ export function installArrowNavigation() {
       return;
     }
     if (!action) return;
+    if (action !== 'accept') hold.cancel();
+    if (action === 'accept' && hold.begin('key', () => runTvAction('accept'))) {
+      consume();
+      engage();
+      return;
+    }
     if (arrows[e.key] || e.key === 'Escape' || e.key === 'Enter') return;
     consume();
     engage();
@@ -101,7 +113,8 @@ export function installArrowNavigation() {
       useTvMode.setState({ controller: true, engaged: true, keyboard: true });
       restore();
     },
-    onDisconnect: () => useTvMode.setState({ controller: false }),
+    onAcceptRelease: () => hold.release('pad'),
+    onDisconnect: () => { hold.cancel(); useTvMode.setState({ controller: false }); },
     onUnavailable: () => useControllerStatus.setState({ unavailable: true }),
     onAction: action => {
       if (document.hidden || !document.hasFocus()) return;
@@ -109,6 +122,8 @@ export function installArrowNavigation() {
       if (!accept(action === 'select' ? 'back' : action, 'pad')) return;
       if (testPress({ source: 'Controller', key: padLabels[action], action })) return;
       engage();
+      if (action !== 'accept') hold.cancel();
+      if (action === 'accept' && hold.begin('pad', () => runTvAction('accept'))) return;
       runTvAction(action);
     },
   });
@@ -206,6 +221,8 @@ export function installArrowNavigation() {
   document.addEventListener('pointermove', move, { passive: true });
   return () => {
     stop();
+    hold.dispose();
+    window.removeEventListener('keyup', release, true);
     observer.disconnect();
     window.removeEventListener('keydown', capture, true);
     cancelAnimationFrame(frame);

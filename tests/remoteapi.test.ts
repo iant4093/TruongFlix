@@ -6,6 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
+  setWatched: vi.fn(),
   recommendationHistory: vi.fn(async () => []),
   recommendationFeedback: vi.fn(async () => []),
   listSavedBrowseTitles: vi.fn(async () => []),
@@ -104,6 +105,17 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('browser API rules', () => {
+  it('limits watch toggles to the unlocked profile, its library and visible titles', async () => {
+    const mark = (profile: number, id: number, library = generation) =>
+      remote.route(A, 'POST', '/watched', {}, { profile, id, type: 'movie', generation: library, watched: true });
+    await expect(mark(3, 2)).rejects.toMatchObject({ status: 403 });
+    await expect(mark(2, 1)).rejects.toMatchObject({ status: 404 });
+    await expect(mark(1, 2, 'old')).rejects.toMatchObject({ status: 403 });
+    expect(db.setWatched).not.toHaveBeenCalled();
+    await mark(2, 2);
+    expect(db.setWatched).toHaveBeenCalledWith('movie', 2, true, 2);
+  });
+
   it('shares simultaneous Home reads within one profile and refreshes after they finish', async () => {
     vi.mocked(db.loadLibrary).mockClear();
     const home = (caller: typeof A, profile: string) => remote.route(caller, 'GET', '/library', { profile }, {});

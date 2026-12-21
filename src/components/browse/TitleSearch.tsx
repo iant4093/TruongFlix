@@ -69,7 +69,7 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
     {best && <section key={titleKey(best)} className="tf-enter">
       <h2 className={heading}>Top match</h2>
       <div className="flex max-w-5xl items-center gap-7" data-context-title={bestCopy?.key}
-        onContextMenu={bestCopy ? undefined : event => contextActions(event, best.title, [
+        data-context-card="" onContextMenu={bestCopy ? undefined : event => contextActions(event, best.title, [
           { label: 'More info', icon: Info, onSelect: () => select(best) },
           watchTrailer(best),
           actions.onSave && listAction(isSaved(best), () => actions.onSave?.(best)),
@@ -88,7 +88,7 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
       <h2 className={heading}>People</h2>
       <div className="grid grid-cols-4 gap-4 lg:grid-cols-8">
         {people.map(person => <button key={person.id} type="button" className="group min-w-0 rounded-lg"
-          onContextMenu={event => contextActions(event, person.name, [
+          data-context-card="" onContextMenu={event => contextActions(event, person.name, [
             { label: 'View filmography', icon: UserRound, onSelect: () => useLibraryStore.getState().openActor(person) },
             copyText(person.name, 'Copy name'),
           ])}

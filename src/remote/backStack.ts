@@ -22,11 +22,16 @@ export function consumeBack(): boolean {
 
 /** While `shown`, Back calls `close` (and closing it another way removes its history entry). */
 export function useBackToClose(shown: boolean, close: () => void) {
+  const current = useRef<{ close: () => void; after?: () => void }>();
   const latest = useRef(close);
   latest.current = close;
   useEffect(() => {
     if (!shown) return;
-    const entry = { close: () => latest.current() };
+    const entry: NonNullable<typeof current.current> = { close: () => {
+      latest.current();
+      entry.after?.();
+    } };
+    current.current = entry;
     // A dialog can mount and immediately unmount in the same React commit.
     // Don't push a phantom entry and send an asynchronous Back into its replacement.
     let mounted = true;
@@ -37,6 +42,7 @@ export function useBackToClose(shown: boolean, close: () => void) {
     });
     return () => {
       mounted = false;
+      current.current = undefined;
       const i = open.indexOf(entry);
       if (i < 0) return; // closed by Back: its entry is already gone
       open.splice(i, 1);
@@ -44,4 +50,18 @@ export function useBackToClose(shown: boolean, close: () => void) {
       history.back();
     };
   }, [shown]);
+
+  // A menu action may push another route. Let the browser finish popping
+  // the menu first, or the pending Back can pop that new route instead.
+  return (after: () => void) => {
+    const entry = current.current;
+    if (entry && open.at(-1) === entry && history.state?.tf === 'overlay') {
+      if (entry.after) return;
+      entry.after = after;
+      history.back();
+    } else {
+      latest.current();
+      after();
+    }
+  };
 }

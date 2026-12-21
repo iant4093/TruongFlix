@@ -1,3 +1,4 @@
+import { contextActions, copyText } from '../lib/contextActions';
 import { CheckNotice } from '../components/common/AutoChecks';
 import { leavingClass, useLeaving } from '../lib/leaving';
 import { useEffect, useMemo, useState } from 'react';
@@ -263,8 +264,17 @@ function DownloadRow({ item, play }: { item: OfflineItem; play: (item: OfflineIt
   const active = item.state === 'queued' || item.state === 'preparing' || item.state === 'downloading';
   const canResume = item.state === 'paused' || item.state === 'failed';
   const problem = (item.state === 'paused' || item.state === 'failed') && item.error;
+  const remove = () => {
+    if (window.confirm(`Delete the download of ${item.subtitle ?? item.title}?`)) return deleteDownload(item.id);
+  };
   return (
-    <li className="flex items-center gap-1 rounded-xl bg-white/[.055] p-3 sm:gap-3">
+    <li data-context-card="" onContextMenu={event => contextActions(event, item.subtitle ?? item.title, [
+      item.state === 'done' && { label: 'Play offline', icon: Play, onSelect: () => play(item) },
+      active && { label: 'Pause download', icon: Pause, onSelect: () => pauseDownload(item.id) },
+      canResume && { label: item.state === 'failed' ? 'Retry download' : 'Resume download', icon: RotateCcw, onSelect: () => resumeDownload(item.id) },
+      copyText(item.title), 'divider',
+      { label: 'Delete download…', icon: Trash2, danger: true, onSelect: remove },
+    ])} className="flex items-center gap-1 rounded-xl bg-white/[.055] p-3 sm:gap-3">
       <button
         onClick={() => item.state === 'done' && play(item)}
         disabled={item.state !== 'done'}
@@ -299,9 +309,7 @@ function DownloadRow({ item, play }: { item: OfflineItem; play: (item: OfflineIt
         </button>
       )}
       <button
-        onClick={() => {
-          if (window.confirm(`Delete the download of ${item.subtitle ?? item.title}?`)) void deleteDownload(item.id);
-        }}
+        onClick={remove}
         aria-label="Delete download"
         className="nf-glass p-2"
       >

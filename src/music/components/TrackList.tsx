@@ -50,7 +50,7 @@ export default function TrackList({ tracks, lead = 'art', showAlbum = true, show
                 if (onMove && Number.isFinite(from)) onMove(from, i);
               }}
               onClick={() => (isCurrent ? toggle() : playTracks(ids, i))}
-              onContextMenu={(e) => openTrackMenuAt(e, [t], context)}
+              data-context-card="" onContextMenu={(e) => openTrackMenuAt(e, [t], context)}
               className={`tfm-press-row group flex cursor-default items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-white/[0.06] ${isCurrent ? 'text-[#fa2d48]' : ''}`}
             >
               {lead === 'number' ? (
