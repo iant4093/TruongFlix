@@ -489,14 +489,17 @@ public final class Compatibility extends Activity {
     }
 
     private void updateOverlay() {
-        overlay.setText(
+        String status =
                 (video.isPlaying() ? "Ⅱ   " : "▶   ")
                         + stream.optString("title")
                         + "      "
                         + elapsed(positionSeconds())
                         + " / "
                         + elapsed(duration())
-                        + "       ← 10s     OK     10s →");
+                        + "       ← 10s     OK     10s →";
+        // Refreshing unchanged text keeps older TVs redrawing the paused controls
+        // and repeatedly notifies accessibility services.
+        if (!status.contentEquals(overlay.getText())) overlay.setText(status);
     }
 
     private void showControls() {
