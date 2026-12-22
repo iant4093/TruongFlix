@@ -122,7 +122,21 @@ def playback(tmp, binary, mode):
         paused = position()
         window = run("xdotool", "search", "--onlyvisible", "--name", "^TruongFlix$").decode().splitlines()[-1]
         run("xdotool", "windowactivate", "--sync", window, "key", "Right")
-        wait_for(lambda: position() > paused + 3, "remote seek")
+        # With a long GOP, a keyframe-only skip can miss by several seconds.
+        # Check both the remote/keyboard path and the MPRIS offset in microseconds.
+        def seeked(target):
+            wait_for(lambda: abs(position() - target) < 0.3, f"seek to {target:.2f}s")
+            # Let mpv settle on the actual frame after reporting the requested time.
+            time.sleep(0.7)
+            actual = position()
+            if abs(actual - target) >= 0.3:
+                raise RuntimeError(f"Seek to {target:.2f}s settled at {actual:.2f}s")
+
+        seeked(paused + 10)
+        media("org.mpris.MediaPlayer2.Player.Seek", "4250000")
+        seeked(paused + 14.25)
+        run("xdotool", "key", "Left")
+        seeked(paused + 4.25)
         run("xdotool", "mousemove", "--window", window, "655", "622")
 
         def controls():
@@ -159,7 +173,7 @@ with tempfile.TemporaryDirectory() as directory:
     else:
         sp.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24",
                 "-f", "lavfi", "-i", "sine=frequency=440", "-t", "70", "-pix_fmt", "yuv420p",
-                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(tmp / "Colors.mp4")],
+                "-c:v", "libx264", "-preset", "ultrafast", "-g", "240", "-c:a", "aac", str(tmp / "Colors.mp4")],
                check=True, timeout=90)
         failures = []
         cases = [(sys.argv[2], "auto"), (sys.argv[3], "software")]

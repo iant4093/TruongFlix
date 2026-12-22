@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -53,6 +53,7 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=480x270:rate=15',
     '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '130', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-preset', 'ultrafast', '-g', '150', '-movflags', '+faststart', join(media, 'Colors.mp4')]);
+  await exec('ffmpeg', ['-v', 'error', '-i', join(media, 'Colors.mp4'), '-c', 'copy', join(media, 'Moonrise.mkv')]);
   const server = await startServer({ media, data, code: '385274', port: 0 });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const db = new DatabaseSync(join(data, 'server.sqlite'));
@@ -85,7 +86,7 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   };
   async function until(label, check, ms = 16000) {
     for (let i=0; i<ms/200; i++) {
-      if (check()) return;
+      if (await check()) return;
       await delay(200);
     }
     assert.fail(JSON.stringify({ label, sample, calls }));
@@ -122,7 +123,9 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await until('profile', () => sample.profile && sample.focus.includes('Home'));
   await key(96); // Controller A
   await until('library', () => sample.library);
-  for (let i=0; i<4 && !sample.focus.startsWith('Colors'); i++) await key(20);
+  for (let i=0; i<4 && !sample.focus.startsWith('Colors'); i++) {
+    await key(sample.focus.startsWith('Moonrise') ? 21 : 20);
+  }
   await until('focused poster', () => sample.focus.startsWith('Colors'));
   await key(96);
   await until('Resume', () => sample.play);
@@ -144,4 +147,62 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await launch();
   await until('remembered address and access', () => sample.ready && (sample.profile || sample.library));
   assert.equal(calls.filter(([path]) => path === '/api/login').length, 1);
+
+  // The native player is also selectable on TVs with a recent WebView.
+  // A rewind before the first HLS segment must open a new playlist, still paused.
+  const mkv = db.prepare("SELECT id FROM files WHERE path='Moonrise.mkv'").get().id;
+  db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(1, mkv, 43.5, 130, Date.now());
+  async function native(pattern) {
+    const deadline = Date.now() + 20000;
+    let text = '';
+    do {
+      const xml = await adb('shell', 'uiautomator dump --compressed /data/local/tmp/tf-ui.xml >/dev/null && ' +
+        'cat /data/local/tmp/tf-ui.xml && rm /data/local/tmp/tf-ui.xml').catch(() => '');
+      text = [...xml.matchAll(/ text="([^"]+)"/g)].map(match => match[1]).join('\n');
+      const match = text.match(pattern);
+      if (match) return match;
+      await delay(200);
+    } while (Date.now() < deadline);
+    assert.fail('Expected ' + pattern + ' on TV, saw ' + text);
+  }
+  await key(82);
+  await native(/Compatibility player/);
+  await key(20, 23);
+  await native(/Six-digit access code/);
+  await key(10, 15, 12, 9, 14, 11, 66);
+  await native(/Who.s watching/);
+  await key(23);
+  const [, first] = await native(/Library\n(Colors|Moonrise)/);
+  if (first === 'Colors') await key(22);
+  await key(23);
+  await native(/Resume\s+Moonrise/);
+  const plays = () => calls.filter(([path, status]) => path === '/api/play' && status === 200).length;
+  const count = plays();
+  await key(23);
+  await until('native HLS', () => plays() === count + 1);
+  const clock = async () => {
+    const [, min, sec] = await native(/▶\s+Moonrise\s+(\d+):(\d+) \//);
+    return Number(min) * 60 + Number(sec);
+  };
+  // Sample the moving pattern, excluding the status overlay. Wait for a
+  // decoded frame instead of assuming an emulator's decoder startup time.
+  async function picture() {
+    const still = join(dir, 'frame.png');
+    const png = await exec('adb', ['-s', serial, 'exec-out', 'screencap', '-p'],
+      { encoding: 'buffer', timeout: 15000, maxBuffer: 8 << 20 });
+    await writeFile(still, png.stdout);
+    const { stdout: pixels } = await exec('ffmpeg', ['-v', 'error', '-i', still, '-vf',
+      'crop=iw/2:ih/2,scale=12:6', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { encoding: 'buffer' });
+    return pixels.filter(v => v > 150).length > 36;
+  }
+  await until('native decoded video', picture, 6000);
+  await key(108);
+  const before = await clock();
+  await key(104);
+  await until('new HLS playlist', () => plays() === count + 2);
+  const after = await clock();
+  assert.ok(Math.abs(before - after - 10) <= 1, JSON.stringify({ before, after }));
+  await until('paused frame after native HLS seek', picture, 4000);
+  await key(97);
+  await until('saved native seek', () => Math.abs(db.prepare('SELECT seconds FROM progress WHERE profile=1 AND id=?').get(mkv).seconds - after) < 1.1);
 });

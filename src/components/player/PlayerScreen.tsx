@@ -1166,7 +1166,8 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   }, [state]);
 
   const seekBy = (s: number) => {
-    void playerCommand('seek', s, 'relative');
+    // A keyframe-only jump can turn a 10-second skip into almost 20 seconds.
+    void playerCommand('seek', s, 'relative+exact');
     poke();
   };
 

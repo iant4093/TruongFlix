@@ -408,7 +408,7 @@ describe('phone as a remote for the PC', () => {
     await cmd('seek', 30);
     expect(player.playerCommand).toHaveBeenLastCalledWith('seek', '30.00', 'absolute');
     await cmd('skip', -10);
-    expect(player.playerCommand).toHaveBeenLastCalledWith('seek', -10, 'relative');
+    expect(player.playerCommand).toHaveBeenLastCalledWith('seek', -10, 'relative+exact');
     await cmd('volume', 150);
     expect(player.playerSet).toHaveBeenLastCalledWith('volume', 100);
     await cmd('mute', true);

@@ -148,6 +148,22 @@ it('lets a focused VOD prompt button receive Space without resuming playback', (
   expect(screen.queryByRole('button', { name: 'Play (Space)' })).toBeNull();
 });
 
+it('skips the same ten seconds with arrow keys, controller shortcuts and on-screen controls', () => {
+  useLibraryStore.setState({
+    playerMini: false,
+    playerState: { loaded: true, paused: true, eof: false, time: 16.625, duration: 100 } as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  for (const [key, delta] of [['ArrowLeft', -10], ['ArrowRight', 10], ['j', -10], ['l', 10]] as const) {
+    fireEvent.keyDown(window, { key });
+    expect(playerCommand).toHaveBeenLastCalledWith('seek', delta, 'relative+exact');
+  }
+  fireEvent.click(screen.getByRole('button', { name: /Back 10 seconds/ }));
+  expect(playerCommand).toHaveBeenLastCalledWith('seek', -10, 'relative+exact');
+  fireEvent.click(screen.getByRole('button', { name: /Forward 10 seconds/ }));
+  expect(playerCommand).toHaveBeenLastCalledWith('seek', 10, 'relative+exact');
+});
+
 it('keeps the latest seek visible through stale time updates and releases a failed seek', () => {
   const tick = (time: number) => useLibraryStore.setState({
     playerMini: false, playerState: { loaded: true, time, duration: 100 } as BuiltinPlayerState,

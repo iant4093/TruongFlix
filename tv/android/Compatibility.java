@@ -31,7 +31,7 @@ public final class Compatibility extends Activity {
     private Runnable previous;
     private long tick;
     private int lastPosition;
-    private boolean prepared, foreground;
+    private boolean prepared, foreground, paused;
     private int consumedKey = -1;
     private boolean seeking, scheduled;
     private final Runnable commitSeek =
@@ -349,6 +349,10 @@ public final class Compatibility extends Activity {
     }
 
     private void open(JSONObject item, double at, boolean convert) {
+        open(item, at, convert, false);
+    }
+
+    private void open(JSONObject item, double at, boolean convert, boolean paused) {
         message.setText("Preparing playback…");
         JSONObject args =
                 object(
@@ -369,10 +373,10 @@ public final class Compatibility extends Activity {
                 args.put("start", at);
             } catch (JSONException ignored) {
             }
-        request("/play", args, s -> start((JSONObject) s, item, convert));
+        request("/play", args, s -> start((JSONObject) s, item, convert, paused));
     }
 
-    private void start(JSONObject data, JSONObject item, boolean converted) {
+    private void start(JSONObject data, JSONObject item, boolean converted, boolean startPaused) {
         String path = data.optString("url");
         if (!path.startsWith("/stream/") || !foreground) {
             request("/stop", object("token", data.optString("token")), null);
@@ -381,6 +385,7 @@ public final class Compatibility extends Activity {
         }
         epoch++;
         stream = data;
+        paused = startPaused;
         playing = item;
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);
@@ -413,7 +418,10 @@ public final class Compatibility extends Activity {
                                 prepared = true;
                                 lastPosition = video.getCurrentPosition();
                                 tick = SystemClock.elapsedRealtime();
-                                if (foreground) video.start();
+                                if (foreground && !paused) video.start();
+                                // Ask the decoder for a still even when the new HLS
+                                // playlist begins at the requested playback position.
+                                else if (paused && start <= 100) seekNative(0);
                                 showControls();
                                 main.post(progress);
                             };
@@ -449,7 +457,7 @@ public final class Compatibility extends Activity {
                         double at = prepared ? positionSeconds() : data.optDouble("start", 0);
                         finishVideo(false);
                         if (!converted && "direct".equals(data.optString("mode")))
-                            open(item, at, true);
+                            open(item, at, true, paused);
                         else message.setText("Cannot play this video.");
                     }
                     return true;
@@ -588,8 +596,10 @@ public final class Compatibility extends Activity {
             if (dest < offset
                     || stream.optBoolean("growing")
                             && 1000 * (dest - offset) > video.getDuration()) {
+                // Seeking outside a growing HLS playlist replaces the player.
+                // Keep the same transport state across that boundary.
                 finishVideo(false);
-                open(playing, dest, true);
+                open(playing, dest, true, paused);
                 return;
             }
             lastPosition = (int) (1000 * (dest - offset));
@@ -605,10 +615,12 @@ public final class Compatibility extends Activity {
                 return;
             }
             boolean toggle = name.equals("accept") || name.equals("start");
-            if (name.equals("pause") || toggle && video.isPlaying()) {
+            if (name.equals("pause") || toggle && !paused) {
+                paused = true;
                 report(false);
                 video.pause();
             } else if (name.equals("play") || toggle) {
+                paused = false;
                 video.start();
                 tick = SystemClock.elapsedRealtime();
             }
@@ -651,6 +663,7 @@ public final class Compatibility extends Activity {
         foreground = false;
         remote.reset();
         if (video != null && prepared) {
+            paused = true;
             report(false);
             video.pause();
         }

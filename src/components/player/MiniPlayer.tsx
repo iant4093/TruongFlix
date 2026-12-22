@@ -217,7 +217,7 @@ function Mini({ session }: { session: PlaybackSession }) {
           <button type="button" className={btn} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'} onClick={togglePause}>
             {paused ? <Play className="h-5 w-5 fill-white" strokeWidth={0} /> : <Pause className="h-5 w-5 fill-white" strokeWidth={0} />}
           </button>
-          {<button type="button" className={btn} aria-label={live ? 'Go live' : 'Back 10 seconds'} title={live ? 'Go live' : 'Back 10 seconds'} onClick={() => void (live ? goLive() : playerCommand('seek', -10, 'relative'))}>
+          {<button type="button" className={btn} aria-label={live ? 'Go live' : 'Back 10 seconds'} title={live ? 'Go live' : 'Back 10 seconds'} onClick={() => void (live ? goLive() : playerCommand('seek', -10, 'relative+exact'))}>
             <RotateCcw className="h-[18px] w-[18px]" />
           </button>}
           <div className="min-w-0 flex-1 px-2 leading-tight">

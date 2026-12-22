@@ -145,7 +145,7 @@ async function handle(action: string, value: number) {
       break;
     case 'seek_by':
       if (session.target.type === 'live') { await seekLive(value); break; }
-      await playerCommand('seek', value, 'relative');
+      await playerCommand('seek', value, 'relative+exact');
       break;
     case 'set_position':
       if (session.target.type === 'live') break;

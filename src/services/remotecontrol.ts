@@ -287,7 +287,7 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
     case 'skip': {
       const delta = Math.max(-600, Math.min(600, num(value)));
       if (live) await seekLive(delta);
-      else await playerCommand('seek', delta, 'relative');
+      else await playerCommand('seek', delta, 'relative+exact');
       break;
     }
     case 'volume': {
