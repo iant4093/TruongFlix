@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resolvePreview, type TrailerSource, type TrailerTitle } from '../../services/trailers';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { attachTrailerMedia } from '../../services/trailerMedia';
-import { trailerInsets } from '../../services/trailerFrame';
+import { onTrailerFrame, trailerInsets } from '../../services/trailerFrame';
 
 type Phase = 'waiting' | 'loading' | 'playing' | 'ended' | 'failed';
 const DELAY = 4000;
@@ -70,13 +70,12 @@ export function useBannerTrailer(item: TrailerTitle & { key: string }, enabled: 
     if (!video || !source) return;
     let alive = true;
     let failed = false;
-    let frame = 0;
+    let cancelFrame: (() => void) | undefined;
     let framed = false;
     let request = 0;
     let dispose: (() => void) | undefined;
     const hide = () => {
-      if (frame) video.cancelVideoFrameCallback?.(frame);
-      frame = 0;
+      cancelFrame?.();
       setActive(false);
     };
     const fail = () => {
@@ -125,7 +124,6 @@ export function useBannerTrailer(item: TrailerTitle & { key: string }, enabled: 
       play(true);
     };
     const reveal = () => {
-      frame = 0;
       if (!alive || failed || !allowedRef.current || video.paused || video.ended || video.readyState < 2) return;
       if (!framed && video.videoWidth) {
         framed = true;
@@ -142,9 +140,8 @@ export function useBannerTrailer(item: TrailerTitle & { key: string }, enabled: 
       setActive(true); setPhase('playing');
     };
     const started = () => {
-      if (frame) video.cancelVideoFrameCallback?.(frame);
-      if (typeof video.requestVideoFrameCallback === 'function') frame = video.requestVideoFrameCallback(reveal);
-      else reveal();
+      cancelFrame?.();
+      cancelFrame = onTrailerFrame(video, reveal);
     };
     const paused = () => { if (video.paused) hide(); };
     const ended = () => { if (!failed) { hide(); setPhase('ended'); } };
@@ -160,7 +157,7 @@ export function useBannerTrailer(item: TrailerTitle & { key: string }, enabled: 
     return () => {
       alive = false;
       playback.current = null;
-      if (frame) video.cancelVideoFrameCallback?.(frame);
+      cancelFrame?.();
       video.removeEventListener('playing', started);
       video.removeEventListener('waiting', hide);
       video.removeEventListener('seeking', hide);

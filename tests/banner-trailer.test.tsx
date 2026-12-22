@@ -72,6 +72,51 @@ it('prefetches HD media but waits for both the banner delay and a decoded frame 
   fireEvent.waiting(video);
   expect(screen.getByTestId('active').textContent).toBe('false');
 });
+async function delayedFrame() {
+  render(<Harness />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  const video = screen.getByTestId<HTMLVideoElement>('video');
+  const frames: VideoFrameRequestCallback[] = [];
+  video.requestVideoFrameCallback = vi.fn((callback) => frames.push(callback) - 1);
+  video.cancelVideoFrameCallback = vi.fn();
+  vi.spyOn(video, 'videoWidth', 'get').mockReturnValue(1920);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  fireEvent.playing(video);
+  return { video, frames };
+}
+
+it('reveals advancing WebKit trailers when the first frame callback never arrives', async () => {
+  const { video } = await delayedFrame();
+  fireEvent.timeUpdate(video);
+  expect(screen.getByTestId('active').textContent).toBe('false');
+  video.currentTime = 0.25;
+  fireEvent.timeUpdate(video);
+  expect(screen.getByTestId('active').textContent).toBe('true');
+  expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(0);
+  await act(async () => { await vi.advanceTimersByTimeAsync(26_000); });
+  expect(resolvePreview).toHaveBeenCalledOnce();
+  expect(video.paused).toBe(false);
+});
+
+it('ignores time updates and late frame callbacks while a trailer is buffering or seeking', async () => {
+  const { video, frames } = await delayedFrame();
+  fireEvent.waiting(video);
+  video.currentTime = 0.2;
+  fireEvent.timeUpdate(video);
+  expect(screen.getByTestId('active').textContent).toBe('false');
+  fireEvent.playing(video);
+  act(() => frames[0](0, {} as VideoFrameCallbackMetadata));
+  fireEvent.timeUpdate(video);
+  expect(screen.getByTestId('active').textContent).toBe('false');
+  fireEvent.seeking(video);
+  video.currentTime = 10;
+  fireEvent.timeUpdate(video);
+  expect(screen.getByTestId('active').textContent).toBe('false');
+  fireEvent.playing(video);
+  video.currentTime = 10.25;
+  fireEvent.timeUpdate(video);
+  expect(screen.getByTestId('active').textContent).toBe('true');
+});
 it('pauses and covers the video under a modal or full player, then resumes', async () => {
   const view = render(<Harness />);
   const video = await start();

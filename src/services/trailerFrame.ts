@@ -1,3 +1,31 @@
+/** WebKitGTK can advance the movie without delivering the requested frame.
+ * Race that callback against actual playback progress, and detach both on a stall. */
+export function onTrailerFrame(video: HTMLVideoElement, reveal: () => void) {
+  if (typeof video.requestVideoFrameCallback !== 'function') {
+    reveal();
+    return;
+  }
+  const start = video.currentTime;
+  let pending = true;
+  const cancel = () => {
+    if (!pending) return;
+    pending = false;
+    video.cancelVideoFrameCallback?.(frame);
+    video.removeEventListener('timeupdate', advanced);
+  };
+  const ready = () => {
+    if (!pending || video.seeking || video.readyState < 2) return;
+    cancel();
+    reveal();
+  };
+  const advanced = () => {
+    if (video.videoWidth && video.currentTime > start) ready();
+  };
+  const frame = video.requestVideoFrameCallback(ready);
+  video.addEventListener('timeupdate', advanced);
+  return cancel;
+}
+
 /** Detect symmetric black bars encoded into the picture, using a small decoded frame. */
 export function trailerInsets(pixels: Uint8ClampedArray, width: number, height: number) {
   const dark = (x: number, y: number) => {
