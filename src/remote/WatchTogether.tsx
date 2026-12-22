@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from './api';
 import { useBackToClose } from './backStack';
@@ -32,6 +32,7 @@ export default function WatchTogether({
   video,
   offset,
   seek,
+  reportSeek,
   onGuest,
   onSwitch,
 }: {
@@ -41,6 +42,7 @@ export default function WatchTogether({
   /** Stream offset: absolute position = offset + video.currentTime. */
   offset: number;
   seek: (absolute: number) => void;
+  reportSeek?: Ref<(absolute: number) => void>;
   onGuest?: (guest:boolean) => void;
   onSwitch: (t: RemotePlayable) => void;
 }) {
@@ -88,6 +90,7 @@ export default function WatchTogether({
         position: () => live.current.offset + (video.current?.currentTime ?? 0),
         playing: () => !!video.current && !video.current.paused && !video.current.ended,
         buffering: () => !video.current || video.current.seeking || video.current.readyState < 3,
+        seeking: () => !!video.current?.seeking,
         rate: () => video.current?.playbackRate ?? 1,
         play: () => {
           const el = video.current;
@@ -111,6 +114,8 @@ export default function WatchTogether({
     );
   }
 
+  useImperativeHandle(reportSeek, () => (position: number) => client.current?.requestSeek(position), []);
+
   // The player's root element, for the popover and toasts.
   const [host, setHost] = useState<HTMLElement | null>(null);
   useEffect(() => setHost(video.current?.parentElement ?? document.body), [video]);
@@ -127,12 +132,14 @@ export default function WatchTogether({
     const onSeeked = () => c.localSeek();
     const onRate = () => c.localRate(el.playbackRate);
     const onLoad = () => c.settle();
+    const onReady = () => c.ready();
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
     el.addEventListener('seeked', onSeeked);
     el.addEventListener('ratechange', onRate);
     el.addEventListener('loadstart', onLoad);
     el.addEventListener('emptied', onLoad);
+    el.addEventListener('canplay', onReady);
     return () => {
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
@@ -140,6 +147,7 @@ export default function WatchTogether({
       el.removeEventListener('ratechange', onRate);
       el.removeEventListener('loadstart', onLoad);
       el.removeEventListener('emptied', onLoad);
+      el.removeEventListener('canplay', onReady);
     };
   }, [video]);
 

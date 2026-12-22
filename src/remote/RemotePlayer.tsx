@@ -165,6 +165,7 @@ export default function RemotePlayer({
     setPeek(null);
   };
   const timeline = useRef<HTMLInputElement>(null);
+  const reportSeek = useRef<((position: number) => void) | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [paused, setPaused] = useState(true);
@@ -762,10 +763,11 @@ export default function RemotePlayer({
   exitRef.current = exit;
 
   const seekTo = useCallback(
-    (t: number) => {
+    (t: number, fromParty = false) => {
       const el = video.current;
       if (!el || !stream || leaving.current) return;
       const clamped = Math.max(0, Math.min(Math.max(0, duration - 0.5), t));
+      if (!fromParty) reportSeek.current?.(clamped);
       setEnded(false);
       // A growing EVENT playlist can't seek before its first segment or
       // past what FFmpeg has produced. Reopen at that point instead of
@@ -1475,7 +1477,7 @@ export default function RemotePlayer({
               {stream.qualities.map((o) => {
                 const active = stream.quality.res === o.res;
                 const detail =
-                  o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : 'Converted on your PC at full resolution') : null;
+                  o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : 'Converted on the server at full resolution') : null;
                 return (
                   <div key={o.res} className={`flex items-center gap-2 rounded px-2.5 py-1.5 ${active ? 'bg-white/15' : ''}`}>
                     <button
@@ -1588,7 +1590,7 @@ export default function RemotePlayer({
           {(sleep.timer || sleep.expired) && <button onClick={() => setPanel('speed')} className="flex shrink-0 items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 text-xs font-semibold">
             <Timer size={16}/>{sleep.expired ? 'Sleep timer ended' : sleep.timer?.mode === 'minutes' ? 'Sleep in ' + formatClock(remaining) : 'Stop at end'}
           </button>}
-          {!offline && <WatchTogether onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={seekTo} onSwitch={onPlay} />}
+          {!offline && <WatchTogether onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={(t) => seekTo(t, true)} reportSeek={reportSeek} onSwitch={onPlay} />}
         </div>
 
         <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-10 max-[539px]:px-3 ${chromePointer}`}>

@@ -196,13 +196,14 @@ describe('drift decisions', () => {
 
 describe('participant sync loop', () => {
   function setup(initial: Partial<{ position: number; playing: boolean; buffering: boolean; title: TogetherTitle }> = {}) {
-    const local = { position: 0, playing: false, buffering: false, rate: 1, title: { type: 'movie', id: 2 } as TogetherTitle, ...initial };
+    const local = { position: 0, playing: false, buffering: false, seeking: false, rate: 1, title: { type: 'movie', id: 2 } as TogetherTitle, ...initial };
     const calls: string[] = [];
     const player: TogetherPlayer = {
       title: () => local.title,
       position: () => local.position,
       playing: () => local.playing,
       buffering: () => local.buffering,
+      seeking: () => local.seeking,
       rate: () => local.rate,
       play: () => {
         calls.push('play');
@@ -266,6 +267,80 @@ describe('participant sync loop', () => {
     t.local.position = 300;
     t.client.localSeek();
     expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'seek', { position: 300 }, expect.any(Number), expect.any(Number));
+  });
+
+  it('does not rewind a local seek when an older room poll arrives before seeked', async () => {
+    const t = setup();
+    const room = await t.p.create(ian, t.local.title, { position: 0, playing: false });
+    t.client.start(await t.p.join(room.code, mai));
+    t.local.position = 95;
+    t.local.buffering = t.local.seeking = true;
+    await t.client.tick();
+    expect(t.calls).toEqual([]);
+    expect(t.local.position).toBe(95);
+    t.local.buffering = t.local.seeking = false;
+    t.client.localSeek();
+    await t.client.tick();
+    expect(t.transport.act).toHaveBeenCalledExactlyOnceWith(room.code, 'seek', { position: 95 }, expect.any(Number), expect.any(Number));
+    expect(t.client.roomPosition()).toBe(95);
+  });
+
+  it('publishes an explicit seek even on a stream restart and ignores stale positions until acknowledged', async () => {
+    const t = setup();
+    const room = await t.p.create(ian, t.local.title, { position: 0, playing: false });
+    t.client.start(await t.p.join(room.code, mai));
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const act = t.transport.act;
+    t.transport.act = async (...args) => {
+      await gate;
+      return act(...args);
+    };
+    t.client.settle();
+    t.client.requestSeek(72);
+    t.local.position = 72;
+    await t.client.tick();
+    expect(t.calls).toEqual([]);
+    finish();
+    await vi.waitFor(() => expect(t.client.roomPosition()).toBe(72));
+    t.client.localSeek();
+    expect(act).toHaveBeenCalledTimes(1);
+    now += 4000;
+    await t.p.act('b:ian', room.code, 'seek', { position: 21 });
+    await t.client.tick();
+    expect(t.calls).toEqual(['seek 21']);
+  });
+
+  it('keeps the latest remote seek and pause in order even while a previous seek is on the network', async () => {
+    const t = setup({ playing: true });
+    const room = await t.p.create(mai, t.local.title, { position: 0, playing: true });
+    t.client.start(room);
+    t.client.requestSeek(10);
+    t.client.requestSeek(20);
+    t.local.position = 20;
+    t.local.playing = false;
+    t.client.localPlaying(false);
+    t.local.position = 30;
+    t.client.requestSeek(30);
+    expect(t.transport.act).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(t.client.roomPosition()).toBe(30));
+    expect(t.transport.act).toHaveBeenCalledTimes(2);
+    expect(t.client.state?.playing).toBe(false);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('lets viewers restart playback as soon as the converted stream is ready', async () => {
+    const t = setup();
+    t.client.start(await t.p.create(mai, t.local.title, { position: 0, playing: false }));
+    t.client.settle();
+    t.local.buffering = true;
+    t.client.ready();
+    t.client.localPlaying(true);
+    expect(t.transport.act).not.toHaveBeenCalled();
+    t.local.buffering = false;
+    t.client.ready();
+    t.client.localPlaying(true);
+    expect(t.transport.act).toHaveBeenCalledExactlyOnceWith(t.client.code, 'play', { position: 0 }, expect.any(Number), expect.any(Number));
   });
 
   it('accepts an immediate pause and seek after the group finished buffering', async () => {

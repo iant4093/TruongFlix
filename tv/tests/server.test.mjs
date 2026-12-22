@@ -256,11 +256,33 @@ test(
     await btn(p, 'Pause').click();
     await tv.waitForFunction(() => document.querySelector('video')?.paused);
     const position = await p.locator('video').evaluate((v) => v.currentTime);
-    await btn(p, 'Forward 10 seconds').click();
-    await tv.waitForFunction(
-      (start) => Math.abs(document.querySelector('video')?.currentTime - start - 10) < 0.6,
-      position
-    );
+    // Hold the first seek across a room poll. Three rapid presses should
+    // advance both screens by 30 seconds even on a slow connection.
+    const gate = Promise.withResolvers();
+    const seeks = [];
+    await p.route('**/api/together/report', async (route) => {
+      const report = route.request().postDataJSON();
+      if (report.action === 'seek') {
+        seeks.push(report.position);
+        if (seeks.length === 1) await gate.promise;
+      }
+      await route.continue();
+    });
+    try {
+      for (let i = 0; i < 3; i++) await btn(p, 'Forward 10 seconds').click();
+      await p.waitForResponse((response) => response.url().endsWith('/api/together/poll'));
+      assert.equal(seeks.length, 1);
+    } finally {
+      gate.resolve();
+    }
+    for (const page of [p, tv]) {
+      await page.waitForFunction(
+        (start) => Math.abs(document.querySelector('video')?.currentTime - start - 30) < 0.6,
+        position
+      );
+    }
+    assert.equal(seeks.length, 2);
+    await p.unroute('**/api/together/report');
     assert.equal((await status()).paused, true);
     await remote(tv, 'play');
     await playing(p);

@@ -69,6 +69,7 @@ const player: TogetherPlayer = {
     const s = useLibraryStore.getState().playerState;
     return !s?.loaded || s.buffering || s.seeking;
   },
+  seeking: () => !!useLibraryStore.getState().playerState?.seeking,
   rate: () => useLibraryStore.getState().playerState?.speed ?? 1,
   play: () => void playerSet('pause', 'no'),
   pause: () => void playerSet('pause', 'yes'),

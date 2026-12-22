@@ -32,6 +32,7 @@ export interface TogetherPlayer {
   playing(): boolean;
   /** Loading, seeking or waiting for data. */
   buffering(): boolean;
+  seeking(): boolean;
   rate(): number;
   play(): void;
   pause(): void;
@@ -64,6 +65,11 @@ export class TogetherClient {
   private joined = 0;
   private request = 0;
   private accepted = 0;
+  private pendingPlayback?: {
+    request: number;
+    playing?: boolean;
+    next?: { position: number; playing?: boolean };
+  };
   private echoes: Echoes;
   private requested: string | null = null;
   private settleUntil = 0;
@@ -141,6 +147,7 @@ export class TogetherClient {
   stop() {
     this.joined++;
     this.stopped = true;
+    this.pendingPlayback = undefined;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -187,6 +194,7 @@ export class TogetherClient {
     if (!s || this.stopped) return;
     const current = this.player.title();
     if (!sameTitle(current, s.title)) {
+      this.pendingPlayback = undefined;
       const key = `${s.title.type}:${s.title.id}`;
       if (this.requested !== key) {
         this.requested = key;
@@ -196,6 +204,10 @@ export class TogetherClient {
       return;
     }
     this.requested = null;
+    // A poll can return between changing the playhead and the seek finishing,
+    // or while the server is acknowledging it. The old room position would
+    // cancel the local seek and turn its completion into a remote echo.
+    if (this.player.seeking() || this.pendingPlayback) return;
     // Still loading (just joined, or our last seek): the room waits for us, or we catch up once ready.
     if (this.player.buffering() && (this.echoes.pending('seek') || this.settling())) return;
     const room = { position: this.roomPosition(), playing: running(s), rate: s.rate };
@@ -222,6 +234,11 @@ export class TogetherClient {
     this.settleUntil = this.now() + SETTLE_MS;
   }
 
+  /** Once a replacement stream is ready, the next button press belongs to the user. */
+  ready() {
+    if (!this.player.buffering()) this.settleUntil = 0;
+  }
+
   private settling() {
     return this.now() < this.settleUntil;
   }
@@ -231,11 +248,27 @@ export class TogetherClient {
     if (!code || this.stopped) return;
     const joined = this.joined;
     const request = ++this.request;
+    if (value.position != null && (action === 'seek' || action === 'play' || action === 'pause')) {
+      // A held remote button can issue several jumps before the first one
+      // reaches the server. Send in order and keep just the latest destination.
+      const playing = action === 'seek' ? undefined : action === 'play';
+      if (this.pendingPlayback) {
+        this.pendingPlayback.next = { position: value.position, playing: playing ?? this.pendingPlayback.next?.playing };
+        return;
+      }
+      this.pendingPlayback = { request, playing };
+    }
     try {
       const s = await this.transport.act(code, action, value, this.since, this.state?.membership);
       this.receive(joined, request, s, 0);
     } catch (e) {
       if (joined === this.joined && request >= this.accepted) this.fail(e);
+    } finally {
+      if (this.pendingPlayback?.request === request) {
+        const next = this.pendingPlayback.next;
+        this.pendingPlayback = undefined;
+        if (next) void this.send(next.playing == null ? 'seek' : next.playing ? 'play' : 'pause', { position: next.position });
+      }
     }
   }
 
@@ -243,11 +276,18 @@ export class TogetherClient {
   localPlaying(playing: boolean) {
     const s = this.state;
     if (!s || this.echoes.consume(playing ? 'play' : 'pause') || this.settling()) return;
-    if (playing === running(s)) return;
+    if (playing === (this.pendingPlayback?.next?.playing ?? this.pendingPlayback?.playing ?? running(s))) return;
     void this.send(playing ? 'play' : 'pause', { position: this.player.position() });
   }
 
-  /** The local player finished a seek. */
+  /** An explicit player command may reopen an HLS stream without ever firing seeked. */
+  requestSeek(position: number) {
+    if (!this.state || this.stopped || !sameTitle(this.player.title(), this.state.title)) return;
+    this.echoes.expect('seek');
+    void this.send('seek', { position });
+  }
+
+  /** The local player finished a seek, including one made with native controls. */
   localSeek() {
     const s = this.state;
     if (!s || this.echoes.consume('seek') || this.settling()) return;
@@ -271,6 +311,7 @@ export class TogetherClient {
     if (!s || !title) return;
     this.settle();
     if (sameTitle(title, s.title) || this.requested === `${title.type}:${title.id}`) return;
+    this.pendingPlayback = undefined;
     void this.send('title', { title, position: 0 });
   }
 
