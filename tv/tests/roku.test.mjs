@@ -9,6 +9,37 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 const { startServer } = await import(process.env.ROKU_SERVER || '../../server/server.mjs');
 
+// The simulator renders SceneGraph labels into a worker canvas. Observe only
+// these screen markers, never typed text. This keeps the channel ZIP intact
+// and lets the next remote press wait for the UI, including chained requests.
+const screens = {
+  discover: 'Search movies and TV shows',
+  movies: 'Trending',
+  trending: 'Odyssey',
+  title: 'Rate this title',
+  ratings: 'Love it',
+  rated: 'Rating updated',
+  music: 'All songs',
+  playing: 'Playing',
+  lyrics: 'Meet me on the hill',
+  rooms: 'Refresh rooms',
+  profiles: 'Signed-in devices',
+  button: 'Button received    ·    right',
+  subtitles: 'Select subtitles',
+};
+const watchPaint = `
+{
+  const labels = new Set(${JSON.stringify(Object.values(screens))});
+  const context = OffscreenCanvasRenderingContext2D.prototype;
+  const draw = context.fillText;
+  context.fillText = function(text, ...args) {
+    const result = draw.call(this, text, ...args);
+    if (labels.has(text)) console.debug('Roku painted: ' + text);
+    return result;
+  };
+}
+`;
+
 // Run the exact channel ZIP through the SceneGraph simulator. Relative URLs
 // keep the player, the server and the worker on one isolated test origin.
 const harness = `<!doctype html><body>
@@ -182,11 +213,12 @@ for (const extended of [false, true, 'menus'])
       };
       db.prepare('INSERT INTO preferences VALUES(?,?)').run(2, JSON.stringify(prefs));
       const origin = 'http://127.0.0.1:' + server.address().port;
+      const worker = await readFile('node_modules/brs-engine/lib/brs.worker.js');
       const files = new Map([
         ['/', ['text/html', Buffer.from(harness)]],
         ['/app.zip', ['application/zip', await readFile(zip)]],
         ['/brs.api.js', ['text/javascript', await readFile('node_modules/brs-engine/lib/brs.api.js')]],
-        ['/brs.worker.js', ['text/javascript', await readFile('node_modules/brs-engine/lib/brs.worker.js')]],
+        ['/brs.worker.js', ['text/javascript', Buffer.concat([Buffer.from(watchPaint), worker])]],
         ['/brs-sg.js', ['text/javascript', await readFile('node_modules/brs-scenegraph/lib/brs-sg.js')]],
         ['/assets/common.zip', ['application/zip', await readFile('node_modules/brs-scenegraph/assets/common.zip')]],
       ]);
@@ -278,6 +310,13 @@ for (const extended of [false, true, 'menus'])
           await delay(key.startsWith('lit_') ? 205 : 275);
         }
       }
+      async function screen(label, ...keys) {
+        await Promise.all([
+          page.waitForEvent('console', (msg) => msg.text() === 'Roku painted: ' + label)
+            .catch((error) => assert.fail('Waiting for ' + label + ': ' + error.message)),
+          press(...keys),
+        ]);
+      }
       async function type(value) {
         await press('select', 'up', ...[...value].map((c) => 'lit_' + c), 'down', 'down', 'down', 'down', 'select');
         await delay(500);
@@ -305,16 +344,12 @@ for (const extended of [false, true, 'menus'])
       if (extended === 'menus') {
         const { menuRequests, createRoom, roomCalls } = features;
         // The real focus path goes through the tabs, grid, title, rating and back.
-        const select = async (...keys) => {
-          await press(...keys, 'select');
-          await delay(520);
-        };
-        await select('up', ...Array(8).fill('right'));
-        await select();
-        await select('down');
-        await select();
-        await select('down', 'down');
-        await select();
+        await screen(screens.discover, 'up', ...Array(8).fill('right'), 'select');
+        await screen(screens.movies, 'select');
+        await screen(screens.trending, 'down', 'select');
+        await screen(screens.title, 'select');
+        await screen(screens.ratings, 'down', 'down', 'select');
+        await screen(screens.rated, 'select');
         const rating = db.prepare("SELECT value FROM state WHERE area='ratings' AND owner=2 AND key='movie:55'").get();
         assert.equal(
           JSON.parse(rating?.value || 'null')?.value,
@@ -323,11 +358,9 @@ for (const extended of [false, true, 'menus'])
         );
         await press('back', 'back', 'back', 'back');
         await delay(500);
-        await select('up', ...Array(7).fill('right'));
-        await select();
-        await select();
-        await press('up');
-        await delay(700);
+        await screen(screens.music, 'up', ...Array(7).fill('right'), 'select');
+        await screen(screens.playing, 'select', 'select');
+        await screen(screens.lyrics, 'up');
         assert.ok(
           menuRequests.some((v) => v.view === 'music.lyrics' && v.id === trackId),
           JSON.stringify({ music, menuRequests, errors })
@@ -341,8 +374,8 @@ for (const extended of [false, true, 'menus'])
         await press('back', 'back', 'back', 'back');
         await delay(550);
         const hold = await createRoom(code);
-        await select('info', 'down', 'down', 'down', 'down');
-        await select('down', 'down');
+        await screen(screens.rooms, 'info', 'down', 'down', 'down', 'down', 'select');
+        await press('down', 'down', 'select');
         await response('/api/play');
         const video = page.locator('video');
         await page.waitForFunction(() => {
@@ -440,7 +473,8 @@ for (const extended of [false, true, 'menus'])
         await response('/api/profiles/manage');
         await press('select');
         await delay(400);
-        await press(
+        await screen(
+          screens.profiles,
           'down',
           'down',
           'select',
@@ -466,9 +500,10 @@ for (const extended of [false, true, 'menus'])
         });
         await press('down', 'down', 'select');
         await response('/api/profiles/devices');
+        calls.length = 0;
         await press('back', 'back');
-        await delay(600);
-        await press('down', 'down', 'down', 'select', 'right');
+        await response('/api/profiles');
+        await screen(screens.button, 'down', 'down', 'down', 'select', 'right');
         await press('back');
         await delay(400);
         await press('down', 'down', 'down', 'down', 'select');
@@ -525,8 +560,7 @@ for (const extended of [false, true, 'menus'])
       await page.waitForFunction(() => document.querySelector('video').paused);
       const position = await video.evaluate((el) => el.currentTime);
       calls.length = 0;
-      await press('down', 'down', 'down', 'select', 'select');
-      await delay(650);
+      await screen(screens.subtitles, 'down', 'down', 'down', 'select', 'select');
       await press('select');
       await response('/api/play');
       assert.equal(subtitleRequests[0].language, 'en');
