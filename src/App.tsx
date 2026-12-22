@@ -29,7 +29,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { engineStatus, initPlayerEvents, playBuiltin, syncAudioFilters, syncMiniLayout, syncSubtitleStyle } from './services/player';
 import { fileToBase64TorrentSource, initTorrentService } from './services/torrents';
-import { autoCheckForUpdates } from './services/updates';
+import { autoCheckForUpdates, listenForIdleCheck } from './services/updates';
 import { startBackgroundAnalysis } from './services/enrich';
 import { startFolderWatch } from './services/watch';
 import { initMediaSession } from './services/mediasession';
@@ -140,6 +140,8 @@ export default function App() {
   const [introDone, setIntroDone] = useState(false);
   const launchIntro = useLibraryStore((s) => s.settings.launch_intro);
   const introSound = useLibraryStore((s) => s.settings.launch_intro_sound);
+
+  useEffect(listenForIdleCheck, []);
 
   useEffect(() => {
     init()

@@ -212,9 +212,12 @@ function appItems(target: Element | null): ContextItem[] {
 export function initContextMenu(): () => void {
   let keyboardEvent: MouseEvent | null = null;
   const onMenu = (event: MouseEvent) => {
-    if (event.defaultPrevented || event.shiftKey) return;
-    event.preventDefault();
+    if (event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
+    // Preserve the explicit native editing override, never the browser's page menu.
+    if (event.shiftKey && target?.closest('input, textarea, [contenteditable="true"]')) return;
+    event.preventDefault();
+    if (event.shiftKey) return;
     const s = useLibraryStore.getState();
     const open = (items: ContextItem[], title?: string) => {
       if (!items.length) return closeContextMenu();

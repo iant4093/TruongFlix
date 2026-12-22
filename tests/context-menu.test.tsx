@@ -104,6 +104,7 @@ it('keeps native overrides, selected text and editing ahead of card actions', ()
   expect(option('Paste')).toBeTruthy();
   expect(screen.queryByText('Resume')).toBeNull();
   const text = screen.getByText('Read this');
+  expect(fireEvent.contextMenu(text, { shiftKey: true })).toBe(false);
   window.getSelection()!.selectAllChildren(text);
   fireEvent.contextMenu(text);
   expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Copy']);

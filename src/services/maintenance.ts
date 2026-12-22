@@ -15,6 +15,7 @@ export type Schedule = { every: Partial<Record<Task, number>>; folder: string; u
 const defaults: Schedule = { every: {}, folder: '', url: '', alerts: false };
 let config = defaults;
 let running = false;
+export const maintenanceRunning = () => running;
 const store = useLibraryStore.getState;
 export async function schedule() {
   const db = await getDb();

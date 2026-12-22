@@ -978,7 +978,7 @@ function unseenSongs(p: PlaylistImport, fresh: ReadPlaylist) {
   return importSongs(fresh).filter(remember).map(s => ({ ...s, key: String(++index), syncPending: true }));
 }
 
-const busyImport = (p: PlaylistImport) => p.running || p.finishing || p.checking || p.songs.some(s => isBusy(s.state));
+export const busyImport = (p: PlaylistImport) => p.running || p.finishing || p.checking || p.songs.some(s => isBusy(s.state));
 
 function stopDeletedPlaylist(id: string) {
   patchImport(id, () => ({

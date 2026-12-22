@@ -1,8 +1,9 @@
+import { listen } from '@tauri-apps/api/event';
 import { useEffect, useState } from 'react';
 import { Download, RefreshCw, RotateCcw } from 'lucide-react';
 import type { EngineStatus } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { appVersion, availableUpdate, checkForUpdate, installUpdate, onUpdateChange, type AvailableUpdate } from '../../services/updates';
+import { autoUpdate, type UpdateStatus, appVersion, availableUpdate, checkForUpdate, installUpdate, onUpdateChange, type AvailableUpdate } from '../../services/updates';
 import { engineStatus } from '../../services/player';
 import { formatBytes } from '../../lib/format';
 import { Block, BTN, BTN_PRIMARY, Group, Page, Row, StatusText, ToggleRow } from './ui';
@@ -14,6 +15,7 @@ export default function AboutPage() {
   const autoCheck = useLibraryStore((s) => s.settings.updates_auto_check);
   const lastCheck = useLibraryStore((s) => s.settings.updates_last_check);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
+  const [automatic, setAutomatic] = useState<UpdateStatus>({ enabled: false, state: 'off' });
   const [version, setVersion] = useState('');
   const [engine, setEngine] = useState<EngineStatus | null>(null);
   const [update, setUpdate] = useState<AvailableUpdate | null>(availableUpdate());
@@ -25,7 +27,14 @@ export default function AboutPage() {
     void appVersion().then(setVersion);
     void engineStatus().then(setEngine);
     const off = onUpdateChange(setUpdate);
-    return () => void off();
+    let active = true;
+    void autoUpdate().then(value => { if (active && value) setAutomatic(value); }).catch(() => {});
+    const subscription = listen<UpdateStatus>('auto-update-status', ({ payload }) => setAutomatic(payload));
+    return () => {
+      active = false;
+      off();
+      void subscription.then(stop => stop()).catch(() => {});
+    };
   }, []);
 
   const runCheck = async () => {
@@ -113,6 +122,17 @@ export default function AboutPage() {
           description="Once a day at launch. Updates are signed, and the player engine is updated along with the app."
           checked={autoCheck}
           onChange={(v) => void updateSettings({ updates_auto_check: v })}
+        />
+        <ToggleRow
+          label="Install updates automatically"
+          description={automatic.enabled && automatic.state === 'failed'
+            ? 'Automatic update failed. Check for updates to retry.'
+            : 'Only when idle, with no playback or transfers in progress.'}
+          checked={automatic.enabled}
+          onChange={(enabled) => void autoUpdate(enabled).then(setAutomatic).catch(e => {
+            setError(errorMessage(e));
+            setPhase('error');
+          })}
         />
       </Group>
 

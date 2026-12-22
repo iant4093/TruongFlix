@@ -24,8 +24,6 @@
     "dialog:allow-ask",
     "shell:default",
     "shell:allow-open",
-    "updater:default",
-    "deep-link:default",
-    "process:allow-restart"
+    "deep-link:default"
   ]
 }

@@ -152,6 +152,12 @@ pub struct BackupState {
     preview: tokio::sync::Mutex<Option<Preview>>,
 }
 
+impl BackupState {
+    pub fn busy(&self) -> bool {
+        self.operation.try_lock().is_err()
+    }
+}
+
 /// A folder the backup's settings point to.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]

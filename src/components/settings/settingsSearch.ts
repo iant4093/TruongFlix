@@ -14,7 +14,7 @@ const topics: Record<SettingsTab, string[]> = {
   home: ['Play trailers on the banner|autoplay previews', 'Preview stills on hover|cards', 'TV mode|remote controller keyboard', 'Launch animation|startup intro', 'Launch sound|startup mute'],
   profiles: ['Add or edit profiles|admin family members kids teens parental controls pin age rating limits bedtime permissions allow downloads', 'Ask who’s watching|startup switch'],
   trash: ['Recently deleted|restore recover trash remove permanently'],
-  about: ['Version', 'Player engine|mpv ffmpeg', 'Check for updates|release', 'Check automatically|updates', 'Backup|export restore import settings', 'Setup wizard|onboarding'],
+  about: ['Version', 'Player engine|mpv ffmpeg', 'Check for updates|release', 'Check automatically|updates', 'Install updates automatically|updates', 'Backup|export restore import settings', 'Setup wizard|onboarding'],
 };
 
 const words = (text: string) => text.toLowerCase().match(/[a-z0-9]+/g) ?? [];

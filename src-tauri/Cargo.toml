@@ -50,7 +50,7 @@ flate2 = "1"
 libloading = "0.8"
 # Windows updates ship as signed NSIS executables. macOS tar support is built in.
 tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
-tauri-plugin-process = "2"
+tauri-plugin-window-state = "2.5"
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 librqbit = { version = "9", default-features = false, features = ["default-tls"] }
@@ -111,8 +111,8 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKSc
 
 [profile.release]
 codegen-units = 1
-lto = true
-opt-level = "s"
+lto = "thin"
+opt-level = 3
 # "unwind" (Rust's default): a bug or a malformed file fails that one task (a command returns an
 # error, a file is skipped) instead of closing the whole app, which "abort" did.
 panic = "unwind"

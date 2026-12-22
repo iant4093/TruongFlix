@@ -180,7 +180,7 @@ pub fn background_mode_set(app: AppHandle, enabled: bool) -> Result<(), String> 
             nap::prevent(true);
             start_refresh();
             static FIRST: AtomicBool = AtomicBool::new(true);
-            if FIRST.swap(false, Ordering::SeqCst) && std::env::args_os().any(|s| s == "--background") {
+            if FIRST.swap(false, Ordering::SeqCst) && crate::updater::starts_hidden(&app) {
                 hide_main(&app);
             }
         }
@@ -327,7 +327,7 @@ fn after_visibility_change(app: &AppHandle) {
     let _ = app.run_on_main_thread(crate::player::on_main_window_visibility);
 }
 
-async fn activity() -> Activity {
+pub(crate) async fn activity() -> Activity {
     let mut a = Activity {
         soulseek: crate::soulseek::slsk_status().state,
         music_downloads: crate::soulseek::running_downloads(),

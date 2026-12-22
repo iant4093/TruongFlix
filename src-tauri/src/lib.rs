@@ -1,3 +1,6 @@
+mod auto_update;
+mod updater;
+mod data_home;
 mod server_tools;
 mod audio;
 mod background;
@@ -121,78 +124,20 @@ async fn update_feed_status(app: tauri::AppHandle) -> String {
     }
 }
 
-/// Restarts TruongFlix after installing an update without spawning a duplicate macOS Dock icon.
-///
-/// Tauri's `relaunch()` / `app.restart()` runs `/usr/bin/open -n <bundle>` *before* the old
-/// process exits, forcing macOS Dock to open a second tile while the pinned tile is still held
-/// by the exiting PID. On macOS we wait for this PID to exit first, refresh LaunchServices, and
-/// launch the `.app` bundle with plain `/usr/bin/open` (no `-n`) so the pinned Dock tile is reused.
-#[tauri::command]
-fn restart_app_after_update(app: tauri::AppHandle) {
-    relaunch_after_update(&app);
-}
-
-fn relaunch_after_update(app: &tauri::AppHandle) -> ! {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(exe) = tauri::process::current_binary(&app.env()) {
-            if let Some(bundle_root) = macos_app_bundle_root(&exe) {
-                use std::os::unix::process::CommandExt;
-                use std::process::{Command, Stdio};
-
-                let pid = std::process::id().to_string();
-                let script = "pid=\"$1\"; app=\"$2\"; i=0; \
-                              while [ \"$i\" -lt 200 ] && kill -0 \"$pid\" 2>/dev/null; do \
-                                sleep 0.05; i=$((i + 1)); \
-                              done; \
-                              /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$app\" >/dev/null 2>&1 || true; \
-                              /usr/bin/open \"$app\"";
-                let spawned = Command::new("/bin/sh")
-                    .arg("-c")
-                    .arg(script)
-                    .arg("--")
-                    .arg(&pid)
-                    .arg(&bundle_root)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .process_group(0)
-                    .spawn();
-                if spawned.is_ok() {
-                    stop_external_services(app);
-                    app.cleanup_before_exit();
-                    std::process::exit(0);
-                }
-            }
-        }
-    }
-
-    app.restart();
-}
 
 fn stop_external_services(app: &tauri::AppHandle) {
     vlc::close_on_exit(app);
     soulseek::close_on_exit();
 }
 
-#[cfg(target_os = "macos")]
-fn macos_app_bundle_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    use std::ffi::OsStr;
-    use std::path::Component;
+const WINDOW_STATE: tauri_plugin_window_state::StateFlags = tauri_plugin_window_state::StateFlags::SIZE
+    .union(tauri_plugin_window_state::StateFlags::POSITION)
+    .union(tauri_plugin_window_state::StateFlags::MAXIMIZED);
 
-    let macos_dir = exe.parent()?;
-    if macos_dir.components().next_back() != Some(Component::Normal(OsStr::new("MacOS"))) {
-        return None;
+fn save_window(app: &tauri::AppHandle) {
+    if app.get_webview_window("main").is_some_and(|w| !w.is_fullscreen().unwrap_or(false) && !w.is_minimized().unwrap_or(false)) {
+        let _ = tauri_plugin_window_state::AppHandleExt::save_window_state(app, WINDOW_STATE);
     }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.components().next_back() != Some(Component::Normal(OsStr::new("Contents"))) {
-        return None;
-    }
-    let bundle_root = contents_dir.parent()?;
-    if bundle_root.extension() != Some(OsStr::new("app")) {
-        return None;
-    }
-    Some(bundle_root.to_path_buf())
 }
 
 fn app_context() -> tauri::Context<tauri::Wry> {
@@ -228,7 +173,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().args(["--background"]).build())
-        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(WINDOW_STATE).with_filter(|label| label == "main").build())
         .manage(source_browser::SourceState::default())
         .manage(backup::BackupState::default())
         .manage(vlc::VlcState::default())
@@ -239,6 +184,10 @@ pub fn run() {
                 window::configure_main(&window)?;
                 window.on_window_event(player::on_main_window_event);
             }
+            let home = data_home::Home::for_app("TruongFlix");
+            home.ensure_dirs()?;
+            updater::init(app.handle(), &home.root);
+            app.manage(home);
             power::start(app.handle());
             stream::init(app.handle());
             music::init(app.handle());
@@ -247,7 +196,8 @@ pub fn run() {
             torrent::capture_startup_args(app.handle(), &args);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             startup_autoplay,
             background::login_start,
             disk::stream_free_bytes,
@@ -273,7 +223,10 @@ pub fn run() {
             live::live_artwork,
             trailer::trailer_resolve,
             update_feed_status,
-            restart_app_after_update,
+            updater::check_update_feed,
+            updater::install_native_update,
+            auto_update::get_auto_update,
+            auto_update::set_auto_update,
             power::keep_awake,
             cast::cast_discover,
             cast::cast_start,
@@ -434,7 +387,15 @@ pub fn run() {
             games::games_known_folders,
             #[cfg(windows)]
             games::games_total_memory_gb,
-        ])
+            ];
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                if updater::stopping() && !matches!(invoke.message.command(), "remote_api_reply" | "set_auto_update" | "stream_release" | "player_close" | "stop_vlc") {
+                    invoke.resolver.reject("An update is finishing. Please try again shortly.");
+                    return true;
+                }
+                dispatch(invoke)
+            }
+        })
         .build(app_context())
         .expect("error while building TruongFlix")
         .run(|app, event| {
@@ -444,6 +405,7 @@ pub fn run() {
                 ..
             } = &event
             {
+                if label == "main" { save_window(app); }
                 match background::close_action_now(app, label) {
                     background::CloseAction::Quit => {
                         source_browser::close_with_library(app);

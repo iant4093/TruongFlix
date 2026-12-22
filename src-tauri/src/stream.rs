@@ -556,6 +556,13 @@ fn video_filter(mode: Convert, w: u32, h: u32) -> String {
 static PROBE_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, StreamProbe)>>> = OnceLock::new();
 
 /// Whether browser access (the media server for phones, tablets and other computers) is on.
+pub(crate) fn update_busy() -> bool {
+    let rendering = MP4_RESERVATIONS.try_lock().map_or(true, |j| j.as_ref().is_some_and(|jobs| !jobs.is_empty()));
+    rendering || SHARED.get().is_some_and(|s| s.inner.try_lock().map_or(true, |inner| {
+        !inner.streams.is_empty() || !inner.pending.is_empty()
+    }))
+}
+
 pub fn browser_access_on() -> bool {
     SHARED.get().is_some_and(|s| s.inner.lock().unwrap().web_enabled)
 }

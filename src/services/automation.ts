@@ -686,6 +686,7 @@ async function scanRule(rule: Rule, priority?: Set<string>) {
 }
 
 let running = false;
+export const automationRunning = () => running || busy.size > 0;
 export async function checkFollowing() {
   if (running || !navigator.onLine) return;
   running = true;

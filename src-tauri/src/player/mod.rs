@@ -37,6 +37,10 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+pub(crate) fn active() -> bool {
+    SESSION.try_lock().map_or(true, |session| session.is_some())
+}
 /// Serializes open/close so rapid double "Play" clicks can never create two mpv cores.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 

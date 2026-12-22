@@ -1,17 +1,31 @@
 name: CI
 
+# Keep the desktop template’s release contract while building the server and TV clients together.
 on:
   push:
     branches: [main]
+    # README, docs and screenshot changes don't need a build.
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  schedule:
+    # Monthly build of main, so a repo left alone still shows if it stops building.
+    - cron: "17 16 3 * *"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release after desktop acceptance testing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Publishing has its own group so a later merge never cancels a waiting release.
+  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) && 'release-main' || format('ci-{0}', github.ref) }}
+  # Newer commits replace older builds, on main too; a publish run is never cancelled.
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -47,7 +61,30 @@ jobs:
           VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           VITE_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
 
+  find-build:
+    name: Match signed installers to this commit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+    steps:
+      - id: find
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only use a successful main push for exactly this SHA. Never silently ship a later commit.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [ -n "$run" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' > assets
+            for name in macOS Windows server; do grep -Fxq "installers-$name" assets || exit 0; done
+            echo "run_id=$run" >> "$GITHUB_OUTPUT"
+          fi
+
   companion:
+    needs: [checks, find-build]
+    if: needs.find-build.outputs.run_id == ''
     name: Package standalone server and Roku channel
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -80,7 +117,8 @@ jobs:
 
   build:
     name: Build (${{ matrix.name }})
-    needs: checks
+    needs: [checks, find-build]
+    if: needs.find-build.outputs.run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +139,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        with:
+          toolchain: "1.94.0"
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
@@ -129,7 +170,8 @@ jobs:
           curl --retry 3 -fsSL "https://codeload.github.com/mpv-player/mpv/tar.gz/$revision" -o mpv.tar.gz
           echo "e87fc3330a26a46752575b3604937f95d82892ed71afe18ac9d094093ab4a79e  mpv.tar.gz" | shasum -a 256 -c -
           tar -xzf mpv.tar.gz
-          export PKG_CONFIG_PATH="$RUNNER_TEMP/local/lib/pkgconfig:$(brew --prefix ffmpeg)/lib/pkgconfig"
+          ffmpeg_prefix=$(brew --prefix ffmpeg)
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/local/lib/pkgconfig:$ffmpeg_prefix/lib/pkgconfig"
           meson setup player "mpv-$revision" -Dbuildtype=release -Dlibmpv=true \
             -Dcplayer=false -Dplain-gl=enabled -Dmacos-cocoa-cb=disabled
           meson compile -C player
@@ -212,7 +254,7 @@ jobs:
           Write-Output $report.message
 
       - name: Check release keys
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -241,6 +283,10 @@ jobs:
           npx tauri build --bundles "$BUNDLES" \
             --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$updater}}"
 
+      - name: Verify installed desktop startup and resources
+        if: runner.os == 'macOS'
+        run: node .github/scripts/smoke-installer.mjs src-tauri/tauri.conf.json src-tauri/target/release/bundle
+
       - name: Verify macOS installer compatibility
         if: runner.os == 'macOS'
         run: node scripts/bundle-libmpv.mjs --verify-app src-tauri/target/release/bundle/macos/TruongFlix.app
@@ -257,10 +303,13 @@ jobs:
               cp "$b/macos/TruongFlix.app.tar.gz.sig" release-assets/TruongFlix-macOS.app.tar.gz.sig
             fi
           else
-            setup=$(ls "$b"/nsis/*-setup.exe | head -1)
+            setups=("$b"/nsis/*-setup.exe)
+            [ "${#setups[@]}" = 1 ]
+            setup="${setups[0]}"
             cp "$setup" release-assets/TruongFlix-Windows-Setup.exe
             if [ -f "$setup.sig" ]; then cp "$setup.sig" release-assets/TruongFlix-Windows-Setup.exe.sig; fi
           fi
+          echo "${{ steps.version.outputs.version }}" > "release-assets/version-$RUNNER_OS.txt"
           ls -la release-assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -326,12 +375,16 @@ jobs:
 
   release:
     name: Publish release
-    needs: [build, companion]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [checks, find-build, build, companion]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+      && needs.checks.result == 'success' && needs.find-build.result == 'success'
+      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.companion.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -342,6 +395,22 @@ jobs:
           pattern: installers-*
           merge-multiple: true
           path: release-assets
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.find-build.outputs.run_id || github.run_id }}
+
+      - name: Verify signed packages and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat release-assets/version-macOS.txt)
+          test "$version" = "$(cat release-assets/version-Windows.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          latest=$(gh release view --json tagName --jq .tagName)
+          test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
+          test "$latest" != "v$version"
+          rm release-assets/version-*.txt
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          node .github/scripts/verify-updater-sigs.mjs src-tauri/tauri.conf.json release-assets
 
       - name: Release notes from commit messages
         shell: bash
@@ -368,10 +437,7 @@ jobs:
       - name: Compose updater manifest and checksums
         shell: bash
         run: |
-          base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0,2).join('.')")
-          version="${base}.${GITHUB_RUN_NUMBER}"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          VERSION="$version" node -e '
+          node <<'NODE'
             const fs = require("fs");
             const v = process.env.VERSION;
             const url = (f) => `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${v}/${f}`;
@@ -395,7 +461,7 @@ jobs:
             const manifest = { version: v, notes, pub_date: new Date().toISOString(), platforms };
             fs.writeFileSync("release-assets/latest.json", JSON.stringify(manifest, null, 2));
             console.log(Object.keys(platforms));
-          '
+          NODE
           rm -f release-assets/*.sig
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           ls -la release-assets
@@ -410,3 +476,32 @@ jobs:
             --title "TruongFlix ${VERSION}" \
             --notes-file release-body.md \
             --latest
+
+  automerge:
+    name: Merge passing grouped Dependabot update
+    needs: [checks, build, companion]
+    # !cancelled() and explicit results: find-build is always skipped on pull requests, and a
+    # skipped job earlier in the chain would otherwise skip this one too.
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.companion.result == 'success'
+      && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # Only the grouped GitHub Actions updates.
+          case "$BRANCH" in
+            dependabot/github_actions/actions-*) ;;
+            *) echo "Not a grouped update; leaving it open."; exit 0 ;;
+          esac
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA"

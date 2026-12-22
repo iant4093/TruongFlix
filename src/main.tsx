@@ -1,3 +1,4 @@
+import './blockPrint';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import CrashScreen from './components/common/CrashScreen';
