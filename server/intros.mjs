@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { withAudioIntro, segmentsFromChapters } from '../src/services/mediainfo.ts';
+import { INTRO_CHECK_VERSION, withAudioIntro, segmentsFromChapters } from '../src/services/mediainfo.ts';
 import { currentFile, runFile } from './indexer.mjs';
 import { digest } from './state.mjs';
 
@@ -45,7 +45,7 @@ export function createIntros(store, shutdown, enabled) {
       if (list.length < 2) continue;
       // A new or replaced neighbour can make a previously undetectable intro clear.
       const work = list.map((file, i) => {
-        const scope = digest(JSON.stringify([1, ...[list[i - 1], file, list[i + 1]].map(identify)]));
+        const scope = digest(JSON.stringify([INTRO_CHECK_VERSION, ...[list[i - 1], file, list[i + 1]].map(identify)]));
         return { file, scope, pending: store.read('intros', 0, file.id)?.scope !== scope };
       });
       let batch = [];

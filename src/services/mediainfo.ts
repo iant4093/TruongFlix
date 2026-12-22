@@ -3,6 +3,10 @@ import { formatBytes } from '../lib/format.ts';
 import { VIDEO_CODECS } from '../lib/mediaTech.ts';
 export { resolutionLabel, techFromInfo } from '../lib/mediaTech.ts';
 
+/** Desktop and standalone caches must recheck openings when the audio matcher changes.
+ * 2: intros after recaps, including files with chapters. 3: discard stray matches at either edge. */
+export const INTRO_CHECK_VERSION = 3;
+
 export function parseMediaInfo(json: string | null | undefined): MediaInfo | null {
   if (!json) return null;
   try {

@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaInfo, MovieRow } from '../types/media';
 import * as db from './db';
-import { mergeChapterSegments, parseMediaInfo, parseSegments, sameSegments, segmentsFromChapters, techFromInfo, withAudioIntro } from './mediainfo';
+import { INTRO_CHECK_VERSION, mergeChapterSegments, parseMediaInfo, parseSegments, sameSegments, segmentsFromChapters, techFromInfo, withAudioIntro } from './mediainfo';
 import * as tmdb from './tmdb';
 import { fetchCriticScores, OmdbError } from './omdb';
 import { runAutoSubtitles } from './autosubs';
@@ -289,7 +289,7 @@ async function detectIntros() {
       for (const e of eps) seasons.set(e.season_number, [...(seasons.get(e.season_number) ?? []), e]);
       for (const [season, list] of seasons) {
         // Files with an intro chapter are checked too: the audio gives its exact edges.
-        const pending = list.filter((e) => (e.intro_checked ?? 0) < db.INTRO_CHECK_VERSION);
+        const pending = list.filter((e) => (e.intro_checked ?? 0) < INTRO_CHECK_VERSION);
         if (!pending.length) continue;
         // Each pending episode is compared with its neighbours in the season.
         const include = new Set<number>();

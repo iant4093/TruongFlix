@@ -104,21 +104,33 @@ pub fn fingerprint(samples: &[i16]) -> Vec<u32> {
     out
 }
 
-/// Chance matches (≈2.5% of frames) can extend a run past the real shared audio. Trims hits from
-/// both ends until each edge sits in a dense neighbourhood (≥ 30% matches within ±1 s).
-/// Returns (first, last, hit count).
+/// Keep the span with the most matches above a baseline rate (cost / reward).
+/// A cluster of chance hits in a recap must pay for the gap to the opening.
+/// Short dropouts within a sustained match can still be bridged.
+fn matching_span(hits: &[isize], reward: i64, cost: i64) -> &[isize] {
+    let mut best = 0..0;
+    let (mut first, mut best_score) = (0, 0);
+    for (i, &end) in hits.iter().enumerate() {
+        // Discard a prefix as soon as reaching this hit would cost more than it earned.
+        if reward * ((i - first) as i64) < cost * ((end - hits[first]) as i64) {
+            first = i;
+        }
+        let score = reward * (i - first + 1) as i64 - cost * (end - hits[first] + 1) as i64;
+        if score > best_score {
+            best_score = score;
+            best = first..i + 1;
+        }
+    }
+    &hits[best]
+}
+
+/// Locate noisy openings at 30% density, then refine the edges at two thirds
+/// of the measured match rate. Clear themes warrant tighter edges.
 fn trim_run(hits: &[isize]) -> Option<(isize, isize, isize)> {
-    let window = FPS as isize;
-    let need = (window * 2 * 3 / 10) as usize; // 30% of a 2 s window
-    let dense = |idx: usize| {
-        let c = hits[idx];
-        let lo = hits.partition_point(|&h| h < c - window);
-        let hi = hits.partition_point(|&h| h <= c + window);
-        hi - lo >= need
-    };
-    let first = (0..hits.len()).find(|&i| dense(i))?;
-    let last = (first..hits.len()).rev().find(|&i| dense(i))?;
-    Some((hits[first], hits[last], (last - first + 1) as isize))
+    let span = matching_span(hits, 10, 3);
+    let len = span.last()? - span.first()? + 1;
+    let edges = matching_span(span, 3 * len as i64, 2 * span.len() as i64);
+    Some((*edges.first()?, *edges.last()?, edges.len() as isize))
 }
 
 /// A stretch of audio two episodes share: (a_start, a_end, b_start, b_end) seconds.
@@ -249,4 +261,38 @@ pub fn pick_intros(shared: &[Vec<Shared>], episodes: usize) -> Vec<Option<[f64; 
             best.map(|(_, r)| r)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_bursts_in_the_recap_and_credits_do_not_extend_the_intro() {
+        // Each burst would pass the old local density check. No gap is
+        // long enough to split this into separate runs.
+        let mut hits: Vec<_> = (24..36).collect();
+        hits.extend([56, 77, 90]);
+        hits.extend(101..711);
+        hits.extend([723, 744, 765]);
+        hits.extend(778..790);
+        assert_eq!(trim_run(&hits), Some((101, 710, 610)));
+    }
+
+    #[test]
+    fn a_clear_theme_starts_after_a_partially_matching_recap() {
+        let mut hits: Vec<_> = (0..100).step_by(2).collect();
+        hits.extend(100..700);
+        assert_eq!(trim_run(&hits), Some((100, 699, 600)));
+    }
+
+    #[test]
+    fn a_dropout_in_a_noisy_opening_preserves_both_halves() {
+        // Alternate frames match, apart from a second of different audio.
+        let hits: Vec<_> = (0..640)
+            .step_by(2)
+            .filter(|i| !(300..322).contains(i))
+            .collect();
+        assert_eq!(trim_run(&hits), Some((0, 638, 309)));
+    }
 }

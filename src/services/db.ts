@@ -1,4 +1,5 @@
 import { inside } from '../lib/videoAccess';
+import { INTRO_CHECK_VERSION } from './mediainfo';
 import { invoke } from '@tauri-apps/api/core';
 import Database from '@tauri-apps/plugin-sql';
 import { hashPin, isPlainPin, storedPin } from './pin';
@@ -1868,12 +1869,6 @@ export async function markProbeFailed(table: 'movies' | 'episodes', row: MediaRe
     row.file_size ?? null,
   ]);
 }
-
-/**
- * Stored in `episodes.intro_checked` once audio intro detection ran. Raised when detection changes,
- * so every episode is checked again (2: intros after a recap; files with chapters are checked too).
- */
-export const INTRO_CHECK_VERSION = 2;
 
 /** Replaces a title's skip markers (e.g. after fixing the intro by hand). */
 export async function setSegments(table: 'movies' | 'episodes', id: number, segments: Segment[]) {
