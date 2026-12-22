@@ -98,7 +98,7 @@ async fn check_manual_browser(app: tauri::AppHandle, main: WebviewWindow, loaded
     loaded.lock().unwrap().clear();
     source_browser_control(app.clone(), main.clone(), REQUEST.into(), "reload".into(), None, None)?;
     wait_for_path(&browser, &loaded, "/detail").await?;
-    if cfg!(target_os = "windows") && std::env::var_os("CI").is_some() {
+    if cfg!(any(windows,target_os = "linux")) && std::env::var_os("CI").is_some() {
         mark_visible_pane(&main, &output.with_extension("manual-ready"), rect)?;
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
@@ -236,6 +236,8 @@ pub fn run() {
         let main = main.build()?;
         #[cfg(target_os = "macos")]
         crate::window::configure_main(&main)?;
+        #[cfg(target_os = "linux")]
+        crate::linux::setup(&main)?;
         *app.state::<SourceState>().0.lock().unwrap() = Some(Session { request_id: REQUEST.into(), origin: origin.clone(), imdb_id: "tt1234567".into(), pending: None, manual: false,
             releases: vec![], page: 1, challenge_shown: false, remote: true, rules: Some(rules.clone()) });
         let event_app = app.handle().clone(); let event_main = main.clone();

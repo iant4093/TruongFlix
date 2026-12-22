@@ -1,0 +1,43 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TruongFlix",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 600,
+        "center": true,
+        "theme": "Dark",
+        "transparent": true,
+        "backgroundColor": "#00000000"
+      }
+    ]
+  },
+  "bundle": {
+    "externalBin": ["bin/truongflix-yt-dlp", "bin/truongflix-deno"],
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libmpv2",
+          "pulseaudio-utils",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-libav",
+          "libxdo3",
+          "libdbus-1-3",
+          "libgl1",
+          "libxss1",
+          "xdg-utils"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  }
+}

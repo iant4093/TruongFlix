@@ -82,14 +82,15 @@ pub fn detect_vlc() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Installs VLC through the OS package manager (winget / Homebrew), then re-detects it.
+/// Installs VLC through the OS package manager (winget / Homebrew / PackageKit), then re-detects it.
 #[tauri::command]
 pub async fn install_vlc() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let output = install_command()?
-            .stdin(Stdio::null())
-            .output()
+        let mut cmd = install_command()?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (child, _guard) = crate::process::spawn(&mut cmd)
             .map_err(|e| format!("Failed to start installer: {e}"))?;
+        let output = child.wait_with_output().map_err(|e| format!("Installer failed: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -129,9 +130,15 @@ fn install_command() -> Result<Command, String> {
     Ok(cmd)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
 fn install_command() -> Result<Command, String> {
-    Err("Automatic installation is not supported on this platform.".into())
+    let pkcon = Path::new("/usr/bin/pkcon");
+    if !pkcon.is_file() {
+        return Err("PackageKit is unavailable. Install VLC with your distribution’s package manager and choose Locate manually.".into());
+    }
+    let mut cmd = Command::new(pkcon);
+    cmd.args(["--noninteractive", "install", "vlc"]);
+    Ok(cmd)
 }
 
 // ---------------------------------------------------------------------------

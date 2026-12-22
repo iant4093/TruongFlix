@@ -40,6 +40,12 @@ fn reachable(host: &str, port: u16, timeout: Duration) -> bool {
 fn mac_of(host: &str, port: u16) -> Option<String> {
     let ip = (host, port).to_socket_addrs().ok()?.find(|a| a.is_ipv4())?.ip().to_string();
     let _ = TcpStream::connect_timeout(&(ip.as_str(), port).to_socket_addrs().ok()?.next()?, Duration::from_secs(2));
+    #[cfg(target_os = "linux")]
+    if let Ok(entries) = std::fs::read_to_string("/proc/net/arp") {
+        if let Some(mac) = entries.lines().find(|line| line.split_whitespace().next() == Some(&ip)).and_then(parse_mac) {
+            return Some(mac);
+        }
+    }
     #[cfg(windows)]
     let mut cmd = std::process::Command::new(crate::system32("ARP.EXE"));
     #[cfg(not(windows))]
@@ -158,7 +164,7 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
         let progress = |stage: &'static str| {
             let _ = app.emit("nas-progress", NasProgress { host: share.host.clone(), stage });
         };
-        if Path::new(&share.mount_point).is_dir() {
+        if ready(&share) {
             return Ok("ready".into());
         }
         let port = service_port(&share.kind);
@@ -191,7 +197,7 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
         platform::mount(&share)?;
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if Path::new(&share.mount_point).is_dir() {
+            if ready(&share) {
                 progress("ready");
                 return Ok("ready".into());
             }
@@ -331,16 +337,15 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-mod platform {
-    use super::ShareInfo;
-    use std::path::Path;
-    pub fn share_for(_path: &Path) -> Option<ShareInfo> {
-        None
-    }
-    pub fn mount(_share: &ShareInfo) -> Result<(), String> {
-        Err("Not supported on this platform".into())
-    }
+#[cfg(target_os = "linux")]
+#[path = "nas/linux.rs"]
+mod platform;
+
+fn ready(share:&ShareInfo) -> bool {
+    #[cfg(target_os = "linux")]
+    { platform::ready(share) }
+    #[cfg(not(target_os = "linux"))]
+    { Path::new(&share.mount_point).is_dir() }
 }
 
 #[cfg(test)]

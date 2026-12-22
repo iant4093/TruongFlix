@@ -7,6 +7,8 @@ pub(crate) mod mpv;
 pub(crate) mod multiview;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod win32;
 
@@ -119,10 +121,10 @@ const NO_SCRIPTS: &[(&str, &str)] = &[
 ];
 
 fn unavailable_reason() -> Option<String> {
-    if cfg!(any(target_os = "macos", windows)) {
+    if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
         None
     } else {
-        Some("The built-in player is available on macOS and Windows.".into())
+        Some("The built-in player requires macOS, Linux or Windows.".into())
     }
 }
 
@@ -181,11 +183,14 @@ fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 's
 }
 
 /// The render context must be detached before its core can be freed, even if the UI is stalled.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn detach_on_main(app: &AppHandle, handle: usize) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
         macos::detach_for(handle);
+        #[cfg(target_os = "linux")]
+        linux::detach_for(handle);
         let _ = tx.send(());
     }).map_err(|error| error.to_string())?;
     rx.recv().map_err(|error| error.to_string())
@@ -264,6 +269,8 @@ fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_la
             ("target-colorspace-hint", "yes"),
             ("sub-font", "Segoe UI Semibold"),
         ]
+    } else if cfg!(target_os = "linux") {
+        &[("vo", "libmpv"), ("sub-font", "sans-serif"), ("cscale", "bilinear"), ("blend-subtitles", "yes")]
     } else {
         // The embedded OpenGL renderer clips or drops glyphs in its separate overlay pass.
         // Composite subtitles with the video while keeping output-resolution text and Dolby Vision.
@@ -473,12 +480,12 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
     }
 
     multiview::primary_exited(&app, handle_addr);
-    // macOS: the render context must be gone before the core is destroyed.
-    #[cfg(target_os = "macos")]
+    // The render context must be gone before the core is destroyed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if detach_on_main(&app, handle_addr).is_ok() {
         unsafe { (api.terminate_destroy)(h) };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     unsafe { (api.terminate_destroy)(h) };
     // Windows: this player's own window goes once mpv no longer renders into it (a newer player
     // has its own window, so it's never the one destroyed here).
@@ -600,8 +607,15 @@ fn open_blocking(
                     return Err(e);
                 }
             }
-            #[cfg(not(any(target_os = "macos", windows)))]
-            let _ = &window;
+            #[cfg(target_os = "linux")]
+            {
+                let _ = &window;
+                if let Err(e) = on_main(&app, move || linux::attach(addr, 0)).and_then(|r| r) {
+                    *SESSION.lock().unwrap() = None;
+                    unsafe { (api.terminate_destroy)(h) };
+                    return Err(e);
+                }
+            }
 
             let app2 = app.clone();
             std::thread::Builder::new()
@@ -744,13 +758,14 @@ pub async fn player_layout(app: AppHandle, rect: Option<MiniRect>) -> Result<(),
     current_handle()?;
     #[cfg(target_os = "macos")]
     let viewport = rect.as_ref().and_then(|r| r.viewport_width.zip(r.viewport_height));
+    #[cfg(not(target_os = "linux"))]
     let mini = rect.map(|r| (r.x, r.y, r.w, r.h));
     #[cfg(target_os = "macos")]
     on_main(&app, move || macos::set_layout(mini, viewport))?;
     #[cfg(windows)]
     on_main(&app, move || win32::set_layout(mini))?;
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = (&app, mini);
+    #[cfg(target_os = "linux")]
+    on_main(&app, move || linux::layout(0, rect, rect.is_some()))?;
     Ok(())
 }
 
@@ -870,13 +885,11 @@ pub async fn player_close(app: AppHandle) -> Result<(), String> {
         }
     };
     multiview::stop(&app, None);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     detach_on_main(&app, addr)?;
     // Windows: give the UI back immediately; the window itself is destroyed after mpv quits.
     #[cfg(windows)]
     on_main(&app, win32::release)?;
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = &app;
     api.command(addr as *mut mpv::Handle, &["quit"])
     })
     .await

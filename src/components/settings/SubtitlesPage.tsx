@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { IS_MAC } from '../../lib/platform';
+import { IS_LINUX, IS_MAC } from '../../lib/platform';
 import Dropdown from '../common/Dropdown';
 import { BUILT_IN, ownKey } from '../../services/builtInKeys';
 import { useEffect, useState } from 'react';
@@ -176,7 +176,7 @@ export default function SubtitlesPage() {
           <Row label="Position">
             <Segmented value={style.position ?? 'normal'} onChange={position => set({ position })} options={[['low', 'Low'], ['normal', 'Default'], ['high', 'High']]} />
           </Row>
-          {IS_MAC && <ToggleRow label="Classic subtitle overlay"
+          {(IS_MAC || IS_LINUX) && <ToggleRow label="Classic subtitle overlay"
             description="Draw subtitles separately from the picture. Turn off if letters look clipped."
             checked={!!style.classicOverlay} onChange={classicOverlay => set({ classicOverlay })} />}
         </Group>

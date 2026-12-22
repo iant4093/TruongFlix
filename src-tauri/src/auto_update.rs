@@ -346,7 +346,14 @@ pub fn can_install_unattended(app: &AppHandle) -> Result<(), String> {
                 "Updating here needs an admin password, so install it from Settings".to_string()
             })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // Debian packages use dpkg/polkit, which needs user interaction.
+        app.env().appimage.as_deref().is_some_and(|path| system::bundle_is_replaceable(path.as_ref()))
+            .then_some(())
+            .ok_or_else(|| "Automatic installation needs a writable AppImage. Install this update in Settings.".into())
+    }
+    #[cfg(windows)]
     {
         let _ = app;
         Ok(())
@@ -380,6 +387,7 @@ pub fn set_auto_update(
 }
 
 mod system {
+    #[cfg(not(target_os = "linux"))]
     use std::time::Duration;
 
     /// Time since the last keyboard or mouse input anywhere on the computer.
@@ -422,10 +430,8 @@ mod system {
         )))
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    pub fn idle_time() -> Option<Duration> {
-        None
-    }
+    #[cfg(target_os = "linux")]
+    pub use crate::power::linux::idle_time;
 
     /// A full-screen Direct3D game, a presentation or another busy full-screen app.
     #[cfg(target_os = "windows")]
@@ -447,7 +453,7 @@ mod system {
 
     /// True when the current user can swap the bundle without an admin password: the folder it
     /// sits in is writable and the bundle belongs to this user.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn bundle_is_replaceable(bundle: &std::path::Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         let Some(parent) = bundle.parent() else {
@@ -463,7 +469,7 @@ mod system {
             .is_ok_and(|meta| meta.uid() == me && meta.mode() & 0o200 != 0)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn tempfile_probe(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
         let path = dir.join(format!(".update-probe-{}", std::process::id()));
         std::fs::OpenOptions::new()

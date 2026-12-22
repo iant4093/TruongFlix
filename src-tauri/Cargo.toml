@@ -68,6 +68,13 @@ mdns-sd = "0.13"
 tauri-plugin-autostart = "2"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+webkit2gtk = { version = "3.1", features = ["v2_40"] }
+souvlaki = "0.8"
+dbus = "0.9"
+keyring = { version = "3", features = ["sync-secret-service", "crypto-openssl"] }
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 souvlaki = { version = "0.8", default-features = false }

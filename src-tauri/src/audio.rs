@@ -122,11 +122,19 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
 mod platform {
     use super::AudioDevice;
+    use std::process::{Command, Stdio};
+
+    // Both PulseAudio and PipeWire's Pulse server use the same device IDs as mpv.
     pub fn default_device() -> Option<AudioDevice> {
-        None
+        let mut cmd = Command::new("pactl");
+        cmd.arg("get-default-sink").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let (child, _guard) = crate::process::spawn(&mut cmd).ok()?;
+        let output = child.wait_with_output().ok()?;
+        let id = std::str::from_utf8(&output.stdout).ok()?.trim();
+        (output.status.success() && !id.is_empty()).then(|| AudioDevice { name: format!("pulse/{id}"), description: String::new() })
     }
 }
 

@@ -339,6 +339,22 @@ pub fn relaunch_after_update(app: &AppHandle, background: bool) -> ! {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    if let Ok(exe) = tauri::process::current_binary(&app.env()) {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        // Give the old D-Bus single-instance name time to disappear. Never
+        // restart the binary in the transient mount of an old AppImage.
+        let mut child = Command::new("/bin/sh");
+        child.arg("-c")
+            .arg(r#"i=0; while [ "$i" -lt 200 ] && kill -0 "$1" 2>/dev/null; do sleep 0.05; i=$((i+1)); done; exec "$2""#)
+            .arg("--").arg(std::process::id().to_string()).arg(exe)
+            .process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if child.spawn().is_ok() {
+            app.cleanup_before_exit();
+            std::process::exit(0);
+        }
+    }
     app.restart();
 }
 

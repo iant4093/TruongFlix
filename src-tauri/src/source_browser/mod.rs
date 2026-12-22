@@ -9,6 +9,8 @@ use tauri::{
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod linux;
 pub(crate) mod pane;
 pub(crate) mod verification;
 #[cfg(feature = "source-browser-smoke")]
@@ -339,8 +341,8 @@ pub async fn source_browser_open(
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .on_download(|_, _| false);
         #[cfg(target_os = "macos")]
-        let result = result.data_store_identifier(*b"TruongFlixBrows1");
-        #[cfg(target_os = "windows")]
+        let result = result.profile_identifier(*b"TruongFlixBrows1");
+        #[cfg(any(target_os = "windows",target_os = "linux"))]
         let result = result.data_directory(cache.join("source-browser"));
         let open = || -> Result<(), String> {
             let browser = result.build().map_err(|e| e.to_string())?;
@@ -479,10 +481,9 @@ fn install(
     {
         windows::install(browser, rules, url, id)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = (browser, rules, url, id);
-        Err("Protected source browsing is supported on macOS and Windows".into())
+        linux::install(browser,rules,url,id)
     }
 }
 

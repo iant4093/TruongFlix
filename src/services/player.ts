@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { resizeSettle } from './resizeSettle';
 import { episodeTarget, followingEpisode, playTargetFor } from '../store/selectors';
-import { IS_MAC } from '../lib/platform';
+import { IS_LINUX, IS_MAC } from '../lib/platform';
 import type {
   AudioDevice,
   BuiltinPlayerState,
@@ -136,9 +136,9 @@ const SUB_COLORS: Record<SubtitleStyle['color'], string> = {
   magenta: '#FF5CF2',
 };
 const SUB_FONTS: Record<SubtitleStyle['font'], string> = {
-  sans: IS_MAC ? 'Helvetica Neue' : 'Segoe UI Semibold',
-  serif: 'Georgia',
-  mono: IS_MAC ? 'Menlo' : 'Consolas',
+  sans: IS_MAC ? 'Helvetica Neue' : IS_LINUX ? 'sans-serif' : 'Segoe UI Semibold',
+  serif: IS_LINUX ? 'serif' : 'Georgia',
+  mono: IS_MAC ? 'Menlo' : IS_LINUX ? 'monospace' : 'Consolas',
 };
 
 /** mpv options for the Netflix-style subtitle settings (applies to plain-text subtitles). */
@@ -150,7 +150,7 @@ export function subtitleOptions(style: SubtitleStyle, desktop = false): [string,
     ['sub-bold', style.bold ? 'yes' : 'no'],
     ['sub-italic', style.italic ? 'yes' : 'no'],
   ];
-  if (desktop && IS_MAC) base.push(['blend-subtitles', style.classicOverlay ? 'no' : 'yes']);
+  if (desktop && (IS_MAC || IS_LINUX)) base.push(['blend-subtitles', style.classicOverlay ? 'no' : 'yes']);
   switch (style.background) {
     case 'none':
       return [...base, ['sub-border-style', 'outline-and-shadow'], ['sub-outline-size', '1.2'], ['sub-outline-color', '#000000'], ['sub-shadow-offset', '0']];

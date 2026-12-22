@@ -168,12 +168,10 @@ mod awake {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-mod awake {
-    pub fn set(_on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+use linux as awake;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -285,10 +283,8 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-mod platform {
-    pub fn start() {}
-}
+#[cfg(target_os = "linux")]
+use linux as platform;
 
 #[cfg(test)]
 mod tests {

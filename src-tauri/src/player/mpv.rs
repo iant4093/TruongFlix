@@ -136,7 +136,15 @@ macro_rules! sym {
     };
 }
 
+// A direct reference keeps libmpv in the Linux ELF dependency list. It lets
+// linuxdeploy copy the complete runtime into the AppImage (including codecs).
+#[cfg(target_os = "linux")]
+#[link(name = "mpv")]
+extern "C" { fn mpv_client_api_version() -> std::ffi::c_ulong; }
+
 fn load() -> Result<Api, String> {
+    #[cfg(target_os = "linux")]
+    if unsafe { mpv_client_api_version() } >> 16 != 2 { return Err("libmpv 2 is required".into()); }
     let mut errors = Vec::new();
     for path in candidate_paths() {
         if path.is_absolute() && !path.exists() {
@@ -201,12 +209,28 @@ impl Api {
 
     pub fn set_option(&self, h: *mut Handle, name: &str, value: &str) -> Result<(), String> {
         let (n, v) = (cstr(name), cstr(value));
-        self.check(unsafe { (self.set_option_string)(h, n.as_ptr(), v.as_ptr()) }, &format!("option {name}"))
+        let result = unsafe { (self.set_option_string)(h, n.as_ptr(), v.as_ptr()) };
+        #[cfg(target_os = "linux")]
+        if result == -5 { // MPV_ERROR_OPTION_NOT_FOUND, e.g. Ubuntu 24.04's mpv 0.37
+            if name == "sub-outline-size" { return self.set_option(h, "sub-border-size", value); }
+            if name.starts_with("load-") && value == "no" && name != "load-scripts" { return Ok(()); }
+        }
+        self.check(result, &format!("option {name}"))
     }
 
     pub fn set_property(&self, h: *mut Handle, name: &str, value: &str) -> Result<(), String> {
         let (n, v) = (cstr(name), cstr(value));
-        self.check(unsafe { (self.set_property_string)(h, n.as_ptr(), v.as_ptr()) }, &format!("property {name}"))
+        let result = unsafe { (self.set_property_string)(h, n.as_ptr(), v.as_ptr()) };
+        #[cfg(target_os = "linux")]
+        if result == -8 { // MPV_ERROR_PROPERTY_NOT_FOUND before mpv 0.39
+            match name {
+                "sub-outline-size" => return self.set_property(h, "sub-border-size", value),
+                "sub-outline-color" => return self.set_property(h, "sub-border-color", value),
+                "sub-border-style" => return self.set_property(h, "sub-back-color", if value == "opaque-box" { "#A0000000" } else { "#00000000" }),
+                _ => {}
+            }
+        }
+        self.check(result, &format!("property {name}"))
     }
 
     pub fn get_property(&self, h: *mut Handle, name: &str) -> Option<String> {

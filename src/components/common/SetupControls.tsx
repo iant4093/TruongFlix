@@ -6,7 +6,7 @@ import { CheckCircle2, Download, ExternalLink, Eye, EyeOff, FolderPlus, Folder, 
 import { detectVlc, installVlc } from '../../services/player';
 import { validateApiKey } from '../../services/tmdb';
 import { verifyOpenSubtitles } from '../../services/subtitles';
-import { IS_MAC } from '../../lib/platform';
+import { IS_LINUX, IS_MAC } from '../../lib/platform';
 import { LanguageSelect } from './SubtitlesPanel';
 import Spinner from './Spinner';
 import { errorMessage } from '../../lib/errors';
@@ -144,8 +144,8 @@ export function VlcSetup({ value, onChange }: VlcProps) {
       multiple: false,
       directory: false,
       title: 'Locate VLC',
-      filters: IS_MAC ? undefined : [{ name: 'VLC', extensions: ['exe'] }],
-      defaultPath: IS_MAC ? '/Applications' : 'C:\\Program Files',
+      filters: IS_MAC || IS_LINUX ? undefined : [{ name: 'VLC', extensions: ['exe'] }],
+      defaultPath: IS_MAC ? '/Applications' : IS_LINUX ? '/usr/bin' : 'C:\\Program Files',
     });
     if (typeof picked === 'string') {
       const path = picked.endsWith('.app') ? `${picked}/Contents/MacOS/VLC` : picked;
@@ -167,7 +167,7 @@ export function VlcSetup({ value, onChange }: VlcProps) {
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold">
             {status === 'checking' && 'Looking for VLC…'}
-            {status === 'installing' && `Installing VLC via ${IS_MAC ? 'Homebrew' : 'winget'}… this can take a few minutes`}
+            {status === 'installing' && `Installing VLC via ${IS_MAC ? 'Homebrew' : IS_LINUX ? 'PackageKit' : 'winget'}… this can take a few minutes`}
             {status === 'found' && 'VLC Media Player detected'}
             {status === 'missing' && 'VLC was not found on this computer'}
           </div>

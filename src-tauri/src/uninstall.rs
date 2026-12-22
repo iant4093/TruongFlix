@@ -23,6 +23,8 @@ pub(crate) fn requested() -> bool {
     #[cfg(target_os = "macos")]
     remove_launch_agent(NAME);
     #[cfg(target_os = "linux")]
+    crate::torrent::linux_assoc::unregister();
+    #[cfg(target_os = "linux")]
     if let Some(config) = dirs::config_dir() {
         remove(&config, "autostart/TruongFlix.desktop");
     }

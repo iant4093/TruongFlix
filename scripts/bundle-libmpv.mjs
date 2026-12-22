@@ -21,8 +21,11 @@ if (process.platform === 'win32') {
   await bundleWindows();
   process.exit(0);
 }
-if (process.platform !== 'darwin') {
-  console.log('[bundle-libmpv] only macOS and Windows bundle libmpv — skipping');
+if (process.platform === 'linux') {
+  // Linux links the playback library so linuxdeploy follows libmpv and its
+  // dependencies into the AppImage. Debian installs the system package.
+  execFileSync('pkg-config', ['--atleast-version=2.0.0', 'mpv']);
+  console.log('[bundle-libmpv] libmpv development package verified');
   process.exit(0);
 }
 

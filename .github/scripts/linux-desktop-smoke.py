@@ -1,0 +1,141 @@
+"""Exercise both installed Linux formats inside a throwaway X11 and D-Bus session."""
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+
+def run(*args):
+    return sp.check_output(args, timeout=15, stderr=sp.DEVNULL)
+
+
+def wait_for(check, label, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            result = check()
+            if result:
+                return result
+        except (ValueError, sp.CalledProcessError):
+            pass
+        time.sleep(0.3)
+    raise RuntimeError(f"Timed out waiting for {label}")
+
+
+def media(method, *args):
+    return run("gdbus", "call", "--session", "--dest", "org.mpris.MediaPlayer2.truongflix",
+               "--object-path", "/org/mpris/MediaPlayer2", "--method", method, *args).decode()
+
+
+def prop(key):
+    return media("org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", key)
+
+
+def position():
+    return int(re.search(r"int64 (\d+)", prop("Position"))[1]) / 1_000_000
+
+
+def pixels():
+    return run("import", "-window", "root", "-resize", "800x500!", "-depth", "8", "rgb:-")
+
+
+def colors(frame):
+    return sum(max(r, g, b) - min(r, g, b) > 130
+               for r, g, b in zip(frame[::3], frame[1::3], frame[2::3]))
+
+
+def source(tmp, binary):
+    report = tmp / "source.json"
+    env = dict(os.environ, TRUONGFLIX_SOURCE_SMOKE_REPORT=str(report), CI="1")
+    proc = sp.Popen([binary], env=env)
+    try:
+        for step in ("panel-ready", "manual-ready"):
+            marker = report.with_suffix("." + step)
+            wait_for(marker.exists, step, 45)
+            def visible():
+                frame = pixels()
+                # The fixture's blue background must appear over the purple library.
+                return sum(b > 44 and g > 21 and r < 27 and b > g and g > r
+                           for r, g, b in zip(frame[::3], frame[1::3], frame[2::3])) > 16000
+            wait_for(visible, "embedded source view", 3)
+        if proc.wait(timeout=50) != 0 or '"passed":true' not in report.read_text():
+            raise RuntimeError("Source browser smoke failed")
+    finally:
+        if report.exists():
+            print(report.read_text())
+        stop(proc)
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def playback(tmp, binary, software):
+    mode = "software" if software else "OpenGL"
+    print(f"Testing {binary.name} ({mode})", flush=True)
+    work = tmp / mode
+    work.mkdir()
+    env = dict(os.environ, TRUONGFLIX_PLAYBACK_PROBE=str(work),
+               TRUONGFLIX_AUTOPLAY=str(tmp / "Colors.mp4"), XDG_CONFIG_HOME=str(work / "config"),
+               XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"))
+    if software:
+        env["TRUONGFLIX_SOFTWARE_VIDEO"] = "1"
+    proc = sp.Popen([binary, "--playback-smoke"], env=env)
+    try:
+        wait_for(lambda: "Playing" in prop("PlaybackStatus"), "playing media", 75)
+        wait_for(lambda: run("pactl", "list", "short", "sink-inputs").strip(), "audio stream")
+        wait_for(lambda: colors(pixels()) > 95000, "native video")
+        # MPRIS reports the position at the last state change. Check the
+        # moving test pattern directly while the media session is playing.
+        def picture():
+            return pixels()[175 * 2400:395 * 2400:17]
+        start = picture()
+        time.sleep(1)
+        wait_for(lambda: sum(abs(a - b) > 40 for a, b in zip(start, picture())) > 350, "moving picture")
+        media("org.mpris.MediaPlayer2.Player.Pause")
+        wait_for(lambda: "Paused" in prop("PlaybackStatus") and position() > 0, "system pause")
+        paused = position()
+        window = run("xdotool", "search", "--onlyvisible", "--name", "^TruongFlix$").decode().splitlines()[-1]
+        run("xdotool", "windowactivate", "--sync", window, "key", "Right")
+        wait_for(lambda: position() > paused + 3, "remote seek")
+        run("xdotool", "mousemove", "--window", window, "655", "622")
+
+        def controls():
+            # Pause/seek icons in the toolbar occupy the letterbox below the frame.
+            bottom = pixels()[450 * 800 * 3:]
+            return sum(min(rgb) > 160 for rgb in zip(bottom[::3], bottom[1::3], bottom[2::3])) > 35
+
+        wait_for(controls, "controls over picture", 3)
+        run("xdotool", "key", "space")
+        wait_for(lambda: "Playing" in prop("PlaybackStatus"), "keyboard resume")
+        run("xdotool", "key", "Escape")
+        def library():
+            frame = pixels()
+            return colors(frame) < 14000 and max(frame[135 * 2400:350 * 2400]) > 160
+        wait_for(library, "return to library")
+        assert proc.poll() is None, "The player exited unexpectedly"
+        print(f"{mode} video, audio, media keys, seek, overlay and return to library passed")
+    finally:
+        stop(proc)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    tmp = Path(directory)
+    if sys.argv[1] == "source":
+        source(tmp, Path(sys.argv[2]).resolve())
+    else:
+        sp.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=440", "-t", "70", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(tmp / "Colors.mp4")],
+               check=True, timeout=90)
+        for index, file in enumerate(sys.argv[2:]):
+            playback(tmp, Path(file).resolve(), index == 1)

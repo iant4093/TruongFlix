@@ -15,8 +15,8 @@ if (!pubkey) {
   process.exit(1);
 }
 const sigs = readdirSync(dir).filter((f) => f.endsWith('.sig'));
-if (sigs.length < 2) {
-  console.error(`::error::Expected updater signatures for macOS and Windows, found ${sigs.length}`);
+if (sigs.length !== 6) {
+  console.error(`::error::Expected six updater signatures across macOS, Windows and Linux, found ${sigs.length}`);
   process.exit(1);
 }
 for (const sig of sigs) {

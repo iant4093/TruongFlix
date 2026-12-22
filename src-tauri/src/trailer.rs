@@ -105,6 +105,9 @@ fn client() -> Result<Client, String> {
     Ok(c)
 }
 fn helper(name: &str) -> Result<PathBuf, String> {
+    // The Debian package must not occupy /usr/bin/deno or /usr/bin/yt-dlp.
+    #[cfg(target_os = "linux")]
+    let name = format!("truongflix-{name}");
     let executable = format!("{name}{}", if cfg!(windows) { ".exe" } else { "" });
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -121,6 +124,10 @@ fn helper(name: &str) -> Result<PathBuf, String> {
             "aarch64-apple-darwin"
         } else if cfg!(target_os = "macos") {
             "x86_64-apple-darwin"
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            "aarch64-unknown-linux-gnu"
+        } else if cfg!(target_os = "linux") {
+            "x86_64-unknown-linux-gnu"
         } else {
             "x86_64-pc-windows-msvc"
         };

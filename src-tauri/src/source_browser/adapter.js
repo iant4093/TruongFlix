@@ -6,7 +6,8 @@
   const send = (event) => {
     const message = JSON.stringify({ ...event, requestId: config.requestId });
     if (window.webkit?.messageHandlers?.truongflixSource) window.webkit.messageHandlers.truongflixSource.postMessage(message);
-    else window.chrome?.webview?.postMessage(message);
+    else if (window.chrome?.webview) window.chrome.webview.postMessage(message);
+    else document.dispatchEvent(new CustomEvent('truongflix-source-data', { detail: message }));
   };
   let previous = '';
   let cosmetics = '';

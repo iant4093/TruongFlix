@@ -174,6 +174,21 @@ fn show_quietly(window: &tauri::WebviewWindow) {
         unsafe { ShowWindow(hwnd.0 as _, SW_SHOWNOACTIVATE) };
         return;
     }
+    // On Wayland the compositor controls window placement. Give WebKit a
+    // mapped offscreen viewport without creating a visible, focused window.
+    #[cfg(target_os = "linux")]
+    let _ = window.with_webview(|view| {
+        use gtk::prelude::*;
+        let web = view.inner();
+        let Some(parent) = web.parent().and_then(|p|p.downcast::<gtk::Container>().ok()) else { return; };
+        let offscreen = gtk::OffscreenWindow::new();
+        offscreen.set_default_size(1100, 900);
+        parent.remove(&web);
+        offscreen.add(&web);
+        offscreen.show_all();
+        parent.connect_destroy(move |_| offscreen.close());
+    });
+    #[cfg(not(target_os = "linux"))]
     let _ = window.show();
 }
 
@@ -286,7 +301,7 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .on_download(|_, _| false);
     // Its own browsing data, apart from the app's and the source browser's.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows",target_os = "linux"))]
     let builder = match crate::storage::cache(&app) {
         Ok(dir) => {
             // (Its browsing data moved when the browser's settings below changed: the browser
@@ -303,7 +318,7 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-background-timer-throttling --disable-renderer-backgrounding",
     );
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(*b"TruongFlixPlayRd");
+    let builder = builder.profile_identifier(*b"TruongFlixPlayRd");
     let window = builder.build().map_err(|e| format!("Couldn’t open the playlist page: {e}"))?;
     let _ = window.set_position(off_screen(app));
     let focus = Focus::before(app);

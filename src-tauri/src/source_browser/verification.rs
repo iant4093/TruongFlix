@@ -66,7 +66,7 @@ pub async fn source_verification(
         let origin = allowed(&app, &request_id).ok_or(CLOSED)?;
         let browser = app.get_webview_window(LABEL).ok_or(CLOSED)?;
         let size = viewport(&browser, &origin).await?;
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = oneshot::channel::<Result<Vec<u8>, String>>();
         let handle = app.clone();
         let id = request_id.clone();
         browser
@@ -78,9 +78,11 @@ pub async fn source_verification(
                 mac(&view, tap, tx);
                 #[cfg(target_os = "windows")]
                 win(&view, tap, size, tx);
+                #[cfg(target_os = "linux")]
+                linux(&view, tap, tx);
             })
             .map_err(|_| CLOSED)?;
-        let bytes = rx.await.map_err(|_| CLOSED)??;
+        let bytes: Vec<u8> = rx.await.map_err(|_| CLOSED)??;
         if tap.is_some() {
             return Ok(String::new());
         }
@@ -95,6 +97,75 @@ pub async fn source_verification(
     })
     .await
     .map_err(|_| CLOSED)?
+}
+
+#[cfg(target_os = "linux")]
+fn linux(view: &tauri::webview::PlatformWebview, tap: Option<[f64; 2]>, reply: Reply) {
+    use gtk::{gdk, gio, glib::translate::ToGlibPtr, prelude::*};
+    use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+    let web = view.inner();
+    let w = web.allocated_width();
+    let h = web.allocated_height();
+    if !(2..=4096).contains(&w) || !(2..=4096).contains(&h) {
+        let _ = reply.send(Err(CLOSED.into()));
+        return;
+    }
+    if let Some([x, y]) = tap {
+        let Some(window) = web.window() else {
+            let _ = reply.send(Err(CLOSED.into()));
+            return;
+        };
+        let pointer = window.display().default_seat().and_then(|s| s.pointer());
+        // Deliver the two events directly to this widget's GdkWindow. Never
+        // synthesize system input or move the desktop cursor.
+        for kind in [gdk::EventType::ButtonPress, gdk::EventType::ButtonRelease] {
+            let mut event = gdk::Event::new(kind);
+            event.set_device(pointer.as_ref());
+            let Some(button) = event.downcast_mut::<gdk::EventButton>() else {
+                return;
+            };
+            let fields: &mut gdk::ffi::GdkEventButton = button.as_mut();
+            fields.window = window.to_glib_full();
+            fields.button = 1;
+            fields.time = (gtk::glib::monotonic_time() / 1000) as u32;
+            fields.x = x * w as f64;
+            fields.y = y * h as f64;
+            fields.x_root = fields.x;
+            fields.y_root = fields.y;
+            if kind == gdk::EventType::ButtonRelease {
+                fields.state = gdk::ffi::GDK_BUTTON1_MASK;
+            }
+            web.event(&event);
+        }
+        let _ = reply.send(Ok(Vec::new()));
+        return;
+    }
+    web.snapshot(
+        SnapshotRegion::Visible,
+        SnapshotOptions::empty(),
+        None::<&gio::Cancellable>,
+        move |result| {
+            let encoded = result.map_err(|e| e.to_string()).and_then(|surface| {
+                let pixbuf = gdk::pixbuf_get_from_surface(&surface, 0, 0, w, h).ok_or(CLOSED)?;
+                let scale = (800.0 / w as f64).min(600.0 / h as f64).min(1.0);
+                let pixbuf = if scale < 1.0 {
+                    pixbuf
+                        .scale_simple(
+                            (w as f64 * scale) as i32,
+                            (h as f64 * scale) as i32,
+                            gtk::gdk_pixbuf::InterpType::Bilinear,
+                        )
+                        .ok_or(CLOSED)?
+                } else {
+                    pixbuf
+                };
+                pixbuf
+                    .save_to_bufferv("jpeg", &[("quality", "82")])
+                    .map_err(|e| e.to_string())
+            });
+            let _ = reply.send(encoded);
+        },
+    );
 }
 
 #[cfg(target_os = "macos")]

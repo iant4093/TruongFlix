@@ -3355,9 +3355,8 @@ mod tests {
     // Exercise the bundled FFmpeg filters without requiring an installed GPU driver.
     // libmpv can silently disable an unsupported filter and still write a valid PNG.
     #[test]
-    #[cfg(any(windows, target_os = "macos"))]
     fn bundled_hdr_conversion_outputs_requested_size() {
-        if !cfg!(windows) && std::env::var_os("TRUONGFLIX_LIBMPV").is_none() {
+        if cfg!(target_os = "macos") && std::env::var_os("TRUONGFLIX_LIBMPV").is_none() {
             return;
         }
         let file = std::env::temp_dir().join(format!("tf-hdr-{}.png", random_token()));

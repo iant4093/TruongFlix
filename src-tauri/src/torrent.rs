@@ -2761,6 +2761,9 @@ pub fn torrent_take_pending_links() -> Vec<String> {
     std::mem::take(&mut *q)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_assoc;
+
 #[tauri::command]
 pub fn torrent_check_os_handler(app: AppHandle) -> OsHandlerStatus {
     #[cfg(target_os = "macos")]
@@ -2781,13 +2784,13 @@ pub fn torrent_check_os_handler(app: AppHandle) -> OsHandlerStatus {
             platform: "windows".into(),
         };
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = app;
+        let (m, t) = linux_assoc::check(&app);
         OsHandlerStatus {
-            magnet_registered: false,
-            torrent_file_registered: false,
-            platform: "other".into(),
+            magnet_registered: m,
+            torrent_file_registered: t,
+            platform: "linux".into(),
         }
     }
 }
@@ -2804,8 +2807,9 @@ pub fn torrent_register_os_handler(app: AppHandle) -> Result<OsHandlerStatus, St
         windows_assoc::register(&app)?;
         return Ok(torrent_check_os_handler(app));
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
     {
+        linux_assoc::register(&app)?;
         Ok(torrent_check_os_handler(app))
     }
 }

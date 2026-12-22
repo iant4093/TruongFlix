@@ -32,8 +32,8 @@ fn candidates() -> Vec<PathBuf> {
         list.push(PathBuf::from("/opt/homebrew/bin/tailscale"));
         list.push(PathBuf::from("/usr/local/bin/tailscale"));
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    list.push(PathBuf::from("/usr/bin/tailscale"));
+    #[cfg(target_os = "linux")]
+    list.extend(["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/snap/bin/tailscale"].into_iter().map(PathBuf::from));
     list
 }
 

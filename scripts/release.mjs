@@ -53,27 +53,30 @@ const downloadBase = endpoint.includes('/releases/latest/download/')
   : '';
 
 const archives = [];
-for (const sub of ['macos', 'nsis', 'msi', 'appimage']) {
+for (const sub of ['macos', 'nsis', 'msi', 'appimage', 'deb']) {
   const dir = join(bundleDir, sub);
   if (!existsSync(dir)) continue;
   for (const f of readdirSync(dir)) {
-    if (f.endsWith('.sig')) archives.push({ file: f.slice(0, -4), dir, sig: readFileSync(join(dir, f), 'utf8').trim() });
+    if (f.endsWith('.sig') && (process.platform !== 'linux' || f.includes(`_${version}_`))) archives.push({ sub, file: f.slice(0, -4), dir, sig: readFileSync(join(dir, f), 'utf8').trim() });
   }
 }
 if (!archives.length) {
   console.warn('[release] No signed updater archives found (is createUpdaterArtifacts enabled?)');
   process.exit(0);
 }
-const pick = archives[0];
+const platforms = {};
+for (const item of archives) {
+  const platform = process.platform === 'linux' ? `${platformKey}-${item.sub}` : platformKey;
+  platforms[platform] ??= { signature: item.sig, url: `${downloadBase}${encodeURIComponent(item.file)}` };
+  if (item.sub === 'appimage') platforms[platformKey] = platforms[platform];
+}
 const manifest = {
   version,
   notes: notes || `TruongFlix ${version}`,
   pub_date: new Date().toISOString(),
-  platforms: {
-    [platformKey]: { signature: pick.sig, url: `${downloadBase}${encodeURIComponent(pick.file)}` },
-  },
+  platforms,
 };
 const out = join(bundleDir, 'latest.json');
 writeFileSync(out, JSON.stringify(manifest, null, 2) + '\n');
-console.log(`\n[release] ${pick.file} (+ .sig) and latest.json are in ${bundleDir}`);
-console.log(`[release] Upload both to the GitHub release “v${version}”.`);
+console.log(`\n[release] ${archives.map(({ file }) => file).join(', ')} (+ .sig) and latest.json are in ${bundleDir}`);
+console.log(`[release] Upload the signed packages and manifest to the GitHub release “v${version}”.`);

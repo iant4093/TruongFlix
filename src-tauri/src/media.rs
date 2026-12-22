@@ -848,6 +848,7 @@ pub type Shared = (f64, f64, f64, f64);
 const MAX_SHARED: usize = 4;
 
 /// Longest stretch of audio shared by two fingerprints.
+#[cfg(test)]
 pub fn shared_segment(a: &[u32], b: &[u32]) -> Option<Shared> {
     shared_segments(a, b).into_iter().next()
 }

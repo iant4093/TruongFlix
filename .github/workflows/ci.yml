@@ -78,7 +78,7 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
           if [ -n "$run" ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' > assets
-            for name in macOS Windows server; do grep -Fxq "installers-$name" assets || exit 0; done
+            for name in macOS Windows Linux-x64 Linux-arm64 server; do grep -Fxq "installers-$name" assets || exit 0; done
             echo "run_id=$run" >> "$GITHUB_OUTPUT"
           fi
 
@@ -129,8 +129,14 @@ jobs:
           - name: Windows
             os: windows-latest
             bundles: nsis
+          - name: Linux-x64
+            os: ubuntu-24.04
+            bundles: deb,appimage
+          - name: Linux-arm64
+            os: ubuntu-24.04-arm
+            bundles: deb,appimage
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,6 +161,24 @@ jobs:
           echo "version=${base}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
       - run: npm ci
+
+      - name: Install Linux desktop and playback dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            libasound2-dev libmpv-dev patchelf libsecret-1-dev libdbus-1-dev libxss-dev libepoxy-dev \
+            libpulse-dev libgtk-3-dev libgbm-dev libudev-dev xvfb xauth openbox dbus-x11 libgl1-mesa-dri \
+            imagemagick xdotool ffmpeg xdg-utils libfuse2t64 libarchive-tools lld libglib2.0-bin xcompmgr \
+            fonts-dejavu-core fonts-liberation gstreamer1.0-plugins-good gstreamer1.0-libav pulseaudio-utils pulseaudio
+          {
+            echo "CARGO_PROFILE_DEV_DEBUG=0"
+            echo "CARGO_PROFILE_TEST_DEBUG=0"
+            echo "CARGO_BUILD_JOBS=4"
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld"
+            echo "NO_STRIP=1"
+          } >> "$GITHUB_ENV"
 
       - name: Build libmpv with the embedded gpu-next renderer (macOS)
         if: runner.os == 'macOS'
@@ -189,6 +213,18 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked
+
+      - name: Verify Linux thumbnail extraction, downloads, HLS seeking and transcoding
+        if: runner.os == 'Linux'
+        working-directory: src-tauri
+        run: |
+          export TRUONGFLIX_STREAM_TEST="$RUNNER_TEMP/fixture.mp4"
+          export TRUONGFLIX_PROBE_TEST="$TRUONGFLIX_STREAM_TEST"
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 \
+            -t 38 -c:v libx264 -preset ultrafast -c:a aac "$TRUONGFLIX_STREAM_TEST"
+          cargo test --locked --lib -- --ignored --test-threads=1 real_audio_transcode real_stream_jobs_and_ranges real_download_mp4 real_probe_and_frames
+          ffmpeg -loglevel error -stream_loop 4 -i "$TRUONGFLIX_STREAM_TEST" -c copy "$RUNNER_TEMP/long.mp4"
+          TRUONGFLIX_STREAM_TEST="$RUNNER_TEMP/long.mp4" cargo test --locked --lib -- --ignored real_hls_waits_for_browser_demand
 
       - name: Source browser smoke (Windows)
         if: runner.os == 'Windows'
@@ -291,6 +327,31 @@ jobs:
         if: runner.os == 'macOS'
         run: node scripts/bundle-libmpv.mjs --verify-app src-tauri/target/release/bundle/macos/TruongFlix.app
 
+      - name: Exercise embedded browsing and playback in both Linux installers
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --example source_browser_smoke --features source-browser-smoke
+          b=src-tauri/target/release/bundle
+          image=$(realpath "$b"/appimage/*.AppImage)
+          test -x "$image"
+          grep -q '^MimeType=.*x-scheme-handler/magnet' "$b"/appimage/*.AppDir/usr/share/applications/TruongFlix.desktop
+          test -s "$b"/appimage/*.AppDir/usr/lib/libmpv.so.2
+          sudo apt-get install -y --no-install-recommends ./"$b"/deb/*.deb
+          /usr/bin/truongflix-yt-dlp --version
+          /usr/bin/truongflix-deno --version
+          # $1 is the image passed to the inner desktop session.
+          # shellcheck disable=SC2016
+          xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash -eu -c '
+            export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 NO_AT_BRIDGE=1
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            openbox >/dev/null 2>&1 &
+            xcompmgr -a &
+            pulseaudio --start --exit-idle-time=-1
+            python3 .github/scripts/linux-desktop-smoke.py source src-tauri/target/debug/examples/source_browser_smoke
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            python3 .github/scripts/linux-desktop-smoke.py playback "$1" /usr/bin/truongflix
+          ' -- "$image"
+
       - name: Collect installers
         shell: bash
         run: |
@@ -302,6 +363,14 @@ jobs:
               cp "$b/macos/TruongFlix.app.tar.gz" release-assets/TruongFlix-macOS.app.tar.gz
               cp "$b/macos/TruongFlix.app.tar.gz.sig" release-assets/TruongFlix-macOS.app.tar.gz.sig
             fi
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            for ext in AppImage deb; do
+              files=("$b"/"${ext,,}"/*."$ext")
+              [ "${#files[@]}" = 1 ]
+              dest="release-assets/TruongFlix-${{ matrix.name }}.$ext"
+              cp "${files[0]}" "$dest"
+              if [ -f "${files[0]}.sig" ]; then cp "${files[0]}.sig" "$dest.sig"; fi
+            done
           else
             setups=("$b"/nsis/*-setup.exe)
             [ "${#setups[@]}" = 1 ]
@@ -309,7 +378,7 @@ jobs:
             cp "$setup" release-assets/TruongFlix-Windows-Setup.exe
             if [ -f "$setup.sig" ]; then cp "$setup.sig" release-assets/TruongFlix-Windows-Setup.exe.sig; fi
           fi
-          echo "${{ steps.version.outputs.version }}" > "release-assets/version-$RUNNER_OS.txt"
+          echo "${{ steps.version.outputs.version }}" > "release-assets/version-${{ matrix.name }}.txt"
           ls -la release-assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -403,7 +472,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cat release-assets/version-macOS.txt)
-          test "$version" = "$(cat release-assets/version-Windows.txt)"
+          for platform in Windows Linux-x64 Linux-arm64; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           latest=$(gh release view --json tagName --jq .tagName)
           test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
@@ -449,12 +518,17 @@ jobs:
             for (const [platform, file] of [
               ["darwin-aarch64", "TruongFlix-macOS.app.tar.gz"],
               ["windows-x86_64", "TruongFlix-Windows-Setup.exe"],
+              ["linux-x86_64-appimage", "TruongFlix-Linux-x64.AppImage"],
+              ["linux-aarch64-appimage", "TruongFlix-Linux-arm64.AppImage"],
+              ["linux-x86_64-deb", "TruongFlix-Linux-x64.deb"],
+              ["linux-aarch64-deb", "TruongFlix-Linux-arm64.deb"],
             ]) {
               required(file);
               const signature = fs.readFileSync(`release-assets/${file}.sig`, "utf8").trim();
               if (!signature) throw new Error(`Missing updater signature for ${platform}`);
               platforms[platform] = { signature, url: url(file) };
             }
+            for (const arch of ["x86_64", "aarch64"]) platforms[`linux-${arch}`] = platforms[`linux-${arch}-appimage`];
             required("TruongFlix-Server.tar.gz");
             required("TruongFlix-Roku.zip");
             const notes = fs.readFileSync("release-notes.txt", "utf8").trim() || `TruongFlix ${v}`;

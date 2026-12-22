@@ -1284,8 +1284,16 @@ fn reveal(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg("-R").arg(target).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let result = Command::new("xdg-open").arg(target.parent().unwrap_or(target)).spawn();
+    #[cfg(target_os = "linux")]
+    let result = {
+        if let (Ok(bus), Ok(url)) = (dbus::blocking::Connection::new_session(), tauri::Url::from_file_path(target)) {
+            let api = "org.freedesktop.FileManager1";
+            let proxy = bus.with_proxy(api, "/org/freedesktop/FileManager1", std::time::Duration::from_millis(800));
+            let shown: Result<(), _> = proxy.method_call(api, "ShowItems", (vec![url.as_str()], ""));
+            if shown.is_ok() { return Ok(()); }
+        }
+        Command::new("xdg-open").arg(target.parent().unwrap_or(target)).spawn()
+    };
     #[cfg(not(windows))]
     result.map(|_| ()).map_err(|e| e.to_string())
 }

@@ -2,7 +2,7 @@
 //! people who use it as a media server, seed torrents or share music on Soulseek.
 //!
 //! With the setting on, closing the window hides it, and an icon in the notification area
-//! (Windows) or the menu bar (macOS) shows what's still going on, pauses or resumes torrents,
+//! (Windows and Linux) or the menu bar (macOS) shows what's still going on, pauses or resumes torrents,
 //! opens the window again and quits for real. Quitting (from that menu, or Cmd+Q on macOS) goes
 //! through the app's normal exit, so the exit cleanup in `lib.rs` still runs.
 
@@ -243,7 +243,7 @@ fn build_icon(app: &AppHandle) -> tauri::Result<()> {
             }
         });
     #[cfg(target_os = "macos")]
-    let builder = builder.icon(tauri::image::Image::new_owned(template_icon(MENU_BAR_ICON), MENU_BAR_ICON, MENU_BAR_ICON)).icon_as_template(true);
+    let builder = builder.icon_templated(tauri::image::Image::new_owned(template_icon(MENU_BAR_ICON), MENU_BAR_ICON, MENU_BAR_ICON));
     #[cfg(not(target_os = "macos"))]
     let builder = match app.default_window_icon() {
         Some(icon) => builder.icon(icon.clone()),

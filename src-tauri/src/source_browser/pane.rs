@@ -44,33 +44,29 @@ impl PaneRect {
     }
 }
 
+#[cfg(target_os = "linux")]
+use super::linux as platform;
 #[cfg(target_os = "macos")]
 use super::macos as platform;
 #[cfg(target_os = "windows")]
 use super::windows as platform;
 
 pub async fn hide(browser: &WebviewWindow, detach: bool) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        #[cfg(target_os = "windows")]
-        let detach = detach.then(|| browser.hwnd().map(|hwnd| hwnd.0 as usize))
-            .transpose().map_err(|e| e.to_string())?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        browser
-            .with_webview(move |view| {
-                let _ = tx.send(platform::hide_pane(&view, detach));
-            })
-            .map_err(|e| e.to_string())?;
-        return tokio::time::timeout(std::time::Duration::from_secs(3), rx)
-            .await
-            .map_err(|_| "Source view did not close in time")?
-            .map_err(|_| "Source view is closed")?;
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (browser, detach);
-        Ok(())
-    }
+    #[cfg(target_os = "windows")]
+    let detach = detach
+        .then(|| browser.hwnd().map(|hwnd| hwnd.0 as usize))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    browser
+        .with_webview(move |view| {
+            let _ = tx.send(platform::hide_pane(&view, detach));
+        })
+        .map_err(|e| e.to_string())?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+        .await
+        .map_err(|_| "Source view did not close in time")?
+        .map_err(|_| "Source view is closed")?
 }
 
 #[tauri::command]
@@ -98,49 +94,41 @@ pub async fn source_browser_place(
     let Some(rect) = rect else {
         return hide(&browser, false).await;
     };
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        window
-            .with_webview(move |parent| match platform::pane_parent(&parent) {
-                Err(error) => {
-                    let _ = tx.send(Err(error));
-                }
-                Ok(parent) => {
-                    let _ = browser.with_webview(move |view| {
-                        let current = app
-                            .state::<SourceState>()
-                            .0
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|s| {
-                                s.request_id == request_id && (s.manual || s.challenge_shown)
-                            });
-                        let result = if current {
-                            platform::place_pane(&view, parent, rect)
-                        } else {
-                            #[cfg(target_os = "macos")]
-                            let detach = false;
-                            #[cfg(target_os = "windows")]
-                            let detach = None;
-                            platform::hide_pane(&view, detach)
-                        };
-                        let _ = tx.send(result);
-                    });
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        return tokio::time::timeout(std::time::Duration::from_secs(3), rx)
-            .await
-            .map_err(|_| "Source view could not be displayed")?
-            .map_err(|_| "Source view is closed")?;
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (app, browser, rect);
-        Err("Embedded source browsing is unavailable on this platform".into())
-    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |parent| match platform::pane_parent(&parent) {
+            Err(error) => {
+                let _ = tx.send(Err(error));
+            }
+            Ok(parent) => {
+                let _ = browser.with_webview(move |view| {
+                    let current = app
+                        .state::<SourceState>()
+                        .0
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|s| {
+                            s.request_id == request_id && (s.manual || s.challenge_shown)
+                        });
+                    let result = if current {
+                        platform::place_pane(&view, parent, rect)
+                    } else {
+                        #[cfg(not(target_os = "windows"))]
+                        let detach = false;
+                        #[cfg(target_os = "windows")]
+                        let detach = None;
+                        platform::hide_pane(&view, detach)
+                    };
+                    let _ = tx.send(result);
+                });
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+        .await
+        .map_err(|_| "Source view could not be displayed")?
+        .map_err(|_| "Source view is closed")?
 }
 
 #[cfg(test)]

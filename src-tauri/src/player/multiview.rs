@@ -67,8 +67,11 @@ fn layout(app: &AppHandle, left: MiniRect, right: MiniRect) -> Result<(), String
     on_main(app, move || super::macos::set_multiview(left, right))?;
     #[cfg(windows)]
     on_main(app, move || super::win32::set_multiview(left, right))?;
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = (app, left, right);
+    #[cfg(target_os = "linux")]
+    on_main(app, move || {
+        super::linux::layout(0, Some(left), false);
+        super::linux::layout(1, Some(right), false);
+    })?;
     Ok(())
 }
 
@@ -128,6 +131,8 @@ pub async fn player_multiview_open(
         on_main(&app, move || {
             super::macos::attach_secondary(ns_window as *mut _, address as *mut _)
         })??;
+        #[cfg(target_os = "linux")]
+        on_main(&app, move || super::linux::attach(address, 1))??;
         layout(&app, left, right)?;
         for (name, value) in [
             ("aid", "no"),
@@ -248,7 +253,7 @@ fn monitor(
 }
 
 fn retire_window(app: &AppHandle, address: usize, window: Option<isize>) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     super::detach_on_main(app, address)?;
     #[cfg(windows)]
     let _ = on_main(app, super::win32::release_secondary);

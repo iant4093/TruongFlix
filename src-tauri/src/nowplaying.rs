@@ -1,5 +1,5 @@
 //! System media controls for the built-in player: media keys, AirPods/headphone buttons, the
-//! macOS Now Playing widget (Control Center / lock screen) and the Windows media overlay.
+//! macOS Now Playing widget (Control Center / lock screen), the Windows media overlay and Linux MPRIS.
 //! The frontend pushes what's playing; button presses come back as `media-control` events.
 
 use serde::{Deserialize, Serialize};
@@ -266,25 +266,29 @@ mod platform {
 }
 
 // ---------------------------------------------------------------------------
-// Windows: System Media Transport Controls (via souvlaki)
+// Windows System Media Transport Controls and Linux MPRIS (via souvlaki)
 // ---------------------------------------------------------------------------
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod platform {
     use super::{emit, SessionUpdate};
     use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
     use std::cell::RefCell;
     use std::time::Duration;
-    use tauri::{AppHandle, Manager};
+    use tauri::AppHandle;
+    #[cfg(windows)]
+    use tauri::Manager;
 
     thread_local! {
         static CONTROLS: RefCell<Option<(MediaControls, Option<SessionUpdate>)>> = const { RefCell::new(None) };
     }
 
     fn create(app: &AppHandle) -> Option<MediaControls> {
-        let window = app.get_webview_window("main")?;
-        let hwnd = window.hwnd().ok()?.0 as *mut std::ffi::c_void;
-        let mut controls = MediaControls::new(PlatformConfig { display_name: "TruongFlix", dbus_name: "truongflix", hwnd: Some(hwnd) }).ok()?;
+        #[cfg(windows)]
+        let hwnd = Some(app.get_webview_window("main")?.hwnd().ok()?.0 as *mut std::ffi::c_void);
+        #[cfg(target_os = "linux")]
+        let hwnd = None;
+        let mut controls = MediaControls::new(PlatformConfig { display_name: "TruongFlix", dbus_name: "truongflix", hwnd }).ok()?;
         let app = app.clone();
         controls
             .attach(move |event| match event {
@@ -336,12 +340,4 @@ mod platform {
             }
         });
     }
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-mod platform {
-    use super::SessionUpdate;
-    use tauri::AppHandle;
-    pub fn update(_app: &AppHandle, _u: SessionUpdate) {}
-    pub fn clear() {}
 }

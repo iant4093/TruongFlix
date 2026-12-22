@@ -43,6 +43,8 @@ mod vlc;
 mod watcher;
 #[cfg(target_os = "macos")]
 mod window;
+#[cfg(target_os = "linux")]
+mod linux;
 
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
@@ -70,7 +72,7 @@ pub(crate) fn system32(program: &str) -> std::path::PathBuf {
     windows_dir().join("System32").join(program)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn playback_probe_dir() -> Option<std::path::PathBuf> {
     if !std::env::args_os().any(|arg| arg == "--playback-smoke") {
         return None;
@@ -79,12 +81,12 @@ pub(crate) fn playback_probe_dir() -> Option<std::path::PathBuf> {
     (dir.is_absolute() && dir.is_dir()).then_some(dir)
 }
 
-/// Starts playback at launch in development or in a Windows packaged playback probe.
+/// Starts playback at launch in development or in an explicitly requested packaged playback probe.
 #[tauri::command]
 fn startup_autoplay() -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let diagnostic = playback_probe_dir().is_some();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     let diagnostic = false;
     if !cfg!(debug_assertions) && !diagnostic {
         return None;
@@ -191,6 +193,8 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "macos")]
                 window::configure_main(&window)?;
+                #[cfg(target_os = "linux")]
+                linux::setup(&window)?;
                 window.on_window_event(player::on_main_window_event);
             }
             updater::init(app.handle(), &app.state::<data_home::Home>().root);
