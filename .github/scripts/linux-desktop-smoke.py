@@ -88,7 +88,7 @@ def playback(tmp, binary, software):
     print(f"Testing {binary.name} ({mode})", flush=True)
     work = tmp / mode
     work.mkdir()
-    env = dict(os.environ, TRUONGFLIX_PLAYBACK_PROBE=str(work),
+    env = dict(os.environ, TRUONGFLIX_PLAYBACK_PROBE=str(work), TRUONGFLIX_PLAYER_DEBUG="1",
                TRUONGFLIX_AUTOPLAY=str(tmp / "Colors.mp4"), XDG_CONFIG_HOME=str(work / "config"),
                XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"))
     if software:
@@ -101,7 +101,7 @@ def playback(tmp, binary, software):
             return "Playing" in prop("PlaybackStatus")
         wait_for(playing, "playing media", 75)
         wait_for(lambda: run("pactl", "list", "short", "sink-inputs").strip(), "audio stream")
-        wait_for(lambda: colors(pixels()) > 95000, "native video")
+        wait_for(lambda: colors(pixels()) > 95000, "native video", 30)
         # MPRIS reports the position at the last state change. Check the
         # moving test pattern directly while the media session is playing.
         def picture():
@@ -132,6 +132,14 @@ def playback(tmp, binary, software):
         wait_for(library, "return to library")
         assert proc.poll() is None, "The player exited unexpectedly"
         print(f"{mode} video, audio, media keys, seek, overlay and return to library passed")
+    except Exception:
+        # This is the isolated Xvfb desktop showing only our generated fixture.
+        if os.getenv("RUNNER_TEMP"):
+            dest = Path(os.environ["RUNNER_TEMP"]) / f"playback-{mode}.png"
+            sp.run(["import", "-window", "root", str(dest)], timeout=10)
+        sp.run(["xdotool", "search", "--onlyvisible", "--name", "^TruongFlix$", "getwindowgeometry"])
+        print(f"Window frame contains {colors(pixels())} saturated pixels of 400000")
+        raise
     finally:
         stop(proc)
 
@@ -145,5 +153,11 @@ with tempfile.TemporaryDirectory() as directory:
                 "-f", "lavfi", "-i", "sine=frequency=440", "-t", "70", "-pix_fmt", "yuv420p",
                 "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(tmp / "Colors.mp4")],
                check=True, timeout=90)
+        failures = []
         for index, file in enumerate(sys.argv[2:]):
-            playback(tmp, Path(file).resolve(), index == 1)
+            try:
+                playback(tmp, Path(file).resolve(), index == 1)
+            except Exception as failure:
+                failures.append(failure)
+        if failures:
+            raise ExceptionGroup("Installed Linux playback", failures)
