@@ -120,9 +120,10 @@ jobs:
           mkdir -p packages standalone
           docker cp "$server:/app/dist" standalone/
           docker cp "$server:/app/server" standalone/
-          docker cp "$server:/app/src" standalone/
           cp server/README.md standalone/
           tar -czf packages/TruongFlix-Server.tar.gz -C standalone .
+          cp server/server.test.mjs standalone/server/
+          node --no-experimental-strip-types --test standalone/server/server.test.mjs
           echo "$TV_VERSION" > packages/version-server.txt
           IFS=. read -r major minor patch <<< "$TV_VERSION"
           sed -i -e "s/^major_version=.*/major_version=$major/" -e "s/^minor_version=.*/minor_version=$minor/" \
