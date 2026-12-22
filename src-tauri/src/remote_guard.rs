@@ -112,7 +112,16 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 /// "iPhone · Safari" from a User-Agent, for the signed-in devices list.
 pub fn describe_device(user_agent: &str) -> String {
     let ua = user_agent;
-    for name in ["Android TV", "Apple TV", "Roku"] {
+    if ua.contains("TruongFlixTV/") {
+        return if ua.contains("VegaTV/") {
+            "Fire TV · Vega OS"
+        } else if ua.contains("Fire TV") {
+            "Fire TV"
+        } else {
+            "Android TV"
+        }.into();
+    }
+    for name in ["Android TV", "Fire TV", "Roku"] {
         if ua == format!("TruongFlix {name}") {
             return name.to_string();
         }
@@ -318,6 +327,10 @@ mod tests {
         assert_eq!(describe_device("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"), "iPhone · Safari");
         assert_eq!(describe_device("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36 Edg/130.0"), "Windows PC · Edge");
         assert_eq!(describe_device("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36"), "Android phone · Chrome");
+        assert_eq!(describe_device("Android TV TruongFlixTV/1"), "Android TV");
+        assert_eq!(describe_device("Fire TV TruongFlixTV/1"), "Fire TV");
+        assert_eq!(describe_device("VegaTV/2 TruongFlixTV/1"), "Fire TV · Vega OS");
+        assert_eq!(describe_device("TruongFlix Roku"), "Roku");
         assert_eq!(describe_device(""), "Browser");
     }
 }

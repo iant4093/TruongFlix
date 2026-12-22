@@ -202,6 +202,8 @@ export interface RemoteStream {
   url: string;
   /** Media time where the stream starts (0 for direct & VOD HLS). */
   offset: number;
+  /** The standalone converter has only encoded the portion following offset. */
+  growing?: boolean;
   duration: number;
   mode: 'direct' | 'hls';
   title: string;

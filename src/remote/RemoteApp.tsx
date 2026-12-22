@@ -8,6 +8,8 @@ import RemoteCatalog from './RemoteCatalog';
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
+import { nativeTv, useTvHomeBack } from './nativeTv';
+import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import { useLeaving } from '../lib/leaving';
 import { Download } from 'lucide-react';
@@ -164,6 +166,7 @@ export default function RemoteApp() {
     localStorage.removeItem(OFFLINE_PROFILE);
     setScreen({ name: 'home' });
   }, []);
+  useTvHomeBack(!!who && signedIn && !away && !handoff, clearProfile);
   const onAuthError = useCallback((e: unknown) => {
     if (e instanceof AuthError) {
       clearProfile();
@@ -342,6 +345,10 @@ export default function RemoteApp() {
 
 export function Login({ onDone,standalone=false }: { onDone: () => void;standalone?:boolean }) {
   const [code, setCode] = useState('');
+  const proceed = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (nativeTv && code.length === 6) proceed.current?.focus({ preventScroll: true });
+  }, [code]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -351,17 +358,19 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
       await login(code.trim());
       onDone();
     } catch (e) {
+      if (nativeTv) setCode('');
       setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
   return (
-    <div className="nf-fade flex min-h-[100dvh] flex-col items-center justify-center px-6 text-center">
+    <div data-tv-entry={nativeTv ? 'login' : undefined} className="nf-fade flex min-h-[100dvh] flex-col items-center justify-center px-6 text-center">
       <Wordmark className="text-5xl" />
       <p className="mt-6 max-w-sm text-nf-secondary">{standalone?'Enter the six-digit access code for this server.':'Enter the access code shown in TruongFlix on your computer, under Settings › Devices.'}</p>
       {!window.isSecureContext && <p className="mt-3 max-w-sm text-sm text-amber-200">This connection uses HTTP. Sign in only on a network you trust.</p>}
-      <input
+      {nativeTv ? <div className="mt-5"><TvDigits label="Access code" length={6} value={code} disabled={busy}
+        onChange={(value) => { setCode(value); setError(''); }} /></div> : <input
         value={code}
         onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
         onKeyDown={(e) => e.key === 'Enter' && code.length === 6 && submit()}
@@ -369,9 +378,9 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
         autoFocus
         placeholder="••••••"
         className="mt-6 w-56 rounded border border-white/30 bg-black/50 px-4 py-3 text-center text-3xl tracking-[0.4em] outline-none focus:border-white"
-      />
+      />}
       {error && <p className="mt-3 text-sm text-nf-red">{error}</p>}
-      <button onClick={() => void submit()} disabled={code.length !== 6 || busy} className="nf-btn-red mt-6 w-56 py-3 text-lg disabled:opacity-50">
+      <button ref={proceed} onClick={() => void submit()} disabled={code.length !== 6 || busy} className="nf-btn-red mt-6 w-56 py-3 text-lg disabled:opacity-50">
         Continue
       </button>
       <TvControls />

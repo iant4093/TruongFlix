@@ -6,6 +6,8 @@ import type { Profile } from '../types/media';
 import { errorMessage } from '../lib/errors';
 import ProfileAvatar from '../components/common/ProfileAvatar';
 import ProfileForm from '../components/profiles/ProfileForm';
+import { nativeTv } from './nativeTv';
+import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import Dialog from '../components/common/Dialog';
 import { useBackToClose } from './backStack';
@@ -66,17 +68,18 @@ export default function Profiles({ onPick, onAuthError, current, close }: {
     finally { wait(false); }
   };
   const owner = profiles?.find(p => p.admin);
-  const panel = <div className="mx-auto flex max-w-3xl flex-col items-center gap-7">
+  const panel = <div data-tv-entry={nativeTv && !close && !prompt && !admin && !editing ? 'profiles' : undefined} className={`mx-auto flex max-w-3xl flex-col items-center ${nativeTv && prompt ? 'gap-3' : 'gap-7'}`}>
     {!editing && <h1 className="text-center text-2xl font-semibold sm:text-4xl">{admin ? 'Manage Profiles' : prompt ?
       prompt.manage ? 'Enter the admin PIN' : 'Enter ' + prompt.viewer.name + '’s PIN' : 'Who’s watching?'}</h1>}
     {prompt ? <>
-      <ProfileAvatar color={prompt.viewer.color} maturity={prompt.viewer.maturity} size={82} />
-      <input autoFocus aria-label="Profile PIN" type="password" inputMode="numeric" autoComplete="off" value={pin}
+      <ProfileAvatar color={prompt.viewer.color} maturity={prompt.viewer.maturity} size={nativeTv ? 52 : 82} />
+      {nativeTv ? <TvDigits value={pin} label="Profile PIN" length={4} disabled={busy}
+        onChange={v => { enter(v); fail(''); if (v.length === 4) void unlock(v); }} /> : <input autoFocus aria-label="Profile PIN" type="password" inputMode="numeric" autoComplete="off" value={pin}
         readOnly={busy} onChange={e => {
           const v = e.target.value.replace(/\D/g, '').slice(0, 4);
           enter(v); fail('');
           if (v.length === 4) void unlock(v);
-        }} className="w-44 rounded-lg border border-white/30 bg-black/50 py-3 pl-3 text-center text-3xl tracking-[0.5em]" />
+        }} className="w-44 rounded-lg border border-white/30 bg-black/50 py-3 pl-3 text-center text-3xl tracking-[0.5em]" />}
       <button disabled={busy} className="nf-btn-ghost" onClick={leave}>{busy ? 'Checking…' : 'Cancel'}</button>
     </> : admin && editing ? <ProfileForm key={editing === 'new' ? 'new' : editing.id}
       profile={editing === 'new' ? null : editing} profiles={members} onDone={() => edit(undefined)}
@@ -126,6 +129,6 @@ export default function Profiles({ onPick, onAuthError, current, close }: {
     {error && !editing && <p role="alert" className="text-red-300">{error}</p>}
   </div>;
   return close || editing || admin || prompt ? <Dialog label="Profiles" priority={140} size="xl" chrome="floating" onClose={leave}
-    focusKey={editing ? 'editing' : admin ? 'manage' : prompt ? 'pin' : 'pick'}><div className="px-5 py-14 sm:px-10">{panel}</div></Dialog> :
+    focusKey={editing ? 'editing' : admin ? 'manage' : prompt ? 'pin' : 'pick'}><div className={nativeTv && prompt ? 'px-5 py-8' : 'px-5 py-14 sm:px-10'}>{panel}</div></Dialog> :
     <main className="grid min-h-[100dvh] place-items-center p-5">{panel}</main>;
 }

@@ -1,3 +1,4 @@
+import { nativeTv, NATIVE_INPUT, type NativeInput } from './nativeTv';
 import { createSelectHold } from '../lib/cardPress';
 import {
   arrowLeavesElement, configureSpatialNav, ensureVisible, initialTarget, isNavigable,
@@ -20,7 +21,7 @@ function overlay() {
 /** The browser bundle shares desktop geometry without importing the native player or library store. */
 export function installArrowNavigation() {
   configureSpatialNav({ scope: overlay });
-  const tv = tvBrowser();
+  const tv = nativeTv || tvBrowser();
   useTvMode.setState({ setting: readTvPreference(), engaged: tv, keyboard: tv });
   const unbind = bindTvClasses({ focusAtStandardSize: true });
   const previous = new WeakMap<HTMLElement, HTMLElement>();
@@ -78,6 +79,7 @@ export function installArrowNavigation() {
     const code = e.keyCode || e.which;
     const editable = (e.target as Element | null)?.closest?.('input:not([type="range"]),textarea,[contenteditable="true"]');
     if (editable && (e.key === 'Backspace' || code === 8 || plain)) return;
+    if ((e.key === 'Backspace' || code === 8) && document.querySelector('[data-tv-digits]')) return;
     const consume = () => { e.preventDefault(); e.stopImmediatePropagation(); };
     if (action && ((e.repeat && !repeatable.has(action)) || !accept(action, 'key:' + (e.key || code)))) {
       consume();
@@ -107,7 +109,35 @@ export function installArrowNavigation() {
   // Normalize legacy TV buttons before a dropdown or the player sees them.
   window.addEventListener('keydown', capture, true);
   useControllerStatus.setState({ unavailable: false });
-  const stop = startGamepadLoop({
+  const native = (event: Event) => {
+    const { action, release, repeat, controller } = (event as CustomEvent<NativeInput>).detail;
+    if (release) {
+      if (action === 'accept') hold.release('pad');
+      event.preventDefault();
+      return;
+    }
+    // Let the native host handle Back at connection/profile selection.
+    if (action === 'back' && document.querySelector('[data-tv-entry]') &&
+      !document.querySelector('[data-tv-test], [aria-modal="true"], dialog[open], [data-tv-player]') && !history.state?.tf) return;
+    event.preventDefault();
+    if (repeat && !repeatable.has(action)) return;
+    provisional = null;
+    if (controller) useTvMode.setState({ controller: true });
+    if (!accept(action, 'native')) return;
+    if (testPress({ source: controller ? 'Controller' : 'TV remote', key: action, action })) return;
+    engage();
+    if (action !== 'accept') hold.cancel();
+    if (action === 'accept' && hold.begin('pad', () => runTvAction('accept'))) return;
+    runTvAction(action);
+  };
+  if (nativeTv) {
+    window.addEventListener(NATIVE_INPUT, native);
+    document.documentElement.dataset.tvReady = 'true';
+  }
+  const stop = nativeTv ? () => {
+    window.removeEventListener(NATIVE_INPUT, native);
+    delete document.documentElement.dataset.tvReady;
+  } : startGamepadLoop({
     onConnect: () => {
       useControllerStatus.setState({ unavailable: false });
       useTvMode.setState({ controller: true, engaged: true, keyboard: true });

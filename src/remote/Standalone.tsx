@@ -4,6 +4,7 @@ import { TitleActions } from '../components/library/Actions';
 import { LibraryProvider, Panel } from '../components/library/Provider';
 import { Wordmark } from '../components/layout/Navigation';
 import { api, getToken, qs, setToken, SIGNED_OUT } from './api';
+import { useTvHomeBack } from './nativeTv';
 import { Login } from './RemoteApp';
 import { browserLibrary } from './libraryClient';
 import { consumeBack, useBackToClose } from './backStack';
@@ -33,6 +34,7 @@ export default function Standalone() {
     play(undefined);
     fail('');
   };
+  useTvHomeBack(!!who && !target && !title, leave);
   useBackToClose(!!target, () => play(undefined));
   useEffect(() => {
     const back = () => consumeBack();
@@ -52,7 +54,7 @@ export default function Standalone() {
     let live = true;
     void api<RemoteLibrary>('/library' + qs(auth))
       .then((data) => {
-        if (live) show(data);
+        if (live) { fail(''); show(data); }
       })
       .catch((e) => {
         if (live) fail(errorMessage(e));
@@ -61,7 +63,7 @@ export default function Standalone() {
       live = false;
     };
   }, [who, revision, !!target]);
-  if (!signed) return <Login standalone onDone={() => login(true)} />;
+  if (!signed) return <Login standalone onDone={() => { fail(''); login(true); }} />;
   if (!who || !client) return <Profiles onPick={pick} onAuthError={(e) => fail(errorMessage(e))} />;
   if (target) return <RemotePlayer who={who} target={target} onPlay={play} onExit={() => play(undefined)} />;
   const open = (item: string) =>

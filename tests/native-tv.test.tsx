@@ -1,0 +1,67 @@
+import { useState } from 'react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import TvDigits from '../src/remote/TvDigits';
+import { prepareTvWindow, useTvHomeBack } from '../src/remote/nativeTv';
+import { installArrowNavigation } from '../src/remote/arrowNavigation';
+
+vi.hoisted(() => {
+  Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Android TV TruongFlixTV/1' });
+});
+let dispose: (() => void) | undefined;
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it('keeps numeric shortcuts and Backspace in the keypad and restores focus after a failed PIN', () => {
+  dispose = installArrowNavigation();
+  function Digits({busy}: {busy: boolean}) {
+    const [value, change] = useState('');
+    return <TvDigits length={4} disabled={busy} label="PIN" value={value} onChange={change} />;
+  }
+  const {rerender} = render(<Digits busy={false} />);
+  const first = screen.getByRole('button', {name:'1'});
+  expect(document.activeElement).toBe(first);
+  for (const key of ['2','5','8','Backspace']) fireEvent.keyDown(window, {key});
+  expect(screen.getByLabelText('2 of 4 digits')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', {name:'Clear'}));
+  expect(screen.getByLabelText('0 of 4 digits')).toBeTruthy();
+  rerender(<Digits busy />);
+  first.blur();
+  rerender(<Digits busy={false} />);
+  expect(document.activeElement).toBe(first);
+});
+
+it('passes a controller click once, pops one screen, and hands Back to the native host at sign-in', () => {
+  const pressed = vi.fn(), leave = vi.fn();
+  function Home() {
+    useTvHomeBack(true, leave);
+    return <><button onClick={pressed}>Watch</button><div hidden role="menu" /></>;
+  }
+  const send = (action: string, release = false) => window.dispatchEvent(new CustomEvent('tf-tv-input',
+    {cancelable:true, detail: { action, release, controller:true }}));
+  dispose = installArrowNavigation();
+  const {unmount}=render(<Home />);
+  expect(document.documentElement.dataset.tvReady).toBe('true');
+  const button = screen.getByText('Watch');
+  button.focus();
+  expect(send('accept')).toBe(false);
+  send('accept', true);
+  expect(pressed).toHaveBeenCalledOnce();
+  send('back');
+  expect(leave).toHaveBeenCalledOnce();
+  unmount();
+  render(<div data-tv-entry="login" />);
+  expect(send('back')).toBe(true);
+});
+
+it('pauses video and music together when a TV app leaves the foreground', () => {
+  prepareTvWindow();
+  const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
+  render(<><video /><audio /></>);
+  window.dispatchEvent(new Event('tf-tv-background'));
+  expect(pause).toHaveBeenCalledTimes(2);
+});

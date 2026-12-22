@@ -517,6 +517,7 @@ export async function startServer({
         url: '/stream/' + token + '/' + (direct ? 'file' : 'index.m3u8'),
         start,
         offset: direct ? 0 : start,
+        growing: !direct,
         duration,
         mode: direct ? 'direct' : 'hls',
         title: f.label,

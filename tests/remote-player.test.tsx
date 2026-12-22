@@ -263,3 +263,49 @@ it.each([0,1])('prepares the next episode and respects the unattended limit of %
     expect(onPlay).toHaveBeenCalledExactlyOnceWith({...next,type:'episode',resume:-1,streak:1,sourceQuality:'4K'});
   }
 });
+
+it('skips decoder preroll and saves the exact resumed frame on a TV background event', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
+    token: 'resumed', url: '/episode.mp4', offset: 0, duration: 140, title: 'Orbit', start: 65.5,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'episode', id: 9, label: 'Orbit', resume: 65.5 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.getAttribute('src')).toBe('/episode.mp4'));
+  video.currentTime = 0.004;
+  fireEvent.timeUpdate(video);
+  window.dispatchEvent(new Event('tf-tv-background'));
+  expect(api).not.toHaveBeenCalledWith('/progress', expect.objectContaining({ body: expect.objectContaining({token:'resumed'}) }));
+  fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(65.5);
+  fireEvent.seeked(video);
+  window.dispatchEvent(new Event('tf-tv-background'));
+  expect(api).toHaveBeenCalledWith('/progress', expect.objectContaining({
+    keepalive: true, body: expect.objectContaining({ time: 65.5, token:'resumed' }),
+  }));
+});
+
+it('reopens an event playlist when rewinding past the first encoded segment', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
+    token: 'event', url: '/episode.m3u8', growing: true, offset: 65.5, duration: 140, title: 'Orbit', start: 65.5,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type:'episode', id:9, label:'Orbit', resume:65.5 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.getAttribute('src')).toContain('/episode.m3u8'));
+  fireEvent.keyDown(document.body, {key:'j'});
+  await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/play',expect.objectContaining({
+    body: expect.objectContaining({ start: 55.5, prevToken: 'event' }),
+  })));
+  expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
+});

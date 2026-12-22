@@ -38,6 +38,7 @@ import { errorMessage } from '../lib/errors';
 import { isPlayerShortcut, playerControlTitles } from '../components/player/shortcuts';
 import { useIntroPrompt } from '../components/player/useIntroPrompt';
 import { AUDIO_KBPS, BITRATES, QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
+import { nativeTv, NATIVE_PAUSE } from './nativeTv';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
@@ -47,6 +48,12 @@ import { setVideoOwnsMediaSession } from '../music/player';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
 type Panel = 'queue' | 'tracks' | 'speed' | 'chapters' | 'quality' | null;
+// Some TV decoders briefly report a few milliseconds at the beginning
+// even though the requested resume frame is already on screen.
+function awaitingResume(want: number | null, current: number) {
+  return want != null && current < Math.min(1, want / 2);
+}
+
 const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
 
 const REPORT_MS = 10_000;
@@ -229,14 +236,14 @@ export default function RemotePlayer({
   }, [offline]);
 
   /** Points `<video>` at a stream URL (native HLS on Apple WebKit; hls.js elsewhere). */
-  const attach = useCallback((source: RemoteStream, startAt: number) => {
+  const attach = useCallback((source: RemoteStream, startAt: number, paused = false) => {
     const el = video.current;
     if (!el) return;
     const url = source.url;
     const seq = loadSeq.current;
     currentSource.current = source;
     attached.current = seq;
-    initialPosition.current = startAt > 0.5 ? startAt : null;
+    initialPosition.current = startAt > 0.1 ? startAt : null;
     setPreview(null);
     setBufferedEnd(0);
 
@@ -249,7 +256,7 @@ export default function RemotePlayer({
       let recoveredMedia = false;
       const ahead = bufferSeconds(source);
       const h = new Hls({
-        startPosition: startAt > 0.5 ? startAt : 0,
+        startPosition: startAt > 0.1 ? startAt : 0,
         maxBufferLength: ahead,
         maxMaxBufferLength: ahead,
         startFragPrefetch: true,
@@ -264,10 +271,20 @@ export default function RemotePlayer({
         },
       });
       hls.current = h;
+      if (paused) {
+        // An Android WebView waits for a seek or playback before replacing
+        // its placeholder with the first decoded frame of a new stream.
+        h.once(Hls.Events.FRAG_BUFFERED, () => {
+          if (hls.current === h && el.paused && !el.currentTime && el.buffered.length) {
+            el.currentTime = el.buffered.start(0) + 0.01;
+          }
+        });
+      }
       h.on(Hls.Events.MANIFEST_PARSED, () => {
         if (hls.current !== h) return;
         manifestReady = true;
         el.playbackRate = speedRef.current;
+        if (paused) return;
         void el.play().catch(reason => {
           if (hls.current !== h) return;
           setPaused(true);
@@ -295,9 +312,10 @@ export default function RemotePlayer({
       return;
     }
 
-    pendingSeek.current = startAt > 0.5 ? startAt : null;
-    el.src = isHls && startAt > 0.5 ? `${url}#t=${Math.floor(startAt)}` : url;
+    pendingSeek.current = startAt > 0.1 ? startAt : null;
+    el.src = isHls && startAt > 0.1 ? `${url}#t=${startAt}` : url;
     el.playbackRate = speedRef.current;
+    if (paused) { el.preload = 'auto'; return; }
     void el.play().catch((reason) => {
       if (attached.current !== seq) return;
       if (reason?.name === 'NotSupportedError') playbackFailed(true);
@@ -309,7 +327,7 @@ export default function RemotePlayer({
   }, [playbackFailed]);
 
   const loadStream = useCallback(
-    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string } = {}) => {
+    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string; paused?: boolean } = {}) => {
       const seq = ++loadSeq.current;
       cancelPreparation();
       loadBusy.current = seq;
@@ -369,7 +387,7 @@ export default function RemotePlayer({
           setStream(s);
           setOffset(s.offset);
           setTime(s.start - s.offset);
-          attach(s, Math.max(0, s.start - s.offset));
+          attach(s, Math.max(0, s.start - s.offset), opts.paused);
           return s;
         } catch (e) {
           if (pendingPlay.current?.operation === operation) cancelPreparation();
@@ -550,8 +568,18 @@ export default function RemotePlayer({
       cancelPreparation();
       if (!leaving.current) void reportRef.current(true);
     };
+    const disconnect = () => {
+      cancelPreparation();
+      void retireRef.current();
+    };
     window.addEventListener('pagehide', save);
-    return () => window.removeEventListener('pagehide', save);
+    window.addEventListener(NATIVE_PAUSE, save);
+    window.addEventListener('tf-tv-disconnect', disconnect);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      window.removeEventListener(NATIVE_PAUSE, save);
+      window.removeEventListener('tf-tv-disconnect', disconnect);
+    };
   }, [cancelPreparation]);
 
   // Release any active stream on unmount.
@@ -580,7 +608,7 @@ export default function RemotePlayer({
       const totalWatched = viewing.total;
       const seconds = totalWatched - viewing.acknowledged;
       // On the way out the video element may already be gone: the last known place is used then.
-      if (initialPosition.current != null && !video.current?.currentTime) return;
+      if (awaitingResume(initialPosition.current, video.current?.currentTime ?? 0)) return;
       const position = video.current ? offset + video.current.currentTime : lastPos.current;
       if (position == null) return;
       const inCredits = advancing && stream.segments.some((segment) => segment.kind === 'credits' && position >= segment.start);
@@ -655,9 +683,14 @@ export default function RemotePlayer({
   }, []);
 
   const exit = useCallback(() => {
-    void retire();
+    const done = retire();
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    onExit();
+    if (nativeTv) {
+      // A TV returns directly into Continue Watching. Give the server a
+      // chance to commit the final position even on a slower home network.
+      void Promise.race([done, new Promise(resolve => setTimeout(resolve, 750))])
+        .then(() => { if (mounted.current) onExit(); });
+    } else onExit();
   }, [retire, onExit]);
 
   const exitRef = useRef(exit);
@@ -666,15 +699,28 @@ export default function RemotePlayer({
   const seekTo = useCallback(
     (t: number) => {
       const el = video.current;
-      if (!el || !stream) return;
+      if (!el || !stream || leaving.current) return;
       const clamped = Math.max(0, Math.min(Math.max(0, duration - 0.5), t));
       setEnded(false);
+      // A growing EVENT playlist can't seek before its first segment or
+      // past what FFmpeg has produced. Reopen at that point instead of
+      // silently clamping the playhead to the edge of the current window.
+      const end = el.seekable.length ? el.seekable.end(el.seekable.length - 1) : el.duration;
+      if (clamped < offset || (stream.growing && (!Number.isFinite(end) || clamped > offset + end))) {
+        const paused = el.paused;
+        const prevToken = streamToken.current ?? undefined;
+        streamToken.current = null;
+        const choice = choiceRef.current;
+        setTime(clamped - offset);
+        void loadStream({ start: clamped, prevToken, paused, aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle });
+        return;
+      }
       initialPosition.current = null;
       if (pendingSeek.current != null) pendingSeek.current = Math.max(0, clamped - offset);
       setTime(clamped - offset);
       el.currentTime = Math.max(0, clamped - offset);
     },
-    [duration, offset, stream],
+    [duration, offset, stream, loadStream],
   );
 
   const seekRef = useRef(seekTo);
@@ -1018,14 +1064,14 @@ export default function RemotePlayer({
           if (pendingSeek.current != null) {
             const want = pendingSeek.current;
             pendingSeek.current = null;
-            if (Math.abs(el.currentTime - want) > 1.5) el.currentTime = want;
+            if (Math.abs(el.currentTime - want) > 0.1) el.currentTime = want;
           }
         }}
         onTimeUpdate={(e) => {
           if (attached.current !== loadSeq.current) return;
           const el = e.currentTarget;
           const t = el.currentTime;
-          if (initialPosition.current != null && !t) return;
+          if (awaitingResume(initialPosition.current, t)) return;
           initialPosition.current = null;
           const dt = t - watched.current.last;
           if (dt > 0 && dt < 2.5 && !el.paused && !el.seeking) watched.current.total += dt / el.playbackRate;
@@ -1052,7 +1098,16 @@ export default function RemotePlayer({
         }}
         onCanPlay={() => { if (attached.current != null) setLoading(false); }}
         onSeeking={() => { if (attached.current != null) setLoading(true); }}
-        onSeeked={() => { if (attached.current != null) setLoading(false); }}
+        onSeeked={(e) => {
+          if (attached.current !== loadSeq.current) return;
+          const t = e.currentTarget.currentTime;
+          if (!awaitingResume(initialPosition.current, t)) {
+            initialPosition.current = null;
+            lastPos.current = offset + t;
+            setTime(t);
+          }
+          setLoading(false);
+        }}
         onPause={() => {
           if (attached.current !== loadSeq.current) return;
           setPaused(true);
