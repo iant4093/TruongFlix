@@ -22,6 +22,8 @@ setInterval(() => {
   const video = document.querySelector('video');
   const sample = {
     ready: document.documentElement.dataset.tvReady,
+    digits: document.querySelector('[data-tv-digits] output')?.getAttribute('aria-label'),
+    foreground: !document.hidden,
     focus: (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0, 50),
     profile: !!document.querySelector('[data-tv-entry=profiles]'),
     library: !!document.querySelector('[data-tv-card]'),
@@ -93,7 +95,15 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await key(66);
   await until('TV keypad', () => sample.ready && sample.focus === '1');
   // 385274 on the on-screen number grid, with only D-pad and Select.
-  await key(22, 22, 23, 20, 20, 21, 23, 19, 23, 19, 23, 20, 20, 21, 23, 19, 23);
+  const keypad = [
+    [22, 22], [20, 20, 21], [19], [19], [20, 20, 21], [19],
+  ];
+  for (const [index, directions] of keypad.entries()) {
+    await key(...directions);
+    await until('keypad focus ' + (index + 1), () => sample.foreground && sample.focus === '385274'[index]);
+    await key(23);
+    await until('digit ' + (index + 1), () => sample.digits === (index + 1) + ' of 6 digits');
+  }
   await until('Continue', () => sample.focus === 'Continue');
   await key(23);
   await until('profile', () => sample.profile && sample.focus.includes('Home'));

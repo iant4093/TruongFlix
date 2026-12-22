@@ -35,6 +35,8 @@ adb shell input keyevent 82
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
+# Finish the first post-boot launcher startup before testing foreground input.
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME
 sleep 5
 if ! node --test tv/tests/android.test.mjs; then
   adb shell 'head -5 /proc/meminfo' || true
