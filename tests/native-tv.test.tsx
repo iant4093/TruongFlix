@@ -60,8 +60,23 @@ it('passes a controller click once, pops one screen, and hands Back to the nativ
 
 it('pauses video and music together when a TV app leaves the foreground', () => {
   prepareTvWindow();
+  expect(document.documentElement.classList.contains('tf-vega-tv')).toBe(false);
   const pause=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
   render(<><video /><audio /></>);
   window.dispatchEvent(new Event('tf-tv-background'));
   expect(pause).toHaveBeenCalledTimes(2);
+});
+
+it('marks the Vega WebView before rendering the catalog', async () => {
+  const android = navigator.userAgent;
+  Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (VegaTV/2; Fire TV) TruongFlixTV/1' });
+  try {
+    vi.resetModules();
+    const vega = await import('../src/remote/nativeTv');
+    vega.prepareTvWindow();
+    expect(document.documentElement.matches('.tf-native-tv.tf-vega-tv')).toBe(true);
+  } finally {
+    Object.defineProperty(navigator, 'userAgent', { value: android });
+    document.documentElement.classList.remove('tf-vega-tv');
+  }
 });

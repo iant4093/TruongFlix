@@ -33,6 +33,7 @@ export function useTvHomeBack(home: boolean, leave: () => void) {
 export function prepareTvWindow() {
   if (!nativeTv) return;
   document.documentElement.classList.add('tf-native-tv');
+  if (vegaTv) document.documentElement.classList.add('tf-vega-tv');
   document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1280, viewport-fit=cover');
   window.addEventListener(NATIVE_PAUSE, () => {
     for (const player of document.querySelectorAll<HTMLMediaElement>('audio,video')) player.pause();

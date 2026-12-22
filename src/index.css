@@ -237,6 +237,9 @@ html.nf-scroll-locked [data-music-bar] { right: var(--nf-scroll-gap, 0px); }
 html.tv-mode {
   font-size: 112.5%;
 }
+/* On Vega OS a blurred layer (including a drop-shadow) can stall the entire
+   WebView while focus and audio keep moving. Text and box shadows still work. */
+html.tf-vega-tv * { filter: none !important; }
 html.tv-cursor-hidden,
 html.tv-cursor-hidden * {
   cursor: none !important;

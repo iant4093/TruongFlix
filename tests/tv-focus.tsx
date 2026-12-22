@@ -41,7 +41,7 @@ const arrow = (key: string) => document.activeElement!.dispatchEvent(
 );
 
 try {
-  const title = { title: 'Featured', kind: 'movie' as const, id: 0, year: null, poster: null, backdrop: null, overview: '', voteAverage: 0 };
+  const title = { title: 'Featured', kind: 'movie' as const, id: 0, year: null, poster: null, backdrop: null, overview: 'Featured on TV', voteAverage: 0 };
   for (const web of [true, false]) {
     const dispose = web ? installArrowNavigation() : null;
     flushSync(() => root.render(<>
@@ -55,6 +55,14 @@ try {
         <button>First title</button>
       </div>
     </>));
+    if (web) {
+      const description = document.querySelector('.nf-billboard-overview')!;
+      const filter = getComputedStyle(description).filter;
+      document.documentElement.classList.add('tf-vega-tv');
+      if (getComputedStyle(description).filter !== 'none') throw Error('Vega billboard still uses a filter');
+      document.documentElement.classList.remove('tf-vega-tv');
+      if (filter === 'none' || getComputedStyle(description).filter !== filter) throw Error('Lost web billboard shadow');
+    }
     const preview = document.querySelector<HTMLButtonElement>('.nf-btn-info')!;
     const discover = document.querySelector<HTMLButtonElement>('[data-browse-tab]')!;
     // More Info is still on screen. The usual nearest-edge scroll would
