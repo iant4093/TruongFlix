@@ -1,5 +1,6 @@
 import {playbackDetails} from './mediainfo';
 import { permitsVideo,filterVideoLibrary } from '../lib/videoAccess';
+import { collectionRows } from '../lib/library';
 import { libraryClient } from './library';
 import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
@@ -1412,6 +1413,11 @@ export async function route(caller: Caller, method: string, path: string, query:
     if(method==='POST'&&path==='/shelves/files')return client.files!(String(body.item),body.height as 480|720|undefined);
     if (method === 'GET' && path === '/shelves') return client.read(query.since ?? '');
     if (method === 'GET' && path === '/shelves/index') return client.index();
+    if (method === 'GET' && path === '/shelves/collections') {
+      const [catalog, prefs, index] = await Promise.all([library(auth()), client.read(''), client.index()]);
+      auth();
+      return collectionRows(catalog.all, prefs, index);
+    }
     if (method === 'GET' && path === '/shelves/artwork') return client.artwork(query.item);
     if (method === 'POST' && path === '/shelves/change')
       return client.save(body.change as import('../lib/library').Mutation);

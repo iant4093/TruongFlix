@@ -1,0 +1,14 @@
+{
+  "name": "truongflix-tv-checks",
+  "private": true,
+  "scripts": {
+    "check": "cd ../roku && bsc --no-project --create-package false --copy-to-staging false",
+    "test": "npm run check && node --test roku.test.mjs"
+  },
+  "devDependencies": {
+    "brighterscript": "0.73.10",
+    "brs-engine": "2.7.3",
+    "brs-scenegraph": "0.7.3",
+    "playwright-core": "1.66.1"
+  }
+}

@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+import { startServer } from '../../server/server.mjs';
+
+// Run the exact channel ZIP through the SceneGraph simulator. Relative URLs
+// keep the player, the server and the worker on one isolated test origin.
+const harness = `<!doctype html><body>
+<video id="player"></video><canvas id="display" width="1280" height="720"></canvas><div id="stats"></div>
+<script src="/brs.api.js"></script><script>
+(async () => {
+  const extensions = new Map([[brs.SupportedExtension.SceneGraph, './brs-sg.js']]);
+  await brs.initialize({displayMode:'720p', extensions}, {debugToConsole:true});
+  brs.subscribe('tests', (event, data) => {
+    if (event === 'started') window.started = true;
+    if (['error','exception','closed'].includes(event)) console.error(event, JSON.stringify(data));
+  });
+  brs.execute('TruongFlix.zip', await (await fetch('/app.zip')).arrayBuffer());
+  brs.redraw(false,1280,720);
+})();
+</script>`;
+
+test('Roku remote signs in, filters shows, resumes an episode and saves before releasing playback', { timeout: 120_000 }, async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'tf-roku-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const zip = process.env.ROKU_PACKAGE ? resolve(process.env.ROKU_PACKAGE) : join(tmp, 'channel.zip');
+  if (!process.env.ROKU_PACKAGE)
+    execFileSync('zip', ['-q', '-r', zip, 'manifest', 'components', 'source', 'images'], { cwd: '../roku' });
+  const media = join(tmp, 'media');
+  const data = join(tmp, 'data');
+  await mkdir(media);
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=12',
+    '-t', '90', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-g', '120',
+    '-movflags', '+faststart', join(media, 'Orbit S01E01.mp4')], { timeout: 20000 });
+  await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Aurora.mp4'));
+  const profiles = [{ name: 'Guest' }, { name: 'Home', pin: '7531' }];
+  const code = '385274';
+  const server = await startServer({ code, profiles, port: 0, media, data });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const db = new DatabaseSync(join(data, 'server.sqlite'));
+  t.after(() => db.close());
+  const { id } = db.prepare("SELECT id FROM files WHERE path='Orbit S01E01.mp4'").get();
+  db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, id, 43.5, 90, Date.now());
+  const prefs = {
+    revision: '1', settings: { hidden: [], order: [], pins: [] }, people: [], art: {},
+    lists: [{ id: 1, name: 'Movie night', members: [], rule: { filter: {kind:'movie'}, sort: 'Title', desc: false } }],
+  };
+  db.prepare('INSERT INTO preferences VALUES(?,?)').run(2, JSON.stringify(prefs));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const files = new Map([
+    ['/', ['text/html', Buffer.from(harness)]],
+    ['/app.zip', ['application/zip', await readFile(zip)]],
+    ['/brs.api.js', ['text/javascript', await readFile('node_modules/brs-engine/lib/brs.api.js')]],
+    ['/brs.worker.js', ['text/javascript', await readFile('node_modules/brs-engine/lib/brs.worker.js')]],
+    ['/brs-sg.js', ['text/javascript', await readFile('node_modules/brs-scenegraph/lib/brs-sg.js')]],
+    ['/assets/common.zip', ['application/zip', await readFile('node_modules/brs-scenegraph/assets/common.zip')]],
+  ]);
+  const calls = [];
+  const [handle] = server.listeners('request');
+  server.removeListener('request', handle);
+  server.on('request', (req, res) => {
+    const url = new URL(req.url, origin);
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    const asset = files.get(url.pathname);
+    if (asset) {
+      res.setHeader('Content-Type', asset[0]);
+      return res.end(asset[1]);
+    }
+    if (url.pathname.startsWith('/api/')) {
+      res.on('finish', () => calls.push({ path: url.pathname, item: url.searchParams.get('item'), status: res.statusCode }));
+    }
+    handle(req, res);
+  });
+
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text());
+  });
+  await page.goto(origin);
+  page.setDefaultTimeout(10000);
+  await page.waitForFunction(() => window.started, undefined, { timeout: 25000 });
+  await delay(1100);
+
+  async function press(...keys) {
+    for (const key of keys) {
+      await page.evaluate(k => brs.sendKeyPress(k, 70), key);
+      await delay(220);
+    }
+  }
+  async function type(value) {
+    await press('select', 'up', ...[...value].map(c => 'lit_' + c), 'down', 'down', 'down', 'down', 'select');
+    await delay(500);
+  }
+  async function response(path, status = 200) {
+    for (let i = 0; i < 80 && !calls.some(call => call.path === path); i++) await delay(100);
+    const found = calls.find(call => call.path === path);
+    assert.equal(found?.status, status, JSON.stringify({ path, calls, errors }));
+    await delay(450);
+    return found;
+  }
+
+  await type(origin.slice(7));
+  await type(code);
+  await response('/api/profiles');
+  await press('down');
+  await type('0000');
+  await response('/api/unlock', 403);
+  assert.equal(calls.some(c => c.path === '/api/library'), false);
+  await type(profiles[1].pin);
+  await response('/api/library');
+  await press('up', 'right', 'right', 'select');
+  await delay(450);
+  await press('select');
+  assert.match((await response('/api/title')).item, /^tv-/);
+  await press('select');
+  await response('/api/play');
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return video.currentTime > 46 && !video.paused && video.videoWidth > 0;
+  }, undefined, { timeout: 16000 });
+  const video = page.locator('video');
+  await press('select');
+  await page.waitForFunction(() => document.querySelector('video').paused);
+  const time = await video.evaluate(el => el.currentTime);
+  await press('right');
+  await page.waitForFunction(start => {
+    const el = document.querySelector('video');
+    return el.paused && Math.abs(el.currentTime - start - 10) < 2;
+  }, time, { timeout: 8000 });
+  await delay(600);
+  assert.equal(await video.evaluate(el => el.paused), true);
+  await press('select');
+  await page.waitForFunction(() => !document.querySelector('video').paused);
+  await press('down');
+  await page.waitForFunction(() => document.querySelector('video').paused);
+  await press('back');
+  await page.waitForFunction(() => !document.querySelector('video').paused);
+  await press('back');
+  await response('/api/stop');
+  assert.deepEqual(calls.filter(c => ['/api/progress', '/api/stop'].includes(c.path)).slice(-2)
+    .map(c => [c.path, c.status]), [['/api/progress', 200], ['/api/stop', 200]]);
+  const saved = db.prepare('SELECT seconds FROM progress WHERE profile=2 AND id=?').get(id);
+  assert.ok(saved.seconds > 53 && saved.seconds < 80, JSON.stringify(saved));
+  await delay(750);
+  calls.length = 0;
+  await press('up', 'right', 'right', 'select');
+  await response('/api/shelves/collections');
+  await press('select');
+  await delay(500);
+  await press('select');
+  assert.match((await response('/api/title')).item, /^movie-/);
+  await press('back');
+  await delay(500);
+  calls.length = 0;
+  await press('up', 'right');
+  await type('orbit');
+  await press('select');
+  assert.match((await response('/api/title')).item, /^tv-/);
+  assert.deepEqual(errors, []);
+});

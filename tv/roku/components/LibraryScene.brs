@@ -3,224 +3,293 @@ sub init()
     m.top.backgroundColor = "0x141414ff"
     m.heading = m.top.findNode("heading")
     m.list = m.top.findNode("choices")
+    m.grid = m.top.findNode("posters")
+    m.tabs = m.top.findNode("tabs")
+    m.viewer = m.top.findNode("viewer")
+    m.underline = m.top.findNode("underline")
     m.status = m.top.findNode("status")
+    m.details = m.top.findNode("detail")
     m.player = m.top.findNode("player")
     m.timer = m.top.findNode("timer")
+    initControls()
     m.list.observeField("itemSelected", "choose")
+    m.grid.observeField("itemSelected", "openTitle")
+    m.grid.observeField("itemFocused", "highlight")
     m.player.observeField("state", "playerState")
+    m.player.observeField("position", "positionChanged")
     m.timer.observeField("fire", "heartbeat")
-    m.host = "http://"
+    m.host = ""
+    m.tab = 0
+    m.closing = ""
+    m.cancelled = false
     home()
+    request("server")
 end sub
 
 sub home()
     m.token = ""
+    m.profiles = []
+    m.status.text = "Use HTTPS or a trusted home network."
+    address = "Server address"
+    if m.host <> "" then address = m.host
+    rows("Connect to your server", [address, "Enter access code"], "home")
+    if m.host <> "" then m.list.jumpToItem = 1
+end sub
+
+sub viewers()
     m.key = ""
     m.query = ""
-    m.status.text = "Use HTTPS or a trusted home network."
-    rows("Connect to your server", ["Server address", "Enter access code"], "home")
+    m.collections = invalid
+    m.collectionIndex = 0
+    m.viewer.text = ""
+    m.search = ""
+    m.tab = 0
+    m.activeTab = 0
+    m.shelf = ""
+    m.index = 0
+    m.grid.content = invalid
+    m.top.findNode("artwork").uri = ""
+    m.library = invalid
+    m.titles = []
+    m.detail = invalid
+    m.active = invalid
+    m.status.text = ""
+    names = []
+    for each p in m.profiles
+        name = p.name
+        if p.locked then name += "    ·    PIN"
+        names.push(name)
+    end for
+    rows("Who’s watching?", names, "profiles")
 end sub
 
 sub rows(title as string, labels as object, stage as string)
-    m.heading.text = title
     m.stage = stage
-    list = CreateObject("roSGNode","ContentNode")
+    m.tabs.visible = false
+    m.underline.visible = false
+    m.grid.visible = false
+    m.list.visible = true
+    m.heading.visible = true
+    m.heading.text = title
+    m.details.visible = stage = "title"
+    if m.details.visible
+        m.heading.translation = [405,121]
+        m.heading.width = 790
+        m.list.translation = [405,346]
+        m.list.itemSize = [780,54]
+        m.list.numRows = 5
+    else
+        m.heading.translation = [72,132]
+        m.heading.width = 1100
+        m.list.translation = [72,210]
+        m.list.itemSize = [1100,61]
+        m.list.numRows = 6
+    end if
+    list = createObject("roSGNode", "ContentNode")
     for each label in labels
         node = list.createChild("ContentNode")
         node.title = label
     end for
     m.list.content = list
+    m.list.jumpToItem = 0
     m.list.setFocus(true)
-    if labels.count() = 0 then m.status.text = "No titles found."
 end sub
 
-sub keyboard(title as string, stepName as string)
-    dialog = CreateObject("roSGNode","KeyboardDialog")
-    m.input = stepName
+sub keyboard(title as string, action as string)
+    dialog = createObject("roSGNode", "KeyboardDialog")
+    m.input = action
     dialog.title = title
-    dialog.buttons = ["Continue","Cancel"]
-    if stepName = "host" then dialog.text = m.host
-    dialog.keyboard.textEditBox.secureMode = stepName <> "host"
-    dialog.observeField("buttonSelected","entered")
+    dialog.buttons = ["Continue", "Cancel"]
+    if action = "host" then dialog.text = m.host
+    if action = "search" then dialog.text = m.search
+    dialog.keyboard.textEditBox.secureMode = action = "code" or action = "pin"
+    dialog.observeField("buttonSelected", "entered")
     m.top.dialog = dialog
 end sub
 
+function addressFor(text as string) as string
+    value = lcase(text.trim())
+    if instr(1, value, "://") = 0 then value = "http://" + value
+    pattern = createObject("roRegex", "^https?://([a-z0-9.-]+|\[[a-f0-9:]+\])(:[0-9]{1,5})?/?$", "i")
+    if not pattern.isMatch(value) or len(value) > 300 then return ""
+    if right(value, 1) = "/" then value = left(value, len(value)-1)
+    return value
+end function
+
 sub entered()
     dialog = m.top.dialog
-    value = dialog.text
+    value = dialog.text.trim()
+    selected = dialog.buttonSelected
     dialog.close = true
-    if dialog.buttonSelected <> 0 then return
+    if selected <> 0 then return
     if m.input = "host"
-        if left(value,7) <> "http://" and left(value,8) <> "https://"
-            m.status.text = "Enter a full URL including the port."
+        url = addressFor(value)
+        if url = ""
+            m.status.text = "Enter a server address including its port, such as http://computer.local:8732."
             return
         end if
-        if right(value,1) = "/" then value = left(value,len(value)-1)
-        m.host = value
-        m.status.text = m.host
-        m.list.jumpToItem = 1
+        m.host = url
+        home()
+    else if m.input = "search"
+        m.search = value
+        m.activeTab = 5
+        if value = "" then m.activeTab = 0
+        m.tab = m.activeTab
+        m.index = 0
+        showLibrary()
+    else if value = ""
+        m.status.text = "Enter the code to continue."
     else if m.input = "code"
-        request("login",{code:value})
+        request("login", {code: value})
     else
-        request("unlock",{profile:m.profile,pin:value})
+        request("unlock", {profile: m.profile.id, pin: value})
     end if
 end sub
 
+' Only one request owns this scene at a time. The final player write waits
+' for the last heartbeat, then the server can release the stream.
 sub request(route as string, body = invalid as dynamic, query = "" as string)
-    task = CreateObject("roSGNode","Request")
+    if m.task <> invalid then return
+    task = createObject("roSGNode", "Request")
     task.route = route
     task.token = m.token
-    task.url = m.host + "/api/" + route + query
-    if body <> invalid then task.body = FormatJson(body)
-    if route = "stop"
-        m.stopping = task
-    else if route = "progress"
-        m.progress = task
-        task.observeField("reply","checkProgress")
-    else
-        m.status.text = "Loading…"
-        m.task = task
-        task.observeField("reply","received")
-    end if
+    task.host = m.host
+    task.query = query
+    if body <> invalid then task.body = formatJson(body)
+    if route <> "progress" and route <> "stop" and route <> "server" then m.status.text = "Loading…"
+    m.task = task
+    task.observeField("reply", "received")
     task.control = "RUN"
 end sub
 
 sub choose()
+    if m.task <> invalid then return
     i = m.list.itemSelected
     if m.stage = "home"
-        if i = 0
-            keyboard("Server address including port","host")
+        if i = 0 or m.host = ""
+            keyboard("Server address including port", "host")
         else
-            keyboard("Access code","code")
+            keyboard("Access code", "code")
         end if
     else if m.stage = "profiles"
-        p = m.profiles[i]
+        m.profile = m.profiles[i]
         m.key = ""
-        m.profile = p.id
-        if p.locked
-            keyboard("Profile PIN","pin")
+        if m.profile.locked
+            keyboard("Profile PIN", "pin")
         else
             loadLibrary()
         end if
-    else if m.stage = "library"
-        m.index = i
-        request("title",invalid,m.query+"&item="+m.titles[i].key)
-    else if m.stage = "title"
-        if i = 0
-            m.active = m.detail.play
+    else if m.stage = "shelves" or m.stage = "collections"
+        if m.stage = "collections"
+            m.collectionIndex = i
+            m.shelf = m.collections.groups[i].title
+            m.activeTab = 4
         else
-            episode = m.detail.episodes[i-1]
-            m.active = {type:"episode",id:episode.id,label:episode.title}
+            m.shelf = m.library.rows[i].title
+            m.activeTab = 3
         end if
-        request("play",{profile:m.profile,key:m.key,type:m.active.type,id:m.active.id,formats:["mp4:h264:aac"]})
+        m.tab = m.activeTab
+        m.index = 0
+        showLibrary()
+    else if m.stage = "title"
+        action = m.actions[i]
+        if action.kind = "list"
+            item = m.detail.item
+            id = val(item.key.tokenize("-")[1])
+            request("mylist", {profile: m.profile.id, key: m.key, kind: item.kind, id: id, value: not item.myList})
+        else if action.kind = "watched"
+            play = m.detail.play
+            request("watched", {profile: m.profile.id, key: m.key, generation: m.profile.generation, type: play.type, id: play.id, watched: not m.detail.item.watched})
+        else
+            playItem(action.target, action.startAt)
+        end if
     end if
 end sub
 
 sub loadLibrary()
-    m.query = "?profile="+m.profile.toStr()+"&key="+m.key
-    request("library",invalid,m.query)
+    m.query = "?profile=" + m.profile.id.toStr() + "&key=" + m.key
+    request("library", invalid, m.query)
 end sub
 
 sub received()
     r = m.task.reply
+    m.task = invalid
+    route = r.route
+    data = r.data
+    if route = "server"
+        if data <> invalid and data <> "" then m.host = addressFor(data)
+        home()
+        return
+    end if
+    if route = "progress" or route = "stop"
+        playerReply(r)
+        return
+    end if
+    if m.cancelled
+        m.cancelled = false
+        m.status.text = ""
+        if route = "play" and r.ok then request("stop", {token: data.token})
+        if m.stage = "library" then highlight()
+        return
+    end if
     if not r.ok
-        m.status.text = "Request failed. Check the server address, access code or profile PIN."
+        if r.status = 401 and route <> "login"
+            viewers()
+            home()
+            m.status.text = "Sign in again to reconnect."
+        else if r.status = 429
+            m.status.text = "Please wait a moment and try again."
+        else if route = "unlock"
+            m.status.text = "Could not unlock this profile. Check the PIN."
+        else if route = "login"
+            m.status.text = "Could not sign in. Check the server address and access code."
+        else
+            if route = "play" and not m.list.hasFocus() then showLibrary()
+            m.status.text = "Could not open this item. Check the server and try again."
+        end if
         return
     end if
     m.status.text = ""
-    data = r.data
-    if r.route = "login"
+    if route = "login"
         m.token = data.token
         request("profiles")
-    else if r.route = "profiles"
+    else if route = "profiles"
         m.profiles = data
         viewers()
-    else if r.route = "unlock"
+    else if route = "unlock"
         m.key = data.key
         loadLibrary()
-    else if r.route = "library"
-        m.titles = data.all
-        library()
-    else if r.route = "title"
+    else if route = "library"
+        m.library = data
+        m.viewer.text = m.profile.name
+        showLibrary()
+    else if route = "shelves/collections"
+        m.collections = data
+        openShelves(true)
+    else if route = "title"
         m.detail = data
-        if data.play = invalid
-            m.status.text = "No playable file."
-            return
+        showTitle()
+    else if route = "mylist" or route = "watched"
+        loadLibrary()
+    else if route = "play"
+        beginVideo(data)
+    end if
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if not press then return false
+    if m.player.visible then return videoKey(key)
+    if m.task <> invalid
+        if key = "back" and m.task.route <> "server" and m.closing = ""
+            m.cancelled = true
+            m.status.text = "Returning…"
         end if
-        labels = ["Play    "+data.play.label]
-        for each episode in data.episodes
-            labels.push("S"+episode.season.toStr()+" E"+episode.episode.toStr()+"    "+episode.title)
-        end for
-        rows(data.item.title,labels,"title")
-    else if r.route = "play"
-        m.stream = data
-        content = CreateObject("roSGNode","ContentNode")
-        content.title = data.title
-        content.url = m.host + data.url
-        content.streamFormat = "mp4"
-        if data.mode = "hls" then content.streamFormat = "hls"
-        content.playStart = data.start - data.offset
-        m.player.content = content
-        m.player.visible = true
-        m.player.setFocus(true)
-        m.player.control = "play"
-        m.timer.control = "start"
+        return true
     end if
-end sub
-
-sub viewers()
-    labels = []
-    for each p in m.profiles
-        labels.push(p.name)
-    end for
-    rows("Who’s watching?",labels,"profiles")
-end sub
-
-sub library()
-    labels = []
-    for each title in m.titles
-        labels.push(title.title)
-    end for
-    rows("Library",labels,"library")
-end sub
-
-sub heartbeat()
-    if not m.player.visible then return
-    seconds = 0
-    if m.player.state = "playing" then seconds = 8
-    request("progress",{profile:m.profile,key:m.key,type:m.active.type,id:m.active.id,token:m.stream.token,time:m.player.position+m.stream.offset,duration:m.player.duration+m.stream.offset,watched:seconds})
-end sub
-
-sub checkProgress()
-    r = m.progress.reply
-    if not r.ok
-        stopVideo()
-    else if r.data.blocked <> invalid
-        stopVideo()
-    end if
-end sub
-
-sub stopVideo()
-    if not m.player.visible then return
-    m.timer.control = "stop"
-    heartbeat()
-    m.player.visible = false
-    m.player.control = "stop"
-    request("stop",{token:m.stream.token})
-    m.list.setFocus(true)
-end sub
-
-sub playerState()
-    if m.player.state = "error" or m.player.state = "finished" then stopVideo()
-end sub
-
-function onKeyEvent(key as string,press as boolean) as boolean
-    if key <> "back" or not press then return false
-    if m.player.visible
-        stopVideo()
-    else if m.stage = "title"
-        library()
-        m.list.jumpToItem = m.index
+    if m.stage = "library" and libraryKey(key) then return true
+    if key <> "back" then return false
+    if m.stage = "title" or m.stage = "shelves" or m.stage = "collections"
+        showLibrary()
     else if m.stage = "library"
         viewers()
     else if m.stage = "profiles"

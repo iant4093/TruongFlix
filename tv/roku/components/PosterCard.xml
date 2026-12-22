@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="PosterCard" extends="Group">
+  <interface>
+    <field id="itemContent" type="node" onChange="paintCard" />
+    <field id="itemHasFocus" type="boolean" onChange="paintFocus"/>
+    <field id="gridHasFocus" type="boolean" onChange="paintFocus"/>
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/PosterCard.brs"/>
+  <children>
+    <Rectangle id="outline" width="152" height="222" visible="false" color="0xffffffff"/>
+    <Group translation="[4,4]">
+      <Rectangle width="144" height="214" color="0x262626ff"/>
+      <Label id="type" translation="[10,12]" width="124" height="28" font="font:SmallSystemFont" color="0xbbbbbbff"/>
+      <Label id="name" translation="[10,53]" width="124" height="144" maxLines="4" wrap="true" font="font:SmallBoldSystemFont"/>
+      <Poster id="image" width="144" height="214" loadWidth="144" loadHeight="214" loadDisplayMode="scaleToZoom" />
+      <Rectangle id="track" translation="[0,208]" width="144" height="6" color="0x555555ff" visible="false"/>
+      <Rectangle id="elapsed" translation="[0,208]" width="0" height="6" color="0xe50914ff"/>
+    </Group>
+  </children>
+</component>

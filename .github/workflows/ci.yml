@@ -92,6 +92,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tv/tests/package-lock.json
       - name: Build and exercise the Linux image
         run: |
           docker build -f server/Dockerfile -t truongflix:ci .
@@ -104,10 +109,22 @@ jobs:
           mkdir -p packages standalone
           docker cp "$server:/app/dist" standalone/
           docker cp "$server:/app/server" standalone/
+          docker cp "$server:/app/src" standalone/
           cp server/README.md standalone/
           tar -czf packages/TruongFlix-Server.tar.gz -C standalone .
           (cd tv/roku && zip -q -r ../../packages/TruongFlix-Roku.zip manifest components source images)
           unzip -t packages/TruongFlix-Roku.zip
+      - name: Exercise the packaged Roku channel with a remote
+        working-directory: tv/tests
+        env:
+          ROKU_PACKAGE: ../../packages/TruongFlix-Roku.zip
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          npm ci --ignore-scripts
+          npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-server

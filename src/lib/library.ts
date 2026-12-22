@@ -230,6 +230,68 @@ export function members(list: List, items: Entry[], index = indexEntries(items))
   if (list.rule) return results(items, list.rule);
   return list.members.flatMap((k) => index.get(k) ?? []);
 }
+export type Group = {
+  key: string;
+  name: string;
+  items: Entry[];
+  list?: List;
+  franchise?: Franchise;
+  missing?: CollectionPart[];
+  art?: string | null;
+};
+export function groupsFor(items: Entry[], lists: List[], franchises: Franchise[], clips: Entry[] = []) {
+  const index = indexEntries([...items, ...clips]);
+  const groups: Group[] = lists.map((list) => {
+    const contents = members(list, items, index);
+    return {
+      key: 'list-' + list.id,
+      name: list.name,
+      items: contents,
+      list,
+      art: index.get(list.cover ?? '')?.backdrop ?? index.get(list.cover ?? '')?.poster,
+    };
+  });
+  const series = new Map<number, Entry[]>();
+  const meta = new Map(franchises.map((f) => [f.id, f]));
+  for (const item of items) {
+    const id = item.facts?.collection;
+    if (!id) continue;
+    if (!series.has(id)) series.set(id, []);
+    series.get(id)!.push(item);
+  }
+  for (const [id, owned] of series) {
+    const franchise = meta.get(id) ?? { id, name: owned[0].facts?.franchise ?? 'Collection', parts: [] };
+    const order = new Map(franchise.parts.map((p, n) => [p.tmdb_id, n]));
+    const titleIds = new Set(owned.map((i) => i.tmdbId));
+    owned.sort(
+      (a, b) =>
+        (order.get(a.tmdbId ?? 0) ?? Infinity) - (order.get(b.tmdbId ?? 0) ?? Infinity) || (a.year ?? 0) - (b.year ?? 0)
+    );
+    groups.push({
+      key: 'series-' + id,
+      name: franchise.name,
+      items: owned,
+      franchise,
+      art: franchise.art,
+      missing: franchise.parts.filter((p) => !titleIds.has(p.tmdb_id)),
+    });
+  }
+  return groups;
+}
+/** Native grids resolve these keys against the signed-in profile's own
+ * library. Keep large artwork and file facts out of each repeated row. */
+export function collectionRows(items: Entry[], preferences: Preferences | null,
+  index: { facts: Record<string, Facts>; franchises: Franchise[] }) {
+  const entries = items.map(item => ({ ...item, facts: index.facts[identity(item)] }));
+  const clips = preferences?.clips ?? [];
+  const groups = groupsFor(entries, preferences?.lists ?? [], index.franchises, clips);
+  return {
+    groups: groups.map(({name, items}) => ({ title: name, keys: items.map(item => item.key) })),
+    clips: clips.map(({key, title, episodeRef, poster, backdrop, year, progress}) =>
+      ({key, title, episodeRef, poster, backdrop, year, progress, kind: 'tv'})),
+  };
+}
+
 export function shuffled<T>(items: T[]) {
   const copy = items.slice();
   for (let i = copy.length - 1; i > 0; --i) {

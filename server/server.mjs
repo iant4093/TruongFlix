@@ -352,22 +352,21 @@ export async function startServer({
               })),
       });
     }
-    if (path === '/api/shelves/index') {
-      return send(res, {
-        facts: Object.fromEntries(
-          titles.map((t) => [
-            t.key,
-            {
-              added: t.current.added,
-              last: t.lastWatchedAt,
-              bytes: t.files.reduce((n, f) => n + f.bytes, 0),
-              library: [t.current.relative.includes(sep) ? t.current.relative.split(sep)[0] : 'Media'],
-            },
-          ])
-        ),
-        franchises: [],
-      });
-    }
+    const libraryIndex = () => ({
+      facts: Object.fromEntries(
+        titles.map((t) => [
+          t.key,
+          {
+            added: t.current.added,
+            last: t.lastWatchedAt,
+            bytes: t.files.reduce((n, f) => n + f.bytes, 0),
+            library: [t.current.relative.includes(sep) ? t.current.relative.split(sep)[0] : 'Media'],
+          },
+        ])
+      ),
+      franchises: [],
+    });
+    if (path === '/api/shelves/index') return send(res, libraryIndex());
     const episodeKeys = new Map(
       titles.filter((t) => t.kind === 'tv').flatMap((t) => t.files.map((f) => ['episode-' + f.id, { t, f }]))
     );
@@ -394,9 +393,9 @@ export async function startServer({
         }
       return send(res, r.first || r.episodes === 'one' ? tracks.slice(0, 1) : tracks);
     }
-    if (path === '/api/shelves' || path === '/api/shelves/change') {
+    if (path === '/api/shelves' || path === '/api/shelves/change' || path === '/api/shelves/collections') {
       const prefs = readPrefs(profile);
-      const c = body.change;
+      const c = path === '/api/shelves/collections' ? undefined : body.change;
       if (c) {
         if (c.action === 'save') {
           const l = c.list;
@@ -423,6 +422,10 @@ export async function startServer({
       prefs.clips = [...episodeKeys]
         .filter(([k]) => members.has(k))
         .map(([key, { t, f }]) => ({ ...lite(t), key, episodeRef: f.id, title: f.label }));
+      if (path === '/api/shelves/collections') {
+        const { collectionRows } = await import('../src/lib/library.ts');
+        return send(res, collectionRows(titles.map(lite), prefs, libraryIndex()));
+      }
       return send(res, prefs.revision === q.since ? null : prefs);
     }
     if (path === '/api/play/next') return send(res, {});

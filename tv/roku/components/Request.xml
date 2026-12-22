@@ -1,10 +1,11 @@
 <component name="Request" extends="Task">
- <interface>
-  <field id="url" type="string" />
-  <field id="token" type="string" />
-  <field id="body" type="string" />
-  <field id="route" type="string" />
-  <field id="reply" type="assocarray" alwaysNotify="true" />
- </interface>
- <script type="text/brightscript" uri="pkg:/components/Request.brs" />
+  <interface>
+    <field id="host" type="string" />
+    <field id="token" type="string" />
+    <field id="body" type="string" />
+    <field id="route" type="string" />
+    <field id="query" type="string" />
+    <field id="reply" type="assocarray" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/Request.brs" />
 </component>

@@ -34,4 +34,7 @@ jobs:
       - name: npm advisories (shipped packages)
         if: ${{ !cancelled() }}
         working-directory: .
-        run: npm audit --omit=dev --audit-level=high
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm audit --prefix tv/vega --audit-level=high
+          npm audit --prefix tv/tests --audit-level=high

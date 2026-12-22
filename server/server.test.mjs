@@ -46,6 +46,12 @@ test('Server enforces folder grants on direct IDs and streams, supports ranges a
   assert.equal(kids.all.length, 1);
   const title = await (await api('title?profile=1&item=' + kids.all[0].key)).json();
   assert.equal(title.episodes.length, 2);
+  const list = { name: 'Weekend', members: [hidden, kids.all[0].key, 'episode-' + title.episodes[0].id], version: 0 };
+  await api('shelves/change', { profile: 1, change: { action: 'save', list } });
+  assert.equal((await api('shelves/collections?profile=2')).status, 403);
+  const rows = await (await api('shelves/collections?profile=1')).json();
+  assert.deepEqual(rows.groups, [{ title: 'Weekend', keys: list.members.slice(1) }]);
+  assert.equal(rows.clips[0].episodeRef, title.episodes[0].id);
   const data = { ...title.play, profile: 1 };
   const stream = await (await api('play', data)).json();
   assert.equal(stream.next.id, title.episodes[1].id);

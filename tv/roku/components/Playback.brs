@@ -1,0 +1,166 @@
+sub playItem(target as object, startAt = invalid as dynamic, convert = false as boolean, choice = invalid as dynamic)
+    m.active = target
+    body = {
+        profile: m.profile.id
+        key: m.key
+        type: target.type
+        id: target.id
+        formats: ["mp4:h264:aac"]
+        forceConversion: convert
+    }
+    if choice <> invalid then body.append(choice)
+    if startAt <> invalid then body.start = startAt
+    request("play", body)
+end sub
+
+sub beginVideo(data as object)
+    m.stream = data
+    m.closing = ""
+    m.pending = invalid
+    m.resumeAt = data.start - data.offset
+    m.seekSent = false
+    m.pauseAt = invalid
+    m.played = 0
+    m.clock = invalid
+    m.last = data.start
+    content = createObject("roSGNode", "ContentNode")
+    content.title = data.title
+    content.url = m.host + data.url
+    content.streamFormat = "mp4"
+    if data.mode = "hls" then content.streamFormat = "hls"
+    content.playStart = int(m.resumeAt)
+    m.player.content = content
+    m.player.visible = true
+    m.top.setFocus(true)
+    m.player.control = "play"
+    m.top.findNode("playing").text = data.title
+    showControls()
+    m.timer.control = "start"
+end sub
+
+' Measure time actually playing. A seek, a pause or the wait for a
+' connection does not count towards a profile's viewing limit.
+sub sampleTime()
+    if m.clock <> invalid
+        m.played += m.clock.totalMilliseconds() / 1000.0
+        m.clock = invalid
+    end if
+    if m.player.state = "playing" then m.clock = createObject("roTimespan")
+end sub
+
+' Some players accept PlayStart but start at zero. Correct it only
+' once, and never save preroll over the requested resume position.
+sub checkResume()
+    if not m.player.visible or m.resumeAt <= 0 then return
+    if m.player.position + 1 >= m.resumeAt
+        m.resumeAt = 0
+    else if m.player.state = "playing" and not m.seekSent
+        m.seekSent = true
+        m.player.seek = m.resumeAt
+    end if
+end sub
+
+function snapshot() as object
+    duration = m.stream.duration
+    if duration <= 0 then duration = m.player.duration + m.stream.offset
+    position = m.player.position + m.stream.offset
+    if m.player.state = "finished" and duration > 0
+        m.last = duration
+    else if m.player.state <> "error" and m.player.state <> "stopped"
+        if m.resumeAt <= 0 then m.last = position
+    end if
+    return {
+        profile: m.profile.id
+        key: m.key
+        type: m.active.type
+        id: m.active.id
+        token: m.stream.token
+        time: m.last
+        duration: duration
+        totalWatched: m.played
+    }
+end function
+
+sub heartbeat()
+    if not m.player.visible then return
+    sampleTime()
+    if m.task = invalid and m.played > 0 then request("progress", snapshot())
+end sub
+
+sub playerState()
+    if not m.player.visible then return
+    sampleTime()
+    checkResume()
+    state = m.player.state
+    showControls()
+    if state = "error"
+        if m.stream.mode = "direct" then finishVideo("retry") else finishVideo("error")
+    else if state = "finished" or state = "stopped"
+        finishVideo("return")
+    else if state = "paused"
+        heartbeat()
+    end if
+end sub
+
+sub finishVideo(action as string)
+    if not m.player.visible then return
+    m.timer.control = "stop"
+    m.hide.control = "stop"
+    m.settings.visible = false
+    m.playbar.visible = false
+    sampleTime()
+    m.closing = action
+    m.pending = snapshot()
+    m.player.visible = false
+    m.player.control = "stop"
+    m.top.setFocus(true)
+    m.status.text = "Closing playback…"
+    ' A pending heartbeat must finish before we enqueue the final position.
+    if m.task = invalid then flushFinal()
+end sub
+
+sub flushFinal()
+    if m.pending <> invalid and m.played > 0 and m.pending.duration > 0 and m.closing <> "blocked"
+        body = m.pending
+        m.pending = invalid
+        request("progress", body)
+    else
+        request("stop", {token: m.stream.token})
+    end if
+end sub
+
+sub playerReply(r as object)
+    if r.route = "progress"
+        if not r.ok or r.data.blocked <> invalid
+            if m.player.visible
+                finishVideo("blocked")
+                return
+            end if
+            m.closing = "blocked"
+        end if
+        if m.closing <> "" then flushFinal()
+        return
+    end if
+    action = m.closing
+    m.closing = ""
+    stream = m.stream
+    m.stream = invalid
+    m.player.content = invalid
+    if action = "" then return
+    if action = "blocked"
+        viewers()
+        m.status.text = "Playback ended. Check the server and profile limits."
+    else if action = "retry"
+        playItem(m.active, m.last, true, {aid: stream.aid, sid: stream.sid})
+    else if action = "restart"
+        playItem(m.active, m.destination, false, m.choice)
+    else if action = "next"
+        playItem(stream.next, stream.next.resume)
+    else if action = "error"
+        showLibrary()
+        m.status.text = "Playback failed. Check the server or try another title."
+    else
+        showLibrary()
+        loadLibrary()
+    end if
+end sub

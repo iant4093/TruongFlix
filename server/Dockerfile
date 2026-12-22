@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY --from=build /app/dist ./dist
 COPY server/server.mjs ./server/
+COPY src/lib/library.ts ./src/lib/
 ENV TF_HOST=0.0.0.0
 USER node
 VOLUME /data
