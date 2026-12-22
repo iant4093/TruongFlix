@@ -1,7 +1,10 @@
 import { contextActions, copyText } from '../lib/contextActions';
 import { CheckNotice } from '../components/common/AutoChecks';
 import { leavingClass, useLeaving } from '../lib/leaving';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useModalDialog } from '../hooks/useModalDialog';
+import { useBackToClose } from './backStack';
 import { ArrowLeft, Check, CircleCheck, Download, Loader2, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import ProgressBar from '../components/common/ProgressBar';
 import { formatBytes } from '../lib/format';
@@ -32,6 +35,9 @@ export function useOfflineItem(who: Who, type: 'movie' | 'episode', id: number):
 
 /** Picks a quality and adds the title to this browser's downloads. */
 export function DownloadSheet({ who, target, onClose, closing = false }: { who: Who; target: DownloadTarget; onClose: () => void; closing?: boolean }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useModalDialog(dialog, { onClose, active: !closing, priority: 80 });
+  useBackToClose(!closing, onClose);
   const [data, setData] = useState<RemoteQualities | null>(null);
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
@@ -69,10 +75,16 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
     }
   };
 
-  return (
-    <div className={`nf-fade fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center ${leavingClass(closing)}`} onClick={onClose}>
+  // The title backdrop extends past the safe area on phones. Keep the sheet
+  // relative to the actual viewport and above the title's keyboard focus trap.
+  return createPortal(
+    <div className={`nf-fade fixed inset-0 z-[80] flex items-end justify-center bg-black/70 sm:items-center ${leavingClass(closing)}`} onClick={(e) => { e.stopPropagation(); onClose(); }}>
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
+        aria-hidden={closing || undefined}
         aria-label="Download"
         className="nf-sheet-up max-h-[92dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-white/15 bg-[#181818] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -95,7 +107,7 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
             {data.options.map((o) => {
               const active = pick.res === o.res;
               const size = o.sizes[o.res === 'original' ? 'high' : active ? pick.level : 'high'];
-              const detail = o.res === 'original' ? (o.asIs ? 'The file as it is' : 'Converted on your PC at full resolution') : null;
+              const detail = o.res === 'original' ? (o.asIs ? 'The file as it is' : 'Converted on your server at full resolution') : null;
               return (
                 <div key={o.res} className={`rounded px-2.5 py-2 ${active ? 'bg-white/15' : ''}`}>
                   <button
@@ -136,7 +148,8 @@ export function DownloadSheet({ who, target, onClose, closing = false }: { who: 
         </button>
         <p className="mt-2 text-center text-[11px] text-nf-muted">Available offline in this browser.</p>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -216,7 +229,7 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
       </header>
       <div className="mx-auto max-w-3xl px-4">
         {!offlineEntry && online && <CheckNotice />}
-        {!offlineEntry && !window.isSecureContext && <p className="mb-4 text-sm text-nf-secondary">Keep this tab open to watch downloads offline over HTTP. Use the secure address from Devices to reopen Downloads without the PC.</p>}
+        {!offlineEntry && !window.isSecureContext && <p className="mb-4 text-sm text-nf-secondary">Keep this tab open to watch downloads offline over HTTP. Use a secure address to reopen Downloads while offline.</p>}
         {!offlineEntry && window.isSecureContext && allowReopen && <a href="/offline" className="mb-4 inline-block text-sm underline">Open the page you can bookmark for offline downloads</a>}
         {!online && <p className="mb-4 rounded bg-white/10 px-3 py-2 text-sm text-nf-secondary">You’re offline. Downloaded titles still play.</p>}
         {space?.quota != null && (
@@ -230,7 +243,7 @@ export function DownloadsPage({ who, back, play, offlineEntry, allowReopen }: { 
           </div>
         )}
         {storageBlocked && <p role="status" className="mb-4 rounded bg-white/10 px-3 py-2 text-sm">Close other TruongFlix tabs and windows to finish updating your downloads. They’ll appear here when the update finishes.</p>}
-        {!storageBlocked && items.length === 0 && <p className="py-10 text-center text-nf-secondary">Titles you download show up here and play without a connection to your PC.</p>}
+        {!storageBlocked && items.length === 0 && <p className="py-10 text-center text-nf-secondary">Titles you download show up here and play without a connection to your server.</p>}
         <ul className="space-y-3">
           {items.map((item) => (
             <DownloadRow key={item.id} item={item} play={play} />

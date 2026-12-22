@@ -16,6 +16,7 @@ mod games;
 mod imdb;
 mod ratings;
 mod live;
+mod intro;
 mod media;
 mod music;
 mod music_catalog;

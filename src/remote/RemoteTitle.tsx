@@ -128,7 +128,7 @@ export default function TitlePage({
   return frame(
     <article className="pb-8">
       <div data-context-card="" onContextMenu={e => menu(e, item, undefined, [
-        !!data.play && { label: 'Play on ' + (now.pc ?? 'PC'), icon: Monitor, disabled: pcBusy, onSelect: () => playOnPc(data.play!) },
+        !who.profile.standalone && !!data.play && { label: 'Play on ' + (now.pc ?? 'PC'), icon: Monitor, disabled: pcBusy, onSelect: () => playOnPc(data.play!) },
       ])} className="relative aspect-video max-h-[62vh] w-full overflow-hidden md:max-h-[56vh]">
         {(item.backdrop || item.poster) && <img src={item.backdrop || item.poster!} srcSet={backdropSrcSet(item.backdrop)} sizes="100vw" alt="" className="nf-zoom-in h-full w-full object-cover object-top" />}
         <div className="absolute inset-0 bg-gradient-to-t from-[#191919] via-[#191919]/20 to-black/30" />
@@ -147,11 +147,11 @@ export default function TitlePage({
                 {resume ? 'Resume' : 'Play'}
                 {item.kind === 'tv' && <span className="text-base font-medium text-black/60">{data.play.label.match(/S\d+:E\d+/)?.[0]}</span>}
               </button>
-              <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info min-h-12 min-w-0 flex-1 justify-center px-3 py-3 disabled:opacity-60 sm:flex-none sm:px-6">
+              {!who.profile.standalone && <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info min-h-12 min-w-0 flex-1 justify-center px-3 py-3 disabled:opacity-60 sm:flex-none sm:px-6">
                 <Monitor className="h-5 w-5 shrink-0" />
                 <span className="hidden truncate sm:block">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
                 <span className="sm:hidden" title={now.pc ?? undefined}>{pcBusy ? 'Starting…' : 'Play on PC'}</span>
-              </button>
+              </button>}
               <div className="tf-title-tools flex flex-wrap items-center gap-2">
                 {who.profile.maturity === 'all' && !!item.tmdbId && <FollowButton owned client={follow} item={{...item,id:item.tmdbId}} />}
                 <RemoteRating item={asTitle(item)} />
@@ -278,7 +278,7 @@ function EpisodeRow({
       { label:'Play next',icon:ListStart,onSelect:()=>requestQueue('episode-'+e.id,true) },
       { label:'Add to queue',icon:ListEnd,onSelect:()=>requestQueue('episode-'+e.id,false) },
       watchAction('episode', e.id, e.watched),
-      { label: 'Play on ' + pc, icon: Monitor, disabled: busy, onSelect: () => playOnPc(target) },
+      !who.profile.standalone && { label: 'Play on ' + pc, icon: Monitor, disabled: busy, onSelect: () => playOnPc(target) },
       'divider', copyText(target.label),
     ])} className="flex flex-wrap items-center">
       <button onClick={() => play(target)} className="nf-press flex min-w-0 flex-1 gap-3 py-3 text-left">
@@ -303,7 +303,7 @@ function EpisodeRow({
         </div>
       </button>
       <DownloadButton key={e.id} compact who={who} target={{ type: 'episode', id: e.id, title: itemTitle, subtitle: target.label, artwork: e.still, itemKey }} onOpenDownloads={openDownloads} />
-      <button
+      {!who.profile.standalone && <button
         onClick={() => void playOnPc(target)}
         disabled={busy}
         aria-label={`Play episode ${e.episode} on ${pc}`}
@@ -311,7 +311,7 @@ function EpisodeRow({
         className="nf-press ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-nf-secondary active:bg-white/10 disabled:opacity-40"
       >
         <Monitor className="h-5 w-5" />
-      </button>
+      </button>}
       {episode.versions && (
         <label className="mb-3 flex w-full items-center gap-2 text-sm text-nf-secondary">
           Version

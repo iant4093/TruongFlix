@@ -1,0 +1,400 @@
+import test from 'node:test';
+import { chromium } from 'playwright-core';
+import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+const { startServer } = await import(process.env.ROKU_SERVER || '../../server/server.mjs');
+const padSupport = async (page) => {
+  await page.evaluate(() => {
+    const pad = {
+      id: 'Testing controller',
+      index: 0,
+      mapping: 'standard',
+      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+      axes: [0, 0],
+      connected: true,
+    };
+    Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] });
+    window.dispatchEvent(Object.assign(new Event('gamepadconnected'), { gamepad: pad }));
+  });
+  return async (...buttons) => {
+    for (const key of buttons)
+      await page.evaluate(async (index) => {
+        const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const button = navigator.getGamepads()[0].buttons[index];
+        button.pressed = true;
+        button.value = 1;
+        await frame();
+        button.pressed = false;
+        button.value = 0;
+        await frame();
+      }, key);
+  };
+};
+
+test(
+  'Web and TV clients share a library, resume video and music and honor device sign-out',
+  { timeout: 120000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'tf-clients-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const media = join(root, 'media');
+    await mkdir(media);
+    const make = (...a) => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', ...a], { timeout: 20000 });
+    make(
+      '-i',
+      'testsrc2=size=320x180:rate=12',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=330',
+      '-t',
+      '120',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-c:a',
+      'aac',
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart',
+      join(media, 'Arrival.mp4')
+    );
+    make(
+      '-i',
+      'sine=frequency=330:duration=30',
+      '-metadata',
+      'title=Sunrise',
+      '-metadata',
+      'album=Sky',
+      '-metadata',
+      'artist=Clouds',
+      join(media, 'Sunrise.mp3')
+    );
+    await writeFile(join(media, 'Sunrise.lrc'), '[00:00.0]Hello world\n[00:04.00]Look at the stars');
+    await writeFile(
+      join(media, 'Arrival.nfo'),
+      '<movie><title>Arrival</title><year>2025</year><plot>A journey to another world.</plot><mpaa>PG</mpaa><genre>Adventure</genre></movie>'
+    );
+    const errors = [],
+      unauthorized = [];
+    let revoked;
+    const server = await startServer({
+      port: 0,
+      media,
+      data: join(root, 'data'),
+      scanMinutes: 0,
+      code: '111111',
+      profiles: [{ name: 'Family' }, { name: 'Owner', pin: '2222' }],
+      onError: (e) => errors.push(e),
+    });
+    t.after(
+      () =>
+        new Promise((done) => {
+          server.close(done);
+          server.closeAllConnections();
+        })
+    );
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const browser = await chromium.launch({
+      channel: 'chrome',
+      headless: true,
+      args: ['--autoplay-policy=no-user-gesture-required'],
+    });
+    t.after(() => browser.close());
+    const requests = [];
+    async function connect(opts = {}) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, ...opts });
+      page.setDefaultTimeout(15000);
+      page.on('response', (res) => {
+        if (res.url().startsWith(origin + '/api/')) {
+          const path = new URL(res.url()).pathname;
+          requests.push(path);
+          if (res.status() === 401 && page === revoked) unauthorized.push(path);
+          else if (res.status() >= 400) errors.push(path + ' ' + res.status());
+        }
+      });
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(origin);
+      return page;
+    }
+    const btn = (p, name) => p.getByRole('button', { name, exact: true });
+    const login = async (p) => {
+      await p.locator('input').fill('111111');
+      await p.keyboard.press('Enter');
+      await btn(p, 'Family').click();
+      await p.locator('[data-browser-app]').waitFor();
+    };
+    const remote = async (p, ...actions) => {
+      for (const action of actions) {
+        await p.evaluate((action) => {
+          for (const release of [false, true])
+            window.dispatchEvent(new CustomEvent('tf-tv-input', { detail: { action, release, controller: true } }));
+        }, action);
+        await delay(150);
+      }
+    };
+    const tvOpts = {
+      userAgent: 'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36 TruongFlixTV/3.0',
+    };
+
+    const p = await connect();
+    await login(p);
+    await btn(p, 'Play').first().click();
+    await p.waitForFunction(() => document.querySelector('video')?.currentTime > 0.3);
+    await btn(p, 'Pause').click();
+    await p.getByRole('slider', { name: 'Seek' }).hover();
+    await p.waitForFunction(() =>
+      [...document.images].some((img) => img.src.startsWith('data:image/jpeg;base64,') && img.naturalWidth > 0)
+    );
+    await btn(p, 'Playback speed').click();
+    const skipIntro = (page) => page.getByRole('switch', { name: 'Skip intros automatically' });
+    await skipIntro(p).click();
+    await btn(p, '15 min').click();
+    await btn(p, '15 min').waitFor({ state: 'hidden' });
+    await btn(p, 'Playback speed').click();
+    await p.getByText(/Pausing in /).waitFor();
+    await btn(p, '1.25×').click();
+    await btn(p, 'Close menu').waitFor({ state: 'hidden' });
+    await btn(p, 'Forward 10 seconds').click();
+    await p.waitForFunction(() => document.querySelector('video')?.currentTime > 10);
+    await btn(p, 'Back').click();
+    await btn(p, 'Resume').waitFor();
+    await btn(p, 'Add to My List').click();
+    await btn(p, 'Remove from My List').waitFor();
+    await btn(p, 'Home').click();
+    await p.getByText('Continue Watching', { exact: true }).first().waitFor();
+    assert.equal(await p.getByText('No matching titles.').count(), 0);
+    await btn(p, 'Switch profile').click();
+    await btn(p, 'Viewing activity').click();
+    await btn(p, 'Hide Arrival from viewing history').waitFor();
+    await p.keyboard.press('Escape');
+    await btn(p, 'Switch profile').click();
+    await btn(p, 'TruongFlix Wrapped').click();
+    await p.getByText(/Your Wrapped fills in/).waitFor();
+    await p.keyboard.press('Escape');
+    await btn(p, 'Library').click();
+    await btn(p, 'Music').first().click();
+    await btn(p, 'Play Sky').click();
+    await btn(p, 'Lyrics').click();
+    const music = p.getByRole('dialog', { name: 'Now Playing' });
+    await music.getByText('Hello world').first().waitFor();
+    await music.getByRole('button', { name: 'Pause', exact: true }).click();
+    await btn(p, 'Close Now Playing').click();
+    await music.waitFor({ state: 'hidden' });
+    await btn(p, 'Overview').click();
+    const tv = await connect(tvOpts);
+    // The loading screen must never give a remote's first OK press to Sign out.
+    await tv.route(
+      '**/api/profiles',
+      async (route) => {
+        await delay(350);
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    const focused = (page, label) =>
+      page.waitForFunction(
+        (label) =>
+          document.activeElement?.textContent?.trim() === label ||
+          document.activeElement?.getAttribute('aria-label') === label,
+        label
+      );
+    await focused(tv, '1');
+    await remote(tv, ...Array(6).fill('accept'));
+    await focused(tv, 'Continue');
+    await remote(tv, 'accept');
+    await focused(tv, 'Family');
+    await remote(tv, 'accept');
+    await tv.locator('[data-browser-app]').waitFor();
+    await btn(tv, 'Remove from My List').waitFor();
+    await focused(tv, 'Resume');
+    await remote(tv, 'accept');
+    await tv.waitForFunction(() => document.querySelector('video')?.currentTime > 10);
+    await remote(tv, 'accept');
+    await tv.waitForFunction(() => document.querySelector('video')?.paused);
+    const status = () =>
+      tv.locator('video').evaluate((v) => ({ rate: v.playbackRate, position: v.currentTime, paused: v.paused }));
+    const before = await status();
+    assert.equal(before.rate, 1.25);
+    await remote(tv, 'seekForward');
+    await tv.waitForFunction((start) => document.querySelector('video')?.currentTime > start + 9, before.position);
+    assert.equal((await status()).paused, true);
+    await btn(tv, 'Playback speed').click();
+    assert.equal(await skipIntro(tv).getAttribute('aria-checked'), 'true');
+    await remote(tv, 'back');
+    await tv.getByRole('switch', { name: 'Skip intros automatically' }).waitFor({ state: 'hidden' });
+    // Joining briefly holds playback for both players. A real Pause at that
+    // point should reach the room even if the automatic pause just echoed.
+    await btn(p, 'Resume').first().click();
+    await p.waitForFunction(() => document.querySelector('video')?.currentTime > 10);
+    await btn(p, 'Watch together').click();
+    await btn(p, 'Start a watch party').click();
+    await btn(p, 'Leave party').waitFor();
+    await btn(p, 'Close').click();
+    await tv.mouse.move(300, 620);
+    await btn(tv, 'Watch together').click();
+    await tv.getByRole('button', { name: /Arrival.*Family/ }).click();
+    await btn(tv, 'Leave party').waitFor();
+    await remote(tv, 'back');
+    await btn(tv, 'Leave party').waitFor({ state: 'hidden' });
+    const poll = (page) =>
+      page.waitForResponse(async (response) => {
+        if (!response.url().endsWith('/together/poll')) return false;
+        const state = await response.json();
+        return state.members.length === 2 && !state.held && state.playing;
+      });
+    await Promise.all([poll(p), poll(tv)]);
+    const playing = (page) => page.waitForFunction(() => document.querySelector('video')?.paused === false);
+    await Promise.all([playing(p), playing(tv)]);
+    await p.mouse.move(540, 620);
+    await btn(p, 'Pause').click();
+    await tv.waitForFunction(() => document.querySelector('video')?.paused);
+    const position = await p.locator('video').evaluate((v) => v.currentTime);
+    await btn(p, 'Forward 10 seconds').click();
+    await tv.waitForFunction(
+      (start) => Math.abs(document.querySelector('video')?.currentTime - start - 10) < 0.6,
+      position
+    );
+    assert.equal((await status()).paused, true);
+    await remote(tv, 'play');
+    await playing(p);
+    await remote(tv, 'back');
+    await btn(tv, 'Resume').waitFor();
+    await p.mouse.move(300, 600);
+    await btn(p, 'Back').click();
+    await btn(p, 'Resume').first().waitFor();
+    await btn(p, 'Switch profile').click();
+    await btn(p, 'Manage Profiles').click();
+    await p.getByLabel('Profile PIN').fill('2222');
+    await btn(p, 'Signed-in devices').click();
+    await btn(p, 'Sign out').click();
+    await btn(p, 'Cancel').waitFor();
+    await p.keyboard.press('Escape');
+    await btn(p, 'Scan library').click();
+    await p.getByText('Library scan complete.').waitFor();
+    await btn(p, 'Sign out').click();
+    await btn(p, 'Cancel').waitFor();
+    revoked = tv;
+    await btn(p, 'Sign out').click();
+    await p.getByText(/signed out\./).waitFor();
+    await tv.reload();
+    await btn(tv, '1').waitFor();
+    assert.ok(unauthorized.length);
+    // Vega uses standard key events and the Gamepad API instead of Android's
+    // input bridge. Exercise the polling loop and focus through a nested title.
+    const vega = await connect({ userAgent: tvOpts.userAgent + ' VegaTV/3.0' });
+    await vega.bringToFront();
+    const pad = await padSupport(vega);
+    await focused(vega, '1');
+    await vega.keyboard.press('ArrowRight');
+    await focused(vega, '2');
+    await pad(14);
+    await focused(vega, '1');
+    await pad(0, 0, 0, 0, 0, 0);
+    await focused(vega, 'Continue');
+    await pad(0);
+    await focused(vega, 'Family');
+    await pad(0);
+    await focused(vega, 'Resume');
+    await pad(13);
+    await vega.waitForFunction(
+      () =>
+        document.activeElement?.closest('[data-browser-app] main') && !document.activeElement.closest('[data-nav-hero]')
+    );
+    await pad(13);
+    await vega.waitForFunction(() => document.activeElement?.dataset.itemKey);
+    const originCard = () =>
+      vega.evaluate(() => [
+        document.activeElement?.dataset.itemKey,
+        document.activeElement?.closest('[data-nav-row]')?.querySelector('h2')?.textContent,
+      ]);
+    const card = await originCard();
+    await pad(0);
+    const detail = vega.getByRole('dialog');
+    await detail.getByRole('button', { name: 'Resume', exact: true }).waitFor();
+    await focused(vega, 'Resume');
+    await pad(0);
+    await vega.waitForFunction(() => document.querySelector('video')?.currentTime > 19);
+    await pad(9);
+    await vega.waitForFunction(() => document.querySelector('video')?.paused);
+    const where = await vega.locator('video').evaluate((v) => v.currentTime);
+    await pad(7);
+    await vega.waitForFunction((where) => document.querySelector('video')?.currentTime > where + 9, where);
+    await pad(1);
+    await detail.getByRole('button', { name: 'Resume', exact: true }).waitFor();
+    await pad(1);
+    await detail.waitFor({ state: 'hidden' });
+    await vega.waitForFunction(() => document.activeElement?.dataset.itemKey);
+    assert.deepEqual(await originCard(), card);
+    await btn(p, 'Back').click();
+    await btn(p, 'Done').click();
+    await btn(p, 'Family Watching now').click();
+    await btn(p, 'Overview').click();
+    await p.locator('[data-item-key]').first().click({ button: 'right' });
+    await p.getByText('Add to queue', { exact: true }).first().click();
+    await btn(p, 'All titles').click();
+    await btn(p, 'Display style').click();
+    const saved = p.waitForResponse(
+      (res) => res.url().endsWith('/api/sync') && res.request().method() === 'POST' && res.ok()
+    );
+    await p.getByText('List', { exact: true }).click();
+    await saved;
+    await vega.reload();
+    await btn(vega, 'Family').or(btn(vega, 'Display style')).first().waitFor();
+    if (await btn(vega, 'Family').isVisible()) await btn(vega, 'Family').click();
+    await btn(vega, 'Display style').waitFor();
+    assert.match(await btn(vega, 'Display style').innerText(), /List/);
+    await btn(vega, 'Library options').click();
+    await vega.getByText('Play queue · 1', { exact: true }).waitFor();
+    // A title dialog bleeds outside the safe area on mobile. The download
+    // picker must stay on screen and own Back, and the saved movie must open
+    // from a fresh navigation while the server is unreachable.
+    const phone = await connect({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36',
+    });
+    await login(phone);
+    await btn(phone, 'Shelves').tap();
+    await btn(phone, 'Info').first().tap();
+    const download = btn(phone, 'Download: Arrival');
+    await download.tap();
+    const save = btn(phone, 'Save on this device');
+    await save.waitFor();
+    await phone.keyboard.press('Escape');
+    await save.waitFor({ state: 'hidden' });
+    await download.tap();
+    await save.tap();
+    await btn(phone, 'Downloaded: Arrival').tap();
+    await btn(phone, 'Play Arrival').waitFor();
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
+    await phone.context().setOffline(true);
+    await phone.goto(origin + '/offline');
+    await btn(phone, 'Play Arrival').tap();
+    await phone.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
+    await phone.context().setOffline(false);
+    await btn(phone, 'Back').tap();
+    await btn(phone, 'Play Arrival').waitFor();
+    for (const path of [
+      'download',
+      'together/report',
+      'sync',
+      'activity',
+      'wrapped',
+      'music/stream',
+      'music/lyrics',
+      'play/preview',
+      'profiles/revoke',
+      'profiles/scan',
+    ])
+      assert.ok(requests.includes('/api/' + path), path);
+    assert.deepEqual(errors, []);
+  }
+);

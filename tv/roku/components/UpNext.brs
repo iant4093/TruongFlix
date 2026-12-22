@@ -58,6 +58,7 @@ sub promptAt(position as float, duration as float)
         end if
     end if
     if m.player.state <> "playing" or duration <= 0 or m.resumeAt > 0 then return
+    prepareNextEpisode(position,duration)
     credits = duration * 0.9
     if credits < duration - 30 then credits = duration - 30
     hasCredits = false
@@ -126,4 +127,31 @@ sub sleepOptions()
     m.options.content = m.menu
     m.options.jumpToItem = 0
     m.options.setFocus(true)
+end sub
+
+' Resolve an adjacent episode on the host while there is still time to
+' prepare it. This must not block pause, seeking or a progress heartbeat.
+sub prepareNextEpisode(position as float, duration as float)
+    if m.queued or m.roomGuest or m.noNext or not m.autoplay or m.stream.next <> invalid or m.nextChecked then return
+    if m.library.menus <> true or m.active.type <> "episode" or m.active.alternate <> invalid or m.profile.maturity <> "all" then return
+    if m.sleep <> invalid and m.sleep.atEnd then return
+    threshold = duration * 0.7
+    if threshold > duration - 300 then threshold = duration - 300
+    if threshold < duration * 0.5 then threshold = duration * 0.5
+    if position < threshold then return
+    m.nextChecked = true
+    m.nextTask = playbackRequest("play/next", {quality:m.active.sourceQuality})
+    m.nextTask.observeField("reply","nextEpisodeReady")
+    m.nextTask.control = "RUN"
+end sub
+
+sub nextEpisodeReady(event as object)
+    if m.nextTask = invalid or not m.player.visible then return
+    if not event.getRoSGNode().isSameNode(m.nextTask) then return
+    m.nextTask = invalid
+    reply = event.getData()
+    if not reply.ok or m.queued or m.roomGuest or m.stream.next <> invalid then return
+    ready = reply.data.ready
+    if ready = invalid then return
+    m.stream.next = {type:"episode",id:ready.id,label:ready.label,resume:-1,sourceQuality:m.active.sourceQuality}
 end sub

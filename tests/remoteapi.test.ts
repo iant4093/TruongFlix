@@ -1029,13 +1029,25 @@ it('requires a dedicated admin PIN unlock to manage viewers and never returns st
   useLibraryStore.setState({ profiles: [admin, kid] as never });
   const read = (key: string) => remote.route(A, 'GET', '/profiles/manage', { profile: '3', key }, {});
   const unlock = (manage: boolean) => remote.route(A, 'POST', '/unlock', {}, { profile: 3, pin: '4321', manage }) as Promise<{ key: string }>;
-  await expect(read((await unlock(false)).key)).rejects.toMatchObject({ status: 403 });
+  const viewing = await unlock(false);
+  await expect(read(viewing.key)).rejects.toMatchObject({ status: 403 });
+  await expect(remote.route(A, 'GET', '/profiles/devices', { profile:'3', key:viewing.key }, {})).rejects.toMatchObject({ status: 403 });
   const { key } = await unlock(true);
   await expect(remote.route(A, 'GET', '/library', { profile: '3', key }, {})).rejects.toMatchObject({ status: 403 });
   const result = await read(key);
   expect(JSON.stringify(result)).not.toContain('4321');
   expect(result).toContainEqual(expect.objectContaining({ id: 3, pin: 'keep' }));
   await expect(remote.route(B, 'GET', '/profiles/manage', { profile: '3', key }, {})).rejects.toMatchObject({ status: 403 });
+  const core = await import('@tauri-apps/api/core');
+  vi.mocked(core.invoke).mockResolvedValueOnce([{ id: A.session, ip:'192.0.2.2', lastSeenMs:123, device:'TV' }]);
+  await expect(remote.route(A,'GET','/profiles/devices',{ profile:'3',key },{}))
+    .resolves.toEqual([{ id: A.session, current: true, device:'TV', lastSeenMs:123 }]);
+  for (const device of [A.session, null, undefined, '']) {
+    await expect(remote.route(A,'POST','/profiles/revoke',{},{ profile:3,key,device })).rejects.toMatchObject({ status:400 });
+  }
+  expect(core.invoke).not.toHaveBeenCalledWith('remote_session_revoke',expect.anything());
+  await remote.route(A,'POST','/profiles/revoke',{},{ profile:3,key,device:B.session });
+  expect(core.invoke).toHaveBeenCalledWith('remote_session_revoke',{ id:B.session });
   for (const path of ['/profiles/create','/profiles/update']) {
     await expect(remote.route(A, 'POST', path, {}, { profile: 3, key, target: 3, input: kid })).rejects.toBeTruthy();
   }

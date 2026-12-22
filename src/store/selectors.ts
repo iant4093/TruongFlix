@@ -1,4 +1,4 @@
-import { formatDuration } from '../lib/format';
+import { formatDuration } from '../lib/format.ts';
 import type {
   CastMember,
   ContinueEntry,
@@ -13,8 +13,8 @@ import type {
   SeriesRow,
   TechInfo,
 } from '../types/media';
-import { formatSize, parseMediaInfo } from '../services/mediainfo';
-import { airDayLabel, daysUntil } from '../services/airdates';
+import { formatSize, parseMediaInfo } from '../services/mediainfo.ts';
+import { airDayLabel, daysUntil } from '../services/airdates.ts';
 
 const parseJson = <T,>(s: string | null, fallback: T): T => {
   if (!s) return fallback;

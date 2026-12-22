@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from './api';
+import { useBackToClose } from './backStack';
 import { errorMessage } from '../lib/errors';
 import type { RemotePlayable, RemoteProfile } from './types';
 import { PARTY_MEMBERSHIP_ENDED, type TogetherRoomSummary, type TogetherState, type TogetherTitle } from './together';
@@ -44,6 +45,20 @@ export default function WatchTogether({
   onSwitch: (t: RemotePlayable) => void;
 }) {
   const [open, setOpen] = useState(false);
+  useBackToClose(open, () => setOpen(false));
+  useEffect(() => {
+    if (!open) return;
+    // Joining replaces the focused room button. Back still belongs to this
+    // panel while the remote is waiting for the next focusable control.
+    const back = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener('keydown', back, true);
+    return () => document.removeEventListener('keydown', back, true);
+  }, [open]);
   const [state, setState] = useState<TogetherState | null>(null);
   useEffect(() => { onGuest?.(!!state?.members.some(m => m.you && !m.host)); },[state,onGuest]);
   const [rooms, setRooms] = useState<TogetherRoomSummary[] | null>(null);

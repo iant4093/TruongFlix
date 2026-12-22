@@ -105,13 +105,20 @@ export function syncDecision(local: { position: number; playing: boolean }, room
  */
 export class Echoes {
   private until = new Map<string, number>();
-  constructor(private now: () => number = () => Date.now()) {}
+  private now: () => number;
+  constructor(now: () => number = () => Date.now()) { this.now = now; }
   expect(kind: 'play' | 'pause' | 'seek' | 'rate', ms = 2000) {
     this.until.set(kind, this.now() + ms);
   }
   /** True while a change of `kind` made by the sync loop is still expected. */
   pending(kind: 'play' | 'pause' | 'seek' | 'rate') {
-    return (this.until.get(kind) ?? 0) >= this.now();
+    return (this.until.get(kind) ?? -Infinity) >= this.now();
+  }
+  /** Each command can account for one event. Leave later button presses alone. */
+  consume(kind: 'play' | 'pause' | 'seek' | 'rate') {
+    const expected = this.pending(kind);
+    this.until.delete(kind);
+    return expected;
   }
   clear() {
     this.until.clear();

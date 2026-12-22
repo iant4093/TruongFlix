@@ -26,6 +26,7 @@ end sub
 sub beginVideo(data as object)
     m.stream = data
     initVideoQueue()
+    m.nextChecked = false
     m.closing = ""
     m.pending = invalid
     m.mediaRate = 1.0
@@ -147,6 +148,11 @@ sub finishVideo(action as string)
     if not m.player.visible then return
     if action = "return" or action = "blocked" or action = "error" or action = "ask" then leaveRoom()
     closeQueue()
+    if m.nextTask <> invalid
+        m.nextTask.unobserveField("reply")
+        m.nextTask.control = "STOP"
+        m.nextTask = invalid
+    end if
     clearPreview()
     cancelSubtitleRequest()
     m.timer.control = "stop"

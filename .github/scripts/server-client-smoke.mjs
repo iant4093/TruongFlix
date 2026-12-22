@@ -1,9 +1,9 @@
 // Launch a real OS webview, use the production frontend to pair and select a protected
-// profile, then return through the same library switcher used by a remote control.
+// profile, play a silent H.264 test pattern, then return through the library switcher.
 import { startServer } from '../../server/server.mjs';
 import { join, resolve, extname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -31,6 +31,17 @@ async function exercise() {
   (await wait(() => button('Test viewer'))).click();
   await enter('7204');
   await wait(() => document.querySelector('[data-browser-app]'));
+  const control = (label) => wait(() => document.querySelector('[data-tv-player] button[aria-label="' + label + '"]'));
+  (await wait(() => document.querySelector('[data-nav-hero] [data-nav-autofocus]'))).click();
+  const video = await wait(() => document.querySelector('[data-tv-player] video'));
+  await wait(() => video.currentTime > 0.25 && video.videoWidth === 160 && !video.paused);
+  (await control('Pause')).click();
+  await wait(() => video.paused);
+  const position = video.currentTime;
+  (await control('Forward 10 seconds')).click();
+  await wait(() => !video.seeking && video.readyState >= 2 && video.currentTime > position + 9);
+  (await control('Back')).click();
+  await wait(() => !document.querySelector('[data-tv-player]'));
   (await wait(() => document.querySelector('button[aria-label="Switch profile"]'))).click();
   const leave = await wait(() => button('This computer'));
   await fetch('/client-tested');
@@ -40,6 +51,8 @@ async function exercise() {
 const testRoot = await mkdtemp(join(tmpdir(), 'truongflix-client-'));
 const media = join(testRoot, 'media');
 await mkdir(media);
+// The same tiny video-only test pattern is used with or without FFmpeg on the host.
+await copyFile(new URL('./fixtures/client.mp4', import.meta.url), join(media, 'Waves.mp4'));
 const server = await startServer({
   code: '241590',
   profiles: [{ name: 'Test viewer', pin: '7204' }],
@@ -54,6 +67,7 @@ const [handle] = server.listeners('request');
 server.removeListener('request', handle);
 server.on('request', async (req, res) => {
   const { pathname } = new URL(req.url, origin);
+  if (pathname.startsWith('/stream/')) return handle(req, res);
   if (pathname.startsWith('/api/')) {
     res.on('finish', () => requests.push([pathname, res.statusCode]));
     return handle(req, res);
@@ -67,7 +81,7 @@ server.on('request', async (req, res) => {
     return res.end();
   }
   if (pathname === '/') {
-    const html = await readFile(join(dist, 'remote.html'), 'utf8');
+    const html = (await readFile(join(dist, 'remote.html'), 'utf8')).replace('<html ', '<html data-standalone="true" ');
     res.setHeader('Content-Type', 'text/html;charset=utf-8');
     return res.end(
       html.replace(
@@ -106,7 +120,21 @@ try {
   const [code, signal] = await once(proc, 'exit');
   console.log('Desktop client requests', requests);
   assert.equal(code, 0, 'Client did not exit cleanly (' + signal + ')');
-  for (const path of ['/api/login', '/api/profiles', '/api/unlock', '/api/library', '/client-tested']) {
+  assert.deepEqual(
+    requests.filter(([, status]) => status >= 400),
+    [],
+    'The desktop client called an unavailable API'
+  );
+  for (const path of [
+    '/api/login',
+    '/api/profiles',
+    '/api/unlock',
+    '/api/library',
+    '/api/play',
+    '/api/progress',
+    '/api/stop',
+    '/client-tested',
+  ]) {
     assert.ok(
       requests.some(([route, status]) => route === path && status === 200),
       'Missing ' + path

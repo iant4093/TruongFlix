@@ -1,5 +1,5 @@
 import type { NextEpisode } from '../types/media';
-import { timeoutSignal } from '../lib/timeout';
+import { timeoutSignal } from '../lib/timeout.ts';
 
 /**
  * Episode release dates from TVmaze (free, keyless), merged with TMDB's. TMDB often lists the

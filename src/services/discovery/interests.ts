@@ -1,7 +1,7 @@
-import { genreIds } from '../../lib/catalogGenres';
+import { genreIds } from '../../lib/catalogGenres.ts';
 import type { SearchResult } from '../tmdb';
-import type { Seed } from './rank';
-import { LABEL_WEIGHT } from './model';
+import type { Seed } from './rank.ts';
+import { LABEL_WEIGHT } from './model.ts';
 
 type Kind = SearchResult['kind'];
 const equivalents: Record<Kind, Record<string, string>> = {

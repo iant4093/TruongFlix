@@ -35,6 +35,7 @@ import { EqBars } from '../music/components/ui';
 import { LibraryProvider } from '../components/library/Provider';
 import { browserLibrary } from './libraryClient';
 import Library from './RemoteLibrary';
+import LibraryPicks from './LibraryPicks';
 import { useRatings, Ratings } from './RemoteRatings';
 import { useSaved } from './RemoteSaved';
 import { asTitle } from './RemoteFeatured';
@@ -236,7 +237,7 @@ export default function RemoteApp() {
     if (!offlineEntry) return;
     const saved = offlineProfile();
     if (!saved) {
-      setOfflineProblem('Open an unlocked profile in the secure browser app before using Downloads away from the PC.');
+      setOfflineProblem('Open an unlocked profile in the secure browser app before using Downloads away from your server.');
       setOfflineReady(true);
       return;
     }
@@ -253,14 +254,14 @@ export default function RemoteApp() {
         if (!profile?.offlineAllowed || profile.locked || profile.maturity !== saved.profile.maturity || profile.generation !== saved.profile.generation) {
           revoked = true;
           clearProfile();
-          setOfflineProblem('This profile has changed. Open it on your PC connection to view its downloads.');
+          setOfflineProblem('This profile has changed. Reconnect to your server to view its downloads.');
         }
       } catch (error) {
         if (controller.signal.aborted) return;
         if (error instanceof AuthError || (error instanceof ApiStatusError && error.status < 500)) {
           revoked = true;
           clearProfile();
-          setOfflineProblem('Sign in to your PC again to view these downloads.');
+          setOfflineProblem('Sign in to your server again to view these downloads.');
         }
       } finally {
         checking = false;
@@ -290,11 +291,11 @@ export default function RemoteApp() {
   if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 px-6 text-center">
       <Wordmark className="text-5xl" />
-      <p role="status">{offlineReady ? offlineProblem || 'Connect to your PC to open this profile.' : 'Opening Downloads…'}</p>
+      <p role="status">{offlineReady ? offlineProblem || 'Connect to your server to open this profile.' : 'Opening Downloads…'}</p>
       <a className="nf-btn-red" href="/">Open the library</a>
     </main>
   );
-  if (!signedIn) return <Login onDone={() => { clearProfile(); setSignedIn(true); }} />;
+  if (!signedIn) return <Login standalone={document.documentElement.hasAttribute('data-standalone')} onDone={() => { clearProfile(); setSignedIn(true); }} />;
   if (!who) return <Profiles onPick={choose} onAuthError={onAuthError} />;
   if (handoff) return <RemoteVerification key={who.id} token={handoff} who={who} companion onAuthError={onAuthError}
     switchProfile={clearProfile} close={() => setHandoff(undefined)} />;
@@ -427,11 +428,12 @@ function Browse({
   const [followed, showFollowed] = useState<import('../services/tmdb').SearchResult>();
   useBackToClose(!!followed, () => showFollowed(undefined));
   const catalog = who.profile.maturity === 'all';
+  const onlineCatalog = catalog && who.profile.catalogConfigured !== false;
   const [tab, setTabState] = useState<Tab>(() => {
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
     if (saved && ['home', 'movies', 'tv', 'music', 'mylist'].includes(saved)) return saved;
     if (!catalog) return 'home';
-    if (saved === 'live' || saved === 'listen' || saved === 'catalog') return saved;
+    if ((!who.profile.standalone && saved === 'live') || saved === 'listen' || saved === 'catalog') return saved;
     return who.profile.catalogConfigured === false ? 'home' : 'catalog';
   });
   const kindKey = 'tf-remote-kind:' + who.id;
@@ -482,7 +484,7 @@ function Browse({
       open(key);
     }
   };
-  const now = useNowPlaying(who, true, onAuthError);
+  const now = useNowPlaying(who, !who.profile.standalone, onAuthError);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const closeRemote = useCallback(() => setRemoteOpen(false), []);
   const remoteSheet = useLeaving(remoteOpen);
@@ -584,7 +586,7 @@ function Browse({
     <CardMenus who={who} saved={catalog ? saved : undefined} library={lib?.all} play={playKey} onListChange={updateList}
       onWatched={() => { fetchedAt.current.at = 0; refreshLibrary(n => n + 1); }}>
     <div data-browser-app="" className={`min-h-[100svh] ${pad}`}>
-      <Navigation view={current} unrestricted={catalog} kind={tab === 'listen' ? 'music' : catalogKind}
+      <Navigation view={current} standalone={who.profile.standalone} unrestricted={catalog} kind={tab === 'listen' ? 'music' : catalogKind}
         search={query ?? ''} setSearch={value => {
           if (!query && value) {
             saveScroll(page);
@@ -635,16 +637,19 @@ function Browse({
               Show more ({results.length - shownResults})
             </button>
           )}
-          {!catalog && query.trim() && lib && !results.length && <p className="py-10 text-center text-nf-secondary">Nothing in your library matches “{query.trim()}”.</p>}
+          {!onlineCatalog && query.trim() && lib && !results.length && <p className="py-10 text-center text-nf-secondary">Nothing in your library matches “{query.trim()}”.</p>}
         </div>
       )}
       {error && <div role="alert" className="mx-4 mb-4 flex items-center gap-3 text-sm text-red-200 md:mx-[4%]">{error}
         <button className="nf-btn-ghost" onClick={() => { fetchedAt.current.at = 0; refreshLibrary(n => n + 1); }}>Retry</button>
       </div>}
-      {!lib && !error && ['home', 'movies', 'tv', 'mylist'].includes(tab) &&
+      {!lib && !error && ['home', 'movies', 'tv', 'mylist', 'catalog'].includes(tab) &&
         <div role="status" aria-label="Loading library" className="mx-4 h-[46vh] rounded-xl bg-white/5 motion-safe:animate-pulse md:mx-[4%]" />}
-      {catalog && tab !== 'listen' && query?.trim() && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
-      {query == null && tab === 'catalog' && catalog &&
+      {onlineCatalog && tab !== 'listen' && query?.trim() && <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} search={query} onAuthError={onAuthError} />}
+      {query == null && tab === 'catalog' && catalog && !onlineCatalog && lib &&
+        <LibraryPicks lib={lib} kind={catalogKind} who={who} open={open} play={key => void playKey(key)}
+          blocked={screen.name === 'title'} onListChange={updateList} />}
+      {query == null && tab === 'catalog' && onlineCatalog &&
         <RemoteCatalog saved={saved} onListChange={updateList} startStream={play} media={catalogKind} resume={lib?.rows.find(r => r.title === 'Continue Watching')}
           play={key => void playKey(key)} who={who} library={lib?.all ?? []} open={open} onAuthError={onAuthError} />}
       {query == null && tab === 'live' && (

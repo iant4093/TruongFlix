@@ -91,6 +91,7 @@ export class TogetherClient {
     this.requested = null;
     this.inflight = false;
     this.echoes = new Echoes(this.now);
+    if (!this.player.buffering()) this.settleUntil = 0;
     this.since = state.seq;
     this.accepted = ++this.request;
     this.accept(state, 0);
@@ -241,7 +242,7 @@ export class TogetherClient {
   /** The local player started or stopped playing. */
   localPlaying(playing: boolean) {
     const s = this.state;
-    if (!s || this.settling() || this.echoes.pending(playing ? 'play' : 'pause')) return;
+    if (!s || this.echoes.consume(playing ? 'play' : 'pause') || this.settling()) return;
     if (playing === running(s)) return;
     void this.send(playing ? 'play' : 'pause', { position: this.player.position() });
   }
@@ -249,7 +250,7 @@ export class TogetherClient {
   /** The local player finished a seek. */
   localSeek() {
     const s = this.state;
-    if (!s || this.settling() || this.echoes.pending('seek')) return;
+    if (!s || this.echoes.consume('seek') || this.settling()) return;
     const position = this.player.position();
     if (Math.abs(position - this.roomPosition()) <= HARD_DRIFT_S) return;
     void this.send('seek', { position });

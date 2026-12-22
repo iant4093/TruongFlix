@@ -8,4 +8,8 @@
 !tailwind.config.js
 !tsconfig.json
 !vite.config.ts
-!server/server.mjs
+!scripts/bundle-trailers.mjs
+!src-tauri/src/intro.rs
+!server/audio.rs
+!server/*.mjs
+server/*.test.mjs

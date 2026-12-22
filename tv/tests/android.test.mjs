@@ -33,6 +33,7 @@ setInterval(() => {
     profile: !!document.querySelector('[data-tv-entry=profiles]'),
     library: !!document.querySelector('[data-tv-card]'),
     play: el.matches('.nf-btn-play'),
+    details: !!el.closest('[role="dialog"],dialog[open]'),
     video: video && {time:video.currentTime, paused:video.paused,
       frames:video.getVideoPlaybackQuality().totalVideoFrames, error:video.error?.code}
   };
@@ -139,8 +140,9 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await key(105); // Controller right trigger
   await until('seek', () => sample.video?.paused && Math.abs(sample.video.time - paused - 10) < 1);
   await key(97); // Controller B
-  await until('library after playback', () => sample.library && !sample.video && calls.some(([path]) => path === '/api/stop'));
-  await until('focus returns to the movie', () => sample.focus.startsWith('Colors'));
+  await until('title after playback', () => sample.details && sample.play && !sample.video && calls.some(([path]) => path === '/api/stop'));
+  await key(4); // Remote Back returns from the title to the exact poster.
+  await until('focus returns to the movie', () => sample.library && !sample.details && sample.focus.startsWith('Colors'));
   const saved = db.prepare('SELECT seconds FROM progress WHERE profile=1 AND id=?').get(id);
   assert.ok(Math.abs(saved.seconds - paused - 10) < 1, JSON.stringify(saved));
   await key(82);

@@ -37,10 +37,11 @@ sub runRequest()
         if left(route,9) = "together/" then timeout = 6000
         if route = "logout" then timeout = 3000
         if route = "tv" then timeout = 338000
+        if route = "play/next" then timeout = 170000
         event = wait(timeout, port)
         if type(event) = "roUrlEvent"
             status = event.getResponseCode()
-            if route = "tv" and status >= 400 and left(event.getString(),1) = "{"
+            if (route = "tv" or left(route,9) = "profiles/") and status >= 400 and left(event.getString(),1) = "{"
                 why = parseJson(event.getString())
                 if why <> invalid and getInterface(why.error,"ifString") <> invalid then message = left(why.error,160)
             end if

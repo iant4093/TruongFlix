@@ -1,4 +1,4 @@
-import { taste } from './rank';
+import { taste } from './rank.ts';
 import type { SearchResult } from '../tmdb';
 import type { MediaItem } from '../../types/media';
 import type { HistorySignal, FeedbackSignal } from '../../types/recommendations';

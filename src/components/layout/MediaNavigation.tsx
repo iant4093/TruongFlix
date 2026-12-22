@@ -18,9 +18,10 @@ export type NavigationTarget = {
   setView: (view: View) => void;
   unrestricted: boolean;
   games?: boolean;
+  standalone?: boolean;
 };
 
-export default function MediaNavigation({ searching, view, unrestricted, kind, setKind, setView, games }: NavigationTarget & { searching: boolean }) {
+export default function MediaNavigation({ searching, view, unrestricted, kind, setKind, setView, games, standalone }: NavigationTarget & { searching: boolean }) {
   const home = isHome(view);
   const tabs = [
     ...(!home ? [{ label: 'Overview', icon: Layers, active: view === 'home', select: () => setView('home') }] : []),
@@ -28,7 +29,7 @@ export default function MediaNavigation({ searching, view, unrestricted, kind, s
       label, icon, active: home ? view === 'browse' && kind === id : view === library,
       select: () => home ? setKind(id) : setView(library),
     })),
-    ...(home && unrestricted ? [{ label: 'Live TV', icon: Radio, active: view === 'live', select: () => setView('live') }] : []),
+    ...(home && unrestricted && !standalone ? [{ label: 'Live TV', icon: Radio, active: view === 'live', select: () => setView('live') }] : []),
     ...(games && unrestricted ? [{ label: 'Games', icon: Gamepad2, active: view === 'games' || view === 'gameLibrary',
       select: () => setView(home ? 'games' : 'gameLibrary') }] : []),
   ];

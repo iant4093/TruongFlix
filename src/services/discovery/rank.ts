@@ -1,9 +1,9 @@
 import type { SearchResult } from '../tmdb';
 import type { FeedbackSignal, HistorySignal } from '../../types/recommendations';
-import { fitTaste, type Example } from './model';
-import { interests } from './interests';
-import { diversify } from './diversity';
-import { matchesTheme, themePicker } from './themes';
+import { fitTaste, type Example } from './model.ts';
+import { interests } from './interests.ts';
+import { diversify } from './diversity.ts';
+import { matchesTheme, themePicker } from './themes.ts';
 
 type Kind = SearchResult['kind'];
 export const keyOf = (item: SearchResult) => item.kind + ':' + item.id;

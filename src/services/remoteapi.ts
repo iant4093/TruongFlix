@@ -40,7 +40,7 @@ import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLim
 import { channelKey, setLivePreferences, eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
 import type { LiveChannel, LivePlaylist, LivePreferences } from '../types/live';
 import {
-  conversionKbps,
+  qualityOptions,
   downloadStatus,
   durationOf,
   planDownload,
@@ -52,10 +52,9 @@ import {
   resolveQuality,
   streamUrl,
   videoFormat,
-  type QualityChoices,
 } from './streaming';
-import { estimateBytes, isQualityLevel, isQualityRes, QUALITY_LEVELS, resLabel, type Quality } from '../lib/quality';
-import type { RemoteDownload, RemoteDownloadStatus, RemoteQualities, RemoteQualityOption } from '../remote/types';
+import { estimateBytes, isQualityLevel, isQualityRes, type Quality } from '../lib/quality';
+import type { RemoteDownload, RemoteDownloadStatus, RemoteQualities } from '../remote/types';
 import { downloadSubtitle, languageName, searchSubtitles, subtitlesEnabled, type SubtitleResult, type SubtitleTarget } from './subtitles';
 import { SUBTITLE_LANGUAGES } from '../lib/subtitleLanguages';
 import { parseFormats, previewTime } from '../lib/clientVideo';
@@ -294,26 +293,6 @@ function requireConversionSupport(formats: string[], options: { format: string }
 function parseType(v: unknown): 'movie' | 'episode' {
   if (v === 'movie' || v === 'episode') return v;
   throw new ApiError(400, 'Unknown title type');
-}
-
-/** The picker's entries for one file, with estimated download sizes. */
-function qualityOptions(row: MovieRow | EpisodeRow, choices: QualityChoices): RemoteQualityOption[] {
-  const duration = durationOf(row);
-  const size = (q: Quality) => (duration > 0 ? estimateBytes(conversionKbps(row, q), duration) : null);
-  const original: RemoteQualityOption = {
-    res: 'original',
-    label: resLabel('original'),
-    asIs: choices.asIs,
-    sizes: { high: choices.asIs ? row.file_size || null : size({ res: 'original', level: 'high' }) },
-  };
-  return [
-    original,
-    ...choices.steps.map((res) => ({
-      res,
-      label: resLabel(res),
-      sizes: Object.fromEntries(QUALITY_LEVELS.map((level) => [level, size({ res, level })])),
-    })),
-  ];
 }
 
 function mimeFor(path: string) {
@@ -1513,7 +1492,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     return profiles.map<RemoteProfile>(x => ({
       id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity,
       locked: !!x.pin, offlineAllowed: !x.video_access && !x.pin && !x.daily_limit && !x.bedtime,
-      generation, catalogConfigured, musicAvailable: true,
+      generation, catalogConfigured, musicAvailable: true, manageDevices: true,
     }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);

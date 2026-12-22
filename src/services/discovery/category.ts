@@ -1,62 +1,19 @@
+import { discoverySources, CREDIT_PAGE } from './discoverySources';
 import { genreIds } from '../../lib/catalogGenres';
 import { getCatalog, getPersonTitles, getRecommendations, type CatalogPage, type CatalogFilters, type SearchResult } from '../tmdb';
 import { poolKey, rankCategory, rankMore, type Pool, type RankInput, type Shelf } from './rank';
 
 type Kind = SearchResult['kind'];
-type Source = Pick<Pool, 'source' | 'param'>;
 
 export interface DiscoveryShelf extends Shelf {
   loadPage?: (page: number) => Promise<CatalogPage>;
 }
 
-// A source query belongs to the category, independent of the label presented
-// to the user. Preview and continuation must use exactly the same filters.
-export function sourcePage(kind: Kind, { source, param }: Source, page: number): Promise<CatalogPage> {
-  switch (source) {
-    case 'related': return getRecommendations(kind, Number(param), page);
-    case 'genre': return getCatalog(kind, 'discover', page, '', { genre: param, rating: 6.5 });
-    case 'limited': return getCatalog(kind, 'discover', page, '', { limited: true });
-    case 'gems': return getCatalog(kind, 'discover', page, '', { rating: 7, minVotes: 40, maxVotes: 1499 });
-    case 'person': case 'returning': throw new Error('This category has no paged source.');
-    default: return getCatalog(kind, source, page);
-  }
-}
-
-// Preserve cursors for live previews without changing the shared on-disk cache.
-// TMDB sends all credits at once. Keep the rest off the feed worker's hot path.
-interface Cursor { offset: number; total?: number; credits?: SearchResult[] }
-const cursors = new WeakMap<SearchResult[], Cursor>();
-const CREDIT_PAGE = 60;
-
-export function previewCursor(pool: Pool): Cursor {
-  // Disk snapshots store titles only. Reread the last partial page so
-  // filtering individual titles cannot cause a whole page to be skipped.
-  return cursors.get(pool.items) ?? { offset: pool.source === 'person' ? 0 : Math.floor(pool.items.length / 20) };
-}
-
-export async function preview(kind: Kind, pool: Source, valid: () => boolean) {
-  if (pool.source === 'person') {
-    const credits = await getPersonTitles(kind, pool.param!);
-    const items = credits.slice(0, CREDIT_PAGE);
-    cursors.set(items, { credits, offset: 1, total: Math.ceil(credits.length / CREDIT_PAGE) });
-    return items;
-  }
-  const first = await sourcePage(kind, pool, 1);
-  const items = [...first.items];
-  const cursor = { offset: 1, total: first.pages };
-  const limit = pool.source === 'gems' ? 3 : 2;
-  // Sequential per worker. A failed continuation can be retried in See all.
-  while (valid() && cursor.offset < Math.min(limit, cursor.total)) {
-    try {
-      const next = await sourcePage(kind, pool, cursor.offset + 1);
-      items.push(...next.items);
-      cursor.offset++;
-      cursor.total = next.pages;
-    } catch { break; }
-  }
-  cursors.set(items, cursor);
-  return items;
-}
+export const { sourcePage, preview, previewCursor, homeContinuation: continueHome } = discoverySources({
+  getCatalog: (...args) => getCatalog(...args),
+  getRecommendations: (...args) => getRecommendations(...args),
+  getPersonTitles: (...args) => getPersonTitles(...args),
+});
 
 // Keep the profile and library exclusions in one worker while paging through
 // a snapshot. Each subsequent page only transfers the new candidates.

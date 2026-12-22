@@ -126,6 +126,8 @@ jobs:
           docker cp "$server:/app/server" standalone/
           cp server/README.md standalone/
           tar -czf packages/TruongFlix-Server.tar.gz -C standalone .
+          test -s standalone/server/audio.wasm
+          test -s standalone/server/audio-worker.mjs
           cp server/server.test.mjs standalone/server/
           node --no-experimental-strip-types --test standalone/server/server.test.mjs
           echo "$TV_VERSION" > packages/version-server.txt
@@ -134,12 +136,14 @@ jobs:
             -e "s/^build_version=.*/build_version=$patch/" tv/roku/manifest
           (cd tv/roku && zip -q -r ../../packages/TruongFlix-Roku.zip manifest components source images)
           unzip -t packages/TruongFlix-Roku.zip
-      - name: Exercise the packaged Roku channel with a remote
+      - name: Check browser playback, TV controllers and the packaged Roku channel
         working-directory: tv/tests
         env:
           ROKU_PACKAGE: ../../packages/TruongFlix-Roku.zip
+          ROKU_SERVER: ../../standalone/server/server.mjs
         run: |
           npm ci --ignore-scripts
+          node --test server.test.mjs
           npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -423,7 +427,7 @@ jobs:
           npx tauri build --bundles "$BUNDLES" \
             --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$updater}}"
 
-      - name: Pair the desktop client and return to the local library
+      - name: Pair the desktop client, play and seek a video, then return to the local library
         shell: bash
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked --example server_client_smoke --features source-browser-smoke

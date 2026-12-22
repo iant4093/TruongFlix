@@ -15,7 +15,10 @@ sub titleHeader(item as object)
     line = ""
     if item.genres <> invalid and item.genres.count() > 0 then line = item.genres.join("   ·   ")
     if line = "" and item.tagline <> invalid then line = item.tagline
-    if item.badges <> invalid and item.badges.count() > 0 then line += "     " + item.badges.join("   ")
+    if item.badges <> invalid and item.badges.count() > 0
+        if line <> "" then line += "     "
+        line += item.badges.join("   ")
+    end if
     m.top.findNode("eyebrow").text = line
 end sub
 

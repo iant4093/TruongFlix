@@ -7,8 +7,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const host = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)?.[1];
-const target = process.env.TAURI_ENV_TARGET_TRIPLE || host;
+// The Linux server image already includes Node, which can run the resolver's JS.
+const server = process.argv[2] === '--server';
+const host = server ? ({arm64: 'aarch64-unknown-linux-gnu', x64: 'x86_64-unknown-linux-gnu'})[process.arch] : execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)?.[1];
+const target = server ? host : process.env.TAURI_ENV_TARGET_TRIPLE || host;
 if (!target || !['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'].includes(target)) {
   throw new Error(`Trailer helpers are not configured for ${target}`);
 }
@@ -40,6 +42,7 @@ const ytName = windows ? 'yt-dlp.exe' : 'yt-dlp';
 const denoName = windows ? 'deno.exe' : 'deno';
 function verify(runtime) {
   for (const [name, expected] of [[ytName, ytVersion], [denoName, denoVersion.slice(1)]]) {
+    if (server && name === denoName) continue;
     const version = execFileSync(join(runtime, name), ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
     if (!version.includes(expected)) throw new Error(`Unexpected ${name} version: ${version}`);
     console.log(`[trailers] Verified ${name} ${version}`);
@@ -64,7 +67,7 @@ const yt = join(downloads, `${ytVersion}-${ytAsset}`);
 const deno = join(downloads, `${denoVersion}-${denoAsset}`);
 await Promise.all([
   download(`https://github.com/yt-dlp/yt-dlp/releases/download/${ytVersion}/${ytAsset}`, yt, ytHash),
-  download(`https://github.com/denoland/deno/releases/download/${denoVersion}/${denoAsset}`, deno, denoHashes[target]),
+  !server && download(`https://github.com/denoland/deno/releases/download/${denoVersion}/${denoAsset}`, deno, denoHashes[target]),
 ]);
 const runtime = join(out, 'trailer-runtime');
 // Only this generated resource directory belongs to these two archives. Never
@@ -78,16 +81,16 @@ if (windows) {
   execFileSync(unzip, ['e', deno, `-o${runtime}`, denoName, '-y'], { stdio: 'ignore' });
 } else {
   execFileSync('unzip', ['-oq', yt, '-d', runtime]);
-  execFileSync('unzip', ['-joq', deno, denoName, '-d', runtime]);
+  if (!server) execFileSync('unzip', ['-joq', deno, denoName, '-d', runtime]);
   renameSync(join(runtime, ytExecutable), join(runtime, ytName));
 }
-for (const name of [ytName, denoName]) chmodSync(join(runtime, name), 0o755);
+for (const name of (server ? [ytName] : [ytName, denoName])) chmodSync(join(runtime, name), 0o755);
 if (target === host) verify(runtime);
 const licenses = join(out, 'licenses');
 mkdirSync(licenses, { recursive: true });
 await Promise.all([
   download(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytVersion}/LICENSE`, join(licenses, 'yt-dlp-LICENSE.txt')),
   download(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytVersion}/THIRD_PARTY_LICENSES.txt`, join(licenses, 'yt-dlp-THIRD_PARTY_LICENSES.txt')),
-  download(`https://raw.githubusercontent.com/denoland/deno/${denoVersion}/LICENSE.md`, join(licenses, 'deno-LICENSE.md')),
+  !server && download(`https://raw.githubusercontent.com/denoland/deno/${denoVersion}/LICENSE.md`, join(licenses, 'deno-LICENSE.md')),
 ]);
-console.log(`[trailers] Bundled yt-dlp ${ytVersion} and Deno ${denoVersion} for ${target}`);
+console.log(`[trailers] Bundled yt-dlp ${ytVersion}${server ? '' : ` and Deno ${denoVersion}`} for ${target}`);

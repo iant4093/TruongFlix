@@ -85,8 +85,7 @@ sub viewers()
         if p.locked then name += "    ·    PIN"
         names.push(name)
     end for
-    names.push("Sign out of this server")
-    rows("Who’s watching?", names, "profiles")
+    profileChoices(names)
 end sub
 
 sub rows(title as string, labels as object, stage as string)
@@ -130,7 +129,7 @@ sub keyboard(title as string, action as string)
     dialog.buttons = ["Continue", "Cancel"]
     if action = "host" then dialog.text = m.host
     if action = "search" then dialog.text = m.search
-    dialog.keyboard.textEditBox.secureMode = action = "code" or action = "pin"
+    dialog.keyboard.textEditBox.secureMode = action = "code" or action = "pin" or action = "adminPin" or action = "viewerPin"
     dialog.observeField("buttonSelected", "entered")
     m.top.dialog = dialog
 end sub
@@ -158,6 +157,8 @@ sub entered()
         end if
         m.host = url
         home()
+    else if m.input = "adminPin" or m.input = "viewerPin" or m.input = "profileName"
+        editorInput(value)
     else if m.input = "room"
         if value = "" then return
         if m.player.visible and m.settings.visible
@@ -217,6 +218,8 @@ sub choose()
         else
             joinFromLibrary(m.rooms[i-2].code)
         end if
+    else if m.stage = "manage" or m.stage = "editViewer" or m.stage = "devices" or m.stage = "revoke"
+        manageChoice(i)
     else if browseChoice(i)
         return
     else if m.stage = "home"
@@ -226,10 +229,11 @@ sub choose()
             keyboard("Access code", "code")
         end if
     else if m.stage = "profiles"
-        if i = m.profiles.count()
-            request("logout", {})
+        if i >= m.profiles.count()
+            profileAction(i-m.profiles.count())
             return
         end if
+        m.managing = false
         m.profile = m.profiles[i]
         m.key = ""
         if m.profile.locked
@@ -291,6 +295,7 @@ sub received()
         m.cancelled = false
         m.quickPlay = false
         m.status.text = ""
+        if m.managing and (route = "unlock" or left(route,9) = "profiles/") then finishManagement()
         if route = "login" and r.ok
             m.token = data.token
             request("logout", {})
@@ -320,6 +325,10 @@ sub received()
             m.status.text = "Sign in again to reconnect."
         else if r.status = 429
             m.status.text = "Please wait a moment and try again."
+        else if left(route,9) = "profiles/"
+            if r.status = 403 then viewers()
+            m.status.text = "Could not update profiles. Check the details or enter the admin PIN again."
+            if r.message <> invalid and r.message <> "" then m.status.text = r.message
         else if route = "tv"
             m.menuPending = invalid
             m.status.text = "This action is unavailable. Check your profile and server settings."
@@ -327,6 +336,7 @@ sub received()
         else if route = "together/join"
             m.status.text = "Couldn’t join. Check your code or refresh the room list."
         else if route = "unlock"
+            m.managing = false
             m.status.text = "Could not unlock this profile. Check the PIN."
         else if route = "profiles"
             home()
@@ -346,6 +356,8 @@ sub received()
     else if route = "profiles"
         m.profiles = data
         viewers()
+    else if left(route,9) = "profiles/" or (route = "unlock" and m.managing)
+        manageReply(route,data)
     else if route = "unlock"
         m.key = data.key
         loadLibrary()
@@ -407,6 +419,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
         end if
         return true
     end if
+    if profileKey(key) then return true
     if m.sourcePanel.visible
         if key = "back" then menuBack()
         return true

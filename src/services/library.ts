@@ -1,4 +1,4 @@
-import { checkRule } from '../lib/profileSync';
+import { applyEdits, check, cleanArt, positive, shelfSettings, strings, validImage, validateList } from '../lib/libraryChanges';
 import { companions, optimize, localMetadata } from './companions';
 import { invoke } from '@tauri-apps/api/core';
 import { updateMovieMetadata, upsertSeries, getDb, listCollections, resetResume } from './db';
@@ -9,7 +9,6 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaItem, Profile, SeasonEpisodeInfo } from '../types/media';
 import { defaults, identity, personKey, shuffled } from '../lib/library';
 import type {
-  Art,
   Facts,
   LibraryClient,
   LibraryIndex,
@@ -17,7 +16,6 @@ import type {
   Mutation,
   Person,
   Preferences,
-  ShelfSettings,
 } from '../lib/library';
 
 type Catalog = { items: MediaItem[]; bySeries: Map<number, EpisodeRow[]> };
@@ -28,14 +26,6 @@ const parse = <T>(data: string | undefined, fallback: T): T => {
     return fallback;
   }
 };
-const validImage = (s: unknown): s is string =>
-  typeof s === 'string' && /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w\d+|original)\/[\w.-]+\.(jpg|png|webp)$/i.test(s);
-const check = (ok: unknown) => {
-  if (!ok) throw new Error('Invalid library selection');
-};
-const strings = (v: unknown, n: number): v is string[] =>
-  Array.isArray(v) && v.length <= n && v.every((x) => typeof x === 'string' && x.length <= 200);
-const positive = (v: number) => Number.isSafeInteger(v) && v > 0;
 const admin = (p: Profile) => p.role === 'admin' && p.maturity === 'all';
 const revisionPrefix = Date.now().toString(36);
 let changes = 0,
@@ -171,25 +161,7 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
           continue;
         }
         const [old] = await db.select<{ data: string }[]>('SELECT data FROM metadata_overrides WHERE item=$1', [key]);
-        const updated = parse<import('../lib/library').Edits>(old?.data, {});
-        for (const [field, value] of Object.entries(change.patch)) {
-          const many = ['tags', 'genres'].includes(field);
-          check(many || ['title', 'sortTitle', 'overview', 'edition', 'year'].includes(field));
-          if (value == null || value === '' || (many && Array.isArray(value) && !value.length)) {
-            delete updated[field as keyof typeof updated];
-            continue;
-          }
-          if (many) {
-            check(strings(value, 100));
-            if (field === 'tags' && change.appendTags) {
-              updated.tags = [...new Set([...(updated.tags ?? []), ...(value as string[])])];
-              continue;
-            }
-          } else if (field === 'year')
-            check(typeof value === 'number' && Number.isInteger(value) && value >= 1800 && value < 3000);
-          else check(typeof value === 'string' && value.length <= (field === 'overview' ? 12000 : 300));
-          Object.assign(updated, { [field]: value });
-        }
+        const updated = applyEdits(parse(old?.data, {}), change.patch, change.appendTags);
         await db.execute('INSERT OR REPLACE INTO metadata_overrides(item,data) VALUES($1,$2)', [
           key,
           JSON.stringify(updated),
@@ -210,24 +182,7 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
       break;
     }
     case 'settings': {
-      const s = change.settings;
-      check(
-        strings(s.order, 300) &&
-          strings(s.hidden, 300) &&
-          Array.isArray(s.pins) &&
-          s.pins.length <= 100 &&
-          s.pins.every(positive)
-      );
-      const clean: ShelfSettings = {
-        order: [...new Set(s.order)],
-        hidden: [...new Set(s.hidden)],
-        pins: [...new Set(s.pins)],
-        hideWatched: !!s.hideWatched,
-        noHero: !!s.noHero,
-        portrait: !!s.portrait,
-        resumeDays: [7, 14, 30, 60, 90, 180, 365].includes(s.resumeDays ?? 0) ? s.resumeDays : undefined,
-        dismissed: strings(s.dismissed, 10000) ? s.dismissed : [],
-      };
+      const clean = shelfSettings(change.settings);
       await db.execute('INSERT OR REPLACE INTO library_preferences(profile_id,settings) VALUES ($1,$2)', [
         id,
         JSON.stringify(clean),
@@ -254,14 +209,7 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
       check(
         admin(profile) && (await catalog()).items.some((i) => i.tmdbId && i.tmdbId > 0 && identity(i) === change.key)
       );
-      const art: Art = {};
-      for (const field of ['poster', 'backdrop', 'logo'] as const) {
-        const value = change.art[field];
-        if (value) {
-          check(validImage(value));
-          art[field] = value;
-        }
-      }
+      const art = cleanArt(change.art);
       check(admin(authorize()));
       if (Object.keys(art).length)
         await db.execute('INSERT OR REPLACE INTO artwork_overrides(item,data) VALUES ($1,$2)', [
@@ -282,15 +230,7 @@ async function write(authorize: () => Profile, catalog: () => Promise<Catalog>, 
     }
     case 'save': {
       const l = change.list;
-      check(
-        typeof l.name === 'string' &&
-          l.name.trim() &&
-          l.name.length <= 80 &&
-          typeof l.description === 'string' &&
-          l.description.length <= 600
-      );
-      check(strings(l.members, 3000) && (!l.shared || profile.maturity === 'all'));
-      if (l.rule) checkRule(l.rule, admin(profile) && !l.shared);
+      validateList(l, profile.maturity === 'all', admin(profile));
       const current = await catalog();
       const allowed = new Set(current.items.map(identity));
       if (l.members.some((k) => k.startsWith('episode-')))

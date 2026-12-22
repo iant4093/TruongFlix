@@ -1,3 +1,5 @@
+import { ApiError, type Caller } from '../lib/apiError';
+export { ApiError, type Caller } from '../lib/apiError';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { PlayerTrack, PlayTarget, Profile } from '../types/media';
@@ -24,23 +26,6 @@ import { allowedForMaturity } from '../store/selectors';
  * "Playing on <PC>": lets a signed-in browser (phone) see and control what the desktop app's
  * player or cast session is playing, and start playback on the PC.
  */
-
-export class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-/** The signed-in browser a request came from (identified by the media server). */
-export interface Caller {
-  session: string;
-  device: string;
-  /** This computer's name, as reported by the media server. */
-  pc?: string;
-}
 
 export const OTHER_PROFILE = 'Playing on another profile';
 

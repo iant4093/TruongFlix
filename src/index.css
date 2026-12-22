@@ -597,6 +597,7 @@ html.player-mode [data-hover-card] {
     max-width: none;
     text-align: center;
   }
+  .tf-remote-hero.browse-hero[data-no-art] { height: 19rem; }
   .tf-remote-hero .nf-billboard-overview { display: none; }
   .tf-remote-hero h1 img { max-height: 5rem; margin: auto; }
   .tf-remote-hero h1 + div { justify-content: center; }

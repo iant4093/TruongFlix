@@ -37,12 +37,16 @@ export function installArrowNavigation() {
   const rowTitle = (el: HTMLElement) => el.closest('[data-nav-row]')?.querySelector('h2')?.textContent;
   const takeControl = () => {
     provisional = null;
-    if (!playing || !document.querySelector('[data-tv-player]')) origin = undefined;
+    // Playback can return to the title dialog first. The remote is still
+    // working inside that title until the viewer goes back to the shelves.
+    if (origin && !playing && scopeRoot() === document.body) origin = undefined;
   };
   // An index refresh or poster preference can replace the card after the
   // first render. Allow for that until the next input or the load has settled.
   const restoreCard = () => {
     if (!origin) return;
+    if (scopeRoot() !== document.body) return;
+    if (!returnUntil) returnUntil = performance.now() + 5000;
     if (performance.now() > returnUntil || document.querySelector('[data-tv-entry]')) {
       origin = undefined;
       return;
@@ -50,7 +54,6 @@ export function installArrowNavigation() {
     const { key, row } = origin;
     const active = document.activeElement;
     if (active instanceof HTMLElement && returnKey(active) === key && rowTitle(active) === row) return;
-    if (scopeRoot() !== document.body) return;
     const matches = [...document.querySelectorAll<HTMLElement>('[data-item-key], [data-nav-return]')]
       .filter(card => returnKey(card) === key && isNavigable(card));
     const target = matches.find(card => rowTitle(card) === row) ?? matches[0];
@@ -267,7 +270,7 @@ export function installArrowNavigation() {
       const key = trigger && returnKey(trigger);
       origin = trigger && key ? { key, row: rowTitle(trigger) } : undefined;
     }
-    if (!player && playing) returnUntil = performance.now() + 5000;
+    if (!player && playing) returnUntil = 0;
     playing = player;
     if (!playing) restoreCard();
     if (provisional) {

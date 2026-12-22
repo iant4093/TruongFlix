@@ -268,6 +268,28 @@ describe('participant sync loop', () => {
     expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'seek', { position: 300 }, expect.any(Number), expect.any(Number));
   });
 
+  it('accepts an immediate pause and seek after the group finished buffering', async () => {
+    const t = setup({ playing: true });
+    const room = await t.p.create(ian, { type: 'movie', id: 2 }, { position: 50, playing: true });
+    t.client.settle();
+    t.client.start(await t.p.join(room.code, mai));
+    expect(t.calls).toEqual(['pause', 'seek 50']);
+    t.client.localPlaying(false);
+    t.client.localSeek();
+    now += 1000;
+    await t.client.tick();
+    t.client.localPlaying(true);
+    expect(t.transport.act).not.toHaveBeenCalled();
+
+    t.local.playing = false;
+    t.client.localPlaying(false);
+    expect(t.transport.act).toHaveBeenCalledWith(room.code, 'pause', { position: 50 }, expect.any(Number), expect.any(Number));
+    await Promise.resolve();
+    t.local.position = 60;
+    t.client.localSeek();
+    expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'seek', { position: 60 }, expect.any(Number), expect.any(Number));
+  });
+
   it('nudges speed for small drift and switches title to join a room on another title', async () => {
     const t = setup({ position: 10, playing: true, title: { type: 'movie', id: 1 } });
     const room = await t.p.create(ian, { type: 'movie', id: 2 }, { position: 40, playing: true });

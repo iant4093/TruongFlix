@@ -1,7 +1,7 @@
 import type { MediaInfo, Segment, SegmentKind } from '../types/media';
-import { formatBytes } from '../lib/format';
-import { VIDEO_CODECS } from '../lib/mediaTech';
-export { resolutionLabel, techFromInfo } from '../lib/mediaTech';
+import { formatBytes } from '../lib/format.ts';
+import { VIDEO_CODECS } from '../lib/mediaTech.ts';
+export { resolutionLabel, techFromInfo } from '../lib/mediaTech.ts';
 
 export function parseMediaInfo(json: string | null | undefined): MediaInfo | null {
   if (!json) return null;

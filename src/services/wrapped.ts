@@ -1,6 +1,7 @@
+import type { YearSummary } from '../lib/activity';
 import type { WatchLogRow } from '../types/media';
-import { genreBuckets } from '../store/selectors';
-import { nameKey, primaryArtist } from '../music/match';
+import { genreBuckets } from '../store/selectors.ts';
+import { nameKey, primaryArtist } from '../music/match.ts';
 import type { MusicPlayRow } from './musicdb';
 
 export interface WrappedStats {
@@ -443,4 +444,22 @@ export function formatHours(seconds: number): string {
   if (h >= 10) return `${Math.round(h).toLocaleString()}`;
   if (h >= 1) return h.toFixed(1);
   return `${Math.round(seconds / 60)}m`;
+}
+
+export function summary(
+  year: number,
+  rows: WatchLogRow[],
+  music: MusicPlayRow[],
+  games: GameSessionRow[] = []
+): YearSummary {
+  const years = [...new Set([year, ...logYears(rows), ...playYears(music), ...sessionYears(games)])].sort(
+    (a, b) => b - a
+  );
+  return {
+    year,
+    years,
+    stats: computeWrapped(rows, year),
+    musicStats: computeMusicWrapped(music, year),
+    gameStats: computeGameWrapped(games, year),
+  };
 }

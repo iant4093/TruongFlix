@@ -2,28 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PlayableType, Settings, SubtitleRow } from '../types/media';
 import * as db from './db';
 
-import { SUBTITLE_LANGUAGES } from '../lib/subtitleLanguages';
-export { SUBTITLE_LANGUAGES };
-
-const LANGUAGE_ALIASES: Record<string, string> = {
-  eng: 'en', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', ita: 'it', por: 'pt-pt', pob: 'pt-br',
-  dut: 'nl', nld: 'nl', swe: 'sv', nor: 'no', dan: 'da', fin: 'fi', pol: 'pl', cze: 'cs', ces: 'cs', hun: 'hu',
-  rum: 'ro', ron: 'ro', gre: 'el', ell: 'el', tur: 'tr', rus: 'ru', ukr: 'uk', ara: 'ar', heb: 'he', hin: 'hi',
-  tha: 'th', vie: 'vi', ind: 'id', jpn: 'ja', kor: 'ko', chi: 'zh-cn', zho: 'zh-cn', pt: 'pt-pt', zh: 'zh-cn',
-};
-
-/** ISO 639-1/-2 codes and aliases to our subtitle language codes ("eng" → "en"). */
-export const normalizeLang = (code: string | null | undefined) => {
-  const c = (code ?? '').toLowerCase();
-  return LANGUAGE_ALIASES[c] ?? c;
-};
-
-export function languageName(code: string | null | undefined): string {
-  if (!code) return 'Unknown language';
-  const c = code.toLowerCase();
-  const norm = LANGUAGE_ALIASES[c] ?? c;
-  return SUBTITLE_LANGUAGES.find((l) => l.code === norm)?.name ?? code.toUpperCase();
-}
+import { normalizeLang, subtitleMatches, type SubtitleResult } from '../lib/subtitleLanguages';
+export { SUBTITLE_LANGUAGES, normalizeLang, languageName, type SubtitleResult } from '../lib/subtitleLanguages';
 
 export const subtitlesEnabled = (settings: Settings) => settings.opensubtitles_api_key.trim().length > 0;
 
@@ -39,33 +19,6 @@ export interface SubtitleTarget {
   season?: number;
   episode?: number;
   fallbackQuery: string;
-}
-
-export interface SubtitleResult {
-  fileId: number;
-  language: string;
-  release: string;
-  downloads: number;
-  hearingImpaired: boolean;
-  hashMatch: boolean;
-  trusted: boolean;
-  aiTranslated: boolean;
-  uploader: string | null;
-}
-
-interface ApiSubtitle {
-  attributes: {
-    language?: string;
-    release?: string;
-    download_count?: number;
-    hearing_impaired?: boolean;
-    moviehash_match?: boolean;
-    from_trusted?: boolean;
-    ai_translated?: boolean;
-    machine_translated?: boolean;
-    uploader?: { name?: string };
-    files?: { file_id: number; file_name?: string }[];
-  };
 }
 
 function credentials(settings: Settings) {
@@ -105,25 +58,8 @@ export async function searchSubtitles(settings: Settings, target: SubtitleTarget
     params.query = target.fallbackQuery;
   }
 
-  const res = await invoke<{ data?: ApiSubtitle[] }>('opensubtitles_search', { apiKey: credentials(settings).apiKey, params });
-  return (res.data ?? [])
-    .filter((d) => d.attributes.files?.length && !d.attributes.machine_translated)
-    .map((d) => {
-      const a = d.attributes;
-      return {
-        fileId: a.files![0].file_id,
-        language: a.language ?? language,
-        release: a.release || a.files![0].file_name || 'Unnamed release',
-        downloads: a.download_count ?? 0,
-        hearingImpaired: !!a.hearing_impaired,
-        hashMatch: !!a.moviehash_match,
-        trusted: !!a.from_trusted,
-        aiTranslated: !!a.ai_translated,
-        uploader: a.uploader?.name ?? null,
-      };
-    })
-    .sort((a, b) => Number(b.hashMatch) - Number(a.hashMatch) || b.downloads - a.downloads)
-    .slice(0, 15);
+  const res = await invoke<Parameters<typeof subtitleMatches>[0]>('opensubtitles_search', { apiKey: credentials(settings).apiKey, params });
+  return subtitleMatches(res, language);
 }
 
 /** Save the track without changing the desktop selection when requested by a remote viewer. */
@@ -162,7 +98,7 @@ export function listLocalSubtitles(filePath: string) {
 /** Selects a subtitle file that already sits next to the video. */
 export async function selectLocalSubtitle(target: SubtitleTarget, local: LocalSubtitle) {
   const rowId = await db.addSubtitle(target.type, target.id, {
-    language: LANGUAGE_ALIASES[local.language ?? ''] ?? local.language ?? 'und',
+    language: normalizeLang(local.language ?? 'und'),
     file_path: local.path,
     source: 'local',
     release_name: local.file_name,

@@ -2,6 +2,9 @@
 import type { Quality, QualityLevel, QualityRes } from '../lib/quality';
 
 export interface RemoteProfile {
+  /** A headless library has no desktop player or attached TV sources. */
+  standalone?: boolean;
+  manageDevices?: boolean;
   admin?: boolean;
   /** Missing on older servers. Their default start page is unchanged. */
   catalogConfigured?: boolean;

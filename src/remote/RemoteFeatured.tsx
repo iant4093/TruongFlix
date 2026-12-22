@@ -5,7 +5,7 @@ import { Info, Play } from 'lucide-react';
 import FeaturedControls from '../components/home/FeaturedControls';
 import type { SearchResult } from '../services/tmdb';
 import type { RemoteItem } from './types';
-import { MyListButton, runtimeLabel, type RemoteWho } from './RemoteBits';
+import { Img, MyListButton, runtimeLabel, type RemoteWho } from './RemoteBits';
 import { SaveButton, type Saved } from './RemoteSaved';
 import RemoteTrailer from './RemoteTrailer';
 import { RemoteScores } from './RemoteScores';
@@ -68,9 +68,10 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
   const slide = slides[index % count];
   const { title, local } = slide;
   const key = local?.key ?? title.kind + ':' + title.id;
-  return <section ref={root} data-context-card="" onContextMenu={e => menu(e, local ?? title, () => open(slide))} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero tf-remote-hero">
-    <img key={key} alt="" src={title.backdrop || title.poster || undefined} srcSet={backdropSrcSet(title.backdrop)} sizes="100vw" {...{ fetchpriority: 'high' }}
-        className="nf-fade absolute inset-0 h-full w-full object-cover object-[center_25%]" />
+  return <section ref={root} data-context-card="" onContextMenu={e => menu(e, local ?? title, () => open(slide))} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero tf-remote-hero"
+      data-no-art={slides.every(s => !s.title.backdrop && !s.title.poster) || undefined}>
+    {(title.backdrop || title.poster) && <Img key={key} eager src={title.backdrop || title.poster!} srcSet={backdropSrcSet(title.backdrop)} sizes="100vw"
+        className="absolute inset-0 h-full w-full object-cover object-[center_25%]" />}
     <div className="absolute inset-0 bg-gradient-to-r from-black/70 via-black/15 to-transparent max-lg:hidden" />
     <div className="absolute inset-x-0 bottom-0 h-[66%] bg-gradient-to-t from-nf-bg via-nf-bg/35 to-transparent max-lg:h-[86%] max-lg:via-black/60" />
     <div className="nf-billboard-copy w-full">

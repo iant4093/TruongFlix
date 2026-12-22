@@ -1,15 +1,7 @@
 import type { MediaItem, Profile, WatchLogRow } from '../types/media';
-import type { MusicPlayRow } from './musicdb';
-import {
-  computeGameWrapped,
-  computeMusicWrapped,
-  computeWrapped,
-  logYears,
-  playYears,
-  sessionYears,
-  type GameSessionRow,
-} from './wrapped';
-import { historyPage, type YearSummary } from '../lib/activity';
+import { summary } from './wrapped';
+export { summary } from './wrapped';
+import { historyPage } from '../lib/activity';
 
 export function visibleActivity(profile: Profile, rows: WatchLogRow[], items: MediaItem[], episodeIds: Set<number>) {
   const keys = new Map<string, string>();
@@ -31,24 +23,6 @@ export function visibleActivity(profile: Profile, rows: WatchLogRow[], items: Me
     const poster = r.poster && /^https:\/\/image\.tmdb\.org\/t\/p\//i.test(r.poster) ? r.poster : null;
     return [{ ...r, poster, key, available: !!key }];
   });
-}
-
-export function summary(
-  year: number,
-  rows: WatchLogRow[],
-  music: MusicPlayRow[],
-  games: GameSessionRow[] = []
-): YearSummary {
-  const years = [...new Set([year, ...logYears(rows), ...playYears(music), ...sessionYears(games)])].sort(
-    (a, b) => b - a
-  );
-  return {
-    year,
-    years,
-    stats: computeWrapped(rows, year),
-    musicStats: computeMusicWrapped(music, year),
-    gameStats: computeGameWrapped(games, year),
-  };
 }
 
 export async function activity(
