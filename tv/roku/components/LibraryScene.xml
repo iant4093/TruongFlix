@@ -4,18 +4,20 @@
   <script type="text/brightscript" uri="pkg:/components/Catalog.brs" />
   <script type="text/brightscript" uri="pkg:/components/Playback.brs" />
   <script type="text/brightscript" uri="pkg:/components/Controls.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Music.brs" />
   <children>
     <Label translation="[70,36]" width="227" height="52" text="TRUONGFLIX" color="0xe50914ff" font="font:LargeBoldSystemFont"/>
     <Label id="update" translation="[319,36]" width="876" height="52" color="0xd5d5d5ff" horizAlign="right" font="font:SmallSystemFont" />
     <Label id="viewer" translation="[944,36]" width="266" height="52" horizAlign="right" font="font:MediumBoldSystemFont" />
     <Group id="tabs" visible="false">
-      <Label translation="[71,93]" width="134" height="42" text="All titles" />
-      <Label translation="[221,93]" width="122" height="42" text="Movies" />
-      <Label translation="[360,93]" width="150" height="42" text="TV shows" />
-      <Label translation="[524,93]" width="128" height="42" text="Shelves" />
-      <Label translation="[673,93]" width="176" height="42" text="Collections" />
-      <Label translation="[873,93]" width="126" height="42" text="Search" />
-      <Label translation="[1018,93]" width="198" height="42" text="Surprise me" />
+      <Label translation="[71,93]" width="130" height="42" text="All titles" />
+      <Label translation="[210,93]" width="113" height="42" text="Movies" />
+      <Label translation="[333,93]" width="149" height="42" text="TV shows" />
+      <Label translation="[495,93]" width="124" height="42" text="Shelves" />
+      <Label translation="[630,93]" width="166" height="42" text="Collections" />
+      <Label translation="[806,93]" width="112" height="42" text="Search" />
+      <Label translation="[932,93]" width="166" height="42" text="Surprise me" />
+      <Label id="musicTab" translation="[1110,93]" width="99" height="42" text="Music" />
     </Group>
     <Rectangle id="underline" width="106" height="4" color="0xe50914ff" visible="false"/>
     <MarkupGrid id="posters" translation="[68,161]" numColumns="7" numRows="2" itemComponentName="PosterCard" vertFocusAnimationStyle="floatingFocus"
@@ -30,6 +32,20 @@
     <Label id="heading" translation="[72,132]" width="1100" height="56" font="font:LargeBoldSystemFont" />
     <LabelList id="choices" vertFocusAnimationStyle="floatingFocus" translation="[72,210]" itemSize="[1100,61]" numRows="6" />
     <Label id="status" translation="[71,634]" width="1136" height="47" color="0xd5d5d5ff" font="font:SmallSystemFont" />
+    <Audio id="audio" notificationInterval="0.5" />
+    <Group id="song" visible="false">
+      <Rectangle translation="[72,156]" width="344" height="344" color="0x262626ff"/>
+      <Label translation="[92,196]" width="304" height="264" maxLines="5" wrap="true" horizAlign="center" font="font:LargeBoldSystemFont" id="coverTitle"/>
+      <Poster id="cover" translation="[72,156]" width="344" height="344" loadWidth="344" loadHeight="344" loadDisplayMode="scaleToZoom"/>
+      <Label id="trackCount" translation="[470,177]" width="730" height="42" color="0xbfbfbfff" font="font:SmallBoldSystemFont"/>
+      <Label id="songTitle" translation="[470,225]" width="730" height="108" wrap="true" maxLines="2" font="font:LargeBoldSystemFont"/>
+      <Label id="artist" translation="[470,345]" width="730" height="48" />
+      <Label id="album" translation="[470,404]" width="730" height="48" color="0xbfbfbfff" />
+      <Rectangle translation="[72,546]" width="1136" height="6" color="0x555555ff"/>
+      <Rectangle id="songBar" translation="[72,546]" width="0" height="6" color="0xe50914ff"/>
+      <Label id="songState" translation="[72,566]" width="820" height="42" />
+      <Label id="songTime" translation="[944,566]" width="264" height="42" horizAlign="right" />
+    </Group>
     <Video id="player" width="1280" height="720" visible="false" enableUI="false" />
     <Group id="playbar" visible="false" translation="[0,535]">
       <Rectangle width="1280" height="185" color="0x080808e0"/>

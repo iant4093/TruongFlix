@@ -12,6 +12,7 @@ sub init()
     m.player = m.top.findNode("player")
     m.timer = m.top.findNode("timer")
     initControls()
+    initMusic()
     m.list.observeField("itemSelected", "choose")
     m.grid.observeField("itemSelected", "openTitle")
     m.grid.observeField("itemFocused", "highlight")
@@ -59,6 +60,7 @@ sub viewers()
     m.activeTab = 0
     m.shelf = ""
     m.index = 0
+    clearMusic()
     m.grid.content = invalid
     m.top.findNode("artwork").uri = ""
     m.library = invalid
@@ -143,6 +145,8 @@ sub entered()
         end if
         m.host = url
         home()
+    else if m.input = "songSearch"
+        if value <> "" then selectSongs("Search", value)
     else if m.input = "search"
         m.search = value
         m.activeTab = 5
@@ -169,7 +173,7 @@ sub request(route as string, body = invalid as dynamic, query = "" as string)
     task.host = m.host
     task.query = query
     if body <> invalid then task.body = formatJson(body)
-    if route <> "progress" and route <> "stop" and route <> "server" then m.status.text = "Loading…"
+    if not m.song.visible and route <> "progress" and route <> "stop" and route <> "server" then m.status.text = "Loading…"
     m.task = task
     task.observeField("reply", "received")
     task.control = "RUN"
@@ -178,7 +182,9 @@ end sub
 sub choose()
     if m.task <> invalid then return
     i = m.list.itemSelected
-    if m.stage = "home"
+    if m.music <> invalid
+        musicChoice(i)
+    else if m.stage = "home"
         if i = 0 or m.host = ""
             keyboard("Server address including port", "host")
         else
@@ -245,6 +251,16 @@ sub received()
         if m.stage = "library" then highlight()
         return
     end if
+    if m.music <> invalid and left(route, 6) = "music/"
+        if r.status = 401
+            viewers()
+            home()
+            m.status.text = "Sign in again to reconnect."
+        else
+            musicReply(r)
+        end if
+        return
+    end if
     if not r.ok
         if r.status = 401 and route <> "login"
             viewers()
@@ -279,6 +295,8 @@ sub received()
     else if route = "shelves/collections"
         m.collections = data
         openShelves(true)
+    else if route = "music/library"
+        loadMusic(data)
     else if route = "title"
         m.detail = data
         showTitle()
@@ -292,6 +310,7 @@ end sub
 function onKeyEvent(key as string, press as boolean) as boolean
     if not press then return false
     if m.player.visible then return videoKey(key)
+    if m.song.visible then return audioKey(key)
     if m.task <> invalid
         if key = "back" and m.task.route <> "server" and m.closing = ""
             m.cancelled = true
@@ -299,6 +318,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
         end if
         return true
     end if
+    if m.music <> invalid then return musicKey(key)
     if m.stage = "library" and libraryKey(key) then return true
     if key <> "back" then return false
     if m.stage = "title" or m.stage = "shelves" or m.stage = "collections"

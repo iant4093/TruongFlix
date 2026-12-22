@@ -79,13 +79,37 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
     handle(req, res);
   });
 
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', msg => {
     if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text());
+  });
+  // Standalone handles real video and profile requests. Advertise the desktop
+  // server's optional music API here to exercise SceneGraph's Audio node too.
+  const song = join(tmp, 'song.mp3');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=13',
+    '-c:a', 'libmp3lame', song], { timeout: 10000 });
+  files.set('/stream/test/file/song.mp3', ['audio/mpeg', await readFile(song)]);
+  await page.route(origin + '/api/profiles', async route => {
+    const response = await route.fetch();
+    const profiles = await response.json();
+    await route.fulfill({ response, json: profiles.map(profile => ({ ...profile, musicAvailable: true })) });
+  });
+  const music = [];
+  await page.route(origin + '/api/music/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const body = request.postDataJSON();
+    music.push([path, body, !!request.headers()['x-tf-token']]);
+    if (path === '/api/music/library') return route.fulfill({ json: {
+      tracks: [{ id: 12, title: 'One', artist: 'Piano', album: 'Wave', favourite: false, duration: 13, codec: 'mp3' }],
+      albums: [{ title: 'Wave', artist: 'Piano', trackIds: [12] }], artists: [], playlists: [],
+    } });
+    if (path === '/api/music/stream') return route.fulfill({ json: { url: '/stream/test/file', transcoded: false } });
+    return route.fulfill({ json: { ok: true } });
   });
   let checks = 0;
   await page.route('https://github.com/iant4093/TruongFlix/releases/latest/download/tv-latest.json', route => {
@@ -176,6 +200,29 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
   await type('orbit');
   await press('select');
   assert.match((await response('/api/title')).item, /^tv-/);
+  await press('back');
+  await delay(450);
+  await press('up', 'right', 'right', 'select');
+  async function musicCall(path, ms = 6000) {
+    for (let i = 0; i < ms / 100 && !music.some(entry => entry[0] === path); i++) await delay(100);
+    const event = music.find(entry => entry[0] === path);
+    assert.ok(event, JSON.stringify({ path, requested: music.map(entry => entry[0]), errors }));
+    assert.ok(event[2], 'missing session header');
+    await delay(420);
+    return event[1];
+  }
+  await musicCall('/api/music/library');
+  await press('down', 'down', 'select', 'select', 'select');
+  const track = await musicCall('/api/music/stream');
+  assert.equal(track.id, 12);
+  assert.equal(track.profile, 2);
+  await press('info');
+  assert.equal((await musicCall('/api/music/favourite')).value, true);
+  assert.equal((await musicCall('/api/music/played', 12000)).id, 12);
+  await press('back');
+  const report = await musicCall('/api/music/listened');
+  assert.ok(report.seconds >= 6 && report.seconds < 13);
+  await press('back', 'back', 'back');
   assert.equal(checks, 1);
   assert.equal(await page.evaluate(() =>
     Object.entries(localStorage).find(([key]) => key.endsWith('.TruongFlix.available'))?.[1]

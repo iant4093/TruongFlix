@@ -63,6 +63,7 @@ sub showLibrary()
     m.details.visible = false
     m.list.visible = false
     m.heading.visible = false
+    m.top.findNode("musicTab").visible = m.profile.musicAvailable = true
     m.tabs.visible = true
     m.underline.visible = true
     m.grid.visible = true
@@ -171,7 +172,9 @@ function libraryKey(key as string) as boolean
     else if m.inTabs
         if key = "left" or key = "right"
             if key = "left" and m.tab > 0 then m.tab -= 1
-            if key = "right" and m.tab < m.tabs.getChildCount() - 1 then m.tab += 1
+            lastTab = m.tabs.getChildCount() - 1
+            if m.profile.musicAvailable <> true then lastTab -= 1
+            if key = "right" and m.tab < lastTab then m.tab += 1
             focusTabs(true)
         else if key = "down" or key = "back"
             if m.titles.count() = 0 then return false
@@ -183,6 +186,8 @@ function libraryKey(key as string) as boolean
                 request("shelves/collections", invalid, m.query)
             else if m.tab = 5
                 keyboard("Search your library", "search")
+            else if m.tab = 7
+                request("music/library", invalid, m.query)
             else if m.tab = 6
                 if m.library.all.count() > 0
                     m.activeTab = 0

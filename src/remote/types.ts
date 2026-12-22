@@ -5,6 +5,7 @@ export interface RemoteProfile {
   admin?: boolean;
   /** Missing on older servers. Their default start page is unchanged. */
   catalogConfigured?: boolean;
+  musicAvailable?: boolean;
   /** Identifies the host database generation that owns this profile and its title IDs. */
   generation?: string;
   id: number;

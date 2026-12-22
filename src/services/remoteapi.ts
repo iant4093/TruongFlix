@@ -1388,7 +1388,7 @@ export async function route(caller: Caller, method: string, path: string, query:
     return profiles.map<RemoteProfile>(x => ({
       id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity,
       locked: !!x.pin, offlineAllowed: !x.video_access && !x.pin && !x.daily_limit && !x.bedtime,
-      generation, catalogConfigured,
+      generation, catalogConfigured, musicAvailable: true,
     }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);
