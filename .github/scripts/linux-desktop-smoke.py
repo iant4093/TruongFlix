@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess as sp
 import sys
 import tempfile
@@ -50,7 +51,7 @@ def colors(frame):
 def source(tmp, binary):
     report = tmp / "source.json"
     env = dict(os.environ, TRUONGFLIX_SOURCE_SMOKE_REPORT=str(report), CI="1")
-    proc = sp.Popen([binary], env=env)
+    proc = sp.Popen([binary], env=env, start_new_session=True)
     try:
         for step in ("panel-ready", "manual-ready"):
             marker = report.with_suffix("." + step)
@@ -70,13 +71,16 @@ def source(tmp, binary):
 
 
 def stop(proc):
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except sp.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+    # AppImage --extract-and-run leaves the launcher waiting on a child.
+    # Stop both before the second installer claims the single-instance bus.
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=8)
+    except sp.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    except ProcessLookupError:
+        proc.wait()
 
 
 def playback(tmp, binary, software):
@@ -89,9 +93,13 @@ def playback(tmp, binary, software):
                XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"))
     if software:
         env["TRUONGFLIX_SOFTWARE_VIDEO"] = "1"
-    proc = sp.Popen([binary, "--playback-smoke"], env=env)
+    proc = sp.Popen([binary, "--playback-smoke"], env=env, start_new_session=True)
     try:
-        wait_for(lambda: "Playing" in prop("PlaybackStatus"), "playing media", 75)
+        def playing():
+            if proc.poll() is not None:
+                raise RuntimeError(f"{binary.name} exited during startup ({proc.returncode})")
+            return "Playing" in prop("PlaybackStatus")
+        wait_for(playing, "playing media", 75)
         wait_for(lambda: run("pactl", "list", "short", "sink-inputs").strip(), "audio stream")
         wait_for(lambda: colors(pixels()) > 95000, "native video")
         # MPRIS reports the position at the last state change. Check the
