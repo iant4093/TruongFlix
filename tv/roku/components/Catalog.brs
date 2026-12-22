@@ -235,13 +235,14 @@ sub openTitle()
     end if
 end sub
 
-sub selectTitle(index as integer)
+sub selectTitle(index as integer, quickPlay = false as boolean)
     if index < 0 or index >= m.titles.count() then return
     m.index = index
     item = m.titles[index]
     if item.episodeRef <> invalid
         playItem({type: "episode", id: item.episodeRef, label: item.title})
     else
+        m.quickPlay = quickPlay
         request("title", invalid, m.query + "&item=" + item.key)
     end if
 end sub
@@ -317,7 +318,7 @@ function libraryKey(key as string) as boolean
         m.index = m.page - 84
         showPage()
     else if key = "play"
-        selectTitle(m.page + m.grid.itemFocused)
+        selectTitle(m.page + m.grid.itemFocused, true)
     else
         return false
     end if

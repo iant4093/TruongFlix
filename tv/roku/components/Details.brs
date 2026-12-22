@@ -236,6 +236,26 @@ sub closeInfo()
     if m.top.dialog <> invalid then m.top.dialog.close = true
 end sub
 
+' Play always starts the displayed video. Only OK may change the library.
+sub playTitle(i as integer)
+    if i < 0 or i >= m.actions.count() then return
+    action = m.actions[i]
+    if action.kind = "title"
+        m.quickPlay = true
+        titleChoice(i)
+    else if action.kind = "episode"
+        ep = action.ep
+        playItem({type:"episode",id:ep.id,label:episodeName(ep)})
+    else if action.kind = "play"
+        playItem(action.target,action.startAt)
+    else if m.detailPage = "episode"
+        first = m.actions[0]
+        playItem(first.target,first.startAt)
+    else if m.detail.play <> invalid
+        playItem(m.detail.play,m.detail.play.resume)
+    end if
+end sub
+
 sub titleChoice(i as integer)
     if i < 0 or i >= m.actions.count() then return
     action = m.actions[i]
@@ -279,8 +299,7 @@ sub titleChoice(i as integer)
     else if action.kind = "related"
         relatedTitles(action)
     else if action.kind = "title"
-        m.titleStack.push({detail:m.detail,related:m.related,cursor:i,parent:m.titleCursor})
-        if m.titleStack.count() > 6 then m.titleStack.shift()
+        m.relatedCursor = i
         request("title",invalid,m.query+"&item="+action.item.key)
     else if action.kind = "about"
         description()

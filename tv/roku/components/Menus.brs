@@ -171,15 +171,24 @@ sub menuHighlight()
 end sub
 
 
-sub chooseMenu(i as integer)
+sub chooseMenu(i as integer, quickPlay = false as boolean)
     panel = currentMenu()
     if panel = invalid or i < 0 then return
     if i >= panel.data.rows.count()
-        menuBack()
+        if not quickPlay then menuBack()
         return
     end if
-    panel.cursor = i
     item = panel.data.rows[i]
+    if quickPlay
+        ' Menu rows also carry edits such as ratings and playlist changes.
+        playable = item.play <> invalid or item.local <> invalid or item.command = "songs"
+        if item.run <> invalid
+            playable = item.run.view = "catalog.trailer" or item.run.view = "music.from" or (item.run.view = "catalog.request" and item.run.stream = true)
+        end if
+        if not playable then return
+        if item.local <> invalid then m.quickPlay = true
+    end if
+    panel.cursor = i
     m.menuAction = item
     if item.ask <> invalid
         keyboard(item.ask,"menu")
@@ -282,7 +291,8 @@ function menuKey(key as string) as boolean
     panel = currentMenu()
     if panel = invalid then return false
     if key = "play"
-        if m.stage = "menuGrid" then chooseMenu(m.menuOffset + m.grid.itemFocused) else chooseMenu(m.menuOffset + m.list.itemFocused)
+        if m.stage = "menuGrid" then i = m.grid.itemFocused else i = m.list.itemFocused
+        if i >= 0 then chooseMenu(m.menuOffset + i,true)
         return true
     end if
     if key = "fastforward"

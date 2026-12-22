@@ -26,6 +26,7 @@ const screens = {
   profiles: 'Signed-in devices',
   button: 'Button received    ·    right',
   subtitles: 'Select subtitles',
+  recent: 'Recently Added',
 };
 const watchPaint = `
 {
@@ -212,6 +213,10 @@ for (const extended of [false, true, 'menus'])
         ],
       };
       db.prepare('INSERT INTO preferences VALUES(?,?)').run(2, JSON.stringify(prefs));
+      if (!extended)
+        db.prepare("INSERT INTO state VALUES('sync',2,'',?)").run(
+          JSON.stringify({ revision: '1', queueRevision: '0', data: { tvMode: 'Shelves' } })
+        );
       const origin = 'http://127.0.0.1:' + server.address().port;
       const worker = await readFile('node_modules/brs-engine/lib/brs.worker.js');
       const files = new Map([
@@ -266,6 +271,7 @@ for (const extended of [false, true, 'menus'])
       // A desktop host may also offer OpenSubtitles. Keep provider traffic local.
       const starts = [];
       const subtitleRequests = [];
+      let holdReplacement;
       if (!extended) {
         await page.route(origin + '/api/play', async (route) => {
           const request = route.request().postDataJSON();
@@ -274,6 +280,7 @@ for (const extended of [false, true, 'menus'])
           // real provider may attach an actual track to the standalone server.
           const response = await route.fetch({ postData: { ...request, subtitleId: undefined } });
           const stream = await response.json();
+          if (holdReplacement) await holdReplacement.promise;
           if (starts.length === 1) {
             stream.subtitleLanguage = 'en';
             stream.subtitleLanguages = [
@@ -349,7 +356,13 @@ for (const extended of [false, true, 'menus'])
         await screen(screens.trending, 'down', 'select');
         await screen(screens.title, 'select');
         await screen(screens.ratings, 'down', 'down', 'select');
+        // A remote's dedicated Play key must never submit a focused rating.
+        await press('down', 'play', 'up');
+        assert.ok(!menuRequests.some((intent) => intent.view === 'catalog.rate'));
         await screen(screens.rated, 'select');
+        assert.deepEqual(menuRequests.filter((intent) => intent.view === 'catalog.rate').map((intent) => intent.value), [
+          'love',
+        ]);
         const rating = db.prepare("SELECT value FROM state WHERE area='ratings' AND owner=2 AND key='movie:55'").get();
         assert.equal(
           JSON.parse(rating?.value || 'null')?.value,
@@ -438,11 +451,12 @@ for (const extended of [false, true, 'menus'])
         await delay(500);
         await press('select');
         assert.match((await response('/api/title')).item, /^tv-/);
-        // Resume the current episode from the season and episode pages.
+        // Play must resume the episode even on the "Mark as watched" row.
         await press('down', 'down', 'select', 'select', 'select');
         await delay(400);
-        await press('select');
+        await press('down', 'down', 'play');
         await response('/api/play');
+        assert.ok(!calls.some((call) => call.path === '/api/watched'));
         await page.waitForFunction(() => {
           const v = document.querySelector('video');
           return v.currentTime > 44 && !v.paused && v.videoWidth > 0;
@@ -534,8 +548,12 @@ for (const extended of [false, true, 'menus'])
       }
       await press('up', 'right', 'right', 'select');
       await delay(450);
+      // Recently Added exists in both Home and TV. Open the TV-only shelf.
+      await screen(screens.recent, 'info', 'down', 'down', 'select');
+      await press('down', 'select');
       await press('select');
-      assert.match((await response('/api/title')).item, /^tv-/);
+      const show = (await response('/api/title')).item;
+      assert.match(show, /^tv-/);
       await press('select');
       await response('/api/play');
       await page.waitForFunction(
@@ -617,8 +635,12 @@ for (const extended of [false, true, 'menus'])
       await press('left');
       await restart();
       calls.length = 0;
-      await press('back');
+      // Back while the server is replacing a playlist must release both
+      // streams and leave the remote in control of the library again.
+      holdReplacement = Promise.withResolvers();
+      await press('left');
       await response('/api/stop');
+      await response('/api/play');
       assert.deepEqual(
         calls
           .filter((c) => ['/api/progress', '/api/stop'].includes(c.path))
@@ -631,9 +653,16 @@ for (const extended of [false, true, 'menus'])
       );
       const saved = db.prepare('SELECT seconds FROM progress WHERE profile=2 AND id=?').get(id);
       assert.ok(Math.abs(saved.seconds - (before - 10)) < 2, JSON.stringify(saved));
-      await delay(750);
       calls.length = 0;
-      await press('up', 'right', 'right', 'select');
+      await press('back');
+      holdReplacement.resolve();
+      await response('/api/stop');
+      await response('/api/library');
+      calls.length = 0;
+      const [browse] = await Promise.all([page.waitForRequest(origin + '/api/shelves/browse'), press('info', 'select')]);
+      await response('/api/shelves/browse');
+      assert.deepEqual(browse.postDataJSON().keys, [show], 'Playback must restore the TV shelf, not the Home shelf');
+      await press('back', 'up', 'right', 'select');
       await response('/api/shelves/collections');
       await press('select');
       await delay(500);

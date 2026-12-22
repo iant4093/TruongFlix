@@ -301,8 +301,15 @@ sub received()
             request("logout", {})
         end if
         if route = "together/join" and r.ok then sendLeave(data)
-        if route = "play" and m.room <> invalid then leaveRoom()
-        if route = "play" and r.ok then request("stop", {token: data.token})
+        if route = "play"
+            if m.room <> invalid then leaveRoom()
+            ' A replacement stream has already closed its player. The scene
+            ' now owns focus and the underlying detail actions are stale.
+            if m.top.hasFocus()
+                if r.ok then m.closing = "return" else returnToLibrary()
+            end if
+            if r.ok then request("stop", {token: data.token})
+        end if
         if m.stage = "library" then highlight()
         return
     end if
@@ -317,7 +324,10 @@ sub received()
         return
     end if
     if not r.ok
-        if route = "play" and m.room <> invalid then leaveRoom()
+        if route = "play"
+            if m.room <> invalid then leaveRoom()
+            if m.top.hasFocus() and r.status <> 401 then returnToLibrary(false)
+        end if
         m.quickPlay = false
         if r.status = 401 and route <> "login"
             viewers()
@@ -344,7 +354,6 @@ sub received()
         else if route = "login"
             m.status.text = "Could not sign in. Check the server address and access code."
         else
-            if route = "play" and not m.list.hasFocus() then showLibrary()
             m.status.text = "Could not open this item. Check the server and try again."
         end if
         return
@@ -388,12 +397,16 @@ sub received()
     else if route = "music/library"
         loadMusic(data)
     else if route = "title"
-        m.detail = data
         if m.quickPlay and data.play <> invalid
             m.quickPlay = false
             playItem(data.play, data.play.resume)
         else
             m.quickPlay = false
+            if m.stage = "title" and m.detailPage = "related"
+                m.titleStack.push({detail:m.detail,related:m.related,cursor:m.relatedCursor,parent:m.titleCursor})
+                if m.titleStack.count() > 6 then m.titleStack.shift()
+            end if
+            m.detail = data
             showTitle()
         end if
     else if route = "mylist" or route = "watched"
@@ -427,15 +440,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
     if m.stage = "panel" or m.stage = "menuGrid" then return menuKey(key)
     if m.music <> invalid then return musicKey(key)
     if m.stage = "library" and libraryKey(key) then return true
+    if m.stage = "surprise" and key = "play" then return browseChoice(0)
     if m.stage = "title" and key = "play"
-        if m.detailPage = "episodes"
-            ep = m.actions[m.list.itemFocused].ep
-            playItem({type:"episode",id:ep.id,label:episodeName(ep)})
-        else if m.detailPage = "episode" or m.detailPage = "versions"
-            titleChoice(m.list.itemFocused)
-        else if m.detail.play <> invalid
-            playItem(m.detail.play,m.detail.play.resume)
-        end if
+        playTitle(m.list.itemFocused)
         return true
     end if
     if key <> "back" then return false

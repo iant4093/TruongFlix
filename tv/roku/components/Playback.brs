@@ -222,14 +222,18 @@ sub playerReply(r as object)
         rows("Are you still watching?", ["Play    " + stream.next.label, "Return to library"], "continue")
         m.status.text = ""
     else if action = "error"
-        showLibrary()
+        returnToLibrary(false)
         m.status.text = "Playback failed. Check the server or try another title."
     else
-        m.sleep = invalid
-        m.streak = 0
-        m.active = invalid
-        clearMenus()
-        showLibrary()
-        loadLibrary()
+        returnToLibrary()
     end if
+end sub
+
+sub returnToLibrary(refresh = true as boolean)
+    m.sleep = invalid
+    m.streak = 0
+    m.active = invalid
+    clearMenus()
+    showLibrary()
+    if refresh then loadLibrary()
 end sub

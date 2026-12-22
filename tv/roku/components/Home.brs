@@ -67,8 +67,9 @@ sub setLibrary(data as object)
         end for
     end if
     m.baseRows = data.rows
-    m.shelfSection = invalid
-    configureSection()
+    ' A selected shelf uses the All titles grid. Keep its source section
+    ' when progress or library changes replace the underlying title map.
+    configureSection(true)
 end sub
 
 function sectionName() as string
@@ -77,12 +78,12 @@ function sectionName() as string
     return "home"
 end function
 
-sub configureSection()
+sub configureSection(refresh = false as boolean)
     data = m.library
     name = sectionName()
     if m.activeTab = 3 and m.shelf <> "" and m.shelfSection <> invalid then name = m.shelfSection
-    if m.shelfSection = name then return
-    if m.shelfSection <> invalid
+    if m.shelfSection = name and not refresh then return
+    if m.shelfSection <> invalid and m.shelfSection <> name
         m.homeRow = -1
         m.homeCol = {}
         m.heroButton = 0
