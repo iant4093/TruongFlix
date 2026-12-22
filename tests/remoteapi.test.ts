@@ -820,6 +820,26 @@ describe('phone catalog', () => {
     } finally { spy.mockRestore(); }
   });
 
+  it('opens local libraries without disclosing the discovery key or treating a provider error as a sign-out', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const setup = (tmdb_api_key: string) => useLibraryStore.setState(s => ({ settings: { ...s.settings, tmdb_api_key } }));
+    setup('');
+    const profiles = () => remote.route(A, 'GET', '/profiles', {}, {});
+    expect(await profiles()).toContainEqual(expect.objectContaining({ id: 1, catalogConfigured: false }));
+    setup('private-provider-setting');
+    const configured = await profiles();
+    expect(configured).toContainEqual(expect.objectContaining({ id: 1, catalogConfigured: true }));
+    expect(JSON.stringify(configured)).not.toContain('private-provider-setting');
+    const tmdb = await import('../src/services/tmdb');
+    const page = vi.spyOn(tmdb, 'getCatalog').mockRejectedValue(new tmdb.TmdbError('provider only', 401));
+    try {
+      await expect(remote.route(A, 'GET', '/catalog', { profile: '1', kind: 'movie' }, {}))
+        .rejects.toMatchObject({ status: 503, message: expect.stringContaining('Connect TMDB') });
+    } finally {
+      page.mockRestore();
+    }
+  });
+
   it('checks Explore filters before requesting a page', async () => {
     const tmdb = await import('../src/services/tmdb');
     const page = vi.spyOn(tmdb, 'getCatalog').mockResolvedValue({ items: [], pages: 0 });

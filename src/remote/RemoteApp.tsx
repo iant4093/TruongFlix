@@ -424,7 +424,8 @@ function Browse({
     const saved = sessionStorage.getItem('tf-remote-tab:' + who.id) as Tab | null;
     if (saved && ['home', 'movies', 'tv', 'music', 'mylist'].includes(saved)) return saved;
     if (!catalog) return 'home';
-    return saved === 'live' || saved === 'listen' ? saved : 'catalog';
+    if (saved === 'live' || saved === 'listen' || saved === 'catalog') return saved;
+    return who.profile.catalogConfigured === false ? 'home' : 'catalog';
   });
   const kindKey = 'tf-remote-kind:' + who.id;
   const [catalogKind, chooseKind] = useState<'movie' | 'tv'>(() => sessionStorage.getItem(kindKey) === 'tv' ? 'tv' : 'movie');

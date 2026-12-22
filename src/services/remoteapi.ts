@@ -32,7 +32,7 @@ import { playLive, subtitleOptions } from './player';
 import { holdMediaSource } from './mediaUse';
 import { PROFILE_LOCKED } from '../remote/types';
 import { lookupPublicScores } from '../hooks/usePublicScores';
-import { getImdbId } from './tmdb';
+import { getImdbId, TmdbError } from './tmdb';
 import { cachedTitleRating } from './imdb';
 import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLimit, startOnPc, type Caller } from './remotecontrol';
 import { channelKey, setLivePreferences, eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
@@ -1365,7 +1365,15 @@ export async function route(caller: Caller, method: string, path: string, query:
     return { person, credits };
   }
   if (path === '/catalog' || path.startsWith('/catalog/')) {
-    return serverCatalog(caller, () => p(403), method, path, method === 'GET' ? query : body);
+    try {
+      return await serverCatalog(caller, () => p(403), method, path, method === 'GET' ? query : body);
+    } catch (error) {
+      // A provider authentication failure must never sign the viewer out of this server.
+      if (error instanceof TmdbError && error.status === 401) {
+        throw new ApiError(503, 'Connect TMDB in Settings › Ratings & data on the server to browse the catalog. You can still watch your library.');
+      }
+      throw error;
+    }
   }
   if (path.startsWith('/profiles/')) {
     const admin = profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, 403, true);
@@ -1375,7 +1383,13 @@ export async function route(caller: Caller, method: string, path: string, query:
   }
   if (method === 'GET' && path === '/profiles') {
     const generation = await db.recoveryGeneration();
-    return useLibraryStore.getState().profiles.map<RemoteProfile>((x) => ({ id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity, locked: !!x.pin, offlineAllowed: !x.video_access&&!x.pin && !x.daily_limit && !x.bedtime, generation }));
+    const { profiles, settings } = useLibraryStore.getState();
+    const catalogConfigured = !!settings.tmdb_api_key?.trim();
+    return profiles.map<RemoteProfile>(x => ({
+      id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity,
+      locked: !!x.pin, offlineAllowed: !x.video_access && !x.pin && !x.daily_limit && !x.bedtime,
+      generation, catalogConfigured,
+    }));
   }
   if (method === 'POST' && path === '/unlock') return unlock(caller, body);
   if (method === 'GET' && path === '/profile/access') {

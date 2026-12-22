@@ -11,6 +11,10 @@ sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-34;android-tv;x86"
 sdkmanager "$image" emulator platform-tools
 echo no | avdmanager create avd --name truongflix --package "$image" --device tv_720p
+# The emulator imports the host public key on first boot. Initialize adb
+# before starting it so a clean runner never races that import.
+adb start-server
+test -s "$HOME/.android/adbkey.pub"
 # The tv_720p hardware profile otherwise runs out of RAM when WebView
 # and the system input service start together on API 34.
 emulator -avd truongflix -port 5570 -memory 2048 -cores 2 -no-window -no-snapshot -no-audio -no-boot-anim -no-metrics \
@@ -22,7 +26,11 @@ for _ in {1..120}; do
   if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
   sleep 2
 done
-test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != 1 ]]; then
+  adb devices
+  tail -40 "$RUNNER_TEMP/emulator.log"
+  exit 1
+fi
 adb shell input keyevent 82
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
