@@ -295,9 +295,9 @@ export default function RemotePlayer({
         },
       });
       hls.current = h;
-      if (paused) {
-        // An Android WebView waits for a seek or playback before replacing
-        // its placeholder with the first decoded frame of a new stream.
+      if (paused && !vegaTv) {
+        // Android WebView needs a seek to replace its placeholder. Vega
+        // paints the frame itself and can stall after this extra seek.
         h.once(Hls.Events.FRAG_BUFFERED, () => {
           if (hls.current === h && el.paused && !el.currentTime && el.buffered.length) {
             el.currentTime = el.buffered.start(0) + 0.01;
@@ -351,7 +351,7 @@ export default function RemotePlayer({
   }, [playbackFailed]);
 
   const loadStream = useCallback(
-    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string; paused?: boolean } = {}) => {
+    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string; paused?: boolean; hlsRetry?: boolean } = {}) => {
       const seq = ++loadSeq.current;
       cancelPreparation();
       loadBusy.current = seq;
@@ -408,6 +408,7 @@ export default function RemotePlayer({
             setSpeed(s.speed);
           }
           streamToken.current = s.token;
+          reopenedHls.current = !!opts.hlsRetry;
           watched.current = { last: 0, total: 0, acknowledged: 0 };
           choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
           if (queueRef.current) {
@@ -536,12 +537,15 @@ export default function RemotePlayer({
       qualityRef.current = { res: '720', level: 'medium' };
     }
     const choice = choiceRef.current;
-    void loadStream({ start, prevToken, paused: stalled?.paused, aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle });
+    void loadStream({
+      start, prevToken, paused: stalled?.paused, hlsRetry: !!stalled && !safe,
+      aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle,
+    });
   };
 
   // Vega can silently stop decoding a supported profile or stall on the first
-  // HLS seek. Use compatible playback once for direct files and reopen at most
-  // one HLS stream per title. A paused player only needs its current frame.
+  // HLS seek. Retry each new stream once. A subtitle, quality or audio
+  // change starts a fresh stream, even within the same title.
   useEffect(() => {
     if (!vegaTv || !stream || offline) return;
     const direct = stream.mode === 'direct';
@@ -561,7 +565,6 @@ export default function RemotePlayer({
       last = el.currentTime;
       if (++stuck < 4) return;
       clearInterval(timer);
-      if (!direct) reopenedHls.current = true;
       restart.current(direct, el);
     }, 1000);
     return () => clearInterval(timer);
@@ -576,7 +579,6 @@ export default function RemotePlayer({
     hidePeek();
     qualityRef.current = savedQuality();
     forceConversion.current = false;
-    reopenedHls.current = false;
     setDismissedSeg(null);
     setCreditsDismissed(false);
     setCountdown(null);

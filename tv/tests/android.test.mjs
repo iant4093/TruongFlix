@@ -24,7 +24,11 @@ window.addEventListener('tf-tv-input', ({detail}) => {
 setInterval(() => {
   const el = document.activeElement;
   const video = document.querySelector('video');
+  const card = el.matches('button[data-item-key]') && el.closest('[data-nav-row]');
+  const movie = card && card.querySelector('button[data-item-key][aria-label^="Colors"]');
   const sample = {
+    poster: !!card,
+    neighbor: movie && movie !== el ? (movie.getBoundingClientRect().x < el.getBoundingClientRect().x ? 'left' : 'right') : null,
     ready: document.documentElement.dataset.tvReady,
     presses: presses.slice(-8),
     digits: document.querySelector('[data-tv-digits] output')?.getAttribute('aria-label'),
@@ -125,11 +129,16 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await key(23);
   await until('profile', () => sample.profile && sample.focus.includes('Home'));
   await key(96); // Controller A
-  await until('library', () => sample.library);
-  for (let i=0; i<4 && !sample.focus.startsWith('Colors'); i++) {
-    await key(sample.focus.startsWith('Moonrise') ? 21 : 20);
+  await until('library', () => sample.library && sample.foreground);
+  // Recently Added can list either file first. Read the visible row after
+  // each real D-pad press, including when the initial library load is slow.
+  const focusedMovie = () => sample.poster && sample.focus.startsWith('Colors');
+  for (let i = 0; i < 5 && !focusedMovie(); i++) {
+    const { focus, neighbor } = sample;
+    await key(neighbor === 'left' ? 21 : neighbor === 'right' ? 22 : 20);
+    await until('poster navigation', () => sample.focus !== focus || focusedMovie());
   }
-  await until('focused poster', () => sample.focus.startsWith('Colors'));
+  await until('focused poster', focusedMovie);
   await key(96);
   await until('Resume', () => sample.play);
   await key(23);

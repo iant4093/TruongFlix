@@ -378,22 +378,38 @@ for (const extended of [false, true, 'menus'])
         await press('down', 'down', 'select');
         await response('/api/play');
         const video = page.locator('video');
-        await page.waitForFunction(() => {
-          const v = document.querySelector('video');
-          return v.currentTime > 44 && !v.paused && v.videoWidth > 0;
-        });
-        await delay(1400);
+        // Joining and seeking can each play a frame before the room pauses for
+        // buffering. Wait for both the channel's poll and the decoder to agree
+        // before toggling playback or changing the other viewer's ready state.
+        async function synced(playing, after, held = false) {
+          await page.waitForResponse(async (response) => {
+            if (!response.url().endsWith('/api/together/poll')) return false;
+            const state = await response.json();
+            return state.members.length === 2 && state.playing === playing && state.held === held && state.position > after;
+          });
+          await page.waitForFunction(
+            ({ paused, after }) => {
+              const v = document.querySelector('video');
+              return v.paused === paused && v.currentTime > after && v.readyState >= 2 && v.videoWidth > 0;
+            },
+            { paused: !playing || held, after }
+          );
+          if (playing && !held) {
+            const start = await video.evaluate((v) => v.currentTime);
+            await page.waitForFunction((start) => document.querySelector('video').currentTime > start + 0.5, start);
+          }
+        }
+        await synced(true, 44);
         await press('select');
-        await delay(700);
+        await synced(false, 44);
         await press('right');
-        await delay(700);
+        await synced(false, 52);
         await press('select');
-        await delay(700);
+        await synced(true, 52);
         await hold(true);
-        await page.waitForFunction(() => document.querySelector('video').paused);
+        await synced(true, 52, true);
         await hold(false);
-        await page.waitForFunction(() => !document.querySelector('video').paused);
-        await delay(600);
+        await synced(true, 52);
         await press('down');
         assert.equal(await video.evaluate((el) => el.paused), false);
         await press('back', 'back');

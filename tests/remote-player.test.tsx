@@ -88,14 +88,15 @@ it('retries a buffered Vega decoder stall once, preserving position and ignoring
   expect(plays()).toHaveLength(2);
 });
 
-it.each([false, true])('reopens a stalled Vega HLS decoder only once at its buffered position (paused: %s)', async paused => {
+it.each([false, true])('recovers each stalled Vega HLS stream once, including after changing subtitles (paused: %s)', async paused => {
   vi.spyOn(tv, 'vegaTv', 'get').mockReturnValue(true);
   vi.useFakeTimers();
   const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   let streams = 0;
   vi.mocked(api).mockImplementation(async path => path === '/play' ? {
     mode: 'hls', token: 'stream' + ++streams, url: '/stream.m3u8', offset: 69, start: 69,
-    duration: 140, title: 'Movie', aid: 2, sid: 3, chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+    duration: 140, title: 'Movie', aid: 2, sid: streams < 3 ? 3 : 0, subStyle: { size: 'medium', background: 'shadow' },
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
   } : {});
   const { container } = render(<RemotePlayer
     who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
@@ -126,6 +127,19 @@ it.each([false, true])('reopens a stalled Vega HLS decoder only once at its buff
   expect(play).toHaveBeenCalledTimes(paused ? 1 : 2);
   await tick(9);
   expect(streams).toBe(2);
+
+  // A new track choice in this movie opens a different stream. A stall
+  // there needs its own recovery without giving a failed retry another one.
+  fireEvent.click(screen.getByRole('button', { name: 'Audio & Subtitles' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Off' }));
+  await tick(0.1);
+  expect(streams).toBe(3);
+  await tick(5);
+  expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({
+    body: expect.objectContaining({ start: 69 + point, prevToken: 'stream3', aid: 2, sid: 0 }),
+  }));
+  await tick(9);
+  expect(streams).toBe(4);
 });
 
 it('keeps autoplay denial recoverable but closes a broken native stream exactly once', async () => {
