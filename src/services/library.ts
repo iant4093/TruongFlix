@@ -1,3 +1,4 @@
+import { checkRule } from '../lib/profileSync';
 import { companions, optimize, localMetadata } from './companions';
 import { invoke } from '@tauri-apps/api/core';
 import { updateMovieMetadata, upsertSeries, getDb, listCollections, resetResume } from './db';
@@ -6,7 +7,7 @@ import { getMovieDetails, getSeriesDetails, artworkOptions } from './tmdb';
 import { episodeChoices, episodeTarget, playTargetFor } from '../store/selectors';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaItem, Profile, SeasonEpisodeInfo } from '../types/media';
-import { defaults, identity, personKey, shuffled, sortNames } from '../lib/library';
+import { defaults, identity, personKey, shuffled } from '../lib/library';
 import type {
   Art,
   Facts,
@@ -16,7 +17,6 @@ import type {
   Mutation,
   Person,
   Preferences,
-  Rule,
   ShelfSettings,
 } from '../lib/library';
 
@@ -41,45 +41,6 @@ const revisionPrefix = Date.now().toString(36);
 let changes = 0,
   artChanges = 0;
 const revision = () => revisionPrefix + '-' + changes;
-
-function checkRule(rule: Rule, allowLocations: boolean) {
-  check(
-    sortNames.includes(rule.sort) &&
-      typeof rule.desc === 'boolean' &&
-      !Array.isArray(rule.filter) &&
-      !!rule.filter &&
-      typeof rule.filter === 'object'
-  );
-  for (const [key, value] of Object.entries(rule.filter)) {
-    if (value === undefined) continue;
-    if (key === 'genres') check(strings(value, 100));
-    else if (key === 'kind') check(value === 'tv' || value === 'movie');
-    else if (key === 'status')
-      check(['Watched', 'Unwatched', 'In progress', 'My List', '4K & HDR'].includes(String(value)));
-    else if (['from', 'to', 'min', 'max', 'size', 'rating'].includes(key))
-      check(typeof value === 'number' && value >= 0 && value < 1e7);
-    else if (['copies', 'missingSubs', 'unmatched'].includes(key)) check(typeof value === 'boolean');
-    else
-      check(
-        ([
-          'tag',
-          'library',
-          'query',
-          'quality',
-          'sound',
-          'video',
-          'audio',
-          'subtitles',
-          'person',
-          'director',
-          'studio',
-        ].includes(key) ||
-          (key === 'location' && allowLocations)) &&
-          typeof value === 'string' &&
-          value.length <= 200
-      );
-  }
-}
 
 async function preferences(profile: Profile, catalog: () => Promise<Catalog>): Promise<Preferences> {
   const stamp = revision();
@@ -539,6 +500,7 @@ export function libraryClient(authorize: () => Profile, catalog: () => Promise<C
       check(q.season == null || (Number.isSafeInteger(q.season) && q.season >= 0));
       const { items, bySeries } = await catalog();
       const index = new Map(items.map((i) => [identity(i), i]));
+      for (const item of items) index.set(item.key, item);
       const { incompleteFiles } = useLibraryStore.getState();
       const episodes = new Map<number, ReturnType<typeof episodeTarget>>();
       if (q.keys.some((k) => k.startsWith('episode-')))

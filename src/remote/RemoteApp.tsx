@@ -1,3 +1,4 @@
+import { useRemoteSync } from './profileSync';
 import { CardMenus, RemoteMenus } from './RemoteMenus';
 import AutoChecks, { CheckBadge } from '../components/common/AutoChecks';
 import type { CheckClient } from '../lib/following';
@@ -99,6 +100,7 @@ export default function RemoteApp() {
       return null;
     }
   });
+  useRemoteSync(signedIn && !offlineEntry ? who : null);
   const [screen, setScreen] = useState<Screen>(offlineEntry ? { name: 'downloads' } : { name: 'home' });
   const [offlineReady, setOfflineReady] = useState(!offlineEntry);
   const [offlineProblem, setOfflineProblem] = useState('');

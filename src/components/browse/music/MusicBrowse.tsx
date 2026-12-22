@@ -2,6 +2,7 @@ import { canDownload } from '../../../lib/downloadAccess';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Download, EyeOff, FolderSearch, ListMusic } from 'lucide-react';
 import { useSectionState } from '../../../lib/sectionMemory';
+import { editChoices, useProfileChoices } from '../../../lib/profileStore';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { loadMusicLibrary } from '../../../music/actions';
 import { isAdmin } from '../../../services/profilelock';
@@ -105,17 +106,19 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   const [positions, setPositions] = useSectionState<Record<string, number>>('music:positions', {});
   const destination = useRef<number | null>(null);
   const savedKey = 'music:saved-albums:' + profile?.id;
-  const [saved, setSaved] = useState<CatalogAlbum[]>(() => {
+  const savedOnServer = useProfileChoices(s => s.choices.albums);
+  const [localSaved, setSaved] = useState<CatalogAlbum[]>(() => {
     try {
       const value = JSON.parse(localStorage.getItem(savedKey) ?? '[]');
       return Array.isArray(value) ? value.filter(a => a && typeof a.id === 'string' && typeof a.title === 'string' && typeof a.artist === 'string') : [];
     } catch { return []; }
   });
+  const saved = savedOnServer ?? localSaved;
   function toggleAlbum(a: CatalogAlbum) {
     const next = saved.some(s => s.id === a.id) ? saved.filter(s => s.id !== a.id) : [a, ...saved];
     try {
       localStorage.setItem(savedKey, JSON.stringify(next));
-      setSaved(next);
+      setSaved(next); editChoices({albums:next});
     } catch { useLibraryStore.getState().toast('Could not update your saved albums on this device.', 'error'); }
   }
 

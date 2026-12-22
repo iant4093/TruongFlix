@@ -1,3 +1,4 @@
+import { useRemoteSync } from './profileSync';
 import { useEffect, useMemo, useState } from 'react';
 import LibraryBrowser from '../components/library/Browser';
 import { TitleActions } from '../components/library/Actions';
@@ -20,6 +21,7 @@ type Viewer = { id: number; key?: string; profile: RemoteProfile };
 export default function Standalone() {
   const [signed, login] = useState(!!getToken());
   const [who, pick] = useState<Viewer>();
+  useRemoteSync(signed ? who : null);
   const [library, show] = useState<RemoteLibrary>();
   const [title, details] = useState<RemoteTitle>();
   const [target, play] = useState<RemotePlayable>();

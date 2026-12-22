@@ -1,3 +1,5 @@
+import { chooseLanguage } from '../lib/profileSync';
+import { currentChoices, editChoices, useProfileChoices } from '../lib/profileStore';
 import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -201,7 +203,7 @@ export function syncAudioFilters() {
 export function syncSubtitleStyle() {
   const { settings, playerSession } = useLibraryStore.getState();
   if (!playerSession) return;
-  for (const [k, v] of subtitleOptions(settings.subtitle_style, true)) void playerSet(k, v);
+  for (const [k, v] of subtitleOptions(playerSession.target.type === 'live' ? settings.subtitle_style : {...settings.subtitle_style,...currentChoices().subStyle}, true)) void playerSet(k, v);
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +627,8 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
       subLang: langs.subLang,
       options: [
         ...langs.extra,
-        ...subtitleOptions(settings.subtitle_style, true),
+        ['speed',String(currentChoices().speed ?? 1)],
+        ...subtitleOptions({...settings.subtitle_style,...currentChoices().subStyle}, true),
         ['af', appliedAf],
         ['audio-device', settings.audio_device || 'auto'],
         ...passthroughOptions(settings.audio_passthrough),
@@ -1387,33 +1390,18 @@ export function chooseTrack(kind: 'aid' | 'sid', value: number | 'no') {
   if (!live || live.target.type === 'live') return;
   const playerSession = live as PlayerSession;
   const track = value === 'no' ? null : playerTracks.find((t) => t.id === value && t.type === (kind === 'aid' ? 'audio' : 'sub'));
-  const prefs = readTrackPrefs();
   const scope = trackScope(playerSession);
-  const pref = { ...prefs[scope] };
-  if (kind === 'aid') {
-    if (track?.lang) pref.audio = track.lang;
-    else delete pref.audio; // an untagged track: back to the file's own default next time
-  }
-  if (kind === 'sid') {
-    // Movies are each their own film: "off" isn't carried to the next one (it would hide the forced
-    // subtitles a foreign-language film needs). Shows remember it for their next episode.
-    if (value === 'no') {
-      if (scope === 'movies') delete pref.sub;
-      else pref.sub = 'off';
-    } else if (track?.lang) pref.sub = track.lang;
-    else delete pref.sub;
-  }
-  prefs[scope] = pref;
-  try {
-    localStorage.setItem(TRACK_PREFS, JSON.stringify(prefs));
-  } catch {
-    /* not remembered this time */
-  }
+  const choice = chooseLanguage(scope, currentChoices().languages?.[scope] ?? readTrackPrefs()[scope],
+    kind === 'aid' ? 'audio' : 'sub', value === 'no' ? 'off' : track?.lang);
+  if (useProfileChoices.getState().owner != null) editChoices(choice);
+  else try {
+    localStorage.setItem(TRACK_PREFS, JSON.stringify({...readTrackPrefs(), ...choice.languages}));
+  } catch { /* private storage */ }
 }
 
 /** mpv language options for a title from what was picked before (subtitles off stays off). */
 function rememberedTracks(session: PlayerSession): { audioLang: string | null; subLang: string | null; extra: [string, string][] } {
-  const pref = readTrackPrefs()[trackScope(session)];
+  const pref = currentChoices().languages?.[trackScope(session)] ?? readTrackPrefs()[trackScope(session)];
   return {
     audioLang: pref?.audio ?? null,
     subLang: pref?.sub && pref.sub !== 'off' ? pref.sub : null,

@@ -24,6 +24,7 @@ import type { CollectionPart } from '../../types/media';
 import { useSectionState } from '../../lib/sectionMemory';
 import { topDialogRoot } from '../../hooks/useModalDialog';
 import { rowPosition } from '../../remote/scrollMemory';
+import { editChoices, useProfileChoices } from '../../lib/profileStore';
 import { useTvActive } from '../../lib/tvMode';
 import Artwork from '../common/Artwork';
 import Dropdown from '../common/Dropdown';
@@ -263,10 +264,15 @@ export default function LibraryBrowser({
   const prefs = lib?.prefs ?? empty;
   const prefix = 'tf-library:' + (lib?.generation ?? 'local') + ':' + (lib?.profile ?? 'preview') + ':';
   const key = prefix + section;
-  const [mode, switchMode] = useState<Mode>(() => remember(localStorage, key, 'Shelves'));
-  const [rule, setRule] = useState<Rule>(() => remember(sessionStorage, key + '-rule', reset));
-  const [layout, display] = useState<Layout>(() => remember(localStorage, prefix + 'layout', 'Posters'));
-  const [density, resize] = useState<string>(() => remember(localStorage, prefix + 'density', 'Normal'));
+  const [localMode, switchMode] = useState<Mode>(() => remember(localStorage, key, 'Shelves'));
+  const [localRule, setRule] = useState<Rule>(() => remember(sessionStorage, key + '-rule', reset));
+  const [localLayout, display] = useState<Layout>(() => remember(localStorage, prefix + 'layout', 'Posters'));
+  const [localDensity, resize] = useState<string>(() => remember(localStorage, prefix + 'density', 'Normal'));
+  const shared = useProfileChoices(s => s.owner === lib?.profile ? s.choices : undefined);
+  const mode = shared?.[`${section}Mode`] ?? localMode;
+  const rule = shared?.[`${section}Rule`] ?? localRule;
+  const layout = shared?.layout ?? localLayout;
+  const density = shared?.density ?? localDensity;
   const [index, setIndex] = useState(initial);
   const [err, error] = useState('');
   const [retry, refresh] = useState(0);
@@ -344,6 +350,7 @@ export default function LibraryBrowser({
   const change = (next: Mode) => {
     show(undefined);
     switchMode(next);
+    editChoices({ [section+'Mode']: next });
     try {
       localStorage.setItem(key, JSON.stringify(next));
     } catch {
@@ -390,6 +397,7 @@ export default function LibraryBrowser({
   }, [browsing, blocked]);
   const set = (r: Rule) => {
     setRule(r);
+    editChoices({ [section+'Rule']: r });
     try {
       sessionStorage.setItem(key + '-rule', JSON.stringify(r));
     } catch {
@@ -398,6 +406,7 @@ export default function LibraryBrowser({
   };
   const chooseLayout = (v: Layout) => {
     display(v);
+    editChoices({layout:v});
     try {
       localStorage.setItem(prefix + 'layout', JSON.stringify(v));
     } catch {
@@ -702,6 +711,7 @@ export default function LibraryBrowser({
           density={density}
           setDensity={(d) => {
             resize(d);
+            if (d === 'Normal' || d === 'Large' || d === 'Small') editChoices({density:d});
             localStorage.setItem(prefix + 'density', JSON.stringify(d));
           }}
         />

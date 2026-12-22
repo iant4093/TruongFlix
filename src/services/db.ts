@@ -152,6 +152,10 @@ const SCHEMA = [
     maturity TEXT NOT NULL DEFAULT 'all',  -- 'kids' | 'teen' | 'all'
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`,
+  `CREATE TABLE IF NOT EXISTS profile_sync (
+    profile_id INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL, queue_revision TEXT NOT NULL, data TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS library_preferences (
     profile_id INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE, settings TEXT NOT NULL
   )`,
@@ -881,7 +885,7 @@ export async function deleteProfile(id: number) {
   await exec('DELETE FROM browse_feedback WHERE profile_id = $1', [id]);
   await exec('DELETE FROM profile_state WHERE profile_id = $1', [id]);
   await exec('DELETE FROM watch_log WHERE profile_id = $1', [id]);
-  for (const table of ['user_collections', 'favorite_people', 'library_preferences']) {
+  for (const table of ['user_collections', 'favorite_people', 'library_preferences', 'profile_sync']) {
     await exec(`DELETE FROM ${table} WHERE profile_id = $1`, [id]);
   }
   await exec('DELETE FROM profiles WHERE id = $1', [id]);

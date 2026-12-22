@@ -117,6 +117,7 @@ export interface RemoteTitle {
 }
 
 export interface RemoteAudioTrack {
+  lang?: string | null;
   id: number;
   label: string;
   detail: string | null;
@@ -124,6 +125,7 @@ export interface RemoteAudioTrack {
 }
 
 export interface RemoteSubTrack {
+  lang?: string | null;
   id: number;
   label: string;
   detail: string | null;
@@ -196,6 +198,8 @@ export interface RemoteQualities {
 }
 
 export interface RemoteStream {
+  trackScope?: string;
+  speed?: number;
   details?: Record<string,string>;
   keepEpisodes?: boolean;
   askAfter?: number;

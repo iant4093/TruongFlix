@@ -1,5 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
+import { profileSync } from '../../services/profileSync';
+import { useProfileSync } from '../../lib/profileStore';
 import { libraryClient } from '../../services/library';
 import { playQueue } from '../../services/player';
 import { isAdmin } from '../../services/profilelock';
@@ -26,6 +28,12 @@ export default function DesktopLibrary({ children }: { children: ReactNode }) {
       ),
     [id]
   );
+  const sync = useMemo(() => profileSync(() => {
+    const {activeProfile,profileGate} = useLibraryStore.getState();
+    if (profileGate || !activeProfile || activeProfile.id !== id) throw Error('Profile changed');
+    return activeProfile;
+  }, client), [id, client]);
+  useProfileSync(id, sync);
   if (!profile) return <>{children}</>;
   return (
     <LibraryProvider

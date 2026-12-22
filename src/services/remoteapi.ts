@@ -1,6 +1,8 @@
 import {playbackDetails} from './mediainfo';
 import { permitsVideo,filterVideoLibrary } from '../lib/videoAccess';
 import { collectionRows } from '../lib/library';
+import { playbackChoices, profileSync } from './profileSync';
+import type { ProfilePatch } from '../lib/profileSync';
 import { libraryClient } from './library';
 import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
@@ -720,7 +722,12 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const source = alternate?alternate.path:partial ? await resolvePlayablePathOrStream(row.file_path) : row.file_path;
   const probe = await probeStream(source).catch(() => null);
   const defaultAudio = probe?.audio.find((a) => a.selected) ?? probe?.audio.find((a) => a.default) ?? probe?.audio[0] ?? null;
-  const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : (defaultAudio?.id ?? null);
+  const prefs = await playbackChoices(profile);
+  const trackScope = 'series_id' in row ? 'tv-' + row.series_id : 'movies';
+  const pref = extra ? undefined : prefs.languages?.[trackScope];
+  const preferredAudio = pref?.audio && probe?.audio.find(a => a.lang?.toLowerCase() === pref.audio?.toLowerCase());
+  const preferredSub = pref?.sub && probe?.subs.find(s => s.lang?.toLowerCase() === pref.sub?.toLowerCase());
+  const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : ((preferredAudio || defaultAudio)?.id ?? null);
 
   const registeredId = 2147483647;
   const savedPath = extra?null:await db.getSelectedSubtitlePath(type, id).catch(() => null);
@@ -730,6 +737,10 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   let chosenSid = 0;
   if (opts.sid != null) {
     chosenSid = opts.sid === registeredId && !registered ? 0 : Math.max(0, opts.sid);
+  } else if (pref?.sub === 'off' && trackScope !== 'movies') {
+    chosenSid = 0;
+  } else if (preferredSub) {
+    chosenSid = preferredSub.id;
   } else if (matching) {
     chosenSid = matching.id;
   } else if (registered) {
@@ -740,8 +751,8 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   }
 
   const subStyle: RemoteSubStyle = {
-    size: opts.subStyle?.size ?? settings.subtitle_style.size,
-    background: opts.subStyle?.background ?? settings.subtitle_style.background,
+    size: opts.subStyle?.size ?? prefs.subStyle?.size ?? settings.subtitle_style.size,
+    background: opts.subStyle?.background ?? prefs.subStyle?.background ?? settings.subtitle_style.background,
   };
   const mpvSubStyle = subtitleOptions({ ...settings.subtitle_style, ...subStyle });
 
@@ -751,7 +762,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const needsConversion = forceConvert || chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
   const playbackRow=alternate?{...row,file_path:source,file_size:null,hdr_format:null,segments:null,media_info:extra?null:JSON.stringify({duration:probe?.duration,width:probe?.width,height:probe?.height,video_codec:'h264',audio:[{codec:'aac',default:true}],subs:[]})}:row;
   const choices = qualityChoices(playbackRow, needsConversion, opts.formats);
-  const quality = resolveQuality(opts.quality, choices);
+  const quality = resolveQuality(opts.quality ?? prefs.playQuality, choices);
   const plan = planStream(playbackRow, 'browser', {
     formats: opts.formats,
     forceConvert,
@@ -790,14 +801,14 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
   const audioTracks: RemoteAudioTrack[] = (probe?.audio ?? []).map((a) => ({
-    id: a.id,
+    id: a.id, lang: a.lang,
     label: a.lang ? languageName(a.lang) : a.title || `Track ${a.id}`,
     detail: [a.lang ? a.title : null, channelTag(a.channels)].filter(Boolean).join(' · ') || null,
     selected: a.id === chosenAid,
   }));
 
   const subTracks: RemoteSubTrack[] = (probe?.subs ?? []).map((s) => ({
-    id: s.id,
+    id: s.id, lang: s.lang,
     label: s.lang ? languageName(s.lang) : s.title || `Subtitles ${s.id}`,
     detail: [s.lang ? s.title : null, s.forced ? 'Forced' : null, s.external ? 'Downloaded' : null].filter(Boolean).join(' · ') || null,
     selected: s.id === chosenSid,
@@ -823,6 +834,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     url: url.path,
     offset: url.offset,
     duration,
+    trackScope: extra ? undefined : trackScope, speed: prefs.speed,
     keepEpisodes, askAfter: settings.still_watching_after,
     mode: plan.format === 'direct' ? 'direct' : 'hls',
     title:extra?alternate!.label:titleText,
@@ -1420,6 +1432,15 @@ export async function route(caller: Caller, method: string, path: string, query:
         : null,
     ]);
     return { ...scores, imdb: imdb?.score?.rating ?? null, imdbId: imdb?.id };
+  }
+  if (path === '/sync' && (method === 'GET' || method === 'POST')) {
+    const auth = () => p(403);
+    auth();
+    rateLimit(caller, 'profile-sync', 120, 60000);
+    const exchange = profileSync(auth, libraryClient(auth, () => libraryFor(auth())));
+    return exchange(method === 'GET' ? { since: query.since, queueRevision: query.queueRevision } : {
+      changes: body.changes as ProfilePatch, queueRevision: String(body.queueRevision ?? '')
+    });
   }
   if (path === '/shelves' || path.startsWith('/shelves/')) {
     const auth = () => p(403);

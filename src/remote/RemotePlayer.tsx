@@ -1,3 +1,5 @@
+import { chooseLanguage, playbackSpeeds as SPEEDS } from '../lib/profileSync';
+import { editChoices, currentChoices } from '../lib/profileStore';
 import {QueueContents} from '../components/library/Queue';
 import {ListVideo as QueueIcon} from 'lucide-react';
 import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
@@ -64,7 +66,6 @@ function bufferedAt(ranges: TimeRanges, time: number) {
 const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
 
 const REPORT_MS = 10_000;
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const SUB_SIZES: { id: RemoteSubStyle['size']; label: string }[] = [
   { id: 'small', label: 'S' },
   { id: 'medium', label: 'M' },
@@ -173,7 +174,7 @@ export default function RemotePlayer({
   const menu = useLeaving(panel, 220);
   const [showRemaining, setShowRemaining] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(() => currentChoices().speed ?? 1);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [dismissedSeg, setDismissedSeg] = useState<string | null>(null);
@@ -387,6 +388,10 @@ export default function RemotePlayer({
           if (!mounted.current || seq !== loadSeq.current) {
             void api('/stop', { body: { token: s.token } }).catch(() => {});
             return null;
+          }
+          if (!choiceRef.current && s.speed && SPEEDS.includes(s.speed)) {
+            speedRef.current = s.speed;
+            setSpeed(s.speed);
           }
           streamToken.current = s.token;
           watched.current = { last: 0, total: 0, acknowledged: 0 };
@@ -796,6 +801,12 @@ export default function RemotePlayer({
     const aid = next.aid !== undefined ? next.aid : baseChoice.aid;
     const sid = next.sid !== undefined ? next.sid : baseChoice.sid;
     const subStyle: RemoteSubStyle = { ...baseChoice.subStyle, ...next.subStyle };
+    const scope = stream.trackScope;
+    if (scope && next.aid !== undefined)
+      editChoices(chooseLanguage(scope, currentChoices().languages?.[scope], 'audio', stream.audioTracks.find(t=>t.id===aid)?.lang));
+    if (scope && next.sid !== undefined)
+      editChoices(chooseLanguage(scope, currentChoices().languages?.[scope], 'sub', sid === 0 ? 'off' : stream.subTracks.find(t=>t.id===sid)?.lang));
+    if (next.subStyle) editChoices({ subStyle });
     choiceRef.current = { aid, sid, subStyle };
     setStream((prev) =>
       prev
@@ -835,6 +846,7 @@ export default function RemotePlayer({
   };
 
   const applySpeed = (s: number) => {
+    editChoices({speed:s});
     setSpeed(s);
     if (video.current) video.current.playbackRate = s;
   };

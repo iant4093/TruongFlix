@@ -1,3 +1,5 @@
+import { playbackSpeeds as SPEEDS } from '../../lib/profileSync';
+import { editChoices } from '../../lib/profileStore';
 import {QueueContents} from '../library/Queue';
 import {ListVideo as QueueIcon} from 'lucide-react';
 import {playbackDetails} from '../../services/mediainfo';
@@ -77,7 +79,6 @@ const NEXT_EPISODE_WINDOW_S = 30;
 const CREDITS_COUNTDOWN_S = 10;
 const THUMB_WIDTH = 320;
 const MAX_THUMBS = 400;
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 
 type Panel = 'queue' | 'tracks' | 'speed' | 'sleep' | 'chapters' | 'party' | null;
 
@@ -724,7 +725,10 @@ function SpeedPanel({ speed }: { speed: number }) {
         {SPEEDS.map((s) => {
           const on = Math.abs(speed - s) < 0.01;
           return (
-            <button key={s} type="button" onClick={() => void playerSet('speed', s)} className="relative z-10 flex flex-col items-center gap-3">
+            <button key={s} type="button" onClick={() => {
+              if (useLibraryStore.getState().playerSession?.target.type !== 'live') editChoices({speed: s});
+              void playerSet('speed', s);
+            }} className="relative z-10 flex flex-col items-center gap-3">
               <span
                 className={`flex h-6 w-6 items-center justify-center rounded-full ${on ? 'border-[5px] border-white bg-nf-red' : 'bg-white/40 hover:bg-white'}`}
               />

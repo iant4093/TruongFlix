@@ -10,6 +10,7 @@ import { AlbumTile, MusicGrid, GridSkeleton } from '../components/browse/music/M
 import Dialog from '../components/common/Dialog';
 import Dropdown from '../components/common/Dropdown';
 import ProgressBar from '../components/common/ProgressBar';
+import { editChoices, useProfileChoices } from '../lib/profileStore';
 import { albumKey, type CatalogArtist, type CatalogAlbum, type ChartSong } from '../services/musicCatalog';
 import type { MusicTransfer } from '../services/musicCatalogRoute';
 import type { MusicQuality } from '../types/media';
@@ -66,10 +67,12 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   const [collection, setCollection] = useState('');
   const [search, setSearch] = useState('');
   const savedKey = 'music:saved-albums:' + who.id;
-  const [saved, setSaved] = useState<CatalogAlbum[]>(() => {
+  const savedOnServer = useProfileChoices(s => s.choices.albums);
+  const [localSaved, setSaved] = useState<CatalogAlbum[]>(() => {
     try { const rows = JSON.parse(localStorage.getItem(savedKey) ?? '[]'); return Array.isArray(rows) ? rows : []; }
     catch { return []; }
   });
+  const saved = savedOnServer ?? localSaved;
   const library = useMusicPlayer(s => s.library);
   const owned = useMemo(() => new Set(library?.albums.map(a => albumKey(a.title, a.artist))), [library]);
   const client = useMemo(() => musicClient(who, status?.country ?? ''), [who, status?.country]);
@@ -184,7 +187,7 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
         onArtist={a => { setAlbum(undefined); setArtist(a); }} saved={saved.some(a => a.id === album.id)}
         onSave={a => {
           const next = saved.some(x => x.id === a.id) ? saved.filter(x => x.id !== a.id) : [a, ...saved];
-          try { localStorage.setItem(savedKey, JSON.stringify(next)); setSaved(next); } catch { fail('Couldn’t save this album.'); }
+          try { localStorage.setItem(savedKey, JSON.stringify(next)); setSaved(next); editChoices({albums:next}); } catch { fail('Couldn’t save this album.'); }
         }}
         actions={release => {
           const local = library?.albums.find(a => albumKey(a.title, a.artist) === albumKey(release.title, release.artist));

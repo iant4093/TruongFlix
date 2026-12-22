@@ -471,6 +471,7 @@ const savedBrowseTitles = new Map<number, (import('../services/tmdb').SearchResu
 
 const feedback = new Map<string, { item: string; value: string }>();
 const catalogCache = new Map<string, { time: number; items: string }>();
+const syncRows = new Map<unknown, {revision: unknown; queue_revision: unknown; data: unknown}>();
 const shelves = new Map<unknown, unknown>();
 const favoritePeople = new Map<string, { profile: unknown; data: unknown }>();
 const libraryArtwork = new Map<unknown, unknown>();
@@ -480,6 +481,13 @@ const userLists = new Map<
   { id: number; profile_id: unknown; data: unknown; shared: unknown; version: number }
 >();
 function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
+  if (q.includes('profile_sync') && !q.startsWith('CREATE')) {
+    const [id, revision, queue_revision, data] = values;
+    if (q.startsWith('SELECT')) return syncRows.has(id) ? [syncRows.get(id)] : [];
+    if (q.startsWith('DELETE')) syncRows.delete(id);
+    else syncRows.set(id, { revision, queue_revision, data });
+    return { rowsAffected: 1 };
+  }
   if (/library_preferences|favorite_people|artwork_overrides|user_collections/.test(q) && !q.startsWith('CREATE')) {
     const [id, key, data, owner] = values;
     if (q.startsWith('SELECT')) {

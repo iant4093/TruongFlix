@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { SUPPORTS_CLASSIC_SUBTITLES } from '../../lib/platform';
+import { useProfileChoices, editChoices } from '../../lib/profileStore';
 import Dropdown from '../common/Dropdown';
 import { BUILT_IN, ownKey } from '../../services/builtInKeys';
 import { useEffect, useState } from 'react';
@@ -20,8 +21,13 @@ export default function SubtitlesPage() {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const toast = useLibraryStore((s) => s.toast);
-  const style = settings.subtitle_style;
-  const set = (patch: Partial<SubtitleStyle>) => void updateSettings({ subtitle_style: { ...useLibraryStore.getState().settings.subtitle_style, ...patch } });
+  const sharedStyle = useProfileChoices(s => s.choices.subStyle);
+  const style = { ...settings.subtitle_style, ...sharedStyle };
+  const set = (patch: Partial<SubtitleStyle>) => {
+    const {size, background} = {...style,...patch};
+    if (patch.size || patch.background) editChoices({subStyle:{size,background}});
+    void updateSettings({ subtitle_style: { ...useLibraryStore.getState().settings.subtitle_style, ...patch } });
+  };
 
   const [fonts, setFonts] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
