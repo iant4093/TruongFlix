@@ -419,7 +419,10 @@ jobs:
 
       - name: Verify macOS installer compatibility
         if: runner.os == 'macOS'
-        run: node scripts/bundle-libmpv.mjs --verify-app src-tauri/target/release/bundle/macos/TruongFlix.app
+        run: |
+          app=src-tauri/target/release/bundle/macos/TruongFlix.app
+          node scripts/bundle-libmpv.mjs --verify-app "$app"
+          node scripts/bundle-trailers.mjs --verify "$app/Contents/Resources/trailer-runtime"
 
       - name: Exercise embedded browsing and playback in both Linux installers
         if: runner.os == 'Linux'
@@ -435,8 +438,8 @@ jobs:
           LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$appdir/usr/bin/truongflix" > "$RUNNER_TEMP/appimage-libs"
           grep -F "libjack.so.0 => $appdir/usr/lib/libjack.so.0 " "$RUNNER_TEMP/appimage-libs"
           sudo apt-get install -y --no-install-recommends ./"$b"/deb/*.deb
-          /usr/bin/truongflix-yt-dlp --version
-          /usr/bin/truongflix-deno --version
+          node scripts/bundle-trailers.mjs --verify /usr/libexec/TruongFlix/trailer-runtime
+          node scripts/bundle-trailers.mjs --verify "$appdir/usr/libexec/TruongFlix/trailer-runtime"
           # $1 is the image passed to the inner desktop session.
           # shellcheck disable=SC2016
           xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash -eu -c '
@@ -511,6 +514,8 @@ jobs:
           if (-not (Test-Path $exe) -or -not (Test-Path (Join-Path $installDir 'libmpv-2.dll'))) {
             throw 'The installer did not install TruongFlix and its media engine'
           }
+          node scripts/bundle-trailers.mjs --verify (Join-Path $installDir 'trailer-runtime')
+          if ($LASTEXITCODE -ne 0) { throw 'The installed trailer helpers failed to start' }
           $env:TRUONGFLIX_AUTOPLAY = $video
           $env:TRUONGFLIX_PLAYBACK_PROBE = $smoke
           $env:TRUONGFLIX_PLAYER_DEBUG = '1'

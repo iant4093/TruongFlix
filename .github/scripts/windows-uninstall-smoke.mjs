@@ -50,6 +50,9 @@ for (const mode of ['/UPDATE', '', '/DELETEAPPDATA']) {
   seed(temporary);
   run(uninstaller, [...(mode ? [mode] : []), '_?=' + dir]);
   assert.equal(existsSync(exe), false);
+  for (const helper of ['yt-dlp.exe', 'deno.exe', '_internal/base_library.zip']) {
+    assert.equal(existsSync(join(dir, 'trailer-runtime', helper)), false, helper);
+  }
   verify(personal, true);
   verify(settings, mode !== '/DELETEAPPDATA');
   verify(temporary, mode === '/UPDATE');

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { resolveTrailer } from '../src/services/trailers';
+import { resolvePreview, resolveTrailer } from '../src/services/trailers';
 import { getTrailerCandidates } from '../src/services/tmdb';
 import { buildItems } from '../src/store/selectors';
 import { movie } from './fixtures';
@@ -49,6 +49,27 @@ it('bounds alternative lookup and allows a later retry after all sources fail', 
   expect(invoke).toHaveBeenCalledTimes(3);
   vi.mocked(invoke).mockResolvedValue(source);
   expect(await resolveTrailer(item, true)).toEqual(source);
+});
+
+it('pauses automatic retries for unavailable previews without blocking Play or Retry', async () => {
+  vi.useFakeTimers();
+  try {
+    const title = { ...item, tmdbId: null };
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('Offline'));
+    await expect(resolvePreview(title)).rejects.toThrow();
+    await expect(resolvePreview(title)).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(await resolveTrailer(title)).toEqual(source);
+    expect(await resolvePreview(title, true)).toEqual(source);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('Offline'));
+    await expect(resolvePreview(title)).rejects.toThrow();
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(await resolvePreview(title)).toEqual(source);
+    expect(invoke).toHaveBeenCalledTimes(5);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function picture(left: number, right: number, top: number, bottom: number) {

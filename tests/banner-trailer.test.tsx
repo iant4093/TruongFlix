@@ -4,7 +4,7 @@ import { useBannerTrailer } from '../src/components/home/useBannerTrailer';
 import HeroBillboard from '../src/components/home/HeroBillboard';
 import DiscoverHero from '../src/components/browse/DiscoverHero';
 import { attachTrailerMedia } from '../src/services/trailerMedia';
-import { resolveTrailer, type TrailerSource } from '../src/services/trailers';
+import { resolvePreview, type TrailerSource } from '../src/services/trailers';
 import { getCatalogDetail } from '../src/services/tmdb';
 import { cachedTitleRating } from '../src/services/imdb';
 import { cachedCriticScores } from '../src/services/omdb';
@@ -15,7 +15,7 @@ import type { MediaItem } from '../src/types/media';
 import { movie } from './fixtures';
 
 vi.mock('../src/services/trailerMedia', () => ({ attachTrailerMedia: vi.fn() }));
-vi.mock('../src/services/trailers', () => ({ resolveTrailer: vi.fn() }));
+vi.mock('../src/services/trailers', () => ({ resolvePreview: vi.fn() }));
 vi.mock('../src/services/player', () => ({ playItem: vi.fn() }));
 vi.mock('../src/services/tmdb', async (original) => ({ ...await original<typeof import('../src/services/tmdb')>(), getCatalogDetail: vi.fn() }));
 vi.mock('../src/services/imdb', async (original) => ({ ...await original<typeof import('../src/services/imdb')>(), cachedTitleRating: vi.fn() }));
@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockImplementation(function (this: HTMLMediaElement) { return paused.get(this) ?? true; });
   vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4);
   vi.mocked(attachTrailerMedia).mockReturnValue({ url: mediaUrl, dispose });
-  vi.mocked(resolveTrailer).mockImplementation(async (_, _refresh, fallback) => fallback ? progressive : source);
+  vi.mocked(resolvePreview).mockImplementation(async (_, _refresh, fallback) => fallback ? progressive : source);
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
 });
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -107,7 +107,7 @@ it('falls back to a combined file when the webview cannot attach the HD source',
   vi.mocked(attachTrailerMedia).mockImplementationOnce(() => { throw new Error('Unsupported'); });
   render(<Harness />);
   const video = await start();
-  expect(resolveTrailer).toHaveBeenLastCalledWith(item, false, true);
+  expect(resolvePreview).toHaveBeenLastCalledWith(item, false, true);
   expect(video.getAttribute('src')).toBe(progressive.videoUrl);
   expect(screen.getByTestId('phase').textContent).toBe('playing');
 });
@@ -119,7 +119,7 @@ it('disposes the HD source when buffering stalls and ignores its late events', a
   await act(async () => { await vi.advanceTimersByTimeAsync(25_001); });
   expect(dispose).toHaveBeenCalled();
   expect(video.paused).toBe(true);
-  expect(resolveTrailer).toHaveBeenLastCalledWith(item, false, true);
+  expect(resolvePreview).toHaveBeenLastCalledWith(item, false, true);
   const fallback = screen.getByTestId<HTMLVideoElement>('video');
   expect(fallback).not.toBe(video);
   fireEvent.error(video);
@@ -142,7 +142,7 @@ it('restarts adaptive playback on the same element after the old buffer ends', a
 });
 
 it('replays an ended trailer and retries a failed or stalled source without an iframe fallback', async () => {
-  vi.mocked(resolveTrailer).mockResolvedValue(progressive);
+  vi.mocked(resolvePreview).mockResolvedValue(progressive);
   render(<Harness />);
   const video = await start();
   fireEvent.ended(video);
@@ -153,7 +153,7 @@ it('replays an ended trailer and retries a failed or stalled source without an i
   expect(screen.getByTestId('phase').textContent).toBe('failed');
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await act(async () => { await Promise.resolve(); });
-  expect(resolveTrailer).toHaveBeenLastCalledWith(item, true);
+  expect(resolvePreview).toHaveBeenLastCalledWith(item, true);
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
   await act(async () => { await vi.advanceTimersByTimeAsync(25_001); });
   expect(screen.getByTestId('phase').textContent).toBe('failed');
@@ -161,7 +161,7 @@ it('replays an ended trailer and retries a failed or stalled source without an i
 });
 it('ignores late resolution for a previous title and honours autoplay being disabled', async () => {
   let resolveOld!: (value: TrailerSource) => void;
-  vi.mocked(resolveTrailer).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
+  vi.mocked(resolvePreview).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
   const view = render(<Harness />);
   const next = { ...item, key: 'movie-2', trailerKey: '12345678901' };
   view.rerender(<Harness title={next} />);
@@ -221,7 +221,7 @@ it('plays Browse trailers from their catalog IDs and advances once playback fini
   const onSelect = vi.fn();
   const view = render(<DiscoverHero titles={featured} blocked={false} onSelect={onSelect} />);
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(resolveTrailer).toHaveBeenCalledWith(expect.objectContaining({ kind: 'movie', tmdbId: 603, trailerKey: null }), false);
+  expect(resolvePreview).toHaveBeenCalledWith(expect.objectContaining({ kind: 'movie', tmdbId: 603, trailerKey: null }), false);
   const video = screen.getByLabelText('Featured movie trailer') as HTMLVideoElement;
   fireEvent.playing(video);
   fireEvent.click(screen.getByRole('button', { name: 'Unmute trailer' }));
@@ -240,7 +240,7 @@ it('plays Browse trailers from their catalog IDs and advances once playback fini
   await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
   expect(screen.queryByLabelText('Featured movie trailer')).toBeNull();
   expect(screen.getByRole('heading', { name: 'Featured show' })).toBeTruthy();
-  expect(resolveTrailer).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'tv', tmdbId: 17 }), false);
+  expect(resolvePreview).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'tv', tmdbId: 17 }), false);
   expect(screen.getByLabelText<HTMLVideoElement>('Featured show trailer').muted).toBe(true);
 });
 
@@ -255,7 +255,7 @@ it('allows manual Browse navigation and pausing rotation with trailer autoplay d
   expect(screen.getByRole('heading', { name: 'Featured movie' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Previous featured title' }));
   expect(screen.getByRole('heading', { name: 'Featured show' })).toBeTruthy();
-  expect(resolveTrailer).not.toHaveBeenCalled();
+  expect(resolvePreview).not.toHaveBeenCalled();
 });
 
 it('shows the catalog logo, ratings and maturity badge for the featured title and clears them when it changes', async () => {

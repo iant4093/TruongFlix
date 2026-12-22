@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -104,15 +104,24 @@ fn client() -> Result<Client, String> {
     let _ = CLIENT.set(c.clone());
     Ok(c)
 }
+// Locate only the installed runtime, never an executable on PATH. Linux keeps
+// its Python libraries outside usr/lib so linuxdeploy doesn't repackage them
+// as dependencies of the player. Both the AppImage and .deb have a usr/bin.
+fn runtime_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let base = if cfg!(target_os = "linux") {
+        dir.parent()?.join("libexec/TruongFlix")
+    } else if cfg!(target_os = "macos") {
+        dir.parent()?.join("Resources")
+    } else {
+        dir.to_path_buf()
+    };
+    Some(base.join("trailer-runtime"))
+}
+
 fn helper(name: &str) -> Result<PathBuf, String> {
-    // The Debian package must not occupy /usr/bin/deno or /usr/bin/yt-dlp.
-    #[cfg(target_os = "linux")]
-    let name = format!("truongflix-{name}");
-    let executable = format!("{name}{}", if cfg!(windows) { ".exe" } else { "" });
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(PathBuf::from))
-    {
+    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| runtime_dir(&exe)) {
         let path = dir.join(&executable);
         if path.is_file() {
             return Ok(path);
@@ -120,23 +129,9 @@ fn helper(name: &str) -> Result<PathBuf, String> {
     }
     #[cfg(debug_assertions)]
     {
-        let target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            "aarch64-apple-darwin"
-        } else if cfg!(target_os = "macos") {
-            "x86_64-apple-darwin"
-        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-            "aarch64-unknown-linux-gnu"
-        } else if cfg!(target_os = "linux") {
-            "x86_64-unknown-linux-gnu"
-        } else {
-            "x86_64-pc-windows-msvc"
-        };
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("bin")
-            .join(format!(
-                "{name}-{target}{}",
-                if cfg!(windows) { ".exe" } else { "" }
-            ));
+            .join("bin/trailer-runtime")
+            .join(executable);
         if path.is_file() {
             return Ok(path);
         }
@@ -614,6 +609,18 @@ async fn serve_track(conn: &mut TcpStream, path: &str, range: Option<&str>, head
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn locates_the_private_trailer_runtime_beside_the_installed_app() {
+        let (exe, expected) = if cfg!(target_os = "linux") {
+            ("AppDir/usr/bin/truongflix", "AppDir/usr/libexec/TruongFlix/trailer-runtime")
+        } else if cfg!(target_os = "macos") {
+            ("Contents/MacOS/truongflix", "Contents/Resources/trailer-runtime")
+        } else {
+            ("TruongFlix/truongflix.exe", "TruongFlix/trailer-runtime")
+        };
+        assert_eq!(runtime_dir(Path::new(exe)).as_deref(), Some(Path::new(expected)));
+    }
+
     #[test]
     fn only_identical_trailer_requests_share_the_resolver() {
         use std::sync::Arc;

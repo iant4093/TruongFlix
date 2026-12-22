@@ -39,11 +39,8 @@
   },
   "bundle": {
     "active": true,
-    "externalBin": [
-      "bin/yt-dlp",
-      "bin/deno"
-    ],
     "resources": {
+      "bin/trailer-runtime/": "trailer-runtime/",
       "bin/licenses/": "trailer-licenses/",
       "resources/source-filters/": "source-filters/"
     },

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { resolveTrailer, type TrailerSource, type TrailerTitle } from '../../services/trailers';
+import { resolvePreview, type TrailerSource, type TrailerTitle } from '../../services/trailers';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { attachTrailerMedia } from '../../services/trailerMedia';
 import { trailerInsets } from '../../services/trailerFrame';
@@ -59,7 +59,7 @@ export function useBannerTrailer(item: TrailerTitle & { key: string }, enabled: 
     if (!enabled || !playing || source || (!item.trailerKey && !item.tmdbId)) return;
     let alive = true;
     setPhase('loading');
-    void resolveTrailer(item, retry > 0).then((source) => {
+    void resolvePreview(item, retry > 0).then((source) => {
       if (alive) setResolved({ identity, retry, source });
     }).catch(() => { if (alive) setPhase('failed'); });
     return () => { alive = false; };
@@ -92,7 +92,7 @@ export function useBannerTrailer(item: TrailerTitle & { key: string }, enabled: 
       // the adaptive tracks. It may have a lower resolution than the adaptive stream.
       setPhase('loading');
       setMuted(true);
-      void resolveTrailer(item, retry > 0, true).then((fallback) => {
+      void resolvePreview(item, retry > 0, true).then((fallback) => {
         if (alive) setResolved({ identity, retry, source: fallback });
       }).catch(() => { if (alive) setPhase('failed'); });
     };

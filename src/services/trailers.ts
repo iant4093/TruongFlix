@@ -35,3 +35,22 @@ export function resolveTrailer(item: TrailerTitle, refresh = false, progressive 
   pending.set(key, promise);
   return promise;
 }
+
+// The featured row rotates back to the same few titles. A missing or offline
+// trailer shouldn't spawn another resolver on every rotation. A viewer pressing
+// Play uses resolveTrailer directly, and Retry always bypasses the delay.
+const unavailable = new Map<string, number>();
+export async function resolvePreview(item: TrailerTitle, refresh = false, progressive = false): Promise<TrailerSource> {
+  const id = `${item.kind}/${item.tmdbId}/${item.trailerKey}`;
+  if (!refresh && (unavailable.get(id) ?? 0) > Date.now()) throw new Error('No available trailer was found.');
+  try {
+    const source = await resolveTrailer(item, refresh, progressive);
+    unavailable.delete(id);
+    return source;
+  } catch (error) {
+    unavailable.delete(id);
+    if (unavailable.size >= 64) unavailable.delete(unavailable.keys().next().value!);
+    unavailable.set(id, Date.now() + 10 * 60_000);
+    throw error;
+  }
+}

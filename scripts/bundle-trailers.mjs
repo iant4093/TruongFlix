@@ -1,8 +1,8 @@
-// Pinned, checksum-verified helpers for HD trailer resolution. Tauri signs/bundles these
-// sidecars; users do not need Python, yt-dlp, Deno, or FFmpeg installed on their computer.
+// Pinned, checksum-verified helpers for HD trailer resolution. The installer includes
+// the runtime and its dependencies so users do not need Python, yt-dlp, Deno, or FFmpeg installed on their computer.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,17 +15,19 @@ if (!target || !['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windo
 const windows = target.includes('windows');
 const out = join(root, 'src-tauri', 'bin');
 const downloads = join(out, 'downloads');
-mkdirSync(downloads, { recursive: true });
 const ytVersion = '2026.10.26';
 const denoVersion = 'v2.9.8';
 const linux = target.includes('linux');
 const arm = target.startsWith('aarch64');
-const ytAsset = windows ? 'yt-dlp.exe' : linux ? (arm ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux') : 'yt-dlp_macos';
+// Bundle the upstream directory distribution once. The single-file build
+// unpacks its entire Python runtime into a new temporary folder on every preview.
+const ytExecutable = windows ? 'yt-dlp.exe' : linux ? (arm ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux') : 'yt-dlp_macos';
+const ytAsset = windows ? 'yt-dlp_win.zip' : `${ytExecutable}.zip`;
 const ytHash = windows
-  ? 'f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d'
+  ? 'fd51b212cf8380c7a52ee08c0d6be7f3c59b2f2c832eaf7b45acfae6eab57419'
   : linux
-  ? (arm ? 'e87e9533e89fe5889abaa21f5114dfe7756d6aa6219b83551add04d48b18e483' : '767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795')
-  : '0f922c15ccc0b83eefa1c8bc9104e434318c4bf16e408e1ee93b7745a6efe0aa';
+  ? (arm ? '74708e707e8fa8177c8347e58152337edf320149cd7b225defd453f7cde47822' : 'f34053415136e55073dd64ba5326d161ecc23ce0e98c081d8752867b37809450')
+  : '20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1';
 const denoAsset = `deno-${target}.zip`;
 const denoHashes = {
   'aarch64-unknown-linux-gnu': 'd49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905',
@@ -34,6 +36,21 @@ const denoHashes = {
   'x86_64-apple-darwin': '4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c',
   'x86_64-pc-windows-msvc': 'cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf',
 };
+const ytName = windows ? 'yt-dlp.exe' : 'yt-dlp';
+const denoName = windows ? 'deno.exe' : 'deno';
+function verify(runtime) {
+  for (const [name, expected] of [[ytName, ytVersion], [denoName, denoVersion.slice(1)]]) {
+    const version = execFileSync(join(runtime, name), ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
+    if (!version.includes(expected)) throw new Error(`Unexpected ${name} version: ${version}`);
+    console.log(`[trailers] Verified ${name} ${version}`);
+  }
+}
+if (process.argv[2] === '--verify') {
+  verify(resolve(process.argv[3]));
+  process.exit(0);
+}
+mkdirSync(downloads, { recursive: true });
+
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 async function download(url, path, expected) {
   if (existsSync(path) && (!expected || hash(readFileSync(path)) === expected)) return;
@@ -49,23 +66,23 @@ await Promise.all([
   download(`https://github.com/yt-dlp/yt-dlp/releases/download/${ytVersion}/${ytAsset}`, yt, ytHash),
   download(`https://github.com/denoland/deno/releases/download/${denoVersion}/${denoAsset}`, deno, denoHashes[target]),
 ]);
-const executable = windows ? 'deno.exe' : 'deno';
+const runtime = join(out, 'trailer-runtime');
+// Only this generated resource directory belongs to these two archives. Never
+// mix files from older builds or a different target into the installer.
+rmSync(runtime, { force: true, recursive: true });
+mkdirSync(runtime);
 if (windows) {
   const sevenZip = 'C:\\Program Files\\7-Zip\\7z.exe';
-  execFileSync(existsSync(sevenZip) ? sevenZip : '7z', ['e', deno, `-o${downloads}`, executable, '-y'], { stdio: 'ignore' });
+  const unzip = existsSync(sevenZip) ? sevenZip : '7z';
+  execFileSync(unzip, ['x', yt, `-o${runtime}`, '-y'], { stdio: 'ignore' });
+  execFileSync(unzip, ['e', deno, `-o${runtime}`, denoName, '-y'], { stdio: 'ignore' });
 } else {
-  execFileSync('unzip', ['-j', '-o', deno, executable, '-d', downloads], { stdio: 'ignore' });
+  execFileSync('unzip', ['-oq', yt, '-d', runtime]);
+  execFileSync('unzip', ['-joq', deno, denoName, '-d', runtime]);
+  renameSync(join(runtime, ytExecutable), join(runtime, ytName));
 }
-for (const [name, source] of [['yt-dlp', yt], ['deno', join(downloads, executable)]]) {
-  const dest = join(out, `${linux ? 'truongflix-' : ''}${name}-${target}${windows ? '.exe' : ''}`);
-  copyFileSync(source, dest);
-  chmodSync(dest, 0o755);
-  if (target === host) {
-    const version = execFileSync(dest, ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
-    if (!version.includes(name === 'yt-dlp' ? ytVersion : denoVersion.slice(1))) throw new Error(`Unexpected ${name} version: ${version}`);
-    console.log(`[trailers] Verified executable: ${name} ${version}`);
-  }
-}
+for (const name of [ytName, denoName]) chmodSync(join(runtime, name), 0o755);
+if (target === host) verify(runtime);
 const licenses = join(out, 'licenses');
 mkdirSync(licenses, { recursive: true });
 await Promise.all([

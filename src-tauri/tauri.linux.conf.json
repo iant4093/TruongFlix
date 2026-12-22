@@ -16,13 +16,14 @@
     ]
   },
   "bundle": {
-    "externalBin": ["bin/truongflix-yt-dlp", "bin/truongflix-deno"],
+    "resources": { "bin/trailer-runtime/": null },
     "targets": [
       "deb",
       "appimage"
     ],
     "linux": {
       "deb": {
+        "files": { "/usr/libexec/TruongFlix/trailer-runtime": "bin/trailer-runtime" },
         "depends": [
           "libmpv2",
           "pulseaudio-utils",
@@ -38,7 +39,8 @@
       "appimage": {
         "bundleMediaFramework": true,
         "files": {
-          "usr": "libmpv/appimage"
+          "usr": "libmpv/appimage",
+          "usr/libexec/TruongFlix/trailer-runtime": "bin/trailer-runtime"
         }
       }
     }
