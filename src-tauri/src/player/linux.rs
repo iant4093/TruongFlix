@@ -186,7 +186,7 @@ fn mount(host: &gtk::Overlay, widget: &Widget) {
 
 // A software rasterizer has to composite GL into Cairo on the CPU. Use
 // mpv's direct software path there. This also avoids corrupt YUV sampling
-// with Mesa's vectorized llvmpipe on x86 virtual displays.
+// with Mesa's vectorized llvmpipe on virtual displays.
 fn accelerated() -> bool {
     // Called only with the probe context current on the GTK thread.
     let renderer = unsafe { glGetString(0x1F01) }; // GL_RENDERER
