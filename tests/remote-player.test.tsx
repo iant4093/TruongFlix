@@ -332,6 +332,56 @@ it('skips decoder preroll and saves the exact resumed frame on a TV background e
   }));
 });
 
+it.each(['recovers', 'stays at zero', 'user rewinds'])('handles a pause during the initial seek when the player %s', async (outcome) => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
+    token: 'early-pause', url: '/first.mp4', offset: 0, duration: 140, title: 'First', start: 23.25,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 3, label: 'First', resume: 23.25 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.getAttribute('src')).toBe('/first.mp4'));
+  fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(23.25);
+  // Chromium can report the requested time on pause, then settle at zero.
+  const seeking = vi.spyOn(video, 'seeking', 'get').mockReturnValue(true);
+  fireEvent.seeking(video);
+  fireEvent.timeUpdate(video);
+  fireEvent.pause(video);
+  if (outcome === 'user rewinds') {
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(document.body, { key: 'j' });
+    expect(video.currentTime).toBe(0);
+  }
+  seeking.mockReturnValue(false);
+  video.currentTime = 0;
+  fireEvent.timeUpdate(video);
+  fireEvent.seeked(video);
+  if (outcome === 'user rewinds') {
+    expect(video.currentTime).toBe(0);
+    return;
+  }
+  expect(video.currentTime).toBe(23.25);
+  if (outcome === 'stays at zero') {
+    video.currentTime = 0;
+    fireEvent.seeked(video);
+    fireEvent.pause(video);
+    expect(video.currentTime).toBe(0); // Never retry in a loop.
+  }
+  expect(api).not.toHaveBeenCalledWith('/progress', expect.objectContaining({
+    body: expect.objectContaining({ token: 'early-pause', time: 0 }),
+  }));
+  if (outcome === 'recovers') {
+    fireEvent.seeked(video);
+    fireEvent.keyDown(document.body, { key: 'l' });
+    expect(video.currentTime).toBe(33.25);
+  }
+  expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
+});
+
 it('reopens an event playlist when rewinding past the first encoded segment', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {

@@ -125,6 +125,7 @@ export default function RemotePlayer({
   const hls = useRef<Hls | null>(null);
   const streamToken = useRef<string | null>(null);
   const pendingSeek = useRef<number | null>(null);
+  const retryInitialSeek = useRef(false);
   // Native media and hls.js both report zero while waiting for the first
   // frame at the requested position. Keep the target across rapid switches.
   const initialPosition = useRef<number | null>(null);
@@ -251,6 +252,7 @@ export default function RemotePlayer({
     currentSource.current = source;
     attached.current = seq;
     initialPosition.current = startAt > 0.1 ? startAt : null;
+    retryInitialSeek.current = false;
     setPreview(null);
     setBufferedEnd(0);
 
@@ -639,6 +641,7 @@ export default function RemotePlayer({
       const totalWatched = viewing.total;
       const seconds = totalWatched - viewing.acknowledged;
       // On the way out the video element may already be gone: the last known place is used then.
+      if (initialPosition.current != null && video.current?.seeking) return;
       if (awaitingResume(initialPosition.current, video.current?.currentTime ?? 0)) return;
       const position = video.current ? offset + video.current.currentTime : lastPos.current;
       if (position == null) return;
@@ -1095,13 +1098,17 @@ export default function RemotePlayer({
           if (pendingSeek.current != null) {
             const want = pendingSeek.current;
             pendingSeek.current = null;
-            if (Math.abs(el.currentTime - want) > 0.1) el.currentTime = want;
+            if (Math.abs(el.currentTime - want) > 0.1) {
+              retryInitialSeek.current = initialPosition.current != null;
+              el.currentTime = want;
+            }
           }
         }}
         onTimeUpdate={(e) => {
           if (attached.current !== loadSeq.current) return;
           const el = e.currentTarget;
           const t = el.currentTime;
+          if (initialPosition.current != null && el.seeking) return;
           if (awaitingResume(initialPosition.current, t)) return;
           initialPosition.current = null;
           const dt = t - watched.current.last;
@@ -1131,8 +1138,19 @@ export default function RemotePlayer({
         onSeeking={() => { if (attached.current != null) setLoading(true); }}
         onSeeked={(e) => {
           if (attached.current !== loadSeq.current) return;
-          const t = e.currentTarget.currentTime;
-          if (!awaitingResume(initialPosition.current, t)) {
+          const el = e.currentTarget;
+          const t = el.currentTime;
+          const wanted = initialPosition.current;
+          if (wanted != null && el.seeking) return;
+          // A pause during the metadata seek can report the target in a
+          // timeupdate, then settle on the first frame. Restore it once,
+          // keeping playback paused. An explicit seek clears initialPosition.
+          if (retryInitialSeek.current && wanted != null && awaitingResume(wanted, t)) {
+            retryInitialSeek.current = false;
+            el.currentTime = wanted;
+            return;
+          }
+          if (!awaitingResume(wanted, t)) {
             initialPosition.current = null;
             lastPos.current = offset + t;
             setTime(t);
