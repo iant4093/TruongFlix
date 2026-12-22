@@ -65,6 +65,17 @@ it('pairs from setup using the on-screen address keys, without adding a local fo
   vi.mocked(invoke).mockClear();
   render(<OnboardingModal/>);
   fireEvent.click(screen.getByText('Connect to a server'));
+  const setup = screen.getByRole('dialog', { name: 'Connect to a server' });
+  const keys = screen.getByRole('button', { name: 'On-screen keyboard' });
+  keys.focus();
+  fireEvent.click(keys);
+  // The setup panel clips fixed descendants to its scroll area.
+  const keyboard = screen.getByRole('dialog', { name: 'Server address' });
+  expect(setup.contains(keyboard)).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '1' }));
+  fireEvent.keyDown(keyboard, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Server address' })).toBeNull();
+  expect(document.activeElement).toBe(keys);
   fireEvent.click(screen.getByRole('button',{name:'On-screen keyboard'}));
   for (const key of 'tv.local') fireEvent.click(screen.getByRole('button',{name:key}));
   fireEvent.click(screen.getByRole('button',{name:'Done'}));

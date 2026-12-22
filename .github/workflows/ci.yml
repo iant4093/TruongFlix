@@ -471,6 +471,12 @@ jobs:
             export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 NO_AT_BRIDGE=1
             export XDG_RUNTIME_DIR=$(mktemp -d)
             openbox >/dev/null 2>&1 &
+            # Wait for Openbox to manage the display before starting the compositor and WebKit.
+            for attempt in {1..100}; do
+              if xdotool get_desktop >/dev/null 2>&1; then break; fi
+              sleep 0.05
+            done
+            xdotool get_desktop >/dev/null
             xcompmgr -a &
             pulseaudio --start --exit-idle-time=-1
             python3 .github/scripts/linux-desktop-smoke.py source src-tauri/target/debug/examples/source_browser_smoke

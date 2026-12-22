@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Delete, Keyboard, Loader2, Monitor } from 'lucide-react';
 import { connectServer, forgetServer, savedServer, setServerLaunch } from '../../services/serverClient';
 import { errorMessage } from '../../lib/errors';
@@ -8,7 +9,8 @@ import { BTN, BTN_PRIMARY, INPUT, Switch } from './ui';
 function AddressKeys({ address, set, close }: { address: string; set: (value: string) => void; close: () => void }) {
   const first = useRef<HTMLButtonElement>(null);
   const [value, type] = useState(address);
-  return (
+  // Both setup and Settings have scrolling panels that can clip a fixed dialog.
+  return createPortal(
     <Dialog title="Server address" priority={165} onClose={close} initialFocus={first}>
       <output aria-live="polite" className="mb-4 block truncate rounded-md bg-black/40 p-3 font-mono text-lg">
         {value || 'Enter an address'}
@@ -47,7 +49,8 @@ function AddressKeys({ address, set, close }: { address: string; set: (value: st
           Done
         </button>
       </div>
-    </Dialog>
+    </Dialog>,
+    document.body
   );
 }
 
