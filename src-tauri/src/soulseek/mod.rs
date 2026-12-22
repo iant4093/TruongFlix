@@ -109,11 +109,13 @@ const LOG_FILE_MAX: u64 = 4 * 1024 * 1024;
 fn note(line: impl Into<String>) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let stamp = format!("{:02}:{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60);
-    let line = format!("{stamp} UTC  {}", line.into());
+    let message = line.into();
+    let line = format!("{stamp} UTC  {}", message.chars().take(2048).collect::<String>());
     if let Some(path) = LOG_FILE.lock().unwrap().clone() {
         use std::io::Write;
         // Started afresh once it grows large.
-        let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_FILE_MAX);
+        let line = crate::error_log::redact(&line);
+        let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() + line.len() as u64 + 1 > LOG_FILE_MAX);
         let file = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&path);
         if let Ok(mut file) = file {
             let _ = writeln!(file, "{line}");

@@ -568,6 +568,9 @@ export function getDb(): Promise<Database> {
         ? await invoke<string>('library_db_url')
         : DB_URL;
       const db = await Database.load(url);
+      // A restored snapshot uses DELETE journaling. Return it to the same mode
+      // as a new library before migrations and concurrent playback writes.
+      await db.select('PRAGMA journal_mode = WAL').catch(() => undefined);
       for (const stmt of SCHEMA) await db.execute(stmt);
       await removeOrphanedMusic(db);
       await migrate(db);

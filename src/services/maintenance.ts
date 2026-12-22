@@ -3,6 +3,7 @@ import { join } from '@tauri-apps/api/path';
 import { getDb } from './db';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { isAdmin } from './profilelock';
+import { trimActivity } from './historyRetention';
 
 export const tasks = {
   scan: 'Scan folders',
@@ -105,7 +106,16 @@ export async function startMaintenance() {
   if (started) return;
   config = await schedule();
   started = true;
-  const tick = () => void runTasks().catch(() => announce('error', 'Could not check server tasks'));
+  let nextTrim = 0;
+  const tick = () => {
+    if (Date.now() >= nextTrim) {
+      nextTrim = Date.now() + 24 * 60 * 60_000;
+      void getDb().then(trimActivity).catch(e => console.warn('Could not trim activity', e));
+    }
+    if (Object.values(config.every).some(hours => hours && hours > 0)) {
+      void runTasks().catch(() => announce('error', 'Could not check server tasks'));
+    }
+  };
   setTimeout(tick, 60000);
   setInterval(tick, 300000);
   useLibraryStore.subscribe((s, prev) => {

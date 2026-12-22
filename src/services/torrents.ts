@@ -1326,6 +1326,16 @@ export function pollTorrents(): Promise<TorrentItem[]> {
       }).catch(() => [] as TorrentStatus[]),
     ]);
 
+    if (uploads.size > records.length || !cleanedReadings) {
+      const known = new Set(records.map(r => r.info_hash));
+      for (const hash of uploads.keys()) if (!known.has(hash)) uploads.delete(hash);
+      const saved = readings();
+      const kept = Object.entries(saved).filter(([hash]) => known.has(hash));
+      if (kept.length !== Object.keys(saved).length) {
+        try { localStorage.setItem(READINGS, JSON.stringify(Object.fromEntries(kept))); } catch { /* unavailable */ }
+      }
+      cleanedReadings = true;
+    }
     const liveMap = new Map<string, TorrentStatus>();
     for (const live of liveList) {
       const hash = live.info_hash.toLowerCase();
@@ -1576,7 +1586,8 @@ function scheduleAdaptivePoll() {
     .torrents.some((t) => t.inSession && (t.state === 'resolving' || t.state === 'initializing' || t.state === 'downloading' || t.state === 'seeding'));
   // Nobody is watching progress bars while the window is hidden; completion still lands within 6 s.
   const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-  const interval = hasActive && !hidden ? 1500 : 6000;
+  const empty = useLibraryStore.getState().torrents.length === 0;
+  const interval = empty ? 30_000 : hasActive && !hidden ? 1500 : 6000;
   pollTimer = window.setTimeout(async () => {
     try {
       await pollTorrents();
@@ -1647,10 +1658,12 @@ export async function fileToBase64TorrentSource(file: File): Promise<string> {
 const uploads = new Map<string, { last: number; total: number; saved: number; savedAt: number }>();
 // The engine reading each saved total already includes: the engine keeps running when the window
 // reloads, so its count must not be added a second time.
+let cleanedReadings = false;
 const READINGS = 'tf-torrent-upload-readings';
 const readings = (): Record<string, number> => {
   try {
-    return JSON.parse(localStorage.getItem(READINGS) ?? '{}') as Record<string, number>;
+    const saved = JSON.parse(localStorage.getItem(READINGS) ?? '{}');
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved as Record<string, number> : {};
   } catch {
     return {};
   }

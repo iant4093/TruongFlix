@@ -1,17 +1,20 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
+import { reportFailure } from '../../services/diagnostics';
+
 /**
  * Catches a rendering error anywhere in the app. Without it, one bad title or setting left a blank
  * black window with no way back short of quitting.
  */
-export default class CrashScreen extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state = { error: null as Error | null };
+export default class CrashScreen extends Component<{ children?: ReactNode; startupError?: Error }, { error: Error | null }> {
+  state: { error: Error | null } = { error: this.props.startupError ?? null };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    reportFailure('render', error);
     console.error('[app] render crashed', error, info.componentStack);
   }
 
@@ -26,7 +29,7 @@ export default class CrashScreen extends Component<{ children: ReactNode }, { er
           <button type="button" autoFocus onClick={() => window.location.reload()} className="nf-btn-red px-6 py-2 font-semibold">
             Reload TruongFlix
           </button>
-          <button type="button" onClick={() => this.setState({ error: null })} className="nf-btn-ghost px-6 py-2">
+          <button type="button" onClick={() => this.props.startupError ? window.location.reload() : this.setState({ error: null })} className="nf-btn-ghost px-6 py-2">
             Try again
           </button>
         </div>

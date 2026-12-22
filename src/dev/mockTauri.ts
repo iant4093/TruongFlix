@@ -1596,6 +1596,8 @@ export function installMocks() {
         }
         // Browse → Music: the real catalogue (browsers can't send the app's User-Agent, which is
         // fine for previews) and a pretend Soulseek.
+        case 'music_scan':
+          return { seen: Object.keys((a.known ?? {}) as Record<string, number>), changed: [], unreadable: [] };
         case 'music_catalog':
           return previewCatalog(String(a.url));
         case 'music_artist_photo':

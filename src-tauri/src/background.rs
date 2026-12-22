@@ -347,16 +347,17 @@ fn start_refresh() {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn(async move {
         while GENERATION.load(Ordering::SeqCst) == generation {
-            refresh().await;
-            tokio::time::sleep(REFRESH).await;
+            let activity = activity().await;
+            let idle = activity.downloading + activity.seeding + activity.music_downloads == 0;
+            refresh(&activity);
+            tokio::time::sleep(if idle { Duration::from_secs(8) } else { REFRESH }).await;
         }
     });
 }
 
-async fn refresh() {
-    let a = activity().await;
-    let lines = status_lines(&a);
-    let toggle = torrent_toggle(&a);
+fn refresh(a: &Activity) {
+    let lines = status_lines(a);
+    let toggle = torrent_toggle(a);
     // Copied out: changing an item waits on the main thread, which may want this lock.
     let (status, torrents) = {
         let mut controls = CONTROLS.lock().unwrap();

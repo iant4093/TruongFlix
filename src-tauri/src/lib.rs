@@ -1,6 +1,7 @@
 mod auto_update;
 mod updater;
 mod data_home;
+mod error_log;
 mod storage;
 mod uninstall;
 mod server_tools;
@@ -167,6 +168,9 @@ pub fn run() {
             tauri::plugin::Builder::<tauri::Wry>::new("backup-startup")
                 .setup(|app, _| {
                     storage::initialize(app)?;
+                    let log = error_log::ErrorLog::open(storage::paths(app).logs.clone());
+                    error_log::install_panic_hook(log.clone());
+                    app.manage(log);
                     backup::restore_at_startup(app);
                     Ok(())
                 })
@@ -202,6 +206,7 @@ pub fn run() {
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             startup_autoplay,
             storage::library_db_url,
+            error_log::log_error,
             torrent::torrent_stream_cache,
             background::login_start,
             disk::stream_free_bytes,

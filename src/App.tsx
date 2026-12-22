@@ -32,6 +32,7 @@ import { fileToBase64TorrentSource, initTorrentService } from './services/torren
 import { autoCheckForUpdates, listenForIdleCheck } from './services/updates';
 import { startBackgroundAnalysis } from './services/enrich';
 import { startFolderWatch } from './services/watch';
+import { reportFailure } from './services/diagnostics';
 import { initMediaSession } from './services/mediasession';
 import { initCastEvents } from './services/cast';
 import { applyRemoteAccess, initRemoteApi } from './services/remoteapi';
@@ -186,7 +187,10 @@ export default function App() {
         const label = basename(path).replace(/\.[^.]+$/, '');
         setTimeout(() => void playBuiltin({ type: 'movie', id: -1, filePath: path, startTime: 0, label }), 1500);
       })
-      .catch((e) => setFatal(errorMessage(e)));
+      .catch((e) => {
+        reportFailure('startup', e);
+        setFatal(errorMessage(e));
+      });
     // Warm up the player engine so the first Play starts instantly.
     void engineStatus();
     initPlayerEvents().catch((e) => console.warn('Player events unavailable', e));

@@ -167,9 +167,74 @@ pub(crate) fn initialize(app: &AppHandle) -> Result<(), Box<dyn std::error::Erro
     ] {
         scope.allow_directory(dir, true)?;
     }
+    let disposable = paths.cache.clone();
+    tauri::async_runtime::spawn(async move {
+        use std::time::Duration;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        loop {
+            let root = disposable.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                trim_cache(&root.join("music-catalog"), 128 * 1024 * 1024, 4096);
+                trim_cache(&root.join("game-images"), 256 * 1024 * 1024, 4096);
+            })
+            .await;
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
+    });
     app.manage(paths);
     app.manage(home);
     Ok(())
+}
+
+// Both caches use a sixteen-digit hexadecimal key. Ignore directories,
+// symbolic links, incomplete downloads and files outside that naming scheme.
+fn trim_cache(dir: &std::path::Path, budget: u64, limit: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut total = 0u64;
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.len() != 16
+            || !stem.bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("json" | "img" | "png" | "jpg" | "jpeg" | "gif" | "webp")
+            )
+        {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        total = total.saturating_add(meta.len());
+        files.push((modified, path, meta.len()));
+    }
+    if total <= budget && files.len() <= limit {
+        return;
+    }
+    files.sort_unstable();
+    let mut count = files.len();
+    for (stamp, path, size) in files {
+        if total <= budget && count <= limit {
+            break;
+        }
+        if std::fs::symlink_metadata(&path)
+            .is_ok_and(|m| m.is_file() && m.modified().ok() == Some(stamp))
+            && std::fs::remove_file(path).is_ok()
+        {
+            total = total.saturating_sub(size);
+            count -= 1;
+        }
+    }
 }
 
 #[tauri::command]
@@ -196,6 +261,26 @@ mod tests {
             cache: root.join("cache"),
             logs: root.join("logs"),
         }
+    }
+
+    #[test]
+    fn cache_budgets_leave_unrecognized_and_partial_files_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in [
+            "0000000000000001.json",
+            "0000000000000002.json",
+            "0000000000000003.json",
+            "personal.jpg",
+            "0000000000000000.part",
+        ] {
+            fs::write(root.join(name), b"123").unwrap();
+        }
+        trim_cache(root, 100, 2);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+        trim_cache(root, 3, 10);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+        assert!(root.join("personal.jpg").exists() && root.join("0000000000000000.part").exists());
     }
 
     #[tokio::test]
