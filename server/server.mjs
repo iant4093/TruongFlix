@@ -8,6 +8,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { techFromInfo } from '../src/lib/mediaTech.ts';
 
 const random = () => randomBytes(20).toString('hex');
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -83,6 +84,56 @@ async function bodyOf(req) {
   }
 }
 
+const unique = (values) => [...new Set(values.filter(Boolean))];
+const runFile = promisify(execFile);
+async function probe(path, signal) {
+  if ((await realpath(path)) !== path || signal.aborted) return;
+  const fields = [
+    'format=duration',
+    'stream=codec_type,codec_name,width,height,color_transfer,channels,profile',
+    'stream_disposition=attached_pic,default,forced',
+    'stream_tags=language,title',
+    'stream_side_data=dv_profile',
+  ].join(':');
+  const { stdout } = await runFile(
+    'ffprobe',
+    ['-v', 'error', '-protocol_whitelist', 'file', '-show_entries', fields, '-of', 'json', path],
+    { timeout: 5000, signal }
+  );
+  const { streams = [], format } = JSON.parse(stdout);
+  const video = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+  if (!video) return;
+  const audio = streams.filter((s) => s.codec_type === 'audio');
+  const subs = streams.filter((s) => s.codec_type === 'subtitle' && !s.disposition?.forced);
+  const tech = techFromInfo(
+    {
+      width: video.width,
+      height: video.height,
+      video_codec: video.codec_name,
+      gamma: { smpte2084: 'pq', 'arib-std-b67': 'hlg' }[video.color_transfer],
+      dv_profile: video.side_data_list?.find((s) => s.dv_profile != null)?.dv_profile,
+      audio: audio.map((s) => ({
+        default: s.disposition?.default,
+        codec: s.codec_name,
+        profile: s.profile,
+        title: s.tags?.title,
+        channels: s.channels,
+      })),
+    },
+    {}
+  );
+  return {
+    duration: Number(format?.duration) || 0,
+    width: video.width,
+    resolution: tech.resolution,
+    video: tech.video_codec,
+    hdr: tech.hdr_format,
+    sound: unique([...(tech.audio_codec?.split(', ') ?? []), ...audio.map((s) => s.codec_name?.toUpperCase())]),
+    audio: unique(audio.map((s) => s.tags?.language)),
+    subtitles: unique(subs.map((s) => s.tags?.language || 'und')),
+  };
+}
+
 export async function startServer({
   media,
   data,
@@ -105,6 +156,37 @@ export async function startServer({
   const getId = db.prepare('SELECT id FROM files WHERE path=?');
   let entries = new Map(),
     scanning = false;
+  // Index one video at a time without holding up startup or re-reading the
+  // whole library on a network drive. A play request can join an in-flight probe.
+  db.exec('CREATE TABLE IF NOT EXISTS media_info(id INTEGER PRIMARY KEY, fingerprint TEXT, value TEXT)');
+  const readInfo = db.prepare('SELECT value FROM media_info WHERE id=? AND fingerprint=?');
+  const saveInfo = db.prepare('INSERT OR REPLACE INTO media_info VALUES(?,?,?)');
+  const dropInfo = db.prepare('DELETE FROM media_info WHERE id=?');
+  const stopping = new AbortController();
+  let unavailable = false;
+  function loadInfo(f) {
+    if (f.info || unavailable || stopping.signal.aborted) return f.info;
+    return (f.pending ??= probe(f.full, stopping.signal)
+      .then((info) => {
+        if (!info || stopping.signal.aborted || entries.get(f.id) !== f) return;
+        saveInfo.run(f.id, f.fingerprint, JSON.stringify(info));
+        f.info = info;
+        return info;
+      })
+      .catch((e) => {
+        // Keep direct playback available without ffprobe or with damaged files.
+        if (e.code === 'ENOENT' && e.syscall === 'spawn ffprobe') unavailable = true;
+      })
+      .finally(() => {
+        f.pending = undefined;
+      }));
+  }
+  async function indexMedia(batch) {
+    for (const f of batch.values()) {
+      if (unavailable || stopping.signal.aborted || batch !== entries) break;
+      if (!f.info) await loadInfo(f);
+    }
+  }
   async function scan() {
     if (scanning) return;
     scanning = true;
@@ -133,8 +215,12 @@ export async function startServer({
           : 'movie:' + id;
         insert.run('/' + group);
         const key = episode ? 'tv-' + getId.get('/' + group).id : 'movie-' + id;
+        const fingerprint = [info.size, info.mtimeMs, info.ctimeMs].join(':');
+        const cached = readInfo.get(id, fingerprint);
         next.set(id, {
           id,
+          fingerprint,
+          info: cached && JSON.parse(cached.value),
           key,
           relative,
           full,
@@ -151,7 +237,13 @@ export async function startServer({
     }
     try {
       await walk(root);
+      if (stopping.signal.aborted) return;
       entries = next;
+      for (const { id } of db.prepare('SELECT id FROM media_info').all()) {
+        if (!entries.has(id)) dropInfo.run(id);
+      }
+      unavailable = false;
+      void indexMedia(next);
     } finally {
       scanning = false;
     }
@@ -210,15 +302,13 @@ export async function startServer({
           files: [],
         });
       const state = states.get(f.id);
-      items
-        .get(f.key)
-        .files.push({
-          ...f,
-          resume: state?.seconds ?? 0,
-          stamp: state?.stamp ?? 0,
-          watched: !!state && state.seconds >= state.duration * 0.9,
-          duration: state?.duration ?? 0,
-        });
+      items.get(f.key).files.push({
+        ...f,
+        resume: state?.seconds ?? 0,
+        stamp: state?.stamp ?? 0,
+        watched: !!state && state.seconds >= state.duration * 0.9,
+        duration: f.info?.duration || state?.duration || 0,
+      });
     }
     for (const item of items.values()) {
       item.files.sort((a, b) => a.season - b.season || a.episode - b.episode);
@@ -226,7 +316,9 @@ export async function startServer({
       const last = item.files.reduce((a, b) => (a.stamp > b.stamp ? a : b));
       item.watched = item.files.every((f) => f.watched);
       item.current = last.stamp && !last.watched ? last : item.files.find((f) => !f.watched) || item.files[0];
-      item.progress = item.current.duration && !item.current.watched ? item.current.resume / item.current.duration : 0;
+      if (item.kind === 'movie') item.runtime = Math.round(item.current.duration / 60) || null;
+      item.progress =
+        item.current.duration && !item.current.watched ? Math.min(1, item.current.resume / item.current.duration) : 0;
       item.lastWatchedAt = last.stamp ? new Date(last.stamp).toISOString() : null;
     }
     return items;
@@ -354,21 +446,43 @@ export async function startServer({
                 title: f.label,
                 season: f.season,
                 episode: f.episode,
+                runtime: Math.round(f.duration / 60) || null,
+                progress: f.duration ? Math.min(1, f.resume / f.duration) : 0,
                 watched: f.watched,
               })),
       });
     }
     const libraryIndex = () => ({
       facts: Object.fromEntries(
-        titles.map((t) => [
-          t.key,
-          {
-            added: t.current.added,
-            last: t.lastWatchedAt,
-            bytes: t.files.reduce((n, f) => n + f.bytes, 0),
-            library: [t.current.relative.includes(sep) ? t.current.relative.split(sep)[0] : 'Media'],
-          },
-        ])
+        titles.map((t) => {
+          // These are the profile's visible files only. Progress and remaining
+          // time belong to that profile, never to the shared media cache.
+          const best = t.files.reduce((a, b) => ((b.info?.width ?? 0) > (a.info?.width ?? 0) ? b : a)).info;
+          const tracks = (key) => unique(t.files.flatMap((f) => f.info?.[key] ?? []));
+          const seconds = t.files.reduce((n, f) => n + f.duration, 0);
+          const left = t.files.reduce((n, f) => n + (f.watched ? 0 : Math.max(0, f.duration - f.resume)), 0);
+          return [
+            t.key,
+            {
+              added: t.files.reduce((a, b) => (a.added > b.added ? a : b)).added,
+              last: t.lastWatchedAt,
+              partial: t.files.some((f) => !f.watched && f.resume > 0),
+              // Round once when displaying the total, not once per title.
+              minutes: seconds / 60,
+              left: left / 60,
+              episodes: t.kind === 'tv' ? t.files.length : undefined,
+              bytes: t.files.reduce((n, f) => n + f.bytes, 0),
+              library: [t.current.relative.includes(sep) ? t.current.relative.split(sep)[0] : 'Media'],
+              resolution: best?.resolution,
+              video: best?.video,
+              hdr: best?.hdr,
+              audio: tracks('audio'),
+              sound: tracks('sound'),
+              subtitles: tracks('subtitles'),
+              missingSubs: t.files.some((f) => f.info && !f.info.subtitles.length),
+            },
+          ];
+        })
       ),
       franchises: [],
     });
@@ -448,15 +562,7 @@ export async function startServer({
       const s = { client, profile, f, expires: Date.now() + 3600000 };
       const direct = !body.forceConversion && /\.(mp4|m4v|webm)$/i.test(f.full);
       const start = Math.max(0, Number(body.start ?? target(t.files[pos]).resume) || 0);
-      let duration = 0;
-      try {
-        const { stdout } = await promisify(execFile)(
-          'ffprobe',
-          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f.full],
-          { timeout: 5000 }
-        );
-        duration = Number(stdout) || 0;
-      } catch {}
+      const duration = (await loadInfo(f))?.duration || t.files[pos].duration;
       if (body.prevToken && streams.get(body.prevToken)?.client === client) end(body.prevToken);
       for (const [key, old] of streams) if (old.client === client && old.profile === profile) end(key);
       if (!direct) {
@@ -553,6 +659,7 @@ export async function startServer({
     )
   );
   server.on('close', () => {
+    stopping.abort();
     clearInterval(watch);
     if (scanner) clearInterval(scanner);
     for (const k of streams.keys()) end(k);

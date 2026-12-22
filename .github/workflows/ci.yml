@@ -110,6 +110,10 @@ jobs:
         env:
           TV_VERSION: ${{ needs.checks.outputs.version }}
         run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           docker build -f server/Dockerfile -t truongflix:ci .
           server=$(docker run -d -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media truongflix:ci)
           trap 'docker logs "$server"; docker rm -fv "$server"' EXIT
@@ -135,10 +139,6 @@ jobs:
         env:
           ROKU_PACKAGE: ../../packages/TruongFlix-Roku.zip
         run: |
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
           npm ci --ignore-scripts
           npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
