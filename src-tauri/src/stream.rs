@@ -535,23 +535,12 @@ enum Convert {
 /// of the pixels (the 32-bit float steps are the slow part), and plain resizes use bilinear
 /// scaling, which is several times quicker than the default and looks the same at streaming sizes.
 fn video_filter(mode: Convert, w: u32, h: u32) -> String {
-    let size = |sep: &str| if w > 0 { format!("{sep}w={w}:h={h}") } else { String::new() };
     match mode {
         Convert::DolbyVision => format!(
             "lavfi=[libplacebo={}apply_dolbyvision=1:tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p]",
-            if w > 0 { format!("{}:", size("")) } else { String::new() }
+            if w > 0 { format!("w={w}:h={h}:") } else { String::new() }
         ),
-        // A single scale with intent=perceptual maps the full input before resizing.
-        // Keep 10-bit P010 from VideoToolbox or D3D11 through the resize, then map only the
-        // output pixels to SDR. Full-size conversions need no intermediate step.
-        Convert::Filters if cfg!(any(target_os = "macos", windows)) => {
-            let resize = if w > 0 { format!("scale=w={w}:h={h}:flags=bilinear,format=p010le,") } else { String::new() };
-            format!("lavfi=[{resize}scale=flags=bilinear:intent=perceptual:out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p]")
-        }
-        Convert::Filters => format!(
-            "lavfi=[zscale={}t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]",
-            if w > 0 { format!("{}:f=bilinear:", size("")) } else { String::new() }
-        ),
+        Convert::Filters => crate::media::hdr_filter(w, i64::from(h)),
         Convert::Plain if w > 0 => format!("scale={w}:{h}:flags=bilinear,format=yuv420p"),
         Convert::Plain => "format=yuv420p".into(),
     }

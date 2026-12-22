@@ -370,7 +370,9 @@ impl FrameColour {
     fn marker(self) -> &'static str {
         match self {
             FrameColour::Sdr => "sdr",
-            FrameColour::Hdr => "hdr",
+            // Refresh cached HDR previews made when an unavailable filter
+            // could silently leave the original PQ or HLG values in the JPEG.
+            FrameColour::Hdr => "hdr-v2",
             FrameColour::DolbyVision => "dovi",
         }
     }
@@ -378,7 +380,7 @@ impl FrameColour {
     fn from_marker(s: &str) -> Option<Self> {
         match s.trim() {
             "sdr" => Some(FrameColour::Sdr),
-            "hdr" => Some(FrameColour::Hdr),
+            "hdr-v2" => Some(FrameColour::Hdr),
             "dovi" => Some(FrameColour::DolbyVision),
             _ => None,
         }
@@ -402,6 +404,21 @@ pub(crate) fn frame_colour(gamma: Option<&str>, colormatrix: Option<&str>, dv_pr
     }
 }
 
+/// Use the same HDR10/HLG conversion for stills and for remote playback. The
+/// macOS and Windows bundles have perceptual swscale but may omit zscale.
+/// A height of -2 preserves the aspect ratio and rounds to an even pixel count.
+pub(crate) fn hdr_filter(width: u32, height: i64) -> String {
+    if cfg!(any(target_os = "macos", windows)) {
+        // Keep the decoded 10-bit precision through the resize. A single
+        // perceptual scale would tone-map the full 4K input on every frame.
+        let resize = if width > 0 { format!("scale=w={width}:h={height}:flags=bilinear,format=p010le,") } else { String::new() };
+        format!("lavfi=[{resize}scale=flags=bilinear:intent=perceptual:out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p]")
+    } else {
+        let resize = if width > 0 { format!("w={width}:h={height}:f=bilinear:") } else { String::new() };
+        format!("lavfi=[zscale={resize}t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]")
+    }
+}
+
 /// One way of turning a decoded picture into an SDR still.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameTone {
@@ -410,8 +427,8 @@ pub(crate) enum FrameTone {
     /// FFmpeg's libplacebo filter (on the GPU, through Vulkan): applies Dolby Vision reshaping, then
     /// tone-maps HDR to SDR BT.709.
     Placebo,
-    /// FFmpeg's zscale + tonemap filters on the CPU: HDR10 and HLG, but no Dolby Vision reshaping.
-    Zscale,
+    /// CPU tone mapping for HDR10 and HLG, without Dolby Vision reshaping.
+    Cpu,
 }
 
 /// The ways to try, best first. HDR goes through FFmpeg's CPU tone mapping first: setting up
@@ -421,7 +438,7 @@ pub(crate) enum FrameTone {
 pub(crate) fn frame_tones(colour: FrameColour) -> Vec<FrameTone> {
     match colour {
         FrameColour::Sdr => vec![FrameTone::Plain],
-        FrameColour::Hdr => vec![FrameTone::Zscale, FrameTone::Placebo, FrameTone::Plain],
+        FrameColour::Hdr => vec![FrameTone::Cpu, FrameTone::Placebo, FrameTone::Plain],
         FrameColour::DolbyVision => vec![FrameTone::Placebo],
     }
 }
@@ -433,9 +450,7 @@ pub(crate) fn frame_filter(tone: FrameTone, width: u32) -> String {
         FrameTone::Placebo => format!(
             "lavfi=[libplacebo=w={width}:h=-2:apply_dolbyvision=1:tonemapping=auto:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p]"
         ),
-        FrameTone::Zscale => format!(
-            "lavfi=[zscale=w={width}:h=-2:f=bilinear:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"
-        ),
+        FrameTone::Cpu => hdr_filter(width, -2),
     }
 }
 
@@ -1140,6 +1155,7 @@ mod tests {
             assert_eq!(FrameColour::from_marker(c.marker()), Some(c));
         }
         assert_eq!(FrameColour::from_marker("purple"), None);
+        assert_eq!(FrameColour::from_marker("hdr"), None);
     }
 
     #[test]
@@ -1147,7 +1163,7 @@ mod tests {
         use FrameTone::*;
         assert_eq!(frame_tones(FrameColour::Sdr), vec![Plain]);
         // HDR: CPU tone mapping first (quick), libplacebo if that won't run, washed out last.
-        assert_eq!(frame_tones(FrameColour::Hdr), vec![Zscale, Placebo, Plain]);
+        assert_eq!(frame_tones(FrameColour::Hdr), vec![Cpu, Placebo, Plain]);
         // Profile 5 only with the Dolby Vision reshaping: never decoded as-is (purple and green).
         assert_eq!(frame_tones(FrameColour::DolbyVision), vec![Placebo]);
 
@@ -1156,8 +1172,13 @@ mod tests {
         for part in ["libplacebo=w=640:h=-2", "apply_dolbyvision=1", "tonemapping=auto", "color_primaries=bt709", "color_trc=bt709", "format=yuv420p"] {
             assert!(placebo.contains(part), "{placebo} lacks {part}");
         }
-        let zscale = frame_filter(Zscale, 240);
-        assert!(zscale.starts_with("lavfi=[zscale=w=240:h=-2:") && zscale.contains("tonemap=tonemap=hable"), "{zscale}");
+        let hdr = frame_filter(Cpu, 240);
+        assert!(hdr.contains("w=240:h=-2"), "{hdr}");
+        if cfg!(any(target_os = "macos", windows)) {
+            assert!(hdr.contains("intent=perceptual:out_primaries=bt709:out_transfer=bt709"), "{hdr}");
+        } else {
+            assert!(hdr.starts_with("lavfi=[zscale=") && hdr.contains("tonemap=tonemap=hable"), "{hdr}");
+        }
     }
 
     /// Average luma, chroma and saturation of a picture (FFmpeg's signalstats, through mpv).
@@ -1181,6 +1202,29 @@ mod tests {
         }
         assert!(!stats.is_empty(), "no picture stats for {}", path.display());
         stats
+    }
+
+    // An unsupported filter can leave a valid but unconverted preview.
+    // Exercise the same path as timeline hover with a synthetic PQ frame.
+    #[test]
+    fn bundled_hdr_preview_changes_the_pixels() {
+        if cfg!(target_os = "macos") && std::env::var_os("TRUONGFLIX_LIBMPV").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let source = "av://lavfi:testsrc2=size=640x360:rate=24:duration=1,format=p010le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+        let capture = |tone| {
+            let path = dir.path().join(format!("{tone:?}.jpg"));
+            let core = Core::new(&seeker_options(&frame_filter(tone, 320))).unwrap();
+            assert!(open_seeker(&core, source));
+            core.api.command(core.h, &["screenshot-to-file", &path.to_string_lossy(), "video"]).unwrap();
+            drop(core);
+            picture_stats(&path)
+        };
+        let plain = capture(FrameTone::Plain);
+        let mapped = capture(FrameTone::Cpu);
+        let change: f64 = ["YAVG", "UAVG", "VAVG"].iter().map(|k| (plain[*k] - mapped[*k]).abs()).sum();
+        assert!(change > 4.0 && mapped["YMAX"] > 25.0, "HDR conversion failed: {plain:?} -> {mapped:?}");
     }
 
     /// Stills of a real Dolby Vision (or HDR) file come out with normal colours, and stills cached
@@ -1239,12 +1283,12 @@ mod tests {
             }
             // HDR without libplacebo (no Vulkan): FFmpeg's CPU tone mapping must run too.
             if colour == FrameColour::Hdr {
-                let cpu = Core::new(&seeker_options(&frame_filter(FrameTone::Zscale, 320))).unwrap();
-                assert!(open_seeker(&cpu, path), "zscale tone mapping didn't open");
-                let dest = dir.join("zscale_300000.jpg");
-                assert!(seek_frame(&cpu, 300.0, &dir.join("tmp"), &dest), "zscale tone mapping made no still");
+                let cpu = Core::new(&seeker_options(&frame_filter(FrameTone::Cpu, 320))).unwrap();
+                assert!(open_seeker(&cpu, path), "CPU tone mapping didn't open");
+                let dest = dir.join("cpu_300000.jpg");
+                assert!(seek_frame(&cpu, 300.0, &dir.join("tmp"), &dest), "CPU tone mapping made no still");
                 let s = picture_stats(&dest);
-                println!("  zscale 300s: Y {:>5.1} U {:>5.1} V {:>5.1} sat {:>5.1}", s["YAVG"], s["UAVG"], s["VAVG"], s["SATAVG"]);
+                println!("  CPU 300s: Y {:>5.1} U {:>5.1} V {:>5.1} sat {:>5.1}", s["YAVG"], s["UAVG"], s["VAVG"], s["SATAVG"]);
             }
             // Cached now: a second request makes nothing new.
             let again = frames_into(&dir, path, &times, 320, || true, "test", 2, |_, _| {});

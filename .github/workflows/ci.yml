@@ -306,7 +306,10 @@ jobs:
 
       - name: Rust tests
         working-directory: src-tauri
-        run: cargo test --locked
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then export TRUONGFLIX_LIBMPV="$GITHUB_WORKSPACE/src-tauri/libmpv/libmpv.2.dylib"; fi
+          cargo test --locked
 
       - name: Verify Linux thumbnail extraction, downloads, HLS seeking and transcoding
         if: runner.os == 'Linux'
