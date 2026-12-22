@@ -63,12 +63,13 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   const html = (await readFile(new URL('../../dist/remote.html', import.meta.url), 'utf8'))
     .replace('<html ', '<html data-standalone="true" ').replace('<head>', '<head>' + observer);
   const calls = [];
-  let sample = {};
+  let sample = {}, legacy = false;
   const [handle] = server.listeners('request');
   server.removeListener('request', handle);
   server.on('request', (req,res) => {
     if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      if (legacy) return res.end('<!DOCTYPE html><script>delete HTMLScriptElement.prototype.noModule;</script>');
       return res.end(html);
     }
     if (req.url === '/observe') {
@@ -203,6 +204,19 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   const after = await clock();
   assert.ok(Math.abs(before - after - 10) <= 1, JSON.stringify({ before, after }));
   await until('paused frame after native HLS seek', picture, 4000);
+  // A forward seek inside a playlist can land at a nearby keyframe too.
+  await key(105);
+  await until('forward HLS playlist', () => plays() === count + 3);
+  const returned = await clock();
+  assert.ok(Math.abs(returned - before) <= 1, JSON.stringify({ before, returned }));
+  await until('paused frame after seeking forward', picture, 4000);
   await key(97);
-  await until('saved native seek', () => Math.abs(db.prepare('SELECT seconds FROM progress WHERE profile=1 AND id=?').get(mkv).seconds - after) < 1.1);
+  await until('saved native seek', () => Math.abs(db.prepare('SELECT seconds FROM progress WHERE profile=1 AND id=?').get(mkv).seconds - returned) < 1.1);
+
+  // A WebView without module support must open the native player automatically,
+  // without a 25-second timeout or a misleading network error.
+  legacy = true;
+  await adb('shell', 'am', 'force-stop', app);
+  await adb('shell', 'am', 'start', '-W', '-n', app + '/.TV');
+  await native(/Six-digit access code/);
 });

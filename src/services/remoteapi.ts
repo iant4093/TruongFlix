@@ -662,6 +662,7 @@ interface PlayOptions {
   alternate?:string;
   forceConversion?: boolean;
   noBFrames?: boolean;
+  startAtFrame?: boolean;
   start?: number;
   aid?: number;
   sid?: number;
@@ -772,8 +773,9 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const convert = plan.format !== 'direct';
   if (convert) await refreshConversions();
   check(convert ? 'conversion' : undefined);
-  const token = await registerStream(source, plan, caller.session).catch(conversionError);
   const resume = opts.start != null ? Math.max(0, opts.start) : row.watched ? 0 : row.progress_seconds;
+  if (opts.startAtFrame && plan.format === 'hls' && Number.isFinite(resume) && resume > 0) plan.hls_origin = resume;
+  const token = await registerStream(source, plan, caller.session).catch(conversionError);
   let url: Awaited<ReturnType<typeof streamUrl>>;
   try {
     check();
@@ -1453,6 +1455,7 @@ export async function route(caller: Caller, method: string, path: string, query:
       formats: parseFormats(body.formats),
       forceConversion: body.forceConversion === true,
       noBFrames: body.noBFrames === true,
+      startAtFrame: body.startAtFrame === true,
       operation,
     }, check, holdSource));
   }

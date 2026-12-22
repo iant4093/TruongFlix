@@ -588,6 +588,18 @@ describe('browser quality and downloads', () => {
     }
   });
 
+  it('only shifts the HLS timeline for a TV that requests a precise first frame', async () => {
+    for (const startAtFrame of [false, true]) {
+      vi.mocked(streaming.planStream).mockReturnValueOnce({
+        format: 'hls', width: 1280, height: 720, tone_map: false, aid: null, sid: null, sub_style: [],
+      });
+      await remote.route(A, 'POST', '/play', {}, {
+        profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac'], start: 75.375, startAtFrame,
+      });
+      expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1].hls_origin).toBe(startAtFrame ? 75.375 : undefined);
+    }
+  });
+
   it('reports missing Dolby Vision conversion without leaving an occupied slot', async () => {
     vi.mocked(streaming.registerStream).mockRejectedValueOnce('Dolby Vision reshaping unavailable');
     await expect(play()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Profile 5') });

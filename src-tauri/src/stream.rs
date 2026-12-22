@@ -96,6 +96,10 @@ pub struct StreamOptions {
     /// Vega WebView decoders can stall indefinitely when frames are reordered.
     #[serde(default)]
     pub no_b_frames: bool,
+    /// Native TV players that can only seek to HLS boundaries need the first
+    /// segment to start at the exact resume point. Browsers use the full VOD.
+    #[serde(default)]
+    pub hls_origin: f64,
     /// Converts only this many seconds (0 = the whole file). Tests only; never sent by the app.
     #[serde(skip)]
     pub length: f64,
@@ -209,6 +213,7 @@ pub struct StreamProbe {
 
 #[derive(Debug, Clone)]
 struct HlsPlan {
+    origin: f64,
     live: Option<crate::live::Transport>,
     gop: u32,
     seg_len: f64,
@@ -219,12 +224,17 @@ struct HlsPlan {
 
 impl HlsPlan {
     fn from_probe(duration: f64, fps: f64) -> Self {
+        Self::starting_at(duration, fps, 0.0)
+    }
+
+    fn starting_at(duration: f64, fps: f64, start: f64) -> Self {
+        let origin = start.max(0.0).min((duration - 0.5).max(0.0));
         let fps = if (1.0..240.0).contains(&fps) { fps } else { 24.0 };
         // 2-second segments: playback starts (and resumes after a seek) as soon as 2 s are converted.
         // Safari plays HLS itself and waits for whole segments, so shorter ones start much sooner there.
         let gop = ((2.0 * fps).round() as u32).clamp(12, 240);
         let seg_len = gop as f64 / fps;
-        let dur = duration.max(seg_len);
+        let dur = if origin > 0.0 { duration - origin } else { duration.max(seg_len) };
         let raw = (dur / seg_len).ceil() as u32;
         // Fold a sub-0.35s remainder into the preceding segment so we never advertise a near-empty tail.
         let (seg_count, last_len) = if raw > 1 {
@@ -237,7 +247,11 @@ impl HlsPlan {
         } else {
             (1, dur)
         };
-        HlsPlan { live: None, gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
+        HlsPlan { origin, live: None, gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
+    }
+
+    fn segment_at(&self, time: f64) -> u32 {
+        (((time - self.origin).max(0.0) / self.seg_len).floor() as u32).min(self.seg_count - 1)
     }
 
     fn broadcast(source: crate::live::Transport) -> Self {
@@ -1929,7 +1943,7 @@ fn spawn_hls_job(
     prev_done: Option<Arc<AtomicBool>>,
 ) -> Result<Job, String> {
     let id = random_token()[..12].to_string();
-    let start = start_seg as f64 * plan.seg_len;
+    let start = plan.origin + start_seg as f64 * plan.seg_len;
     let frontier = Arc::new(AtomicU32::new(start_seg));
     let requested = Arc::new(AtomicU32::new(start_seg));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -2587,7 +2601,7 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
         }
         if options.format == "hls" {
             let probe = probe?;
-            Some(HlsPlan::from_probe(probe.duration, probe.fps))
+            Some(HlsPlan::starting_at(probe.duration, probe.fps, options.hls_origin))
         } else {
             None
         }
@@ -2629,11 +2643,10 @@ pub struct StreamUrl {
 pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option<String>) -> Result<StreamUrl, String> {
     let port = ensure_server(0).await?;
     let s = shared()?;
-    let hls_seg = |plan: &HlsPlan| ((start.max(0.0) / plan.seg_len).floor() as u32).min(plan.seg_count.saturating_sub(1));
     let seg_file = {
         let inner = s.inner.lock().unwrap();
         let st = inner.streams.get(&token).ok_or("Unknown stream")?;
-        st.hls.as_ref().map(|plan| st.dir.join(format!("seg{}.ts", hls_seg(plan))))
+        st.hls.as_ref().map(|plan| st.dir.join(format!("seg{}.ts", plan.segment_at(start))))
     };
     let cached = match seg_file {
         Some(f) => tokio::fs::try_exists(f).await.unwrap_or(false),
@@ -2647,7 +2660,7 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
             "direct" => (format!("/stream/{token}/file"), 0.0),
             "hls" => {
                 let plan = st.hls.clone().ok_or("Missing HLS plan")?;
-                let seg = hls_seg(&plan);
+                let seg = plan.segment_at(start);
                 if let Some(job) = st.job.as_ref().filter(|job| job.can_encode_segment(seg)) {
                     job.request_segment(seg);
                 } else if !cached {
@@ -2657,7 +2670,7 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
                     });
                     st.job = Some(spawn_hls_job(&st.path, &st.opts, &plan, seg, &st.dir, prev)?);
                 }
-                (format!("/stream/{token}/index.m3u8"), 0.0)
+                (format!("/stream/{token}/index.m3u8"), plan.origin)
             }
             "aac" | "alac" => {
                 // One conversion per stream: the finished file serves every seek.
@@ -3044,6 +3057,44 @@ mod tests {
         assert!(!dir.path().join("seg100.ts").exists());
         assert!(dir.path().join("seg100.ts.tmp").exists());
         assert!(dir.path().join("seg.m3u8").exists());
+    }
+
+    /// Uses the 24 fps CI fixture, libmpv and ffprobe to check encoded frames.
+    #[test]
+    #[ignore]
+    fn real_native_tv_resume() {
+        let video = PathBuf::from(std::env::var("TRUONGFLIX_STREAM_TEST").unwrap());
+        let probe = probe_file(&video).unwrap();
+        let origin = 7.375; // Neither a segment boundary nor a keyframe in the CI fixture.
+        let plan = HlsPlan::starting_at(probe.duration, probe.fps, origin);
+        let dir = tempfile::tempdir().unwrap();
+        let opts = StreamOptions {
+            format: "hls".into(),
+            width: 320,
+            height: 180,
+            hls_origin: origin,
+            no_b_frames: true,
+            ..Default::default()
+        };
+        let job = spawn_hls_job(&video, &opts, &plan, 0, dir.path(), None).unwrap();
+        let first = dir.path().join("seg0.ts");
+        let until = Instant::now() + Duration::from_secs(30);
+        while !first.exists() && !job.done.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        job.stop();
+        while !job.done.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(first.exists(), "missing opening TV segment: {:?}", job.error.lock().unwrap());
+        let result = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of", "csv=p=0"])
+            .arg(first)
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        let pts: f64 = output.lines().next().expect("missing video timestamps").trim().parse().unwrap();
+        assert!((pts - origin).abs() <= 1.0 / probe.fps + 0.001, "requested {origin}, got {pts}");
     }
 
     /// Needs a local 120-second or longer video and a working libmpv installation.
@@ -3498,6 +3549,23 @@ mod tests {
         assert_eq!(app_asset_path("/assets/../index.html"), None);
         assert_eq!(app_asset_path("/assets//x.js"), None);
         assert_eq!(app_asset_path("/src/main.tsx"), None);
+    }
+
+    #[test]
+    fn tv_playlist_starts_on_the_requested_frame_and_counts_only_remaining_time() {
+        let plan = HlsPlan::starting_at(140.0, 24.0, 75.375);
+        assert_eq!(plan.origin, 75.375);
+        assert_eq!(plan.segment_at(75.375), 0);
+        assert_eq!(plan.segment_at(0.0), 0);
+        assert_eq!(plan.segment_at(85.375), 5);
+        assert_eq!(plan.segment_at(140.0), 32);
+        assert_eq!(plan.seg_count, 33);
+        assert!((plan.last_len - 0.625).abs() < 1e-6);
+        assert!(plan.playlist().contains("#EXTINF:0.625000,\nseg32.ts\n#EXT-X-ENDLIST"));
+        assert_eq!(HlsPlan::starting_at(140.0, 24.0, -1.0).origin, 0.0);
+        let tail = HlsPlan::starting_at(140.0, 24.0, 200.0);
+        assert_eq!(tail.segment_at(200.0), 0);
+        assert_eq!(tail.last_len, 0.5);
     }
 
     #[test]

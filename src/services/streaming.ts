@@ -8,6 +8,8 @@ export type StreamClient = 'browser' | 'chromecast' | 'dlna' | 'dlna-compat';
 export interface StreamOptions {
   /** Compatibility for TV decoders that stall on reordered frames. */
   no_b_frames?: boolean;
+  /** Start segment zero at this timestamp on players without frame-accurate seeking. */
+  hls_origin?: number;
   /**
    * 'mp4': one progressive MP4 for saving offline. 'aac': audio-only conversion for music a player
    * can't decode. 'alac': lossless audio-only conversion, for Safari (exact seeking).

@@ -319,7 +319,7 @@ jobs:
           export TRUONGFLIX_PROBE_TEST="$TRUONGFLIX_STREAM_TEST"
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 \
             -t 38 -c:v libx264 -preset ultrafast -c:a aac "$TRUONGFLIX_STREAM_TEST"
-          cargo test --locked --lib -- --ignored --test-threads=1 real_audio_transcode real_stream_jobs_and_ranges real_download_mp4 real_probe_and_frames
+          cargo test --locked --lib -- --ignored --test-threads=1 real_audio_transcode real_stream_jobs_and_ranges real_native_tv_resume real_download_mp4 real_probe_and_frames
           ffmpeg -loglevel error -stream_loop 4 -i "$TRUONGFLIX_STREAM_TEST" -c copy "$RUNNER_TEMP/long.mp4"
           TRUONGFLIX_STREAM_TEST="$RUNNER_TEMP/long.mp4" cargo test --locked --lib -- --ignored real_hls_waits_for_browser_demand
           # A 9-second cut falls inside a 32 ms E-AC-3 packet. The next

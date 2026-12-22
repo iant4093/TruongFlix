@@ -40,6 +40,15 @@ public final class Compatibility extends Activity {
                 public void run() {
                     if (player == null || !prepared) return;
                     scheduled = false;
+                    // Old MediaPlayer releases seek only to keyframes. Native HLS can
+                    // also return the right time while displaying the previous segment.
+                    // Coalesce repeats, then start the new stream at the requested frame.
+                    if (Build.VERSION.SDK_INT < 26 || "hls".equals(stream.optString("mode"))) {
+                        double dest = positionSeconds();
+                        finishVideo(false, true);
+                        open(playing, dest, true, paused);
+                        return;
+                    }
                     player.setOnSeekCompleteListener(
                             p -> {
                                 if (p == player && !scheduled) {
@@ -169,14 +178,7 @@ public final class Compatibility extends Activity {
                     action.run();
                 };
         field.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        field.setOnEditorActionListener(
-                (v, k, e) -> {
-                    if (k == EditorInfo.IME_ACTION_GO || k == EditorInfo.IME_ACTION_DONE) {
-                        send.run();
-                        return true;
-                    }
-                    return false;
-                });
+        field.setOnEditorActionListener((v, k, e) -> TV.submit(k, e, send));
         button(name, send);
         field.requestFocus();
     }
@@ -344,7 +346,14 @@ public final class Compatibility extends Activity {
                     JSONObject item = n == 0 ? suggested : episodes.optJSONObject(n - 1);
                     String type = item.optString("type", "episode");
                     int id = item.optInt("id");
-                    open(object("type", type, "id", id), -1, false);
+                    boolean resuming =
+                            item.optDouble("resume", 0) > 0
+                                    || item.optDouble("progress", 0) > 0
+                                            && !item.optBoolean("watched");
+                    open(
+                            object("type", type, "id", id),
+                            -1,
+                            Build.VERSION.SDK_INT < 26 && resuming);
                 });
     }
 
@@ -366,6 +375,10 @@ public final class Compatibility extends Activity {
                         item.optInt("id"),
                         "formats",
                         new JSONArray().put("mp4:h264:aac"),
+                        "startAtFrame",
+                        true,
+                        "noBFrames",
+                        Build.VERSION.SDK_INT < 26,
                         "forceConversion",
                         convert);
         if (at >= 0)
@@ -478,7 +491,7 @@ public final class Compatibility extends Activity {
     }
 
     private double positionSeconds() {
-        return stream.optDouble("offset", 0) + Math.max(0, lastPosition) / 1000.0;
+        return Math.max(0, stream.optDouble("offset", 0) + lastPosition / 1000.0);
     }
 
     private double duration() {
@@ -557,6 +570,10 @@ public final class Compatibility extends Activity {
     }
 
     private void finishVideo(boolean completed) {
+        finishVideo(completed, false);
+    }
+
+    private void finishVideo(boolean completed, boolean replacing) {
         if (video == null) return;
         remote.reset();
         main.removeCallbacks(commitSeek);
@@ -572,7 +589,14 @@ public final class Compatibility extends Activity {
         video = null;
         old.stopPlayback();
         stream = null;
-        library();
+        if (replacing) {
+            // Leave the player overlay in place during a seek instead of flashing
+            // the library and loading all its posters. Back cancels the new stream.
+            epoch++;
+            previous = this::library;
+            message = overlay;
+            message.setVisibility(View.VISIBLE);
+        } else library();
     }
 
     private void action(String name, boolean release, boolean repeated, boolean controller) {
@@ -596,16 +620,7 @@ public final class Compatibility extends Activity {
                                                     ? -10
                                                     : 10)));
             double offset = stream.optDouble("offset", 0);
-            if (dest < offset
-                    || stream.optBoolean("growing")
-                            && 1000 * (dest - offset) > video.getDuration()) {
-                // Seeking outside a growing HLS playlist replaces the player.
-                // Keep the same transport state across that boundary.
-                finishVideo(false);
-                open(playing, dest, true, paused);
-                return;
-            }
-            lastPosition = (int) (1000 * (dest - offset));
+            lastPosition = (int) Math.round(1000 * (dest - offset));
             seeking = true;
             scheduled = true;
             main.removeCallbacks(commitSeek);

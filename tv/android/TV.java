@@ -307,14 +307,7 @@ public final class TV extends Activity {
         address.setBackground(paint(0xff202020, false));
         address.setOnFocusChangeListener((v, focus) -> v.setBackground(paint(0xff202020, focus)));
         address.setOnEditorActionListener(
-                (v, action, event) -> {
-                    if (action == EditorInfo.IME_ACTION_GO
-                            || action == EditorInfo.IME_ACTION_DONE) {
-                        connect(false);
-                        return true;
-                    }
-                    return false;
-                });
+                (v, action, event) -> submit(action, event, () -> connect(false)));
         box.addView(address, new LinearLayout.LayoutParams(-1, dp(47)));
         Button connect = button(box, "Connect", RED, () -> connect(false));
         button(box, "Compatibility player", 0xff242424, () -> connect(true));
@@ -327,6 +320,21 @@ public final class TV extends Activity {
         else connect.requestFocus();
     }
 
+    // Older TV keyboards report Enter as IME_NULL, with separate key down/up events.
+    static boolean submit(int action, KeyEvent event, Runnable send) {
+        if (event != null
+                && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                send.run();
+            return true;
+        }
+        if (action != EditorInfo.IME_ACTION_GO && action != EditorInfo.IME_ACTION_DONE)
+            return false;
+        send.run();
+        return true;
+    }
+
     private void connect(boolean compatibility) {
         String value = normalize(address.getText().toString());
         if (value == null) {
@@ -337,9 +345,14 @@ public final class TV extends Activity {
         server = value;
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(address.getWindowToken(), 0);
-        if (compatibility) {
-            startActivity(new Intent(this, Compatibility.class).putExtra("server", value));
-        } else open(value);
+        if (compatibility) useCompatibility();
+        else open(value);
+    }
+
+    private void useCompatibility() {
+        // Keep the address picker underneath the player so Back can change servers.
+        chooser("");
+        startActivity(new Intent(this, Compatibility.class).putExtra("server", server));
     }
 
     private void open(String origin) {
@@ -355,7 +368,7 @@ public final class TV extends Activity {
         try {
             view = new WebView(this);
         } catch (RuntimeException | LinkageError error) {
-            chooser("This TV needs the compatibility player.");
+            useCompatibility();
             return;
         }
         web = view;
@@ -468,12 +481,19 @@ public final class TV extends Activity {
 
     private void checkReady(WebView view, int session, int count) {
         if (session != generation || ready || web != view) return;
+        // Older Fire OS and Android TV browsers cannot execute the module entry
+        // point. Detect the features before waiting for a UI that will never mount.
         view.evaluateJavascript(
-                "document.documentElement.dataset.tvReady==='true' &&"
-                        + " !!document.querySelector('#root > *')",
+                "('noModule' in document.createElement('script') &&"
+                        + " typeof AbortController==='function') ?"
+                        + " (document.documentElement.dataset.tvReady==='true' &&"
+                        + " !!document.querySelector('#root > *')) : 'legacy'",
                 value -> {
                     if (session != generation || web != view || ready) return;
-                    if ("true".equals(value)) {
+                    if ("\"legacy\"".equals(value)) {
+                        if (foreground) useCompatibility();
+                        else chooser("This TV needs the compatibility player.");
+                    } else if ("true".equals(value)) {
                         ready = true;
                         View spinner = getWindow().getDecorView().findViewWithTag("loading");
                         if (spinner != null) spinner.setVisibility(View.GONE);

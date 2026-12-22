@@ -7,6 +7,8 @@ sub playItem(target as object, startAt = invalid as dynamic, convert = false as 
         type: target.type
         id: target.id
         formats: ["mp4:h264:aac"]
+        ' Start converted video on the requested frame even when PlayStart rounds to seconds.
+        startAtFrame: true
         forceConversion: convert
     }
     if choice <> invalid then body.append(choice)
