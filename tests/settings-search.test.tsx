@@ -11,6 +11,24 @@ it('matches settings by synonyms, typos, and related tasks', () => {
   expect(searchSettings('phone downloads')[0].tab).toBe('devices');
 });
 
+it.each([
+  ['X11; Linux aarch64', true],
+  ['Macintosh; Intel Mac OS X', true],
+  ['Windows NT 10.0; Win64', false],
+  ['Linux; Android 12', false],
+])('only offers the classic subtitle setting on supported desktops (%s)', async (userAgent, supported) => {
+  vi.resetModules();
+  vi.stubGlobal('navigator', { userAgent });
+  try {
+    const { searchSettings } = await import('../src/components/settings/settingsSearch');
+    const result = searchSettings('classic overlay').find(item => item.tab === 'subtitles');
+    expect(result?.label).toBe(supported ? 'Classic subtitle overlay' : undefined);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  }
+});
+
 it('steps by the configured decimal amount, respects limits and keeps direct entry', () => {
   const save = vi.fn();
   const view = render(<NumberField label="Ratio" value={0.2} step={0.1} min={0} max={0.3} integer={false} onCommit={save} />);

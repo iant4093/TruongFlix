@@ -1,4 +1,5 @@
 import { searchSettings } from './settingsSearch';
+import { navigableIn } from '../../lib/spatialNav';
 import { useLayoutEffect, useRef, useState, type ComponentType } from 'react';
 import { motion } from 'framer-motion';
 import { Captions, Home, Info, Library, Magnet, MonitorSmartphone, Music, PlayCircle, Star, Trash2, Users, Volume2, type LucideIcon } from 'lucide-react';
@@ -65,6 +66,9 @@ export default function SettingsDialog() {
     if (!match) return;
     const advanced = match.closest('details');
     if (advanced) advanced.open = true;
+    // Keep the remote on the highlighted row when the search results unmount.
+    const row = match.closest<HTMLElement>('[data-setting], section') ?? match;
+    navigableIn(row)[0]?.focus({ preventScroll: true });
     match.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
     match.classList.add('tf-setting-match');
     const timer = window.setTimeout(() => match.classList.remove('tf-setting-match'), 2200);
@@ -86,7 +90,7 @@ export default function SettingsDialog() {
           <input type="search" placeholder="Search settings" aria-label="Search settings" className="mb-3 w-full rounded-lg bg-white/10 px-3 py-2 text-sm"
             value={query} onChange={e => { setQuery(e.target.value); setTarget(''); }}
             onKeyDown={e => {
-              if (e.key === 'Enter' && results[0]) choose(results[0]);
+              if (e.key === 'Enter' && results[0]) { e.preventDefault(); choose(results[0]); }
               if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); }
             }} />
           {PAGES.map(({ id, label, icon: Icon }) => (

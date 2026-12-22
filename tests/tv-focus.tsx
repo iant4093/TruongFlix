@@ -1,3 +1,5 @@
+import SettingsDialog from '../src/components/settings/SettingsDialog';
+import { useLibraryStore } from '../src/store/useLibraryStore';
 import LibraryBrowser from '../src/components/library/Browser';
 import { sendKey } from '../src/components/common/TvNavigation';
 import { runTvAction } from '../src/remote/tvActions';
@@ -325,6 +327,22 @@ try {
     if (dialogs().length || document.activeElement !== filters) throw Error(client + ' filters Back');
     dispose?.();
   }
+  useLibraryStore.setState({
+    profileGate: null, settingsTab: 'home', settingsOpen: true,
+    activeProfile: { id: 1, name: 'Owner', color: '#fff', role: 'admin', maturity: 'all', created_at: '', daily_limit: 0, bedtime: '', wake_time: '', pin: '' },
+  });
+  flushSync(() => root.render(<><TvNavigation /><SettingsDialog /></>));
+  const search = document.querySelector<HTMLInputElement>('[aria-label="Search settings"]')!;
+  search.focus();
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'install tv');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  flushSync(() => { sendKey('Enter'); });
+  const platform = document.querySelector<HTMLButtonElement>('[data-setting="Install TV apps"] button');
+  if (!platform || document.activeElement !== platform) throw Error('Settings search did not focus the TV platform');
+  flushSync(() => { sendKey('Enter'); });
+  if (platform.getAttribute('aria-expanded') !== 'true') throw Error('Remote cannot open the TV choices after search');
   output.textContent = 'Passed';
 } catch (error) {
   output.textContent = String(error);

@@ -1255,6 +1255,7 @@ function inspectMockSource(source: string): InspectTorrentRes {
 }
 
 export function installMocks() {
+  let automaticUpdates = false;
   mockWindows('main');
   mockOmdb();
   // Music uses its own in-memory library in previews (src/music/mock.ts).
@@ -1447,10 +1448,16 @@ export function installMocks() {
         case 'apply_moves':
           return { applied: a.moves, errors: [] };
         case 'plugin:app|version':
-          return '0.1.0';
-        case 'plugin:updater|check':
+          return '3.0.0';
+        case 'get_auto_update':
+        case 'set_auto_update':
+          if (cmd === 'set_auto_update') automaticUpdates = a.enabled === true;
+          return { enabled: automaticUpdates, state: automaticUpdates ? 'upToDate' : 'off' };
+        case 'install_native_update':
+          throw new Error('Install updates from the desktop app.');
+        case 'check_update_feed':
           return (window as unknown as { __mockUpdate?: boolean }).__mockUpdate
-            ? { rid: 1, currentVersion: '0.1.0', version: '0.2.0', date: new Date().toISOString(), body: 'Built-in player improvements\nWindows support', rawJson: {} }
+            ? { currentVersion: '3.0.0', version: '3.0.1', date: new Date().toISOString(), notes: 'Built-in player improvements' }
             : null;
         case 'plugin:window|is_fullscreen':
           return false;

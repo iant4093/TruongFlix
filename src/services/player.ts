@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { resizeSettle } from './resizeSettle';
 import { episodeTarget, followingEpisode, playTargetFor } from '../store/selectors';
-import { IS_LINUX, IS_MAC } from '../lib/platform';
+import { IS_LINUX, IS_MAC, SUPPORTS_CLASSIC_SUBTITLES } from '../lib/platform';
 import type {
   AudioDevice,
   BuiltinPlayerState,
@@ -150,7 +150,7 @@ export function subtitleOptions(style: SubtitleStyle, desktop = false): [string,
     ['sub-bold', style.bold ? 'yes' : 'no'],
     ['sub-italic', style.italic ? 'yes' : 'no'],
   ];
-  if (desktop && (IS_MAC || IS_LINUX)) base.push(['blend-subtitles', style.classicOverlay ? 'no' : 'yes']);
+  if (desktop && SUPPORTS_CLASSIC_SUBTITLES) base.push(['blend-subtitles', style.classicOverlay ? 'no' : 'yes']);
   switch (style.background) {
     case 'none':
       return [...base, ['sub-border-style', 'outline-and-shadow'], ['sub-outline-size', '1.2'], ['sub-outline-color', '#000000'], ['sub-shadow-offset', '0']];
