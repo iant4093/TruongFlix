@@ -1,4 +1,4 @@
-import { nativeTv, NATIVE_INPUT, type NativeInput } from './nativeTv';
+import { nativeTv, vegaTv, vegaMessage, NATIVE_INPUT, type NativeInput } from './nativeTv';
 import { createSelectHold } from '../lib/cardPress';
 import {
   arrowLeavesElement, configureSpatialNav, ensureVisible, initialTarget, isNavigable,
@@ -131,13 +131,11 @@ export function installArrowNavigation() {
     runTvAction(action);
   };
   if (nativeTv) {
-    window.addEventListener(NATIVE_INPUT, native);
+    if (!vegaTv) window.addEventListener(NATIVE_INPUT, native);
     document.documentElement.dataset.tvReady = 'true';
+    vegaMessage('ready');
   }
-  const stop = nativeTv ? () => {
-    window.removeEventListener(NATIVE_INPUT, native);
-    delete document.documentElement.dataset.tvReady;
-  } : startGamepadLoop({
+  const stop = nativeTv && !vegaTv ? () => {} : startGamepadLoop({
     onConnect: () => {
       useControllerStatus.setState({ unavailable: false });
       useTvMode.setState({ controller: true, engaged: true, keyboard: true });
@@ -173,7 +171,10 @@ export function installArrowNavigation() {
       if (e.key === 'Enter' || e.key === 'Escape') restore();
       if (e.key === 'Escape') {
         const root = scopeRoot();
-        if (root.matches('dialog[open]')) {
+        if (vegaTv && root === document.body && !history.state?.tf && document.querySelector('[data-tv-entry]')) {
+          e.preventDefault();
+          vegaMessage('chooser');
+        } else if (root.matches('dialog[open]')) {
           // Synthesized Escape doesn't produce a native dialog cancel event.
           e.preventDefault();
           if (root.dispatchEvent(new Event('cancel', { cancelable: true }))) (root as HTMLDialogElement).close();
@@ -251,6 +252,10 @@ export function installArrowNavigation() {
   document.addEventListener('pointermove', move, { passive: true });
   return () => {
     stop();
+    if (nativeTv) {
+      window.removeEventListener(NATIVE_INPUT, native);
+      delete document.documentElement.dataset.tvReady;
+    }
     hold.dispose();
     window.removeEventListener('keyup', release, true);
     observer.disconnect();

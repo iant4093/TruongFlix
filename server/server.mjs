@@ -469,6 +469,7 @@ export async function startServer({
           'libx264',
           '-preset',
           'veryfast',
+          ...(body.noBFrames === true ? ['-bf', '0'] : []),
           '-pix_fmt',
           'yuv420p',
           '-force_key_frames',

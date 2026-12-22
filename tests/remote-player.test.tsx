@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import RemotePlayer from '../src/remote/RemotePlayer';
+import * as tv from '../src/remote/nativeTv';
 import { api } from '../src/remote/api';
 import { queueProgress } from '../src/remote/offline';
 
@@ -44,6 +45,47 @@ it.each([[120, 120], [1030, 1200]])('reports Next at %i seconds without charging
   expect(api).toHaveBeenCalledWith('/progress', expect.objectContaining({
     body: expect.objectContaining({ time: saved, totalWatched: 0, token: 'one' }),
   }));
+});
+
+it('retries a buffered Vega decoder stall once, preserving position and ignoring pauses and network waits', async () => {
+  vi.spyOn(tv, 'vegaTv', 'get').mockReturnValue(true);
+  vi.useFakeTimers();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    mode: 'direct', token: 'original', url: '/original.mp4', offset: 0, duration: 1200, title: 'Movie', start: 0,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const tick = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+  const plays = () => vi.mocked(api).mock.calls.filter(([path]) => path === '/play');
+  await tick(0.01);
+  const video = container.querySelector('video')!;
+  video.currentTime = 43;
+  fireEvent.playing(video);
+  fireEvent.timeUpdate(video);
+  let paused = true;
+  let end = 80;
+  Object.defineProperties(video, {
+    paused: { get: () => paused },
+    readyState: { value: HTMLMediaElement.HAVE_CURRENT_DATA },
+    buffered: { value: { length: 1, start: () => 0, end: () => end } },
+  });
+  await tick(5);
+  paused = false;
+  end = 43;
+  await tick(5);
+  end = 80;
+  await tick(3);
+  expect(plays()).toHaveLength(1);
+  expect(plays()[0][1]?.body).toMatchObject({ noBFrames: true, forceConversion: false });
+  await tick(2);
+  expect(plays()[1][1]?.body).toMatchObject({ noBFrames: true, forceConversion: true, start: 43 });
+  await tick(8);
+  expect(plays()).toHaveLength(2);
 });
 
 it('keeps autoplay denial recoverable but closes a broken native stream exactly once', async () => {

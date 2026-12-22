@@ -38,7 +38,7 @@ import { errorMessage } from '../lib/errors';
 import { isPlayerShortcut, playerControlTitles } from '../components/player/shortcuts';
 import { useIntroPrompt } from '../components/player/useIntroPrompt';
 import { AUDIO_KBPS, BITRATES, QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
-import { nativeTv, NATIVE_PAUSE } from './nativeTv';
+import { nativeTv, vegaTv, NATIVE_PAUSE } from './nativeTv';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
@@ -52,6 +52,13 @@ type Panel = 'queue' | 'tracks' | 'speed' | 'chapters' | 'quality' | null;
 // even though the requested resume frame is already on screen.
 function awaitingResume(want: number | null, current: number) {
   return want != null && current < Math.min(1, want / 2);
+}
+
+function bufferedAt(ranges: TimeRanges, time: number) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= time + 0.1 && ranges.end(i) >= time + 1) return true;
+  }
+  return false;
 }
 
 const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
@@ -363,6 +370,7 @@ export default function RemotePlayer({
               formats: browserVideoFormats(),
               alternate:target.alternate,
               forceConversion: forceConversion.current,
+              noBFrames: vegaTv || undefined,
               type: target.type,
               id: target.id,
               start: opts.start,
@@ -504,6 +512,29 @@ export default function RemotePlayer({
     const choice = choiceRef.current;
     void loadStream({ start, prevToken, aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle });
   };
+
+  // Vega can accept a High Profile stream and then stop decoding without
+  // raising an error. Only retry a buffered stall, never a slow network or
+  // intentional pause. The fallback is a single HLS conversion per title.
+  useEffect(() => {
+    if (!vegaTv || stream?.mode !== 'direct' || offline) return;
+    let stuck = 0;
+    let last = -1;
+    const timer = setInterval(() => {
+      const el = video.current;
+      if (!el || !mounted.current || leaving.current || stream.token !== currentSource.current?.token ||
+          forceConversion.current || document.hidden || el.paused || el.ended ||
+          (!el.seeking && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) ||
+          !bufferedAt(el.buffered, el.currentTime)) {
+        stuck = 0;
+        return;
+      }
+      if (Math.abs(el.currentTime - last) > 0.03) stuck = 0;
+      last = el.currentTime;
+      if (++stuck >= 4) restart.current(true);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [stream?.token, stream?.mode, offline]);
 
   // Start playback when target changes.
   useEffect(() => {

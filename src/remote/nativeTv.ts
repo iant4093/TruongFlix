@@ -3,6 +3,12 @@ import type { TvAction } from './tvInput';
 
 export const nativeTv = typeof navigator !== 'undefined' && /TruongFlixTV\//.test(navigator.userAgent);
 export const vegaTv = nativeTv && navigator.userAgent.includes('VegaTV/');
+export function vegaMessage(message: 'ready' | 'chooser') {
+  if (!vegaTv) return;
+  (window as Window & { ReactNativeWebView?: { postMessage: (message: string) => void } })
+    .ReactNativeWebView?.postMessage(message);
+}
+
 export const NATIVE_INPUT = 'tf-tv-input';
 export const NATIVE_PAUSE = 'tf-tv-background';
 export type NativeInput = { action: TvAction; release?: boolean; repeat?: boolean; controller?: boolean };

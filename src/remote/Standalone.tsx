@@ -35,7 +35,9 @@ export default function Standalone() {
     fail('');
   };
   useTvHomeBack(!!who && !target && !title, leave);
-  useBackToClose(!!target, () => play(undefined));
+  // The detail panel hands its history entry directly to the player.
+  // Popping and pushing in one commit can leave the WebView on its chooser.
+  useBackToClose(!!target || !!title, () => { play(undefined); details(undefined); });
   useEffect(() => {
     const back = () => consumeBack();
     const logout = () => {
@@ -129,7 +131,7 @@ export default function Standalone() {
           </p>
         )}
         {title && (
-          <Panel title={title.item.title} close={() => details(undefined)}>
+          <Panel managed title={title.item.title} close={() => details(undefined)}>
             <div className="mb-4 flex gap-3">
               {title.play && (
                 <button

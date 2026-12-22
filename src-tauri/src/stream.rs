@@ -93,6 +93,9 @@ pub struct StreamOptions {
     /// Peak video bitrate in kbit/s (0 = 1.5 × `bitrate`).
     #[serde(default)]
     pub maxrate: u32,
+    /// Vega WebView decoders can stall indefinitely when frames are reordered.
+    #[serde(default)]
+    pub no_b_frames: bool,
     /// Converts only this many seconds (0 = the whole file). Tests only; never sent by the app.
     #[serde(skip)]
     pub length: f64,
@@ -2250,6 +2253,9 @@ fn run_encode(
         if ENCODER_FAST.load(Ordering::Relaxed) {
             ovcopts.push_str(speed_opts(enc));
         }
+        if opts.no_b_frames && !ovcopts.split(',').any(|option| option == "bf=0") {
+            ovcopts.push_str(",bf=0");
+        }
         // VideoToolbox otherwise omits the transfer and primaries in the H.264 bitstream.
         if enc == "h264_videotoolbox" && mode != Convert::Plain {
             ovcopts.push_str(",color_primaries=bt709,color_trc=bt709,colorspace=bt709");
@@ -3168,6 +3174,7 @@ mod tests {
                 width: 1280,
                 height: 720,
                 tone_map,
+                no_b_frames: !tone_map,
                 aid: probe.audio.first().map(|a| a.id),
                 sid,
                 sub_style: vec![("sub-font-size".into(), "46".into())],

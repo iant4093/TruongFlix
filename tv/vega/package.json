@@ -1,0 +1,41 @@
+{
+  "name": "truongflix-tv",
+  "version": "3.0.0",
+  "private": true,
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prebuild": "node -e \"const fs=require('node:fs'); fs.mkdirSync('assets/image',{recursive:true}); fs.copyFileSync('../../src-tauri/icons/icon.png','assets/image/icon.png')\"",
+    "build": "react-native build-vega --build-type Release",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@amazon-devices/react-native-kepler": "~4.0.0",
+    "@amazon-devices/webview": "~4.0.0",
+    "react": "19.2.0",
+    "react-native": "0.83.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@amazon-devices/kepler-cli-platform": "^0",
+    "@react-native-community/cli": "20.0.0",
+    "@react-native/babel-preset": "0.83.0",
+    "@react-native/metro-config": "0.83.0",
+    "@types/react": "^19.2.0",
+    "typescript": "5.8.3"
+  },
+  "kepler": {
+    "projectType": "application",
+    "appName": "TruongFlix",
+    "targets": [
+      "tv"
+    ]
+  },
+  "overrides": {
+    "react": "19.2.0",
+    "react-native": "0.83.0"
+  }
+}

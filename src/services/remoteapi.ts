@@ -660,6 +660,7 @@ function channelTag(channels: number | null): string | null {
 interface PlayOptions {
   alternate?:string;
   forceConversion?: boolean;
+  noBFrames?: boolean;
   start?: number;
   aid?: number;
   sid?: number;
@@ -759,6 +760,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     quality,
   });
   requireConversionSupport(opts.formats, plan);
+  if (opts.noBFrames && plan.format === 'hls') plan.no_b_frames = true;
   if (chosenSid === registeredId && registered) {
     plan.sid = null;
     plan.subtitle_file = registered;
@@ -1430,6 +1432,7 @@ export async function route(caller: Caller, method: string, path: string, query:
       quality: parseQuality(body.quality),
       formats: parseFormats(body.formats),
       forceConversion: body.forceConversion === true,
+      noBFrames: body.noBFrames === true,
       operation,
     }, check, holdSource));
   }

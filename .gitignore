@@ -33,6 +33,8 @@ dist/
 coverage/
 .vite/
 *.tsbuildinfo
+/tv/vega/buildinfo.json
+/tv/vega/assets/image/icon.png
 
 # --- Rust / Tauri ---
 target/

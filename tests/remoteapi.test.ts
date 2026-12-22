@@ -577,6 +577,17 @@ describe('browser quality and downloads', () => {
     expect(vi.mocked(streaming.planStream).mock.calls.at(-1)?.[2]?.forceConvert).toBe(true);
   });
 
+  it('requests HLS without B-frames only for players that require it', async () => {
+    const opts = { profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac'] };
+    for (const noBFrames of [false, true]) {
+      vi.mocked(streaming.planStream).mockReturnValueOnce({
+        format: 'hls', width: 1280, height: 720, tone_map: false, aid: null, sid: null, sub_style: [],
+      });
+      await remote.route(A, 'POST', '/play', {}, { ...opts, noBFrames });
+      expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1].no_b_frames).toBe(noBFrames || undefined);
+    }
+  });
+
   it('reports missing Dolby Vision conversion without leaving an occupied slot', async () => {
     vi.mocked(streaming.registerStream).mockRejectedValueOnce('Dolby Vision reshaping unavailable');
     await expect(play()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Profile 5') });
