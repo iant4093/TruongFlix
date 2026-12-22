@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -599,7 +599,7 @@ fn clear_old_stream_dirs(cache: &Path) {
 
 pub fn init(app: &AppHandle) {
     let _ = SHARED.set(Shared { app: app.clone(), inner: Mutex::new(Inner::default()) });
-    if let Ok(cache) = app.path().app_cache_dir() {
+    if let Ok(cache) = crate::storage::cache(app) {
         // Move stale output out of the way before serving new streams. Retry removals from prior
         // runs too, since another process can temporarily hold the converted files open.
         let old = cache.join(format!("streams-old-{}", &random_token()[..8]));
@@ -643,7 +643,7 @@ fn random_token() -> String {
 fn stream_cache_dir(token: &str) -> PathBuf {
     let base = shared()
         .ok()
-        .and_then(|s| s.app.path().app_cache_dir().ok())
+        .and_then(|s| crate::storage::cache(&s.app).ok())
         .unwrap_or_else(std::env::temp_dir);
     base.join("streams").join(token)
 }

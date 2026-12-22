@@ -1,6 +1,8 @@
 mod auto_update;
 mod updater;
 mod data_home;
+mod storage;
+mod uninstall;
 mod server_tools;
 mod audio;
 mod background;
@@ -21,6 +23,7 @@ mod player;
 mod playlist_reader;
 mod playlists;
 mod power;
+mod process;
 mod remote_guard;
 mod scanner;
 mod secrets;
@@ -146,6 +149,7 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if uninstall::requested() { return; }
     // The elevated game-installer helper is this same executable started with `--games-helper`.
     #[cfg(windows)]
     if let Some(code) = games::helper::run_from_args() {
@@ -162,6 +166,7 @@ pub fn run() {
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("backup-startup")
                 .setup(|app, _| {
+                    storage::initialize(app)?;
                     backup::restore_at_startup(app);
                     Ok(())
                 })
@@ -184,10 +189,7 @@ pub fn run() {
                 window::configure_main(&window)?;
                 window.on_window_event(player::on_main_window_event);
             }
-            let home = data_home::Home::for_app("TruongFlix");
-            home.ensure_dirs()?;
-            updater::init(app.handle(), &home.root);
-            app.manage(home);
+            updater::init(app.handle(), &app.state::<data_home::Home>().root);
             power::start(app.handle());
             stream::init(app.handle());
             music::init(app.handle());
@@ -199,6 +201,8 @@ pub fn run() {
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             startup_autoplay,
+            storage::library_db_url,
+            torrent::torrent_stream_cache,
             background::login_start,
             disk::stream_free_bytes,
             background::background_mode_set,
@@ -228,6 +232,7 @@ pub fn run() {
             auto_update::get_auto_update,
             auto_update::set_auto_update,
             power::keep_awake,
+            power::is_on_battery,
             cast::cast_discover,
             cast::cast_start,
             cast::cast_control,

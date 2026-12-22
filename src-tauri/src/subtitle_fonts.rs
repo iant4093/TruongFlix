@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 use tauri_plugin_dialog::DialogExt;
 use ttf_parser::{name_id, Face};
 
@@ -14,10 +14,7 @@ const LIMIT: u64 = 12 * 1024 * 1024;
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn directory(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_local_data_dir()
-        .map(|path| path.join("subtitle-fonts"))
-        .map_err(|e| e.to_string())
+    Ok(crate::storage::paths(app).fonts.clone())
 }
 
 fn path_for(dir: &Path, family: &str) -> PathBuf {

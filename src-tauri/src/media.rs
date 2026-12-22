@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 /// Options that keep a background core silent and script-free.
 const BASE: &[(&str, &str)] = &[
@@ -613,7 +613,7 @@ pub async fn extract_frames(
         return Err("Invalid frame lane".into());
     }
     let generation = bump_lane(&lane);
-    let root = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("frames");
+    let root = crate::storage::paths(&app).cache.join("frames");
     let dir = root.join(sanitize(&key));
     tauri::async_runtime::spawn_blocking(move || {
         let _access = FrameAccess::begin(&root, dir.clone()).map_err(|e| e.to_string())?;
@@ -996,7 +996,7 @@ pub enum IntroResult {
 /// Each episode is compared with its neighbours; see `pick_intros`.
 #[tauri::command]
 pub async fn detect_intros(app: AppHandle, paths: Vec<String>, window_seconds: f64) -> Result<Vec<IntroResult>, String> {
-    let tmp_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("intro-analysis");
+    let tmp_dir = crate::storage::paths(&app).cache.join("intro-analysis");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let work = tempfile::tempdir_in(&tmp_dir).map_err(|e| e.to_string())?;

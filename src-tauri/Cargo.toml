@@ -26,6 +26,7 @@ libsqlite3-sys = "=0.40.0"
 tempfile = "3"
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 libc = "0.2"
+dirs = "6"
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 serde = { version = "1", features = ["derive"] }
@@ -68,6 +69,7 @@ tauri-plugin-autostart = "2"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 souvlaki = { version = "0.8", default-features = false }
 webview2-com = "=0.39.1"
 # Same version souvlaki uses, so it is only compiled once.

@@ -563,7 +563,11 @@ let dbPromise: Promise<Database> | null = null;
 export function getDb(): Promise<Database> {
   if (!dbPromise) {
     dbPromise = (async () => {
-      const db = await Database.load(DB_URL);
+      // Resolve migration and restore before the SQL plugin is allowed to create a file.
+      const url = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+        ? await invoke<string>('library_db_url')
+        : DB_URL;
+      const db = await Database.load(url);
       for (const stmt of SCHEMA) await db.execute(stmt);
       await removeOrphanedMusic(db);
       await migrate(db);

@@ -31,6 +31,17 @@ import { probeStream } from './streaming';
 import * as db from './db';
 
 const store = useLibraryStore.getState;
+
+async function runningOnBattery() {
+  try {
+    const native = await invoke<boolean>('is_on_battery');
+    if (typeof native === 'boolean') return native;
+  } catch {
+    // Browser preview and older hosts can expose the Battery Status API.
+  }
+  const device = navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean }> };
+  return (await device.getBattery?.().catch(() => undefined))?.charging === false;
+}
 export const automation = () => readAutomation(store().settings.automation);
 let writes = Promise.resolve();
 function change(edit: (a: Automation) => void) {
@@ -710,8 +721,7 @@ export async function checkFollowing() {
       .sort((a, b) => Number(b.revision === revision) - Number(a.revision === revision) || a.check - b.check)[0];
     if (!rule) return;
     try {
-      const device = navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean }> };
-      if (rule.mode === 'download' && !prefs.battery && device.getBattery && !(await device.getBattery()).charging) {
+      if (rule.mode === 'download' && !prefs.battery && await runningOnBattery()) {
         await change((a) => {
           const live = a.rules.find((r) => r.revision === rule.revision);
           if (live) Object.assign(live, { check: now + 5 * 60000, status: 'Waiting for power' });

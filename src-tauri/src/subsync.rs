@@ -14,7 +14,7 @@ use serde::Serialize;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 const RATE: usize = 8000;
 /// Activity is compared in 10 ms steps.
@@ -395,7 +395,7 @@ pub async fn sync_subtitle(app: AppHandle, video_path: String, subtitle_path: St
     // One file per run: an automatic sync and one started in the player used to share (and
     // truncate) the same decoded audio.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let tmp = app.path().app_cache_dir().map_err(|e| e.to_string())?.join(format!("subsync-{stamp}.pcm"));
+    let tmp = crate::storage::paths(&app).cache.join(format!("subsync-{stamp}.pcm"));
     if let Some(dir) = tmp.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

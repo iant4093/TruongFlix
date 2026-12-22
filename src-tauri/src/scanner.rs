@@ -748,8 +748,7 @@ fn folder_id(path: &Path, home_volume: Option<u64>) -> FolderId {
 /// one). Like `check_paths`, an offline share that doesn't answer counts as unknown.
 #[tauri::command]
 pub async fn folder_ids(app: tauri::AppHandle, paths: Vec<String>) -> Vec<FolderId> {
-    use tauri::Manager;
-    let data = app.path().app_data_dir().ok();
+    let data = Some(crate::storage::paths(&app).data.clone());
     let home = tauri::async_runtime::spawn_blocking(move || data.and_then(|d| folder_identity(&d)).map(|(v, _)| v)).await.ok().flatten();
     check_files(paths, || FolderId { id: None, home: false }, move |path| folder_id(path, home)).await
 }

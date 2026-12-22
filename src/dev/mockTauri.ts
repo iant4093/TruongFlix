@@ -1265,6 +1265,12 @@ export function installMocks() {
       const games = handleGamesCommand(cmd, a);
       if (games !== undefined) return games;
       switch (cmd) {
+        case 'is_on_battery':
+          return false;
+        case 'library_db_url':
+          return 'sqlite:truongflix.db';
+        case 'torrent_stream_cache':
+          return '/app/stream-cache';
         case 'secret_get':
           return keychain.get(String(a.key)) ?? null;
         case 'secret_set':

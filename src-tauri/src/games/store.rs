@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Connection, SqliteConnection};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 pub struct GameRecord {
     pub installer_dir: Option<String>,
@@ -18,8 +18,7 @@ pub struct GameRecord {
 }
 
 async fn connect(app: &AppHandle, read_only: bool) -> Result<SqliteConnection, String> {
-    // The SQL plugin keeps sqlite:truongflix.db in the app config folder.
-    let path = app.path().app_config_dir().map_err(|e| e.to_string())?.join("truongflix.db");
+    let path = crate::storage::paths(app).config.join(crate::storage::DATABASE);
     SqliteConnectOptions::new()
         .filename(path)
         .read_only(read_only)

@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::Instant;
 
@@ -88,7 +88,7 @@ async fn wait_turn(service: Service, background: bool) {
 
 fn cache_path(app: &AppHandle, key: &str) -> Option<PathBuf> {
     let h = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    Some(app.path().app_cache_dir().ok()?.join("music-catalog").join(format!("{h:016x}.json")))
+    Some(crate::storage::paths(app).cache.join("music-catalog").join(format!("{h:016x}.json")))
 }
 
 fn now_ms() -> u64 {

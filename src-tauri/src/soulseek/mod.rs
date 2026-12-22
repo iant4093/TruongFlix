@@ -286,12 +286,14 @@ pub async fn slsk_connect(app: AppHandle, username: String, password: String, po
         let mut folders = SHARED_FOLDERS.lock().unwrap();
         if share_revision >= folders.0 { *folders = (share_revision, shared); }
     }
-    if let Ok(dir) = tauri::Manager::path(&app).app_log_dir() {
+    {
+        let dir = crate::storage::paths(&app).logs.clone();
         if std::fs::create_dir_all(&dir).is_ok() {
             *LOG_FILE.lock().unwrap() = Some(dir.join("soulseek.log"));
         }
     }
-    if let Ok(dir) = tauri::Manager::path(&app).app_data_dir() {
+    {
+        let dir = crate::storage::paths(&app).data.clone();
         matching::remember_dropped_in(dir.join("soulseek-dropped.json"));
         router::remember_in(dir);
     }

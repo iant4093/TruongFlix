@@ -282,7 +282,7 @@ pub async fn source_browser_open(
         let _ = pane::hide(&old, true).await;
         let _ = old.destroy();
     }
-    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let cache = crate::storage::cache(&app).map_err(|e| e.to_string())?;
     let compile_cache = cache.clone();
     let rules = tauri::async_runtime::spawn_blocking(move || source_blocker::load(&compile_cache))
         .await

@@ -9,7 +9,6 @@ import type { PlayerSession, Profile, TorrentRecord, TorrentStatus } from '../sr
 import { movie, torrentRecord, torrentStatus } from './fixtures';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/path', () => ({ appDataDir: async () => '/app' }));
 vi.mock('../src/services/db');
 vi.mock('../src/services/enrich', () => ({ startBackgroundAnalysis: vi.fn() }));
 vi.mock('../src/services/player', () => ({ deferPlayback: () => () => true, play: vi.fn() }));
@@ -32,7 +31,7 @@ beforeEach(() => {
       Object.assign(record, { [key]: key === 'file_paths' || key === 'pending_add' ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value });
     }
   });
-  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'torrent_list' ? live : undefined as never);
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'torrent_list' ? live : cmd === 'torrent_stream_cache' ? '/custom/stream-cache' : undefined as never);
 });
 
 describe('torrent playback and completion', () => {
@@ -96,7 +95,7 @@ describe('torrent playback and completion', () => {
 
   it('recovers untracked native downloads and streams even when no transfer rows survived', async () => {
     vi.mocked(db.listTorrentRecords).mockResolvedValueOnce([]);
-    live.push(torrentStatus({ info_hash: 'abc456', output_folder: '/app/stream-cache/abc456' }));
+    live.push(torrentStatus({ info_hash: 'abc456', output_folder: '/custom/stream-cache/abc456' }));
     await recoverTorrentSession();
     expect(invoke).toHaveBeenCalledWith('torrent_start', { onlyIfSaved: true });
     expect(db.upsertTorrentRecord).toHaveBeenCalledWith(expect.objectContaining({

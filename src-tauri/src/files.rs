@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Command;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 use walkdir::WalkDir;
 
 pub const TRASH_DIR: &str = ".truongflix-trash";
@@ -60,10 +60,9 @@ fn inside_any(p: &Path, roots: &[PathBuf]) -> bool {
 /// engine's own download folders.
 async fn managed_roots(app: &AppHandle) -> Vec<PathBuf> {
     let mut roots = crate::backup::library_folders(app).await;
-    if let Ok(data) = app.path().app_data_dir() {
-        roots.push(data.join("downloads"));
-        roots.push(data.join("stream-cache"));
-    }
+    let paths = crate::storage::paths(app);
+    roots.push(paths.downloads.clone());
+    roots.push(paths.stream_cache.clone());
     roots.extend(crate::torrent::current_stream_cache_root().await);
     roots
 }
@@ -621,7 +620,7 @@ fn checked_moves(moves: Vec<FileMove>, allowed: &[PathBuf]) -> (Vec<FileMove>, V
 pub async fn apply_moves(app: AppHandle, moves: Vec<FileMove>, with_sidecars: Option<bool>, roots: Option<Vec<String>>, recoverable: Option<bool>, expected: Option<HashMap<String, String>>) -> Result<MoveResult, String> {
     let managed = managed_roots(&app).await;
     let receipts = if recoverable.unwrap_or(false) {
-        Some(app.path().app_data_dir().map_err(|error| error.to_string())?.join("file-move-receipts"))
+        Some(crate::storage::paths(&app).data.join("file-move-receipts"))
     } else { None };
     tauri::async_runtime::spawn_blocking(move || {
         let allowed = resolve_roots(&managed);
@@ -637,7 +636,7 @@ pub async fn apply_moves(app: AppHandle, moves: Vec<FileMove>, with_sidecars: Op
 
 #[tauri::command]
 pub async fn confirm_file_moves(app: AppHandle, moves: Vec<FileMove>) -> Result<(), String> {
-    let directory = app.path().app_data_dir().map_err(|error| error.to_string())?.join("file-move-receipts");
+    let directory = crate::storage::paths(&app).data.join("file-move-receipts");
     for movement in moves {
         let path = receipt_path(&directory, Path::new(&movement.from), Path::new(&movement.to));
         match tokio::fs::remove_file(path).await {

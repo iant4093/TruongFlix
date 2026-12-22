@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tauri::WebviewWindow;
 
+#[cfg(any(test, not(target_os = "macos")))]
 const SERVICE: &str = "com.iantruong.truongflix";
+#[cfg(not(target_os = "macos"))]
 const ACCOUNT: &str = "settings";
 
 /// Settings that are kept in the keychain instead of the database. Backups leave them out unless
@@ -36,6 +38,11 @@ trait Store {
 
 struct Keychain;
 
+pub(crate) fn remove_on_uninstall() {
+    let _ = Keychain.clear();
+}
+
+#[cfg(not(target_os = "macos"))]
 impl Keychain {
     fn entry() -> Result<keyring::Entry, String> {
         keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| e.to_string())

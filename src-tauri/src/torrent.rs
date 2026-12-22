@@ -409,6 +409,8 @@ fn forget_file_list(hash: &str) {
 
 pub struct TorrentManager {
     app_data_dir: PathBuf,
+    downloads: PathBuf,
+    default_stream_cache: PathBuf,
     config: tokio::sync::RwLock<TorrentEngineConfig>,
     session: tokio::sync::Mutex<Option<Arc<Session>>>,
     applied_config: Mutex<Option<TorrentEngineConfig>>,
@@ -475,15 +477,17 @@ fn global_manager(app: &AppHandle) -> Result<Arc<TorrentManager>, String> {
     if let Some(m) = MANAGER.get() {
         return Ok(m.clone());
     }
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
-    let mgr = TorrentManager::new(app_data);
+    let paths = crate::storage::paths(app);
+    let mgr = TorrentManager::with_paths(paths.data.clone(), paths.downloads.clone(), paths.stream_cache.clone());
     if MANAGER.set(mgr.clone()).is_ok() {
         mgr.start_network_watch();
     }
     Ok(MANAGER.get().cloned().unwrap_or(mgr))
+}
+
+#[tauri::command]
+pub async fn torrent_stream_cache(app: AppHandle) -> Result<PathBuf, String> {
+    Ok(global_manager(&app)?.stream_cache_root().await)
 }
 
 fn kbps_to_bps(kbps: u32) -> Option<NonZeroU32> {
@@ -862,11 +866,18 @@ fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
 }
 
 impl TorrentManager {
+    #[cfg(test)]
     pub fn new(app_data_dir: PathBuf) -> Arc<Self> {
+        Self::with_paths(app_data_dir.clone(), app_data_dir.join("downloads"), app_data_dir.join("stream-cache"))
+    }
+
+    fn with_paths(app_data_dir: PathBuf, downloads: PathBuf, default_stream_cache: PathBuf) -> Arc<Self> {
         #[cfg(unix)]
         reserve_transfer_descriptors();
         Arc::new(Self {
             app_data_dir,
+            downloads,
+            default_stream_cache,
             config: tokio::sync::RwLock::new(TorrentEngineConfig::default()),
             session: tokio::sync::Mutex::new(None),
             applied_config: Mutex::new(None),
@@ -965,7 +976,7 @@ impl TorrentManager {
         if let Some(custom) = cfg.stream_cache_dir.as_ref().filter(|s| !s.trim().is_empty()) {
             PathBuf::from(custom)
         } else {
-            self.app_data_dir.join("stream-cache")
+            self.default_stream_cache.clone()
         }
     }
 
@@ -982,7 +993,7 @@ impl TorrentManager {
     }
 
     async fn start_session(&self, cfg: &TorrentEngineConfig, ipv4_only: bool) -> Result<Arc<Session>, String> {
-        let default_dir = self.app_data_dir.join("downloads");
+        let default_dir = self.downloads.clone();
         let _ = std::fs::create_dir_all(&default_dir);
         let _ = std::fs::create_dir_all(self.app_data_dir.join("torrent-session"));
         let _ = std::fs::create_dir_all(self.app_data_dir.join("torrent-dht"));
@@ -1474,7 +1485,7 @@ impl TorrentManager {
             cache_dir.clone()
         } else {
             let base = req.output_folder.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                .map(PathBuf::from).unwrap_or_else(|| self.app_data_dir.join("downloads"));
+                .map(PathBuf::from).unwrap_or_else(|| self.downloads.clone());
             let name = sanitize_folder_name(req.sub_folder.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&inspected.name));
             let records = self.app_data_dir.join("torrent-download-folders");
             let error_path = base.clone();

@@ -7,6 +7,74 @@ use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
+#[tauri::command]
+pub async fn is_on_battery() -> bool {
+    tauri::async_runtime::spawn_blocking(battery_power).await.unwrap_or(false)
+}
+
+fn battery_power() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "batt"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .to_ascii_lowercase()
+                    .contains("'battery power'")
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut status = unsafe { std::mem::zeroed::<SYSTEM_POWER_STATUS>() };
+        if unsafe { GetSystemPowerStatus(&mut status) } != 0 {
+            // Desktops and VMs report no battery (flag 128) or unknown (255): never "on battery".
+            return status.ACLineStatus == 0
+                && (status.BatteryFlag & 128) == 0
+                && status.BatteryFlag != 255;
+        }
+        false
+    }
+    #[cfg(target_os = "linux")]
+    { linux_battery(std::path::Path::new("/sys/class/power_supply")) }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_battery(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let mut discharging = false;
+    for item in entries.flatten() {
+        let read = |key: &str| std::fs::read_to_string(item.path().join(key)).unwrap_or_default();
+        match read("type").trim() {
+            "Battery" if read("scope").trim() != "Device" => discharging |= read("status").trim() == "Discharging",
+            "Mains" | "USB" | "USB_C" | "USB_PD" if read("online").trim() == "1" => return false,
+            _ => {}
+        }
+    }
+    discharging
+}
+
+#[test]
+fn battery_ignores_peripherals_and_detects_external_power() {
+    let dir = tempfile::tempdir().unwrap();
+    let power = dir.path();
+    std::fs::create_dir(power.join("BAT0")).unwrap();
+    std::fs::write(power.join("BAT0/type"), "Battery\n").unwrap();
+    std::fs::write(power.join("BAT0/status"), "Discharging\n").unwrap();
+    assert!(linux_battery(power));
+    std::fs::write(power.join("BAT0/scope"), "Device\n").unwrap();
+    assert!(!linux_battery(power));
+    std::fs::write(power.join("BAT0/scope"), "System\n").unwrap();
+    std::fs::create_dir(power.join("AC")).unwrap();
+    std::fs::write(power.join("AC/type"), "Mains\n").unwrap();
+    std::fs::write(power.join("AC/online"), "1\n").unwrap();
+    assert!(!linux_battery(power));
+}
+
 static AWAKE: Mutex<bool> = Mutex::new(false);
 
 /// Keeps the display on (so the screen doesn't idle-lock) while `on` is true.

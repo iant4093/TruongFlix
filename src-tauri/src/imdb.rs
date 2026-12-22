@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 const BASE_URL: &str = "https://datasets.imdbws.com";
 const RATINGS_FILE: &str = "title.ratings.tsv.gz";
@@ -79,7 +79,7 @@ async fn download(app: &AppHandle, name: &str, label: &str, dest: &Path) -> Resu
 /// Cached title lookups can render immediately. Library refreshes wait for the latest data on a
 /// separate task, retaining the last good cache during outages.
 async fn ensure_dataset(app: &AppHandle, name: &'static str, label: &'static str, max_age: Duration, force: bool, wait_for_refresh: bool) -> Result<PathBuf, String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("imdb");
+    let dir = crate::storage::paths(app).cache.join("imdb");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
     if !force && age(&path).is_some_and(|a| a < max_age) {

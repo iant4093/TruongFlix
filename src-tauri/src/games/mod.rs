@@ -14,13 +14,13 @@ mod verify;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use guard::Protected;
 use helper::{HelperEvent, HelperJob, InstallJob, JobKind, JobResult, UninstallJob};
 
 fn cache_dir(app: &AppHandle, sub: &str) -> Result<PathBuf, String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join(sub);
+    let dir = crate::storage::paths(app).cache.join(sub);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }

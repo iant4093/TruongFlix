@@ -313,7 +313,7 @@ pub async fn launch_vlc(
     if let Some(sub) = subtitle_path.filter(|p| Path::new(p).is_file()) {
         cmd.arg(format!("--sub-file={sub}"));
     }
-    let child = cmd.spawn()
+    let (child, guard) = crate::process::spawn(&mut cmd)
         .map_err(|e| format!("Failed to launch VLC: {e}"))?;
 
     let child = Arc::new(Mutex::new(child));
@@ -360,13 +360,18 @@ pub async fn launch_vlc(
             tokio::time::sleep(POLL_INTERVAL).await;
         }
 
+        drop(guard);
         // Ended because another title replaced it: the new VLC is playing (its progress was saved
         // as it went), so nothing is reported and TruongFlix doesn't jump in front of it.
         let replaced = app
             .state::<VlcState>()
             .current
             .lock()
-            .map(|cur| cur.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &child)))
+            .map(|mut cur| {
+                if cur.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &child)) { return true; }
+                *cur = None;
+                false
+            })
             .unwrap_or(false);
         if replaced {
             return;

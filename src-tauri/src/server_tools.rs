@@ -32,7 +32,7 @@ use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 
 fn regular(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
@@ -53,11 +53,7 @@ pub fn optimized_dir(app: &AppHandle, source: &Path, height: u32) -> Result<Path
     {
         return Err("Video unavailable".into());
     }
-    Ok(app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("optimized")
+    Ok(crate::storage::paths(app).optimized
         .join(format!("{}-{height}", identifier(source))))
 }
 #[derive(serde::Serialize)]
@@ -304,11 +300,7 @@ mod tests {
 
 #[tauri::command]
 pub async fn clean_optimized(app: AppHandle) -> Result<usize, String> {
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("optimized");
+    let dir = crate::storage::paths(&app).optimized.clone();
     let mut count = 0;
     if !dir.exists() {
         return Ok(0);

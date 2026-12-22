@@ -16,6 +16,9 @@
     ]
   },
   "bundle": {
+    "windows": {
+      "nsis": { "installerHooks": "installer/installer.nsh" }
+    },
     "resources": {
       "libmpv/libmpv-2.dll": "libmpv-2.dll"
     }

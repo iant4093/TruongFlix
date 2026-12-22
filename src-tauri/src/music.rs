@@ -17,7 +17,7 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 use walkdir::WalkDir;
 
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav"];
@@ -105,7 +105,7 @@ pub(crate) fn looks_synced(text: &str) -> bool {
 
 /// `<app cache>/music-art`.
 pub(crate) fn art_dir(app: &AppHandle) -> PathBuf {
-    app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir()).join("music-art")
+    crate::storage::paths(app).art.clone()
 }
 
 static ART_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -547,7 +547,7 @@ fn trim_art(dir: &Path, references: &HashMap<String, bool>, budget: u64) -> std:
 
 #[tauri::command]
 pub async fn music_trim_art(app: AppHandle) -> Result<(), String> {
-    let dir = app.path().app_cache_dir().map_err(|error| error.to_string())?.join("music-art");
+    let dir = art_dir(&app);
     if !std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
         return Ok(());
     }

@@ -241,10 +241,7 @@ fn main_window(window: &WebviewWindow) -> Result<(), String> {
 }
 
 fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    // This is the directory the SQL plugin uses for sqlite:truongflix.db.
-    app.path()
-        .app_config_dir()
-        .map_err(|error| error.to_string())
+    Ok(crate::storage::paths(app).config.clone())
 }
 
 pub(crate) async fn writable_library_db(app: &AppHandle) -> Result<SqliteConnection, String> {
@@ -886,7 +883,7 @@ pub async fn backup_export(
     } else {
         None
     };
-    let subtitles = app.path().app_data_dir().map_err(|error| error.to_string())?.join(SUBTITLE_FOLDER);
+    let subtitles = crate::storage::paths(&app).subtitles.clone();
     let extras = Extras { secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)), subtitle_dir: Some(subtitles), ..Default::default() };
     snapshot(&dir.join(DB), &path, &extras).await
 }
@@ -1557,7 +1554,7 @@ pub fn restore_at_startup(app: &AppHandle) {
             let local_secrets = crate::secrets::stored_keys()
                 .unwrap_or_else(|_| crate::secrets::KEYS.iter().map(|k| k.to_string()).collect());
             let art_dir = crate::music::art_dir(app);
-            let subtitles = app.path().app_data_dir().ok().map(|path| path.join(SUBTITLE_FOLDER));
+            let subtitles = Some(crate::storage::paths(app).subtitles.clone());
             let result = tauri::async_runtime::block_on(apply_restore(&dir, &claimed, &local_secrets, Some(&art_dir), subtitles.as_deref()));
             if result.is_ok() {
                 let _ = fs::remove_file(claimed);

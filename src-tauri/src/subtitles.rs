@@ -9,7 +9,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 const API: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = concat!("TruongFlix v", env!("CARGO_PKG_VERSION"));
@@ -289,7 +289,7 @@ pub async fn opensubtitles_download(
     }
     // Read-only media folder (e.g. a NAS share): keep the file in the app's data directory instead.
     if written.is_none() {
-        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("subtitles");
+        let dir = crate::storage::paths(&app).subtitles.clone();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let identity = Sha256::digest(video.as_os_str().as_encoded_bytes());
         let dest = dir.join(format!("{identity:x}.{lang}.os{file_id}.{ext}"));

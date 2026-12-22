@@ -6,7 +6,6 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tauri::Manager;
 use tokio::sync::{watch, Semaphore};
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
@@ -629,10 +628,7 @@ pub async fn live_artwork(app: tauri::AppHandle, url: String) -> Result<String, 
     static SLOTS: Semaphore = Semaphore::const_new(6);
     static WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     http_url(&url)?;
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|_| "No cache directory")?
+    let dir = crate::storage::paths(&app).cache
         .join("live-artwork");
     tokio::fs::create_dir_all(&dir)
         .await

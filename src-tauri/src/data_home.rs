@@ -1,8 +1,8 @@
 //! One data folder per app, laid out the same way in every app:
 //!
 //! ```text
-//! TruongX/                Mac: ~/Library/Application Support/TruongX
-//!   settings.json         Windows: %LOCALAPPDATA%\TruongX
+//! TruongFlix/             Mac: ~/Library/Application Support/TruongFlix
+//!   auto_update.json      Windows: %LOCALAPPDATA%\TruongFlix
 //!   data/                 what the app needs (databases, libraries, sign-ins)
 //!   cache/                anything that can be rebuilt; safe to clear
 //!   logs/errors.log       errors only, capped (error_log.rs)
@@ -14,9 +14,8 @@
 //! view's storage and the window-state plugin's file stay in the folder Tauri names after the
 //! identifier; the app does not own those.
 //!
-//! On Windows `%LOCALAPPDATA%\TruongX` is also where the per-user installer puts the app itself,
-//! so nothing may ever delete that folder as a whole: [`Home::remove_app_data`] removes only the
-//! entries listed in [`APP_DATA_ENTRIES`].
+//! On Windows `%LOCALAPPDATA%\TruongFlix` is also where the per-user installer puts the app itself,
+//! so nothing may ever delete that folder as a whole. See the allowlist in uninstall.rs.
 //!
 //! The one-time move ([`migrate`]) runs at startup, before any database is opened and before
 //! any helper process starts:
@@ -31,23 +30,6 @@
 //! `layout.json` is written last, so a move cut short by a crash or power loss is undone at the
 //! next start (copies left in the new place are removed, renames are put back from the journal).
 //!
-//! ```rust,ignore
-//! let home = data_home::Home::for_app("TruongPaper");
-//! let outcome = data_home::migrate(&home, &[
-//!     data_home::Item::copy("db", old.join("truongpaper.db"), "data/truongpaper.db"),
-//!     data_home::Item::rename("wallpapers", old.join("wallpapers"), "data/wallpapers"),
-//!     data_home::Item::rename("cache", old.join("cache"), "cache/previews"),
-//! ]);
-//! let db_path = outcome.path("db");
-//! if let Some(err) = &outcome.error { tracing::error!("data folder move: {err}"); }
-//! data_home::prune_backups(&home);
-//! app.manage(data_home::DataFolder(outcome.home.root.clone()));
-//! ```
-//!
-//! `outcome.path(key)` is the new path once the move is done (or on a fresh install) and the
-//! old one while the app is still on its old layout. `outcome.moved` lists every old → new pair
-//! moved in this start, for rewriting absolute paths a database keeps.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -77,9 +59,6 @@ pub const APP_DATA_ENTRIES: [&str; 11] = [
     "layout.json.tmp",
 ];
 
-/// The app's data folder, shown by Settings › About and its "Open data folder" button.
-pub struct DataFolder(pub PathBuf);
-
 /// The standard folder of one app.
 #[derive(Debug, Clone)]
 pub struct Home {
@@ -95,14 +74,11 @@ impl Home {
         }
     }
 
-    /// A folder chosen by a test or an app's own override (`TS_DATA_DIR`, `TP_DATA_DIR`).
+    #[cfg(test)]
     pub fn at(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
-    pub fn settings_file(&self) -> PathBuf {
-        self.root.join("settings.json")
-    }
     pub fn data(&self) -> PathBuf {
         self.root.join("data")
     }
@@ -124,34 +100,6 @@ impl Home {
         Ok(())
     }
 
-    /// Uninstall with "delete data": removes only what this module creates, never the folder
-    /// itself (on Windows it also holds the installed app). Folders named in `keep_in_data`
-    /// (the user's own files, such as phone uploads) stay inside `data/`. Best effort.
-    pub fn remove_app_data(&self, keep_in_data: &[&str]) {
-        for name in APP_DATA_ENTRIES {
-            let path = self.root.join(name);
-            if name == "data" && !keep_in_data.is_empty() {
-                if let Ok(entries) = std::fs::read_dir(&path) {
-                    for entry in entries.flatten() {
-                        let keep = entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|n| keep_in_data.contains(&n));
-                        if !keep {
-                            let _ = remove_all(&entry.path());
-                        }
-                    }
-                }
-                continue;
-            }
-            if path.exists() {
-                let _ = remove_all(&path);
-            }
-        }
-        // Only removed when nothing else (the installed app, kept files) is left in it.
-        let _ = std::fs::remove_dir(&self.root);
-    }
-
     /// True once the move is done or the folder was set up fresh in the new layout.
     pub fn is_current(&self) -> bool {
         read_json::<LayoutRecord>(&self.root.join(LAYOUT_FILE))
@@ -160,26 +108,9 @@ impl Home {
 }
 
 fn base_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support");
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(xdg);
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".local").join("share");
-        }
-    }
-    std::env::temp_dir()
+    dirs::data_local_dir()
+        .filter(|dir| dir.is_absolute())
+        .expect("No local application data folder")
 }
 
 /// How one old file or folder moves.
@@ -223,7 +154,6 @@ impl Item {
 /// Where the app's files are after [`migrate`].
 #[derive(Debug)]
 pub struct Outcome {
-    pub home: Home,
     /// True when the new layout is in use (moved now or earlier, or a fresh install).
     pub current: bool,
     /// Old → new paths moved in this start (renames and copies), for rewriting stored paths.
@@ -323,26 +253,24 @@ pub fn migrate(home: &Home, items: &[Item]) -> Outcome {
         .map(|i| (i.key, i.old.clone(), rel(&home.root, i.new)))
         .collect();
     let mut outcome = Outcome {
-        home: home.clone(),
         current: false,
         moved: Vec::new(),
         error: None,
         paths,
     };
     let journal_path = home.root.join(JOURNAL_FILE);
-    if journal_path.exists() {
-        // A move was cut short: put everything back, then try again below.
-        if let Some(journal) = read_json::<Journal>(&journal_path) {
-            if let Err(err) = undo(&journal) {
-                outcome.error = Some(format!("could not undo an unfinished move: {err}"));
-                return outcome;
-            }
-        }
-        let _ = std::fs::remove_file(&journal_path);
-    }
+    // layout.json is the commit record. A crash just before deleting the journal
+    // must never undo a committed migration on the next launch.
     if home.is_current() {
+        let _ = std::fs::remove_file(&journal_path);
         outcome.current = true;
         return outcome;
+    }
+    if journal_path.exists() {
+        if let Err(err) = recover(home, items, &journal_path) {
+            outcome.error = Some(format!("could not undo an unfinished move: {err}"));
+            return outcome;
+        }
     }
     match run_move(home, items, &journal_path) {
         Ok((moved, backups)) => {
@@ -358,17 +286,16 @@ pub fn migrate(home: &Home, items: &[Item]) -> Outcome {
                     outcome.moved = moved;
                 }
                 Err(err) => {
-                    let journal = read_json::<Journal>(&journal_path).unwrap_or_default();
-                    let _ = undo(&journal);
-                    let _ = std::fs::remove_file(&journal_path);
-                    outcome.error = Some(format!("could not finish the move: {err}"));
+                    let undone = recover(home, items, &journal_path);
+                    outcome.error = Some(match undone {
+                        Ok(()) => format!("could not finish the move: {err}"),
+                        Err(undo_err) => format!("{err}; undo failed: {undo_err}"),
+                    });
                 }
             }
         }
         Err(err) => {
-            let journal = read_json::<Journal>(&journal_path).unwrap_or_default();
-            let undone = undo(&journal);
-            let _ = std::fs::remove_file(&journal_path);
+            let undone = recover(home, items, &journal_path);
             outcome.error = Some(match undone {
                 Ok(()) => format!("{err}; kept the old folders"),
                 Err(undo_err) => format!("{err}; undo failed: {undo_err}"),
@@ -376,6 +303,54 @@ pub fn migrate(home: &Home, items: &[Item]) -> Outcome {
         }
     }
     outcome
+}
+
+// Only replay entries that the current app could have written. A damaged journal
+// must not turn a rollback into a request to remove an arbitrary file.
+fn recover(home: &Home, items: &[Item], path: &Path) -> io::Result<()> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let journal = read_json::<Journal>(path)
+        .ok_or_else(|| io::Error::other("unreadable migration journal"))?;
+    let matches = |candidate: &Path, base: &Path| {
+        candidate == base
+            || SQLITE_SIDECARS.iter().any(|suffix| {
+                let mut sidecar = base.as_os_str().to_owned();
+                sidecar.push(suffix);
+                candidate == Path::new(&sidecar)
+            })
+    };
+    if !journal.renamed.iter().all(|(from, to)| {
+        items
+            .iter()
+            .any(|i| i.mode == Mode::Rename && i.old == *from && rel(&home.root, i.new) == *to)
+    }) || !journal.copied.iter().all(|to| {
+        items
+            .iter()
+            .any(|i| i.mode == Mode::Copy && matches(to, &rel(&home.root, i.new)))
+    }) || !journal.backed_up.iter().all(|(from, to)| {
+        to.parent().is_some_and(|p| is_backup_dir(home, p))
+            && to.file_name() == from.file_name()
+            && items
+                .iter()
+                .any(|i| i.mode == Mode::Copy && matches(from, &i.old))
+    }) {
+        return Err(io::Error::other("unexpected migration journal path"));
+    }
+    undo(&journal)?;
+    std::fs::remove_file(path)
+}
+
+fn is_backup_dir(home: &Home, path: &Path) -> bool {
+    path.parent() == Some(home.backups().as_path())
+        && path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(stamp, index)| {
+                stamp.parse::<u64>().is_ok() && index.parse::<usize>().is_ok()
+            })
 }
 
 type Moved = (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>);
@@ -454,12 +429,13 @@ fn run_move(home: &Home, items: &[Item], journal_path: &Path) -> io::Result<Move
         if let Some(parent) = backup.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        if backup.try_exists()? {
+            return Err(io::Error::other("migration backup path already exists"));
+        }
         journal.backed_up.push((old.clone(), backup.clone()));
         write_json(journal_path, &journal)?;
         if std::fs::rename(old, &backup).is_err() {
             // Another drive: copy it to the backup folder, then remove the old one.
-            journal.backed_up.pop();
-            write_json(journal_path, &journal)?;
             copy_all(old, &backup)?;
             if !same_contents(old, &backup)? {
                 return Err(io::Error::other(format!(
@@ -483,7 +459,21 @@ fn undo(journal: &Journal) -> io::Result<()> {
             if let Some(parent) = old.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::rename(backup, old)?;
+            if std::fs::rename(backup, old).is_err() {
+                // Cross-volume fallback. Publish only a fully verified copy on the old volume.
+                let mut tmp = old.as_os_str().to_os_string();
+                tmp.push(".tf-recovery");
+                let tmp = PathBuf::from(tmp);
+                if tmp.exists() {
+                    return Err(io::Error::other("recovery path already exists"));
+                }
+                copy_all(backup, &tmp)?;
+                if !same_contents(backup, &tmp)? {
+                    return Err(io::Error::other("recovery copy does not match"));
+                }
+                std::fs::rename(tmp, old)?;
+                remove_all(backup)?;
+            }
         }
     }
     for (old, new) in journal.renamed.iter().rev() {
@@ -585,7 +575,10 @@ pub fn prune_backups(home: &Home) {
     let backups_root = home.backups();
     record.backups.retain(|dir| {
         // Only ever delete inside this app's own backup folder.
-        if !dir.starts_with(&backups_root) {
+        if !is_backup_dir(home, dir)
+            || backups_root.is_symlink()
+            || home.root.join("backups").is_symlink()
+        {
             return false;
         }
         remove_all(dir).is_err() && dir.exists()
@@ -641,7 +634,7 @@ mod tests {
     fn moves_once_and_keeps_old_copies() {
         let tmp = Tmp::new("once");
         let old = old_layout(&tmp.0);
-        let home = Home::at(tmp.0.join("TruongX"));
+        let home = Home::at(tmp.0.join("TruongFlix"));
         let out = migrate(&home, &items(&old));
         assert!(out.current, "{:?}", out.error);
         assert_eq!(out.path("db"), home.root.join("data").join("app.db"));
@@ -664,17 +657,50 @@ mod tests {
     #[test]
     fn fresh_install_uses_new_layout() {
         let tmp = Tmp::new("fresh");
-        let home = Home::at(tmp.0.join("TruongX"));
+        let home = Home::at(tmp.0.join("TruongFlix"));
         let out = migrate(&home, &items(&tmp.0.join("old")));
         assert!(out.current && out.moved.is_empty());
         assert!(home.is_current());
     }
 
     #[test]
+    fn committed_move_wins_over_stale_journal_and_unrelated_files_are_never_replayed() {
+        let tmp = Tmp::new("committed");
+        let old = old_layout(&tmp.0);
+        let home = Home::at(tmp.0.join("TruongFlix"));
+        let unrelated = tmp.0.join("personal");
+        std::fs::write(&unrelated, b"keep").unwrap();
+        let journal = home.root.join(JOURNAL_FILE);
+        write_json(
+            &journal,
+            &Journal {
+                copied: vec![unrelated.clone()],
+                ..Journal::default()
+            },
+        )
+        .unwrap();
+        assert!(!migrate(&home, &items(&old)).current);
+        assert!(journal.exists() && unrelated.exists());
+        std::fs::remove_file(&journal).unwrap();
+        let done = migrate(&home, &items(&old));
+        assert!(done.current);
+        write_json(
+            &journal,
+            &Journal {
+                copied: vec![done.path("db")],
+                ..Journal::default()
+            },
+        )
+        .unwrap();
+        assert!(migrate(&home, &items(&old)).current);
+        assert!(done.path("db").exists() && !journal.exists());
+    }
+
+    #[test]
     fn failed_rename_undoes_everything() {
         let tmp = Tmp::new("fail");
         let old = old_layout(&tmp.0);
-        let home = Home::at(tmp.0.join("TruongX"));
+        let home = Home::at(tmp.0.join("TruongFlix"));
         // Something already sits where the wallpapers go: the rename must not overwrite it.
         std::fs::create_dir_all(home.root.join("data/wallpapers")).unwrap();
         std::fs::write(home.root.join("data/wallpapers/keep.txt"), b"x").unwrap();
@@ -694,7 +720,7 @@ mod tests {
     fn cut_short_move_is_undone_at_next_start() {
         let tmp = Tmp::new("crash");
         let old = old_layout(&tmp.0);
-        let home = Home::at(tmp.0.join("TruongX"));
+        let home = Home::at(tmp.0.join("TruongFlix"));
         // Simulate a crash after the rename and a copy, before layout.json.
         std::fs::create_dir_all(home.root.join("data")).unwrap();
         std::fs::rename(old.join("wallpapers"), home.root.join("data/wallpapers")).unwrap();
@@ -712,33 +738,10 @@ mod tests {
     }
 
     #[test]
-    fn delete_data_leaves_the_installed_app_and_kept_files() {
-        let tmp = Tmp::new("remove");
-        let home = Home::at(tmp.0.join("TruongX"));
-        home.ensure_dirs().unwrap();
-        std::fs::write(home.root.join("TruongX.exe"), b"app").unwrap();
-        std::fs::write(home.root.join("settings.json"), b"{}").unwrap();
-        std::fs::create_dir_all(home.data().join("uploads")).unwrap();
-        std::fs::write(home.data().join("uploads/a.jpg"), b"x").unwrap();
-        std::fs::write(home.data().join("library.db"), b"x").unwrap();
-        home.remove_app_data(&["uploads"]);
-        assert!(home.root.join("TruongX.exe").is_file());
-        assert!(home.data().join("uploads/a.jpg").is_file());
-        assert!(!home.data().join("library.db").exists());
-        assert!(!home.root.join("settings.json").exists());
-        assert!(!home.cache().exists() && !home.logs().exists());
-
-        let empty = Home::at(tmp.0.join("Empty"));
-        empty.ensure_dirs().unwrap();
-        empty.remove_app_data(&[]);
-        assert!(!empty.root.exists());
-    }
-
-    #[test]
     fn prunes_backups_after_thirty_days_only() {
         let tmp = Tmp::new("prune");
         let old = old_layout(&tmp.0);
-        let home = Home::at(tmp.0.join("TruongX"));
+        let home = Home::at(tmp.0.join("TruongFlix"));
         assert!(migrate(&home, &items(&old)).current);
         prune_backups(&home);
         assert!(home.root.join("backups/before-move").is_dir());

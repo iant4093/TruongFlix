@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -52,10 +52,9 @@ fn command(exe: &PathBuf, args: &[&str]) -> Command {
 /// Runs the CLI with a time limit, returning stdout and stderr combined. A "visit this URL"
 /// prompt (Tailscale asking the account owner to approve a feature) ends the wait early.
 fn run(exe: &PathBuf, args: &[&str], timeout: Duration) -> Result<(bool, String), String> {
-    let mut child = command(exe, args)
+    let (mut child, _guard) = crate::process::spawn(command(exe, args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped()))
         .map_err(|e| format!("Couldn't run Tailscale: {e}"))?;
     let (tx, rx) = mpsc::channel::<String>();
     for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
@@ -76,6 +75,7 @@ fn run(exe: &PathBuf, args: &[&str], timeout: Duration) -> Result<(bool, String)
                 output.push('\n');
                 if approval_url(&output).is_some() {
                     let _ = child.kill();
+                    let _ = child.wait();
                     return Ok((false, output));
                 }
             }
@@ -84,6 +84,7 @@ fn run(exe: &PathBuf, args: &[&str], timeout: Duration) -> Result<(bool, String)
         }
         if started.elapsed() > timeout {
             let _ = child.kill();
+            let _ = child.wait();
             return Err("Tailscale didn't respond in time.".into());
         }
     }
@@ -154,7 +155,7 @@ fn apply_serve_status(status: &mut TailscaleStatus, json: &Value, port: u16, own
 static SERVE_LOCK: Mutex<()> = Mutex::new(());
 
 fn serve_record(app: &AppHandle) -> Option<PathBuf> {
-    Some(app.path().app_config_dir().ok()?.join("tailscale-serve-port"))
+    Some(crate::storage::paths(app).config.join("tailscale-serve-port"))
 }
 
 fn read_serve_port(file: Option<&Path>) -> Option<u16> {
@@ -212,6 +213,18 @@ fn status_blocking(exe: &PathBuf, port: u16, owned: Option<u16>) -> (TailscaleSt
         }
     }
     (status, None, false)
+}
+
+// Disable only the exact private root proxy for the port we recorded. Preserve
+// other paths, a changed target, Funnel and the user's Tailscale service.
+pub(crate) fn uninstall(file: &Path) {
+    let Some(port) = read_serve_port(Some(file)) else { return };
+    let Some(exe) = cli() else { return };
+    let (_, owned, inspected) = status_blocking(&exe, port, Some(port));
+    if inspected && owned == Some(port)
+        && matches!(run(&exe, &["serve", "--bg", "--https=443", "--set-path=/", "off"], Duration::from_secs(8)), Ok((true, _))) {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 #[tauri::command]

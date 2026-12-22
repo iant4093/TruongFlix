@@ -1,6 +1,5 @@
 import { canDownload } from '../lib/downloadAccess';
 import { invoke } from '@tauri-apps/api/core';
-import { appDataDir } from '@tauri-apps/api/path';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrent as getDeepLinkCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -1689,9 +1688,11 @@ export async function recoverTorrentSession() {
   const live = await invoke<TorrentStatus[]>('torrent_list');
   const managed = new Set(live.map((item) => item.info_hash));
   const known = new Set(records.map((record) => record.info_hash));
+  let cacheRoot: string | undefined;
   for (const item of live) {
     if (known.has(item.info_hash) || !item.files.length || ingestingTransfers.has(item.info_hash) || removalsInProgress.has(item.info_hash)) continue;
-    const cache = joinPath(joinPath(await appDataDir(), 'stream-cache'), item.info_hash);
+    cacheRoot ??= await invoke<string>('torrent_stream_cache');
+    const cache = joinPath(cacheRoot, item.info_hash);
     const stream = cache === item.output_folder;
     const hours = stream ? Math.max(1, useLibraryStore.getState().settings.torrent_stream_cache_hours || 72) : null;
     if (!item.paused && !item.error) {
