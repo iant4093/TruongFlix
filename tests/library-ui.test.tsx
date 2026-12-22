@@ -112,6 +112,8 @@ it('previews a poster immediately, changes picks without autoplay and plays only
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const play = vi.fn();
   const picks: string[] = [];
+  let ready!: () => void;
+  const pending = new Promise<void>((resolve) => { ready = resolve; });
   const client: LibraryClient = {
     read: async () => prefs,
     save: vi.fn(),
@@ -119,6 +121,7 @@ it('previews a poster immediately, changes picks without autoplay and plays only
     artwork: vi.fn(),
     queue: async ({ keys }) => {
       picks.push(keys[0]);
+      if (picks.length === 2) await pending;
       return [{ key: keys[0], type: 'movie', id: picks.length, label: 'Pick', resume: 0 }];
     },
   };
@@ -141,8 +144,19 @@ it('previews a poster immediately, changes picks without autoplay and plays only
   fireEvent.click(button('Surprise me'));
   const dialog = await screen.findByRole('dialog', { name: 'Surprise me' });
   await waitFor(() => expect(dialog.querySelector('[data-tv-card]')?.className).toContain('aspect-[2/3]'));
-  fireEvent.click(button('Pick another'));
-  await waitFor(() => expect(new Set(picks).size).toBe(2));
+  const another = button('Pick another');
+  another.focus();
+  fireEvent.click(another);
+  // A disabled button drops D-pad focus while the TV waits for its next poster.
+  expect(another.hasAttribute('disabled')).toBe(false);
+  expect(another.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(another);
+  fireEvent.click(button('Play'));
+  expect(picks).toHaveLength(2);
+  expect(new Set(picks).size).toBe(2);
+  ready();
+  await waitFor(() => expect(another.hasAttribute('aria-disabled')).toBe(false));
+  expect(document.activeElement).toBe(another);
   expect(play).not.toHaveBeenCalled();
   fireEvent.click(button('Play'));
   expect(play).toHaveBeenCalledWith([expect.objectContaining({ key: picks[1] })]);

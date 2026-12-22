@@ -173,14 +173,20 @@ function Surprise({ items, close }: { items: Entry[]; close: () => void }) {
       close={close}
       footer={
         <div className="grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto">
-          <button className="nf-btn-ghost" disabled={busy} onClick={() => pick(mode)}>
+          {/* Keep D-pad focus on the footer while a replacement is loading. */}
+          <button
+            className="nf-btn-ghost aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            aria-disabled={busy || undefined}
+            onClick={() => pick(mode)}
+          >
             <Shuffle size={16} />
             Pick another
           </button>
           <button
-            className="nf-btn-play max-sm:!px-2"
-            disabled={busy || !selection}
-            onClick={() => selection && dismiss(() => lib.play([selection.target]))}
+            className="nf-btn-play max-sm:!px-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            disabled={!selection}
+            aria-disabled={busy || undefined}
+            onClick={() => !busy && selection && dismiss(() => lib.play([selection.target]))}
           >
             <Play size={16} fill="currentColor" />
             Play
@@ -407,6 +413,7 @@ export default function LibraryBrowser({
   const shuffle = (
     <button
       className="nf-btn-ghost size-10 max-sm:!p-0 sm:w-auto"
+      data-nav-return="surprise"
       aria-label="Surprise me"
       title="Surprise me"
       disabled={!lib?.ready || !grid.length}

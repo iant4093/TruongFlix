@@ -33,6 +33,7 @@ export function installArrowNavigation() {
   let playing = false;
   let origin: { key: string; row?: string | null } | undefined;
   let returnUntil = 0;
+  const returnKey = (el: HTMLElement) => el.dataset.navReturn ? 'action:' + el.dataset.navReturn : el.dataset.itemKey;
   const rowTitle = (el: HTMLElement) => el.closest('[data-nav-row]')?.querySelector('h2')?.textContent;
   const takeControl = () => {
     provisional = null;
@@ -48,10 +49,10 @@ export function installArrowNavigation() {
     }
     const { key, row } = origin;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active.dataset.itemKey === key && rowTitle(active) === row) return;
+    if (active instanceof HTMLElement && returnKey(active) === key && rowTitle(active) === row) return;
     if (scopeRoot() !== document.body) return;
-    const matches = [...document.querySelectorAll<HTMLElement>('[data-item-key]')]
-      .filter(card => card.dataset.itemKey === key && isNavigable(card));
+    const matches = [...document.querySelectorAll<HTMLElement>('[data-item-key], [data-nav-return]')]
+      .filter(card => returnKey(card) === key && isNavigable(card));
     const target = matches.find(card => rowTitle(card) === row) ?? matches[0];
     if (target && active !== target) {
       provisional = null;
@@ -258,12 +259,13 @@ export function installArrowNavigation() {
   let menu: Element | null = null;
   const observer = new MutationObserver(() => {
     if (!keyboard()) return;
-    // Playback unmounts Browse. Remember the logical card, since Continue Watching
+    // Playback unmounts Browse. Remember its triggering action or card, since Continue Watching
     // can move the title and the same movie may also be on several other shelves.
     const player = !!document.querySelector('[data-tv-player]');
     if (player && !playing) {
-      const card = previous.get(document.body);
-      origin = card?.dataset.itemKey ? { key: card.dataset.itemKey, row: rowTitle(card) } : undefined;
+      const trigger = previous.get(document.body);
+      const key = trigger && returnKey(trigger);
+      origin = trigger && key ? { key, row: rowTitle(trigger) } : undefined;
     }
     if (!player && playing) returnUntil = performance.now() + 5000;
     playing = player;

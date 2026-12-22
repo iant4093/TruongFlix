@@ -1,6 +1,7 @@
 import { homeScope, rememberShown } from '../src/services/discovery/rotation';
 import Navigation from '../src/components/layout/Navigation';
 import Library from '../src/remote/RemoteLibrary';
+import { MyListButton } from '../src/remote/RemoteBits';
 import { useSaved } from '../src/remote/RemoteSaved';
 import { Ratings, useRatings } from '../src/remote/RemoteRatings';
 import type { RemoteItem } from '../src/remote/types';
@@ -108,6 +109,23 @@ it('rotates featured artwork on Home and keeps Continue Watching and the catalog
   expect(screen.getByRole('button', { name: 'Blue' }).closest('[data-nav-row]')).not.toBe(card.closest('[data-nav-row]'));
 });
 
+it('keeps remote focus and ignores repeat presses while a library title is being saved', async () => {
+  const item = { key: 'movie-2', kind: 'movie', title: 'Harbor' } as RemoteItem;
+  const changed = vi.fn();
+  vi.mocked(api).mockClear().mockResolvedValue({});
+  render(<MyListButton who={{ id: 1 }} item={item} onChange={changed} />);
+  const save = screen.getByLabelText('Add to My List');
+  save.focus();
+  fireEvent.click(save);
+  expect(save.hasAttribute('disabled')).toBe(false);
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(save);
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(true));
+  expect(api).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(save);
+  expect(save.hasAttribute('aria-disabled')).toBe(false);
+});
+
 it('uses the desktop shelf reasons and lets a viewer save and rate a non-library title', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
@@ -138,8 +156,14 @@ it('uses the desktop shelf reasons and lets a viewer save and rate a non-library
   }
   render(<Home />);
   expect(await screen.findByText('Because you enjoy drama')).toBeTruthy();
-  fireEvent.click(screen.getByLabelText('Add to My List'));
+  const save = screen.getByLabelText('Add to My List');
+  save.focus();
+  fireEvent.click(save);
+  expect(save.hasAttribute('disabled')).toBe(false);
+  expect(save.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(save);
   await screen.findByLabelText('Remove from My List');
+  expect(document.activeElement).toBe(save);
   fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getByLabelText('Remove from My List')).toBeTruthy();

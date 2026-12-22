@@ -51,8 +51,9 @@ export function SaveButton({ saved, item }: { saved: Saved; item: SearchResult }
   const on = saved.items.some(i => same(i, item));
   const label = on ? 'Remove from My List' : 'Add to My List';
   return <>
-    <button data-tv-secondary="" className="nf-circle-btn size-12" aria-label={label} title={label} aria-pressed={on}
-      disabled={busy} onClick={async () => {
+    <button data-tv-secondary="" className="nf-circle-btn size-12 aria-disabled:cursor-not-allowed aria-disabled:opacity-50" aria-label={label} title={label} aria-pressed={on}
+      aria-disabled={busy || undefined} onClick={async () => {
+        if (busy) return;
         wait(true);
         fail(false);
         try { await saved.toggle(item, !on); }

@@ -423,6 +423,33 @@ describe('arrow-only controls', () => {
     } finally { dispose(); }
   });
 
+  it('returns to the library action that opened a picker after playback', async () => {
+    const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
+    const dispose = installArrowNavigation();
+    try {
+      const profile = button(document.body, 'Profile', 100, 30);
+      const pick = button(document.body, 'Surprise me', 100, 80);
+      pick.dataset.navReturn = 'surprise';
+      profile.focus();
+      profile.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      expect(document.activeElement).toBe(pick);
+      const modal = document.createElement('dialog');
+      modal.open = true;
+      document.body.append(modal);
+      button(modal, 'Play', 80, 125).focus();
+      const player = document.createElement('div');
+      player.dataset.tvPlayer = '';
+      document.body.replaceChildren(player);
+      await Promise.resolve();
+      document.body.replaceChildren();
+      button(document.body, 'Profile', 100, 30).focus();
+      const replacement = button(document.body, 'Surprise me', 100, 80);
+      replacement.dataset.navReturn = 'surprise';
+      await Promise.resolve();
+      expect(document.activeElement).toBe(replacement);
+    } finally { dispose(); }
+  });
+
   it('keeps browser arrows in the active sheet, then resumes navigation on the page', async () => {
     const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
     const dispose = installArrowNavigation();
