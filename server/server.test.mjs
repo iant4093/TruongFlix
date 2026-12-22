@@ -638,6 +638,43 @@ test(
   }
 );
 
+test('Music reports finish only the current device’s play, even after a restart or a delayed retry', {
+  skip: !ffmpegAvailable,
+}, async (t) => {
+  const server = await libraryServer(t, async (media) => {
+    fixture('-f', 'lavfi', '-i', 'sine=frequency=440:duration=90', '-c:a', 'flac', join(media, 'Song.flac'));
+  });
+  const tv = (await server.login()).as(1);
+  const phone = (await server.login()).as(1);
+  const [{ id }] = (await tv.get('music/library')).tracks;
+  const seconds = async () => (await tv.get('wrapped')).musicStats?.seconds;
+
+  await tv.post('music/played', { id });
+  await phone.post('music/listened', { id, seconds: 17 });
+  assert.equal(await seconds(), 90); // Unreported plays default to the song's length.
+  await phone.post('music/played', { id });
+  await tv.post('music/listened', { id, seconds: 0 });
+  await tv.post('music/listened', { id, seconds: 42.34 });
+  assert.equal(await seconds(), 132.3);
+  await server.restart();
+  await tv.post('music/listened', { id, seconds: 65 });
+  await phone.post('music/listened', { id, seconds: 37.7 });
+  assert.equal(await seconds(), 80);
+  await phone.post('music/listened', { id, seconds: 12 });
+  assert.equal(await seconds(), 80);
+
+  await tv.post('music/played', { id });
+  await tv.post('music/listened', { id, seconds: 160 });
+  assert.equal(await seconds(), 170);
+  assert.equal((await tv.get('music/library')).tracks[0].plays, 3);
+
+  await phone.post('music/played', { id });
+  const later = Date.now() + 6 * 3600000;
+  t.mock.method(Date, 'now', () => later);
+  await phone.post('music/listened', { id, seconds: 25 });
+  assert.equal(await seconds(), 260);
+});
+
 test('Only an admin management unlock can scan, edit viewers or revoke a device and stop its streams', async (t) => {
   const server = await libraryServer(t, (media) => writeFile(join(media, 'Spring.mp4'), 'spring'), {
     profiles: [{ name: 'Admin', pin: '1249' }, { name: 'Viewer' }],

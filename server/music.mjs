@@ -35,6 +35,9 @@ export function createMusic(shared) {
     cache = new Map(),
     requests = new Map();
   const grants = new Map();
+  const expirePlays = store.db.prepare(
+    "DELETE FROM state WHERE area='musicPending' AND json_extract(value, '$.expires') <= ?"
+  );
   const artDir = join(storage, 'covers');
   function privateCover(user, p, list) {
     const key = user.session + ':' + p.id;
@@ -65,6 +68,7 @@ export function createMusic(shared) {
     for (const [key, g] of grants) if (g.user === user || g.p.id === profile) grants.delete(key);
   }
   function sweep() {
+    expirePlays.run(Date.now());
     for (const [key, g] of grants) if (g.expires <= Date.now() || g.user.expires <= Date.now()) grants.delete(key);
     for (const [key, s] of audio)
       if (s.expires < Date.now() || s.user.expires < Date.now() || index.get(s.f.id)?.fingerprint !== s.f.fingerprint)
@@ -142,8 +146,26 @@ export function createMusic(shared) {
       .map(([, v]) => v)
       .filter((r) => allowed(index.get(r.trackId), p));
   }
-  function record(p, id, path, body) {
+  function record(path, { user, p, body }) {
+    const { id } = body;
     const f = track(p, id);
+    // Clients report only the track ID on exit. Keep one unfinished play per
+    // device and track, separate from the profile's shared song statistics.
+    const key = digest(user.session + ':' + id);
+    if (path === '/music/listened') {
+      requireValue(Number.isFinite(body.seconds) && body.seconds >= 0);
+      const pending = store.read('musicPending', p.id, key);
+      if (!pending || !body.seconds) return { ok: true };
+      const now = Date.now();
+      const event = pending.expires > now && store.read('musicHistory', p.id, pending.event);
+      if (event && event.trackId === id && event.seconds == null) {
+        const seconds = Math.round(Math.min(body.seconds, event.duration > 0 ? event.duration : 6 * 3600) * 10) / 10;
+        if (now - event.playedAt <= (seconds + 600) * 1000)
+          store.put('musicHistory', p.id, pending.event, { ...event, seconds });
+      }
+      store.put('musicPending', p.id, key, null);
+      return { ok: true };
+    }
     const stats = store.read('song', p.id, id) ?? {};
     if (path === '/music/favourite') {
       requireValue(typeof body.value === 'boolean');
@@ -152,12 +174,13 @@ export function createMusic(shared) {
       const t = makeTrack(f, tag(f));
       stats.plays = (stats.plays ?? 0) + 1;
       stats.lastPlayed = Date.now();
-      stats.event = random();
+      delete stats.event;
+      const event = random();
       const { title, artist, artistId, album, albumId, albumArtist, genre, art, duration } = t;
       store.put(
         'musicHistory',
         p.id,
-        stats.event,
+        event,
         {
           trackId: id,
           title,
@@ -173,13 +196,7 @@ export function createMusic(shared) {
         },
         50000
       );
-    } else if (path === '/music/listened') {
-      requireValue(Number.isFinite(body.seconds) && body.seconds >= 0);
-      const event = stats.event && store.read('musicHistory', p.id, stats.event);
-      if (event && Date.now() - event.playedAt < 6 * hour) {
-        event.seconds = Math.min(body.seconds, Math.max(event.duration || 0, 1) * 2);
-        store.put('musicHistory', p.id, stats.event, event);
-      }
+      store.put('musicPending', p.id, key, { event, expires: stats.lastPlayed + 6 * hour }, 128);
     }
     store.put('song', p.id, id, stats);
     return { ok: true };
@@ -523,7 +540,8 @@ export function createMusic(shared) {
       authorize();
       return result;
     }
-    if (['/music/favourite', '/music/played', '/music/listened'].includes(path)) return record(p, body.id, path, body);
+    if (['/music/favourite', '/music/played', '/music/listened'].includes(path))
+      return store.transaction(() => record(path, ctx));
     if (path.startsWith('/music/playlists/')) return playlist(path, ctx);
     if (path === '/music/pin') {
       const { id, kind, value } = body;
