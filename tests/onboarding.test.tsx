@@ -56,3 +56,36 @@ it('a build with the built-in key stays keyless', async () => {
   await act(async () => fireEvent.click(screen.getByText('Build My Library')));
   expect(updateSettings).toHaveBeenCalledWith({ media_directories: ['C:/Movies'], music_directories: [] });
 });
+
+
+it('pairs from setup using the on-screen address keys, without adding a local folder', async () => {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { forgetServer, openSavedServer, savedServer } = await import('../src/services/serverClient');
+  forgetServer();
+  vi.mocked(invoke).mockClear();
+  render(<OnboardingModal/>);
+  fireEvent.click(screen.getByText('Connect to a server'));
+  fireEvent.click(screen.getByRole('button',{name:'On-screen keyboard'}));
+  for (const key of 'tv.local') fireEvent.click(screen.getByRole('button',{name:key}));
+  fireEvent.click(screen.getByRole('button',{name:'Done'}));
+  expect((screen.getByRole('textbox',{name:'Server address'}) as HTMLInputElement).value).toBe('tv.local');
+  fireEvent.click(screen.getByRole('switch',{name:'Connect on startup'}));
+  vi.mocked(invoke).mockRejectedValueOnce('Server unavailable');
+  await act(async () => fireEvent.click(screen.getByText('Connect')));
+  expect(screen.getByRole('alert').textContent).toMatch(/unavailable/);
+  expect(savedServer()).toEqual({address:'',launch:false});
+  vi.mocked(invoke).mockResolvedValueOnce('http://tv.local:8732');
+  await act(async () => fireEvent.click(screen.getByText('Connect')));
+  expect(invoke).toHaveBeenCalledWith('connect_server',{address:'tv.local'});
+  expect(savedServer()).toEqual({address:'http://tv.local:8732',launch:true});
+  vi.mocked(invoke).mockClear();
+  await openSavedServer(true);
+  await openSavedServer(true);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledWith('connect_server',{address:'http://tv.local:8732',startup:true});
+  fireEvent.click(screen.getByText('Forget address'));
+  expect(savedServer()).toEqual({address:'',launch:false});
+  fireEvent.click(screen.getByText('Back to setup'));
+  expect(screen.getByText('Get Started')).toBeTruthy();
+  expect(updateSettings).not.toHaveBeenCalled();
+});

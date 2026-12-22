@@ -5,6 +5,7 @@ mod error_log;
 mod storage;
 mod uninstall;
 mod server_tools;
+mod server_client;
 mod audio;
 mod background;
 mod backup;
@@ -55,6 +56,9 @@ pub use playlist_reader::smoke as playlist_reader_smoke;
 #[cfg(feature = "source-browser-smoke")]
 #[doc(hidden)]
 pub use source_browser::smoke::run as source_browser_smoke;
+#[cfg(feature = "source-browser-smoke")]
+#[doc(hidden)]
+pub use server_client::smoke::run as server_client_smoke;
 
 use tauri::Manager;
 
@@ -347,6 +351,7 @@ pub fn run() {
             media::media_probe,
             media::extract_frames,
             media::remote_preview,
+            server_client::connect_server,
             media::detect_intros,
             watcher::watch_folders,
             files::apply_moves,
@@ -404,6 +409,10 @@ pub fn run() {
             games::games_total_memory_gb,
             ];
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                if invoke.message.webview_ref().label() == server_client::LABEL {
+                    invoke.resolver.reject("Desktop commands are restricted to the local library.");
+                    return true;
+                }
                 if updater::stopping() && !matches!(invoke.message.command(), "remote_api_reply" | "set_auto_update" | "stream_release" | "player_close" | "stop_vlc") {
                     invoke.resolver.reject("An update is finishing. Please try again shortly.");
                     return true;

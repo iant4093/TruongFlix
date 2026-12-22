@@ -298,6 +298,12 @@ pub fn template_icon(size: u32) -> Vec<u8> {
 
 /// Brings the window back (from the icon, the Dock, or opening TruongFlix again).
 pub fn show_main(app: &AppHandle) {
+    if !crate::server_client::focus(app) {
+        restore_library(app);
+    }
+}
+
+pub(crate) fn restore_library(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
         let _ = window.show();

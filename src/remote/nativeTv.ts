@@ -16,7 +16,8 @@ export type NativeInput = { action: TvAction; release?: boolean; repeat?: boolea
 /** Only leave the profile after any nested browser, menu or player has handled Back. */
 export function useTvHomeBack(home: boolean, leave: () => void) {
   useEffect(() => {
-    if (!nativeTv || !home) return;
+    const desktop = (window as Window & { __TRUONGFLIX_CLIENT__?: boolean }).__TRUONGFLIX_CLIENT__;
+    if (!(nativeTv || desktop) || !home) return;
     function back(e: KeyboardEvent) {
       if (e.key !== 'Escape' || e.defaultPrevented || history.state?.tf ||
           document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]:not([hidden]), [data-tv-test], [data-tv-player]')) return;

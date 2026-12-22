@@ -423,6 +423,17 @@ jobs:
           npx tauri build --bundles "$BUNDLES" \
             --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$updater}}"
 
+      - name: Pair the desktop client and return to the local library
+        shell: bash
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --example server_client_smoke --features source-browser-smoke
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 NO_AT_BRIDGE=1
+            xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- node .github/scripts/server-client-smoke.mjs
+          else
+            node .github/scripts/server-client-smoke.mjs
+          fi
+
       - name: Verify installed desktop startup and resources
         if: runner.os == 'macOS'
         run: node .github/scripts/smoke-installer.mjs src-tauri/tauri.conf.json src-tauri/target/release/bundle

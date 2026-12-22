@@ -7,6 +7,7 @@ import { errorMessage } from '../lib/errors';
 import ProfileAvatar from '../components/common/ProfileAvatar';
 import ProfileForm from '../components/profiles/ProfileForm';
 import { nativeTv } from './nativeTv';
+import ServerActions, { useNumberPad } from './ServerActions';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import Dialog from '../components/common/Dialog';
@@ -18,6 +19,7 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
   activity?: (kind:'history'|'wrapped')=>void;
   onPick: (w: Who) => void; onAuthError: (e: unknown) => void; current?: number; close?: () => void;
 }) {
+  const keypad = useNumberPad();
   const [profiles, setProfiles] = useState<RemoteProfile[]>();
   const [retry, refresh] = useState(0);
   const [prompt, ask] = useState<{ viewer: RemoteProfile; manage: boolean }>();
@@ -69,12 +71,12 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
     finally { wait(false); }
   };
   const owner = profiles?.find(p => p.admin);
-  const panel = <div data-tv-entry={nativeTv && !close && !prompt && !admin && !editing ? 'profiles' : undefined} className={`mx-auto flex max-w-3xl flex-col items-center ${nativeTv && prompt ? 'gap-3' : 'gap-7'}`}>
+  const panel = <div data-tv-entry={nativeTv && !close && !prompt && !admin && !editing ? 'profiles' : undefined} className={`mx-auto flex max-w-3xl flex-col items-center ${keypad && prompt ? 'gap-3' : 'gap-7'}`}>
     {!editing && <h1 className="text-center text-2xl font-semibold sm:text-4xl">{admin ? 'Manage Profiles' : prompt ?
       prompt.manage ? 'Enter the admin PIN' : 'Enter ' + prompt.viewer.name + '’s PIN' : 'Who’s watching?'}</h1>}
     {prompt ? <>
-      <ProfileAvatar color={prompt.viewer.color} maturity={prompt.viewer.maturity} size={nativeTv ? 52 : 82} />
-      {nativeTv ? <TvDigits value={pin} label="Profile PIN" length={4} disabled={busy}
+      <ProfileAvatar color={prompt.viewer.color} maturity={prompt.viewer.maturity} size={keypad ? 52 : 82} />
+      {keypad ? <TvDigits value={pin} label="Profile PIN" length={4} disabled={busy}
         onChange={v => { enter(v); fail(''); if (v.length === 4) void unlock(v); }} /> : <input autoFocus aria-label="Profile PIN" type="password" inputMode="numeric" autoComplete="off" value={pin}
         readOnly={busy} onChange={e => {
           const v = e.target.value.replace(/\D/g, '').slice(0, 4);
@@ -129,11 +131,12 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
       {owner?.locked ? <button className="nf-btn-info" onClick={() => ask({ viewer: owner, manage: true })}>Manage Profiles</button> :
         owner && <p className="text-center text-sm text-white/65">To add a viewer, choose Manage Profiles → Add Profile on your server computer and set your admin PIN.</p>}
       {!profiles && (error ? <button className="nf-btn-ghost" onClick={() => { fail(''); refresh(n => n + 1); }}>Try again</button> : <p>Loading profiles…</p>)}
+      <ServerActions signedIn root={!close}/>
       {(profiles || error) && <TvControls />}
     </>}
     {error && !editing && <p role="alert" className="text-red-300">{error}</p>}
   </div>;
   return close || editing || admin || prompt ? <Dialog label="Profiles" priority={140} size="xl" chrome="floating" onClose={leave}
-    focusKey={editing ? 'editing' : admin ? 'manage' : prompt ? 'pin' : 'pick'}><div className={nativeTv && prompt ? 'px-5 py-8' : 'px-5 py-14 sm:px-10'}>{panel}</div></Dialog> :
+    focusKey={editing ? 'editing' : admin ? 'manage' : prompt ? 'pin' : 'pick'}><div className={keypad && prompt ? 'px-5 py-8' : 'px-5 py-14 sm:px-10'}>{panel}</div></Dialog> :
     <main className="grid min-h-[100dvh] place-items-center p-5">{panel}</main>;
 }

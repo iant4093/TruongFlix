@@ -97,6 +97,9 @@ async fn activity(app: &AppHandle, automatic: bool) -> Option<String> {
     if let Some(reason) = window_busy(app, automatic).await {
         return Some(reason);
     }
+    if app.get_webview_window(crate::server_client::LABEL).is_some() {
+        return Some("A server window is open".into());
+    }
     if crate::stream::update_busy() {
         return Some("A stream or conversion is active".into());
     }

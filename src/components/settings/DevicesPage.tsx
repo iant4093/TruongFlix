@@ -1,3 +1,4 @@
+import ServerConnection from './ServerConnection';
 import {Dashboard} from './ServerTools';
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -157,6 +158,9 @@ export default function DevicesPage() {
       <Dashboard/>
       {settings.remote_access && info && <SignedInBrowsers />}
       {settings.remote_access && info && <AwayFromHome port={info.port} onStatus={setTailscale} />}
+      <Group title="Connect to another server">
+        <Block><ServerConnection /></Block>
+      </Group>
       <Group title="In the background">
         {login != null && <ToggleRow label="Start at login"
           description="Start TruongFlix when you sign in. Enable background mode to start hidden."

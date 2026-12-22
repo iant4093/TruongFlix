@@ -1,3 +1,4 @@
+import { openSavedServer } from './services/serverClient';
 import DesktopChecks from './components/layout/DesktopChecks';
 import { isAdmin } from './services/profilelock';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
@@ -206,6 +207,11 @@ export default function App() {
   const downloadsOpen = useLibraryStore(s => s.downloadsOpen);
   const profileGateOpen = useLibraryStore((s) => !!s.profileGate);
   const pageOverlay = useLibraryStore((s) => s.overlay);
+  useEffect(() => {
+    if (!ready || profileGateOpen) return;
+    const state = useLibraryStore.getState();
+    void openSavedServer(isAdmin(state.activeProfile)).catch(error => state.toast(errorMessage(error), 'error'));
+  }, [ready, profileGateOpen]);
   const overlay = downloadsOpen || !!detailKey || !!fixMatchKey || settingsOpen || onboardingOpen || addTorrentOpen || actorOpen || profileGateOpen || !!pageOverlay;
   useEffect(() => {
     document.documentElement.style.overflowY = overlay ? 'hidden' : '';

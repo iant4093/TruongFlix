@@ -6,6 +6,7 @@ import { useModalDialog } from '../../hooks/useModalDialog';
 import { runScan } from '../../services/scanner';
 import { FolderList, TmdbKeyField } from '../common/SetupControls';
 import { Wordmark } from '../layout/Navbar';
+import ServerConnection from '../settings/ServerConnection';
 import BackupSettings from '../settings/BackupSettings';
 import { BUILT_IN } from '../../services/builtInKeys';
 
@@ -39,9 +40,11 @@ export default function OnboardingModal() {
   const [keyOk, setKeyOk] = useState(false);
   const [saving, setSaving] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
+  const [serverOpen, setServerOpen] = useState(false);
+  const welcome = () => { setServerOpen(false); setRestoreOpen(false); };
   const dialog = useRef<HTMLDivElement>(null);
   const present = useIsPresent();
-  useModalDialog(dialog, { onClose: () => setRestoreOpen(false), active: present, priority: 80 });
+  useModalDialog(dialog, { onClose: welcome, active: present, priority: 80, focusKey: serverOpen });
 
   const steps = setupSteps(dirs.length > 0, appKey);
   const idx = Math.max(0, steps.indexOf(step));
@@ -81,8 +84,8 @@ export default function OnboardingModal() {
         tabIndex={-1}
         aria-modal="true"
         aria-hidden={!present || undefined}
-        aria-label={restoreOpen ? 'Restore a backup' : 'Set up TruongFlix'}
-        className={`relative w-full max-w-[560px] rounded-lg border border-white/5 bg-black/75 px-12 py-11 shadow-2xl outline-none backdrop-blur ${restoreOpen ? 'max-h-[calc(100vh-3rem)] overflow-y-auto' : ''}`}
+        aria-label={serverOpen ? 'Connect to a server' : restoreOpen ? 'Restore a backup' : 'Set up TruongFlix'}
+        className={`relative w-full max-w-[560px] rounded-lg border border-white/5 bg-black/75 px-12 py-11 shadow-2xl outline-none backdrop-blur ${restoreOpen || serverOpen ? 'max-h-[calc(100vh-3rem)] overflow-y-auto' : ''}`}
       >
         <AnimatePresence mode="wait">
           <motion.div
@@ -92,12 +95,15 @@ export default function OnboardingModal() {
             exit={{ opacity: 0, x: -24 }}
             transition={{ duration: 0.22 }}
           >
-            {step === 'welcome' && (restoreOpen ? (
+            {step === 'welcome' && (restoreOpen || serverOpen ? (
               <div className="space-y-5">
-                <button type="button" onClick={() => setRestoreOpen(false)} className="flex items-center gap-1 text-sm text-nf-secondary hover:text-white">
+                <button type="button" onClick={welcome} className="flex items-center gap-1 text-sm text-nf-secondary hover:text-white">
                   <ChevronLeft className="h-4 w-4" /> Back to setup
                 </button>
-                <BackupSettings restoreOnly />
+                {serverOpen ? <>
+                  <h2 className="text-2xl font-bold">Connect to a server</h2>
+                  <ServerConnection />
+                </> : <BackupSettings restoreOnly />}
               </div>
             ) : (
               <div className="space-y-5 text-center">
@@ -111,6 +117,7 @@ export default function OnboardingModal() {
                 <button onClick={next} className="nf-btn-red mt-2 w-full py-3.5 text-xl">
                   Get Started <ChevronRight className="h-6 w-6" />
                 </button>
+                <button type="button" className="nf-btn-info w-full py-3" onClick={() => setServerOpen(true)}>Connect to a server</button>
                 <button type="button" onClick={() => setRestoreOpen(true)} className="text-sm text-nf-secondary underline hover:text-white">
                   Restore a backup
                 </button>

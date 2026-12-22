@@ -10,6 +10,7 @@ import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffe
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
 import { nativeTv, useTvHomeBack } from './nativeTv';
+import ServerActions, { useNumberPad } from './ServerActions';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import { useLeaving } from '../lib/leaving';
@@ -347,11 +348,12 @@ export default function RemoteApp() {
 }
 
 export function Login({ onDone,standalone=false }: { onDone: () => void;standalone?:boolean }) {
+  const keypad = useNumberPad();
   const [code, setCode] = useState('');
   const proceed = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (nativeTv && code.length === 6) proceed.current?.focus({ preventScroll: true });
-  }, [code]);
+    if (keypad && code.length === 6) proceed.current?.focus({ preventScroll: true });
+  }, [code, keypad]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -361,7 +363,7 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
       await login(code.trim());
       onDone();
     } catch (e) {
-      if (nativeTv) setCode('');
+      if (keypad) setCode('');
       setError(errorMessage(e));
     } finally {
       setBusy(false);
@@ -372,7 +374,7 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
       <Wordmark className="text-5xl" />
       <p className="mt-6 max-w-sm text-nf-secondary">{standalone?'Enter the six-digit access code for this server.':'Enter the access code shown in TruongFlix on your computer, under Settings › Devices.'}</p>
       {!window.isSecureContext && <p className="mt-3 max-w-sm text-sm text-amber-200">This connection uses HTTP. Sign in only on a network you trust.</p>}
-      {nativeTv ? <div className="mt-5"><TvDigits label="Access code" length={6} value={code} disabled={busy}
+      {keypad ? <div className="mt-5"><TvDigits label="Access code" length={6} value={code} disabled={busy}
         onChange={(value) => { setCode(value); setError(''); }} /></div> : <input
         value={code}
         onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -386,6 +388,7 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
       <button ref={proceed} onClick={() => void submit()} disabled={code.length !== 6 || busy} className="nf-btn-red mt-6 w-56 py-3 text-lg disabled:opacity-50">
         Continue
       </button>
+      <ServerActions root/>
       <TvControls />
     </div>
   );

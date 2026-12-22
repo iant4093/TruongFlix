@@ -1,0 +1,119 @@
+// Launch a real OS webview, use the production frontend to pair and select a protected
+// profile, then return through the same library switcher used by a remote control.
+import { startServer } from '../../server/server.mjs';
+import { join, resolve, extname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import assert from 'node:assert/strict';
+
+async function exercise() {
+  function button(text) {
+    return [...document.querySelectorAll('button')].find((b) => b.textContent.includes(text));
+  }
+  async function wait(test) {
+    for (let n = 0; n < 160; ++n) {
+      const result = test();
+      if (result) return result;
+      await new Promise((done) => setTimeout(done, 80));
+    }
+    throw new Error('Timed out at ' + test.toString());
+  }
+  async function enter(code) {
+    const field = await wait(() => document.querySelector('input[inputmode="numeric"]'));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, code);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  if (!window.__TRUONGFLIX_CLIENT__) throw new Error('Client flag missing');
+  await enter('241590');
+  (await wait(() => !button('Continue')?.disabled && button('Continue'))).click();
+  (await wait(() => button('Test viewer'))).click();
+  await enter('7204');
+  await wait(() => document.querySelector('[data-browser-app]'));
+  (await wait(() => document.querySelector('button[aria-label="Switch profile"]'))).click();
+  const leave = await wait(() => button('This computer'));
+  await fetch('/client-tested');
+  leave.click();
+}
+
+const testRoot = await mkdtemp(join(tmpdir(), 'truongflix-client-'));
+const media = join(testRoot, 'media');
+await mkdir(media);
+const server = await startServer({
+  code: '241590',
+  profiles: [{ name: 'Test viewer', pin: '7204' }],
+  media,
+  data: join(testRoot, 'server'),
+  port: 0,
+});
+const origin = 'http://127.0.0.1:' + server.address().port;
+const dist = resolve(process.env.TF_TEST_DIST || 'dist');
+const requests = [];
+const [handle] = server.listeners('request');
+server.removeListener('request', handle);
+server.on('request', async (req, res) => {
+  const { pathname } = new URL(req.url, origin);
+  if (pathname.startsWith('/api/')) {
+    res.on('finish', () => requests.push([pathname, res.statusCode]));
+    return handle(req, res);
+  }
+  if (pathname === '/client-tested') {
+    requests.push([pathname, 200]);
+    return res.end('ok');
+  }
+  if (pathname === '/client-error') {
+    for await (const chunk of req) console.error(chunk.toString().slice(0, 400));
+    return res.end();
+  }
+  if (pathname === '/') {
+    const html = await readFile(join(dist, 'remote.html'), 'utf8');
+    res.setHeader('Content-Type', 'text/html;charset=utf-8');
+    return res.end(
+      html.replace(
+        '</body>',
+        '<script>(' +
+          exercise.toString() +
+          ')().catch(e=>fetch("/client-error",{method:"POST",body:String(e)}))</script></body>'
+      )
+    );
+  }
+  if (/^\/assets\/[\w.-]+$/.test(pathname) || pathname === '/favicon.svg') {
+    const file = await readFile(join(dist, pathname)).catch(() => null);
+    if (file) {
+      res.setHeader(
+        'Content-Type',
+        { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' }[
+          extname(pathname)
+        ] || 'application/octet-stream'
+      );
+      return res.end(file);
+    }
+  }
+  res.writeHead(404).end();
+});
+
+try {
+  const exe = resolve(
+    'src-tauri/target/debug/examples/server_client_smoke' + (process.platform === 'win32' ? '.exe' : '')
+  );
+  const proc = spawn(exe, {
+    env: { ...process.env, TF_TEST_ORIGIN: origin, TF_TEST_STORAGE: join(testRoot, 'client') },
+    stdio: 'inherit',
+    timeout: 55000,
+    killSignal: 'SIGKILL',
+  });
+  const [code, signal] = await once(proc, 'exit');
+  console.log('Desktop client requests', requests);
+  assert.equal(code, 0, 'Client did not exit cleanly (' + signal + ')');
+  for (const path of ['/api/login', '/api/profiles', '/api/unlock', '/api/library', '/client-tested']) {
+    assert.ok(
+      requests.some(([route, status]) => route === path && status === 200),
+      'Missing ' + path
+    );
+  }
+} finally {
+  server.closeAllConnections();
+  server.close();
+  await rm(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+}

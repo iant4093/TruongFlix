@@ -136,6 +136,10 @@ name = "playlist_reader_smoke"
 required-features = ["playlist-reader-smoke"]
 
 [[example]]
+name = "server_client_smoke"
+required-features = ["source-browser-smoke"]
+
+[[example]]
 name = "source_browser_smoke"
 required-features = ["source-browser-smoke"]
 
