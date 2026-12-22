@@ -2309,7 +2309,11 @@ fn run_encode(
                 if !source.referrer.is_empty() { options.push(("referrer", &source.referrer)); }
                 if !source.user_agent.is_empty() { options.push(("user-agent", &source.user_agent)); }
             } else if !casting {
+                // Preserve the movie timeline on seek. At a join, overlapping
+                // audio packets can otherwise give two AAC frames the same
+                // timestamp and make the HLS muxer stop mid-stream.
                 options.push(("orawts", "yes"));
+                options.push(("af", "lavfi=[aresample=48000:async=1:min_hard_comp=0.02]"));
             }
             options.push(("of", "hls"));
             options.push(("ofopts", of_str));
