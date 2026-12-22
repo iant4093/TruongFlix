@@ -70,6 +70,19 @@ fn mark_visible_pane(main: &WebviewWindow, output: &std::path::Path, rect: pane:
     fs::write(output, panel.to_string()).map_err(|e| e.to_string())
 }
 
+// Let a slow virtual display acknowledge the actual painted frame before
+// navigating. Windows and interactive runs still use their existing delay.
+async fn wait_for_display(marker: PathBuf) {
+    if cfg!(target_os = "linux") && std::env::var_os("TRUONGFLIX_WAIT_FOR_DISPLAY").is_some() {
+        for _ in 0..160 {
+            if !marker.exists() { break; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    } else {
+        tokio::time::sleep(Duration::from_millis(3_000)).await;
+    }
+}
+
 async fn check_manual_browser(app: tauri::AppHandle, main: WebviewWindow, loaded: Arc<Mutex<String>>, output: &std::path::Path) -> Result<(), String> {
     // Quick results cleared the challenge flag. Manual placement must work without a challenge.
     let origin = {
@@ -100,7 +113,7 @@ async fn check_manual_browser(app: tauri::AppHandle, main: WebviewWindow, loaded
     wait_for_path(&browser, &loaded, "/detail").await?;
     if cfg!(any(windows,target_os = "linux")) && std::env::var_os("CI").is_some() {
         mark_visible_pane(&main, &output.with_extension("manual-ready"), rect)?;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        wait_for_display(output.with_extension("manual-ready")).await;
     }
     browser.eval("(()=>{const select=()=>document.getElementById('manual-link')?.click();if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',select,{once:true});else select()})()").map_err(|e| e.to_string())
 }
@@ -267,7 +280,7 @@ pub fn run() {
                         done.store(true, Ordering::SeqCst); report(&app, &output, false, &error); return;
                     }
                     if std::env::var_os("CI").is_some() {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        wait_for_display(output.with_extension("panel-ready")).await;
                         let _ = browser.eval("document.getElementById('verify-test-page').click()");
                     } else { let _ = app.get_webview_window("main").map(|w| w.set_title("Click Continue test in the verification panel")); }
                 });

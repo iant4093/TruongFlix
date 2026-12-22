@@ -4,7 +4,7 @@ use super::mpv::{self, RenderParam};
 use gtk::{glib, prelude::*, DrawingArea, GLArea, Widget};
 use std::{
     cell::RefCell,
-    ffi::{c_char, c_int, c_void},
+    ffi::{c_char, c_int, c_void, CStr},
     ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -13,6 +13,7 @@ use std::{
 extern "C" {
     fn glXGetProcAddress(name: *const u8) -> *mut c_void;
     fn glGetIntegerv(key: u32, value: *mut c_int);
+    fn glGetString(key: u32) -> *const c_char;
 }
 
 unsafe extern "C" fn get_proc(_: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -183,6 +184,32 @@ fn mount(host: &gtk::Overlay, widget: &Widget) {
     widget.show();
 }
 
+// A software rasterizer has to composite GL into Cairo on the CPU. Use
+// mpv's direct software path there. This also avoids corrupt YUV sampling
+// with Mesa's vectorized llvmpipe on x86 virtual displays.
+fn accelerated() -> bool {
+    // Called only with the GLArea context current on the GTK thread.
+    let renderer = unsafe { glGetString(0x1F01) }; // GL_RENDERER
+    if renderer.is_null() {
+        return false;
+    }
+    let name = unsafe { CStr::from_ptr(renderer) }
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if super::debug_enabled() {
+        eprintln!("[player] OpenGL renderer: {name}");
+    }
+    ![
+        "llvmpipe",
+        "softpipe",
+        "swrast",
+        "software rasterizer",
+        "swiftshader",
+    ]
+    .iter()
+    .any(|driver| name.contains(driver))
+}
+
 pub fn attach(owner: usize, index: usize) -> Result<(), String> {
     let host = crate::linux::video()?;
     let api = mpv::api()?;
@@ -191,13 +218,19 @@ pub fn attach(owner: usize, index: usize) -> Result<(), String> {
     area.set_auto_render(false);
     area.set_has_alpha(true);
     area.set_required_version(3, 2);
-    let try_gl = std::env::var_os("TRUONGFLIX_SOFTWARE_VIDEO").is_none();
+    let preference = std::env::var("TRUONGFLIX_SOFTWARE_VIDEO").ok();
+    let force_gl = preference.as_deref() == Some("0");
+    let try_gl = force_gl || preference.is_none();
     if try_gl {
         mount(&host, area.upcast_ref());
         area.make_current();
     }
-    let gpu = try_gl && area.error().is_none() && area.context().is_some();
+    let gpu =
+        try_gl && area.error().is_none() && area.context().is_some() && (accelerated() || force_gl);
     let surface = if let Some(ctx) = gpu.then(|| context(owner, true).ok()).flatten() {
+        if super::debug_enabled() {
+            eprintln!("[player] Using OpenGL video");
+        }
         let draw = area.connect_render(move |gl, _| {
             draw_gl(gl, ctx);
             glib::Propagation::Stop
@@ -213,6 +246,9 @@ pub fn attach(owner: usize, index: usize) -> Result<(), String> {
             host.remove(&area);
         }
         let ctx = context(owner, false)?;
+        if super::debug_enabled() {
+            eprintln!("[player] Using software video");
+        }
         let cpu = DrawingArea::new();
         let draw = cpu.connect_draw(move |area, cr| {
             draw_cpu(area, cr, ctx);

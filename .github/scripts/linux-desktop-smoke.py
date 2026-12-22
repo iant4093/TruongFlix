@@ -1,6 +1,7 @@
 """Exercise both installed Linux formats inside a throwaway X11 and D-Bus session."""
 import os
 from pathlib import Path
+import platform
 import re
 import signal
 import subprocess as sp
@@ -50,7 +51,8 @@ def colors(frame):
 
 def source(tmp, binary):
     report = tmp / "source.json"
-    env = dict(os.environ, TRUONGFLIX_SOURCE_SMOKE_REPORT=str(report), CI="1")
+    env = dict(os.environ, TRUONGFLIX_SOURCE_SMOKE_REPORT=str(report),
+               TRUONGFLIX_WAIT_FOR_DISPLAY="1", CI="1")
     proc = sp.Popen([binary], env=env, start_new_session=True)
     try:
         for step in ("panel-ready", "manual-ready"):
@@ -61,7 +63,14 @@ def source(tmp, binary):
                 # The fixture's blue background must appear over the purple library.
                 return sum(b > 44 and g > 21 and r < 27 and b > g and g > r
                            for r, g, b in zip(frame[::3], frame[1::3], frame[2::3])) > 16000
-            wait_for(visible, "embedded source view", 3)
+            try:
+                wait_for(visible, f"embedded source view ({step})", 12)
+            except Exception:
+                if os.getenv("RUNNER_TEMP"):
+                    dest = Path(os.environ["RUNNER_TEMP"]) / f"playback-{step}.png"
+                    sp.run(["import", "-window", "root", str(dest)], timeout=10)
+                raise
+            marker.unlink()
         if proc.wait(timeout=50) != 0 or '"passed":true' not in report.read_text():
             raise RuntimeError("Source browser smoke failed")
     finally:
@@ -83,16 +92,15 @@ def stop(proc):
         proc.wait()
 
 
-def playback(tmp, binary, software):
-    mode = "software" if software else "OpenGL"
+def playback(tmp, binary, mode):
     print(f"Testing {binary.name} ({mode})", flush=True)
     work = tmp / mode
     work.mkdir()
     env = dict(os.environ, TRUONGFLIX_PLAYBACK_PROBE=str(work), TRUONGFLIX_PLAYER_DEBUG="1",
                TRUONGFLIX_AUTOPLAY=str(tmp / "Colors.mp4"), XDG_CONFIG_HOME=str(work / "config"),
                XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"))
-    if software:
-        env["TRUONGFLIX_SOFTWARE_VIDEO"] = "1"
+    if mode != "auto":
+        env["TRUONGFLIX_SOFTWARE_VIDEO"] = "1" if mode == "software" else "0"
     proc = sp.Popen([binary, "--playback-smoke"], env=env, start_new_session=True)
     try:
         def playing():
@@ -154,9 +162,14 @@ with tempfile.TemporaryDirectory() as directory:
                 "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(tmp / "Colors.mp4")],
                check=True, timeout=90)
         failures = []
-        for index, file in enumerate(sys.argv[2:]):
+        cases = [(sys.argv[2], "auto"), (sys.argv[3], "software")]
+        # Exercise the hardware code path on ARM Mesa even though a virtual
+        # display would automatically use software in a normal installation.
+        if platform.machine() == "aarch64":
+            cases.append((sys.argv[2], "OpenGL"))
+        for file, mode in cases:
             try:
-                playback(tmp, Path(file).resolve(), index == 1)
+                playback(tmp, Path(file).resolve(), mode)
             except Exception as failure:
                 failures.append(failure)
         if failures:
