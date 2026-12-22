@@ -188,7 +188,7 @@ fn mount(host: &gtk::Overlay, widget: &Widget) {
 // mpv's direct software path there. This also avoids corrupt YUV sampling
 // with Mesa's vectorized llvmpipe on x86 virtual displays.
 fn accelerated() -> bool {
-    // Called only with the GLArea context current on the GTK thread.
+    // Called only with the probe context current on the GTK thread.
     let renderer = unsafe { glGetString(0x1F01) }; // GL_RENDERER
     if renderer.is_null() {
         return false;
@@ -210,6 +210,41 @@ fn accelerated() -> bool {
     .any(|driver| name.contains(driver))
 }
 
+// Realizing a GLArea in the main window permanently changes how GTK
+// composites WebKit and Cairo. Probe once on a separate, never mapped
+// surface so a software fallback starts with a clean window.
+fn prefer_gl() -> bool {
+    if let Ok(preference) = std::env::var("TRUONGFLIX_SOFTWARE_VIDEO") {
+        return preference == "0";
+    }
+    static ACCELERATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACCELERATED.get_or_init(|| {
+        let previous = gtk::gdk::GLContext::current();
+        let window = gtk::Window::new(gtk::WindowType::Popup);
+        window.realize();
+        let available = window
+            .window()
+            .and_then(|w| w.create_gl_context().ok())
+            .is_some_and(|ctx| {
+                ctx.set_required_version(3, 2);
+                if ctx.realize().is_err() {
+                    return false;
+                }
+                ctx.make_current();
+                let usable = gtk::gdk::GLContext::current().as_ref() == Some(&ctx) && accelerated();
+                if let Some(old) = previous {
+                    old.make_current();
+                } else {
+                    gtk::gdk::GLContext::clear_current();
+                }
+                usable
+            });
+        // The isolated probe has no children, outstanding callbacks or other owners.
+        unsafe { window.destroy() };
+        available
+    })
+}
+
 pub fn attach(owner: usize, index: usize) -> Result<(), String> {
     let host = crate::linux::video()?;
     let api = mpv::api()?;
@@ -218,15 +253,12 @@ pub fn attach(owner: usize, index: usize) -> Result<(), String> {
     area.set_auto_render(false);
     area.set_has_alpha(true);
     area.set_required_version(3, 2);
-    let preference = std::env::var("TRUONGFLIX_SOFTWARE_VIDEO").ok();
-    let force_gl = preference.as_deref() == Some("0");
-    let try_gl = force_gl || preference.is_none();
+    let try_gl = prefer_gl();
     if try_gl {
         mount(&host, area.upcast_ref());
         area.make_current();
     }
-    let gpu =
-        try_gl && area.error().is_none() && area.context().is_some() && (accelerated() || force_gl);
+    let gpu = try_gl && area.error().is_none() && area.context().is_some();
     let surface = if let Some(ctx) = gpu.then(|| context(owner, true).ok()).flatten() {
         if super::debug_enabled() {
             eprintln!("[player] Using OpenGL video");
