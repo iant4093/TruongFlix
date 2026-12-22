@@ -15,6 +15,14 @@
       ${EndIf}
       Pop $R0
     ${EndIf}
+    ; Keep Tauri's install-location and language cleanup separate from its
+    ; recursive deletion of both application identifier folders.
+    ${If} $DeleteAppDataCheckboxState = 1
+      DeleteRegValue SHCTX "${MANUPRODUCTKEY}" ""
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+      DeleteRegKey /ifempty SHCTX "${MANUPRODUCTKEY}"
+      DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    ${EndIf}
     ; Older releases store downloaded movies in the identifier folder. Suppress
     ; the stock recursive removal. The app removes only its own entries above.
     StrCpy $DeleteAppDataCheckboxState 0
