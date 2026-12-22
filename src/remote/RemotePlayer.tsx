@@ -1,5 +1,7 @@
 import { chooseLanguage, playbackSpeeds as SPEEDS } from '../lib/profileSync';
-import { editChoices, currentChoices } from '../lib/profileStore';
+import { SleepOptions, useCountdown } from '../components/player/SleepOptions';
+import { useVideoSleep } from './useVideoSleep';
+import { editChoices, currentChoices, useProfileChoices } from '../lib/profileStore';
 import {QueueContents} from '../components/library/Queue';
 import {ListVideo as QueueIcon} from 'lucide-react';
 import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
@@ -28,6 +30,7 @@ import {
   Settings2,
   SkipForward,
   Sparkles,
+  Timer,
   Volume1,
   Volume2,
   VolumeX,
@@ -912,8 +915,13 @@ export default function RemotePlayer({
   };
 
   const [guest,setGuest] = useState(false);
+  const sleep = useVideoSleep(video, target.type + '-' + target.id, guest);
+  const remaining = useCountdown(sleep.timer?.mode === 'minutes' ? sleep.timer.endsAt : null);
+  const skipIntro = useProfileChoices(s => s.choices.skipIntro) ?? stream?.skipIntro ?? false;
+  const skipped = useRef('');
+  useEffect(() => { skipped.current = ''; }, [target.id, target.type]);
   const [picks,setPicks] = useState<import('../components/player/UpNext').Suggestion[]>([]);
-  const prepare = !queueRef.current && !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
+  const prepare = !sleep.stopAtEnd && !queueRef.current && !offline && !guest && target.type === 'episode' && who.profile.maturity === 'all' &&
     !!duration && (ended || absolute >= prepareAt(duration));
   const {info,retry} = useNext(stream?.token,prepare,(signal,quality) => api('/play/next',{
     body:{...base,token:stream?.token,quality:quality ?? target.sourceQuality},signal,timeout:170000,
@@ -957,9 +965,16 @@ export default function RemotePlayer({
     setDismissedSeg(activeSkip.key);
   }, [activeSkip, seekTo]);
 
+  useEffect(() => {
+    // Only act once, even if the viewer seeks back or HLS is reopened.
+    if (!skipIntro || guest || loading || paused || ended || activeSkip?.kind !== 'intro' || skipped.current === activeSkip.key) return;
+    skipped.current = activeSkip.key;
+    seekTo(activeSkip.end);
+  }, [skipIntro, guest, loading, paused, ended, activeSkip, seekTo]);
+
   const creditsSeg = useMemo(() => stream?.segments.find((s) => s.kind === 'credits') ?? null, [stream?.segments]);
   const inCredits = creditsSeg ? absolute >= creditsSeg.start : duration > 300 && absolute >= duration - 210;
-  const showNextPrompt = !guest && !!stream?.next && !ended && !creditsDismissed && duration > 0 &&
+  const showNextPrompt = !sleep.stopAtEnd && !guest && !!stream?.next && !ended && !creditsDismissed && duration > 0 &&
     absolute >= (creditsSeg?.start ?? duration - Math.min(30,duration * .1));
   const stingerNote = stream?.stinger && inCredits ? stingerText(stream.stinger) : null;
 
@@ -968,9 +983,9 @@ export default function RemotePlayer({
   useEffect(() => {
     const seconds = Math.ceil((creditsSeg ? Math.min(duration,visibleFrom+10) : duration) - absolute);
     setCountdown(showNextPrompt && !ask ? Math.max(0,seconds) : null);
-    if (guest || ask || offline || !stream?.next || error) return;
+    if (sleep.stopAtEnd || guest || ask || offline || !stream?.next || error) return;
     if (ended || (showNextPrompt && !paused && !loading && seconds <= 0)) playNextRef.current(true);
-  }, [showNextPrompt, visibleFrom, absolute, duration, creditsSeg, ask, paused, loading, guest, stream?.next, error, offline, ended, creditsDismissed]);
+  }, [sleep.stopAtEnd, showNextPrompt, visibleFrom, absolute, duration, creditsSeg, ask, paused, loading, guest, stream?.next, error, offline, ended, creditsDismissed]);
 
   // Keyboard shortcuts (desktop / iPad keyboard).
   useEffect(() => {
@@ -1153,6 +1168,7 @@ export default function RemotePlayer({
         }}
         onPlaying={() => {
           if (attached.current !== loadSeq.current) return;
+          sleep.resume();
           setLoading(false);
           setPaused(false);
           setError('');
@@ -1309,7 +1325,7 @@ export default function RemotePlayer({
           aria-hidden={menu.closing || undefined}
           data-player-menu={menu.closing ? undefined : ''}
           key={menu.shown}
-          className={`nf-pop-in ${leavingClass(menu.closing)} absolute inset-x-3 bottom-24 z-30 mx-auto max-w-xl rounded-xl border border-white/15 bg-[#181818]/95 p-4 shadow-2xl backdrop-blur max-[539px]:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] max-[539px]:max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] max-[539px]:overflow-y-auto sm:inset-x-auto sm:right-6 sm:w-[440px]`}
+          className={`nf-pop-in ${leavingClass(menu.closing)} absolute inset-x-3 bottom-24 z-30 mx-auto max-h-[calc(100dvh-7rem)] max-w-xl overflow-y-auto rounded-xl border border-white/15 bg-[#181818]/95 p-4 shadow-2xl backdrop-blur max-[539px]:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] max-[539px]:max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] max-[539px]:overflow-y-auto sm:inset-x-auto sm:right-6 sm:w-[440px]`}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
@@ -1468,7 +1484,7 @@ export default function RemotePlayer({
             </div>
           )}
 
-          {menu.shown === 'speed' && (
+          {menu.shown === 'speed' && <>
             <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
               {SPEEDS.map((s) => (
                 <button
@@ -1485,7 +1501,21 @@ export default function RemotePlayer({
                 </button>
               ))}
             </div>
-          )}
+            {!guest && <>
+              {!offline && <button type="button" role="switch" aria-checked={skipIntro}
+                onClick={() => editChoices({skipIntro: !skipIntro})}
+                className="mt-4 flex w-full items-center justify-between gap-3 border-t border-white/10 py-3 text-sm">
+                Skip intros automatically
+                <span aria-hidden className={`flex h-5 w-9 items-center rounded-full px-0.5 ${skipIntro ? 'justify-end bg-nf-red' : 'bg-white/30'}`}>
+                  <span className="size-4 rounded-full bg-white" />
+                </span>
+              </button>}
+              <div className="mt-1 border-t border-white/10 pt-3">
+                <h3 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-white/90"><Timer size={16}/> Sleep timer</h3>
+                <SleepOptions timer={sleep.timer} isEpisode={target.type==='episode'} pick={c=>{sleep.pick(c);setPanel(null);}}/>
+              </div>
+            </>}
+          </>}
 
           {menu.shown === 'chapters' && (
             <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
@@ -1523,6 +1553,9 @@ export default function RemotePlayer({
           {stream?.keepEpisodes && <KeepButton save={async () => {
             await api('/play/keep',{body:{...base,token:stream.token}});
           }} />}
+          {(sleep.timer || sleep.expired) && <button onClick={() => setPanel('speed')} className="flex shrink-0 items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 text-xs font-semibold">
+            <Timer size={16}/>{sleep.expired ? 'Sleep timer ended' : sleep.timer?.mode === 'minutes' ? 'Sleep in ' + formatClock(remaining) : 'Stop at end'}
+          </button>}
           {!offline && <WatchTogether onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={seekTo} onSwitch={onPlay} />}
         </div>
 
@@ -1624,7 +1657,7 @@ export default function RemotePlayer({
               )}
               {!guest&&!offline&&<PlayerButton responsive onClick={()=>setPanel(panel==='queue'?null:'queue')} label="Queue and playback info" title="Queue and playback info" active={panel==='queue'}><QueueIcon className="size-5 lg:size-7"/></PlayerButton>}
               <PlayerButton responsive onClick={() => setPanel(p => p === 'speed' ? null : 'speed')}
-                label="Playback speed" title={`Playback speed · ${speed}×`} active={panel === 'speed'}>
+                label="Playback speed" title={`Playback speed · ${speed}×${guest ? "" : " · Sleep timer"}`} active={panel === 'speed'}>
                 <Gauge className="size-5 lg:size-7" />
               </PlayerButton>
               {!!stream?.chapters.length && (

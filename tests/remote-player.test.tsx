@@ -441,3 +441,27 @@ it('reopens an event playlist when rewinding past the first encoded segment', as
   })));
   expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
 });
+
+it('skips the intro once, leaves recaps alone and respects the end-of-episode sleep timer over autoplay', async () => {
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async path=> path==='/play'? {
+    mode:'direct', token:'intro', url:'/ep.mp4', duration:1200, start:0,offset:0,title:'Test',
+    next:{id:2,type:'episode',label:'Two',resume:0}, chapters:[],audioTracks:[],subTracks:[],qualities:[],
+    skipIntro:true, segments:[{kind:'recap',start:2,end:30},{kind:'intro',start:35,end:80}]
+  }:{});
+  const next=vi.fn();
+  const {container}=render(<RemotePlayer who={{id:1,profile:{id:1, name:'Anna',color:'red',maturity:'all',locked:false}}}
+    target={{type:'episode',id:1,label:'Test',resume:0}} onExit={vi.fn()} onPlay={next}/>);
+  const video=container.querySelector('video')!;
+  await screen.findByTitle('Next: Two');
+  fireEvent.playing(video);
+  const move=(n:number)=>{video.currentTime=n;fireEvent.timeUpdate(video);};
+  move(6); expect(video.currentTime).toBe(6);
+  move(41); expect(video.currentTime).toBe(80);
+  move(41); expect(video.currentTime).toBe(41);
+  fireEvent.click(screen.getByRole('button',{name:'Playback speed'}));
+  fireEvent.click(screen.getByRole('button',{name:'End of episode'}));
+  expect(screen.getByText('Stop at end')).toBeTruthy();
+  move(1199);fireEvent.ended(video);
+  expect(next).not.toHaveBeenCalled();
+});

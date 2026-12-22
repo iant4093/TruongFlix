@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Lock, Pencil, Plus } from 'lucide-react';
+import { BarChart3, History, Lock, Pencil, Plus } from 'lucide-react';
 import { api, qs } from './api';
 import type { RemoteProfile } from './types';
 import type { Profile } from '../types/media';
@@ -14,7 +14,8 @@ import { useBackToClose } from './backStack';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
 
-export default function Profiles({ onPick, onAuthError, current, close }: {
+export default function Profiles({ onPick, onAuthError, current, close, activity }: {
+  activity?: (kind:'history'|'wrapped')=>void;
   onPick: (w: Who) => void; onAuthError: (e: unknown) => void; current?: number; close?: () => void;
 }) {
   const [profiles, setProfiles] = useState<RemoteProfile[]>();
@@ -35,7 +36,7 @@ export default function Profiles({ onPick, onAuthError, current, close }: {
     else if (prompt) { ask(undefined); enter(''); }
     else close?.();
   };
-  useBackToClose(!!close, leave);
+  const dismiss = useBackToClose(!!close, leave);
   useBackToClose(!!prompt || !!admin, leave);
   useBackToClose(!!editing, leave);
   useEffect(() => {
@@ -121,6 +122,10 @@ export default function Profiles({ onPick, onAuthError, current, close }: {
           {p.id === current && <span className="text-xs text-white/65">Watching now</span>}
         </button>)}
       </div>
+      {activity && current != null && <div className="flex flex-wrap justify-center gap-3">
+        <button className="nf-btn-ghost" onClick={()=>dismiss(()=>activity('history'))}><History size={18}/> Viewing activity</button>
+        <button className="nf-btn-ghost" onClick={()=>dismiss(()=>activity('wrapped'))}><BarChart3 size={18}/> TruongFlix Wrapped</button>
+      </div>}
       {owner?.locked ? <button className="nf-btn-info" onClick={() => ask({ viewer: owner, manage: true })}>Manage Profiles</button> :
         owner && <p className="text-center text-sm text-white/65">To add a viewer, choose Manage Profiles → Add Profile on your server computer and set your admin PIN.</p>}
       {!profiles && (error ? <button className="nf-btn-ghost" onClick={() => { fail(''); refresh(n => n + 1); }}>Try again</button> : <p>Loading profiles…</p>)}

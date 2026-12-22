@@ -1,3 +1,4 @@
+import { editChoices, useProfileChoices } from '../../lib/profileStore';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw } from 'lucide-react';
 import type { EngineStatus } from '../../types/media';
@@ -12,6 +13,7 @@ import { NumberField, INPUT, Advanced, Block, BTN, Group, Page, Row, StatusText,
 import Spinner from '../common/Spinner';
 
 export default function PlaybackPage() {
+  const skipIntro = useProfileChoices(s=>s.choices.skipIntro);
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const [status, setStatus] = useState<EngineStatus | null>(null);
@@ -56,8 +58,8 @@ export default function PlaybackPage() {
         <ToggleRow
           label="Skip intros automatically"
           description="Recaps still show a button."
-          checked={settings.skip_intro_auto}
-          onChange={(v) => void updateSettings({ skip_intro_auto: v })}
+          checked={skipIntro ?? settings.skip_intro_auto}
+          onChange={(v) => { editChoices({skipIntro:v}); void updateSettings({ skip_intro_auto: v }); }}
         />
 
         <Row label="Ask “Are you still watching?”" description="Pauses after several episodes play in a row without a key press, click or media button.">

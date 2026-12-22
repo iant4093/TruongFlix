@@ -198,6 +198,7 @@ export interface RemoteQualities {
 }
 
 export interface RemoteStream {
+  skipIntro?: boolean;
   trackScope?: string;
   speed?: number;
   details?: Record<string,string>;

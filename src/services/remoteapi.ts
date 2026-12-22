@@ -834,6 +834,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     url: url.path,
     offset: url.offset,
     duration,
+    skipIntro: prefs.skipIntro ?? settings.skip_intro_auto,
     trackScope: extra ? undefined : trackScope, speed: prefs.speed,
     keepEpisodes, askAfter: settings.still_watching_after,
     mode: plan.format === 'direct' ? 'direct' : 'hls',
@@ -1432,6 +1433,24 @@ export async function route(caller: Caller, method: string, path: string, query:
         : null,
     ]);
     return { ...scores, imdb: imdb?.score?.rating ?? null, imdbId: imdb?.id };
+  }
+  if (method === 'GET' && (path === '/activity' || path === '/wrapped')) {
+    const viewer = p(403);
+    rateLimit(caller, 'activity', 60, 60000);
+    const { activity } = await import('./activity');
+    const result = await activity(viewer,query,path === '/wrapped',()=>libraryFor(viewer),()=>db.listWatchLog(viewer.id));
+    if (!samePermissions(viewer,p(403))) throw new ApiError(403, PROFILE_LOCKED);
+    return result;
+  }
+  if (method === 'POST' && path === '/activity/hide') {
+    const viewer = p(403);
+    rateLimit(caller,'activity-hide',60,60000);
+    const {type,id,day} = body;
+    if ((type !== 'episode' && type !== 'movie') || !Number.isSafeInteger(id) || Number(id) <= 0 ||
+      typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new ApiError(400,'Invalid viewing activity');
+    await db.deleteWatchLogEntry(type, Number(id), day, viewer.id);
+    (await import('../hooks/useDiscovery')).invalidateDiscovery(viewer);
+    return {ok:true};
   }
   if (path === '/sync' && (method === 'GET' || method === 'POST')) {
     const auth = () => p(403);

@@ -11,6 +11,7 @@ export type ProfileChoices = Partial<
   Record<`${Section}Mode`, Mode> &
     Record<`${Section}Rule`, Rule> & {
       speed: number;
+    skipIntro: boolean;
       playQuality: Quality;
       downloadQuality: Quality;
       subStyle: RemoteSubStyle;
@@ -84,6 +85,9 @@ export function checkChanges(input: unknown, admin: boolean): ProfilePatch {
   const changes = input as ProfilePatch;
   for (const [key, value] of Object.entries(changes)) {
     switch (key) {
+      case 'skipIntro':
+        check(typeof value === 'boolean');
+        break;
       case 'speed':
         check(playbackSpeeds.includes(value as number));
         break;

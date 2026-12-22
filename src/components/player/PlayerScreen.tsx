@@ -1,5 +1,6 @@
 import { playbackSpeeds as SPEEDS } from '../../lib/profileSync';
-import { editChoices } from '../../lib/profileStore';
+import { SleepOptions, useCountdown } from './SleepOptions';
+import { editChoices, useProfileChoices } from '../../lib/profileStore';
 import {QueueContents} from '../library/Queue';
 import {ListVideo as QueueIcon} from 'lucide-react';
 import {playbackDetails} from '../../services/mediainfo';
@@ -741,53 +742,14 @@ function SpeedPanel({ speed }: { speed: number }) {
   );
 }
 
-const SLEEP_CHOICES = [15, 30, 45, 60, 90];
-
 function SleepPanel({ isEpisode, onPick }: { isEpisode: boolean; onPick: () => void }) {
   const timer = useLibraryStore((s) => s.sleepTimer);
-  const remaining = useCountdown(timer?.mode === 'minutes' ? timer.endsAt : null);
-  const pick = (c: number | 'episode' | null) => {
-    setSleepTimer(c);
-    onPick();
-  };
-  const chip = (on: boolean) =>
-    `rounded-full border px-4 py-2 text-sm font-semibold transition-colors ${on ? 'border-white bg-white text-black' : 'border-white/30 text-white hover:border-white'}`;
   return (
     <div className="w-[min(520px,90vw)] rounded-md bg-nf-panel/95 p-6 shadow-2xl backdrop-blur">
       <h3 className="text-2xl font-bold">Sleep timer</h3>
-      <p className="mb-5 mt-1 text-sm text-nf-dim">
-        {timer?.mode === 'minutes'
-          ? `Pausing in ${formatClock(remaining)}. The sound fades out first.`
-          : timer?.mode === 'episode'
-            ? `Stopping when this ${isEpisode ? 'episode' : 'movie'} ends.`
-            : 'Fade out and pause after a while, or stop at the end.'}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={() => pick(null)} className={chip(!timer)}>
-          Off
-        </button>
-        {SLEEP_CHOICES.map((m) => (
-          <button key={m} type="button" onClick={() => pick(m)} className={chip(timer?.mode === 'minutes' && timer.minutes === m)}>
-            {m} min
-          </button>
-        ))}
-        <button type="button" onClick={() => pick('episode')} className={chip(timer?.mode === 'episode')}>
-          End of {isEpisode ? 'episode' : 'movie'}
-        </button>
-      </div>
+      <SleepOptions timer={timer} isEpisode={isEpisode} pick={(choice) => { setSleepTimer(choice); onPick(); }} />
     </div>
   );
-}
-
-/** Seconds left until `endsAt` (updates every second). */
-function useCountdown(endsAt: number | null) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (endsAt == null) return;
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [endsAt]);
-  return endsAt == null ? 0 : Math.max(0, (endsAt - now) / 1000);
 }
 
 /** "Are you still watching?" / "Sleep timer ended" over the paused video. */
@@ -991,7 +953,8 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const state = useLibraryStore((s) => s.playerState);
   const tracks = useLibraryStore((s) => s.playerTracks);
   const vlcPath = useLibraryStore((s) => s.settings.vlc_executable_path);
-  const autoSkip = useLibraryStore((s) => s.settings.skip_intro_auto);
+  const autoSkipDefault = useLibraryStore((s) => s.settings.skip_intro_auto);
+  const autoSkip = useProfileChoices(s => s.choices.skipIntro) ?? autoSkipDefault;
   const liveChapters = useLibraryStore((s) => s.playerChapters);
   const toast = useLibraryStore((s) => s.toast);
   const prompt = useLibraryStore((s) => s.playerPrompt);

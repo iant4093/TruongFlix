@@ -6,7 +6,7 @@ import RemoteVerification from './RemoteVerification';
 import { useRemoteFollowing } from './following';
 import { ListSections } from '../components/common/Following';
 import RemoteCatalog from './RemoteCatalog';
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
 import { nativeTv, useTvHomeBack } from './nativeTv';
@@ -73,6 +73,7 @@ function MusicPill() {
   );
 }
 
+const RemoteActivity = lazy(()=>import('./RemoteActivity'));
 const OFFLINE_PROFILE = 'tf-offline-profile';
 const offlineEntry = location.pathname === '/offline';
 function offlineProfile(): Who | null {
@@ -414,6 +415,7 @@ function Browse({
 }) {
   const libraryClient = useMemo(() => browserLibrary(who), [who]);
   const [switching, switcher] = useState(false);
+  const [activity, showActivity] = useState<'history'|'wrapped'>();
   const [lib, setLib] = useState<RemoteLibrary | null>(null);
   const [retry, refreshLibrary] = useState(0);
   const [error, setError] = useState('');
@@ -613,7 +615,8 @@ function Browse({
           <ProfileAvatar color={who.profile.color} maturity={who.profile.maturity} size={30} />
         </button>
       </Navigation>
-      {switching && <Profiles current={who.id} onAuthError={onAuthError} onPick={w => { switcher(false); switchProfile(w); }} close={() => switcher(false)} />}
+      {activity && <Suspense fallback={null}><RemoteActivity who={who} kind={activity} onAuthError={onAuthError} close={()=>showActivity(undefined)} open={open} /></Suspense>}
+      {switching && <Profiles activity={showActivity} current={who.id} onAuthError={onAuthError} onPick={w => { switcher(false); switchProfile(w); }} close={() => switcher(false)} />}
       <main className="tf-browser-main">
       <div key={page + homeRevision} className="tf-section">
       {query != null && tab !== 'listen' && (

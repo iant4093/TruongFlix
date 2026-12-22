@@ -31,8 +31,8 @@ async function read(id: number, since = ''): Promise<Row> {
 
 export async function playbackChoices(profile: Profile) {
   const { data } = await read(profile.id);
-  const { languages, subStyle, speed, playQuality } = JSON.parse(data) as ProfilePatch;
-  return { languages, subStyle, speed, playQuality };
+  const { languages, subStyle, speed, playQuality, skipIntro } = JSON.parse(data) as ProfilePatch;
+  return { languages, subStyle, speed, playQuality, skipIntro };
 }
 
 export function profileSync(authorize: () => Profile, client: Pick<LibraryClient, 'queue'>): SyncClient {
