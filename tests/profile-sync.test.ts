@@ -1,10 +1,14 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { renderHook } from '@testing-library/react';
 import Database from '@tauri-apps/plugin-sql';
+import { ApiError } from '../src/lib/apiError';
+import { queueKey } from '../src/lib/library';
 import { getDb } from '../src/services/db';
 import { playbackChoices, profileSync } from '../src/services/profileSync';
+import { useRemoteSync } from '../src/remote/profileSync';
 import { connectProfile, currentChoices, editChoices } from '../src/lib/profileStore';
-import { checkChanges, chooseLanguage, type SyncReply } from '../src/lib/profileSync';
-import { appendQueue, useVideoQueue } from '../src/lib/videoQueue';
+import { checkChanges, chooseLanguage, type SyncClient, type SyncReply } from '../src/lib/profileSync';
+import { appendQueue, replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import type { Profile } from '../src/types/media';
 import { memoryDb } from './sqlite';
 
@@ -13,6 +17,12 @@ const db = memoryDb();
 const me = { id: 1, role: 'admin', maturity: 'all' } as Profile;
 const kid = { id: 2, role: 'user', maturity: 'kids' } as Profile;
 const track = { id: 6, type: 'movie' as const, label: 'Moon', resume: 0 };
+const episode = { ...track, type: 'episode' as const };
+const film = { ...track, id: 7 };
+const device = () =>
+  profileSync(() => me, {
+    queue: async ({ keys }) => keys.map((k) => [track, episode, film].find((t) => queueKey(t) === k)!),
+  });
 beforeAll(async () => {
   vi.mocked(Database.load).mockResolvedValue(db as never);
   await (
@@ -57,6 +67,133 @@ it('rejects a stale queue edit while allowing unrelated changes from another cli
   expect(current?.queue).toEqual([track]);
   await expect(sync({ expectedQueueRevision: first?.queueRevision, changes: { queue: [] } })).rejects.toThrow('queue changed');
   expect((await sync({}))?.queueRevision).toEqual(current?.queueRevision);
+});
+
+it.each(['desktop', 'web'])('preserves simultaneous additions and newer preferences from %s', async (platform) => {
+  const other = device();
+  const sync = device();
+  await other({ changes: { queue: [queueKey(track)], speed: 1 } });
+  if (platform === 'web') {
+    vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+      const request = init.body
+        ? JSON.parse(String(init.body))
+        : Object.fromEntries(new URL(path, 'http://localhost').searchParams);
+      try {
+        return Response.json(await sync(request));
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
+        return Response.json({ error: error.message }, { status: error.status });
+      }
+    });
+  }
+  const close = platform === 'web' ? renderHook(() => useRemoteSync(me)).unmount : connectProfile(me.id, sync);
+  try {
+    await vi.waitFor(() => expect(useVideoQueue.getState().tracks).toEqual([track]));
+    await other({ changes: { queue: [track, episode].map(queueKey) } });
+    appendQueue(me.id, [film]);
+    editChoices({ speed: 1.75 });
+    await vi.waitFor(async () =>
+      expect(await other({})).toMatchObject({ queue: [track, episode, film], choices: { speed: 1.75 } })
+    );
+    expect(useVideoQueue.getState().tracks).toEqual([track, episode, film]);
+  } finally {
+    close();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('merges additions during hydration and removes only the played title during a poll', async () => {
+  const other = device();
+  await other({ changes: { queue: [queueKey(track)] } });
+  const close = connectProfile(me.id, device());
+  try {
+    appendQueue(me.id, [episode]);
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([track, episode]));
+    await other({ changes: { queue: [film, episode, track].map(queueKey) } });
+    window.dispatchEvent(new Event('focus'));
+    replaceQueue(me.id, [episode]);
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([film, episode]));
+    expect(useVideoQueue.getState().tracks).toEqual([film, episode]);
+  } finally {
+    close();
+  }
+});
+
+it('reads the queue before retrying Play next after opening offline and deduplicates simultaneous adds', async () => {
+  const other = device();
+  const send = vi.fn<SyncClient>(device()).mockRejectedValueOnce(Error('Offline'));
+  await other({ changes: { queue: [queueKey(track)], speed: 1 } });
+  const close = connectProfile(me.id, send);
+  try {
+    await Promise.resolve();
+    appendQueue(me.id, [episode], true);
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([episode, track]));
+    expect(send.mock.calls[1][0].changes).toBeUndefined();
+    const remote = await other({ changes: { queue: [episode, track, film].map(queueKey), speed: 1.25 } });
+    appendQueue(me.id, [film]);
+    await vi.waitFor(() => expect(currentChoices().speed).toBe(1.25));
+    expect((await other({}))?.queueRevision).toBe(remote?.queueRevision);
+    expect(useVideoQueue.getState().tracks).toEqual([episode, track, film]);
+  } finally {
+    close();
+  }
+});
+
+it('applies rapid local reorders relative to the write still in flight', async () => {
+  const other = device();
+  await other({ changes: { queue: [queueKey(track)] } });
+  const close = connectProfile(me.id, device());
+  try {
+    await vi.waitFor(() => expect(useVideoQueue.getState().tracks).toEqual([track]));
+    appendQueue(me.id, [episode, film]);
+    replaceQueue(me.id, [episode, track, film]);
+    replaceQueue(me.id, [episode, film, track]);
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([episode, film, track]));
+    expect(useVideoQueue.getState().conflict).toBeFalsy();
+  } finally {
+    close();
+  }
+});
+
+it('bounds immediate retries and resumes on the next poll after repeated contention', async () => {
+  let writes = 0;
+  const sync = device();
+  await sync({ changes: { queue: [queueKey(track)] } });
+  const close = connectProfile(me.id, async (request) => {
+    if (request.changes?.queue && ++writes < 3) throw new ApiError(409, 'Queue changed');
+    return sync(request);
+  });
+  try {
+    await vi.waitFor(() => expect(useVideoQueue.getState().tracks).toEqual([track]));
+    appendQueue(me.id, [episode]);
+    await vi.waitFor(() => expect(writes).toBe(2));
+    expect((await sync({}))?.queue).toEqual([track]);
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(async () => expect((await sync({}))?.queue).toEqual([track, episode]));
+    expect(writes).toBe(3);
+  } finally {
+    close();
+  }
+});
+
+it('keeps a concurrent reorder, reports the conflict and lets the viewer retry against the refreshed order', async () => {
+  const other = device();
+  await other({ changes: { queue: [track, episode, film].map(queueKey) } });
+  const close = connectProfile(me.id, device());
+  try {
+    await vi.waitFor(() => expect(useVideoQueue.getState().tracks).toEqual([track, episode, film]));
+    const remote = await other({ changes: { queue: [episode, track, film].map(queueKey) } });
+    replaceQueue(me.id, [track, film, episode]);
+    editChoices({ speed: 2 });
+    await vi.waitFor(() => expect(useVideoQueue.getState().conflict).toBe(true));
+    expect(useVideoQueue.getState().tracks).toEqual(remote?.queue);
+    expect(await other({})).toMatchObject({ queueRevision: remote?.queueRevision, choices: { speed: 2 } });
+    replaceQueue(me.id, [film, episode, track]);
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([film, episode, track]));
+    expect(useVideoQueue.getState().conflict).toBeFalsy();
+  } finally {
+    close();
+  }
 });
 
 it('validates preferences and discards unauthorized late reads', async () => {

@@ -3,7 +3,7 @@ import { useVideoQueue, replaceQueue, id } from '../../lib/videoQueue';
 import Order from './Order';
 
 export function QueueContents({ details }: { details?: Record<string, string> }) {
-  const { owner, tracks } = useVideoQueue();
+  const { owner, tracks, conflict } = useVideoQueue();
   const byId = new Map(tracks.map((t) => [id(t), t]));
   return (
     <div className="text-left text-sm">
@@ -27,6 +27,11 @@ export function QueueContents({ details }: { details?: Record<string, string> })
           </button>
         )}
       </div>
+      {conflict && (
+        <p role="status" className="py-2 text-white/70">
+          The queue changed on another device. Check the new order and try your change again.
+        </p>
+      )}
       {!tracks.length && (
         <p className="py-3 text-white/60">Choose Play next or Add to queue from a title or episode menu.</p>
       )}

@@ -1,4 +1,5 @@
 import { checkChanges, mergeChoices, type ProfilePatch, type SyncClient } from '../lib/profileSync';
+import { ApiError } from '../lib/apiError';
 import type { LibraryClient } from '../lib/library';
 import type { Profile } from '../types/media';
 import { getDb } from './db';
@@ -71,7 +72,7 @@ export function profileSync(authorize: () => Profile, client: Pick<LibraryClient
             expectedQueueRevision != null &&
             expectedQueueRevision !== epoch + '.' + prev.queue_revision
           )
-            throw Error('The queue changed on another device. Refresh and try again.');
+            throw new ApiError(409, 'The queue changed on another device. Refresh and try again.');
           const next = mergeChoices(JSON.parse(prev.data) as ProfilePatch, patch);
           const revision = stamp();
           const qRev = patch.queue ? revision : prev.queue_revision;

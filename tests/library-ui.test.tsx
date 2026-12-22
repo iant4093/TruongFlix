@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import LibraryBrowser from '../src/components/library/Browser';
 import { LibraryProvider } from '../src/components/library/Provider';
+import { QueueContents } from '../src/components/library/Queue';
+import { replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import { shelfPlan } from '../src/components/library/Shelves';
 import { groupsFor } from '../src/components/library/Collections';
 import { consumeBack } from '../src/remote/backStack';
@@ -14,10 +16,25 @@ const b = buildMovieItem([{ ...movie, id: 2, title: 'Another', tmdb_id: 91, watc
 const prefs = { ...empty, revision: 'one' };
 afterEach(() => {
   cleanup();
+  useVideoQueue.setState({ tracks: [] }, true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
   sessionStorage.clear();
+});
+
+it('announces queue conflicts and keeps focus on the move button when retrying', () => {
+  const first = { id: 1, type: 'movie' as const, label: 'Moon', resume: 0 };
+  const second = { ...first, type: 'episode' as const, label: 'Pilot' };
+  replaceQueue(1, [first, second], { conflict: true });
+  render(<QueueContents />);
+  expect(screen.getByRole('status').textContent).toContain('another device');
+  const move = screen.getAllByRole('button', { name: 'Move down' })[0];
+  move.focus();
+  fireEvent.click(move);
+  expect(useVideoQueue.getState().tracks).toEqual([second, first]);
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(document.activeElement).toBe(move);
 });
 
 it('uses viewer filters for pinned smart collections and retains a customized genre order', () => {

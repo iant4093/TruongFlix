@@ -8,9 +8,9 @@ export function useRemoteSync(who?: { id: number; key?: string } | null) {
     key = who?.key;
   const client = useMemo<SyncClient>(
     () =>
-      ({ since, queueRevision, changes }) =>
+      ({ since, queueRevision, expectedQueueRevision, changes }) =>
         changes
-          ? api('/sync', { body: { profile, key, queueRevision, changes }, timeout: 12000 })
+          ? api('/sync', { body: { profile, key, queueRevision, expectedQueueRevision, changes }, timeout: 12000 })
           : api('/sync' + qs({ profile, key, since, queueRevision }), { timeout: 12000 }),
     [profile, key]
   );
