@@ -1,4 +1,5 @@
 import { createSelectHold } from '../../lib/cardPress';
+import ControllerKeyboard from './ControllerKeyboard';
 import { IS_MAC } from '../../lib/platform';
 import { useEffect } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -17,6 +18,7 @@ import {
   navigableIn,
   noteFocus,
   scopeRoot,
+  stepHorizontalInput,
   type Direction,
 } from '../../lib/spatialNav';
 
@@ -43,6 +45,9 @@ export function sendKey(key: string, target: EventTarget = document.activeElemen
   const event = new KeyboardEvent('keydown', { key, code: CODES[key] ?? key, bubbles: true, cancelable: true, composed: true });
   target.dispatchEvent(event);
   target.dispatchEvent(new KeyboardEvent('keyup', { key, code: CODES[key] ?? key, bubbles: true, cancelable: true, composed: true }));
+  if (!event.defaultPrevented && target instanceof Element && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+    stepHorizontalInput(target, key === 'ArrowRight' ? 1 : -1);
+  }
   return event.defaultPrevented;
 }
 
@@ -173,8 +178,13 @@ function handlePlayerPad(action: PadAction) {
 function handlePad(action: PadAction) {
   useTvMode.setState({ keyboard: true, controller: true });
   engageAuto();
-  if (playerOpen() && !playerMenu() && (!playerControl() || action === 'start')
-    && !playerRoot()?.querySelector('[role="dialog"]')) {
+  if (
+    playerOpen() &&
+    !document.activeElement?.closest('[data-tv-keyboard]') &&
+    !playerMenu() &&
+    (!playerControl() || action === 'start') &&
+    !playerRoot()?.querySelector('[role="dialog"]')
+  ) {
     handlePlayerPad(action);
     return;
   }
@@ -209,7 +219,16 @@ export default function TvNavigation() {
 
   useEffect(() => {
     const unsubscribe = bindTvClasses();
-    configureSpatialNav({ scope: () => playerMenu() ?? playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ?? playerRoot() ?? topDialogRoot() ?? document.querySelector<HTMLElement>('[data-now-playing]'), closeHover: closeHovers });
+    configureSpatialNav({
+      scope: () =>
+        document.querySelector<HTMLElement>('[data-tv-keyboard] [role="dialog"]') ??
+        playerMenu() ??
+        playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ??
+        playerRoot() ??
+        topDialogRoot() ??
+        document.querySelector<HTMLElement>('[data-now-playing]'),
+      closeHover: closeHovers,
+    });
     return () => {
       unsubscribe();
       root().classList.remove('tv-cursor-hidden');
@@ -407,7 +426,7 @@ export default function TvNavigation() {
     };
   }, [setting]);
 
-  return null;
+  return <ControllerKeyboard />;
 }
 
 let controllerAnnounced = false;

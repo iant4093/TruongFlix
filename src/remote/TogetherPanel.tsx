@@ -131,6 +131,7 @@ export function TogetherPanel({
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
               placeholder="Party code"
+              data-tv-code="6"
               aria-label="Party code"
               autoCapitalize="characters"
               autoComplete="off"

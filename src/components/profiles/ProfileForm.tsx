@@ -200,6 +200,7 @@ export default function ProfileForm({ profiles, profile, onDone, onDirty, submit
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                 inputMode="numeric"
+                maxLength={4}
                 placeholder={keepPin ? 'New PIN' : '4-digit PIN'}
                 className="w-36 rounded-lg border border-white/25 focus:border-white bg-nf-cardHover px-3 py-1.5 tracking-[0.4em] text-white outline-none placeholder:tracking-normal placeholder:text-white/50"
               />

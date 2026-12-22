@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { nativeTv, prepareTvWindow } from './nativeTv';
+import ControllerKeyboard from '../components/common/ControllerKeyboard';
+import { nativeTv, prepareTvWindow, vegaTv } from './nativeTv';
 import { installArrowNavigation } from './arrowNavigation';
 import RemoteApp from './RemoteApp';
 import { startUpdateCheck } from './updateCheck';
@@ -15,6 +16,7 @@ void ready.then(() =>
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <RemoteApp/>
+      {(!nativeTv || vegaTv) && <ControllerKeyboard web nativeInput={vegaTv} />}
     </React.StrictMode>,
   ),
 );

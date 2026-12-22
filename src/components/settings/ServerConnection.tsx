@@ -1,58 +1,9 @@
 import { useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Delete, Keyboard, Loader2, Monitor } from 'lucide-react';
+import { Keyboard, Loader2, Monitor } from 'lucide-react';
 import { connectServer, forgetServer, savedServer, setServerLaunch } from '../../services/serverClient';
 import { errorMessage } from '../../lib/errors';
-import Dialog from '../common/Dialog';
+import { TextKeyboard } from '../common/ControllerKeyboard';
 import { BTN, BTN_PRIMARY, INPUT, Switch } from './ui';
-
-function AddressKeys({ address, set, close }: { address: string; set: (value: string) => void; close: () => void }) {
-  const first = useRef<HTMLButtonElement>(null);
-  const [value, type] = useState(address);
-  // Both setup and Settings have scrolling panels that can clip a fixed dialog.
-  return createPortal(
-    <Dialog title="Server address" priority={165} onClose={close} initialFocus={first}>
-      <output aria-live="polite" className="mb-4 block truncate rounded-md bg-black/40 p-3 font-mono text-lg">
-        {value || 'Enter an address'}
-      </output>
-      <div className="grid grid-cols-10 gap-1.5">
-        {Array.from('1234567890qwertyuiopasdfghjkl.zxcvbnm-:/').map((key, i) => (
-          <button
-            type="button"
-            ref={i === 0 ? first : undefined}
-            key={key}
-            className="h-10 rounded-md bg-white/10 text-lg hover:bg-white/20 focus:bg-white focus:text-black"
-            onClick={() => type((v) => (v + key).slice(0, 255))}
-          >
-            {key}
-          </button>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <button type="button" className={BTN} onClick={() => type('')}>
-          Clear
-        </button>
-        <button type="button" aria-label="Backspace" className={BTN} onClick={() => type((v) => v.slice(0, -1))}>
-          <Delete size={17} />
-        </button>
-        <button type="button" className={BTN} onClick={() => type((v) => 'https://' + v.replace(/^https?:\/\//, ''))}>
-          https://
-        </button>
-        <button
-          type="button"
-          className={BTN_PRIMARY + ' ml-auto'}
-          onClick={() => {
-            set(value);
-            close();
-          }}
-        >
-          Done
-        </button>
-      </div>
-    </Dialog>,
-    document.body
-  );
-}
 
 export default function ServerConnection() {
   const [saved, remember] = useState(savedServer);
@@ -155,9 +106,12 @@ export default function ServerConnection() {
         </div>
       </div>
       {keyboard && (
-        <AddressKeys
-          address={address}
-          set={(value) => {
+        <TextKeyboard
+          title="Server address"
+          address
+          limit={1024}
+          initial={address}
+          done={(value) => {
             setAddress(value);
             setError('');
             requestAnimationFrame(() => connect.current?.focus());

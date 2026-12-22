@@ -542,6 +542,27 @@ export function ensureVisible(el: HTMLElement) {
   }
 }
 
+/** Gamepad arrows do not get the browser's caret movement or slider default action. */
+export function stepHorizontalInput(active: Element | null, delta: -1 | 1) {
+  if (active instanceof HTMLInputElement && active.type === 'range') stepRange(active, delta);
+  else if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+    active.selectionStart != null && active.selectionEnd != null) {
+    const edge = delta < 0 ? active.selectionStart : active.selectionEnd;
+    const caret = active.selectionStart === active.selectionEnd ? Math.max(0, edge + delta) : edge;
+    active.setSelectionRange(caret, caret);
+  }
+}
+
+function stepRange(input: HTMLInputElement, delta: number) {
+  const before = input.value;
+  if (input.hasAttribute('data-tv-seek')) input.valueAsNumber += delta * 10;
+  else if (input.step === 'any') input.valueAsNumber += delta * ((Number(input.max || 100) - Number(input.min)) / 20);
+  else input.stepUp(delta);
+  if (input.value === before) return;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 /** Should an arrow key on this element move focus, or does the element need it (text caret, sliders…)? */
 export function arrowLeavesElement(el: Element | null, dir: Direction): boolean {
   if (!(el instanceof HTMLElement)) return true;

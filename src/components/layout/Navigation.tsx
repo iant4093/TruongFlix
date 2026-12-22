@@ -147,7 +147,8 @@ export default function Navigation({ search, setSearch, returnHome, status, chil
                   onChange={(e) => setSearch(e.target.value)}
                   aria-label="Search titles and library"
                   onBlur={(e) => {
-                    if (!search && e.relatedTarget !== searchButtonRef.current) setSearchOpen(false);
+                    if (!search && e.relatedTarget !== searchButtonRef.current &&
+                      !(e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-tv-keyboard]'))) setSearchOpen(false);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') {

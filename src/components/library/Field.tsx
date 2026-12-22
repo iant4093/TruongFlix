@@ -21,13 +21,14 @@ export default function Field({ value, change, ...props }: Props) {
     <>
       <input
         {...props}
+        data-tv-own-keys=""
         value={value}
         onChange={(e) => change(e.target.value)}
         onKeyDown={(e) => {
           if (
             e.key !== 'Enter' ||
             e.nativeEvent.isComposing ||
-            (e.nativeEvent.isTrusted && !useTvMode.getState().keyboard)
+            (e.nativeEvent.isTrusted && (!useTvMode.getState().keyboard || document.documentElement.classList.contains('tf-native-tv')))
           )
             return;
           e.preventDefault();

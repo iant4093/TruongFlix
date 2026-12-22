@@ -36,7 +36,8 @@ export function BrowseSearch({ value, onChange, placeholder, ariaLabel }: {
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
   };
   return open ? <div className="flex h-10 w-64 max-w-full items-center gap-2 rounded-md border border-white/25 bg-black/30 px-3 focus-within:border-white/60"
-    onBlur={e => { if (!value && !e.currentTarget.contains(e.relatedTarget)) setExpanded(false); }}>
+    onBlur={e => { if (!value && !e.currentTarget.contains(e.relatedTarget) &&
+      !(e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-tv-keyboard]'))) setExpanded(false); }}>
     <Search className="h-4 w-4 shrink-0 text-white/60" aria-hidden />
     <input ref={input} aria-label={ariaLabel} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } }}

@@ -1,4 +1,4 @@
-import { ensureVisible, initialTarget, isActivatable, navigableIn, scopeRoot } from '../lib/spatialNav';
+import { ensureVisible, initialTarget, isActivatable, navigableIn, scopeRoot, stepHorizontalInput } from '../lib/spatialNav';
 import * as music from '../music/player';
 import { directions, type TvAction } from './tvInput';
 
@@ -13,16 +13,6 @@ function send(key: string, target: Element = document.activeElement ?? document.
   const free = target.dispatchEvent(event);
   target.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true, composed: true }));
   return free;
-}
-
-function stepRange(input: HTMLInputElement, delta: number) {
-  const before = input.value;
-  if (input.hasAttribute('data-tv-seek')) input.valueAsNumber += delta * 10;
-  else if (input.step === 'any') input.valueAsNumber += delta * ((Number(input.max || 100) - Number(input.min)) / 20);
-  else input.stepUp(delta);
-  if (input.value === before) return;
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function moveTab(root: HTMLElement, step: number) {
@@ -74,14 +64,7 @@ export function runTvAction(action: TvAction) {
   if (action in directions) {
     const key = directions[action as keyof typeof directions];
     if (!send(key) || (action !== 'left' && action !== 'right')) return;
-    const delta = action === 'right' ? 1 : -1;
-    if (active instanceof HTMLInputElement && active.type === 'range') stepRange(active, delta);
-    else if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
-      active.selectionStart != null && active.selectionEnd != null) {
-      const edge = delta < 0 ? active.selectionStart : active.selectionEnd;
-      const caret = active.selectionStart === active.selectionEnd ? Math.max(0, edge + delta) : edge;
-      active.setSelectionRange(caret, caret);
-    }
+    stepHorizontalInput(active, action === 'right' ? 1 : -1);
     return;
   }
   switch (action) {

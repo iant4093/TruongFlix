@@ -369,12 +369,52 @@ test(
     await focused(vega, 'Mute');
     await pad(15, 15, 15, 15);
     await focused(vega, 'Quality');
+    await btn(vega, 'Watch together').click();
+    const partyCode = vega.getByRole('textbox', { name: 'Party code' });
+    await partyCode.focus();
+    await pad(0);
+    await focused(vega, '1');
+    const codeKeys = vega.locator('[data-tv-keyboard] button');
+    assert.equal(await codeKeys.filter({ hasText: /^[A-Z0-9]$/ }).count(), 36);
+    assert.equal(await codeKeys.filter({ hasText: /Space|#\+=/ }).count(), 0);
+    await pad(13, 13, 13);
+    await focused(vega, 'Z');
+    await pad(0, 1);
+    await focused(vega, 'Party code');
+    assert.equal(await partyCode.inputValue(), '');
+    await pad(1);
+    await partyCode.waitFor({ state: 'hidden' });
     await pad(1);
     await detail.getByRole('button', { name: 'Resume', exact: true }).waitFor();
     await pad(1);
     await detail.waitFor({ state: 'hidden' });
     await vega.waitForFunction(() => document.activeElement?.dataset.itemKey);
     assert.deepEqual(await originCard(), card);
+    // A controller can type a search without a system keyboard. Moving focus
+    // to the keys must not collapse the empty search field.
+    await pad(3);
+    const search = vega.locator('#library-search input');
+    await focused(vega, 'Search titles and library');
+    // Vega sends a real Enter after its own keyboard closes.
+    await vega.keyboard.press('Enter');
+    await focused(vega, 'Search titles and library');
+    assert.equal(await vega.locator('[data-tv-keyboard]').count(), 0);
+    await delay(150); // A new press after the 110 ms key/gamepad echo filter.
+    await pad(0);
+    await focused(vega, '1');
+    await pad(13, 13, 0, 12, 15, 15, 15, 0, 0);
+    assert.equal(await vega.locator('[data-tv-keyboard] output').textContent(), 'arr');
+    await pad(15, 15, 15, 15, 15, 15, 13, 13, 13);
+    await focused(vega, 'Done');
+    await pad(0);
+    await focused(vega, 'Search titles and library');
+    assert.equal(await search.inputValue(), 'arr');
+    await vega.getByText('Arrival', { exact: true }).first().waitFor();
+    await pad(0);
+    await focused(vega, '1');
+    await pad(0, 1);
+    await focused(vega, 'Search titles and library');
+    assert.equal(await search.inputValue(), 'arr');
     await btn(p, 'Back').click();
     await btn(p, 'Done').click();
     await btn(p, 'Family Watching now').click();

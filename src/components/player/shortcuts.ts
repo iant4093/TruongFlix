@@ -1,6 +1,7 @@
 /** Let focused controls handle their own keyboard input before player shortcuts. */
 export function isPlayerShortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (event.target instanceof Element && event.target.closest('[data-tv-keyboard]')) return false;
   if (event.key === 'Escape') return true;
   const target = event.target;
   if (!(target instanceof Element)) return true;
