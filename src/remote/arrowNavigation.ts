@@ -30,6 +30,35 @@ export function installArrowNavigation() {
   // Home and Library can paint their navigation before fetching the featured title.
   // Only upgrade that automatic focus while the viewer hasn't moved it.
   let provisional: HTMLElement | null = null;
+  let playing = false;
+  let origin: { key: string; row?: string | null } | undefined;
+  let returnUntil = 0;
+  const rowTitle = (el: HTMLElement) => el.closest('[data-nav-row]')?.querySelector('h2')?.textContent;
+  const takeControl = () => {
+    provisional = null;
+    if (!playing || !document.querySelector('[data-tv-player]')) origin = undefined;
+  };
+  // An index refresh or poster preference can replace the card after the
+  // first render. Allow for that until the next input or the load has settled.
+  const restoreCard = () => {
+    if (!origin) return;
+    if (performance.now() > returnUntil || document.querySelector('[data-tv-entry]')) {
+      origin = undefined;
+      return;
+    }
+    const { key, row } = origin;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.dataset.itemKey === key && rowTitle(active) === row) return;
+    if (scopeRoot() !== document.body) return;
+    const matches = [...document.querySelectorAll<HTMLElement>('[data-item-key]')]
+      .filter(card => card.dataset.itemKey === key && isNavigable(card));
+    const target = matches.find(card => rowTitle(card) === row) ?? matches[0];
+    if (target && active !== target) {
+      provisional = null;
+      target.focus({ preventScroll: true });
+      ensureVisible(target);
+    }
+  };
   const restore = () => {
     if (!keyboard()) return;
     cancelAnimationFrame(frame);
@@ -73,7 +102,7 @@ export function installArrowNavigation() {
   const repeatable = new Set<TvAction>(['up', 'down', 'left', 'right', 'seekBack', 'seekForward']);
   const capture = (e: KeyboardEvent) => {
     if (isTranslated(e) || e.defaultPrevented || e.isComposing || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
-    provisional = null;
+    takeControl();
     const action = tvAction(e);
     const plain = e.key?.length === 1;
     const code = e.keyCode || e.which;
@@ -121,7 +150,7 @@ export function installArrowNavigation() {
       !document.querySelector('[data-tv-test], [aria-modal="true"], dialog[open], [data-tv-player]') && !history.state?.tf) return;
     event.preventDefault();
     if (repeat && !repeatable.has(action)) return;
-    provisional = null;
+    takeControl();
     if (controller) useTvMode.setState({ controller: true });
     if (!accept(action, 'native')) return;
     if (testPress({ source: controller ? 'Controller' : 'TV remote', key: action, action })) return;
@@ -146,7 +175,7 @@ export function installArrowNavigation() {
     onUnavailable: () => useControllerStatus.setState({ unavailable: true }),
     onAction: action => {
       if (document.hidden || !document.hasFocus()) return;
-      provisional = null;
+      takeControl();
       if (!accept(action === 'select' ? 'back' : action, 'pad')) return;
       if (testPress({ source: 'Controller', key: padLabels[action], action })) return;
       engage();
@@ -212,18 +241,33 @@ export function installArrowNavigation() {
   // As on desktop, motion hides the ring. Wait for a click or touch before
   // resizing the layout so a moving pointer doesn't move the target under it.
   const pointer = () => {
-    provisional = null;
+    playing = false;
+    takeControl();
     useTvMode.setState({ keyboard: false, engaged: tv });
   };
   const moved = trackPointerMotion();
   const move = (e: PointerEvent) => {
-    if (moved(e) && keyboard()) useTvMode.setState({ keyboard: false });
+    if (moved(e) && keyboard()) {
+      playing = false;
+      takeControl();
+      useTvMode.setState({ keyboard: false });
+    }
   };
   // A TV may have no pointer at all. Keep a visible starting point as
   // sign-in, profiles and async screens replace each other.
   let menu: Element | null = null;
   const observer = new MutationObserver(() => {
     if (!keyboard()) return;
+    // Playback unmounts Browse. Remember the logical card, since Continue Watching
+    // can move the title and the same movie may also be on several other shelves.
+    const player = !!document.querySelector('[data-tv-player]');
+    if (player && !playing) {
+      const card = previous.get(document.body);
+      origin = card?.dataset.itemKey ? { key: card.dataset.itemKey, row: rowTitle(card) } : undefined;
+    }
+    if (!player && playing) returnUntil = performance.now() + 5000;
+    playing = player;
+    if (!playing) restoreCard();
     if (provisional) {
       const hero = document.querySelector<HTMLElement>('[data-nav-hero] [data-nav-autofocus]');
       if (document.activeElement !== provisional || window.scrollY) provisional = null;
@@ -236,7 +280,7 @@ export function installArrowNavigation() {
     if (menu !== next) {
       menu = next;
       restore();
-    } else if (document.activeElement === document.body && !document.querySelector('[data-tv-player]')) restore();
+    } else if (document.activeElement === document.body && !playing) restore();
   });
   observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['data-player-menu'] });
   const lostFocus = (event: FocusEvent) => {

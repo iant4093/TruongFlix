@@ -136,7 +136,7 @@ export function Poster({ item, onClick, landscape, className = 'w-28 sm:w-36 md:
   const menu = useCardMenu();
   const art = landscape ? item.backdrop ?? item.poster : item.poster ?? item.backdrop;
   return (
-    <button data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
+    <button data-item-key={'key' in item ? item.key : undefined} data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className={`nf-press group min-w-0 shrink-0 rounded-md text-left focus-visible:outline-offset-2 ${className}`} aria-label={item.title}>
       <div data-tv-card="" className={`relative overflow-hidden rounded-md bg-white/[0.07] transition-shadow group-hover:ring-2 group-hover:ring-white/80 ${landscape ? "aspect-video" : "aspect-[2/3] md:aspect-video"}`}>
         {art && <picture>
           {item.backdrop && <source media="(min-width: 768px)" sizes="(min-width: 1280px) 20vw, 33vw" srcSet={backdropSrcSet(item.backdrop) ?? item.backdrop} />}
@@ -160,7 +160,7 @@ export function WideCard({ item, onClick }: { item: RemoteItem; onClick: () => v
   const menu = useCardMenu();
   const art = item.backdrop ?? item.poster;
   return (
-    <button data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className="nf-press group w-full rounded-md text-left" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
+    <button data-item-key={item.key} data-context-card="" onContextMenu={e => menu(e, item, onClick)} onClick={onClick} className="nf-press group w-full rounded-md text-left" aria-label={`${item.title}${item.hint ? `, ${item.hint}` : ''}`}>
       <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[0.07] shadow-lg">
         {art && <Img src={art} srcSet={backdropSrcSet(item.backdrop)} sizes="(max-width: 640px) 70vw, 300px" alt="" className="h-full w-full object-cover" />}
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />

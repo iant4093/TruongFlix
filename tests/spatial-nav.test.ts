@@ -377,6 +377,52 @@ describe('arrow-only controls', () => {
     } finally { dispose(); }
   });
 
+  it.each([false, true])('returns to the same shelf after playback unless the viewer moved (moved=%s)', async moved => {
+    const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
+    const dispose = installArrowNavigation();
+    const down = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const library = () => {
+      const view = rows();
+      view.rowEls.forEach((row, i) => {
+        const title = document.createElement('h2');
+        title.textContent = i ? 'Recently Added' : 'Continue Watching';
+        row.prepend(title);
+      });
+      return view;
+    };
+    try {
+      const before = library();
+      before.grid[1][0].dataset.itemKey = 'movie-42';
+      before.grid[0][0].focus();
+      down();
+      expect(document.activeElement).toBe(before.grid[1][0]);
+      const modal = document.createElement('dialog');
+      modal.open = true;
+      document.body.append(modal);
+      button(modal, 'Play', 80, 125).focus();
+      const player = document.createElement('div');
+      player.dataset.tvPlayer = '';
+      document.body.replaceChildren(player);
+      await Promise.resolve();
+      document.body.replaceChildren();
+      const profile = button(document.body, 'Profile', 100, 30);
+      const next = button(document.body, 'Sign out', 100, 80);
+      profile.focus();
+      await Promise.resolve();
+      if (moved) down();
+      // The same title has moved within its shelf and now also appears first in Continue Watching.
+      const after = library();
+      after.grid[0][0].dataset.itemKey = after.grid[1][2].dataset.itemKey = 'movie-42';
+      await Promise.resolve();
+      expect(document.activeElement).toBe(moved ? next : after.grid[1][2]);
+      const updated = after.grid[1][2].cloneNode(true) as HTMLElement;
+      place(updated, 260, 350);
+      after.grid[1][2].replaceWith(updated);
+      await Promise.resolve();
+      expect(document.activeElement).toBe(moved ? next : updated);
+    } finally { dispose(); }
+  });
+
   it('keeps browser arrows in the active sheet, then resumes navigation on the page', async () => {
     const { installArrowNavigation } = await import('../src/remote/arrowNavigation');
     const dispose = installArrowNavigation();

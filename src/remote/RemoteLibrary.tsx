@@ -89,6 +89,7 @@ export default function Library({
             {top.map((item, i) => (
               <button
                 key={item.key}
+                data-item-key={item.key}
                 data-context-card=""
                 onContextMenu={(e) => menu(e, item, () => open(item.key))}
                 aria-label={item.title}
