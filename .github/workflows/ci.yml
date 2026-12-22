@@ -429,7 +429,11 @@ jobs:
           image=$(realpath "$b"/appimage/*.AppImage)
           test -x "$image"
           grep -q '^MimeType=.*x-scheme-handler/magnet' "$b"/appimage/*.AppDir/usr/share/applications/TruongFlix.desktop
-          test -s "$b"/appimage/*.AppDir/usr/lib/libmpv.so.2
+          appdir=$(realpath "$b"/appimage/*.AppDir)
+          test -s "$appdir/usr/lib/libmpv.so.2"
+          test -s "$appdir/usr/lib/libjack.so.0"
+          LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$appdir/usr/bin/truongflix" > "$RUNNER_TEMP/appimage-libs"
+          grep -F "libjack.so.0 => $appdir/usr/lib/libjack.so.0 " "$RUNNER_TEMP/appimage-libs"
           sudo apt-get install -y --no-install-recommends ./"$b"/deb/*.deb
           /usr/bin/truongflix-yt-dlp --version
           /usr/bin/truongflix-deno --version

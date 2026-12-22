@@ -25,6 +25,28 @@ if (process.platform === 'linux') {
   // Linux links the playback library so linuxdeploy follows libmpv and its
   // dependencies into the AppImage. Debian installs the system package.
   execFileSync('pkg-config', ['--atleast-version=2.0.0', 'mpv']);
+  // linuxdeploy excludes JACK as a system audio driver, but Ubuntu's mpv
+  // and FFmpeg both link the client library even for PulseAudio playback.
+  // A clean desktop without JACK would otherwise exit before opening a window.
+  const staged = join(outDir, 'appimage');
+  const lib = join(staged, 'lib', 'libjack.so.0');
+  const notice = join(staged, 'share', 'doc', 'libjack', 'copyright');
+  mkdirSync(dirname(lib), { recursive: true });
+  rmSync(lib, { force: true });
+  rmSync(notice, { force: true });
+  const libdir = execFileSync('pkg-config', ['--variable=libdir', 'mpv'], { encoding: 'utf8' }).trim();
+  const dependencies = execFileSync('ldd', [join(libdir, 'libmpv.so')], { encoding: 'utf8' });
+  const jack = dependencies.match(/^\s*libjack\.so\.0 => (\S+)/m)?.[1];
+  if (jack) {
+    copyFileSync(jack, lib);
+    for (const pkg of ['libjack0', 'libjack-jackd2-0']) {
+      const copyright = join('/usr/share/doc', pkg, 'copyright');
+      if (!existsSync(copyright)) continue;
+      mkdirSync(dirname(notice), { recursive: true });
+      copyFileSync(copyright, notice);
+      break;
+    }
+  }
   console.log('[bundle-libmpv] libmpv development package verified');
   process.exit(0);
 }

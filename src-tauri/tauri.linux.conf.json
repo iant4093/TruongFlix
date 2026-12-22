@@ -36,7 +36,10 @@
         ]
       },
       "appimage": {
-        "bundleMediaFramework": true
+        "bundleMediaFramework": true,
+        "files": {
+          "usr": "libmpv/appimage"
+        }
       }
     }
   }
