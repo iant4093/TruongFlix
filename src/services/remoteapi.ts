@@ -1,6 +1,6 @@
 import {playbackDetails} from './mediainfo';
 import { permitsVideo,filterVideoLibrary } from '../lib/videoAccess';
-import { collectionRows } from '../lib/library';
+import { collectionRows, tvBrowse } from '../lib/library';
 import { playbackChoices, profileSync } from './profileSync';
 import type { ProfilePatch } from '../lib/profileSync';
 import { libraryClient } from './library';
@@ -1469,6 +1469,12 @@ export async function route(caller: Caller, method: string, path: string, query:
     if(method==='POST'&&path==='/shelves/files')return client.files!(String(body.item),body.height as 480|720|undefined);
     if (method === 'GET' && path === '/shelves') return client.read(query.since ?? '');
     if (method === 'GET' && path === '/shelves/index') return client.index();
+    if (method === 'POST' && path === '/shelves/browse') {
+      const [catalog,index] = await Promise.all([library(auth()),client.index()]);
+      const response = await tvBrowse(catalog.all,index,body,client.queue);
+      auth();
+      return response;
+    }
     if (method === 'GET' && path === '/shelves/collections') {
       const [catalog, prefs, index] = await Promise.all([library(auth()), client.read(''), client.index()]);
       auth();

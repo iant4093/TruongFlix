@@ -4,7 +4,7 @@ import { getDb, loadLibrary } from '../src/services/db';
 import { libraryClient } from '../src/services/library';
 import { buildMovieItem, buildSeriesItem } from '../src/store/selectors';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import { defaults, identity, members, results, surprisePool, type Entry, type List } from '../src/lib/library';
+import { defaults, identity, members, results, surprisePool, tvBrowse, type Entry, type List } from '../src/lib/library';
 import type { EpisodeRow, Profile, SeriesRow } from '../src/types/media';
 import { movie } from './fixtures';
 import { memoryDb } from './sqlite';
@@ -203,4 +203,37 @@ it('resets unfinished positions just for the active profile', async () => {
   await host.save({ action: 'reset', key: identity(one) });
   expect((await loadLibrary(1)).movies[0].progress_seconds).toEqual(0);
   expect((await loadLibrary(2)).movies[0].progress_seconds).toEqual(220);
+});
+
+it('builds native filters and Surprise me from the same accessible titles and skips unavailable copies', async () => {
+  const index = {
+    facts: {
+      [identity(one)]: {
+        audio: ['English'],
+        minutes: 75,
+        left: 15,
+        added: '2026',
+        partial: true,
+        locations: ['/private/movies'],
+      },
+    },
+    franchises: [],
+  };
+  const catalog = [one, two, series];
+  const sorted = await tvBrowse(
+    catalog,
+    index,
+    { selections: { status: 'In progress', audio: 'English' } },
+    host.queue
+  );
+  expect(sorted.keys).toEqual([one.key]);
+  expect(sorted.fields).toContainEqual(expect.objectContaining({ key: 'audio', selected: 'English' }));
+  expect(JSON.stringify(sorted)).not.toContain('/private');
+  const movie = await tvBrowse(catalog, index, { pick: 'Random movie', seen: [one.key] }, host.queue);
+  expect(movie.item?.key).toBe(one.key);
+  expect(movie.track?.type).toBe('movie');
+  expect(JSON.stringify(movie)).not.toContain('/private');
+  const episode = await tvBrowse(catalog, index, { pick: 'Random episode', keys: [series.key] }, host.queue);
+  expect(episode.track).toMatchObject({ type: 'episode', resume: 0 });
+  expect(await tvBrowse(catalog, index, { pick: 'Anything', keys: [two.key] }, host.queue)).not.toHaveProperty('track');
 });

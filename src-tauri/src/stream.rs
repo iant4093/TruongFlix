@@ -1052,6 +1052,11 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
     let Some((session_id, device)) = session else {
         return respond_json(&mut conn, 401, SIGN_IN_REQUIRED).await;
     };
+    if req.path == "/api/logout" && req.method == "POST" {
+        let ended = s.inner.lock().unwrap().end_sessions(|w| w.id != session_id);
+        announce_ended(&s.app, ended);
+        return respond_json(&mut conn, 200, r#"{"ok":true}"#).await;
+    }
     let (status, body) = forward_api(&req, &session_id, &device).await;
     if !s.inner.lock().unwrap().can_reply(&session_id) {
         return respond_json(&mut conn, 401, SIGN_IN_REQUIRED).await;

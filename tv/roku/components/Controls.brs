@@ -26,8 +26,9 @@ sub positionChanged()
         m.pauseAt = invalid
         m.player.control = "pause"
     end if
-    if not m.playbar.visible then return
     nowPlaying = snapshot()
+    promptAt(nowPlaying.time, nowPlaying.duration)
+    if not m.playbar.visible or not m.player.visible then return
     m.time.text = clockText(nowPlaying.time)
     m.bar.width = 0
     if nowPlaying.duration > 0
@@ -72,6 +73,8 @@ sub seekTo(seconds as float)
 end sub
 
 function videoKey(key as string) as boolean
+    m.streak = 0
+    if promptAction(key) then return true
     if m.settings.visible
         if key = "back" then closeOptions()
         return true
@@ -109,6 +112,7 @@ sub openOptions()
     if not m.paused then m.player.control = "pause"
     m.playbar.visible = false
     m.settings.visible = true
+    m.prompt.visible = false
     m.menu = createObject("roSGNode", "ContentNode")
     m.actions = []
     addOption("Return to video", {kind: "close"})
@@ -139,6 +143,11 @@ sub openOptions()
     for each chapter in m.stream.chapters
         addOption(clockText(chapter.time) + "    " + chapter.title, {kind: "seek", time: chapter.time})
     end for
+    if m.autoplay then label = "Autoplay    On" else label = "Autoplay    Off"
+    addOption(label, {kind:"autoplay"})
+    addOption("Sleep timer", {kind:"timers"}, m.sleep <> invalid)
+    if m.stream.skipIntro = true then label = "Skip intros automatically    On" else label = "Skip intros automatically    Off"
+    addOption(label, {kind:"intro"})
     m.options.content = m.menu
     m.options.jumpToItem = 0
     m.options.setFocus(true)
@@ -164,6 +173,19 @@ sub applyChoice()
     action = m.actions[m.options.itemSelected]
     if action.kind = "next"
         finishVideo("next")
+    else if action.kind = "timers"
+        sleepOptions()
+    else if action.kind = "sleep"
+        m.sleep = invalid
+        if action.minutes <> 0 then m.sleep = {minutes:action.minutes, atEnd:action.minutes=-1, started:createObject("roTimespan")}
+        closeOptions()
+    else if action.kind = "autoplay"
+        m.autoplay = not m.autoplay
+        closeOptions()
+    else if action.kind = "intro"
+        m.stream.skipIntro = m.stream.skipIntro <> true
+        saveChoice({skipIntro:m.stream.skipIntro})
+        closeOptions()
     else if action.kind = "change"
         restartAt(snapshot().time, action.value)
     else

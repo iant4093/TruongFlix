@@ -359,3 +359,97 @@ export function showResume(item: Entry, settings: ShelfSettings, now = Date.now(
   return !settings.resumeDays || !Number.isFinite(stamp) || now - stamp <= settings.resumeDays * 86400000;
 }
 export const queueKey = (i: QueueItem) => (i.type === 'episode' ? 'episode-' + i.id : (i.key ?? 'movie-' + i.id));
+
+/** A compact native menu derived from the same facets, ordering and eligibility
+ * as the full library. Never send paths or the large per-file index to a TV. */
+export async function tvBrowse(
+  items: Entry[],
+  index: LibraryIndex,
+  query: Record<string, unknown>,
+  queue: LibraryClient['queue']
+) {
+  const section = query.section === 'tv' || query.section === 'movies' ? query.section : 'home';
+  const allowed = Array.isArray(query.keys) ? new Set(query.keys) : null;
+  const entries = items
+    .filter((i) => inSection(i, section) && (!allowed || allowed.has(i.key)))
+    .map((i) => ({ ...i, facts: index.facts[identity(i)] }));
+  const selections = (query.selections ?? {}) as Record<string, string>;
+  const fields: { key: string; label: string; values: string[]; selected: string }[] = [];
+  const filter: Filter = {};
+  function menu(key: string, label: string, options: (string | null | undefined)[]) {
+    const values = [...new Set(options.filter((v): v is string => !!v && v.length <= 200))];
+    const selected = values.includes(selections[key]) ? selections[key] : '';
+    if (values.length) fields.push({ key, label, values, selected });
+    return selected;
+  }
+  const sort = (menu('sort', 'Sort by', [...sortNames]) || 'Title') as Sort;
+  const desc = menu('order', 'Order', ['Ascending', 'Descending']) === 'Descending';
+  const status = menu('status', 'Show', ['Unwatched', 'Watched', 'In progress', 'My List', '4K & HDR']);
+  if (status) filter.status = status as Filter['status'];
+  if (section === 'home') {
+    const type = menu('kind', 'Type', ['Movies', 'TV shows']);
+    if (type) filter.kind = type === 'Movies' ? 'movie' : 'tv';
+  }
+  const genre = menu('genre', 'Genre', entries.flatMap((i) => i.genres).sort(collate.compare));
+  if (genre) filter.genres = [genre];
+  const years = entries.map((i) => (i.year ? String(i.year) : '')).sort((a, b) => Number(b) - Number(a));
+  const from = menu('from', 'From year', years),
+    to = menu('to', 'Through year', years);
+  if (from) filter.from = Number(from);
+  if (to) filter.to = Number(to);
+  const minutes = ['30', '60', '90', '120', '150', '180', '240'];
+  const min = menu('min', 'Minimum minutes', minutes),
+    max = menu('max', 'Maximum minutes', minutes);
+  if (min) filter.min = Number(min);
+  if (max) filter.max = Number(max);
+  const rating = menu('rating', 'Minimum IMDb rating', ['5', '6', '7', '8', '9']);
+  if (rating) filter.rating = Number(rating);
+  const size = menu('size', 'Minimum size in GB', ['1', '2', '5', '10', '20', '40', '80']);
+  if (size) filter.size = Number(size);
+  for (const [key, label, field] of [
+    ['library', 'Library', 'library'],
+    ['quality', 'Quality', 'resolution'],
+    ['video', 'Video', 'video'],
+    ['audio', 'Audio language', 'audio'],
+    ['sound', 'Sound', 'sound'],
+    ['subtitles', 'Subtitle language', 'subtitles'],
+    ['tag', 'Tag', 'tags'],
+    ['director', 'Director', 'directors'],
+    ['person', 'Cast', 'people'],
+    ['studio', 'Studio', 'studios'],
+  ] as const) {
+    const values = entries.flatMap((i) => i.facts?.[field] ?? []);
+    if (key === 'quality') values.push(...entries.flatMap((i) => i.facts?.hdr ?? []));
+    const selected = menu(key, label, [...new Set(values)].sort(collate.compare));
+    if (selected) filter[key] = selected;
+  }
+  for (const [key, label] of [
+    ['copies', 'Multiple versions'],
+    ['missingSubs', 'Missing subtitles'],
+    ['unmatched', 'Unmatched'],
+  ] as const)
+    if (menu(key, label, ['Only'])) filter[key] = true;
+  const rule = { filter, sort, desc };
+  const sorted = results(entries, rule);
+  if (query.pick) {
+    const modes = ['Anything', ...availableModes].filter((m) => surprisePool(sorted, m).length > 0);
+    const mode = modes.find((m) => m === query.pick) ?? modes[0] ?? 'Anything';
+    const pool = shuffled(surprisePool(sorted, mode));
+    const seen = new Set(Array.isArray(query.seen) ? query.seen : []);
+    pool.sort((a, b) => Number(seen.has(a.key)) - Number(seen.has(b.key)));
+    for (let n = 0; n < pool.length; n += 64) {
+      const batch = pool.slice(n, n + 64);
+      const [track] = await queue({
+        keys: batch.map(identity),
+        first: true,
+        episodes: mode === 'Random episode' ? 'one' : undefined,
+      });
+      if (track) {
+        const item = batch.find((i) => identity(i) === track.key || i.key === track.key) ?? batch[0];
+        return { modes, mode, track, item: { ...item, facts: undefined } };
+      }
+    }
+    return { modes, mode };
+  }
+  return { fields, rule, keys: sorted.map((i) => i.key) };
+}

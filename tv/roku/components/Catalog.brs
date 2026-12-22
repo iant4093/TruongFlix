@@ -22,7 +22,7 @@ function caption(item as object) as string
     return text
 end function
 
-function filteredTitles() as object
+function baseTitles() as object
     if m.activeTab = 0 then return m.library.all
     if m.activeTab = 3
         for each shelf in m.library.rows
@@ -126,6 +126,8 @@ sub highlight()
         if i < 0 or i >= total then return
         item = m.titles[i]
         countText = (i + 1).toStr() + " / " + total.toStr()
+        if m.filtered <> invalid then countText += "    ·    Filtered"
+        if total <= 84 then countText += "    ·    * Options"
         if total > 84 then countText += "    ·    Rewind / Fast Forward for pages"
         m.status.text = countText + "       " + item.title + "     ·     " + caption(item)
     end if
@@ -168,7 +170,8 @@ end sub
 
 function libraryKey(key as string) as boolean
     if key = "options"
-        openShelves()
+        if not m.inTabs and m.grid.itemFocused >= 0 then m.index = m.page + m.grid.itemFocused
+        libraryTools()
     else if m.inTabs
         if key = "left" or key = "right"
             if key = "left" and m.tab > 0 then m.tab -= 1
@@ -189,14 +192,11 @@ function libraryKey(key as string) as boolean
             else if m.tab = 7
                 request("music/library", invalid, m.query)
             else if m.tab = 6
-                if m.library.all.count() > 0
-                    m.activeTab = 0
-                    m.tab = 0
-                    m.index = rnd(m.library.all.count()) - 1
-                    showLibrary()
-                    selectTitle(m.index)
-                end if
+                m.mode = "Anything"
+                m.seen = []
+                fetchBrowse(true)
             else
+                resetBrowse()
                 m.activeTab = m.tab
                 m.index = 0
                 showLibrary()

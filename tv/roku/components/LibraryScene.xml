@@ -2,8 +2,10 @@
 <component name="LibraryScene" extends="Scene">
   <script type="text/brightscript" uri="pkg:/components/LibraryScene.brs" />
   <script type="text/brightscript" uri="pkg:/components/Catalog.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Filters.brs" />
   <script type="text/brightscript" uri="pkg:/components/Playback.brs" />
   <script type="text/brightscript" uri="pkg:/components/Controls.brs" />
+  <script type="text/brightscript" uri="pkg:/components/UpNext.brs" />
   <script type="text/brightscript" uri="pkg:/components/Music.brs" />
   <children>
     <Label translation="[70,36]" width="227" height="52" text="TRUONGFLIX" color="0xe50914ff" font="font:LargeBoldSystemFont"/>
@@ -55,6 +57,12 @@
       <Rectangle id="bar" translation="[68,78]" width="0" height="6" color="0xe50914ff"/>
       <Label id="toggle" translation="[68,102]" width="250" height="42" font="font:MediumBoldSystemFont" />
       <Label translation="[342,102]" width="870" height="42" horizAlign="right" text="Left / Right   Seek 10s      ·      Down   Playback options" font="font:SmallSystemFont"/>
+    </Group>
+    <Group id="prompt" visible="false" translation="[678,396]">
+      <Rectangle width="534" height="114" color="0x141414f2"/>
+      <Rectangle width="5" height="114" color="0xe50914ff"/>
+      <Label id="promptTitle" translation="[24,13]" width="493" height="44" font="font:MediumBoldSystemFont"/>
+      <Label id="promptHint" translation="[24,58]" width="493" height="39" color="0xddddddff" font="font:SmallSystemFont"/>
     </Group>
     <Group id="settings" translation="[612,64]" visible="false">
       <Rectangle width="610" height="590" color="0x141414fa"/>

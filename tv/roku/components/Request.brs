@@ -10,9 +10,10 @@ sub runRequest()
     end if
     if route = "server"
         section = createObject("roRegistrySection", "TruongFlix")
-        m.top.reply = { route: route, ok: true, data: section.read("host") }
+        m.top.reply = { route: route, ok: true, data: {host:section.read("host"), token:section.read("session")} }
         return
     end if
+    if route = "logout" then forgetSession()
     http = createObject("roUrlTransfer")
     port = createObject("roMessagePort")
     http.setMessagePort(port)
@@ -32,16 +33,19 @@ sub runRequest()
     if started
         timeout = 35000
         if route = "progress" or route = "stop" then timeout = 8000
+        if route = "logout" then timeout = 3000
         event = wait(timeout, port)
         if type(event) = "roUrlEvent"
             status = event.getResponseCode()
             if status = 200
                 data = parseJson(event.getString())
                 if data <> invalid
-                    ' Only remember a verified address, never the PIN, code or access tokens.
-                    if route = "login"
+                    ' Keep the device session bound to the server that issued it.
+                    ' Profile unlocks, PINs and pairing codes are never persisted.
+                    if route = "login" and getInterface(data.token,"ifString") <> invalid and data.token <> ""
                         section = createObject("roRegistrySection", "TruongFlix")
                         section.write("host", m.top.host)
+                        section.write("session", data.token)
                         section.flush()
                     end if
                     m.top.reply = {ok: true, data: data, route: route}
@@ -51,7 +55,16 @@ sub runRequest()
         end if
     end if
     http.asyncCancel()
+    if status = 401 then forgetSession()
     m.top.reply = {ok: false, route: route, status: status}
+end sub
+
+sub forgetSession()
+    section = createObject("roRegistrySection", "TruongFlix")
+    if section.read("host") = m.top.host and section.read("session") = m.top.token
+        section.delete("session")
+        section.flush()
+    end if
 end sub
 
 ' Use a separate request with no server details or session headers.

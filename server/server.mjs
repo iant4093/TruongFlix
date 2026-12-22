@@ -381,6 +381,11 @@ export async function startServer({
     const client = req.headers['x-tf-token'];
     const user = clients.get(client);
     requireValue(user && user.expires > Date.now(), 401, 'Sign in again.');
+    if (path === '/api/logout' && req.method === 'POST') {
+      clients.delete(client);
+      for (const [token,stream] of streams) if (stream.client === client) end(token);
+      return send(res, {ok:true});
+    }
     if (path === '/api/profiles')
       return send(
         res,
@@ -490,8 +495,7 @@ export async function startServer({
     const episodeKeys = new Map(
       titles.filter((t) => t.kind === 'tv').flatMap((t) => t.files.map((f) => ['episode-' + f.id, { t, f }]))
     );
-    if (path === '/api/shelves/queue') {
-      const r = body.query;
+    const buildQueue = (r) => {
       const tracks = r.keys.flatMap((k) => {
         if (episodeKeys.has(k)) return [target(episodeKeys.get(k).f)];
         const t = index.get(k);
@@ -511,7 +515,12 @@ export async function startServer({
           const j = Math.floor(Math.random() * (i + 1));
           [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
         }
-      return send(res, r.first || r.episodes === 'one' ? tracks.slice(0, 1) : tracks);
+      return r.first || r.episodes === 'one' ? tracks.slice(0, 1) : tracks;
+    };
+    if (path === '/api/shelves/queue') return send(res, buildQueue(body.query));
+    if (path === '/api/shelves/browse') {
+      const { tvBrowse } = await import('../src/lib/library.ts');
+      return send(res, await tvBrowse(titles.map(lite),libraryIndex(),body,buildQueue));
     }
     if (path === '/api/shelves' || path === '/api/shelves/change' || path === '/api/shelves/collections') {
       const prefs = readPrefs(profile);

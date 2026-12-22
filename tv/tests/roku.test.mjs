@@ -26,7 +26,10 @@ const harness = `<!doctype html><body>
 })();
 </script>`;
 
-test('Roku remote signs in, filters shows, resumes an episode and saves before releasing playback', { timeout: 165_000 }, async t => {
+for (const extended of [false,true]) test(extended
+  ? 'Roku filters and shuffles titles, autoplays, restores the device session and signs out'
+  : 'Roku remote signs in, filters shows, resumes an episode and saves before releasing playback',
+{ timeout: 200_000 }, async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'tf-roku-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const zip = process.env.ROKU_PACKAGE ? resolve(process.env.ROKU_PACKAGE) : join(tmp, 'channel.zip');
@@ -39,6 +42,7 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
     '-t', '90', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-g', '120',
     '-movflags', '+faststart', join(media, 'Orbit S01E01.mp4')], { timeout: 20000 });
   await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Aurora.mp4'));
+  if (extended) await copyFile(join(media,'Orbit S01E01.mp4'),join(media,'Orbit S01E02.mp4'));
   const profiles = [{ name: 'Guest' }, { name: 'Home', pin: '7531' }];
   const code = '385274';
   const server = await startServer({ code, profiles, port: 0, media, data });
@@ -128,7 +132,7 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
   async function press(...keys) {
     for (const key of keys) {
       await page.evaluate(k => brs.sendKeyPress(k, 70), key);
-      await delay(220);
+      await delay(key.startsWith('lit_') ? 205 : 275);
     }
   }
   async function type(value) {
@@ -152,6 +156,59 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
   assert.equal(calls.some(c => c.path === '/api/library'), false);
   await type(profiles[1].pin);
   await response('/api/library');
+  if (extended) {
+    async function browse(...keys) {
+      calls.length = 0;
+      await press(...keys);
+      await response('/api/shelves/browse');
+    }
+    await browse('info','select');
+    await browse('down','down','select','down','select');
+    await press('up','up','select');
+    await browse('info','down','select');
+    await browse('down','down','select','down','select');
+    await press('back');
+    await delay(550);
+    await press('up','right','right','select');
+    await delay(500);
+    await press('select');
+    assert.match((await response('/api/title')).item,/^tv-/);
+    await press('select');
+    await response('/api/play');
+    await page.waitForFunction(()=>{
+      const v=document.querySelector('video');
+      return v.currentTime>44 && !v.paused && v.videoWidth>0;
+    });
+    calls.length = 0;
+    await page.locator('video').evaluate(v=>{v.currentTime=85;});
+    await response('/api/stop');
+    await response('/api/play');
+    assert.deepEqual(calls.filter(c=>['/api/progress','/api/stop','/api/play'].includes(c.path)).slice(-3).map(c=>c.path),
+      ['/api/progress','/api/stop','/api/play']);
+    assert.equal(db.prepare('SELECT seconds FROM progress WHERE profile=2 AND id=?').get(id).seconds, 90);
+    await page.waitForFunction(()=>{
+      const v=document.querySelector('video');
+      return v.currentTime<10 && !v.paused && v.videoWidth>0;
+    });
+    await press('back');
+    await delay(1500);
+    const stored = await page.evaluate(()=>Object.entries(localStorage).filter(([k])=>k.includes('.TruongFlix.')));
+    const credential = stored.find(([k])=>k.endsWith('.TruongFlix.session'))?.[1];
+    assert.ok(credential);
+    assert.ok(stored.every(([,v])=>v!==code && v!==profiles[1].pin));
+    calls.length=0;
+    await page.reload();
+    await page.waitForFunction(()=>window.started,undefined,{timeout:25000});
+    await response('/api/profiles');
+    assert.equal(calls.some(c=>c.path==='/api/login'||c.path==='/api/library'),false);
+    await delay(900);
+    await press('down','down','select');
+    await response('/api/logout');
+    assert.equal((await fetch(origin+'/api/profiles',{headers:{'X-TF-Token':credential}})).status,401);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).some(k=>k.endsWith('.TruongFlix.session'))),false);
+    assert.deepEqual(errors, []);
+    return;
+  }
   await press('up', 'right', 'right', 'select');
   await delay(450);
   await press('select');

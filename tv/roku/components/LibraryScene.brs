@@ -54,6 +54,8 @@ sub viewers()
     m.key = ""
     m.query = ""
     m.collections = invalid
+    resetBrowse()
+    initNext()
     m.collectionIndex = 0
     m.viewer.text = ""
     m.search = ""
@@ -75,6 +77,7 @@ sub viewers()
         if p.locked then name += "    ·    PIN"
         names.push(name)
     end for
+    names.push("Sign out of this server")
     rows("Who’s watching?", names, "profiles")
 end sub
 
@@ -87,7 +90,7 @@ sub rows(title as string, labels as object, stage as string)
     m.list.visible = true
     m.heading.visible = true
     m.heading.text = title
-    m.details.visible = stage = "title"
+    m.details.visible = stage = "title" or stage = "surprise"
     if m.details.visible
         m.heading.translation = [405,121]
         m.heading.width = 790
@@ -149,6 +152,7 @@ sub entered()
     else if m.input = "songSearch"
         if value <> "" then selectSongs("Search", value)
     else if m.input = "search"
+        resetBrowse()
         m.search = value
         m.activeTab = 5
         if value = "" then m.activeTab = 0
@@ -185,6 +189,8 @@ sub choose()
     i = m.list.itemSelected
     if m.music <> invalid
         musicChoice(i)
+    else if browseChoice(i)
+        return
     else if m.stage = "home"
         if i = 0 or m.host = ""
             keyboard("Server address including port", "host")
@@ -192,6 +198,10 @@ sub choose()
             keyboard("Access code", "code")
         end if
     else if m.stage = "profiles"
+        if i = m.profiles.count()
+            request("logout", {})
+            return
+        end if
         m.profile = m.profiles[i]
         m.key = ""
         if m.profile.locked
@@ -200,6 +210,7 @@ sub choose()
             loadLibrary()
         end if
     else if m.stage = "shelves" or m.stage = "collections"
+        resetBrowse()
         if m.stage = "collections"
             m.collectionIndex = i
             m.shelf = m.collections.groups[i].title
@@ -211,6 +222,9 @@ sub choose()
         m.tab = m.activeTab
         m.index = 0
         showLibrary()
+    else if m.stage = "continue"
+        m.streak = 0
+        if i = 0 then playItem(m.afterTitle, m.afterTitle.resume) else loadLibrary()
     else if m.stage = "title"
         action = m.actions[i]
         if action.kind = "list"
@@ -237,7 +251,16 @@ sub received()
     route = r.route
     data = r.data
     if route = "server"
-        if data <> invalid and data <> "" then m.host = addressFor(data)
+        if data.host <> "" then m.host = addressFor(data.host)
+        home()
+        if m.host <> "" and data.token <> ""
+            m.token = data.token
+            request("profiles")
+        end if
+        return
+    end if
+    if route = "logout"
+        m.cancelled = false
         home()
         return
     end if
@@ -248,6 +271,10 @@ sub received()
     if m.cancelled
         m.cancelled = false
         m.status.text = ""
+        if route = "login" and r.ok
+            m.token = data.token
+            request("logout", {})
+        end if
         if route = "play" and r.ok then request("stop", {token: data.token})
         if m.stage = "library" then highlight()
         return
@@ -271,6 +298,9 @@ sub received()
             m.status.text = "Please wait a moment and try again."
         else if route = "unlock"
             m.status.text = "Could not unlock this profile. Check the PIN."
+        else if route = "profiles"
+            home()
+            m.status.text = "Server unavailable. Check the address, reconnect or try again later."
         else if route = "login"
             m.status.text = "Could not sign in. Check the server address and access code."
         else
@@ -293,6 +323,8 @@ sub received()
         m.library = data
         m.viewer.text = m.profile.name
         showLibrary()
+    else if route = "shelves/browse"
+        browseReply(data)
     else if route = "shelves/collections"
         m.collections = data
         openShelves(true)
@@ -322,14 +354,33 @@ function onKeyEvent(key as string, press as boolean) as boolean
     if m.music <> invalid then return musicKey(key)
     if m.stage = "library" and libraryKey(key) then return true
     if key <> "back" then return false
-    if m.stage = "title" or m.stage = "shelves" or m.stage = "collections"
+    if m.stage = "continue"
+        loadLibrary()
+    else if m.stage = "filterValue"
+        filterMenu()
+    else if m.stage = "pickFrom"
+        showSurprise()
+    else if m.stage = "surprise" or m.stage = "tools" or m.stage = "filters"
+        showLibrary()
+    else if m.stage = "title" or m.stage = "shelves" or m.stage = "collections"
         showLibrary()
     else if m.stage = "library"
         viewers()
     else if m.stage = "profiles"
-        home()
+        ' Back exits; sign out is an explicit action and revokes this device.
+        return false
     else
         return false
     end if
     return true
 end function
+
+sub saveChoice(changes as object)
+    task = createObject("roSGNode", "Request")
+    task.route = "sync"
+    task.token = m.token
+    task.host = m.host
+    task.body = formatJson({profile:m.profile.id, key:m.key, changes:changes})
+    m.writer = task
+    task.control = "RUN"
+end sub

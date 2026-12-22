@@ -1,4 +1,5 @@
 sub playItem(target as object, startAt = invalid as dynamic, convert = false as boolean, choice = invalid as dynamic, paused = false as boolean)
+    prepareVideo(target)
     m.active = target
     m.startPaused = paused
     body = {
@@ -12,7 +13,7 @@ sub playItem(target as object, startAt = invalid as dynamic, convert = false as 
         forceConversion: convert
     }
     if choice <> invalid then body.append(choice)
-    if startAt <> invalid then body.start = startAt
+    if startAt <> invalid and startAt >= 0 then body.start = startAt
     request("play", body)
 end sub
 
@@ -106,7 +107,15 @@ sub playerState()
     showControls()
     if state = "error"
         if m.stream.mode = "direct" then finishVideo("retry") else finishVideo("error")
-    else if state = "finished" or state = "stopped"
+    else if state = "finished"
+        if canAdvance()
+            finishVideo("auto")
+        else if m.stream.next <> invalid and askAgain() and not m.noNext and m.autoplay and m.sleep = invalid
+            finishVideo("ask")
+        else
+            finishVideo("return")
+        end if
+    else if state = "stopped"
         finishVideo("return")
     else if state = "paused"
         heartbeat()
@@ -122,6 +131,8 @@ sub finishVideo(action as string)
     sampleTime()
     m.closing = action
     m.pending = snapshot()
+    m.prompt.visible = false
+    if action = "auto" then m.pending.time = m.pending.duration
     m.player.visible = false
     m.player.control = "stop"
     m.top.setFocus(true)
@@ -166,12 +177,21 @@ sub playerReply(r as object)
         playItem(m.active, m.last, true, {aid: stream.aid, sid: stream.sid})
     else if action = "restart"
         playItem(m.active, m.destination, false, m.choice, m.restartPaused)
-    else if action = "next"
+    else if action = "auto" or action = "next"
+        if action = "auto" then m.streak += 1 else m.streak = 0
+        m.following = true
         playItem(stream.next, stream.next.resume)
+    else if action = "ask"
+        m.afterTitle = stream.next
+        rows("Are you still watching?", ["Play    " + stream.next.label, "Return to library"], "continue")
+        m.status.text = ""
     else if action = "error"
         showLibrary()
         m.status.text = "Playback failed. Check the server or try another title."
     else
+        m.sleep = invalid
+        m.streak = 0
+        m.active = invalid
         showLibrary()
         loadLibrary()
     end if
