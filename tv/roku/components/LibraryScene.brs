@@ -24,6 +24,18 @@ sub init()
     m.cancelled = false
     home()
     request("server")
+    m.update = createObject("roSGNode", "Request")
+    m.update.route = "update"
+    m.update.observeField("reply", "showUpdate")
+    m.update.control = "RUN"
+end sub
+
+sub showUpdate()
+    r = m.update.reply
+    if r.ok and r.data <> ""
+        m.top.findNode("update").text = "TruongFlix TV " + r.data + " available    ·    See Settings > Devices on your computer."
+    end if
+    m.update = invalid
 end sub
 
 sub home()
@@ -65,6 +77,7 @@ end sub
 
 sub rows(title as string, labels as object, stage as string)
     m.stage = stage
+    m.top.findNode("update").visible = stage = "home" or stage = "profiles"
     m.tabs.visible = false
     m.underline.visible = false
     m.grid.visible = false

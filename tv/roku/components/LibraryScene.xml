@@ -6,6 +6,7 @@
   <script type="text/brightscript" uri="pkg:/components/Controls.brs" />
   <children>
     <Label translation="[70,36]" width="227" height="52" text="TRUONGFLIX" color="0xe50914ff" font="font:LargeBoldSystemFont"/>
+    <Label id="update" translation="[319,36]" width="876" height="52" color="0xd5d5d5ff" horizAlign="right" font="font:SmallSystemFont" />
     <Label id="viewer" translation="[944,36]" width="266" height="52" horizAlign="right" font="font:MediumBoldSystemFont" />
     <Group id="tabs" visible="false">
       <Label translation="[71,93]" width="134" height="42" text="All titles" />

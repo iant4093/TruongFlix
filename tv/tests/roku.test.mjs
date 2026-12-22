@@ -87,6 +87,15 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
   page.on('console', msg => {
     if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text());
   });
+  let checks = 0;
+  await page.route('https://github.com/iant4093/TruongFlix/releases/latest/download/tv-latest.json', route => {
+    checks++;
+    assert.equal(route.request().headers()['x-tf-token'], undefined);
+    return route.fulfill({
+      json: { version: '3.0.99999' },
+      headers: { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' },
+    });
+  });
   await page.goto(origin);
   page.setDefaultTimeout(10000);
   await page.waitForFunction(() => window.started, undefined, { timeout: 25000 });
@@ -167,5 +176,9 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
   await type('orbit');
   await press('select');
   assert.match((await response('/api/title')).item, /^tv-/);
+  assert.equal(checks, 1);
+  assert.equal(await page.evaluate(() =>
+    Object.entries(localStorage).find(([key]) => key.endsWith('.TruongFlix.available'))?.[1]
+  ), '3.0.99999');
   assert.deepEqual(errors, []);
 });

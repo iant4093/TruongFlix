@@ -179,7 +179,9 @@ jobs:
       - name: Install Android build and playback tools
         if: matrix.name == 'Android-TV'
         run: |
-          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          echo "$tools" >> "$GITHUB_PATH"
+          "$tools/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg acl
           npm ci

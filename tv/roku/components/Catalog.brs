@@ -59,6 +59,7 @@ end function
 
 sub showLibrary()
     m.stage = "library"
+    m.top.findNode("update").visible = false
     m.details.visible = false
     m.list.visible = false
     m.heading.visible = false

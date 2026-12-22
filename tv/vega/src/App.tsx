@@ -1,7 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, View } from 'react-native';
+import { AppState, BackHandler, Text, View } from 'react-native';
 import { WebView } from '@amazon-devices/webview';
 import { useHideSplashScreenCallback, usePreventHideSplashScreen } from '@amazon-devices/react-native-kepler';
+
+import { version } from '../package.json';
+
+const feed = 'https://github.com/iant4093/TruongFlix/releases/latest/download/tv-latest.json';
+
+function newer(candidate: unknown): candidate is string {
+  if (typeof candidate !== 'string' || !/^\d+\.\d+\.\d+$/.test(candidate)) return false;
+  const installed = version.split('.').map(Number);
+  const next = candidate.split('.').map(Number);
+  const changed = next.findIndex((part, i) => part !== installed[i]);
+  return changed >= 0 && next[changed] > installed[changed];
+}
 
 const chooser = 'file:///pkg/assets/index.html';
 const origin = /^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?$/i;
@@ -14,6 +26,27 @@ export function App() {
   const [server, open] = useState('');
   const [message, notify] = useState('');
   const [ready, loaded] = useState(false);
+  const [available, setAvailable] = useState('');
+  const [announced, setAnnounced] = useState(false);
+
+  useEffect(() => {
+    const request = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 8000);
+    fetch(feed, {signal: request.signal})
+      .then(response => response.ok ? response.json() : null)
+      .then(data => {
+        if (!request.signal.aborted && newer(data?.version)) setAvailable(data.version);
+      })
+      .catch(() => {})
+      .finally(() => clearTimeout(timeout));
+    return () => { clearTimeout(timeout); request.abort(); };
+  }, []);
+
+  useEffect(() => {
+    if (!ready || !available || announced) return;
+    const timer = setTimeout(() => setAnnounced(true), 9000);
+    return () => clearTimeout(timer);
+  }, [ready, available, announced]);
 
   function home(reason: string) {
     notify(reason);
@@ -81,6 +114,11 @@ export function App() {
           if (server && nativeEvent.isMainFrame) home('http-' + nativeEvent.statusCode);
         }}
       />
+      {!!available && (!server || (ready && !announced)) && (
+        <View pointerEvents="none" style={{position: 'absolute', bottom: 30, alignSelf: 'center', padding: 18, borderRadius: 10, backgroundColor: '#252525'}}>
+          <Text style={{fontSize: 24, color: 'white'}}>TruongFlix TV {available} is available. See Settings › Devices on your computer.</Text>
+        </View>
+      )}
     </View>
   );
 }
