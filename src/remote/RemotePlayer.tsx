@@ -227,8 +227,9 @@ export default function RemotePlayer({
   }, []);
 
   const forceConversion = useRef(false);
+  const reopenedHls = useRef(false);
   const currentSource = useRef<RemoteStream | null>(null);
-  const restart = useRef<(safe: boolean) => void>(() => {});
+  const restart = useRef<(safe: boolean, stalled?: HTMLVideoElement) => void>(() => {});
   const playbackFailed = useCallback((decodeFailure = false) => {
     if (!mounted.current || leaving.current || attached.current !== loadSeq.current) return;
     // canPlayType reports codec families, but actual profiles, bit depths and
@@ -500,10 +501,14 @@ export default function RemotePlayer({
     return s;
   }
 
-  restart.current = (safe) => {
+  restart.current = (safe, stalled) => {
     const source = currentSource.current;
     let start = target.resume >= 0 ? target.resume : undefined;
-    if (source) start = initialPosition.current != null ? source.offset + initialPosition.current : lastPos.current ?? source.start;
+    if (source) {
+      if (initialPosition.current != null) start = source.offset + initialPosition.current;
+      else if (stalled) start = source.offset + stalled.currentTime;
+      else start = lastPos.current ?? source.start;
+    }
     const prevToken = streamToken.current ?? undefined;
     streamToken.current = null;
     leaving.current = false;
@@ -512,28 +517,33 @@ export default function RemotePlayer({
       qualityRef.current = { res: '720', level: 'medium' };
     }
     const choice = choiceRef.current;
-    void loadStream({ start, prevToken, aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle });
+    void loadStream({ start, prevToken, paused: stalled?.paused, aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle });
   };
 
-  // Vega can accept a High Profile stream and then stop decoding without
-  // raising an error. Only retry a buffered stall, never a slow network or
-  // intentional pause. The fallback is a single HLS conversion per title.
+  // Vega can silently stop decoding a supported profile or stall on the first
+  // HLS seek. Use compatible playback once for direct files and reopen at most
+  // one HLS stream per title. A paused player only needs its current frame.
   useEffect(() => {
-    if (!vegaTv || stream?.mode !== 'direct' || offline) return;
+    if (!vegaTv || !stream || offline) return;
+    const direct = stream.mode === 'direct';
+    if (direct ? forceConversion.current : reopenedHls.current) return;
     let stuck = 0;
     let last = -1;
     const timer = setInterval(() => {
       const el = video.current;
       if (!el || !mounted.current || leaving.current || stream.token !== currentSource.current?.token ||
-          forceConversion.current || document.hidden || el.paused || el.ended ||
-          (!el.seeking && el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) ||
+          attached.current !== loadSeq.current || document.hidden || el.ended ||
+          (!el.seeking && el.readyState >= (el.paused ? HTMLMediaElement.HAVE_CURRENT_DATA : HTMLMediaElement.HAVE_FUTURE_DATA)) ||
           !bufferedAt(el.buffered, el.currentTime)) {
         stuck = 0;
         return;
       }
       if (Math.abs(el.currentTime - last) > 0.03) stuck = 0;
       last = el.currentTime;
-      if (++stuck >= 4) restart.current(true);
+      if (++stuck < 4) return;
+      clearInterval(timer);
+      if (!direct) reopenedHls.current = true;
+      restart.current(direct, el);
     }, 1000);
     return () => clearInterval(timer);
   }, [stream?.token, stream?.mode, offline]);
@@ -545,6 +555,7 @@ export default function RemotePlayer({
     choiceRef.current = null;
     qualityRef.current = savedQuality();
     forceConversion.current = false;
+    reopenedHls.current = false;
     setDismissedSeg(null);
     setCreditsDismissed(false);
     setCountdown(null);

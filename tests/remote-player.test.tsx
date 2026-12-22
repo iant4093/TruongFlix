@@ -88,6 +88,46 @@ it('retries a buffered Vega decoder stall once, preserving position and ignoring
   expect(plays()).toHaveLength(2);
 });
 
+it.each([false, true])('reopens a stalled Vega HLS decoder only once at its buffered position (paused: %s)', async paused => {
+  vi.spyOn(tv, 'vegaTv', 'get').mockReturnValue(true);
+  vi.useFakeTimers();
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  let streams = 0;
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    mode: 'hls', token: 'stream' + ++streams, url: '/stream.m3u8', offset: 69, start: 69,
+    duration: 140, title: 'Movie', aid: 2, sid: 3, chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 69 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const tick = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+  await tick(0.01);
+  const video = container.querySelector('video')!;
+  let end = 0;
+  const point = paused ? 0.125 : 3.25;
+  Object.defineProperties(video, {
+    paused: { value: paused },
+    seeking: { value: paused },
+    readyState: { value: paused ? HTMLMediaElement.HAVE_METADATA : HTMLMediaElement.HAVE_CURRENT_DATA },
+    buffered: { value: { length: 1, start: () => 0.023, end: () => end } },
+  });
+  video.currentTime = point;
+  if (paused) fireEvent.seeking(video);
+  else fireEvent.waiting(video);
+  await tick(5);
+  expect(streams).toBe(1);
+  end = 61;
+  await tick(5);
+  expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({
+    body: expect.objectContaining({ start: 69 + point, prevToken: 'stream1', aid: 2, sid: 3, forceConversion: false }),
+  }));
+  expect(play).toHaveBeenCalledTimes(paused ? 1 : 2);
+  await tick(9);
+  expect(streams).toBe(2);
+});
+
 it('keeps autoplay denial recoverable but closes a broken native stream exactly once', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new DOMException('Tap to play', 'NotAllowedError'));
   vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
