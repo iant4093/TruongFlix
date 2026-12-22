@@ -188,7 +188,7 @@ fn mount(host: &gtk::Overlay, widget: &Widget) {
 // mpv's direct software path there. This also avoids corrupt YUV sampling
 // with Mesa's vectorized llvmpipe on virtual displays.
 fn accelerated() -> bool {
-    // Called only with the probe context current on the GTK thread.
+    // Called only with a current GL context on the GTK thread.
     let renderer = unsafe { glGetString(0x1F01) }; // GL_RENDERER
     if renderer.is_null() {
         return false;
@@ -259,6 +259,14 @@ pub fn attach(owner: usize, index: usize) -> Result<(), String> {
         area.make_current();
     }
     let gpu = try_gl && area.error().is_none() && area.context().is_some();
+    if gpu && !accelerated() {
+        // Forced OpenGL on virtual displays can corrupt intermediate framebuffers
+        // on the first play with a cold Mesa shader cache. Keep the GL surface
+        // but use a single pass there. Real GPUs retain the full video pipeline.
+        if let Err(e) = api.set_property(owner as *mut _, "gpu-dumb-mode", "yes") {
+            eprintln!("[player] {e}");
+        }
+    }
     let surface = if let Some(ctx) = gpu.then(|| context(owner, true).ok()).flatten() {
         if super::debug_enabled() {
             eprintln!("[player] Using OpenGL video");

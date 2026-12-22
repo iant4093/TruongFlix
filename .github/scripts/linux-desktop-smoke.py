@@ -48,6 +48,16 @@ def colors(frame):
                for r, g, b in zip(frame[::3], frame[1::3], frame[2::3]))
 
 
+def color_bars(frame):
+    # testsrc's central bars are solid. A broken multipass renderer can still
+    # produce moving colors while leaving a dark grid across most of the frame.
+    xs = range(200, 600, 2)
+    ys = range(165, 290, 3)
+    samples = ((y * 800 + x) * 3 for y in ys for x in xs)
+    dim = sum(max(frame[i:i + 3]) < 140 for i in samples)
+    return dim < len(xs) * len(ys) // 10 and colors(frame) > 95000
+
+
 def source(tmp, binary):
     report = tmp / "source.json"
     env = dict(os.environ, TRUONGFLIX_SOURCE_SMOKE_REPORT=str(report),
@@ -100,11 +110,9 @@ def playback(tmp, binary, mode):
                XDG_DATA_HOME=str(work / "data"), XDG_CACHE_HOME=str(work / "cache"))
     if mode != "auto":
         env["TRUONGFLIX_SOFTWARE_VIDEO"] = "1" if mode == "software" else "0"
-    if mode == "OpenGL":
-        # Xvfb has no GPU. Forcing llvmpipe can put a black grid over YUV frames
-        # on both architectures. Exercise the same GL code with Mesa softpipe.
-        # Leave the normal run on the runner's default driver to test detection.
-        env["GALLIUM_DRIVER"] = "softpipe"
+    if mode == "Zink":
+        # Exercise GTK's video-to-WebView transition over Mesa's Vulkan backend.
+        env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
     log = work / "player.log"
     with log.open("wb") as stderr:
         proc = sp.Popen([binary, "--playback-smoke"], env=env, stderr=stderr, start_new_session=True)
@@ -114,11 +122,14 @@ def playback(tmp, binary, mode):
                 raise RuntimeError(f"{binary.name} exited during startup ({proc.returncode})")
             return "Playing" in prop("PlaybackStatus")
         wait_for(playing, "playing media", 75)
-        renderer = "OpenGL" if mode == "OpenGL" else "software"
-        if f"[player] Using {renderer} video" not in log.read_text(errors="replace"):
+        renderer = "OpenGL" if mode in ("OpenGL", "Zink") else "software"
+        output = log.read_text(errors="replace")
+        if mode == "Zink" and "OpenGL renderer: zink" not in output:
+            raise RuntimeError("Mesa Zink was not active")
+        if f"[player] Using {renderer} video" not in output:
             raise RuntimeError(f"{mode} playback did not use the expected {renderer} renderer")
         wait_for(lambda: run("pactl", "list", "short", "sink-inputs").strip(), "audio stream")
-        wait_for(lambda: colors(pixels()) > 95000, "native video", 30)
+        wait_for(lambda: color_bars(pixels()), "native video", 30)
         # MPRIS reports the position at the last state change. Check the
         # moving test pattern directly while the media session is playing.
         def picture():
@@ -186,7 +197,8 @@ with tempfile.TemporaryDirectory() as directory:
                 "-c:v", "libx264", "-preset", "ultrafast", "-g", "240", "-c:a", "aac", str(tmp / "Colors.mp4")],
                check=True, timeout=90)
         failures = []
-        cases = [(sys.argv[2], "auto"), (sys.argv[3], "software"), (sys.argv[2], "OpenGL")]
+        cases = [(sys.argv[2], "auto"), (sys.argv[3], "software"),
+                 (sys.argv[2], "OpenGL"), (sys.argv[3], "Zink")]
         for file, mode in cases:
             try:
                 playback(tmp, Path(file).resolve(), mode)

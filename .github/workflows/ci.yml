@@ -447,7 +447,7 @@ jobs:
           test -s "$appdir/usr/lib/libjack.so.0"
           LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$appdir/usr/bin/truongflix" > "$RUNNER_TEMP/appimage-libs"
           grep -F "libjack.so.0 => $appdir/usr/lib/libjack.so.0 " "$RUNNER_TEMP/appimage-libs"
-          sudo apt-get install -y --no-install-recommends ./"$b"/deb/*.deb
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ./"$b"/deb/*.deb
           node scripts/bundle-trailers.mjs --verify /usr/libexec/TruongFlix/trailer-runtime
           node scripts/bundle-trailers.mjs --verify "$appdir/usr/libexec/TruongFlix/trailer-runtime"
           # $1 is the image passed to the inner desktop session.
