@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { startServer } from '../../server/server.mjs';
+
+const exec = promisify(execFile);
+const serial = process.env.ANDROID_SERIAL;
+const app = 'app.truongflix.tv';
+const adb = async (...args) => (await exec('adb', ['-s', serial, ...args], { timeout: 30000 })).stdout;
+
+// This observer runs only in the local fixture. Every button press and
+// playback action comes through the APK's real activity and input dispatcher.
+const observer = `<script>
+setInterval(() => {
+  const el = document.activeElement;
+  const video = document.querySelector('video');
+  const sample = {
+    ready: document.documentElement.dataset.tvReady,
+    focus: (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0, 50),
+    profile: !!document.querySelector('[data-tv-entry=profiles]'),
+    library: !!document.querySelector('[data-tv-card]'),
+    play: el.matches('.nf-btn-play'),
+    video: video && {time:video.currentTime, paused:video.paused,
+      frames:video.getVideoPlaybackQuality().totalVideoFrames, error:video.error?.code}
+  };
+  navigator.sendBeacon('/observe', JSON.stringify(sample));
+}, 200);
+</script>`;
+
+test('signed Android TV app connects, plays, seeks, saves and reconnects after reinstalling', { timeout: 165_000 }, async t => {
+  assert.match(serial ?? '', /^emulator-\d+$/);
+  assert.equal((await adb('shell', 'getprop', 'ro.kernel.qemu')).trim(), '1');
+  assert.ok(process.env.TV_PACKAGE);
+  assert.equal((await adb('shell', 'pm', 'path', app).catch(() => '')).trim(), '', 'Use a fresh emulator');
+  const dir = await mkdtemp(join(tmpdir(), 'tf-android-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const media = join(dir, 'media');
+  const data = join(dir, 'data');
+  await mkdir(media);
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=480x270:rate=15',
+    '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '130', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-preset', 'ultrafast', '-g', '150', '-movflags', '+faststart', join(media, 'Colors.mp4')]);
+  const server = await startServer({ media, data, code: '385274', port: 0 });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const db = new DatabaseSync(join(data, 'server.sqlite'));
+  t.after(() => db.close());
+  const { id } = db.prepare("SELECT id FROM files WHERE path='Colors.mp4'").get();
+  db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(1, id, 43.5, 130, Date.now());
+  const html = (await readFile(new URL('../../dist/remote.html', import.meta.url), 'utf8'))
+    .replace('<html ', '<html data-standalone="true" ').replace('<head>', '<head>' + observer);
+  const calls = [];
+  let sample = {};
+  const [handle] = server.listeners('request');
+  server.removeListener('request', handle);
+  server.on('request', (req,res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(html);
+    }
+    if (req.url === '/observe') {
+      let value = '';
+      req.on('data', bytes => { value += bytes; });
+      req.on('end', () => { sample = JSON.parse(value); res.writeHead(204); res.end(); });
+      return;
+    }
+    if (req.url.startsWith('/api/')) res.on('finish', () => calls.push([req.url.split('?')[0], res.statusCode]));
+    handle(req, res);
+  });
+  const key = async (...codes) => {
+    await adb('shell', 'input', 'keyevent', ...codes.map(String));
+    await delay(450);
+  };
+  async function until(label, check, ms = 16000) {
+    for (let i=0; i<ms/200; i++) {
+      if (check()) return;
+      await delay(200);
+    }
+    assert.fail(JSON.stringify({ label, sample, calls }));
+  }
+  async function launch() {
+    assert.match(await adb('install', '--no-incremental', '-r', process.env.TV_PACKAGE), /Success/);
+    await adb('shell', 'am', 'start', '-W', '-n', app + '/.TV');
+  }
+  await launch();
+  await delay(2000);
+  await adb('shell', 'input', 'text', '10.0.2.2:' + server.address().port);
+  await key(66);
+  await until('TV keypad', () => sample.ready && sample.focus === '1');
+  // 385274 on the on-screen number grid, with only D-pad and Select.
+  await key(22, 22, 23, 20, 20, 21, 23, 19, 23, 19, 23, 20, 20, 21, 23, 19, 23);
+  await until('Continue', () => sample.focus === 'Continue');
+  await key(23);
+  await until('profile', () => sample.profile && sample.focus.includes('Home'));
+  await key(96); // Controller A
+  await until('library', () => sample.library);
+  for (let i=0; i<4 && !sample.focus.startsWith('Colors'); i++) await key(20);
+  await until('focused poster', () => sample.focus.startsWith('Colors'));
+  await key(96);
+  await until('Resume', () => sample.play);
+  await key(23);
+  await until('decoded video', () => sample.video?.time > 45 && sample.video.frames > 12 && !sample.video.paused);
+  assert.ok(sample.video.time < 70);
+  await key(108); // Controller Start
+  await until('pause', () => sample.video?.paused);
+  const paused = sample.video.time;
+  await key(105); // Controller right trigger
+  await until('seek', () => sample.video?.paused && Math.abs(sample.video.time - paused - 10) < 1);
+  await key(97); // Controller B
+  await until('library after playback', () => sample.library && !sample.video && calls.some(([path]) => path === '/api/stop'));
+  const saved = db.prepare('SELECT seconds FROM progress WHERE profile=1 AND id=?').get(id);
+  assert.ok(Math.abs(saved.seconds - paused - 10) < 1, JSON.stringify(saved));
+  await key(82);
+  sample = {};
+  await launch();
+  await until('remembered address and access', () => sample.ready && (sample.profile || sample.library));
+  assert.equal(calls.filter(([path]) => path === '/api/login').length, 1);
+});

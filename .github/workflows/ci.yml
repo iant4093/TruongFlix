@@ -33,6 +33,8 @@ env:
 jobs:
   checks:
     name: Type-check & frontend build
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -43,6 +45,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0,2).join('.')")
+          echo "version=${base}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
       - run: npm ci
       - run: npm test
       - run: node --test server/server.test.mjs
@@ -78,7 +87,7 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
           if [ -n "$run" ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' > assets
-            for name in macOS Windows Linux-x64 Linux-arm64 server; do grep -Fxq "installers-$name" assets || exit 0; done
+            for name in macOS Windows Linux-x64 Linux-arm64 server Android-TV Vega; do grep -Fxq "installers-$name" assets || exit 0; done
             echo "run_id=$run" >> "$GITHUB_OUTPUT"
           fi
 
@@ -98,6 +107,8 @@ jobs:
           cache: npm
           cache-dependency-path: tv/tests/package-lock.json
       - name: Build and exercise the Linux image
+        env:
+          TV_VERSION: ${{ needs.checks.outputs.version }}
         run: |
           docker build -f server/Dockerfile -t truongflix:ci .
           server=$(docker run -d -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media truongflix:ci)
@@ -112,6 +123,10 @@ jobs:
           docker cp "$server:/app/src" standalone/
           cp server/README.md standalone/
           tar -czf packages/TruongFlix-Server.tar.gz -C standalone .
+          echo "$TV_VERSION" > packages/version-server.txt
+          IFS=. read -r major minor patch <<< "$TV_VERSION"
+          sed -i -e "s/^major_version=.*/major_version=$major/" -e "s/^minor_version=.*/minor_version=$minor/" \
+            -e "s/^build_version=.*/build_version=$patch/" tv/roku/manifest
           (cd tv/roku && zip -q -r ../../packages/TruongFlix-Roku.zip manifest components source images)
           unzip -t packages/TruongFlix-Roku.zip
       - name: Exercise the packaged Roku channel with a remote
@@ -128,6 +143,72 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-server
+          path: packages/
+          retention-days: 7
+          if-no-files-found: error
+
+  tv:
+    name: Package ${{ matrix.name }} app
+    needs: [checks, find-build]
+    if: needs.find-build.outputs.run_id == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Android-TV, os: ubuntu-24.04 }
+          - { name: Vega, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TV_VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tv/vega/package-lock.json
+      - run: mkdir packages
+      - name: Build the Vega OS package for physical Fire TV devices
+        if: matrix.name == 'Vega'
+        run: bash .github/scripts/build-vega.sh
+      - name: Install Android build and playback tools
+        if: matrix.name == 'Android-TV'
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg acl
+          npm ci
+          npm run build
+      - name: Sign Android TV, Google TV and Fire OS
+        if: matrix.name == 'Android-TV'
+        env:
+          KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.TV_KEYSTORE_BASE64 || '' }}
+          TV_STOREPASS: ${{ github.event_name != 'pull_request' && secrets.TV_STOREPASS || '' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            umask 077
+            export TV_RELEASE=1 TV_KEYSTORE="$RUNNER_TEMP/android-tv.p12"
+            trap 'rm -f "$TV_KEYSTORE"' EXIT
+            test -n "$KEYSTORE" && test -n "$TV_STOREPASS" || { echo "::error::Missing TV signing secrets"; exit 1; }
+            printf '%s' "$KEYSTORE" | base64 --decode > "$TV_KEYSTORE"
+            unset KEYSTORE
+          fi
+          bash tv/android/build.sh "$GITHUB_WORKSPACE/packages/TruongFlix-TV.apk"
+          rm -f packages/*.idsig
+      - name: Test the installed APK with remote and controller input
+        if: matrix.name == 'Android-TV'
+        env:
+          TV_PACKAGE: packages/TruongFlix-TV.apk
+        run: bash .github/scripts/android-tv-smoke.sh
+      - run: echo "$TV_VERSION" > "packages/version-${{ matrix.name }}.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-${{ matrix.name }}
           path: packages/
           retention-days: 7
           if-no-files-found: error
@@ -169,13 +250,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
-
-      - name: Version
-        id: version
-        shell: bash
-        run: |
-          base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0,2).join('.')")
-          echo "version=${base}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
       - run: npm ci
 
@@ -328,7 +402,7 @@ jobs:
           # TruongFlix's own TMDB / OpenSubtitles keys, built into the app (see src/services/builtInKeys.ts).
           VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           VITE_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.checks.outputs.version }}
           BUNDLES: ${{ matrix.bundles }}
         run: |
           # Signed updater archives need the private key (absent on fork PRs).
@@ -404,7 +478,7 @@ jobs:
             cp "$setup" release-assets/TruongFlix-Windows-Setup.exe
             if [ -f "$setup.sig" ]; then cp "$setup.sig" release-assets/TruongFlix-Windows-Setup.exe.sig; fi
           fi
-          echo "${{ steps.version.outputs.version }}" > "release-assets/version-${{ matrix.name }}.txt"
+          echo "${{ needs.checks.outputs.version }}" > "release-assets/version-${{ matrix.name }}.txt"
           ls -la release-assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -470,11 +544,11 @@ jobs:
 
   release:
     name: Publish release
-    needs: [checks, find-build, build, companion]
+    needs: [checks, find-build, build, companion, tv]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
       && needs.checks.result == 'success' && needs.find-build.result == 'success'
-      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.companion.result == 'success')) }}
+      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.companion.result == 'success' && needs.tv.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -498,7 +572,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cat release-assets/version-macOS.txt)
-          for platform in Windows Linux-x64 Linux-arm64; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
+          for platform in Windows Linux-x64 Linux-arm64 server Android-TV Vega; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           latest=$(gh release view --json tagName --jq .tagName)
           test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
@@ -557,6 +631,11 @@ jobs:
             for (const arch of ["x86_64", "aarch64"]) platforms[`linux-${arch}`] = platforms[`linux-${arch}-appimage`];
             required("TruongFlix-Server.tar.gz");
             required("TruongFlix-Roku.zip");
+            required("TruongFlix-TV.apk");
+            required("TruongFlix-Vega.vpkg");
+            const apkSha256 = require("node:crypto").createHash("sha256")
+              .update(fs.readFileSync("release-assets/TruongFlix-TV.apk")).digest("hex");
+            fs.writeFileSync("release-assets/tv-latest.json", JSON.stringify({ version: v, apkSha256 }));
             const notes = fs.readFileSync("release-notes.txt", "utf8").trim() || `TruongFlix ${v}`;
             const manifest = { version: v, notes, pub_date: new Date().toISOString(), platforms };
             fs.writeFileSync("release-assets/latest.json", JSON.stringify(manifest, null, 2));
@@ -579,11 +658,11 @@ jobs:
 
   automerge:
     name: Merge passing grouped Dependabot update
-    needs: [checks, build, companion]
+    needs: [checks, build, companion, tv]
     # !cancelled() and explicit results: find-build is always skipped on pull requests, and a
     # skipped job earlier in the chain would otherwise skip this one too.
     if: >-
-      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.companion.result == 'success'
+      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.companion.result == 'success' && needs.tv.result == 'success'
       && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

@@ -2,6 +2,7 @@ package app.truongflix.tv;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageInstaller;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -9,6 +10,7 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.*;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.*;
@@ -35,6 +37,9 @@ public final class TV extends Activity {
     private EditText address;
     private TextView status;
     private int generation;
+    private Updates update;
+    private Button install;
+    private boolean downloading;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -101,6 +106,95 @@ public final class TV extends Activity {
         server = getPreferences(0).getString("server", "");
         if (normalize(server) != null) open(server);
         else chooser("");
+        new Thread(
+                        () -> {
+                            Updates available = Updates.check(getApplicationContext());
+                            if (available != null)
+                                runOnUiThread(
+                                        () -> {
+                                            update = available;
+                                            showUpdate();
+                                        });
+                        },
+                        "tv-update-check")
+                .start();
+    }
+
+    private void showUpdate() {
+        if (update == null || isFinishing() || isDestroyed()) return;
+        if (web == null && install != null) {
+            install.setText("Install update  " + update.version);
+            install.setVisibility(View.VISIBLE);
+        } else if (web != null
+                && ready
+                && foreground
+                && !update.version.equals(getPreferences(0).getString("notice", ""))) {
+            getPreferences(0).edit().putString("notice", update.version).apply();
+            Toast.makeText(
+                            this,
+                            "TruongFlix TV "
+                                    + update.version
+                                    + " is available. Open the server screen to update.",
+                            Toast.LENGTH_LONG)
+                    .show();
+        }
+    }
+
+    private void installUpdate() {
+        if (update == null || downloading || web != null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                status.setText("Allow installs for TruongFlix, then select the update again.");
+                startActivity(
+                        new Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName())));
+                return;
+            }
+        } catch (RuntimeException e) {
+            status.setText("See Settings › Devices on your computer for installation help.");
+            return;
+        }
+        downloading = true;
+        status.setText("Downloading and verifying TruongFlix TV…");
+        int request = generation;
+        new Thread(
+                        () -> {
+                            try {
+                                PackageInstaller.Session pending =
+                                        update.stage(getApplicationContext());
+                                runOnUiThread(
+                                        () -> {
+                                            downloading = false;
+                                            try (PackageInstaller.Session session = pending) {
+                                                if (!foreground
+                                                        || request != generation
+                                                        || isFinishing()
+                                                        || isDestroyed()) {
+                                                    session.abandon();
+                                                    return;
+                                                }
+                                                status.setText("Confirm the update on your TV.");
+                                                Updates.confirm(this, session);
+                                            } catch (RuntimeException e) {
+                                                status.setText(
+                                                        "Couldn’t open the installer. See Settings"
+                                                            + " › Devices on your computer.");
+                                            }
+                                        });
+                            } catch (Exception e) {
+                                runOnUiThread(
+                                        () -> {
+                                            downloading = false;
+                                            if (request == generation && !isDestroyed())
+                                                status.setText(
+                                                        "Couldn’t verify the update. Check your"
+                                                            + " connection and try again.");
+                                        });
+                            }
+                        },
+                        "tv-update-download")
+                .start();
     }
 
     // Server paths, credentials and query strings aren't part of the origin.
@@ -224,6 +318,9 @@ public final class TV extends Activity {
         box.addView(address, new LinearLayout.LayoutParams(-1, dp(47)));
         Button connect = button(box, "Connect", RED, () -> connect(false));
         button(box, "Compatibility player", 0xff242424, () -> connect(true));
+        install = button(box, "", 0xff242424, this::installUpdate);
+        install.setVisibility(View.GONE);
+        showUpdate();
         label(box, "Use HTTPS or a trusted home network.", 12, 0xffababab);
         setContentView(root);
         if (server.isEmpty()) address.requestFocus();
@@ -262,6 +359,9 @@ public final class TV extends Activity {
             return;
         }
         web = view;
+        install = null;
+        address = null;
+        status = null;
         WebSettings settings = view.getSettings();
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -319,7 +419,7 @@ public final class TV extends Activity {
                         problem(
                                 v,
                                 "The TV browser closed. Reconnect or try the compatibility"
-                                    + " player.");
+                                        + " player.");
                         return true;
                     }
                 });
@@ -354,7 +454,7 @@ public final class TV extends Activity {
                     if (web == view && !ready)
                         chooser(
                                 "Server unavailable. Update TruongFlix or try the compatibility"
-                                    + " player.");
+                                        + " player.");
                 },
                 25000);
     }
@@ -370,7 +470,7 @@ public final class TV extends Activity {
         if (session != generation || ready || web != view) return;
         view.evaluateJavascript(
                 "document.documentElement.dataset.tvReady==='true' &&"
-                    + " !!document.querySelector('#root > *')",
+                        + " !!document.querySelector('#root > *')",
                 value -> {
                     if (session != generation || web != view || ready) return;
                     if ("true".equals(value)) {
@@ -379,6 +479,7 @@ public final class TV extends Activity {
                         if (spinner != null) spinner.setVisibility(View.GONE);
                         getPreferences(0).edit().putString("server", server).apply();
                         media.setActive(foreground);
+                        showUpdate();
                     } else if (count < 50)
                         handler.postDelayed(() -> checkReady(view, session, count + 1), 200);
                 });
@@ -496,6 +597,7 @@ public final class TV extends Activity {
         foreground = true;
         if (web != null) web.onResume();
         media.setActive(ready);
+        showUpdate();
     }
 
     @Override
