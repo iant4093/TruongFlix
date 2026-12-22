@@ -1,46 +1,94 @@
-# TruongFlix standalone video server
+# TruongFlix Server
 
-Run a video library on a Linux server or NAS without a desktop session. The browser and [TV apps](https://github.com/iant4093/TruongFlix/blob/main/tv/README.md) share profiles, collections, queues and playback progress through this server’s own SQLite database. For music, online metadata matching, optimized copies and device administration, use the [full desktop app](https://github.com/iant4093/TruongFlix#install).
+Host your movies, series and music on a Linux computer or NAS. One running server keeps your library, profiles, watch history, playlists and queues available to the [desktop app](https://github.com/iant4093/TruongFlix#install), browsers and [TV apps](https://github.com/iant4093/TruongFlix/blob/main/tv/README.md). You can also watch together from different devices.
 
-## Run the release
+## Start the server
 
-Extract [TruongFlix-Server.tar.gz](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz) into an empty directory. Install Node.js 22.13 or later and make sure `ffmpeg` and `ffprobe` are on your path. In Bash, change to the extracted directory, replace `/mnt/videos` with your media folder and run the following.
+Extract [TruongFlix-Server.tar.gz](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz) into an empty directory. Install Node.js 22.13 or later and put `ffmpeg` and `ffprobe` on your path. From the extracted directory, run these commands in Bash. Replace `/mnt/media` with your media folder.
 
 ```bash
-export TF_MEDIA=/mnt/videos TF_DATA="$HOME/.local/share/truongflix-server"
+export TF_MEDIA=/mnt/media TF_DATA="$HOME/.local/share/truongflix-server"
 export TF_HOST=127.0.0.1
 read -r -s -p 'Choose a six-digit access code ' TF_CODE
 echo
-export TF_CODE
+read -r -s -p 'Choose a four-digit owner PIN ' TF_ADMIN_PIN
+echo
+export TF_CODE TF_ADMIN_PIN
 node server/server.mjs
 ```
 
-Open [the local player](http://127.0.0.1:8732) and enter the code. For a TV or another device, set `TF_HOST` to the server’s private network address before starting it. Use that address on the TV, including the port. `TF_PORT` defaults to `8732`.
+Open [the local player](http://127.0.0.1:8732), sign in with the access code and choose **Home**. For another device, set `TF_HOST` to the server’s private network address before starting it. Use that address and port in a browser, on TV or under **Connect to a server** in the desktop app. The default `TF_PORT` is `8732`.
 
 Use HTTP only on a trusted network. Codes, PINs and streams travel in clear text over HTTP. For access away from home, use a private VPN or an HTTPS reverse proxy that preserves the Host header.
 
-## Run with Docker
+### Docker
 
-From the repository root, set and export `TF_CODE` as above. Replace the example media path with your own. To connect from another device, replace `127.0.0.1` in the port mapping with the host’s private network address.
+From the repository root, export `TF_CODE` and `TF_ADMIN_PIN` as above. Substitute your media folder. To connect from other devices, replace `127.0.0.1` in the port mapping with your host’s private network address.
 
 ```bash
 docker build -t truongflix -f server/Dockerfile .
-docker run --rm -p 127.0.0.1:8732:8732 -e TF_CODE \
-  -v /mnt/videos:/media:ro -v truongflix-data:/data truongflix
+docker run --rm -p 127.0.0.1:8732:8732 -e TF_CODE -e TF_ADMIN_PIN \
+  -v /mnt/media:/media:ro -v truongflix-data:/data truongflix
 ```
 
-The container runs as the `node` user. Give it read access to the media mount and write access to the data volume.
+The container runs as the `node` user. Give it read access to the media mount and write access to the data volume. Pass additional settings with `-e NAME` after exporting them on the host.
 
-## Library and profiles
+## Organize your library
 
-- Keep the data directory outside the media tree. The server scans at startup and every 30 minutes, skipping hidden directories and symlinks. Name episodes like `Show S01E01.mkv`.
-- The player tries MP4, M4V and WebM directly. FFmpeg uses temporary space on the data volume when converting to HLS.
-- By default the **Home** profile sees every folder. To limit access, set `TF_PROFILES` before starting the server. With Docker, also pass `-e TF_PROFILES`.
+The server scans at startup and every 30 minutes. It skips hidden entries and symbolic links. Local files work without a catalog key. For example, the scanner understands this layout.
+
+```text
+Movies/Arrival (2016)/Arrival (2016).mkv
+Movies/Arrival (2016)/Arrival (2016).en.srt
+Movies/Arrival (2016)/movie.nfo
+Movies/Arrival (2016)/poster.jpg
+Shows/Orbit/tvshow.nfo
+Shows/Orbit/fanart.jpg
+Shows/Orbit/Season 01/Orbit S01E01.mkv
+Shows/Orbit/Season 01/Orbit S01E01-thumb.jpg
+Music/Artist/Album/01 Song.flac
+Music/Artist/Album/01 Song.lrc
+Music/Artist/Album/cover.jpg
+```
+
+Compatible files play directly. The server uses FFmpeg for conversions, additional audio tracks, rendered subtitles and timeline previews. Install a build with libass for text subtitles and zscale and tonemap for HDR conversion. Opening credits are detected in the background. Set `TF_DETECT_INTROS=false` to use chapter markers alone.
+
+## Manage viewers
+
+With an owner PIN, open the profile picker and choose **Manage Profiles**. Under **Signed-in devices** you can sign out a device or rescan the library. Without a PIN, the default Home profile is open to everyone with the access code.
+
+For folder restrictions or multiple initial profiles, set `TF_PROFILES` instead of `TF_ADMIN_PIN`. Change the sample PIN before using it.
 
 ```bash
-export TF_PROFILES='[{"name":"Family","folders":["Family","Shows"]},{"name":"Owner","pin":"3841"}]'
+export TF_PROFILES='[{"name":"Family","folders":["Family","Shows"],"download_mask":0},{"name":"Owner","role":"admin","pin":"3841"}]'
 ```
 
-Change the sample PIN. Folder names refer to top-level media directories. An empty `folders` array hides all videos. Omitting `folders` allows the whole library. Keep profiles in the same order because their positions identify saved settings and progress.
+Folder names are relative to the media root. Omitting `folders` allows the whole library. An empty array hides all folders. Keep configured profiles in the same order across restarts because their positions identify saved settings and progress.
 
-To back up or upgrade, stop the server and copy the data directory. Keep your media, data path and profile order when starting the next release.
+## Optional services
+
+| What you want | What to set |
+|---|---|
+| Online matches, cast, recommendations and discovery | `TF_TMDB_KEY` for [TMDB](https://developer.themoviedb.org/docs/getting-started) |
+| Additional ratings | `TF_OMDB_KEY` for [OMDb](https://www.omdbapi.com/) |
+| Subtitle search | `TF_OPENSUBTITLES_KEY` and, for account downloads, `TF_OPENSUBTITLES_USER` and `TF_OPENSUBTITLES_PASSWORD` |
+| Catalog trailers | Docker includes the resolver. For the archive, put `yt-dlp` on your path. Local MP4 trailers work without it. |
+| Server downloads and following releases | `TF_SOURCE` points to your own archive. Set `TF_APPROVALS=true` for owner review of eligible requests. |
+
+### Import from an archive
+
+Use a separate read-only mount or an HTTP(S) base URL for `TF_SOURCE`. Remote archives must support HEAD and GET with file sizes. Set `TF_SOURCE_TOKEN` for a bearer token over HTTPS. Only expose files you’re authorized to share.
+
+| Content | Relative path in the archive |
+|---|---|
+| Movie | `movie/<TMDB ID>/1080p.mp4` |
+| Episode | `tv/<TMDB ID>/<season>/<episode>/4K.mkv` |
+| Music | `music/<iTunes album ID>/<track ID>.flac` |
+
+Video files use the names `1080p` or `4K` with an MP4, MKV or WebM extension. Music accepts FLAC, MP3, M4A and Opus. Give folder-restricted viewers access to `Downloads` if they should see imported files. For adult viewers the download permissions are additive, with `1` for movies, `2` for TV and `4` for music. Set `download_mask` to `0` to disable all three.
+
+The server verifies each copy before playback. Temporary streams expire after about 48 hours of inactivity unless kept. The desktop app handles desktop-specific sources, torrents and playback on the host computer.
+
+## Back up or upgrade
+
+Keep `TF_DATA` outside the media tree. It holds the SQLite database, edits, downloaded subtitles, imported files, optimized copies and temporary conversion files. Stop the server before backing up that directory. For an upgrade, extract the new release separately and start it with the same media and data paths, access code and profile order.

@@ -4,14 +4,14 @@
 
 # TruongFlix
 
-Organize your movies, shows and music on one computer and play them from your desktop, browser or TV.
+A personal media server and player for your movies, shows and music.
 
 <p>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-macOS.dmg"><img src="docs/downloads/macos.svg" alt="Download for macOS on Apple silicon"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Windows-Setup.exe"><img src="docs/downloads/windows.svg" alt="Download for Windows x64"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.AppImage"><img src="docs/downloads/linux-x64.svg" alt="Download the Linux x64 AppImage"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.AppImage"><img src="docs/downloads/linux-arm64.svg" alt="Download the Linux ARM64 AppImage"></a>
-  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz"><img src="docs/downloads/server.svg" alt="Download the standalone video server"></a>
+  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz"><img src="docs/downloads/server.svg" alt="Download the standalone media server for Linux or a NAS"></a>
 </p>
 <p>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-TV.apk"><img src="docs/downloads/android-tv.svg" alt="Download the Android TV APK"></a>
@@ -25,47 +25,56 @@ Organize your movies, shows and music on one computer and play them from your de
 
 </div>
 
-Choose folders on your computer or NAS and TruongFlix builds a library with posters, cast, ratings and episode guides. Each profile has its own watchlist and playback history. Turn on **Settings → Devices → Browser access** to start a movie on the desktop and finish it on the couch.
+Point TruongFlix at folders on your computer or NAS. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Start a movie on your computer, then pick up where you left off on your TV or phone.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/1-library.webp" alt="Charge above six films with saved progress in the Linux desktop app"><p align="center"><sub><b>Continue Watching</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/2-posters.webp" alt="The movie library in poster view with filters and sorting controls"><p align="center"><sub><b>All titles</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/1-home.webp" alt="Sprite Fright above six movies with their remaining watch times"><p align="center"><sub><b>Continue Watching</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/2-movies.webp" alt="A library of fourteen animated and live-action films in poster view, sorted by release year"><p align="center"><sub><b>Movies by release year</b></sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/3-movie.webp" alt="Big Buck Bunny with a resume button, ratings and subtitle options"><p align="center"><sub><b>Movie details</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/4-player.webp" alt="Spring paused with a preview of another scene above the timeline"><p align="center"><sub><b>Timeline previews</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/3-episodes.webp" alt="The Caminandes episode guide with a resume point in the second episode"><p align="center"><sub><b>Resume an episode</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/4-music.webp" alt="Kimiko Ishizaka’s Open Goldberg Variations playing with the rest of the album queued"><p align="center"><sub><b>Music and the play queue</b></sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/5-music.webp" alt="The top US songs on Apple Music with album covers and chart positions"><p align="center"><sub><b>Music charts</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/6-android-tv.webp" alt="The Daily Dweebs poster with Pick another focused in the Android TV emulator"><p align="center"><sub><b>Surprise me on TV</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/5-watch-together.webp" alt="Two profiles watching Wing It! in the same party with the playback controls visible"><p align="center"><sub><b>Watch Together</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/6-roku.webp" alt="The Roku home screen with a featured movie and focus on Sprite Fright in the Continue Watching row"><p align="center"><sub><b>Your library on Roku</b></sub></p></td>
   </tr>
 </table>
 
-<sub>Captured on Linux and in the Android TV emulator with [Blender Open Movies](https://video.blender.org/c/blender_open_movies/videos). [Spring](https://studio.blender.org/projects/spring/pages/about/) © Blender Foundation | [cloud.blender.org/spring](https://cloud.blender.org/spring) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).</sub>
+<sub>Captured in the web player and Roku SceneGraph simulator. [Blender Open Movies](https://studio.blender.org/films/) artwork and frames © Blender Foundation | [studio.blender.org](https://studio.blender.org/remixing/). [Wing It!](https://studio.blender.org/projects/wing-it/pages/licensing/) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Llama Drama](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv) by Pablo Vazquez, Beorn Leonard and Francesco Siddi, sound by Jan Morgenstern · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [The Open Goldberg Variations](https://freemusicarchive.org/music/Kimiko_Ishizaka/The_Open_Goldberg_Variations/) performed by Kimiko Ishizaka.</sub>
 
 ## Features
 
-- Filter your **library**, build collections, queue titles or let **Surprise me** pick a film.
-- Use the **built-in player** to find subtitles, switch audio tracks and preview scenes as you seek.
-- **Stream** compatible files directly or let the host convert them on demand with FFmpeg and HLS.
-- Navigate with a remote or gamepad and check button mappings in **TV controls**.
-- Browse your **music** by album, build playlists, follow synced lyrics and explore Apple Music charts.
-- Watch **Live TV** from your own channel sources, with multiview on the desktop.
-- Manage **downloads** in the built-in torrent client and organize games on Windows.
-- Opt into **signed desktop updates** that install when the app is idle.
+- **Find something to watch.** Browse by genre, actor or release year. Save titles to My List, build collections or let Surprise me pick from your library.
+- **Follow new releases.** Use the online catalog to follow a movie or series. If the host allows downloads, request a movie or have new episodes added as they arrive.
+- **Give everyone a profile.** Keep separate watch histories, queues and recommendations. Set PINs and choose which folders each viewer can see.
+- **Stream from one library.** Play compatible files directly. When a device needs a different format or a lower bitrate, the server converts the video as you watch.
+- **Control playback.** Preview scenes on the timeline, switch audio tracks, find subtitles and skip intros. Turn on autoplay to start the next episode.
+- **Watch together.** Start a party from the player and share the code with another viewer on your server. Play, pause and seek together.
+- **Listen to your music.** Browse albums and artists, make playlists, rearrange the queue and follow synced lyrics.
 
 ## Install
+
+### Host your library
+
+Install TruongFlix on the computer that has access to your media, then add your folders during setup. For a Linux server or NAS without a desktop, follow the [standalone server guide](server/README.md) for Node.js or Docker.
 
 - **On macOS** (Apple silicon, macOS 15+), open the DMG and drag TruongFlix to Applications. The app uses an ad hoc signature without Apple notarization. If macOS blocks the first launch, verify the download before choosing **System Settings → Privacy & Security → Open Anyway**.
 - **On Windows** (x64, Windows 10 or 11), run the setup EXE. If SmartScreen appears, compare the file’s hash with [SHA256SUMS](https://github.com/iant4093/TruongFlix/releases/latest/download/SHA256SUMS) before continuing.
 - **On Linux**, allow the AppImage to run as a program in its file properties, then open it. On Debian 13 or Ubuntu 24.04 you can also install the [x64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.deb) or [ARM64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.deb) with `sudo apt install ./TruongFlix-Linux-x64.deb`, using the matching filename.
-- **TV and web** need a running host. Open **Settings → Devices** for the browser address, access code and TV download QR codes. Follow the [TV setup guide](tv/README.md) to sideload the right package.
-- **Headless servers** can run the [standalone video server](server/README.md) with Node.js or Docker. Use the desktop app for music, metadata matching and library administration.
 
-To update automatically, enable **Settings → About → Install updates automatically**. Linux needs a writable AppImage for this option. DEB upgrades need administrator approval.
+For automatic desktop updates, enable **Settings → About → Install updates automatically**. On Linux, automatic installation requires a writable AppImage. DEB upgrades need administrator approval.
+
+### Connect another screen
+
+Keep the host running. On a desktop host, enable **Settings → Devices → Browser access** to see the address and six-digit access code. For a standalone server, use its network address and the code you set at startup.
+
+- In a **web browser** on a phone, tablet or computer, open the address, enter the code and choose a profile.
+- In the **desktop app** on another computer, choose **Connect to a server** during setup or **Settings → Devices → Connect to another server** later. **Connect on startup** remembers your choice. Select **This computer** from the profile screen to return to your local library.
+- On a **TV**, follow the [TV setup and remote guide](tv/README.md) for Android TV, Google TV, Fire TV or Roku. Fire OS uses the APK and Vega OS uses the VPKG.
 
 ## Tech
 
@@ -73,6 +82,7 @@ To update automatically, enable **Settings → About → Install updates automat
 |---|---|
 | Desktop | Tauri 2, Rust, SQLite, libmpv, FFmpeg |
 | Frontend | React 18, TypeScript, Vite, Zustand, Tailwind CSS |
+| Standalone server | Node.js, SQLite, FFmpeg, Rust compiled to WebAssembly |
 | TV | Android WebView, React Native for Vega, Roku SceneGraph |
 | Delivery | GitHub Actions, signed desktop updates (`latest.json`), `tv-latest.json`, `SHA256SUMS` |
 
@@ -91,8 +101,8 @@ npm run build
 npm run app:dev
 ```
 
-[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) tests and packages app changes on `main`. Run **CI** on `main` with **publish** enabled to release the next `3.0.x` patch.
+[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. Run **CI** on the same commit with **publish** enabled to release the tested `3.0.x` build.
 
 TruongFlix is licensed under the [MIT License](LICENSE).
 
-<sub>This product uses the TMDB API but is not endorsed or certified by TMDB. IMDb data is for non-commercial use. Music charts and artwork come from Apple Music and iTunes. Platform icons from [Simple Icons](https://simpleicons.org/).</sub>
+<sub>This product uses the TMDB API but is not endorsed or certified by TMDB. IMDb data is for non-commercial use. Music discovery uses Apple Music and iTunes. Platform icons from [Simple Icons](https://simpleicons.org/).</sub>

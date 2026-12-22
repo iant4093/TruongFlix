@@ -1,6 +1,6 @@
 # TruongFlix on TV
 
-Choose the package for your TV’s operating system. All four packages install directly from [GitHub Releases](https://github.com/iant4093/TruongFlix/releases/latest). Keep the host computer running while you watch.
+Play from a running TruongFlix desktop app or [standalone server](../server/README.md). Download the package for your TV’s operating system and sideload it using the instructions below. Check which operating system your Fire TV runs before choosing a package.
 
 | Device | Download | How to install |
 |---|---|---|
@@ -11,11 +11,11 @@ Choose the package for your TV’s operating system. All four packages install d
 
 ## Connect to your library
 
-1. On the desktop, turn on **Settings → Devices → Browser access**. Choose your platform under **Install TV apps** for a download link, QR code and setup instructions.
-2. Put the TV and host on the same trusted network. Enter the address shown on the desktop, including `http://` or `https://` and the port. Use the host’s network address, since `localhost` on the TV refers to the TV itself.
-3. Enter the six-digit code, choose a profile and enter its PIN if prompted. With the [standalone server](../server/README.md), use the server address and `TF_CODE`.
+1. Connect the TV and server to the same trusted network. If you host on a computer, turn on **Settings → Devices → Browser access**. The **Install TV apps** section has download links and QR codes.
+2. On the TV, enter the server’s network address, including the port. Use the address shown in **Devices** or the address of your standalone server, such as `http://192.168.1.20:8732`. Using `localhost` would point the TV at itself.
+3. Enter the six-digit access code from **Devices** or the standalone server’s `TF_CODE`. Choose a profile and enter its PIN if prompted. A remembered sign-in still respects profile PINs.
 
-Android TV, Google TV and Fire TV load the host’s web interface. If an older Android device struggles with the web player, choose **Compatibility player** on the server screen. Roku has its own interface for browsing and playing media. Manage folders, scans and server settings on the desktop.
+Android TV, Google TV and both Fire TV versions use the web player served by your host. The **Compatibility player** on Android and Fire OS provides simpler playback on older devices. Roku uses a native channel with the same profiles, watch progress, collections and queues. Online discovery, subtitles and download requests depend on the services and permissions your host provides.
 
 ## Fire TV and Roku setup
 
@@ -41,9 +41,14 @@ vega device install-app --packagePath TruongFlix-Vega.vpkg
 
 ## Controls and updates
 
-- Navigate with the D-pad, select with **OK** and return with **Back**. In the shared interface, open **TV controls → Test buttons** to check what the device sends.
-- On Android, **A** selects, **B** goes back, **Y** searches and the shoulder buttons change tabs. On Roku, press **Up**, **Down** or **✱** during playback for track options.
-- The apps check for new releases. On Android and Fire OS, open the server screen with **Menu**, choose **Install update** and confirm on the TV. If the system blocks installation, repeat the APK steps above. On Vega OS and Roku, sideload the new package when prompted.
+Use the D-pad to move, **OK** to select and **Back** to close a menu or return to the previous screen.
+
+- **Android TV, Google TV and Fire TV** have a button tester under **TV controls → Test buttons**. With a mapped gamepad, **A** selects, **B** goes back, **Y** searches and the bumpers change tabs. **Start** plays or pauses and the triggers seek.
+- **Roku** has **Test remote or controller** on the profile screen. While browsing, press **✱** for filters, shelves, Surprise me and Watch Together. During a video, press **OK** to play or pause, **Left** or **Right** to jump 10 seconds, and **Up**, **Down** or **✱** for playback options.
+
+Gamepad support depends on which buttons the TV passes through to the app. Some TVs send only remote keys.
+
+On Android and Fire OS, press **Menu** to open the server screen. Choose **Install update** when available and confirm on the TV. If installation is blocked, repeat the APK steps above. On Vega OS and Roku, sideload the new VPKG or ZIP when prompted.
 
 ## Build from source
 
