@@ -143,6 +143,7 @@ sub subtitleReply()
         subtitleMenu("Subtitles unavailable")
     else if reply.route = "play/subtitles/select"
         m.subtitleId = reply.data.subtitleId
+        if m.library.menus = true then rememberVideoChoice({language:m.stream.subtitleLanguage})
         restartAt(snapshot().time, {sid:invalid})
         return
     else

@@ -109,6 +109,30 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+describe('TV menus', () => {
+  const menu = (profile: number, intent: unknown, caller = A, key?: string) =>
+    remote.route(caller, 'POST', '/tv', {}, { profile, key, intent });
+
+  it('requires the correct session and checks the profile again for every selection', async () => {
+    await expect(menu(3, { view: 'queue.home' })).rejects.toMatchObject({ status: 403 });
+    const { key } = await remote.route(A,'POST','/unlock',{},{profile:3,pin:'4321'}) as {key:string};
+    await expect(menu(3, { view: 'queue.home' }, A, key)).resolves.toMatchObject({ title: expect.stringContaining('Queue') });
+    await expect(menu(3, { view: 'queue.home' }, B, key)).rejects.toMatchObject({ status: 403 });
+    await expect(menu(2, { view: 'catalog.home', profile: 1 })).rejects.toMatchObject({ status: 403 });
+    await expect(menu(2, { view: 'music.store' })).rejects.toMatchObject({ status: 403 });
+    await expect(menu(2, { view: 'library.meta.edit', item: 'movie-1', field: 'title', text: 'Changed', admin:true })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('only routes known intents and resolves movie and profile permissions through the existing API', async () => {
+    await expect(menu(1, { view: 'catalog.home' })).resolves.toMatchObject({ title: 'Discover' });
+    await expect(menu(1, { view: '/logout', path: '/logout' })).rejects.toMatchObject({ status: 404 });
+    await expect(menu(1, null)).rejects.toMatchObject({ status: 400 });
+    await expect(menu(2, { view: 'library.title', item: 'movie-1', profile: 1 })).rejects.toMatchObject({ status: 404 });
+    await expect(menu(1, { view: 'library.title', item: 'movie-2' })).resolves.toMatchObject({ title: 'Family film' });
+    await expect(menu(2, { view: 'pc.control', action: 'play', type: 'live', id: 3 })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe('playback tools', () => {
   it('keeps preview positions, file paths and ownership bound to a running stream', async () => {
     const { token, previews } = await play() as {token:string;previews:boolean};
@@ -636,6 +660,21 @@ describe('browser quality and downloads', () => {
       });
       await remote.route(A, 'POST', '/play', {}, { ...opts, noBFrames });
       expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1].no_b_frames).toBe(noBFrames || undefined);
+    }
+  });
+
+  it('only retimes a stream when a native client requests a supported speed', async () => {
+    const actual = await vi.importActual<typeof streaming>('../src/services/streaming');
+    for (const serverSpeed of [1.5, -1, '9', undefined]) {
+      vi.mocked(streaming.planStream).mockImplementationOnce(actual.planStream);
+      const result = await remote.route(A, 'POST', '/play', {}, {
+        profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac'], start: 23, startAtFrame: true, serverSpeed,
+      });
+      const plan = vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1];
+      if (serverSpeed === 1.5) {
+        expect(plan).toMatchObject({ format: 'hls', hls_speed: 1.5, hls_origin: 23 });
+        expect(result).toMatchObject({ start: 23, renderedSpeed: 1.5 });
+      } else expect(plan?.hls_speed).toBeUndefined();
     }
   });
 

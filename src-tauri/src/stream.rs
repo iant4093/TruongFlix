@@ -100,6 +100,9 @@ pub struct StreamOptions {
     /// segment to start at the exact resume point. Browsers use the full VOD.
     #[serde(default)]
     pub hls_origin: f64,
+    /// Only native TV clients without speed controls request a retimed VOD.
+    #[serde(default)]
+    pub hls_speed: f64,
     /// Converts only this many seconds (0 = the whole file). Tests only; never sent by the app.
     #[serde(skip)]
     pub length: f64,
@@ -135,6 +138,9 @@ fn sanitize_options(mut o: StreamOptions) -> Result<StreamOptions, String> {
     o.height = o.height.min(MAX_HEIGHT);
     o.bitrate = o.bitrate.min(MAX_BITRATE_KBPS);
     o.maxrate = o.maxrate.min(MAX_BITRATE_KBPS * 2);
+    if o.format != "hls" || ![0.5, 0.75, 1.25, 1.5, 1.75, 2.0].contains(&o.hls_speed) {
+        o.hls_speed = 1.0;
+    }
     o.length = 0.0;
     Ok(o)
 }
@@ -214,6 +220,8 @@ pub struct StreamProbe {
 #[derive(Debug, Clone)]
 struct HlsPlan {
     origin: f64,
+    /// Source seconds per encoded second. The playlist is always in player time.
+    speed: f64,
     live: Option<crate::live::Transport>,
     gop: u32,
     seg_len: f64,
@@ -228,13 +236,18 @@ impl HlsPlan {
     }
 
     fn starting_at(duration: f64, fps: f64, start: f64) -> Self {
+        Self::at_speed(duration, fps, start, 1.0)
+    }
+
+    fn at_speed(duration: f64, fps: f64, start: f64, speed: f64) -> Self {
         let origin = start.max(0.0).min((duration - 0.5).max(0.0));
         let fps = if (1.0..240.0).contains(&fps) { fps } else { 24.0 };
+        let fps = fps * speed;
         // 2-second segments: playback starts (and resumes after a seek) as soon as 2 s are converted.
         // Safari plays HLS itself and waits for whole segments, so shorter ones start much sooner there.
         let gop = ((2.0 * fps).round() as u32).clamp(12, 240);
         let seg_len = gop as f64 / fps;
-        let dur = if origin > 0.0 { duration - origin } else { duration.max(seg_len) };
+        let dur = if origin > 0.0 { (duration - origin) / speed } else { (duration / speed).max(seg_len) };
         let raw = (dur / seg_len).ceil() as u32;
         // Fold a sub-0.35s remainder into the preceding segment so we never advertise a near-empty tail.
         let (seg_count, last_len) = if raw > 1 {
@@ -247,11 +260,11 @@ impl HlsPlan {
         } else {
             (1, dur)
         };
-        HlsPlan { origin, live: None, gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
+        HlsPlan { origin, speed, live: None, gop, seg_len, seg_count, last_len, writer: Arc::new(Mutex::new(())) }
     }
 
     fn segment_at(&self, time: f64) -> u32 {
-        (((time - self.origin).max(0.0) / self.seg_len).floor() as u32).min(self.seg_count - 1)
+        (((time - self.origin).max(0.0) / (self.seg_len * self.speed)).floor() as u32).min(self.seg_count - 1)
     }
 
     fn broadcast(source: crate::live::Transport) -> Self {
@@ -1097,7 +1110,7 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
     }
     let timeout = match req.path.as_str() {
         "/api/play" | "/api/play/next" | "/api/catalog/trailer" | "/api/music/download" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
-        "/api/catalog/stream" => Duration::from_secs(330),
+        "/api/catalog/stream" | "/api/tv" => Duration::from_secs(330),
         _ => API_TIMEOUT,
     };
     match tokio::time::timeout(timeout, rx).await {
@@ -1948,7 +1961,7 @@ fn spawn_hls_job(
     prev_done: Option<Arc<AtomicBool>>,
 ) -> Result<Job, String> {
     let id = random_token()[..12].to_string();
-    let start = plan.origin + start_seg as f64 * plan.seg_len;
+    let start = plan.origin + start_seg as f64 * plan.seg_len * plan.speed;
     let frontier = Arc::new(AtomicU32::new(start_seg));
     let requested = Arc::new(AtomicU32::new(start_seg));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -2277,7 +2290,19 @@ fn run_encode(
         let length = format!("{:.3}", opts.length);
         let start_s = if hls.is_some() { format!("{:.6}", start.max(0.0)) } else { format!("{:.3}", start.max(0.0)) };
         let (w, h) = (opts.width.max(2) & !1, opts.height.max(2) & !1);
-        let vf = video_filter(mode, if opts.width > 0 { w } else { 0 }, h);
+        let mut vf = video_filter(mode, if opts.width > 0 { w } else { 0 }, h);
+        let speed = hls.as_ref().map_or(1.0, |(plan, ..)| plan.speed);
+        let mut af = "lavfi=[aresample=48000:async=1:min_hard_comp=0.02]".to_owned();
+        let sub_scale = format!("{:.9}", 1.0 / speed);
+        let sub_delay = format!("{:.6}", start * (1.0 - 1.0 / speed));
+        if speed != 1.0 {
+            // Anchor at the requested source frame, not the preceding keyframe.
+            // Retiming the whole input from zero makes mpv discard the first
+            // seconds of a resumed title during preroll.
+            vf.push_str(&format!(",lavfi=[setpts=(PTS-{start_s}/TB)/{speed}+{start_s}/TB]"));
+            af.pop();
+            af.push_str(&format!(",atempo={speed},asetpts=(STARTPTS-{start_s}/TB)/{speed}+{start_s}/TB+N/SR/TB]"));
+        }
 
         let aid = opts.aid.filter(|a| *a > 0).map(|a| a.to_string()).unwrap_or_else(|| "auto".into());
         let sid = opts.sid.filter(|s| *s > 0).map(|s| s.to_string()).unwrap_or_else(|| "no".into());
@@ -2288,10 +2313,16 @@ fn run_encode(
             // Only the encoder reads this rolling index. Browsers receive the
             // full VOD timeline from HlsPlan, including after a seek.
             let list_size = BUFFER_BEHIND_SEGS + BUFFER_AHEAD_SEGS + LOOKAHEAD_SEGS + 1;
-            format!(
+            let mut opts = format!(
                 "hls_time={:.6},start_number={start_seg},hls_segment_type=mpegts,hls_list_size={list_size},hls_flags=temp_file",
                 plan.seg_len
-            )
+            );
+            if speed != 1.0 && *start_seg > 0 {
+                // Preserve the presentation clock across an encoder restart after a seek.
+                let shift = *start_seg as f64 * plan.seg_len * (1.0 - speed);
+                opts.push_str(&format!(",output_ts_offset={shift:.6}"));
+            }
+            opts
         });
 
         let mut options: Vec<(&str, &str)> = vec![
@@ -2332,7 +2363,11 @@ fn run_encode(
                 // audio packets can otherwise give two AAC frames the same
                 // timestamp and make the HLS muxer stop mid-stream.
                 options.push(("orawts", "yes"));
-                options.push(("af", "lavfi=[aresample=48000:async=1:min_hard_comp=0.02]"));
+                options.push(("af", &af));
+                if speed != 1.0 {
+                    options.push(("sub-speed", &sub_scale));
+                    options.push(("sub-delay", &sub_delay));
+                }
             }
             options.push(("of", "hls"));
             options.push(("ofopts", of_str));
@@ -2606,7 +2641,7 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
         }
         if options.format == "hls" {
             let probe = probe?;
-            Some(HlsPlan::starting_at(probe.duration, probe.fps, options.hls_origin))
+            Some(HlsPlan::at_speed(probe.duration, probe.fps, options.hls_origin, options.hls_speed))
         } else {
             None
         }
@@ -3100,6 +3135,50 @@ mod tests {
         let output = String::from_utf8_lossy(&result.stdout);
         let pts: f64 = output.lines().next().expect("missing video timestamps").trim().parse().unwrap();
         assert!((pts - origin).abs() <= 1.0 / probe.fps + 0.001, "requested {origin}, got {pts}");
+    }
+
+    // Also matches the real_native_tv_resume filter used by Linux CI.
+    #[test]
+    #[ignore]
+    fn real_native_tv_resume_at_speed() {
+        let video = PathBuf::from(std::env::var("TRUONGFLIX_STREAM_TEST").unwrap());
+        let probe = probe_file(&video).unwrap();
+        for speed in [0.5, 1.5, 2.0] {
+            let origin = 7.375;
+            let plan = HlsPlan::at_speed(probe.duration, probe.fps, origin, speed);
+            let dir = tempfile::tempdir().unwrap();
+            let opts = StreamOptions {
+                format: "hls".into(), width: 320, height: 180,
+                hls_origin: origin, hls_speed: speed, no_b_frames: true, ..Default::default()
+            };
+            let segment = 2;
+            let job = spawn_hls_job(&video, &opts, &plan, segment, dir.path(), None).unwrap();
+            let first = dir.path().join("seg2.ts");
+            let until = Instant::now() + Duration::from_secs(30);
+            while !first.exists() && !job.done.load(Ordering::Acquire) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            job.stop();
+            while !job.done.load(Ordering::Acquire) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(first.exists(), "missing segment at {speed}x: {:?}", job.error.lock().unwrap());
+            let output = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "json"])
+                .arg(first).output().unwrap();
+            let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let streams = metadata["streams"].as_array().unwrap();
+            assert_eq!(streams.len(), 2, "{metadata}");
+            for stream in streams {
+                let start: f64 = stream["start_time"].as_str().unwrap().parse().unwrap();
+                let length: f64 = stream["duration"].as_str().unwrap().parse().unwrap();
+                assert!((start - origin - 4.0).abs() < 0.15, "timestamp at {speed}x: {stream}");
+                assert!((length - 2.0).abs() < 0.15, "duration at {speed}x: {stream}");
+            }
+            assert_eq!(plan.segment_at(origin + 4.0 * speed), segment);
+            let total = plan.seg_len * (plan.seg_count - 1) as f64 + plan.last_len;
+            assert!((origin + total * speed - probe.duration).abs() < 0.25);
+        }
     }
 
     /// Needs a local 120-second or longer video and a working libmpv installation.

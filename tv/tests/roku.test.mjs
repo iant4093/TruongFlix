@@ -26,7 +26,114 @@ const harness = `<!doctype html><body>
 })();
 </script>`;
 
-for (const extended of [false,true]) test(extended
+
+// Simulate a catalog provider and another room participant, while the channel uses
+// the production menu handlers and plays an actual video from the test server.
+async function featureFixture(page, origin, id) {
+  const { tvMenu } = await import('../../src/lib/tv/index.ts');
+  const menuRequests = [];
+  const actions = [];
+  const testDetail = {
+    kind: 'movie',
+    id: 55,
+    title: 'Odyssey',
+    year: 2025,
+    overview: 'On the edge of an unexplored world, a scientist discovers a startling secret.',
+    genres: ['Science Fiction', 'Family'],
+    cast: [{ id: 1, name: 'Pilot' }],
+    voteAverage: 8.8,
+    imdbId: 'tt1234567',
+    certification: 'PG',
+    runtime: 130,
+  };
+  const tvApi = {
+    profile: 2,
+    adult: true,
+    get: async (path, params = {}) =>
+      ({
+        '/catalog': { items: [testDetail, { ...testDetail, title: 'Another world', id: 56 }], pages: 1 },
+        '/catalog/discover': [{ title: 'Trending now', items: [testDetail] }],
+        '/catalog/title': { detail: testDetail },
+        '/catalog/saved': [],
+        '/catalog/ratings': [],
+        '/catalog/following': { rules: [], requests: [], can: [] },
+        '/library': { all: [] },
+        '/music/lyrics': { text: '[00:00.0]A long day\n[00:04.0]Meet me on the hill\n[00:09.0]One more while' },
+        '/music/library': {
+          tracks: [{ id: 12, title: 'One', artist: 'Piano', album: 'Wave', genre: 'Modern', plays: 4, codec: 'mp3' }],
+          albums: [],
+          playlists: [],
+        },
+      })[path],
+    post: async (path, params) => {
+      actions.push([path, params]);
+      return {};
+    },
+    fail: (msg) => {
+      throw Error(msg);
+    },
+  };
+  await page.route(origin + '/api/tv', async (route) => {
+    const { intent, profile, key } = route.request().postDataJSON();
+    assert.equal(profile, 2);
+    assert.ok(key && route.request().headers()['x-tf-token']);
+    const result = await tvMenu(tvApi, intent);
+    menuRequests.push(intent);
+    await route.fulfill({ json: result });
+  });
+
+  const roomCalls = [];
+  const room = {
+    code: 'GROUND',
+    membership: 12,
+    title: { type: 'episode', id },
+    label: 'Orbit',
+    rate: 1,
+    position: 43.5,
+    playing: true,
+    held: false,
+    waitForAll: true,
+    events: [],
+    seq: 1,
+    members: [
+      { id: 'a', name: 'Guest', host: true },
+      { id: 'b', name: 'Home', you: true, host: false },
+    ],
+  };
+  let at = Date.now();
+  await page.route(origin + '/api/together/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.substring(14);
+    const body = req.postDataJSON();
+    roomCalls.push([path, body?.action, body?.position]);
+    assert.ok(req.headers()['x-tf-token']);
+    if (path === 'rooms') return route.fulfill({ json: [room] });
+    if (path === 'join' || path === 'create') {
+      assert.equal(body.profile, 2);
+      assert.ok(body.key);
+      if (path === 'join') assert.equal(body.code, room.code);
+      else {
+        room.members = [{ id: 'b', you: true, host: true, name: 'Home' }];
+        room.position = body.position;
+        room.playing = body.playing;
+      }
+    } else {
+      assert.equal(body.code, room.code);
+      assert.equal(body.membership, 12);
+      if (room.playing && !room.held) room.position += (Date.now() - at) / 1000;
+      if (path === 'report') {
+        if (body.action === 'play' || body.action === 'pause') room.playing = body.action === 'play';
+        if (body.position != null) room.position = body.position;
+      }
+    }
+    at = Date.now();
+    await route.fulfill({ json: path === 'leave' ? { ok: true } : room });
+  });
+  return { actions, menuRequests, room, roomCalls };
+}
+for (const extended of [false,true,'menus']) test(extended==='menus'
+  ? 'Roku searches the catalog, rates a title, follows lyrics and synchronizes a Watch Together room'
+  : extended
   ? 'Roku filters and shuffles titles, autoplays, restores the device session and signs out'
   : 'Roku remote signs in, filters shows, resumes an episode and saves before releasing playback',
 { timeout: 200_000 }, async t => {
@@ -100,8 +207,9 @@ for (const extended of [false,true]) test(extended
   await page.route(origin + '/api/profiles', async route => {
     const response = await route.fetch();
     const profiles = await response.json();
-    await route.fulfill({ response, json: profiles.map(profile => ({ ...profile, musicAvailable: true })) });
+    await route.fulfill({ response, json: profiles.map(profile => ({ ...profile, musicAvailable: true, catalogConfigured:extended==='menus' })) });
   });
+  const features=extended==='menus'?await featureFixture(page,origin,id):null;
   const music = [];
   await page.route(origin + '/api/music/**', async route => {
     const request = route.request();
@@ -175,6 +283,56 @@ for (const extended of [false,true]) test(extended
   assert.equal(calls.some(c => c.path === '/api/library'), false);
   await type(profiles[1].pin);
   await response('/api/library');
+  if (extended==='menus') {
+    const {actions,menuRequests,room,roomCalls}=features;
+    // The real focus path goes through the tabs, grid, title, rating and back.
+    const select = async (...keys) => { await press(...keys, 'select'); await delay(520); };
+    await select('up', ...Array(8).fill('right'));
+    await select();
+    await select('down');
+    await select();
+    await select('down','down');
+    await select();
+    assert.deepEqual(actions[0],['/catalog/ratings',{id:55,kind:'movie',value:'love'}]);
+    await press('back','back','back','back');
+    await delay(500);
+    await select('up', ...Array(7).fill('right'));
+    await select();
+    await select();
+    await press('up');
+    await delay(700);
+    assert.ok(menuRequests.some(v=>v.view==='music.lyrics'&&v.id===12),JSON.stringify({music,menuRequests,errors}));
+    await press('down','up','back','down','down','select');
+    await press('back','back','info');
+    await delay(500);
+    assert.ok(music.some(([path,body])=>path==='/api/music/favourite'&&body.id===12&&body.value===true));
+    await press('back','back','back','back');
+    await delay(550);
+    await select('info','down','down','down','down');
+    await select('down','down');
+    await response('/api/play');
+    const video=page.locator('video');
+    await page.waitForFunction(()=>{const v=document.querySelector('video');return v.currentTime>44&&!v.paused&&v.videoWidth>0;});
+    await delay(1400);
+    await press('select');await delay(700);
+    await press('right');await delay(700);
+    await press('select');await delay(700);
+    room.held=true;
+    await page.waitForFunction(()=>document.querySelector('video').paused);
+    room.held=false;
+    await page.waitForFunction(()=>!document.querySelector('video').paused);
+    await delay(600);
+    await press('down');
+    assert.equal(await video.evaluate(el=>el.paused),false);
+    await press('back','back');
+    await response('/api/stop');
+    assert.ok(roomCalls.some(v=>v[0]==='leave'));
+    assert.ok(roomCalls.some(v=>v[1]==='pause'));
+    assert.ok(roomCalls.some(v=>v[1]==='seek' && v[2]>52));
+    assert.ok(roomCalls.some(v=>v[1]==='play'));
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (extended) {
     async function browse(...keys) {
       calls.length = 0;

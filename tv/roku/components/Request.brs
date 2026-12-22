@@ -30,13 +30,20 @@ sub runRequest()
         started = http.asyncGetToString()
     end if
     status = 0
+    message = ""
     if started
         timeout = 35000
         if route = "progress" or route = "stop" then timeout = 8000
+        if left(route,9) = "together/" then timeout = 6000
         if route = "logout" then timeout = 3000
+        if route = "tv" then timeout = 338000
         event = wait(timeout, port)
         if type(event) = "roUrlEvent"
             status = event.getResponseCode()
+            if route = "tv" and status >= 400 and left(event.getString(),1) = "{"
+                why = parseJson(event.getString())
+                if why <> invalid and getInterface(why.error,"ifString") <> invalid then message = left(why.error,160)
+            end if
             if status = 200
                 data = parseJson(event.getString())
                 if data <> invalid
@@ -47,6 +54,14 @@ sub runRequest()
                         section.write("host", m.top.host)
                         section.write("session", data.token)
                         section.flush()
+                    end if
+                    if route = "tv" and data.state = "verify" and data.image <> invalid
+                        bytes = createObject("roByteArray")
+                        if len(data.image) < 160000
+                            bytes.fromBase64String(data.image)
+                            uri = "tmp:/verify-"+m.top.previewSlot.toStr()+".gif"
+                            if bytes.count() > 0 and bytes.writeFile(uri) then data = {state:"verify",uri:uri}
+                        end if
                     end if
                     if route = "play/preview"
                         bytes = createObject("roByteArray")
@@ -65,7 +80,7 @@ sub runRequest()
     end if
     http.asyncCancel()
     if status = 401 then forgetSession()
-    m.top.reply = {ok: false, route: route, status: status}
+    m.top.reply = {ok: false, route: route, status: status,message:message}
 end sub
 
 sub forgetSession()

@@ -49,6 +49,16 @@ it('merges simultaneous device edits, remembers languages by series and only res
   expect(await limited({ since: next?.revision, queueRevision: first?.queueRevision })).toMatchObject({ queue: [] });
 });
 
+it('rejects a stale queue edit while allowing unrelated changes from another client', async () => {
+  const sync = profileSync(() => me, { queue: async () => [track] });
+  const first = await sync({});
+  await sync({ changes: { layout: 'Posters' } });
+  const current = await sync({ expectedQueueRevision: first?.queueRevision, changes: { queue: ['movie-6'] } });
+  expect(current?.queue).toEqual([track]);
+  await expect(sync({ expectedQueueRevision: first?.queueRevision, changes: { queue: [] } })).rejects.toThrow('queue changed');
+  expect((await sync({}))?.queueRevision).toEqual(current?.queueRevision);
+});
+
 it('validates preferences and discards unauthorized late reads', async () => {
   for (const value of [
     { file: '/folder' },

@@ -20,7 +20,7 @@ function clockText(seconds as float) as string
 end function
 
 sub positionChanged()
-    if not m.player.visible then return
+    if not m.player.visible or m.trailer then return
     checkResume()
     ready = m.player.state = "playing" or m.player.state = "paused"
     if m.pauseAt <> invalid and ready and abs(m.player.position - m.pauseAt) < 2
@@ -57,21 +57,23 @@ sub hideControls()
     if m.player.state = "playing" then m.playbar.visible = false
 end sub
 
-sub seekTo(seconds as float)
+sub seekTo(seconds as float, remote = false as boolean)
     if seconds < 0 then seconds = 0
     if m.stream.duration > 0 and seconds > m.stream.duration then seconds = m.stream.duration
-    if seconds < m.stream.offset or (m.stream.growing = true and seconds > m.stream.offset + m.player.duration)
+    if not remote then reportRoom({action:"seek",position:seconds})
+    if seconds < m.stream.offset or (m.stream.growing = true and seconds > m.stream.offset + m.player.duration * m.mediaRate)
         restartAt(seconds, {forceConversion: m.stream.mode = "hls"})
         return
     end if
-    previewAt(seconds)
+    if not remote then previewAt(seconds)
     m.resumeAt = 0
     paused = m.holdPause or m.player.state = "paused"
     m.player.autoPlayAfterSeek = not paused
     m.pauseAt = invalid
-    if paused then m.pauseAt = seconds - m.stream.offset
-    m.player.seek = seconds - m.stream.offset
+    m.player.seek = (seconds - m.stream.offset) / m.mediaRate
     showControls()
+    ' Only the next decoder event can confirm the new playhead.
+    if paused then m.pauseAt = (seconds - m.stream.offset) / m.mediaRate
 end sub
 
 function videoKey(key as string) as boolean
@@ -88,7 +90,13 @@ function videoKey(key as string) as boolean
     else if key = "play" or key = "OK"
         m.pauseAt = invalid
         m.holdPause = not (m.holdPause or m.player.state = "paused")
-        if m.holdPause then m.player.control = "pause" else m.player.control = "resume"
+        if m.holdPause
+            m.player.control = "pause"
+            reportRoom({action:"pause",position:snapshot().time})
+        else
+            m.player.control = "resume"
+            reportRoom({action:"play",position:snapshot().time})
+        end if
     else if key = "left" or key = "replay"
         seekTo(snapshot().time - 10)
     else if key = "right"
@@ -116,15 +124,16 @@ sub openOptions()
     clearPreview()
     cancelSubtitleRequest()
     if not m.settings.visible then m.paused = m.holdPause or m.player.state = "paused"
+    m.loadingQueue = false
     m.optionsHeading.text = "Playback options"
-    if not m.paused then m.player.control = "pause"
+    if not m.paused and m.room = invalid then m.player.control = "pause"
     m.playbar.visible = false
     m.settings.visible = true
     m.prompt.visible = false
     m.menu = createObject("roSGNode", "ContentNode")
     m.actions = []
     addOption("Return to video", {kind: "close"})
-    if m.stream.next <> invalid then addOption("Next    " + m.stream.next.label, {kind: "next"})
+    if m.stream.next <> invalid and not m.roomGuest then addOption("Next    " + m.stream.next.label, {kind: "next"})
     for each segment in m.stream.segments
         if segment.start <= m.last and m.last < segment.end
             addOption("Skip " + segment.kind, {kind: "seek", time: segment.end})
@@ -146,17 +155,31 @@ sub openOptions()
     end if
     if m.stream.subtitleLanguages <> invalid then addOption("Find subtitles", {kind:"languages"})
     for each quality in m.stream.qualities
-        addOption("Quality    " + quality.label, {kind: "change", value: {quality: {res: quality.res}}}, m.stream.quality.res = quality.res)
+        addOption("Quality    " + quality.label, {kind: "change", value: {quality: {res: quality.res,level:"high"}}}, m.stream.quality.res = quality.res)
     end for
     if m.stream.mode = "direct" then addOption("Try compatible playback", {kind: "change", value: {forceConversion: true}})
     for each chapter in m.stream.chapters
         addOption(clockText(chapter.time) + "    " + chapter.title, {kind: "seek", time: chapter.time})
     end for
-    if m.autoplay then label = "Autoplay    On" else label = "Autoplay    Off"
-    addOption(label, {kind:"autoplay"})
-    addOption("Sleep timer", {kind:"timers"}, m.sleep <> invalid)
+    if not m.roomGuest
+        if m.autoplay then label = "Autoplay    On" else label = "Autoplay    Off"
+        addOption(label, {kind:"autoplay"})
+    end if
+    if not m.roomGuest then addOption("Sleep timer", {kind:"timers"}, m.sleep <> invalid)
     if m.stream.skipIntro = true then label = "Skip intros automatically    On" else label = "Skip intros automatically    Off"
-    addOption(label, {kind:"intro"})
+    if not m.roomGuest then addOption(label, {kind:"intro"})
+    if m.active.type = "episode" or m.active.type = "movie"
+        label = "Watch Together"
+        if m.room <> invalid then label += "    ·    " + m.room.code
+        addOption(label, {kind:"room"})
+    end if
+    if m.library.menus = true
+        if not m.roomGuest and m.active.alternate = invalid then addOption("Queue    ·    "+m.videoCount.toStr(),{kind:"videoQueue"})
+        if m.stream.renderedSpeed <> invalid then addOption("Playback speed    ·    "+m.mediaRate.toStr()+"×",{kind:"speed"})
+        if m.stream.subStyle <> invalid then addOption("Subtitle appearance",{kind:"styles"})
+        if m.stream.keepEpisodes = true then addOption("Keep episodes",{kind:"keep"})
+        addOption("Playback information",{kind:"information"})
+    end if
     m.options.content = m.menu
     m.options.jumpToItem = 0
     m.options.setFocus(true)
@@ -166,7 +189,7 @@ sub closeOptions()
     cancelSubtitleRequest()
     m.settings.visible = false
     m.top.setFocus(true)
-    if not m.paused then m.player.control = "resume"
+    if not m.paused and m.room = invalid then m.player.control = "resume"
     showControls()
 end sub
 
@@ -174,14 +197,45 @@ sub restartAt(seconds as float, change as object)
     m.destination = seconds
     m.restartPaused = m.holdPause or m.player.state = "paused" or m.pauseAt <> invalid
     if m.settings.visible then m.restartPaused = m.paused
-    m.choice = {aid: m.stream.aid, sid: m.stream.sid, quality: m.stream.quality}
+    m.choice = {aid: m.stream.aid, sid: m.stream.sid, quality: m.stream.quality, subStyle: m.stream.subStyle, serverSpeed:m.mediaRate}
     m.choice.append(change)
     finishVideo("restart")
 end sub
 
 sub applyChoice()
     action = m.actions[m.options.itemSelected]
-    if action.kind = "languages"
+    if m.song.visible
+        selectAudioOption(action)
+        return
+    end if
+    if left(action.kind,5) = "video"
+        videoQueueOption(action)
+    else if action.kind = "information"
+        showPlaybackInfo()
+    else if action.kind = "speed"
+        subtitleMenu("Playback speed")
+        for each rate in [0.5,0.75,1.0,1.25,1.5,1.75,2.0]
+            addOption(rate.toStr()+"×",{kind:"rate",rate:rate},rate=m.mediaRate)
+        end for
+        showSubtitleChoices()
+    else if action.kind = "rate"
+        if action.rate = m.mediaRate
+            closeOptions()
+        else
+            saveChoice({speed:action.rate})
+            reportRoom({action:"rate",rate:action.rate})
+            restartAt(snapshot().time,{serverSpeed:action.rate})
+        end if
+    else if action.kind = "styles"
+        styles()
+    else if action.kind = "style"
+        rememberVideoChoice({subStyle:action.style})
+        restartAt(snapshot().time,{subStyle:action.style})
+    else if action.kind = "keep"
+        keepVideo()
+    else if left(action.kind,4) = "room"
+        roomOption(action)
+    else if action.kind = "languages"
         if m.subRequest = invalid then chooseLanguage()
     else if action.kind = "tracks"
         openOptions()
@@ -203,6 +257,7 @@ sub applyChoice()
         saveChoice({skipIntro:m.stream.skipIntro})
         closeOptions()
     else if action.kind = "change"
+        if m.library.menus = true then rememberVideoChoice(action.value)
         restartAt(snapshot().time, action.value)
     else
         closeOptions()

@@ -1,5 +1,5 @@
-import { sortNames, type Layout, type Mode, type Rule, type QueueItem, type Section } from './library';
-import { isQualityLevel, isQualityRes, type Quality } from './quality';
+import { sortNames, type Layout, type Mode, type Rule, type QueueItem, type Section } from './library.ts';
+import { isQualityLevel, isQualityRes, type Quality } from './quality.ts';
 import type { RemoteSubStyle } from '../remote/types';
 import type { CatalogAlbum } from '../services/musicCatalog';
 
@@ -11,7 +11,7 @@ export type ProfileChoices = Partial<
   Record<`${Section}Mode`, Mode> &
     Record<`${Section}Rule`, Rule> & {
       speed: number;
-    skipIntro: boolean;
+      skipIntro: boolean;
       playQuality: Quality;
       downloadQuality: Quality;
       subStyle: RemoteSubStyle;
@@ -22,7 +22,12 @@ export type ProfileChoices = Partial<
     }
 >;
 export type ProfilePatch = ProfileChoices & { queue?: string[] };
-export type SyncRequest = { since?: string; queueRevision?: string; changes?: ProfilePatch };
+export type SyncRequest = {
+  since?: string;
+  queueRevision?: string;
+  expectedQueueRevision?: string;
+  changes?: ProfilePatch;
+};
 export type SyncReply = {
   revision: string;
   choices: ProfileChoices;

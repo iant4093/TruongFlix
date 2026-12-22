@@ -205,6 +205,7 @@ export interface RemoteStream {
   container?: string;
   skipIntro?: boolean;
   trackScope?: string;
+  renderedSpeed?: number;
   speed?: number;
   details?: Record<string,string>;
   keepEpisodes?: boolean;

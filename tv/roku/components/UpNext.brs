@@ -31,7 +31,7 @@ function askAgain() as boolean
 end function
 
 function canAdvance() as boolean
-    if m.stream.next = invalid or m.noNext or not m.autoplay then return false
+    if m.roomGuest or m.stream.next = invalid or m.noNext or not m.autoplay then return false
     if m.sleep <> invalid and m.sleep.atEnd then return false
     return not askAgain()
 end function
@@ -51,6 +51,7 @@ sub promptAt(position as float, duration as float)
         if m.sleep.started.totalMilliseconds() >= m.sleep.minutes * 60000
             m.sleep = invalid
             m.noNext = true
+            leaveRoom()
             m.player.control = "pause"
             promptFor("resume","Sleep timer ended","OK to continue    ·    Back to close")
             return
@@ -68,7 +69,7 @@ sub promptAt(position as float, duration as float)
             id = segment.kind + segment.start.toStr()
             if not m.skipped.doesExist(id)
                 m.skip = {id:id, seconds:segment.end}
-                if segment.kind = "intro" and m.stream.skipIntro = true
+                if segment.kind = "intro" and m.stream.skipIntro = true and not m.roomGuest
                     m.skipped[id] = true
                     seekTo(segment.end)
                 else
@@ -80,7 +81,7 @@ sub promptAt(position as float, duration as float)
         end if
     end for
     if position < credits then m.nextAt = invalid
-    if m.stream.next <> invalid and position >= credits and not m.noNext and m.autoplay and (m.sleep = invalid or not m.sleep.atEnd)
+    if not m.roomGuest and m.stream.next <> invalid and position >= credits and not m.noNext and m.autoplay and (m.sleep = invalid or not m.sleep.atEnd)
         if askAgain()
             promptFor("next","Are you still watching?","OK to play next    ·    Back to dismiss")
         else

@@ -12,7 +12,9 @@ sub resetBrowse()
 end sub
 
 sub libraryTools()
-    rows("Library options", ["Filters and sorting", "Surprise me", "Shelves", "Clear filters"], "tools")
+    options = ["Filters and sorting", "Surprise me", "Shelves", "Clear filters", "Watch Together", "Queue", "History", "Wrapped", "Manage library"]
+    if m.discovery then options.push("Discover")
+    rows("Library options", options, "tools")
     m.status.text = ""
 end sub
 
@@ -96,6 +98,13 @@ function browseChoice(i as integer) as boolean
             fetchBrowse(true)
         else if i = 2
             openShelves()
+        else if i = 4
+            m.toolsCursor = i
+            request("together/rooms",invalid,m.query)
+        else if i >= 5
+            m.toolsCursor = i
+            views = ["queue.home", "activity.history", "activity.wrapped", "library.manage", "catalog.home"]
+            openMenus({view:views[i-5],filters:m.filters,section:sectionName()},"tools")
         else if i = 3
             resetBrowse()
             showLibrary()

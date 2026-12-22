@@ -1,6 +1,7 @@
 ' The desktop host owns the library, private playlists, favourites and listening history.
 ' A track URL is requested only on Play, scoped to this viewer's server session.
 sub initMusic()
+    initSongTools()
     m.song = m.top.findNode("song")
     m.audio = m.top.findNode("audio")
     m.audio.observeField("state", "audioState")
@@ -13,6 +14,9 @@ end sub
 
 sub clearMusic()
     if m.music = invalid then return
+    clearLyrics()
+    m.audioSleep = invalid
+    m.settings.visible = false
     m.song.visible = false
     m.audio.control = "stop"
     m.audio.content = invalid
@@ -25,22 +29,21 @@ sub clearMusic()
 end sub
 
 sub loadMusic(data as object)
-    if data.tracks.count() = 0
-        m.status.text = "No songs yet. Add a music folder in Settings on your computer."
-        return
-    end if
+    if m.music = invalid then m.section = 0
     m.music = data
     m.trackMap = {}
     for each track in data.tracks
         m.trackMap[track.id.toStr()] = track
     end for
-    m.section = 0
     musicHome()
 end sub
 
 sub musicHome()
     m.status.text = ""
-    rows("Music", ["All songs", "Favourites", "Albums", "Artists", "Playlists", "Search songs"], "music")
+    labels = ["All songs", "Favourites", "Albums", "Artists", "Playlists", "Search songs", "Listen Now", "Manage playlists"]
+    if m.profile.maturity = "all" then labels.push("Discover music")
+    rows("Music", labels, "music")
+    if m.music.tracks.count() = 0 then m.status.text = "No songs yet. Add a music folder on your server."
     m.list.jumpToItem = m.section
 end sub
 
@@ -77,7 +80,10 @@ sub musicList(stage as string, cursor as integer)
     index = cursor - m.offset
     if m.offset > 0 then index += 1
     m.list.jumpToItem = index
-    m.status.text = count.toStr() + " " + stage
+    what = stage
+    if count = 1 then what = left(stage,len(stage)-1)
+    m.status.text = count.toStr() + " " + what
+    if stage <> "artists" then m.status.text += "    ·    ✱   Options"
     if count > 80 then m.status.text += "    ·    Rewind / Fast Forward for pages"
 end sub
 
@@ -91,7 +97,7 @@ sub selectSongs(group as string, value as dynamic)
             if track <> invalid then queue.push(track)
         end for
     else if group = "All songs"
-        queue = m.music.tracks
+        queue.append(m.music.tracks)
     else
         if group = "artists" then title = value.name
         if group = "Search" then title = value
@@ -124,6 +130,8 @@ sub musicChoice(index as integer)
             selectSongs("Favourites", invalid)
         else if index = 5
             keyboard("Search songs, artists and albums", "songSearch")
+        else if index >= 6
+            openMenus({view:["music.listen","music.playlists","music.store"][index-6]},"music")
         else
             musicList(["albums", "artists", "playlists"][index - 2], 0)
         end if
@@ -154,6 +162,12 @@ function musicKey(key as string) as boolean
         else
             musicHome()
         end if
+    else if key = "options" and m.stage <> "music" and m.stage <> "artists"
+        index = m.list.itemFocused
+        if m.offset > 0 then index -= 1
+        if index < 0 or index >= 80 or m.offset+index >= m.entries.count() then return true
+        views = {songs:"music.song",albums:"music.album",playlists:"music.playlist"}
+        openMenus({view:views[m.stage],id:m.entries[m.offset+index].id},"music")
     else if key = "play" and m.stage = "songs"
         musicChoice(m.list.itemFocused)
     else if key = "fastforward" and m.stage <> "music"
@@ -176,8 +190,9 @@ sub startSong(data as object)
     m.list.visible = false
     m.heading.visible = false
     m.song.visible = true
+    m.top.findNode("songLabels").visible = true
     m.top.setFocus(true)
-    m.top.findNode("trackCount").text = (m.songIndex + 1).toStr() + " / " + m.queue.count().toStr() + "    ·    " + m.queueTitle
+    updateTrackCount()
     m.top.findNode("songTitle").text = m.track.title
     m.top.findNode("artist").text = m.track.artist
     m.top.findNode("album").text = m.track.album
@@ -188,7 +203,7 @@ sub startSong(data as object)
     m.songBar.width = 0
     m.songTime.text = ""
     m.songState.text = "Loading…"
-    m.status.text = "OK   Play / Pause     ·     Left / Right   Seek     ·     Rewind / Fast Forward   Skip     ·     ✱   Favourite"
+    songHint()
     m.heard = 0
     m.previous = 0
     m.seekPoint = invalid
@@ -230,6 +245,26 @@ sub audioPosition()
         request("music/played", {profile: m.profile.id, key: m.key, id: m.track.id})
     end if
     showSongTime(seconds)
+    updateLyrics(seconds)
+    if m.audioSleep <> invalid and m.audioSleep.minutes > 0 and m.audioSleep.started.totalMilliseconds() >= m.audioSleep.minutes * 60000
+        m.audioSleep = invalid
+        if m.audio.state = "playing" then m.audio.control = "pause"
+    end if
+end sub
+
+sub songHint()
+    m.status.text = "OK   Play / Pause    ·    Left / Right   Seek    ·    Up   Lyrics    ·    Down   Options    ·    ✱   Favourite"
+end sub
+
+sub songSeek(seconds as float)
+    if seconds < 0 then seconds = 0
+    if m.track.duration > 0 and seconds > m.track.duration then seconds = m.track.duration
+    m.seekPoint = seconds
+    m.previous = seconds
+    m.audio.autoPlayAfterSeek = (m.audio.state <> "paused")
+    m.audio.seek = seconds
+    showSongTime(seconds)
+    updateLyrics(seconds)
 end sub
 
 sub showSongTime(seconds as float)
@@ -246,7 +281,7 @@ sub audioState()
     if not m.song.visible or m.leaving then return
     state = m.audio.state
     if state = "finished"
-        finishSong(m.songIndex + 1)
+        if m.audioSleep <> invalid and m.audioSleep.minutes = -1 then finishSong(-1) else finishSong(nextSong(true))
     else if state = "error"
         finishSong(-2)
     else
@@ -254,12 +289,25 @@ sub audioState()
         if state = "playing" then label = "Playing"
         if state = "paused" then label = "Paused"
         if m.track.favourite then label += "    ·    Favourite"
+        if m.audioSleep <> invalid then label += "    ·    Sleep timer on"
         m.songState.text = label
     end if
 end sub
 
 function audioKey(key as string) as boolean
     if m.leaving then return true
+    if m.settings.visible
+        if key <> "back" then return false
+        if m.audioView = "audio"
+            closeSongTools()
+        else if m.audioView = "editQueue"
+            openSongTools("queue",m.editIndex)
+        else
+            openSongTools()
+        end if
+        return true
+    end if
+    if m.lyrics.visible and lyricKey(key) then return true
     if key = "back"
         finishSong(-1)
     else if key = "play" or key = "OK"
@@ -268,16 +316,14 @@ function audioKey(key as string) as boolean
         seconds = m.audio.position
         if m.seekPoint <> invalid then seconds = m.seekPoint
         if key = "left" then seconds -= 10 else seconds += 10
-        if seconds < 0 then seconds = 0
-        if m.track.duration > 0 and seconds > m.track.duration then seconds = m.track.duration
-        m.seekPoint = seconds
-        m.previous = seconds
-        m.audio.autoPlayAfterSeek = (m.audio.state <> "paused")
-        m.audio.seek = seconds
-        showSongTime(seconds)
-    else if key = "fastforward" or key = "down"
-        finishSong(m.songIndex + 1)
-    else if key = "rewind" or key = "up" or key = "replay"
+        songSeek(seconds)
+    else if key = "down"
+        openSongTools()
+    else if key = "up"
+        requestLyrics()
+    else if key = "fastforward"
+        finishSong(nextSong(false))
+    else if key = "rewind" or key = "replay"
         if m.songIndex > 0 then finishSong(m.songIndex - 1) else finishSong(0)
     else if key = "options" and m.task = invalid
         request("music/favourite", {profile: m.profile.id, key: m.key, id: m.track.id, value: not m.track.favourite})
@@ -289,7 +335,11 @@ end function
 
 ' Stop immediately. Finish the play record in order, even if Back arrived during a save.
 sub finishSong(index as integer)
+    if m.leaving then return
     m.leaving = true
+    closeSongTools()
+    clearLyrics()
+    if index < 0 or index >= m.queue.count() then m.audioSleep = invalid
     m.destination = index
     m.audio.control = "stop"
     m.songState.text = "Closing…"
@@ -322,6 +372,14 @@ sub musicReply(r as object)
     end if
     if r.route = "music/played"
         m.counted = r.ok
+    else if r.route = "music/playlists/add"
+        m.songState.text = "Couldn’t update this playlist."
+        if r.ok
+            for each list in m.music.playlists
+                if list.id = m.playlistTarget then list.trackIds = r.data.trackIds
+            end for
+            m.songState.text = "Added to playlist"
+        end if
     else if r.route = "music/favourite"
         if r.ok
             m.track.favourite = not m.track.favourite

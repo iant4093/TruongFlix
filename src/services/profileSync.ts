@@ -29,6 +29,16 @@ async function read(id: number, since = ''): Promise<Row> {
   return row ?? { revision: '0', queue_revision: '0', data: '{}' };
 }
 
+export async function libraryChoices(profile: Profile) {
+  const { data } = await read(profile.id);
+  const { layout, density, homeMode, moviesMode, tvMode, homeRule, moviesRule, tvRule } = JSON.parse(
+    data
+  ) as ProfilePatch;
+  if (profile.role !== 'admin' || profile.maturity !== 'all')
+    for (const rule of [homeRule, moviesRule, tvRule]) if (rule) delete rule.filter.location;
+  return { layout, density, homeMode, moviesMode, tvMode, homeRule, moviesRule, tvRule };
+}
+
 export async function playbackChoices(profile: Profile) {
   const { data } = await read(profile.id);
   const { languages, subStyle, speed, playQuality, skipIntro } = JSON.parse(data) as ProfilePatch;
@@ -36,7 +46,7 @@ export async function playbackChoices(profile: Profile) {
 }
 
 export function profileSync(authorize: () => Profile, client: Pick<LibraryClient, 'queue'>): SyncClient {
-  return async ({ since, changes, queueRevision }) => {
+  return async ({ since, changes, queueRevision, expectedQueueRevision }) => {
     const p = authorize();
     const epoch = accessKey(p);
     const verify = () => {
@@ -56,6 +66,12 @@ export function profileSync(authorize: () => Profile, client: Pick<LibraryClient
           const db = await getDb();
           const prev = await read(p.id);
           verify();
+          if (
+            patch.queue &&
+            expectedQueueRevision != null &&
+            expectedQueueRevision !== epoch + '.' + prev.queue_revision
+          )
+            throw Error('The queue changed on another device. Refresh and try again.');
           const next = mergeChoices(JSON.parse(prev.data) as ProfilePatch, patch);
           const revision = stamp();
           const qRev = patch.queue ? revision : prev.queue_revision;

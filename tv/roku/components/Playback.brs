@@ -3,13 +3,17 @@ sub playItem(target as object, startAt = invalid as dynamic, convert = false as 
     m.active = target
     m.startPaused = paused
     m.holdPause = paused
+    rate = "profile"
+    if m.room <> invalid then rate = m.room.rate
     body = {
+        serverSpeed: rate
         profile: m.profile.id
         key: m.key
         type: target.type
         id: target.id
         formats: nativeFormats()
         subtitleId: m.subtitleId
+        alternate: target.alternate
         ' Start converted video on the requested frame even when PlayStart rounds to seconds.
         startAtFrame: true
         forceConversion: convert
@@ -21,9 +25,12 @@ end sub
 
 sub beginVideo(data as object)
     m.stream = data
+    initVideoQueue()
     m.closing = ""
     m.pending = invalid
-    m.resumeAt = data.start - data.offset
+    m.mediaRate = 1.0
+    if data.renderedSpeed <> invalid and data.renderedSpeed > 0 then m.mediaRate = data.renderedSpeed
+    m.resumeAt = (data.start - data.offset) / m.mediaRate
     m.seekSent = false
     m.pauseAt = invalid
     if m.startPaused then m.pauseAt = m.resumeAt
@@ -45,6 +52,7 @@ sub beginVideo(data as object)
     m.top.findNode("playing").text = data.title
     showControls()
     m.timer.control = "start"
+    checkQueue(true)
 end sub
 
 ' Measure time actually playing. A seek, a pause or the wait for a
@@ -77,8 +85,8 @@ end sub
 
 function snapshot() as object
     duration = m.stream.duration
-    if duration <= 0 then duration = m.player.duration + m.stream.offset
-    position = m.player.position + m.stream.offset
+    if duration <= 0 then duration = m.player.duration * m.mediaRate + m.stream.offset
+    position = m.player.position * m.mediaRate + m.stream.offset
     if m.player.state = "finished" and duration > 0
         m.last = duration
     else if m.player.state <> "error" and m.player.state <> "stopped"
@@ -99,21 +107,29 @@ end function
 sub heartbeat()
     if not m.player.visible then return
     sampleTime()
+    checkQueue()
     if m.task = invalid and m.played > 0 then request("progress", snapshot())
 end sub
 
 sub playerState()
     if not m.player.visible then return
+    if m.trailer
+        if m.player.state = "error" or m.player.state = "finished" then stopTrailer()
+        return
+    end if
     sampleTime()
     checkResume()
     state = m.player.state
     ' The decoder can briefly show a paused preroll before its first playing event.
-    if state = "playing" and (m.holdPause or m.settings.visible) and m.resumeAt <= 0 then m.player.control = "pause"
+    if state = "playing" and (m.holdPause or (m.settings.visible and m.room = invalid)) and m.resumeAt <= 0 then m.player.control = "pause"
     showControls()
     if state = "error"
         if m.stream.mode = "direct" then finishVideo("retry") else finishVideo("error")
     else if state = "finished"
-        if canAdvance()
+        if m.roomGuest
+            m.waitingNext = createObject("roTimespan")
+            roomNotice("Waiting for the next title    ·    Back to leave")
+        else if canAdvance()
             finishVideo("auto")
         else if m.stream.next <> invalid and askAgain() and not m.noNext and m.autoplay and m.sleep = invalid
             finishVideo("ask")
@@ -129,6 +145,8 @@ end sub
 
 sub finishVideo(action as string)
     if not m.player.visible then return
+    if action = "return" or action = "blocked" or action = "error" or action = "ask" then leaveRoom()
+    closeQueue()
     clearPreview()
     cancelSubtitleRequest()
     m.timer.control = "stop"
@@ -177,7 +195,11 @@ sub playerReply(r as object)
     m.stream = invalid
     m.player.content = invalid
     if action = "" then return
-    if action = "blocked"
+    if action = "queued"
+        playItem(m.chosenNext,m.chosenNext.resume)
+    else if action = "room"
+        playRoomTitle()
+    else if action = "blocked"
         viewers()
         m.status.text = "Playback ended. Check the server and profile limits."
     else if action = "retry"
@@ -187,6 +209,7 @@ sub playerReply(r as object)
     else if action = "auto" or action = "next"
         if action = "auto" then m.streak += 1 else m.streak = 0
         m.following = true
+        reportRoom({action:"title",type:stream.next.type,id:stream.next.id,position:stream.next.resume})
         playItem(stream.next, stream.next.resume)
     else if action = "ask"
         m.afterTitle = stream.next
@@ -199,6 +222,7 @@ sub playerReply(r as object)
         m.sleep = invalid
         m.streak = 0
         m.active = invalid
+        clearMenus()
         showLibrary()
         loadLibrary()
     end if

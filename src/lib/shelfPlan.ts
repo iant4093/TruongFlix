@@ -1,4 +1,5 @@
 import {
+  inSection,
   showResume,
   identity,
   results,
@@ -191,7 +192,8 @@ export function tvHome(
   continuing: Entry[],
   index: LibraryIndex,
   prefs: Preferences | null,
-  featured?: Entry | null
+  featured?: Entry | null,
+  choices: import('./profileSync').ProfileChoices = {}
 ) {
   const preferences = prefs ?? empty;
   const { settings, art, lists, clips } = preferences;
@@ -219,10 +221,62 @@ export function tvHome(
   const pool = settings.hideWatched ? all.filter((i) => !i.watched) : all;
   const hero =
     pool.find((i) => i.key === featured?.key) ?? pool.find((i) => i.backdrop) ?? pool.find((i) => i.poster) ?? pool[0];
+  const sections = {} as Partial<
+    Record<
+      Section,
+      {
+        keys?: string[];
+        featured?: string;
+        rows?: typeof rows;
+        mode: string;
+      }
+    >
+  >;
+  for (const section of ['home', 'movies', 'tv'] as const) {
+    const mode = choices[`${section}Mode`];
+    if (!mode || (section === 'home' && mode === 'Shelves')) continue;
+    const list = entries.filter((i) => inSection(i, section));
+    const rule = choices[`${section}Rule`];
+    if (mode === 'All titles') {
+      sections[section] = { mode, keys: rule ? results(list, rule).map((i) => i.key) : undefined };
+      continue;
+    }
+    const sectionGroups = groupsFor(
+      list,
+      lists,
+      index.franchises,
+      clips?.filter((i) => inSection(i, section))
+    );
+    const strips =
+      mode === 'Collections'
+        ? sectionGroups.map((g) => ({ id: g.key, title: g.name, items: g.items }))
+        : shelfPlan(
+            section,
+            list,
+            continuing.filter((i) => inSection(i, section)),
+            sectionGroups,
+            preferences
+          ).visible;
+    const first =
+      settings.noHero || mode === 'Collections'
+        ? undefined
+        : list.find((i) => i.backdrop && (!settings.hideWatched || !i.watched));
+    sections[section] = {
+      mode,
+      featured: first?.key,
+      rows: strips
+        .filter((r) => r.items.length)
+        .map((r) => ({ id: r.id, title: r.title, keys: r.items.map((i) => i.key) })),
+    };
+  }
   return {
     all,
     rows,
     clips,
+    sections,
+    menus: true,
+    layout: choices.layout,
+    density: choices.density,
     featured: settings.noHero ? null : (hero ?? null),
     shelves: plan.rows.map(({ id, title }) => ({ id, title })),
     portrait: !!settings.portrait,

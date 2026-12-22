@@ -74,6 +74,8 @@ sub showTitle(cursor = 0 as integer)
     if item.overview <> "" or item.tagline <> invalid or item.rtScore <> invalid or item.metacritic <> invalid
         addAction("About this title",{kind:"about"})
     end if
+    if m.discovery and item.tmdbId <> invalid and item.tmdbId > 0 then addAction("Discover, rate and follow", {kind:"catalog"})
+    if m.library.menus = true then addAction("Library options",{kind:"manage"})
     if m.labels.count() = 0 then addAction("Back to library",{kind:"close"})
     detailMenu("main",cursor)
 end sub
@@ -141,6 +143,7 @@ sub showEpisode()
         if ep.watched then label = "Mark as unwatched" else label = "Mark as watched"
         addAction(label,{kind:"watched",target:target,watched:ep.watched})
     end if
+    if m.library.menus = true then addAction("Library options",{kind:"manage",episode:ep.id})
     detailMenu("episode")
 end sub
 
@@ -157,6 +160,10 @@ sub showVersions(action as object)
 end sub
 
 sub titleHighlight()
+    if m.stage = "panel"
+        menuHighlight()
+        return
+    end if
     if m.stage <> "title" or m.detail = invalid or m.task <> invalid then return
     i = m.list.itemFocused
     if i < 0 or i >= m.actions.count() then return
@@ -230,7 +237,13 @@ sub titleChoice(i as integer)
     if i < 0 or i >= m.actions.count() then return
     action = m.actions[i]
     if m.detailPage = "main" then m.titleCursor = i
-    if action.kind = "list"
+    if action.kind = "catalog"
+        openMenus({view:"catalog.title",id:m.detail.item.tmdbId,kind:m.detail.item.kind},"title")
+    else if action.kind = "manage"
+        source = "title"
+        if action.episode <> invalid then source = "episode"
+        openMenus({view:"library.title",item:m.detail.item.key,episode:action.episode},source)
+    else if action.kind = "list"
         item = m.detail.item
         id = val(item.key.tokenize("-")[1])
         request("mylist", {profile:m.profile.id, key:m.key, kind:item.kind, id:id, value:not item.myList})
@@ -282,6 +295,9 @@ sub titleBack()
             m.detail = parent.detail
             m.titleCursor = parent.parent
             relatedTitles(parent.related,parent.cursor)
+        else if m.menuTitle
+            m.menuTitle = false
+            paintMenu()
         else
             showLibrary()
         end if

@@ -1,8 +1,8 @@
 import {playbackDetails} from './mediainfo';
 import { permitsVideo,filterVideoLibrary } from '../lib/videoAccess';
 import { collectionRows, tvBrowse } from '../lib/library';
-import { playbackChoices, profileSync } from './profileSync';
-import type { ProfilePatch } from '../lib/profileSync';
+import { libraryChoices, playbackChoices, profileSync } from './profileSync';
+import { playbackSpeeds, type ProfilePatch } from '../lib/profileSync';
 import { libraryClient } from './library';
 import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
@@ -677,6 +677,7 @@ interface PlayOptions {
   forceConversion?: boolean;
   noBFrames?: boolean;
   startAtFrame?: boolean;
+  serverSpeed?: number | 'profile';
   start?: number;
   aid?: number;
   sid?: number;
@@ -777,7 +778,8 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
 
   const defaultAid = defaultAudio?.id ?? null;
   // Direct-play metadata may be stale or omit the transfer function entirely.
-  const forceConvert = extra||partial || opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
+  const renderedSpeed = opts.serverSpeed === 'profile' ? (prefs.speed ?? 1) : (opts.serverSpeed ?? 1);
+  const forceConvert = renderedSpeed !== 1 || extra||partial || opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
   const needsConversion = forceConvert || chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
   const playbackRow=alternate?{...row,file_path:source,file_size:null,hdr_format:null,segments:null,media_info:extra?null:JSON.stringify({duration:probe?.duration,width:probe?.width,height:probe?.height,video_codec:'h264',audio:[{codec:'aac',default:true}],subs:[]})}:row;
   const choices = qualityChoices(playbackRow, needsConversion, opts.formats);
@@ -793,6 +795,10 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   });
   requireConversionSupport(opts.formats, plan);
   if (opts.noBFrames && plan.format === 'hls') plan.no_b_frames = true;
+  if (renderedSpeed !== 1 && plan.format === 'hls') {
+    plan.hls_speed = renderedSpeed;
+    plan.no_b_frames = true;
+  }
   if (chosenSid === registeredId && registered) {
     plan.sid = null;
     plan.subtitle_file = registered;
@@ -865,13 +871,14 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     }),
     container: !convert ? videoFormat(source, parseMediaInfo(playbackRow.media_info))?.split(':')[0] : undefined,
     mediaVersion: version,
-    details:{...playbackDetails(playbackRow,convert?'Converted · HLS':'Direct play',!convert?'':extra?'Bonus video compatibility':partial?'Download in progress':chosenSid?'Rendered subtitles':chosenAid!==defaultAid?'Alternate audio':probe?.colour==='hdr'||probe?.colour==='dolbyvision'?'HDR conversion':opts.forceConversion?'Device requested conversion':!choices.asIs?'Unsupported source format':'Selected quality'),
+    details:{...playbackDetails(playbackRow,convert?'Converted · HLS':'Direct play',!convert?'':extra?'Bonus video compatibility':renderedSpeed!==1?'Playback speed':partial?'Download in progress':chosenSid?'Rendered subtitles':chosenAid!==defaultAid?'Alternate audio':probe?.colour==='hdr'||probe?.colour==='dolbyvision'?'HDR conversion':opts.forceConversion?'Device requested conversion':!choices.asIs?'Unsupported source format':'Selected quality'),
       'Selected audio':audioTracks.find(t=>t.selected)?.label??'Default','Selected subtitles':subTracks.find(t=>t.selected)?.label??'Off'},
     url: url.path,
     offset: url.offset,
     duration,
     skipIntro: prefs.skipIntro ?? settings.skip_intro_auto,
     trackScope: extra ? undefined : trackScope, speed: prefs.speed,
+    renderedSpeed: opts.serverSpeed == null ? undefined : renderedSpeed,
     keepEpisodes, askAfter: settings.still_watching_after,
     mode: plan.format === 'direct' ? 'direct' : 'hls',
     title:extra?alternate!.label:titleText,
@@ -1414,6 +1421,20 @@ async function playbackTool(caller: Caller, path: string, body: Record<string, u
 
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
   const p = (missingStatus = 404) => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, missingStatus);
+  if (method === 'POST' && path === '/tv') {
+    const viewer=p(403);
+    rateLimit(caller, 'tv-menu', 90, 60_000);
+    const auth = {profile: String(viewer.id), key: String(query.key ?? body.key ?? '')};
+    const {tvMenu,stringParams}=await import('../lib/tv/index');
+    const result=await tvMenu({
+      profile:viewer.id, adult:viewer.maturity==='all',admin:viewer.role==='admin'&&viewer.maturity==='all',
+      get: <T>(target:string, params={}) => route(caller,'GET',target,{...stringParams(params),...auth},{}) as Promise<T>,
+      post: <T>(target:string, params:Record<string,unknown>) => route(caller,'POST',target,{},{...params,...auth,profile:viewer.id}) as Promise<T>,
+      fail: (message,status=400) => {throw new ApiError(status,message);},
+    },body.intent);
+    if(!samePermissions(viewer,p(403))) throw new ApiError(403, PROFILE_LOCKED);
+    return result;
+  }
   if (method === 'POST' && ['/play/preview', '/play/subtitles', '/play/subtitles/select'].includes(path)) {
     return playbackTool(caller, path, body, () => p(403));
   }
@@ -1547,7 +1568,8 @@ export async function route(caller: Caller, method: string, path: string, query:
     rateLimit(caller, 'profile-sync', 120, 60000);
     const exchange = profileSync(auth, libraryClient(auth, () => libraryFor(auth())));
     return exchange(method === 'GET' ? { since: query.since, queueRevision: query.queueRevision } : {
-      changes: body.changes as ProfilePatch, queueRevision: String(body.queueRevision ?? '')
+      changes: body.changes as ProfilePatch, queueRevision: String(body.queueRevision ?? ''),
+      expectedQueueRevision: typeof body.expectedQueueRevision==='string'?body.expectedQueueRevision:undefined
     });
   }
   if (path === '/shelves' || path.startsWith('/shelves/')) {
@@ -1582,9 +1604,9 @@ export async function route(caller: Caller, method: string, path: string, query:
     const current = libraryFor(viewer);
     const client = libraryClient(auth, () => current);
     const { tvHome } = await import('../lib/shelfPlan');
-    const [home, index, prefs] = await Promise.all([buildLibrary(viewer,await current),client.index(),client.read('')]);
+    const [home, index, prefs, choices] = await Promise.all([buildLibrary(viewer,await current),client.index(),client.read(''),libraryChoices(viewer)]);
     if (!samePermissions(viewer,auth())) throw new ApiError(403,PROFILE_LOCKED);
-    return tvHome(home.all,home.rows.find(r=>r.title==='Continue Watching')?.items??[],index,prefs,home.featured);
+    return tvHome(home.all,home.rows.find(r=>r.title==='Continue Watching')?.items??[],index,prefs,home.featured,choices);
   }
   if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
@@ -1602,6 +1624,8 @@ export async function route(caller: Caller, method: string, path: string, query:
       forceConversion: body.forceConversion === true,
       noBFrames: body.noBFrames === true,
       startAtFrame: body.startAtFrame === true,
+      serverSpeed: body.serverSpeed === 'profile' ? 'profile'
+        : typeof body.serverSpeed === 'number' && playbackSpeeds.includes(body.serverSpeed) ? body.serverSpeed : undefined,
       operation,
     }, check, holdSource));
   }

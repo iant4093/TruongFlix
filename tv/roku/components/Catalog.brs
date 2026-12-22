@@ -27,6 +27,13 @@ function caption(item as object) as string
 end function
 
 function baseTitles() as object
+    if m.activeTab < 3 and m.sectionOrder <> invalid and m.filtered = invalid
+        items = []
+        for each id in m.sectionOrder
+            if m.titleMap.doesExist(id) then items.push(m.titleMap[id])
+        end for
+        return items
+    end if
     if m.activeTab = 0 then return m.library.all
     if m.activeTab = 3
         if m.shelf = "" then return m.library.all
@@ -62,16 +69,30 @@ function baseTitles() as object
     return results
 end function
 
+sub setupLibraryTabs()
+    m.discovery = m.profile.maturity = "all" and m.profile.catalogConfigured = true
+    m.top.findNode("discoverTab").visible = m.discovery
+    m.top.findNode("musicTab").visible = m.profile.musicAvailable = true
+    positions = [71,210,333,495,630,806,932,1110,1223,1370]
+    if m.discovery then positions = [71,174,291,434,553,716,824,984,1088,1237]
+    for i = 0 to m.tabs.getChildCount()-1
+        tabNode = m.tabs.getChild(i)
+        tabNode.translation = [positions[i],93]
+        tabNode.width = positions[i+1]-positions[i]
+    end for
+end sub
+
 sub showLibrary()
     m.stage = "library"
     m.top.findNode("update").visible = false
     m.details.visible = false
     m.list.visible = false
     m.heading.visible = false
-    m.top.findNode("musicTab").visible = m.profile.musicAvailable = true
+    setupLibraryTabs()
+    configureSection()
     m.tabs.visible = true
     m.underline.visible = true
-    m.homeView.visible = m.activeTab = 0 and m.filtered = invalid and m.homeRows.count() > 0
+    m.homeView.visible = m.activeTab < 3 and m.useShelves and m.filtered = invalid and m.homeRows.count() > 0
     m.grid.visible = not m.homeView.visible
     m.titles = filteredTitles()
     if m.index >= m.titles.count() then m.index = 0
@@ -80,7 +101,63 @@ sub showLibrary()
 end sub
 
 ' Bound the number of SceneGraph nodes in memory even for a large library.
+sub setupGrid(layout as dynamic, density as dynamic)
+    w = 152
+    h = 222
+    cols = 7
+    visibleRows = 2
+    if density = "Small"
+        w = 102
+        h = 144
+        cols = 10
+        visibleRows = 3
+    else if density = "Large"
+        w = 218
+        h = 310
+        cols = 5
+        visibleRows = 1
+    end if
+    if layout = "List"
+        cols = 1
+        visibleRows = 5
+        w = 1134
+        h = 80
+        if density = "Small"
+            visibleRows = 6
+            h = 64
+        else if density = "Large"
+            visibleRows = 4
+            h = 104
+        end if
+    else if layout = "Landscape"
+        cols = 4
+        w = 276
+        h = 155
+        visibleRows = 2
+        if density = "Small"
+            cols = 5
+            w = 218
+            h = 124
+            visibleRows = 3
+        else if density = "Large"
+            cols = 3
+            w = 372
+            h = 214
+            visibleRows = 2
+        end if
+    end if
+    m.columns = cols
+    m.tileWidth = w
+    m.tileHeight = h
+    space = 470 - (visibleRows * h + (visibleRows-1)*14)
+    m.grid.translation = [68,161+int(space/2)]
+    m.grid.numColumns = cols
+    m.grid.numRows = visibleRows
+    m.grid.itemSize = [w,h]
+end sub
+
 sub showPage()
+    setupGrid(m.library.layout,m.library.density)
     m.page = int(m.index / 84) * 84
     content = createObject("roSGNode", "ContentNode")
     for i = m.page to m.page + 83
@@ -90,9 +167,11 @@ sub showPage()
         node.title = item.title
         node.shortDescriptionLine1 = kindOfTitle(item)
         node.hdPosterUrl = artwork(item)
+        if m.library.layout = "Landscape" and picture(item.backdrop) <> "" then node.hdPosterUrl = picture(item.backdrop)
+        if m.library.layout = "List" then node.shortDescriptionLine1 = caption(item)
         ratio = item.progress
         if ratio = invalid or ratio < 0 or ratio > 1 then ratio = 0
-        node.addFields({progressWidth: int(144 * ratio)})
+        node.addFields({progressWidth: int((m.tileWidth-8) * ratio), tileWidth:m.tileWidth, tileHeight:m.tileHeight})
     end for
     m.grid.content = content
     if m.titles.count() > 0 then m.grid.jumpToItem = m.index - m.page
@@ -121,6 +200,10 @@ sub focusTabs(active as boolean)
 end sub
 
 sub highlight()
+    if m.stage = "menuGrid"
+        menuHighlight()
+        return
+    end if
     if m.stage <> "library" or m.task <> invalid then return
     if m.homeView.visible
         paintHome()
@@ -145,7 +228,11 @@ end sub
 
 sub openTitle()
     if m.task <> invalid or m.grid.itemSelected < 0 then return
-    selectTitle(m.page + m.grid.itemSelected)
+    if m.stage = "menuGrid"
+        chooseMenu(m.menuOffset + m.grid.itemSelected)
+    else
+        selectTitle(m.page + m.grid.itemSelected)
+    end if
 end sub
 
 sub selectTitle(index as integer)
@@ -186,8 +273,12 @@ function libraryKey(key as string) as boolean
         if key = "left" or key = "right"
             if key = "left" and m.tab > 0 then m.tab -= 1
             lastTab = m.tabs.getChildCount() - 1
-            if m.profile.musicAvailable <> true then lastTab -= 1
+            if not m.discovery then lastTab -= 1
+            if not m.discovery and m.profile.musicAvailable <> true then lastTab -= 1
             if key = "right" and m.tab < lastTab then m.tab += 1
+            if m.tab = 7 and m.profile.musicAvailable <> true
+                if key = "right" then m.tab = 8 else m.tab = 6
+            end if
             focusTabs(true)
         else if key = "down" or key = "back"
             if m.titles.count() = 0 then return false
@@ -197,6 +288,8 @@ function libraryKey(key as string) as boolean
                 request("shelves/collections", invalid, m.query)
             else if m.tab = 5
                 keyboard("Search your library", "search")
+            else if m.tab = 8
+                openMenus({view:"catalog.home"})
             else if m.tab = 7
                 request("music/library", invalid, m.query)
             else if m.tab = 6
@@ -215,7 +308,7 @@ function libraryKey(key as string) as boolean
         end if
     else if m.homeView.visible
         return homeKey(key)
-    else if key = "up" and m.grid.itemFocused < 7
+    else if key = "up" and m.grid.itemFocused < m.columns
         focusTabs(true)
     else if (key = "fastforward" or key = "down") and m.page + 84 < m.titles.count()
         m.index = m.page + 84

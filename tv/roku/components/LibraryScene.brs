@@ -12,7 +12,10 @@ sub init()
     m.player = m.top.findNode("player")
     if m.player.hasField("seekMode") then m.player.seekMode = "accurate"
     m.timer = m.top.findNode("timer")
+    initSourceCheck()
+    clearMenus()
     initHome()
+    initTogether()
     initControls()
     initMusic()
     m.list.observeField("itemSelected", "choose")
@@ -53,6 +56,8 @@ sub home()
 end sub
 
 sub viewers()
+    leaveRoom()
+    clearMenus()
     m.key = ""
     m.query = ""
     m.collections = invalid
@@ -94,7 +99,7 @@ sub rows(title as string, labels as object, stage as string)
     m.list.visible = true
     m.heading.visible = true
     m.heading.text = title
-    m.details.visible = stage = "title" or stage = "surprise"
+    m.details.visible = stage = "title" or stage = "surprise" or (stage = "panel" and m.menuHeader = true)
     if m.details.visible
         m.heading.translation = [405,121]
         m.heading.width = 790
@@ -153,6 +158,15 @@ sub entered()
         end if
         m.host = url
         home()
+    else if m.input = "room"
+        if value = "" then return
+        if m.player.visible and m.settings.visible
+            roomOption({kind:"roomJoin",code:ucase(value)})
+        else if m.stage = "rooms"
+            joinFromLibrary(value)
+        end if
+    else if m.input = "menu"
+        menuInput(value)
     else if m.input = "songSearch"
         if value <> "" then selectSongs("Search", value)
     else if m.input = "search"
@@ -191,8 +205,18 @@ end sub
 sub choose()
     if m.task <> invalid then return
     i = m.list.itemSelected
-    if m.music <> invalid
+    if m.stage = "panel"
+        chooseMenu(m.menuOffset + i)
+    else if m.music <> invalid
         musicChoice(i)
+    else if m.stage = "rooms"
+        if i = 0
+            keyboard("Watch Together code","room")
+        else if i = 1
+            request("together/rooms",invalid,m.query)
+        else
+            joinFromLibrary(m.rooms[i-2].code)
+        end if
     else if browseChoice(i)
         return
     else if m.stage = "home"
@@ -244,6 +268,7 @@ sub received()
     m.task = invalid
     route = r.route
     data = r.data
+    if route = "tv" then stopMonitor()
     if route = "server"
         if data.host <> "" then m.host = addressFor(data.host)
         home()
@@ -270,11 +295,13 @@ sub received()
             m.token = data.token
             request("logout", {})
         end if
+        if route = "together/join" and r.ok then sendLeave(data)
+        if route = "play" and m.room <> invalid then leaveRoom()
         if route = "play" and r.ok then request("stop", {token: data.token})
         if m.stage = "library" then highlight()
         return
     end if
-    if m.music <> invalid and left(route, 6) = "music/"
+    if route <> "music/library" and m.music <> invalid and left(route, 6) = "music/"
         if r.status = 401
             viewers()
             home()
@@ -285,6 +312,7 @@ sub received()
         return
     end if
     if not r.ok
+        if route = "play" and m.room <> invalid then leaveRoom()
         m.quickPlay = false
         if r.status = 401 and route <> "login"
             viewers()
@@ -292,6 +320,12 @@ sub received()
             m.status.text = "Sign in again to reconnect."
         else if r.status = 429
             m.status.text = "Please wait a moment and try again."
+        else if route = "tv"
+            m.menuPending = invalid
+            m.status.text = "This action is unavailable. Check your profile and server settings."
+            if r.message <> invalid and r.message <> "" then m.status.text = r.message
+        else if route = "together/join"
+            m.status.text = "Couldn’t join. Check your code or refresh the room list."
         else if route = "unlock"
             m.status.text = "Could not unlock this profile. Check the PIN."
         else if route = "profiles"
@@ -319,6 +353,13 @@ sub received()
         setLibrary(data)
         m.viewer.text = m.profile.name
         showLibrary()
+    else if route = "together/rooms"
+        browseRooms(data)
+    else if route = "together/join"
+        startRoom(data)
+        playRoomTitle()
+    else if route = "tv"
+        menuReply(data)
     else if route = "shelves/browse"
         if m.stage = "title" and m.detailPage = "people"
             items = []
@@ -352,8 +393,13 @@ end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
     if not press then return false
+    if m.trailer then return trailerKey(key)
     if m.player.visible then return videoKey(key)
     if m.song.visible then return audioKey(key)
+    if m.sourceStream and m.task <> invalid
+        if key = "back" then cancelOpening()
+        return true
+    end if
     if m.task <> invalid
         if key = "back" and m.task.route <> "server" and m.closing = ""
             m.cancelled = true
@@ -361,6 +407,11 @@ function onKeyEvent(key as string, press as boolean) as boolean
         end if
         return true
     end if
+    if m.sourcePanel.visible
+        if key = "back" then menuBack()
+        return true
+    end if
+    if m.stage = "panel" or m.stage = "menuGrid" then return menuKey(key)
     if m.music <> invalid then return musicKey(key)
     if m.stage = "library" and libraryKey(key) then return true
     if m.stage = "title" and key = "play"
@@ -377,6 +428,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
     if key <> "back" then return false
     if m.stage = "continue"
         loadLibrary()
+    else if m.stage = "rooms"
+        libraryTools()
+        m.list.jumpToItem = m.toolsCursor
     else if m.stage = "filterValue"
         filterMenu()
     else if m.stage = "pickFrom"

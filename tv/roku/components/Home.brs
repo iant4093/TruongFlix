@@ -37,6 +37,8 @@ sub clearHome()
     m.homeRows = []
     m.titleMap = {}
     m.heroItem = invalid
+    m.baseRows = []
+    m.shelfSection = invalid
     for each shelf in m.cells
         for each card in shelf
             card.entry = {uri:"",title:"",meta:"",progress:0,portrait:true}
@@ -64,8 +66,42 @@ sub setLibrary(data as object)
             m.titleMap[clip.key] = clip
         end for
     end if
+    m.baseRows = data.rows
+    m.shelfSection = invalid
+    configureSection()
+end sub
+
+function sectionName() as string
+    if m.activeTab = 1 then return "movies"
+    if m.activeTab = 2 then return "tv"
+    return "home"
+end function
+
+sub configureSection()
+    data = m.library
+    name = sectionName()
+    if m.activeTab = 3 and m.shelf <> "" and m.shelfSection <> invalid then name = m.shelfSection
+    if m.shelfSection = name then return
+    if m.shelfSection <> invalid
+        m.homeRow = -1
+        m.homeCol = {}
+        m.heroButton = 0
+    end if
+    m.shelfSection = name
+    m.useShelves = name = "home"
+    m.sectionOrder = invalid
     m.homeRows = []
-    for each shelf in data.rows
+    m.heroItem = data.featured
+    strips = m.baseRows
+    if data.sections <> invalid and data.sections[name] <> invalid
+        selected = data.sections[name]
+        m.useShelves = selected.mode <> "All titles"
+        m.sectionOrder = selected.keys
+        if selected.rows <> invalid then strips = selected.rows
+        m.heroItem = invalid
+        if selected.featured <> invalid then m.heroItem = m.titleMap[selected.featured]
+    end if
+    for each shelf in strips
         if shelf.keys <> invalid
             items = []
             for each id in shelf.keys
@@ -76,10 +112,10 @@ sub setLibrary(data as object)
         if shelf.items <> invalid and shelf.items.count() > 0 then m.homeRows.push(shelf)
     end for
     if m.homeRows.count() = 0 and data.all.count() > 0
-        m.homeRows.push({title:"All titles",items:data.all})
+        m.homeRows.push({title:"All titles",items:baseTitles()})
+        if m.homeRows[0].items.count() = 0 then m.homeRows = []
     end if
     m.library.rows = m.homeRows
-    m.heroItem = data.featured
     m.portrait = data.portrait = true
     if m.heroItem = invalid and m.homeRow < 0 then m.homeRow = 0
     if m.homeRow >= m.homeRows.count() then m.homeRow = 0
@@ -114,10 +150,11 @@ sub paintShelf(slot as integer, index as integer)
     if not view.visible then return
     row = m.homeRows[index]
     m.shelfNames[slot].text = row.title
+    portrait = m.portrait and row.id <> "continue"
     column = shelfColumn(index)
     size = 5
     stride = 231
-    if m.portrait
+    if portrait
         size = 7
         stride = 165
     end if
@@ -129,13 +166,13 @@ sub paintShelf(slot as integer, index as integer)
             item = row.items[start+i]
             card.translation = [i*stride,39]
             uri = artwork(item)
-            if not m.portrait and picture(item.backdrop) <> "" then uri = picture(item.backdrop)
+            if not portrait and picture(item.backdrop) <> "" then uri = picture(item.backdrop)
             ratio = item.progress
             if ratio = invalid or ratio < 0 or ratio > 1 then ratio = 0
             meta = kindOfTitle(item)
             if item.year <> invalid then meta += "   ·   " + item.year.toStr()
             if item.hint <> invalid and item.hint <> "" then meta = item.hint
-            card.entry = {title:item.title, meta:meta, uri:uri, progress:ratio, portrait:m.portrait}
+            card.entry = {title:item.title, meta:meta, uri:uri, progress:ratio, portrait:portrait}
             card.selected = not m.inTabs and index = m.homeRow and start+i = column
         end if
     end for
