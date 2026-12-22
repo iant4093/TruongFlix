@@ -13,6 +13,7 @@ end sub
 
 sub prepareVideo(target as object)
     if m.active = invalid or m.active.id <> target.id or m.active.type <> target.type
+        m.subtitleId = invalid
         m.skipped = {}
         m.noNext = false
         m.nextAt = invalid

@@ -56,7 +56,10 @@ import {
 } from './streaming';
 import { estimateBytes, isQualityLevel, isQualityRes, QUALITY_LEVELS, resLabel, type Quality } from '../lib/quality';
 import type { RemoteDownload, RemoteDownloadStatus, RemoteQualities, RemoteQualityOption } from '../remote/types';
-import { languageName } from './subtitles';
+import { downloadSubtitle, languageName, searchSubtitles, subtitlesEnabled, type SubtitleResult, type SubtitleTarget } from './subtitles';
+import { SUBTITLE_LANGUAGES } from '../lib/subtitleLanguages';
+import { parseFormats, previewTime } from '../lib/clientVideo';
+import { canDownload } from '../lib/downloadAccess';
 import { techBadgeList } from '../components/common/TechBadges';
 import { downloadBlockingPlayback, stillDownloadingMessage, resolvePlayablePathOrStream, canStreamTorrent, torrentForFile } from './torrents';
 import { manageProfiles } from './profileManagement';
@@ -127,9 +130,19 @@ const waitLabel = (ms: number) => {
  */
 type StreamSummary={extra?:boolean;device:string;title:string;duration:number;progress?:number};
 type SessionKind = 'play' | 'download' | 'offline';
+interface PlaybackTools {
+  target: SubtitleTarget;
+  results?: { time: number; items: SubtitleResult[] };
+}
+
+function canSearchSubtitles(profile: Profile, type: SubtitleTarget['type']) {
+  const { settings } = useLibraryStore.getState();
+  return settings.remote_downloads && canDownload(profile, type === 'movie' ? 'movie' : 'tv') && subtitlesEnabled(settings);
+}
+
 const sessions = new Map<
   string,
-  { summary?:StreamSummary;session: string; profile: number; type: 'movie' | 'episode' | 'live'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
+  { tools?: PlaybackTools; summary?:StreamSummary;session: string; profile: number; type: 'movie' | 'episode' | 'live'; id: number; lastProgress: number; lastSeen: number; kind: SessionKind; mediaVersion?: string; convert?: boolean; conversionDone?: boolean; conversionCheck?: Promise<void>; heldBytes?: number; operation?: string; lastTime?: number; totalWatched?: number; watchWrite?: Promise<void>; releaseSource?: () => void }
 >();
 
 type CheckStream = (claim?: 'conversion' | 'started') => void;
@@ -265,13 +278,6 @@ function parseQuality(v: unknown): Partial<Quality> | undefined {
   return { res: q.res, level: q.level };
 }
 
-const legacyFormats = ['mp4:h264', 'mp4:h264:aac', 'mp4:h264:mp3'];
-function parseFormats(value: unknown): string[] {
-  const formats = typeof value === 'string' ? value.split(',') : value;
-  if (!Array.isArray(formats)) return legacyFormats;
-  return formats.filter((format) => typeof format === 'string' && /^(mp4|webm):(h264|vp9|av1)(:(aac|mp3|opus|vorbis))?$/.test(format)).slice(0, 40);
-}
-
 function conversionError(error: unknown): never {
   if (error === 'Dolby Vision reshaping unavailable') {
     throw new ApiError(409, 'This server cannot convert Dolby Vision Profile 5. Choose an HDR10 or SDR version.');
@@ -312,7 +318,7 @@ function qualityOptions(row: MovieRow | EpisodeRow, choices: QualityChoices): Re
 
 function mimeFor(path: string) {
   const e = path.split('.').pop()?.toLowerCase();
-  return e === 'webm' ? 'video/webm' : 'video/mp4';
+  return e === 'webm' ? 'video/webm' : e === 'mkv' ? 'video/x-matroska' : 'video/mp4';
 }
 
 const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -674,6 +680,7 @@ interface PlayOptions {
   start?: number;
   aid?: number;
   sid?: number;
+  subtitleId?: number;
   subStyle?: Partial<RemoteSubStyle>;
   quality?: Partial<Quality>;
   operation?: string;
@@ -736,13 +743,19 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : ((preferredAudio || defaultAudio)?.id ?? null);
 
   const registeredId = 2147483647;
-  const savedPath = extra?null:await db.getSelectedSubtitlePath(type, id).catch(() => null);
+  const requested = opts.subtitleId && !extra && !partial
+    ? (await db.listSubtitles(type, id)).find((s) => s.id === opts.subtitleId) : undefined;
+  if (opts.subtitleId && !requested) throw new ApiError(404, 'Subtitle unavailable');
+  const savedPath = extra ? null : requested?.file_path ?? await db.getSelectedSubtitlePath(type, id).catch(() => null);
   const matching = savedPath ? probe?.subs.find((sub) => sub.external_filename === savedPath) : undefined;
   const registered = savedPath && !matching
     && (await invoke<boolean[]>('check_paths', { paths: [savedPath] }).catch(() => []))?.[0] ? savedPath : null;
   let chosenSid = 0;
   if (opts.sid != null) {
-    chosenSid = opts.sid === registeredId && !registered ? 0 : Math.max(0, opts.sid);
+    chosenSid = opts.sid === registeredId ? (matching?.id ?? (registered ? registeredId : 0)) : Math.max(0, opts.sid);
+  } else if (requested) {
+    if (!matching && !registered) throw new ApiError(404, 'Subtitle unavailable');
+    chosenSid = matching?.id ?? registeredId;
   } else if (pref?.sub === 'off' && trackScope !== 'movies') {
     chosenSid = 0;
   } else if (preferredSub) {
@@ -802,7 +815,16 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     releaseStream(token);
     throw e;
   }
-  sessions.set(token, { session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play',summary:{extra,device:caller.device,title:alternate?.label??row.title,duration:probe?.duration||durationOf(row)}, convert, mediaVersion: version, releaseSource, operation: opts.operation });
+  const series = 'series_id' in row ? items.find(i => i.kind === 'tv' && i.id === row.series_id) : undefined;
+  const tools: PlaybackTools | undefined = extra || partial ? undefined : {
+    target: {
+      type, id, filePath: source, fallbackQuery: series?.title ?? row.title,
+      ...('series_id' in row
+        ? { parentTmdbId: series?.tmdbId, season: row.season_number, episode: row.episode_number }
+        : { tmdbId: row.tmdb_id }),
+    },
+  };
+  sessions.set(token, { tools, session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play',summary:{extra,device:caller.device,title:alternate?.label??row.title,duration:probe?.duration||durationOf(row)}, convert, mediaVersion: version, releaseSource, operation: opts.operation });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
 
@@ -820,7 +842,10 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     selected: s.id === chosenSid,
   }));
 
-  if (registered) subTracks.push({ id: registeredId, label: 'Downloaded subtitle', detail: 'Downloaded', selected: chosenSid === registeredId });
+  if (registered) subTracks.push({
+    id: registeredId, lang: requested?.language, label: requested?.language ? languageName(requested.language) : 'Downloaded subtitle',
+    detail: 'Downloaded', selected: chosenSid === registeredId,
+  });
 
   const chapters = probe?.chapters?.length ? probe.chapters : (parseMediaInfo(row.media_info)?.chapters ?? []);
   const segments = parseSegments(extra?null:row.segments).map(({ kind, start: s, end }) => ({ kind, start: s, end }));
@@ -829,11 +854,16 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   if (type === 'episode' && settings.remote_downloads && profile.maturity === 'all') {
     const episodes = await import('./nextEpisode');
     episodes.rememberEpisode(profile.id,id,caller.session);
-    keepEpisodes = (await import('../lib/downloadAccess')).canDownload(profile,'tv') && !!episodes.streamedEpisodes(profile.id,id,caller.session).length;
+    keepEpisodes = canDownload(profile,'tv') && !!episodes.streamedEpisodes(profile.id,id,caller.session).length;
   }
 
   return {
     token,
+    previews: !!tools && duration > 0,
+    ...(tools && canSearchSubtitles(profile, type) && {
+      subtitleLanguage: settings.subtitle_language || 'en', subtitleLanguages: SUBTITLE_LANGUAGES,
+    }),
+    container: !convert ? videoFormat(source, parseMediaInfo(playbackRow.media_info))?.split(':')[0] : undefined,
     mediaVersion: version,
     details:{...playbackDetails(playbackRow,convert?'Converted · HLS':'Direct play',!convert?'':extra?'Bonus video compatibility':partial?'Download in progress':chosenSid?'Rendered subtitles':chosenAid!==defaultAid?'Alternate audio':probe?.colour==='hdr'||probe?.colour==='dolbyvision'?'HDR conversion':opts.forceConversion?'Device requested conversion':!choices.asIs?'Unsupported source format':'Selected quality'),
       'Selected audio':audioTracks.find(t=>t.selected)?.label??'Default','Selected subtitles':subTracks.find(t=>t.selected)?.label??'Off'},
@@ -1332,8 +1362,61 @@ async function liveOnPc(caller: Caller, authorize: () => Profile, playlistId: st
   });
 }
 
+function positiveId(value: unknown) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) throw new ApiError(400, 'Invalid selection');
+  return value;
+}
+
+async function playbackTool(caller: Caller, path: string, body: Record<string, unknown>, authorize: () => Profile) {
+  const profile = authorize();
+  const stream = ownedStream(body.token, caller);
+  if (!stream?.tools || stream.kind !== 'play' || stream.profile !== profile.id) throw new ApiError(403, 'Playback ended');
+  const tools = stream.tools;
+  const check = () => {
+    if (ownedStream(body.token, caller) !== stream || !samePermissions(profile, authorize())) {
+      throw new ApiError(403, 'Playback changed');
+    }
+  };
+  if (path === '/play/preview') {
+    rateLimit(caller, 'preview', 50, 10_000);
+    const time = previewTime(body.time, stream.summary?.duration ?? 0);
+    if (time == null) throw new ApiError(400, 'Invalid playback position');
+    const jpeg = await invoke<string>('remote_preview', { path: tools.target.filePath, time }).catch(() => null);
+    check();
+    if (!jpeg) throw new ApiError(404, 'Preview unavailable');
+    return { time, jpeg };
+  }
+
+  if (!canSearchSubtitles(profile, tools.target.type)) throw new ApiError(403, 'Subtitle search unavailable');
+  const { settings } = useLibraryStore.getState();
+  if (path === '/play/subtitles') {
+    rateLimit(caller, 'subtitle-search', 12, 60_000);
+    const lang = SUBTITLE_LANGUAGES.find(l => l.code === body.language);
+    if (!lang) throw new ApiError(400, 'Choose a subtitle language');
+    const items = await searchSubtitles(settings, tools.target, lang.code).catch(() => {
+      throw new ApiError(502, 'Subtitle search failed. Try again later.');
+    });
+    check();
+    tools.results = { time: Date.now(), items };
+    return { results: items };
+  }
+  rateLimit(caller, 'subtitle-download', 6, 60_000);
+  const fileId = positiveId(body.fileId);
+  const match = tools.results?.items.find(s => s.fileId === fileId);
+  if (!match || !tools.results || Date.now() - tools.results.time > 600_000) throw new ApiError(409, 'Search for subtitles again');
+  tools.results = undefined;
+  const { rowId } = await downloadSubtitle(settings, tools.target, match, false).catch(() => {
+    throw new ApiError(502, 'Couldn’t save the subtitle. Check the server’s OpenSubtitles settings.');
+  });
+  check();
+  return { subtitleId: rowId };
+}
+
 export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
   const p = (missingStatus = 404) => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, missingStatus);
+  if (method === 'POST' && ['/play/preview', '/play/subtitles', '/play/subtitles/select'].includes(path)) {
+    return playbackTool(caller, path, body, () => p(403));
+  }
   if (method === 'POST' && path === '/play/keep') {
     const current = ownedStream(body.token,caller);
     if (!current || current.profile !== p().id || current.kind !== 'play' || current.type !== 'episode')
@@ -1512,6 +1595,7 @@ export async function route(caller: Caller, method: string, path: string, query:
       start: body.start != null ? Number(body.start) : undefined,
       aid: body.aid != null ? Number(body.aid) : undefined,
       sid: body.sid != null ? Number(body.sid) : undefined,
+      subtitleId: body.subtitleId != null ? positiveId(body.subtitleId) : undefined,
       subStyle: (body.subStyle as Partial<RemoteSubStyle> | undefined) ?? undefined,
       quality: parseQuality(body.quality),
       formats: parseFormats(body.formats),

@@ -8,6 +8,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { previewTime } from '../src/lib/clientVideo.ts';
 import { techFromInfo } from '../src/lib/mediaTech.ts';
 
 const random = () => randomBytes(20).toString('hex');
@@ -252,6 +253,33 @@ export async function startServer({
   const clients = new Map(),
     streams = new Map(),
     attempts = new Map();
+  let previewsInProgress = 0;
+  async function getPreview(client, profile, token, position) {
+    const s = streams.get(token);
+    requireValue(s && s.client === client && s.profile === profile && s.expires > Date.now(), 403);
+    const time = previewTime(position, s.duration);
+    requireValue(time != null, 400);
+    s.frames ??= new Map();
+    if (s.frames.has(time)) return { time, jpeg: s.frames.get(time) };
+    requireValue((await realpath(s.f.full)) === s.f.full && entries.get(s.f.id)?.fingerprint === s.f.fingerprint, 404);
+    requireValue(previewsInProgress < 2 && !(Date.now() - s.lastPreview < 150), 429);
+    s.lastPreview = Date.now();
+    previewsInProgress++;
+    try {
+      const { stdout } = await runFile('ffmpeg', [
+        '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file', '-ss', String(time), '-i', s.f.full,
+        '-an', '-sn', '-frames:v', '1', '-vf', 'scale=240:-2', '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1',
+      ], { timeout: 8000, signal: stopping.signal, maxBuffer: 160000, encoding: 'buffer' });
+      requireValue(streams.get(token) === s && stdout[0] === 255 && stdout[1] === 216, 404);
+      const jpeg = stdout.toString('base64');
+      if (s.frames.size >= 12) s.frames.delete(s.frames.keys().next().value);
+      s.frames.set(time, jpeg);
+      return { time, jpeg };
+    } finally {
+      previewsInProgress--;
+    }
+  }
+
   function end(token) {
     const s = streams.get(token);
     if (!s) return;
@@ -405,6 +433,7 @@ export async function startServer({
       return send(res, { key });
     }
     requireValue(!viewer.pin || (user.keys.get(profile) && q.key === user.keys.get(profile)), 403, 'Profile locked');
+    if (path === '/api/play/preview') return send(res, await getPreview(client, profile, body.token, body.time));
     if (path === '/api/progress') {
       const s = streams.get(body.token);
       requireValue(s && s.client === client && s.profile === profile && s.f.id === body.id, 403);
@@ -567,6 +596,7 @@ export async function startServer({
       const direct = !body.forceConversion && /\.(mp4|m4v|webm)$/i.test(f.full);
       const start = Math.max(0, Number(body.start ?? target(t.files[pos]).resume) || 0);
       const duration = (await loadInfo(f))?.duration || t.files[pos].duration;
+      s.duration = duration;
       if (body.prevToken && streams.get(body.prevToken)?.client === client) end(body.prevToken);
       for (const [key, old] of streams) if (old.client === client && old.profile === profile) end(key);
       if (!direct) {
@@ -634,6 +664,7 @@ export async function startServer({
       }
       return send(res, {
         token,
+        previews: duration > 0,
         url: '/stream/' + token + '/' + (direct ? 'file' : 'index.m3u8'),
         start,
         offset: direct ? 0 : start,

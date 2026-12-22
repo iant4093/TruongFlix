@@ -48,6 +48,15 @@ sub runRequest()
                         section.write("session", data.token)
                         section.flush()
                     end if
+                    if route = "play/preview"
+                        bytes = createObject("roByteArray")
+                        uri = "tmp:/preview-" + m.top.previewSlot.toStr() + ".jpg"
+                        if data.jpeg <> invalid and len(data.jpeg) <= 220000
+                            bytes.fromBase64String(data.jpeg)
+                            if bytes.count() > 0 and bytes.writeFile(uri) then data = {uri:uri}
+                        end if
+                        if data.uri <> uri then data = {}
+                    end if
                     m.top.reply = {ok: true, data: data, route: route}
                     return
                 end if

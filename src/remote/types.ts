@@ -199,6 +199,10 @@ export interface RemoteQualities {
 }
 
 export interface RemoteStream {
+  previews?: boolean;
+  subtitleLanguage?: string;
+  subtitleLanguages?: {code:string;name:string}[];
+  container?: string;
   skipIntro?: boolean;
   trackScope?: string;
   speed?: number;

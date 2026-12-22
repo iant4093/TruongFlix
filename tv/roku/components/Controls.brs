@@ -1,4 +1,5 @@
 sub initControls()
+    initPlaybackTools()
     m.settings = m.top.findNode("settings")
     m.options = m.top.findNode("options")
     m.playbar = m.top.findNode("playbar")
@@ -63,8 +64,9 @@ sub seekTo(seconds as float)
         restartAt(seconds, {forceConversion: m.stream.mode = "hls"})
         return
     end if
+    previewAt(seconds)
     m.resumeAt = 0
-    paused = m.player.state = "paused"
+    paused = m.holdPause or m.player.state = "paused"
     m.player.autoPlayAfterSeek = not paused
     m.pauseAt = invalid
     if paused then m.pauseAt = seconds - m.stream.offset
@@ -76,14 +78,17 @@ function videoKey(key as string) as boolean
     m.streak = 0
     if promptAction(key) then return true
     if m.settings.visible
-        if key = "back" then closeOptions()
+        if key = "back"
+            if m.optionsHeading.text = "Playback options" then closeOptions() else openOptions()
+        end if
         return true
     end if
     if key = "back"
         finishVideo("return")
     else if key = "play" or key = "OK"
         m.pauseAt = invalid
-        if m.player.state = "paused" then m.player.control = "resume" else m.player.control = "pause"
+        m.holdPause = not (m.holdPause or m.player.state = "paused")
+        if m.holdPause then m.player.control = "pause" else m.player.control = "resume"
     else if key = "left" or key = "replay"
         seekTo(snapshot().time - 10)
     else if key = "right"
@@ -108,7 +113,10 @@ sub addOption(text as string, action as object, selected = false as boolean)
 end sub
 
 sub openOptions()
-    m.paused = m.player.state = "paused"
+    clearPreview()
+    cancelSubtitleRequest()
+    if not m.settings.visible then m.paused = m.holdPause or m.player.state = "paused"
+    m.optionsHeading.text = "Playback options"
     if not m.paused then m.player.control = "pause"
     m.playbar.visible = false
     m.settings.visible = true
@@ -136,6 +144,7 @@ sub openOptions()
             addOption(label, {kind: "change", value: {sid: track.id}}, track.selected)
         end for
     end if
+    if m.stream.subtitleLanguages <> invalid then addOption("Find subtitles", {kind:"languages"})
     for each quality in m.stream.qualities
         addOption("Quality    " + quality.label, {kind: "change", value: {quality: {res: quality.res}}}, m.stream.quality.res = quality.res)
     end for
@@ -154,6 +163,7 @@ sub openOptions()
 end sub
 
 sub closeOptions()
+    cancelSubtitleRequest()
     m.settings.visible = false
     m.top.setFocus(true)
     if not m.paused then m.player.control = "resume"
@@ -162,7 +172,7 @@ end sub
 
 sub restartAt(seconds as float, change as object)
     m.destination = seconds
-    m.restartPaused = m.player.state = "paused" or m.pauseAt <> invalid
+    m.restartPaused = m.holdPause or m.player.state = "paused" or m.pauseAt <> invalid
     if m.settings.visible then m.restartPaused = m.paused
     m.choice = {aid: m.stream.aid, sid: m.stream.sid, quality: m.stream.quality}
     m.choice.append(change)
@@ -171,7 +181,13 @@ end sub
 
 sub applyChoice()
     action = m.actions[m.options.itemSelected]
-    if action.kind = "next"
+    if action.kind = "languages"
+        if m.subRequest = invalid then chooseLanguage()
+    else if action.kind = "tracks"
+        openOptions()
+    else if action.kind = "searchSubs" or action.kind = "saveSub"
+        searchTracks(action)
+    else if action.kind = "next"
         finishVideo("next")
     else if action.kind = "timers"
         sleepOptions()

@@ -1,3 +1,4 @@
+import { playableFormat } from '../lib/clientVideo';
 import { invoke } from '@tauri-apps/api/core';
 import type { EpisodeRow, MediaInfo, MovieRow } from '../types/media';
 import { parseMediaInfo } from './mediainfo';
@@ -89,15 +90,10 @@ export function videoFormat(path: string, info: MediaInfo | null): string | null
   return [container, info.video_codec, audio?.codec].filter(Boolean).join(':');
 }
 
-/** Plays as-is in browsers and on Chromecast: MP4/WebM with H.264/VP9/AV1 and AAC/MP3/Opus, SDR. */
+/** Direct play only for a supported container, video and default audio combination. */
 function webCompatible(row: MovieRow | EpisodeRow, info: MediaInfo | null, formats?: string[]): boolean {
-  if (!info || !Array.isArray(info.audio) || colorOptions(row, info).tone_map) return false;
-  const path = row.file_path;
-  const container = ['mp4', 'm4v', 'webm'].includes(ext(path));
-  const video = ['h264', 'vp9', 'av1'].includes(info.video_codec ?? '');
-  const audio = info.audio.length === 0 || ['aac', 'mp3', 'opus', 'vorbis'].includes(info.audio.find((a) => a.default)?.codec ?? info.audio[0].codec ?? '');
-  const format = videoFormat(path, info);
-  return container && video && audio && format != null && (formats == null || formats.includes(format));
+  if (!info || !Array.isArray(info.audio) || colorOptions(row, info).tone_map || info.dv_profile) return false;
+  return playableFormat(videoFormat(row.file_path, info), formats);
 }
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);

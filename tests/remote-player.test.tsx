@@ -465,3 +465,45 @@ it('skips the intro once, leaves recaps alone and respects the end-of-episode sl
   move(1199);fireEvent.ended(video);
   expect(next).not.toHaveBeenCalled();
 });
+
+
+it('debounces remote scrubbing and reopens the same position with a downloaded subtitle', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.useFakeTimers();
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  let starts = 0;
+  vi.mocked(api).mockClear().mockImplementation(async path => {
+    if (path === '/play') return {
+      token:'preview'+ ++starts, url:'/preview.mp4', offset:0, duration:180, title:'Preview test', start:0,
+      previews:true, subtitleLanguage:'en', subtitleLanguages:[{code:'en',name:'English'}],
+      chapters:[], audioTracks:[], subTracks:[], qualities:[], segments:[], sid:0, aid:2, subStyle:{size:'medium',background:'shadow'},
+    };
+    if (path === '/play/preview') return { jpeg:'AAAA' };
+    if (path === '/play/subtitles') return { results:[{fileId:55,language:'en',release:'Matching track',downloads:2}] };
+    if (path === '/play/subtitles/select') return { subtitleId:6 };
+    return {};
+  });
+  const {container} = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type:'movie', id:2, label:'Preview test', resume:0 }}
+    onExit={vi.fn()} onPlay={vi.fn()}/>);
+  await tick(1);
+  const slider = screen.getByRole('slider',{name:'Seek'});
+  for (const t of [13, 65, 88]) fireEvent.input(slider,{target:{value:t}});
+  await tick(200);
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play/preview')).toHaveLength(1);
+  expect(api).toHaveBeenCalledWith('/play/preview', expect.objectContaining({body:expect.objectContaining({time:85,token:'preview1'})}));
+  expect(container.querySelector('img[src^="data:image/jpeg"]')).toBeTruthy();
+  fireEvent.change(slider,{target:{value:88}});
+  const video = container.querySelector('video')!;
+  video.currentTime = 88;
+  fireEvent.timeUpdate(video);
+  fireEvent.click(screen.getByRole('button',{name:'Audio & Subtitles'}));
+  fireEvent.click(screen.getByText('Find subtitles'));
+  await tick(10);
+  fireEvent.click(screen.getByText('Matching track'));
+  await tick(10);
+  expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({body:expect.objectContaining({
+    prevToken:'preview1', subtitleId:6, sid:undefined, start:88, aid:2,
+  })}));
+});

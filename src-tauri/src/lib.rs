@@ -346,6 +346,7 @@ pub fn run() {
             player::multiview::player_multiview_audio,
             media::media_probe,
             media::extract_frames,
+            media::remote_preview,
             media::detect_intros,
             watcher::watch_folders,
             files::apply_moves,

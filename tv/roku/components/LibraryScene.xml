@@ -7,6 +7,7 @@
   <script type="text/brightscript" uri="pkg:/components/Filters.brs" />
   <script type="text/brightscript" uri="pkg:/components/Playback.brs" />
   <script type="text/brightscript" uri="pkg:/components/Controls.brs" />
+  <script type="text/brightscript" uri="pkg:/components/PlaybackTools.brs" />
   <script type="text/brightscript" uri="pkg:/components/UpNext.brs" />
   <script type="text/brightscript" uri="pkg:/components/Music.brs" />
   <children>
@@ -75,6 +76,13 @@
       <Label id="songTime" translation="[944,566]" width="264" height="42" horizAlign="right" />
     </Group>
     <Video id="player" width="1280" height="720" visible="false" enableUI="false" />
+    <Group id="preview" visible="false">
+      <Rectangle width="252" height="183" color="0x141414ff"/>
+      <Poster id="previewImage" translation="[6,6]" width="240" height="135" loadDisplayMode="scaleToFit"/>
+      <Label id="previewCaption" translation="[6,142]" width="240" height="36" horizAlign="center" font="font:SmallBoldSystemFont"/>
+    </Group>
+    <Timer id="previewDelay" duration="0.18" repeat="false"/>
+    <Timer id="previewHide" duration="2.0" repeat="false"/>
     <Group id="playbar" visible="false" translation="[0,535]">
       <Rectangle width="1280" height="185" color="0x080808e0"/>
       <Label id="playing" translation="[68,16]" width="822" height="46" font="font:MediumBoldSystemFont" />
@@ -92,7 +100,7 @@
     </Group>
     <Group id="settings" translation="[612,64]" visible="false">
       <Rectangle width="610" height="590" color="0x141414fa"/>
-      <Label translation="[40,26]" width="520" height="48" text="Playback options" font="font:LargeBoldSystemFont" />
+      <Label id="optionsHeading" translation="[40,26]" width="520" height="48" text="Playback options" font="font:LargeBoldSystemFont" />
       <LabelList id="options" translation="[42,104]" numRows="8" itemSize="[520,56]" vertFocusAnimationStyle="floatingFocus" />
     </Group>
     <Timer id="hide" duration="4" repeat="false" />

@@ -142,3 +142,18 @@ describe('quality labels and checks', () => {
     expect(estimateBytes(6000, 7200)).toBe(5_572_800_000);
   });
 });
+
+
+it('checks an exact device format before direct playback of HEVC, Matroska or surround audio', async () => {
+  const { parseFormats } = await import('../src/lib/clientVideo');
+  const track = file('/Movies/movie.mkv', 1920,1080,{ video_codec: 'hevc', audio:[{codec:'eac3'}] });
+  const formats = parseFormats('mp4:h264:aac,mkv:hevc:eac3,foo:hevc:aac,mkv:hevc:eac3');
+  expect(formats).toEqual(['mp4:h264:aac','mkv:hevc:eac3']);
+  expect(qualityChoices(track,false,formats).asIs).toBe(true);
+  expect(qualityChoices(track,false,['mkv:hevc:aac']).asIs).toBe(false);
+  expect(qualityChoices(track).asIs).toBe(false);
+  expect(planStream(track,'browser',{formats}).format).toBe('direct');
+  expect(planStream(track,'browser',{formats,forceConvert:true}).format).toBe('hls');
+  expect(planStream(track,'browser',{formats,sid:2}).format).toBe('hls');
+  expect(planStream(hdr4k,'browser',{formats:['mkv:hevc:aac']}).format).toBe('hls');
+});

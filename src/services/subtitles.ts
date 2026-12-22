@@ -2,39 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PlayableType, Settings, SubtitleRow } from '../types/media';
 import * as db from './db';
 
-/** OpenSubtitles language codes offered in the UI. */
-export const SUBTITLE_LANGUAGES: { code: string; name: string }[] = [
-  { code: 'en', name: 'English' },
-  { code: 'es', name: 'Spanish' },
-  { code: 'fr', name: 'French' },
-  { code: 'de', name: 'German' },
-  { code: 'it', name: 'Italian' },
-  { code: 'pt-pt', name: 'Portuguese' },
-  { code: 'pt-br', name: 'Portuguese (Brazil)' },
-  { code: 'nl', name: 'Dutch' },
-  { code: 'sv', name: 'Swedish' },
-  { code: 'no', name: 'Norwegian' },
-  { code: 'da', name: 'Danish' },
-  { code: 'fi', name: 'Finnish' },
-  { code: 'pl', name: 'Polish' },
-  { code: 'cs', name: 'Czech' },
-  { code: 'hu', name: 'Hungarian' },
-  { code: 'ro', name: 'Romanian' },
-  { code: 'el', name: 'Greek' },
-  { code: 'tr', name: 'Turkish' },
-  { code: 'ru', name: 'Russian' },
-  { code: 'uk', name: 'Ukrainian' },
-  { code: 'ar', name: 'Arabic' },
-  { code: 'he', name: 'Hebrew' },
-  { code: 'hi', name: 'Hindi' },
-  { code: 'th', name: 'Thai' },
-  { code: 'vi', name: 'Vietnamese' },
-  { code: 'id', name: 'Indonesian' },
-  { code: 'ja', name: 'Japanese' },
-  { code: 'ko', name: 'Korean' },
-  { code: 'zh-cn', name: 'Chinese (Simplified)' },
-  { code: 'zh-tw', name: 'Chinese (Traditional)' },
-];
+import { SUBTITLE_LANGUAGES } from '../lib/subtitleLanguages';
+export { SUBTITLE_LANGUAGES };
 
 const LANGUAGE_ALIASES: Record<string, string> = {
   eng: 'en', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', ita: 'it', por: 'pt-pt', pob: 'pt-br',
@@ -157,8 +126,8 @@ export async function searchSubtitles(settings: Settings, target: SubtitleTarget
     .slice(0, 15);
 }
 
-/** Downloads a subtitle beside the video, records it, and makes it the active subtitle. */
-export async function downloadSubtitle(settings: Settings, target: SubtitleTarget, result: SubtitleResult) {
+/** Save the track without changing the desktop selection when requested by a remote viewer. */
+export async function downloadSubtitle(settings: Settings, target: SubtitleTarget, result: SubtitleResult, select = true) {
   const { apiKey, username, password } = credentials(settings);
   const res = await invoke<{ path: string; remaining: number | null; message: string | null }>('opensubtitles_download', {
     apiKey,
@@ -176,8 +145,8 @@ export async function downloadSubtitle(settings: Settings, target: SubtitleTarge
     hash_match: result.hashMatch,
     opensubtitles_file_id: result.fileId,
   });
-  await db.selectSubtitle(target.type, target.id, rowId);
-  return res;
+  if (select) await db.selectSubtitle(target.type, target.id, rowId);
+  return { ...res, rowId };
 }
 
 export interface LocalSubtitle {

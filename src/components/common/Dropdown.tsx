@@ -204,7 +204,7 @@ export default function Dropdown<T extends string | number>({
             })}
           </div>
         ) : null,
-        document.body,
+        document.fullscreenElement?.contains(triggerRef.current) ? document.fullscreenElement : document.body,
       )}
     </>
   );

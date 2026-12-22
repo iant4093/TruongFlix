@@ -47,6 +47,8 @@ import { nativeTv, vegaTv, NATIVE_PAUSE } from './nativeTv';
 import { savedQuality, saveQuality } from './qualityPref';
 import type { OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
+import TimelinePreview from './TimelinePreview';
+import SubtitleSearch from './SubtitleSearch';
 import { browserVideoFormats } from './videoFormats';
 import WatchTogether from './WatchTogether';
 import { setVideoOwnsMediaSession } from '../music/player';
@@ -155,6 +157,13 @@ export default function RemotePlayer({
   const acknowledgedPosition = useRef<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [time, setTime] = useState(0);
+  const subtitleId = useRef<number | undefined>(undefined);
+  const [peek, setPeek] = useState<number | null>(null);
+  const peekTimer = useRef(0);
+  const hidePeek = () => {
+    window.clearTimeout(peekTimer.current);
+    setPeek(null);
+  };
   const timeline = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<number | null>(null);
   const [bufferedEnd, setBufferedEnd] = useState(0);
@@ -383,6 +392,7 @@ export default function RemotePlayer({
               start: opts.start,
               aid: opts.aid,
               sid: opts.sid,
+              subtitleId: subtitleId.current,
               subStyle: opts.subStyle,
               prevToken: opts.prevToken,
               quality: qualityRef.current,
@@ -561,6 +571,8 @@ export default function RemotePlayer({
     leaving.current = false;
     currentSource.current = null;
     choiceRef.current = null;
+    subtitleId.current = undefined;
+    hidePeek();
     qualityRef.current = savedQuality();
     forceConversion.current = false;
     reopenedHls.current = false;
@@ -786,16 +798,34 @@ export default function RemotePlayer({
     if (!slider) return;
     const commit = () => {
       setPreview(null);
+      window.clearTimeout(peekTimer.current);
+      setPeek(slider.valueAsNumber);
+      peekTimer.current = window.setTimeout(() => setPeek(null), 1600);
       seekRef.current(slider.valueAsNumber);
     };
     slider.addEventListener('change', commit);
-    return () => slider.removeEventListener('change', commit);
+    return () => {
+      slider.removeEventListener('change', commit);
+      window.clearTimeout(peekTimer.current);
+    };
   }, []);
 
   const switchPosition = () => {
     const el = video.current;
     if (attached.current == null || !el) return absolute;
     return offset + (el.currentTime || initialPosition.current || 0);
+  };
+
+  const activateDownloadedSubtitle = (id: number, language: string) => {
+    if (!stream || streamToken.current !== stream.token) return;
+    const start = switchPosition();
+    const prevToken = stream.token;
+    streamToken.current = null;
+    subtitleId.current = id;
+    const scope = stream.trackScope;
+    if (scope) editChoices(chooseLanguage(scope, currentChoices().languages?.[scope], 'sub', language));
+    setPanel(null);
+    void loadStream({ start, prevToken, aid: stream.aid ?? undefined, subStyle: stream.subStyle, paused: video.current?.paused });
   };
 
   const changeTracks = async (next: { aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle> }) => {
@@ -832,6 +862,7 @@ export default function RemotePlayer({
       sid,
       subStyle,
       prevToken: prev,
+      paused: video.current?.paused && !loading,
     });
   };
 
@@ -845,7 +876,7 @@ export default function RemotePlayer({
     const cur = switchPosition();
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
-    await loadStream({ start: cur, aid: choice.aid ?? undefined, sid: choice.sid, subStyle: choice.subStyle, prevToken: prev });
+    await loadStream({ start: cur, aid: choice.aid ?? undefined, sid: choice.sid, subStyle: choice.subStyle, prevToken: prev, paused: video.current?.paused && !loading });
   };
 
   const applySpeed = (s: number) => {
@@ -1403,6 +1434,7 @@ export default function RemotePlayer({
                 </div>
               </div>
 
+              {!offline && !menu.closing && <SubtitleSearch key={stream.token} viewer={base} stream={stream} select={activateDownloadedSubtitle} />}
               {stream.subTracks.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3 text-xs">
                   <div className="flex items-center gap-1.5">
@@ -1579,6 +1611,7 @@ export default function RemotePlayer({
                   )}
               </div>
               <span className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 rounded-full bg-nf-red" style={{ left: progressPct + '%' }} />
+              {stream && !panel && <TimelinePreview key={stream.token} viewer={base} stream={stream} position={preview ?? peek} duration={duration} />}
               <input
                 ref={timeline}
                 type="range"
@@ -1589,10 +1622,17 @@ export default function RemotePlayer({
                 step={0.5}
                 value={Math.min(shown, Math.max(1, duration))}
                 onInput={(e) => setPreview(e.currentTarget.valueAsNumber)}
+                onPointerMove={(e) => {
+                  if (e.pointerType !== 'mouse' || e.buttons) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  window.clearTimeout(peekTimer.current);
+                  setPeek(Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width))) * duration);
+                }}
+                onPointerLeave={hidePeek}
                 // A drag back to its starting point fires no change event.
                 onPointerUp={() => window.setTimeout(() => setPreview(null), 0)}
-                onPointerCancel={() => setPreview(null)}
-                onBlur={() => setPreview(null)}
+                onPointerCancel={() => { setPreview(null); hidePeek(); }}
+                onBlur={() => { setPreview(null); hidePeek(); }}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               />
             </div>

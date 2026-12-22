@@ -16,6 +16,9 @@ vi.mock('../src/services/db', () => ({
   logLiveViewing: vi.fn(async () => {}),
   logWatchTime: vi.fn(async () => {}),
   setMyList: vi.fn(async () => {}),
+  listSubtitles: vi.fn(async () => []),
+  addSubtitle: vi.fn(async () => 19),
+  selectSubtitle: vi.fn(),
   getSelectedSubtitlePath: vi.fn(async () => null),
   getDb: vi.fn(),
   recoveryGeneration: vi.fn(async () => 'library-current'),
@@ -56,7 +59,9 @@ vi.mock('../src/services/player', () => ({
 }));
 vi.mock('../src/services/cast', () => ({ castControl: vi.fn(), castSeek: vi.fn(async () => {}), stopCasting: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false }) }));
-vi.mock('../src/services/subtitles', () => ({ languageName: (s: string) => s }));
+vi.mock('../src/services/subtitles', async (original) => ({
+  ...await original<typeof import('../src/services/subtitles')>(), languageName: (s: string) => s,
+}));
 
 type Remote = typeof import('../src/services/remoteapi');
 let remote: Remote;
@@ -103,6 +108,52 @@ beforeEach(async () => {
   remote = await import('../src/services/remoteapi');
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe('playback tools', () => {
+  it('keeps preview positions, file paths and ownership bound to a running stream', async () => {
+    const { token, previews } = await play() as {token:string;previews:boolean};
+    expect(previews).toBe(true);
+    const request = (time:unknown, caller=A, profile=1) =>
+      remote.route(caller, 'POST', '/play/preview', {}, {token, time, profile, path: '/private'});
+    await expect(request(3, B)).rejects.toMatchObject({ status: 403 });
+    await expect(request(3, A, 2)).rejects.toMatchObject({ status: 403 });
+    for (const time of [-1, Infinity, 101, '35']) await expect(request(time)).rejects.toMatchObject({ status: 400 });
+    vi.mocked(core.invoke).mockResolvedValueOnce('jpeg');
+    await expect(request(37)).resolves.toEqual({ time: 35, jpeg: 'jpeg' });
+    expect(core.invoke).toHaveBeenCalledWith('remote_preview', { path: family.file_path, time: 35 });
+    await remote.route(A, 'POST', '/stop', {}, { token });
+    await expect(request(3)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('downloads only a current match, with permission, and leaves the desktop selection alone', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const settings = useLibraryStore.getState().settings;
+    useLibraryStore.setState({ settings: {...settings, remote_downloads:true, opensubtitles_api_key:'server-key'} });
+    const { token } = await play() as {token:string};
+    const request = (fileId?:number, caller=A) => remote.route(caller, 'POST',
+      '/play/subtitles' + (fileId ? '/select' : ''), {}, {profile:1, token, language:'es', fileId});
+    vi.mocked(core.invoke).mockImplementation(async cmd => ({
+      subtitle_hash:'hash', opensubtitles_search:{data:[{attributes:{release:'Film',files:[{file_id:32}]}}]},
+      opensubtitles_download:{path:'/Movies/Test.es.srt'}, check_paths:[true],
+    }[cmd]));
+    await expect(request(32)).rejects.toMatchObject({status:409});
+    await expect(request()).resolves.toMatchObject({results:[{fileId:32, language:'es', release:'Film'}]});
+    await expect(request(32,B)).rejects.toMatchObject({status:403});
+    await expect(request(45)).rejects.toMatchObject({status:409});
+    await expect(request(32)).resolves.toEqual({subtitleId:19});
+    await expect(request(32)).rejects.toMatchObject({status:409});
+    expect(db.selectSubtitle).not.toHaveBeenCalled();
+    expect(db.addSubtitle).toHaveBeenCalledWith('movie',2,expect.objectContaining({language:'es', opensubtitles_file_id:32}));
+    vi.mocked(db.listSubtitles).mockResolvedValue([{id:19,file_path:'/Movies/Test.es.srt'}] as never);
+    const result = await remote.route(A,'POST','/play',{}, {profile:1,type:'movie',id:2,subtitleId:19,prevToken:token});
+    expect(result).toMatchObject({sid:2147483647});
+    expect(JSON.stringify(result)).not.toContain('/Movies/');
+    expect(streaming.registerStream).toHaveBeenCalledWith(family.file_path,expect.objectContaining({subtitle_file:'/Movies/Test.es.srt'}),A.session);
+    await expect(remote.route(A,'POST','/play',{}, {profile:1,type:'movie',id:2,subtitleId:18})).rejects.toMatchObject({status:404});
+    useLibraryStore.setState({settings});
+    await expect(remote.route(A,'POST','/play/subtitles',{}, {profile:1,token:(result as {token:string}).token,language:'es'})).rejects.toMatchObject({status:403});
+  });
+});
 
 describe('browser API rules', () => {
   it('limits watch toggles to the unlocked profile, its library and visible titles', async () => {

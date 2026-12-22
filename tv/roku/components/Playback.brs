@@ -2,12 +2,14 @@ sub playItem(target as object, startAt = invalid as dynamic, convert = false as 
     prepareVideo(target)
     m.active = target
     m.startPaused = paused
+    m.holdPause = paused
     body = {
         profile: m.profile.id
         key: m.key
         type: target.type
         id: target.id
-        formats: ["mp4:h264:aac"]
+        formats: nativeFormats()
+        subtitleId: m.subtitleId
         ' Start converted video on the requested frame even when PlayStart rounds to seconds.
         startAtFrame: true
         forceConversion: convert
@@ -33,6 +35,7 @@ sub beginVideo(data as object)
     content.title = data.title
     content.url = m.host + data.url
     content.streamFormat = "mp4"
+    if data.container = "mkv" then content.streamFormat = "mkv"
     if data.mode = "hls" then content.streamFormat = "hls"
     content.playStart = int(m.resumeAt)
     m.player.content = content
@@ -104,6 +107,8 @@ sub playerState()
     sampleTime()
     checkResume()
     state = m.player.state
+    ' The decoder can briefly show a paused preroll before its first playing event.
+    if state = "playing" and (m.holdPause or m.settings.visible) and m.resumeAt <= 0 then m.player.control = "pause"
     showControls()
     if state = "error"
         if m.stream.mode = "direct" then finishVideo("retry") else finishVideo("error")
@@ -124,6 +129,8 @@ end sub
 
 sub finishVideo(action as string)
     if not m.player.visible then return
+    clearPreview()
+    cancelSubtitleRequest()
     m.timer.control = "stop"
     m.hide.control = "stop"
     m.settings.visible = false
@@ -174,7 +181,7 @@ sub playerReply(r as object)
         viewers()
         m.status.text = "Playback ended. Check the server and profile limits."
     else if action = "retry"
-        playItem(m.active, m.last, true, {aid: stream.aid, sid: stream.sid})
+        playItem(m.active, m.last, true, {aid: stream.aid, sid: stream.sid}, m.holdPause)
     else if action = "restart"
         playItem(m.active, m.destination, false, m.choice, m.restartPaused)
     else if action = "auto" or action = "next"

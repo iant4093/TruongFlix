@@ -641,6 +641,44 @@ pub async fn extract_frames(
     .map_err(|e| e.to_string())?
 }
 
+/// Remote clients receive only a small JPEG. Keep work bounded even if several viewers scrub at once.
+#[tauri::command]
+pub async fn remote_preview(app: AppHandle, path: String, time: f64) -> Result<String, String> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let slot = SLOTS.try_acquire().map_err(|_| "Previews busy")?;
+    let root = crate::storage::paths(&app).cache.join("frames");
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        preview_jpeg(&root, &path, time).ok_or_else(|| "Preview unavailable".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn preview_jpeg(root: &Path, path: &str, time: f64) -> Option<String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    if !time.is_finite() || time < 0.0 {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let stamp = format!("{path}|{}|{:?}", meta.len(), meta.modified().ok()?);
+    let dir = root.join(format!("remote-{:x}", Sha256::digest(stamp)));
+    let _access = FrameAccess::begin(root, dir.clone()).ok()?;
+    let generation = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let frame = frames_into(&dir, path, &[time], 240, || true, "remote", generation, |_, _| {}).pop()??;
+    let jpeg = std::fs::read(frame).ok()?;
+    if !jpeg.starts_with(&[0xff, 0xd8]) || jpeg.len() > 160_000 {
+        return None;
+    }
+    Some(base64::engine::general_purpose::STANDARD.encode(jpeg))
+}
+
 /// The work of `extract_frames`, without the app (tests call it directly). `current` turns false
 /// once a newer request on the same lane replaced this one.
 #[allow(clippy::too_many_arguments)]
@@ -1332,6 +1370,10 @@ mod tests {
             assert!(grab_frame(&frames, &path, *at, &dir.join("tmp"), &dest), "frame {i} failed");
             assert!(std::fs::metadata(&dest).unwrap().len() > 1000);
         }
+        let preview = preview_jpeg(&dir, &path, 5.0).expect("remote preview");
+        assert!(preview.starts_with("/9j/"));
+        assert_eq!(preview_jpeg(&dir, &path, 5.0), Some(preview));
+        assert!(preview_jpeg(&dir, &path, f64::NAN).is_none());
         println!("3 frames in {:?} → {}", t.elapsed(), dir.display());
     }
 

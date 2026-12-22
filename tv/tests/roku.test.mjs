@@ -115,6 +115,25 @@ for (const extended of [false,true]) test(extended
     if (path === '/api/music/stream') return route.fulfill({ json: { url: '/stream/test/file', transcoded: false } });
     return route.fulfill({ json: { ok: true } });
   });
+  // A desktop host may also offer OpenSubtitles. Keep provider traffic local.
+  const starts = [];
+  const subtitleRequests = [];
+  if (!extended) {
+    await page.route(origin + '/api/play', async route => {
+      const response = await route.fetch();
+      const stream = await response.json();
+      starts.push(route.request().postDataJSON());
+      if (starts.length === 1) {
+        stream.subtitleLanguage = 'en';
+        stream.subtitleLanguages = [{name:'English',code:'en'}, {name:'German',code:'de'}];
+      }
+      return route.fulfill({ response, json:stream });
+    });
+    await page.route(origin + '/api/play/subtitles**', async route => {
+      subtitleRequests.push(route.request().postDataJSON());
+      return route.fulfill({ json: { results:[{fileId:11,release:'Orbit',hashMatch:true}], subtitleId:44 } });
+    });
+  }
   let checks = 0;
   await page.route('https://github.com/iant4093/TruongFlix/releases/latest/download/tv-latest.json', route => {
     checks++;
@@ -231,6 +250,7 @@ for (const extended of [false,true]) test(extended
     const el = document.querySelector('video');
     return el.paused && Math.abs(el.currentTime - start - 10) < 2;
   }, time, { timeout: 8000 });
+  await response('/api/play/preview');
   await delay(600);
   assert.equal(await video.evaluate(el => el.paused), true);
   await press('select');
@@ -244,6 +264,21 @@ for (const extended of [false,true]) test(extended
   // the first HLS segment. Both replacement playlists must stay paused.
   await press('select');
   await page.waitForFunction(() => document.querySelector('video').paused);
+  const position = await video.evaluate(el => el.currentTime);
+  calls.length = 0;
+  await press('down', 'down', 'down', 'select', 'select');
+  await delay(650);
+  await press('select');
+  await response('/api/play');
+  assert.equal(subtitleRequests[0].language, 'en');
+  assert.equal(subtitleRequests[1].fileId, 11);
+  assert.equal(starts[1].subtitleId, 44);
+  assert.ok(starts[0].formats.includes('mp4:h264:aac'));
+  assert.ok(Math.abs(starts[1].start - position) < 2);
+  await page.waitForFunction(t => {
+    const el = document.querySelector('video');
+    return el.videoWidth > 0 && el.paused && Math.abs(el.currentTime - t) < 2;
+  },position, {timeout:10000});
   const before = await video.evaluate(el => el.currentTime);
   const restart = async () => {
     await response('/api/play');
