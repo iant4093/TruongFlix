@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -21,13 +21,13 @@ const FORMAT: &str = "bv[ext=mp4][vcodec^=avc1.][height<=1080][protocol=https]+b
 const PROGRESSIVE_FORMAT: &str =
     "b[ext=mp4][vcodec^=avc1.][acodec=mp4a.40.2][height<=1080][protocol=https]";
 static PORT: OnceCell<u16> = OnceCell::const_new();
-static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
+static CACHE: Mutex<Vec<Arc<Cached>>> = Mutex::new(Vec::new());
 // Keep a slow banner lookup from blocking a different title, while coalescing
 // duplicate extractions (including callers with different library identities).
 static RESOLVE: Semaphore = Semaphore::const_new(2);
 type Resolver = tokio::sync::Mutex<()>;
-fn resolver_for(key: &str, progressive: bool) -> std::sync::Arc<Resolver> {
-    use std::{collections::HashMap, sync::{Arc, Weak}};
+fn resolver_for(key: &str, progressive: bool) -> Arc<Resolver> {
+    use std::{collections::HashMap, sync::Weak};
     static ACTIVE: OnceLock<Mutex<HashMap<(String, bool), Weak<Resolver>>>> = OnceLock::new();
     let mut active = ACTIVE.get_or_init(Default::default).lock().unwrap();
     active.retain(|_, value| value.strong_count() > 0);
@@ -66,6 +66,7 @@ struct Cached {
     video: Track,
     audio: Option<Track>,
     expires: Instant,
+    refreshed: OnceCell<Option<Resolved>>,
 }
 
 fn valid_key(key: &str) -> bool {
@@ -409,7 +410,7 @@ pub async fn trailer_resolve(
     if cache.len() >= 24 {
         cache.remove(0);
     }
-    cache.push(Cached {
+    cache.push(Arc::new(Cached {
         key,
         progressive,
         token,
@@ -417,7 +418,8 @@ pub async fn trailer_resolve(
         video,
         audio,
         expires: Instant::now() + Duration::from_secs(1800),
-    });
+        refreshed: OnceCell::new(),
+    }));
     Ok(source)
 }
 async fn start_server() -> Result<u16, String> {
@@ -457,13 +459,81 @@ fn valid_range(range: &str) -> bool {
                 && b.len() <= 20
         })
 }
+impl Track {
+    // Reacquiring a URL must not splice a different encoding into an existing
+    // SourceBuffer. The resolver uses the same trailer ID. Check the format,
+    // exact revision and byte length as well, never the temporary URL.
+    fn revision(&self) -> Option<(u64, u64, u64)> {
+        let url = reqwest::Url::parse(&self.url).ok()?;
+        let field = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)?
+                .1
+                .parse::<u64>()
+                .ok()
+                .filter(|value| *value > 0)
+        };
+        Some((field("itag")?, field("lmt")?, field("clen")?))
+    }
+
+    fn replacement<'a>(&self, source: &'a Option<Resolved>) -> Option<&'a Track> {
+        let source = source.as_ref()?;
+        let revision = self.revision()?;
+        let next = if self.mime == "video/mp4" {
+            &source.video
+        } else {
+            source.audio.as_ref()?
+        };
+        (next.mime == self.mime && next.revision() == Some(revision)).then_some(next)
+    }
+}
+
+impl Cached {
+    async fn refresh(&self) -> Option<Resolved> {
+        let _permit = tokio::time::timeout(Duration::from_secs(8), RESOLVE.acquire())
+            .await
+            .ok()?
+            .ok()?;
+        extract(&self.key, self.progressive)
+            .await
+            .ok()
+            .map(|(tracks, _)| tracks)
+    }
+}
+
+// A provider can stop serving a temporary URL partway through a trailer.
+// Refresh at most once per cached source, shared by both tracks, and resume
+// the exact failed range before writing anything to the player's connection.
+async fn fetch_cached_track(
+    track: &Track,
+    range: Option<&str>,
+    head: bool,
+    refreshed: &OnceCell<Option<Resolved>>,
+    refresh: impl std::future::Future<Output = Option<Resolved>>,
+) -> Result<reqwest::Response, u16> {
+    if let Some(source) = refreshed.get() {
+        return fetch_track(track.replacement(source).unwrap_or(track), range, head).await;
+    }
+    match fetch_track(track, range, head).await {
+        Err(502) if !head && range.is_some() && track.revision().is_some() => {
+            let source = refreshed.get_or_init(|| refresh).await;
+            let next = track.replacement(source).ok_or(502u16)?;
+            fetch_track(next, range, false).await
+        }
+        result => result,
+    }
+}
+
 async fn relay(
     conn: &mut TcpStream,
-    track: Track,
+    source: &Cached,
+    track: &Track,
     range: Option<&str>,
     head: bool,
 ) -> std::io::Result<()> {
-    let mut response = match fetch_track(&track, range, head).await {
+    let response =
+        fetch_cached_track(track, range, head, &source.refreshed, source.refresh()).await;
+    let mut response = match response {
         Ok(r) => r,
         Err(status) => return reply(conn, status).await,
     };
@@ -587,23 +657,27 @@ async fn serve_track(conn: &mut TcpStream, path: &str, range: Option<&str>, head
     if token.len() != 48 || parts.next().is_some() {
         return reply(conn, 404).await;
     }
-    let track = CACHE
+    let source = CACHE
         .lock()
         .unwrap()
         .iter()
         .find(|c| c.token == token && c.expires > Instant::now())
-        .and_then(|c| match kind {
-            "video" => Some(c.video.clone()),
-            "audio" => c.audio.clone(),
-            _ => None,
-        });
+        .cloned();
+    let Some(source) = source else {
+        return reply(conn, 404).await;
+    };
+    let track = match kind {
+        "video" => Some(&source.video),
+        "audio" => source.audio.as_ref(),
+        _ => None,
+    };
     let Some(track) = track else {
         return reply(conn, 404).await;
     };
     if range.is_some_and(|r| !valid_range(r)) {
         return reply(conn, 416).await;
     }
-    relay(conn, track, range, head).await
+    relay(conn, &source, track, range, head).await
 }
 
 #[cfg(test)]
@@ -763,7 +837,8 @@ mod tests {
             conn.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 2-4/5\r\nConnection: close\r\n\r\ndeo").await.unwrap();
         });
         let token = "ffffffffffffffffffffffffffffffffffffffffffffffff";
-        CACHE.lock().unwrap().push(Cached {
+        CACHE.lock().unwrap().push(Arc::new(Cached {
+            refreshed: OnceCell::new(),
             key: "fixture".into(),
             progressive: false,
             token: token.into(),
@@ -783,7 +858,7 @@ mod tests {
                 referrer: String::new(),
             },
             audio: None,
-        });
+        }));
         assert!(cached("fixture", false).is_some());
         assert!(cached("fixture", true).is_none());
         let port = start_server().await.unwrap();
@@ -803,6 +878,94 @@ mod tests {
         CACHE.lock().unwrap().retain(|c| c.token != token);
         assert_eq!(Client::new().get(url).send().await.unwrap().status(), 404);
     }
+    fn fixture_track(url: &str, mime: &'static str) -> Track {
+        Track {
+            url: url.into(),
+            mime,
+            user_agent: String::new(),
+            referrer: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_refreshed_trailer_cannot_mix_encodings_or_revisions() {
+        let original = fixture_track("https://a.test/?itag=136&lmt=123&clen=500", "video/mp4");
+        let mut new = Some(Resolved {
+            video: fixture_track("https://b.test/?clen=500&itag=136&lmt=123", "video/mp4"),
+            audio: None,
+            video_codec: "avc1.640028".into(),
+            audio_codec: None,
+            width: 1280,
+            height: 720,
+        });
+        assert!(original.replacement(&new).is_some());
+        for query in [
+            "clen=500&itag=137&lmt=123",
+            "clen=500&itag=136&lmt=124",
+            "clen=501&itag=136&lmt=123",
+            "clen=500&itag=136",
+            "clen=500&itag=136&lmt=",
+        ] {
+            new.as_mut().unwrap().video.url = format!("https://b.test/?{query}");
+            assert!(original.replacement(&new).is_none());
+        }
+        assert!(original.replacement(&None).is_none());
+    }
+
+    #[tokio::test]
+    async fn one_refresh_resumes_the_exact_range_and_covers_both_tracks() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        let upstream = tokio::spawn(async move {
+            for (path, status) in [("old", 410), ("audio", 206), ("video", 206), ("audio", 410)] {
+                let (mut conn, _) = origin.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let n = conn.read(&mut buf).await.unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                assert!(request.starts_with(&format!("get /{path}?")));
+                assert!(request.contains("range: bytes=2-4\r\n"));
+                conn.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Length: 3\r\nContent-Range: bytes 2-4/5\r\nConnection: close\r\n\r\ndeo").as_bytes()).await.unwrap();
+            }
+        });
+        let track = |path: &str, mime: &'static str| {
+            fixture_track(
+                &format!("http://{addr}/{path}?itag=140&lmt=123&clen=5"),
+                mime,
+            )
+        };
+        let audio = track("old", "audio/mp4");
+        let video = track("old", "video/mp4");
+        let once = OnceCell::new();
+        let refresh = async {
+            Some(Resolved {
+                video: track("video", "video/mp4"),
+                audio: Some(track("audio", "audio/mp4")),
+                video_codec: "avc1.640028".into(),
+                audio_codec: Some("mp4a.40.2".into()),
+                width: 1280,
+                height: 720,
+            })
+        };
+        let range = Some("bytes=2-4");
+        let response = fetch_cached_track(&audio, range, false, &once, refresh)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.text().await.unwrap(), "deo");
+        let unexpected = || async { panic!("must not refresh twice") };
+        let response = fetch_cached_track(&video, range, false, &once, unexpected())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            fetch_cached_track(&audio, range, false, &once, unexpected())
+                .await
+                .unwrap_err(),
+            502
+        );
+        upstream.await.unwrap();
+    }
+
     #[tokio::test]
     async fn retries_a_temporary_provider_failure_before_failing_the_video() {
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
