@@ -141,6 +141,9 @@ required-features = ["source-browser-smoke"]
 
 # Patched copies of three crates; each folder's PATCHES.md lists the changes.
 [patch.crates-io]
+# Upstream 0.7.0 with ringbuf >=0.5.2 (RUSTSEC-2026-0293). Drop this pin
+# once librqbit-utp publishes the fix on crates.io.
+librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp", rev = "f119a999657d66fe2c2322613428241ce8a69f23" }
 librqbit = { path = "vendor/librqbit" }
 inno = { path = "vendor/inno" }
 soulseek-rs-lib = { path = "vendor/soulseek-rs-lib" }
