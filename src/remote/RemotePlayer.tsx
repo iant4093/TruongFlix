@@ -1648,7 +1648,7 @@ export default function RemotePlayer({
           </div>
 
           {/* Transport & utility buttons */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 max-[699px]:flex-col max-[699px]:items-stretch">
+          <div data-nav-row="" className="mt-2.5 flex items-center justify-between gap-2 max-[699px]:flex-col max-[699px]:items-stretch">
             <div className="flex items-center gap-2 max-[699px]:justify-between lg:gap-4">
               <PlayerButton responsive autoFocus onClick={toggle} label={paused ? 'Play' : 'Pause'} title={paused ? playerControlTitles.play : playerControlTitles.pause}>
                 {paused ? <Play className="size-6 fill-white lg:size-8" strokeWidth={0} /> : <Pause className="size-6 fill-white lg:size-8" strokeWidth={0} />}
@@ -1659,7 +1659,17 @@ export default function RemotePlayer({
               <PlayerButton responsive onClick={() => seekTo(absolute + 10)} label="Forward 10 seconds" title={playerControlTitles.forward}>
                 <span className="size-6 lg:size-8"><SkipTen forward /></span>
               </PlayerButton>
-              <div className="flex items-center gap-2">
+              {/* Left and Right stay on the buttons. As in the desktop player, Up and Down on Mute
+                  adjust the volume. The slider is still available by pointer and Tab. */}
+              <div className="flex items-center gap-2" onKeyDown={event => {
+                if (!(event.target instanceof HTMLButtonElement) || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+                const el = video.current;
+                if (!el) return;
+                event.preventDefault();
+                const step = Math.round(el.volume * 20) + (event.key === 'ArrowUp' ? 1 : -1);
+                el.volume = Math.max(0, Math.min(20, step)) / 20;
+                el.muted = el.volume === 0;
+              }}>
                 <PlayerButton responsive onClick={() => {
                   if (video.current) video.current.muted = !video.current.muted;
                 }} label={muted ? 'Unmute' : 'Mute'} title={muted ? playerControlTitles.unmute : playerControlTitles.mute}>
@@ -1668,6 +1678,7 @@ export default function RemotePlayer({
                 <input
                   type="range"
                   aria-label="Volume"
+                  data-nav-skip=""
                   min={0}
                   max={1}
                   step={0.05}

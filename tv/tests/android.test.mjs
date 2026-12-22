@@ -33,6 +33,7 @@ setInterval(() => {
     profile: !!document.querySelector('[data-tv-entry=profiles]'),
     library: !!document.querySelector('[data-tv-card]'),
     play: el.matches('.nf-btn-play'),
+    menu: !!el.closest('[data-player-menu]'),
     details: !!el.closest('[role="dialog"],dialog[open]'),
     video: video && {time:video.currentTime, paused:video.paused,
       frames:video.getVideoPlaybackQuality().totalVideoFrames, error:video.error?.code}
@@ -139,6 +140,17 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   const paused = sample.video.time;
   await key(105); // Controller right trigger
   await until('seek', () => sample.video?.paused && Math.abs(sample.video.time - paused - 10) < 1);
+  // Reach the settings side of the player from Play without a pointer.
+  await key(20);
+  await until('play button', () => sample.focus === 'Play');
+  await key(22, 22, 22);
+  await until('mute button', () => sample.focus === 'Mute');
+  await key(22);
+  await until('audio menu button', () => sample.focus === 'Audio & Subtitles');
+  await key(96);
+  await until('audio and subtitle choices', () => sample.menu);
+  await key(4);
+  await until('back to menu button', () => !sample.menu && sample.focus === 'Audio & Subtitles' && sample.video?.paused);
   await key(97); // Controller B
   await until('title after playback', () => sample.details && sample.play && !sample.video && calls.some(([path]) => path === '/api/stop'));
   await key(4); // Remote Back returns from the title to the exact poster.

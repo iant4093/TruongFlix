@@ -225,7 +225,22 @@ test(
     await remote(tv, 'seekForward');
     await tv.waitForFunction((start) => document.querySelector('video')?.currentTime > start + 9, before.position);
     assert.equal((await status()).paused, true);
-    await btn(tv, 'Playback speed').click();
+    // On a D-pad the volume slider must not block the playback menus.
+    await remote(tv, 'down');
+    await focused(tv, 'Play');
+    await remote(tv, 'right', 'right', 'right');
+    await focused(tv, 'Mute');
+    const level = () => tv.locator('video').evaluate((v) => v.volume);
+    await remote(tv, 'down');
+    assert.ok(Math.abs((await level()) - 0.95) < 0.001);
+    await focused(tv, 'Mute');
+    await remote(tv, 'up');
+    assert.equal(await level(), 1);
+    await remote(tv, 'right');
+    await focused(tv, 'Audio & Subtitles');
+    await remote(tv, 'right', 'right');
+    await focused(tv, 'Playback speed');
+    await remote(tv, 'accept');
     assert.equal(await skipIntro(tv).getAttribute('aria-checked'), 'true');
     await remote(tv, 'back');
     await tv.getByRole('switch', { name: 'Skip intros automatically' }).waitFor({ state: 'hidden' });
@@ -348,6 +363,12 @@ test(
     const where = await vega.locator('video').evaluate((v) => v.currentTime);
     await pad(7);
     await vega.waitForFunction((where) => document.querySelector('video')?.currentTime > where + 9, where);
+    await pad(13, 15, 15, 15, 15);
+    await focused(vega, 'Audio & Subtitles');
+    await pad(14);
+    await focused(vega, 'Mute');
+    await pad(15, 15, 15, 15);
+    await focused(vega, 'Quality');
     await pad(1);
     await detail.getByRole('button', { name: 'Resume', exact: true }).waitFor();
     await pad(1);
