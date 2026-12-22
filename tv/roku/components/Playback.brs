@@ -1,5 +1,6 @@
-sub playItem(target as object, startAt = invalid as dynamic, convert = false as boolean, choice = invalid as dynamic)
+sub playItem(target as object, startAt = invalid as dynamic, convert = false as boolean, choice = invalid as dynamic, paused = false as boolean)
     m.active = target
+    m.startPaused = paused
     body = {
         profile: m.profile.id
         key: m.key
@@ -20,6 +21,8 @@ sub beginVideo(data as object)
     m.resumeAt = data.start - data.offset
     m.seekSent = false
     m.pauseAt = invalid
+    if m.startPaused then m.pauseAt = m.resumeAt
+    m.player.autoPlayAfterSeek = true
     m.played = 0
     m.clock = invalid
     m.last = data.start
@@ -51,7 +54,13 @@ end sub
 ' Some players accept PlayStart but start at zero. Correct it only
 ' once, and never save preroll over the requested resume position.
 sub checkResume()
-    if not m.player.visible or m.resumeAt <= 0 then return
+    if not m.player.visible then return
+    ' A growing HLS stream can start near its live edge even with PlayStart = 0.
+    if m.stream.mode = "hls" and m.stream.growing = true and m.player.state = "playing" and not m.seekSent
+        m.seekSent = true
+        if abs(m.player.position - m.resumeAt) >= 1 then m.player.seek = m.resumeAt
+    end if
+    if m.resumeAt <= 0 then return
     if m.player.position + 1 >= m.resumeAt
         m.resumeAt = 0
     else if m.player.state = "playing" and not m.seekSent
@@ -120,7 +129,8 @@ sub finishVideo(action as string)
 end sub
 
 sub flushFinal()
-    if m.pending <> invalid and m.played > 0 and m.pending.duration > 0 and m.closing <> "blocked"
+    ' A paused seek may complete without accumulating another millisecond of watch time.
+    if m.pending <> invalid and (m.played > 0 or m.startPaused) and m.pending.duration > 0 and m.closing <> "blocked"
         body = m.pending
         m.pending = invalid
         request("progress", body)
@@ -153,7 +163,7 @@ sub playerReply(r as object)
     else if action = "retry"
         playItem(m.active, m.last, true, {aid: stream.aid, sid: stream.sid})
     else if action = "restart"
-        playItem(m.active, m.destination, false, m.choice)
+        playItem(m.active, m.destination, false, m.choice, m.restartPaused)
     else if action = "next"
         playItem(stream.next, stream.next.resume)
     else if action = "error"

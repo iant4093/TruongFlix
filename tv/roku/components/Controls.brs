@@ -21,7 +21,8 @@ end function
 sub positionChanged()
     if not m.player.visible then return
     checkResume()
-    if m.pauseAt <> invalid and abs(m.player.position - m.pauseAt) < 2
+    ready = m.player.state = "playing" or m.player.state = "paused"
+    if m.pauseAt <> invalid and ready and abs(m.player.position - m.pauseAt) < 2
         m.pauseAt = invalid
         m.player.control = "pause"
     end if
@@ -58,7 +59,7 @@ sub seekTo(seconds as float)
     if seconds < 0 then seconds = 0
     if m.stream.duration > 0 and seconds > m.stream.duration then seconds = m.stream.duration
     if seconds < m.stream.offset or (m.stream.growing = true and seconds > m.stream.offset + m.player.duration)
-        restartAt(seconds, {})
+        restartAt(seconds, {forceConversion: m.stream.mode = "hls"})
         return
     end if
     m.resumeAt = 0
@@ -152,6 +153,8 @@ end sub
 
 sub restartAt(seconds as float, change as object)
     m.destination = seconds
+    m.restartPaused = m.player.state = "paused" or m.pauseAt <> invalid
+    if m.settings.visible then m.restartPaused = m.paused
     m.choice = {aid: m.stream.aid, sid: m.stream.sid, quality: m.stream.quality}
     m.choice.append(change)
     finishVideo("restart")

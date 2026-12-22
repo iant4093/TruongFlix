@@ -26,7 +26,7 @@ const harness = `<!doctype html><body>
 })();
 </script>`;
 
-test('Roku remote signs in, filters shows, resumes an episode and saves before releasing playback', { timeout: 120_000 }, async t => {
+test('Roku remote signs in, filters shows, resumes an episode and saves before releasing playback', { timeout: 165_000 }, async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'tf-roku-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const zip = process.env.ROKU_PACKAGE ? resolve(process.env.ROKU_PACKAGE) : join(tmp, 'channel.zip');
@@ -179,12 +179,37 @@ test('Roku remote signs in, filters shows, resumes an episode and saves before r
   await page.waitForFunction(() => document.querySelector('video').paused);
   await press('back');
   await page.waitForFunction(() => !document.querySelector('video').paused);
+
+  // Switch a paused episode to compatible playback, then rewind beyond
+  // the first HLS segment. Both replacement playlists must stay paused.
+  await press('select');
+  await page.waitForFunction(() => document.querySelector('video').paused);
+  const before = await video.evaluate(el => el.currentTime);
+  const restart = async () => {
+    await response('/api/play');
+    await page.waitForFunction(() => {
+      const el = document.querySelector('video');
+      return el.currentSrc.startsWith('blob:') && el.videoWidth > 0 && el.paused && el.currentTime < 2;
+    }, undefined, { timeout: 14000 });
+    // Loading a new playlist also briefly sets paused before autoplay.
+    await delay(1800);
+    assert.equal(await video.evaluate(el => el.paused && el.currentTime < 2), true);
+  };
+  calls.length = 0;
+  await press('down');
+  await delay(350);
+  await press('down', 'down', 'select');
+  await restart();
+  calls.length = 0;
+  await press('left');
+  await restart();
+  calls.length = 0;
   await press('back');
   await response('/api/stop');
   assert.deepEqual(calls.filter(c => ['/api/progress', '/api/stop'].includes(c.path)).slice(-2)
     .map(c => [c.path, c.status]), [['/api/progress', 200], ['/api/stop', 200]]);
   const saved = db.prepare('SELECT seconds FROM progress WHERE profile=2 AND id=?').get(id);
-  assert.ok(saved.seconds > 53 && saved.seconds < 80, JSON.stringify(saved));
+  assert.ok(Math.abs(saved.seconds - (before - 10)) < 2, JSON.stringify(saved));
   await delay(750);
   calls.length = 0;
   await press('up', 'right', 'right', 'select');

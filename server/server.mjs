@@ -33,7 +33,12 @@ function send(res, value, status = 200) {
   res.end(JSON.stringify(value));
 }
 async function file(req, res, path) {
-  const size = (await stat(path)).size;
+  // Each converted playlist already begins at the requested timestamp. While
+  // FFmpeg is appending segments, players can otherwise jump to the live edge.
+  const playlist = extname(path) === '.m3u8'
+    ? Buffer.from((await readFile(path, 'utf8')).replace('#EXTM3U', '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'))
+    : null;
+  const size = playlist?.length ?? (await stat(path)).size;
   const range = req.headers.range;
   let start = 0,
     end = size - 1;
@@ -56,6 +61,7 @@ async function file(req, res, path) {
     'Content-Type': formats[extname(path).toLowerCase()] ?? 'application/octet-stream',
   });
   if (req.method === 'HEAD' || !size) return res.end();
+  if (playlist) return res.end(playlist.subarray(start, end + 1));
   const reader = createReadStream(path, { start, end });
   res.on('close', () => reader.destroy());
   reader.on('error', () => res.destroy()).pipe(res);

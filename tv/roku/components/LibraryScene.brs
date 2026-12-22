@@ -10,6 +10,7 @@ sub init()
     m.status = m.top.findNode("status")
     m.details = m.top.findNode("detail")
     m.player = m.top.findNode("player")
+    if m.player.hasField("seekMode") then m.player.seekMode = "accurate"
     m.timer = m.top.findNode("timer")
     initControls()
     initMusic()
