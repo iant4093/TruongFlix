@@ -167,6 +167,20 @@ impl AutoUpdater {
         self.write(self.enabled(), failed.as_ref())
     }
 
+    /// A terminated installer leaves a retry guard for that release. Only the
+    /// newly installed binary can confirm success. A rollback keeps the guard.
+    pub fn confirm_install(&self, running_version: &str) -> Result<(), String> {
+        let mut failed = self.failed.lock().map_err(|e| e.to_string())?;
+        if failed
+            .as_ref()
+            .is_some_and(|f| f.version == running_version)
+        {
+            self.write(self.enabled(), None)?;
+            *failed = None;
+        }
+        Ok(())
+    }
+
     fn failure(&self, version: &str) -> Option<String> {
         self.failed
             .lock()
@@ -349,9 +363,15 @@ pub fn can_install_unattended(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         // Debian packages use dpkg/polkit, which needs user interaction.
-        app.env().appimage.as_deref().is_some_and(|path| system::bundle_is_replaceable(path.as_ref()))
+        app.env()
+            .appimage
+            .as_deref()
+            .is_some_and(|path| system::bundle_is_replaceable(path.as_ref()))
             .then_some(())
-            .ok_or_else(|| "Automatic installation needs a writable AppImage. Install this update in Settings.".into())
+            .ok_or_else(|| {
+                "Automatic installation needs a writable AppImage. Install this update in Settings."
+                    .into()
+            })
     }
     #[cfg(windows)]
     {
@@ -497,6 +517,14 @@ mod tests {
         assert!(reloaded.enabled());
         assert_eq!(reloaded.failure("9.9.9").as_deref(), Some("disk full"));
         assert_eq!(reloaded.failure("9.9.10"), None);
+        reloaded.confirm_install("9.9.8").unwrap();
+        let rollback = AutoUpdater::load(&dir);
+        assert_eq!(rollback.failure("9.9.9").as_deref(), Some("disk full"));
+        rollback.confirm_install("9.9.9").unwrap();
+        assert_eq!(rollback.failure("9.9.9"), None);
+        let upgraded = AutoUpdater::load(&dir);
+        assert!(upgraded.enabled());
+        assert_eq!(upgraded.failure("9.9.9"), None);
         std::fs::write(dir.join(SETTINGS_FILE), b"not json").unwrap();
         assert!(!AutoUpdater::load(&dir).enabled());
         let _ = std::fs::remove_dir_all(&dir);

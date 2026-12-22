@@ -138,6 +138,7 @@ pub fn init(app: &AppHandle, root: &std::path::Path) {
         }
     }
     let au = AutoUpdater::load(root);
+    let _ = au.confirm_install(&app.package_info().version.to_string());
     app.manage(au.clone());
     auto_update::start(
         app,
