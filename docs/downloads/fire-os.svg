@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="146" height="32" viewBox="0 0 146 32" role="img" aria-label="Download Fire TV · Fire OS" fill="#fff">
+  <rect width="146" height="32" rx="3" fill="#e50914"/>
+  <g transform="translate(9 7) scale(.75)"><path d="M13 0c1 7-8 9-5 15C4 14 5 10 5 10A9 9 0 0 0 9 23.5c-3-5 3-6 3-11 3 5 6 7 3 11C25 20 20 6 13 0Z"/></g>
+  <text x="76" y="20" font-family="Arial,Liberation Sans,sans-serif" font-size="12" font-weight="bold" textLength="85" lengthAdjust="spacingAndGlyphs" text-anchor="middle">Fire TV · Fire OS</text>
+  <path d="M131 10v8m-4-3.5 4 4 4-4m-9 7h10" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

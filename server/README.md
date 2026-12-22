@@ -1,39 +1,46 @@
 # TruongFlix standalone video server
 
-The standalone server runs without a desktop session. It has its own SQLite library, profiles and viewing history. Its browser interface includes shelves, filters, collections, a play queue, Surprise Me and the web player. The desktop host still provides full metadata matching, optimized copies, scheduled tasks, music and device administration.
+Run a video library on a Linux server or NAS without a desktop session. The browser and [TV apps](https://github.com/iant4093/TruongFlix/blob/main/tv/README.md) share profiles, collections, queues and playback progress through this server’s own SQLite database. For music, online metadata matching, optimized copies and device administration, use the [full desktop app](https://github.com/iant4093/TruongFlix#install).
 
-## Linux and NAS
+## Run the release
 
-Extract TruongFlix-Server.tar.gz. Use Node 22.13 or later, with FFmpeg and ffprobe on PATH. Run from the extracted directory.
+Extract [TruongFlix-Server.tar.gz](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz) into an empty directory. Install Node.js 22.13 or later and make sure `ffmpeg` and `ffprobe` are on your path. In Bash, change to the extracted directory, replace `/mnt/videos` with your media folder and run the following.
 
-```sh
-export TF_MEDIA=/mnt/videos TF_DATA="$HOME/.local/share/truongflix"
+```bash
+export TF_MEDIA=/mnt/videos TF_DATA="$HOME/.local/share/truongflix-server"
 export TF_HOST=127.0.0.1
-read -r -s -p 'Six-digit server code: ' TF_CODE
+read -r -s -p 'Choose a six-digit access code ' TF_CODE
+echo
 export TF_CODE
 node server/server.mjs
 ```
 
-Open http://127.0.0.1:8732 on that host. Bind TF_HOST to a private network address to reach it from other devices. TF_PORT defaults to 8732. Keep the server on a trusted network. HTTP exposes access codes, PINs and streams to network observers. Use a private VPN or a TLS reverse proxy that preserves the Host header for remote access.
+Open [the local player](http://127.0.0.1:8732) and enter the code. For a TV or another device, set `TF_HOST` to the server’s private network address before starting it. Use that address on the TV, including the port. `TF_PORT` defaults to `8732`.
 
-## Docker
+Use HTTP only on a trusted network. Codes, PINs and streams travel in clear text over HTTP. For access away from home, use a private VPN or an HTTPS reverse proxy that preserves the Host header.
 
-From a checkout of the source tree, with TF_CODE set as above, run
+## Run with Docker
 
-```sh
+From the repository root, set and export `TF_CODE` as above. Replace the example media path with your own. To connect from another device, replace `127.0.0.1` in the port mapping with the host’s private network address.
+
+```bash
 docker build -t truongflix -f server/Dockerfile .
 docker run --rm -p 127.0.0.1:8732:8732 -e TF_CODE \
   -v /mnt/videos:/media:ro -v truongflix-data:/data truongflix
 ```
 
-Replace 127.0.0.1 with your NAS's LAN address to connect from a TV. The image runs as the node user. Give that user read access to media and write access to the data volume. Keep data outside the media tree. Scans run at startup and every 30 minutes. The scanner skips symlinks and hidden directories. Name episodes like `Show S01E01.mkv`. The player tries MP4, M4V or WebM directly and uses FFmpeg HLS for conversion. Conversions temporarily consume space on the data volume.
+The container runs as the `node` user. Give it read access to the media mount and write access to the data volume.
 
-## Profiles
+## Library and profiles
 
-By default one Home profile sees all folders. Set TF_PROFILES to a JSON array before starting the server. For Docker also pass `-e TF_PROFILES`.
+- Keep the data directory outside the media tree. The server scans at startup and every 30 minutes, skipping hidden directories and symlinks. Name episodes like `Show S01E01.mkv`.
+- The player tries MP4, M4V and WebM directly. FFmpeg uses temporary space on the data volume when converting to HLS.
+- By default the **Home** profile sees every folder. To limit access, set `TF_PROFILES` before starting the server. With Docker, also pass `-e TF_PROFILES`.
 
-```sh
+```bash
 export TF_PROFILES='[{"name":"Family","folders":["Family","Shows"]},{"name":"Owner","pin":"3841"}]'
 ```
 
-Change the sample PIN. Folder names refer to top-level media directories. An empty array blocks all videos and omitting folders grants full access. Profile positions identify saved settings and progress, so preserve the order. Stop the server before copying server.sqlite for backup.
+Change the sample PIN. Folder names refer to top-level media directories. An empty `folders` array hides all videos. Omitting `folders` allows the whole library. Keep profiles in the same order because their positions identify saved settings and progress.
+
+To back up or upgrade, stop the server and copy the data directory. Keep your media, data path and profile order when starting the next release.

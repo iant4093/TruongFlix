@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="32" viewBox="0 0 104 32" role="img" aria-label="Download Roku" fill="#fff">
+  <rect width="104" height="32" rx="3" fill="#e50914"/>
+  <g transform="translate(9 7) scale(.75)"><path transform="translate(2 -23.2) scale(2.94)" d="M6.532 15.599H4.313L2.55 13.153h-.594v2.44H0V8.26h2.8c1.616 0 2.935 1.1 2.935 2.45 0 .826-.505 1.562-1.273 2.013l2.07 2.875m-2.75-4.888A1.226 1.226 0 0 0 2.56 9.478h-.604v2.453h.605a1.225 1.225 0 0 0 1.22-1.221Z"/></g>
+  <text x="55" y="20" font-family="Arial,Liberation Sans,sans-serif" font-size="12" font-weight="bold" textLength="30" lengthAdjust="spacingAndGlyphs" text-anchor="middle">Roku</text>
+  <path d="M89 10v8m-4-3.5 4 4 4-4m-9 7h10" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
