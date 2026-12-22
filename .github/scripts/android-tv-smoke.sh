@@ -11,7 +11,9 @@ sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-34;android-tv;x86"
 sdkmanager "$image" emulator platform-tools
 echo no | avdmanager create avd --name truongflix --package "$image" --device tv_720p
-emulator -avd truongflix -port 5570 -no-window -no-snapshot -no-audio -no-boot-anim -no-metrics \
+# The tv_720p hardware profile otherwise runs out of RAM when WebView
+# and the system input service start together on API 34.
+emulator -avd truongflix -port 5570 -memory 2048 -cores 2 -no-window -no-snapshot -no-audio -no-boot-anim -no-metrics \
   -gpu swiftshader_indirect -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -27,6 +29,7 @@ adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
 sleep 5
 if ! node --test tv/tests/android.test.mjs; then
+  adb shell 'head -5 /proc/meminfo' || true
   adb shell dumpsys window | grep mCurrentFocus || true
   adb logcat -b crash -d | tail -24 || true
   exit 1

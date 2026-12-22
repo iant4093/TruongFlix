@@ -1,7 +1,8 @@
 import {Dashboard} from './ServerTools';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import qrcode from 'qrcode-generator';
+import DeviceQr from './DeviceQr';
+import TvApps from './TvApps';
 import { open as openExternal } from '@tauri-apps/plugin-shell';
 import { Cast, Copy, ExternalLink, Loader2, LogOut, RefreshCw, ShieldAlert, Tv } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -15,17 +16,6 @@ import {
 import { IS_MAC } from '../../lib/platform';
 import { errorMessage } from '../../lib/errors';
 import { Advanced, Block, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, Switch, ToggleRow } from './ui';
-
-
-function Qr({ text }: { text: string }) {
-  const svg = useMemo(() => {
-    const qr = qrcode(0, 'M');
-    qr.addData(text);
-    qr.make();
-    return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
-  }, [text]);
-  return <div className="h-36 w-36 shrink-0 overflow-hidden rounded-md bg-white p-1" dangerouslySetInnerHTML={{ __html: svg }} />;
-}
 
 export default function DevicesPage() {
   const [login, setLogin] = useState<boolean>();
@@ -119,7 +109,7 @@ export default function DevicesPage() {
               </Block>
             )}
             <Block className="flex items-center gap-5">
-              {url && <Qr text={url} />}
+              {url && <DeviceQr text={url} />}
               <div className="min-w-0 space-y-3">
                 <div>
                   <div className="text-xs uppercase tracking-widest text-nf-muted">{localHttp ? 'Local HTTP address' : 'Secure HTTPS address'}</div>
@@ -162,6 +152,7 @@ export default function DevicesPage() {
             </Row>
           </>
         )}
+        <TvApps />
       </Group>
       <Dashboard/>
       {settings.remote_access && info && <SignedInBrowsers />}
@@ -331,7 +322,7 @@ function AwayFromHome({ port, onStatus }: { port: number; onStatus: (status: Tai
           )}
           {shown && (
             <Block className="flex items-center gap-5">
-              <Qr text={shown} />
+              <DeviceQr text={shown} />
               <div className="min-w-0 space-y-3">
                 <div>
                   <div className="text-xs uppercase tracking-widest text-nf-muted">Away-from-home address</div>
