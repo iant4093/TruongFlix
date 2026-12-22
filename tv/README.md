@@ -41,10 +41,10 @@ vega device install-app --packagePath TruongFlix-Vega.vpkg
 
 ## Controls and updates
 
-Use the D-pad to move, **OK** to select and **Back** to close a menu or return to the previous screen.
+Use the D-pad to move, **OK** to select and **Back** to close a menu or return to the previous screen. To type with a controller on desktop or in a browser, focus the search box or party code and press **A**. Select **Done** to apply the text or press **B** to discard it. On a TV, the system keyboard may open instead.
 
 - **Android TV, Google TV and Fire TV** have a button tester under **TV controls → Test buttons**. With a mapped gamepad, **A** selects, **B** goes back, **Y** searches and the bumpers change tabs. **Start** plays or pauses and the triggers seek.
-- **Roku** has **Test remote or controller** on the profile screen. While browsing, press **✱** for filters, shelves, Surprise me and Watch Together. During a video, press **OK** to play or pause, **Left** or **Right** to jump 10 seconds, and **Up**, **Down** or **✱** for playback options.
+- **Roku** has **Test remote or controller** on the profile screen. While browsing, press **✱** for filters, shelves, Surprise me and Watch Together. Press **Play** on a poster to start the title or **OK** to see details. During a video, press **OK** to play or pause, **Left** or **Right** to jump 10 seconds, and **Up**, **Down** or **✱** for playback options.
 
 Gamepad support depends on which buttons the TV passes through to the app. Some TVs send only remote keys.
 

@@ -25,7 +25,7 @@ A personal media server and player for your movies, shows and music.
 
 </div>
 
-Point TruongFlix at folders on your computer or NAS. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Start a movie on your computer, then pick up where you left off on your TV or phone.
+Point TruongFlix at folders on your computer or NAS. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Run the server in the desktop app or on a Linux host, then connect from a browser, another computer or a TV.
 
 ## Screenshots
 
@@ -49,12 +49,13 @@ Point TruongFlix at folders on your computer or NAS. It groups episodes by seaso
 ## Features
 
 - **Find something to watch.** Browse by genre, actor or release year. Save titles to My List, build collections or let Surprise me pick from your library.
-- **Follow new releases.** Use the online catalog to follow a movie or series. If the host allows downloads, request a movie or have new episodes added as they arrive.
-- **Give everyone a profile.** Keep separate watch histories, queues and recommendations. Set PINs and choose which folders each viewer can see.
+- **Pick up on another screen.** Start an episode on your TV and finish it on your phone. Your profile keeps your place, the rest of your queue and your library layout.
+- **Give everyone a profile.** Keep separate watch histories and recommendations. Set PINs and choose which folders each viewer can see.
 - **Stream from one library.** Play compatible files directly. When a device needs a different format or a lower bitrate, the server converts the video as you watch.
 - **Control playback.** Preview scenes on the timeline, switch audio tracks, find subtitles and skip intros. Turn on autoplay to start the next episode.
 - **Watch together.** Start a party from the player and share the code with another viewer on your server. Play, pause and seek together.
 - **Listen to your music.** Browse albums and artists, make playlists, rearrange the queue and follow synced lyrics.
+- **Follow new releases.** Save upcoming movies and series from the online catalog. If the host allows downloads, request a movie or have new episodes added as they arrive.
 
 ## Install
 
