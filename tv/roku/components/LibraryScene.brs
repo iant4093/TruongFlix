@@ -12,9 +12,11 @@ sub init()
     m.player = m.top.findNode("player")
     if m.player.hasField("seekMode") then m.player.seekMode = "accurate"
     m.timer = m.top.findNode("timer")
+    initHome()
     initControls()
     initMusic()
     m.list.observeField("itemSelected", "choose")
+    m.list.observeField("itemFocused", "titleHighlight")
     m.grid.observeField("itemSelected", "openTitle")
     m.grid.observeField("itemFocused", "highlight")
     m.player.observeField("state", "playerState")
@@ -67,6 +69,7 @@ sub viewers()
     m.grid.content = invalid
     m.top.findNode("artwork").uri = ""
     m.library = invalid
+    clearHome()
     m.titles = []
     m.detail = invalid
     m.active = invalid
@@ -83,6 +86,7 @@ end sub
 
 sub rows(title as string, labels as object, stage as string)
     m.stage = stage
+    m.homeView.visible = false
     m.top.findNode("update").visible = stage = "home" or stage = "profiles"
     m.tabs.visible = false
     m.underline.visible = false
@@ -226,23 +230,13 @@ sub choose()
         m.streak = 0
         if i = 0 then playItem(m.afterTitle, m.afterTitle.resume) else loadLibrary()
     else if m.stage = "title"
-        action = m.actions[i]
-        if action.kind = "list"
-            item = m.detail.item
-            id = val(item.key.tokenize("-")[1])
-            request("mylist", {profile: m.profile.id, key: m.key, kind: item.kind, id: id, value: not item.myList})
-        else if action.kind = "watched"
-            play = m.detail.play
-            request("watched", {profile: m.profile.id, key: m.key, generation: m.profile.generation, type: play.type, id: play.id, watched: not m.detail.item.watched})
-        else
-            playItem(action.target, action.startAt)
-        end if
+        titleChoice(i)
     end if
 end sub
 
 sub loadLibrary()
     m.query = "?profile=" + m.profile.id.toStr() + "&key=" + m.key
-    request("library", invalid, m.query)
+    request("library", invalid, m.query + "&tv=1")
 end sub
 
 sub received()
@@ -270,6 +264,7 @@ sub received()
     end if
     if m.cancelled
         m.cancelled = false
+        m.quickPlay = false
         m.status.text = ""
         if route = "login" and r.ok
             m.token = data.token
@@ -290,6 +285,7 @@ sub received()
         return
     end if
     if not r.ok
+        m.quickPlay = false
         if r.status = 401 and route <> "login"
             viewers()
             home()
@@ -320,11 +316,19 @@ sub received()
         m.key = data.key
         loadLibrary()
     else if route = "library"
-        m.library = data
+        setLibrary(data)
         m.viewer.text = m.profile.name
         showLibrary()
     else if route = "shelves/browse"
-        browseReply(data)
+        if m.stage = "title" and m.detailPage = "people"
+            items = []
+            for each id in data.keys
+                if m.titleMap.doesExist(id) then items.push(m.titleMap[id])
+            end for
+            relatedTitles({items:items,heading:m.personName})
+        else
+            browseReply(data)
+        end if
     else if route = "shelves/collections"
         m.collections = data
         openShelves(true)
@@ -332,7 +336,13 @@ sub received()
         loadMusic(data)
     else if route = "title"
         m.detail = data
-        showTitle()
+        if m.quickPlay and data.play <> invalid
+            m.quickPlay = false
+            playItem(data.play, data.play.resume)
+        else
+            m.quickPlay = false
+            showTitle()
+        end if
     else if route = "mylist" or route = "watched"
         loadLibrary()
     else if route = "play"
@@ -353,6 +363,17 @@ function onKeyEvent(key as string, press as boolean) as boolean
     end if
     if m.music <> invalid then return musicKey(key)
     if m.stage = "library" and libraryKey(key) then return true
+    if m.stage = "title" and key = "play"
+        if m.detailPage = "episodes"
+            ep = m.actions[m.list.itemFocused].ep
+            playItem({type:"episode",id:ep.id,label:episodeName(ep)})
+        else if m.detailPage = "episode" or m.detailPage = "versions"
+            titleChoice(m.list.itemFocused)
+        else if m.detail.play <> invalid
+            playItem(m.detail.play,m.detail.play.resume)
+        end if
+        return true
+    end if
     if key <> "back" then return false
     if m.stage = "continue"
         loadLibrary()
@@ -362,7 +383,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
         showSurprise()
     else if m.stage = "surprise" or m.stage = "tools" or m.stage = "filters"
         showLibrary()
-    else if m.stage = "title" or m.stage = "shelves" or m.stage = "collections"
+    else if m.stage = "title"
+        titleBack()
+    else if m.stage = "shelves" or m.stage = "collections"
         showLibrary()
     else if m.stage = "library"
         viewers()

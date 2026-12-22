@@ -17,6 +17,10 @@ function caption(item as object) as string
     if item.year <> invalid then text += "   ·   " + item.year.toStr()
     if item.certification <> invalid and item.certification <> "" then text += "   ·   " + item.certification
     if item.runtime <> invalid and item.runtime > 0 then text += "   ·   " + item.runtime.toStr() + " min"
+    if item.imdbRating <> invalid and item.imdbRating > 0 then text += "   ·   IMDb " + item.imdbRating.toStr()
+    if item.kind = "tv" and item.seasonCount <> invalid and item.seasonCount > 0
+        if item.seasonCount = 1 then text += "   ·   1 season" else text += "   ·   " + item.seasonCount.toStr() + " seasons"
+    end if
     if item.watched = true then text += "   ·   Watched"
     if item.hint <> invalid and item.hint <> "" then text += "   ·   " + item.hint
     return text
@@ -25,6 +29,7 @@ end function
 function baseTitles() as object
     if m.activeTab = 0 then return m.library.all
     if m.activeTab = 3
+        if m.shelf = "" then return m.library.all
         for each shelf in m.library.rows
             if shelf.title = m.shelf then return shelf.items
         end for
@@ -66,11 +71,12 @@ sub showLibrary()
     m.top.findNode("musicTab").visible = m.profile.musicAvailable = true
     m.tabs.visible = true
     m.underline.visible = true
-    m.grid.visible = true
+    m.homeView.visible = m.activeTab = 0 and m.filtered = invalid and m.homeRows.count() > 0
+    m.grid.visible = not m.homeView.visible
     m.titles = filteredTitles()
     if m.index >= m.titles.count() then m.index = 0
-    if m.activeTab = 3 or m.activeTab = 4 then m.viewer.text = m.shelf else m.viewer.text = m.profile.name
-    showPage()
+    if (m.activeTab = 3 or m.activeTab = 4) and m.shelf <> "" then m.viewer.text = m.shelf else m.viewer.text = m.profile.name
+    if m.homeView.visible then focusTabs(false) else showPage()
 end sub
 
 ' Bound the number of SceneGraph nodes in memory even for a large library.
@@ -99,7 +105,7 @@ sub focusTabs(active as boolean)
         m.top.setFocus(true)
     else
         m.tab = m.activeTab
-        m.grid.setFocus(true)
+        if m.homeView.visible then m.top.setFocus(true) else m.grid.setFocus(true)
     end if
     for i = 0 to m.tabs.getChildCount() - 1
         node = m.tabs.getChild(i)
@@ -116,6 +122,10 @@ end sub
 
 sub highlight()
     if m.stage <> "library" or m.task <> invalid then return
+    if m.homeView.visible
+        paintHome()
+        return
+    end if
     total = m.titles.count()
     if total = 0
         m.status.text = "No titles found. Choose another section or search again."
@@ -170,7 +180,7 @@ end sub
 
 function libraryKey(key as string) as boolean
     if key = "options"
-        if not m.inTabs and m.grid.itemFocused >= 0 then m.index = m.page + m.grid.itemFocused
+        if m.grid.visible and not m.inTabs and m.grid.itemFocused >= 0 then m.index = m.page + m.grid.itemFocused
         libraryTools()
     else if m.inTabs
         if key = "left" or key = "right"
@@ -183,9 +193,7 @@ function libraryKey(key as string) as boolean
             if m.titles.count() = 0 then return false
             focusTabs(false)
         else if key = "OK"
-            if m.tab = 3
-                openShelves()
-            else if m.tab = 4
+            if m.tab = 4
                 request("shelves/collections", invalid, m.query)
             else if m.tab = 5
                 keyboard("Search your library", "search")
@@ -198,12 +206,15 @@ function libraryKey(key as string) as boolean
             else
                 resetBrowse()
                 m.activeTab = m.tab
+                m.shelf = ""
                 m.index = 0
                 showLibrary()
             end if
         else
             return false
         end if
+    else if m.homeView.visible
+        return homeKey(key)
     else if key = "up" and m.grid.itemFocused < 7
         focusTabs(true)
     else if (key = "fastforward" or key = "down") and m.page + 84 < m.titles.count()
@@ -219,45 +230,3 @@ function libraryKey(key as string) as boolean
     end if
     return true
 end function
-
-sub showTitle()
-    item = m.detail.item
-    m.top.findNode("artwork").uri = artwork(item)
-    m.top.findNode("fallback").text = item.title
-    m.top.findNode("meta").text = caption(item)
-    m.top.findNode("summary").text = item.overview
-    labels = []
-    m.actions = []
-    play = m.detail.play
-    if play <> invalid
-        label = "Play"
-        if play.resume > 0 then label = "Resume"
-        if play.type = "episode" then label += "    " + play.label
-        labels.push(label)
-        m.actions.push({kind: "play", target: play, startAt: play.resume})
-        if play.resume > 0
-            labels.push("Play from beginning")
-            m.actions.push({kind: "play", target: play, startAt: 0})
-        end if
-    end if
-    if item.myList <> invalid
-        if item.myList then labels.push("Remove from My List") else labels.push("Add to My List")
-        m.actions.push({kind: "list"})
-    end if
-    if m.profile.generation <> invalid and play <> invalid and item.kind = "movie"
-        if item.watched then labels.push("Mark as unwatched") else labels.push("Mark as watched")
-        m.actions.push({kind: "watched"})
-    end if
-    for each ep in m.detail.episodes
-        label = "S" + ep.season.toStr() + " E" + ep.episode.toStr() + "     " + ep.title
-        if ep.watched then label += "   ·   Watched"
-        labels.push(label)
-        m.actions.push({kind: "play", target: {type: "episode", id: ep.id, label: ep.title}})
-    end for
-    if labels.count() = 0
-        m.status.text = "No playable file available."
-        return
-    end if
-    rows(item.title, labels, "title")
-    m.status.text = "During playback, press Down for options."
-end sub

@@ -73,6 +73,8 @@ end sub
 
 sub showSurprise()
     item = m.surprise.item
+    m.top.findNode("eyebrow").text = "SURPRISE ME"
+    m.top.findNode("panorama").uri = picture(item.backdrop)
     m.top.findNode("artwork").uri = artwork(item)
     m.top.findNode("fallback").text = item.title
     m.top.findNode("meta").text = caption(item)

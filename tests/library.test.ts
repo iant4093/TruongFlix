@@ -1,6 +1,7 @@
 import { beforeAll, afterAll, expect, it, vi } from 'vitest';
 import Database from '@tauri-apps/plugin-sql';
 import { getDb, loadLibrary } from '../src/services/db';
+import { tvHome } from '../src/lib/shelfPlan';
 import { libraryClient } from '../src/services/library';
 import { buildMovieItem, buildSeriesItem } from '../src/store/selectors';
 import { useLibraryStore } from '../src/store/useLibraryStore';
@@ -236,4 +237,36 @@ it('builds native filters and Surprise me from the same accessible titles and sk
   const episode = await tvBrowse(catalog, index, { pick: 'Random episode', keys: [series.key] }, host.queue);
   expect(episode.track).toMatchObject({ type: 'episode', resume: 0 });
   expect(await tvBrowse(catalog, index, { pick: 'Anything', keys: [two.key] }, host.queue)).not.toHaveProperty('track');
+});
+
+it('respects hidden, pinned and ordered rows without duplicating entries or sending private facts to Roku', () => {
+  const index = {
+    facts: {
+      [identity(one)]: { locations: ['private folder'], added: '2026', left: 30, minutes: 75 },
+    },
+    franchises: [],
+  };
+  const home = tvHome(
+    [one, series],
+    [one],
+    index,
+    {
+      settings: {
+        noHero: true,
+        hidden: ['recent'],
+        pins: [2],
+        order: ['list-2', 'continue'],
+        dismissed: [identity(one)],
+      },
+      people: [],
+      art: {},
+      lists: [{ ...list, id: 2 }],
+      revision: 'x',
+    },
+    one
+  );
+  expect(home.featured).toBeNull();
+  expect(home.rows[0]).toMatchObject({ id: 'list-2', keys: [one.key] });
+  expect(home.rows.some((row) => row.id === 'continue' || row.id === 'recent')).toBe(false);
+  expect(JSON.stringify(home)).not.toContain('private folder');
 });

@@ -100,6 +100,7 @@ export interface RemoteEpisode {
 }
 
 export interface RemoteTitle {
+  versions?: { id:number; label:string; progress:number; watched:boolean }[];
   item: RemoteItem;
   cast: string[];
   play: RemotePlayable | null;

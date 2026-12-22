@@ -430,7 +430,9 @@ export async function tvBrowse(
   ] as const)
     if (menu(key, label, ['Only'])) filter[key] = true;
   const rule = { filter, sort, desc };
-  const sorted = results(entries, rule);
+  const sorted = typeof query.person === 'string'
+    ? entries.filter(i=>i.facts?.people?.includes(query.person as string) || i.facts?.directors?.includes(query.person as string))
+    : results(entries, rule);
   if (query.pick) {
     const modes = ['Anything', ...availableModes].filter((m) => surprisePool(sorted, m).length > 0);
     const mode = modes.find((m) => m === query.pick) ?? modes[0] ?? 'Anything';

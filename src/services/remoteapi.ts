@@ -557,8 +557,8 @@ function library(profile: Profile): Promise<RemoteLibrary> {
   return read;
 }
 
-async function buildLibrary(profile: Profile): Promise<RemoteLibrary> {
-  const { items, bySeries } = await libraryFor(profile);
+async function buildLibrary(profile: Profile, catalog?: Awaited<ReturnType<typeof libraryFor>>): Promise<RemoteLibrary> {
+  const { items, bySeries } = catalog ?? await libraryFor(profile);
   const newest = [...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const cw = continueWatching(items, bySeries, useLibraryStore.getState().incompleteFiles).map((e) =>
     lite(e.item, {
@@ -614,7 +614,7 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   if (!match) throw new ApiError(404, 'Not found');
   const type = match[1] === 'tv' ? 'tv' : 'movie';
   const id = Number(match[2]);
-  const { items, bySeries } = await libraryFor(profile, { type, id });
+  const { items, bySeries, movies } = await libraryFor(profile, { type, id });
   const item = items.find((i) => i.key === itemKey || (type === 'movie' && i.versions.some((v) => v.id === id)));
   if (!item) throw new ApiError(404, 'Not found');
   const blocked = useLibraryStore.getState().incompleteFiles;
@@ -640,6 +640,12 @@ async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
   for (const [season, r] of Object.entries(item.imdbSeasons ?? {})) if (r?.rating) ratings[Number(season)] = r.rating;
   return {
     item: lite(item),
+    versions: item.kind === 'movie' && item.versions.length > 1 ? item.versions.flatMap(v => {
+      const row = movies.find(m=>m.id===v.id);
+      if (!row || blocked.has(v.filePath)) return [];
+      const length = durationOf(row);
+      return [{id:v.id,label:v.label,watched:!!row.watched,progress:row.watched ? 1 : length ? row.progress_seconds/length : 0}];
+    }) : undefined,
     cast: cast.slice(0, 6).map((c) => c.name),
     play: playable(playTargetFor(item, bySeries, blocked)),
     episodes,
@@ -1486,7 +1492,17 @@ export async function route(caller: Caller, method: string, path: string, query:
     if (method === 'POST' && path === '/shelves/queue')
       return client.queue(body.query as import('../lib/library').QueueRequest);
   }
-  if (method === 'GET' && path === '/library') return library(p());
+  if (method === 'GET' && path === '/library') {
+    const viewer = p();
+    if (query.tv !== '1') return library(viewer);
+    const auth = () => p(403);
+    const current = libraryFor(viewer);
+    const client = libraryClient(auth, () => current);
+    const { tvHome } = await import('../lib/shelfPlan');
+    const [home, index, prefs] = await Promise.all([buildLibrary(viewer,await current),client.index(),client.read('')]);
+    if (!samePermissions(viewer,auth())) throw new ApiError(403,PROFILE_LOCKED);
+    return tvHome(home.all,home.rows.find(r=>r.title==='Continue Watching')?.items??[],index,prefs,home.featured);
+  }
   if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
     const profile = p();

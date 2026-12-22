@@ -173,6 +173,9 @@ for (const extended of [false,true]) test(extended
     await delay(500);
     await press('select');
     assert.match((await response('/api/title')).item,/^tv-/);
+    // Resume the current episode from the season and episode pages.
+    await press('down','down','select','select','select');
+    await delay(400);
     await press('select');
     await response('/api/play');
     await page.waitForFunction(()=>{

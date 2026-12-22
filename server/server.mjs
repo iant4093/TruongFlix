@@ -422,20 +422,6 @@ export async function startServer({
     }
     const index = catalog(profile);
     const titles = [...index.values()];
-    if (path === '/api/library')
-      return send(res, {
-        featured: null,
-        all: titles.map(lite),
-        rows: [
-          {
-            title: 'Continue Watching',
-            items: titles
-              .filter((t) => t.lastWatchedAt && !t.watched)
-              .sort((a, b) => b.lastWatchedAt.localeCompare(a.lastWatchedAt))
-              .map(lite),
-          },
-        ],
-      });
     if (path === '/api/title') {
       const t = index.get(q.item);
       requireValue(t, 404);
@@ -491,6 +477,15 @@ export async function startServer({
       ),
       franchises: [],
     });
+    if (path === '/api/library') {
+      const all = titles.map(lite);
+      const continuing = all.filter(t=>t.lastWatchedAt && !t.watched).sort((a,b)=>b.lastWatchedAt.localeCompare(a.lastWatchedAt));
+      if (q.tv === '1') {
+        const { tvHome } = await import('../src/lib/shelfPlan.ts');
+        return send(res,tvHome(all,continuing,libraryIndex(),readPrefs(profile)));
+      }
+      return send(res,{featured:null,all,rows:[{title:'Continue Watching',items:continuing}]});
+    }
     if (path === '/api/shelves/index') return send(res, libraryIndex());
     const episodeKeys = new Map(
       titles.filter((t) => t.kind === 'tv').flatMap((t) => t.files.map((f) => ['episode-' + f.id, { t, f }]))

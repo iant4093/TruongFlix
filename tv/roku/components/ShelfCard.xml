@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="ShelfCard" extends="Group">
+  <interface>
+    <field id="entry" type="assocarray" onChange="paint"/>
+    <field id="selected" type="boolean" onChange="highlight"/>
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/ShelfCard.brs"/>
+  <children>
+    <Rectangle id="outline" color="0xffffffff" visible="false"/>
+    <Group translation="[4,4]">
+      <Rectangle id="tile" color="0x292929ff"/>
+      <Label id="fallback" vertAlign="center" font="font:SmallBoldSystemFont" translation="[9,5]" maxLines="4" wrap="true" horizAlign="center"/>
+      <Poster id="art" loadDisplayMode="scaleToZoom"/>
+      <Rectangle id="track" height="5" color="0x636363ff" visible="false"/>
+      <Rectangle id="elapsed" height="5" color="0xe50914ff"/>
+      <Label id="title" translation="[0,123]" font="font:SmallBoldSystemFont" height="35"/>
+      <Label id="meta" translation="[0,156]" font="font:SmallSystemFont" color="0xbbbbbbff" height="30"/>
+    </Group>
+  </children>
+</component>
