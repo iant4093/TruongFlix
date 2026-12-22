@@ -19,6 +19,7 @@ import { useMusicPlayer } from '../music/player';
 import { openRoute, openTab } from '../music/nav';
 import { api, qs } from './api';
 import type { RemoteWho } from './RemoteBits';
+import type { RemoteProfile } from './types';
 import { errorMessage } from '../lib/errors';
 import { SectionMemory } from '../lib/sectionMemory';
 import { ensureVisible } from '../lib/spatialNav';
@@ -54,7 +55,7 @@ function musicClient(who: RemoteWho, country: string): CatalogClient {
   };
 }
 
-export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: RemoteWho; query: string; toLibrary: () => void }) {
+export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: RemoteWho & { profile: RemoteProfile }; query: string; toLibrary: () => void }) {
   const [status, setStatus] = useState<Status>();
   const [error, fail] = useState('');
   const [pending, setPending] = useState('');
@@ -199,7 +200,8 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
                <Download size={17} />{pending === 'album' ? 'Starting…' : 'Download album'}</button>}
             {enabled && <Dropdown ariaLabel="Music quality" value={choice} options={QUALITIES} onChange={setQuality} />}
             {!local && status && !enabled && <p className="text-sm text-white/70">{!status.allowed ? 'Music downloads are off for this profile.' :
-              !status.enabled ? 'Server downloads are off in Settings → Devices.' : 'Add a music folder on the server first.'}</p>}
+              !status.enabled ? 'Server downloads are off in Settings → Devices.' :
+              who.profile.standalone ? 'Set up a download source on the server first.' : 'Add a music folder on the server first.'}</p>}
             {alert}
           </div>;
         }}

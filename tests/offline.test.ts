@@ -323,7 +323,7 @@ describe('offline helpers', () => {
   });
 
   it('describes each state', () => {
-    expect(statusText(item({ state: 'preparing', prepare: 0.42 }))).toBe('Preparing on your PC · 42%');
+    expect(statusText(item({ state: 'preparing', prepare: 0.42 }))).toBe('Preparing video · 42%');
     expect(statusText(item({ state: 'downloading', bytes: 25, total: 100 }))).toBe('Downloading · 25%');
     expect(statusText(item({ state: 'done', total: 3 * MB }))).toBe('3 MB');
     expect(statusText(item({ state: 'paused', error: STORAGE_FULL }))).toBe(STORAGE_FULL);

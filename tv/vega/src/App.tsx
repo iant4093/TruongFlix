@@ -116,7 +116,7 @@ export function App() {
       />
       {!!available && (!server || (ready && !announced)) && (
         <View pointerEvents="none" style={{position: 'absolute', bottom: 30, alignSelf: 'center', padding: 18, borderRadius: 10, backgroundColor: '#252525'}}>
-          <Text style={{fontSize: 24, color: 'white'}}>TruongFlix TV {available} is available. See Settings › Devices on your computer.</Text>
+          <Text style={{fontSize: 24, color: 'white'}}>TruongFlix TV {available} is available. Install the new VPKG from GitHub.</Text>
         </View>
       )}
     </View>

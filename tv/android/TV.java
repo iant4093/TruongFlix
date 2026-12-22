@@ -152,7 +152,7 @@ public final class TV extends Activity {
                 return;
             }
         } catch (RuntimeException e) {
-            status.setText("See Settings › Devices on your computer for installation help.");
+            status.setText("See the TV setup guide on GitHub for installation help.");
             return;
         }
         downloading = true;
@@ -178,8 +178,8 @@ public final class TV extends Activity {
                                                 Updates.confirm(this, session);
                                             } catch (RuntimeException e) {
                                                 status.setText(
-                                                        "Couldn’t open the installer. See Settings"
-                                                            + " › Devices on your computer.");
+                                                        "Couldn’t open the installer. Install the"
+                                                            + " latest APK from GitHub.");
                                             }
                                         });
                             } catch (Exception e) {
@@ -288,7 +288,7 @@ public final class TV extends Activity {
                 label(
                         box,
                         problem.isEmpty()
-                                ? "Enter the address in Settings › Devices on your computer."
+                                ? "Enter your server address. Desktop hosts show it in Settings › Devices."
                                 : problem,
                         14,
                         problem.isEmpty() ? 0xffc7c7c7 : 0xffff8383);

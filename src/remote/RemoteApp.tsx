@@ -656,7 +656,7 @@ function Browse({
         <RemoteLiveSection who={who} onAuthError={onAuthError} onPlayedOnPc={() => { now.refresh(); setRemoteOpen(true); }} />
       )}
       {catalog && tab === 'listen' && <RemoteMusicBrowse who={who} query={query ?? ''} toLibrary={() => setTab('music')} />}
-      {query == null && tab === 'music' && <RemoteMusicSection />}
+      {query == null && tab === 'music' && <RemoteMusicSection standalone={who.profile.standalone} />}
       {query == null && lib && tab === 'mylist' && (
         <div className="px-4 md:px-[4%]">
           <ListSections client={follow} enabled={catalog}

@@ -40,7 +40,7 @@ end sub
 sub showUpdate()
     r = m.update.reply
     if r.ok and r.data <> ""
-        m.top.findNode("update").text = "TruongFlix TV " + r.data + " available    ·    See Settings > Devices on your computer."
+        m.top.findNode("update").text = "TruongFlix TV " + r.data + " available    ·    Install the latest Roku ZIP from GitHub."
     end if
     m.update = invalid
 end sub

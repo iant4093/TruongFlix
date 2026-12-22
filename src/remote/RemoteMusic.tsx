@@ -43,6 +43,9 @@ export function RemoteMusicPlayer({ lifted, onBrowse }: { lifted: boolean; onBro
   );
 }
 
-export function RemoteMusicSection() {
-  return <MusicLibrary browser variant={useWide() ? "desktop" : "phone"} />;
+export function RemoteMusicSection({ standalone }: { standalone?: boolean }) {
+  const hint = standalone
+    ? 'Put your songs in the server’s media folder, then rescan the library.'
+    : 'Add a music folder in TruongFlix on your computer (Settings › Library), then scan.';
+  return <MusicLibrary browser variant={useWide() ? 'desktop' : 'phone'} emptyHint={hint} />;
 }

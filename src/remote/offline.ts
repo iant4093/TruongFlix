@@ -148,7 +148,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
       // saving bytes from a replacement, even if the old URL still responds.
       if (!item.mediaVersion) return null;
       stop();
-      return save({ state: 'paused', job: null, error: 'The file changed on the PC. Resume to download the new copy.' });
+      return save({ state: 'paused', job: null, error: 'The file changed on the server. Resume to download the new copy.' });
     };
     const keep = item.bytes > 0 && item.mediaVersion === dl.mediaVersion && item.sourceVersion === dl.sourceVersion
       && ((item.mode === 'file' && dl.mode === 'file') || reused)
@@ -198,7 +198,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
         }
         if (st.state === 'failed') {
           stop();
-          return save({ state: 'failed', error: st.error ?? 'The PC couldn’t convert this video.' });
+          return save({ state: 'failed', error: st.error ?? 'The server couldn’t convert this video.' });
         }
         if (st.state === 'ready') break;
         await save({ prepare: st.progress });
@@ -509,7 +509,7 @@ export async function saveForOffline(
   target: { type: 'movie' | 'episode'; id: number; title: string; subtitle: string | null; itemKey: string | null; artwork?: string | null },
   requested: Partial<Quality>,
 ) {
-  if (!who.profile.generation) throw new Error('Open this profile again on the PC connection before downloading.');
+  if (!who.profile.generation) throw new Error('Reconnect to your server and open this profile again before downloading.');
   await requireOfflineShell();
   void navigator.storage?.persist?.().catch(() => false);
   const item = newItem({ profile: who.id, profileKey: who.key, generation: who.profile.generation, type: target.type, mediaId: target.id, title: target.title, subtitle: target.subtitle, itemKey: target.itemKey, artwork: target.artwork, requested });

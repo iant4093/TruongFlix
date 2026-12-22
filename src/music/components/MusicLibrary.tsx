@@ -23,12 +23,13 @@ interface Props {
   variant: 'desktop' | 'phone';
   /** Shown when the library is empty (e.g. a button to add a music folder). */
   emptyAction?: ReactNode;
+  emptyHint?: string;
   /** Extra controls at the right of the header (phone: profile button). */
   headerExtra?: ReactNode;
 }
 
 /** The music library: Listen Now, Albums, Artists, Songs, Playlists, Favourites and search. */
-export default function MusicLibrary({ variant, browser, emptyAction, headerExtra }: Props) {
+export default function MusicLibrary({ variant, browser, emptyAction, emptyHint, headerExtra }: Props) {
   const library = useMusicPlayer((s) => s.library);
   const api = useMusicPlayer((s) => s.api);
   const { error } = useMusicLoad();
@@ -79,7 +80,7 @@ export default function MusicLibrary({ variant, browser, emptyAction, headerExtr
   const body = !library ? (
     <div className="py-24 text-center text-white/50">{error ? `Couldn’t load your music: ${error}` : 'Loading your music…'}</div>
   ) : !library.tracks.length ? (
-    <Empty action={emptyAction} phone={browser || phone} />
+    <Empty action={emptyAction} hint={emptyHint} />
   ) : query.trim() ? (
     <SearchResults library={library} query={query} />
   ) : (
@@ -171,7 +172,7 @@ function SearchBox({ phone }: { phone: boolean }) {
   );
 }
 
-function Empty({ action, phone }: { action?: ReactNode; phone: boolean }) {
+function Empty({ action, hint }: { action?: ReactNode; hint?: string }) {
   return (
     <div className="flex flex-col items-center gap-4 py-24 text-center">
       <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-gradient-to-br from-[#fa2d48] to-[#a8173b] shadow-lg">
@@ -179,7 +180,7 @@ function Empty({ action, phone }: { action?: ReactNode; phone: boolean }) {
       </div>
       <h2 className="text-2xl font-bold">No music yet</h2>
       <p className="max-w-md text-white/60">
-        {phone ? 'Add a music folder in TruongFlix on your computer (Settings › Library), then scan.' : 'Add a folder with your music in Settings › Library and TruongFlix will read its songs, covers and lyrics.'}
+        {hint ?? 'Add a folder with your music in Settings › Library and TruongFlix will read its songs, covers and lyrics.'}
       </p>
       {action}
     </div>

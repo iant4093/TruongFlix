@@ -191,7 +191,7 @@ public final class Updates {
             }
             Toast.makeText(
                             context,
-                            "Update not installed. See Settings › Devices on your computer.",
+                            "Update not installed. Try installing the latest APK from GitHub.",
                             Toast.LENGTH_LONG)
                     .show();
         }

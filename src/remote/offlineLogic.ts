@@ -8,7 +8,7 @@ export const CHUNK_BYTES = 8 * 1024 * 1024;
 /** Free space kept beyond the download itself; browsers refuse writes near their limit. */
 export const SPACE_MARGIN = 64 * 1024 * 1024;
 export const STORAGE_FULL = 'This device ran out of storage space. Delete some downloads, then tap Resume.';
-export const INTERRUPTED = 'The download was interrupted. Check the connection to your PC, then tap Resume.';
+export const INTERRUPTED = 'The download was interrupted. Check your server connection, then choose Resume.';
 
 export type OfflineState = 'queued' | 'preparing' | 'downloading' | 'paused' | 'failed' | 'done';
 
@@ -171,7 +171,7 @@ export function statusText(item: OfflineItem): string {
     case 'queued':
       return 'Waiting';
     case 'preparing':
-      return `Preparing on your PC · ${pct(item.prepare)}`;
+      return `Preparing video · ${pct(item.prepare)}`;
     case 'downloading':
       return `Downloading · ${pct(downloadFraction(item))}`;
     case 'paused':
