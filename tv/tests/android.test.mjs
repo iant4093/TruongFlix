@@ -17,11 +17,16 @@ const adb = async (...args) => (await exec('adb', ['-s', serial, ...args], { tim
 // This observer runs only in the local fixture. Every button press and
 // playback action comes through the APK's real activity and input dispatcher.
 const observer = `<script>
+const presses = [];
+window.addEventListener('tf-tv-input', ({detail}) => {
+  if (!detail.release) presses.push(detail.action);
+});
 setInterval(() => {
   const el = document.activeElement;
   const video = document.querySelector('video');
   const sample = {
     ready: document.documentElement.dataset.tvReady,
+    presses: presses.slice(-8),
     digits: document.querySelector('[data-tv-digits] output')?.getAttribute('aria-label'),
     foreground: !document.hidden,
     focus: (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0, 50),
@@ -94,6 +99,14 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await adb('shell', 'input', 'text', '10.0.2.2:' + server.address().port);
   await key(66);
   await until('TV keypad', () => sample.ready && sample.focus === '1');
+  // The WebView can paint the keypad before the native spinner is gone.
+  // The activity activates its media session when it starts accepting keys.
+  const deadline = Date.now() + 16000;
+  while (!/package=app\.truongflix\.tv\s+(?:[^\n]+\n\s+){0,4}active=true/.test(
+    await adb('shell', 'dumpsys', 'media_session'))) {
+    assert.ok(Date.now() < deadline, 'TV did not activate its remote input session');
+    await delay(200);
+  }
   // 385274 on the on-screen number grid, with only D-pad and Select.
   const keypad = [
     [22, 22], [20, 20, 21], [19], [19], [20, 20, 21], [19],
