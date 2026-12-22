@@ -116,7 +116,8 @@ try {
     const stroke = getComputedStyle(card, '::before');
     if (stroke.boxShadow === 'none' || Number(stroke.zIndex) <= 10) throw Error('Stroke missing over artwork');
     const rect = card.getBoundingClientRect();
-    if (rect.bottom > window.innerHeight || rect.top < 0) throw Error('Focused artwork outside viewport');
+    // At the last row scrollHeight is integral, even when a fractional card edge rounds down.
+    if (Math.round(rect.bottom) > window.innerHeight || Math.round(rect.top) < 0) throw Error('Focused artwork outside viewport');
     arrow('ArrowDown');
   }
   flushSync(() => root.render(<><TvNavigation />
@@ -343,6 +344,18 @@ try {
   if (!platform || document.activeElement !== platform) throw Error('Settings search did not focus the TV platform');
   flushSync(() => { sendKey('Enter'); });
   if (platform.getAttribute('aria-expanded') !== 'true') throw Error('Remote cannot open the TV choices after search');
+  for (let i = 0; i < 4; i++) flushSync(() => { sendKey('ArrowDown'); });
+  flushSync(() => { sendKey('Enter'); });
+  if (platform.textContent?.trim() !== 'Roku') throw Error('Remote cannot select Roku');
+  const focusText = () => document.activeElement?.textContent?.trim();
+  flushSync(() => { sendKey('ArrowDown'); });
+  if (focusText() === 'Copy link') flushSync(() => { sendKey('ArrowLeft'); });
+  if (focusText() !== 'Download ZIP') throw Error('Skipped the Roku download: ' + focusText());
+  flushSync(() => { sendKey('ArrowDown'); });
+  if (focusText() !== 'Setup guide') throw Error('Skipped the Roku setup guide: ' + focusText());
+  flushSync(() => { sendKey('ArrowUp'); });
+  flushSync(() => { sendKey('ArrowUp'); });
+  if (document.activeElement !== platform) throw Error('Cannot get back to the selected TV platform');
   output.textContent = 'Passed';
 } catch (error) {
   output.textContent = String(error);

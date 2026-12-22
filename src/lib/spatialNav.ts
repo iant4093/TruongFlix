@@ -5,6 +5,7 @@
  *
  * Markup hooks:
  * - `data-nav-row`      a carousel/row; receives a cancelable `spatialnav:edge` event at its ends.
+ * - `data-nav-column` prefer the next row of controls in this column before leaving it vertically.
  * - `data-nav-fixed`    fixed chrome (the navbar); measured in viewport space, never scrolled to.
  * - `data-nav-hero`     top-of-page preview; reveal the artwork together with its controls.
  * - `data-nav-skip`     never a target (toasts, hidden chevrons).
@@ -434,7 +435,10 @@ export function moveFocus(dir: Direction, from: HTMLElement | null = document.ac
     const content = candidates.filter(c => !c.item.closest('[data-nav-fixed]'));
     if (dir !== 'up' || content.some(c => isInDirection(origin, c.box, dir))) candidates = content;
   }
-  let target = pickNearest(origin, candidates, dir, anchor, !!row || !!grid || !!tile || !!from.closest('[data-music-library]'));
+  // Short labels and right-aligned controls can put the next row outside the directional cone.
+  const panel = horizontal(dir) ? null : from.closest('[data-nav-column]');
+  const nextRow = panel && pickNearest(origin, candidates.filter(c => panel.contains(c.item)), dir, anchor, true);
+  let target = nextRow ?? pickNearest(origin, candidates, dir, anchor, !!row || !!grid || !!tile || !!from.closest('[data-music-library]'));
   if (mini && dir === 'down' && (!target || target.closest('[data-browser-bar]')) && !from.closest('[data-browser-bar]'))
     return miniMove(mini, from, dir);
   // Native selects and number inputs use Up/Down for their values. A lone

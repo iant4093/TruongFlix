@@ -122,6 +122,7 @@ export default function SettingsDialog() {
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.18 }}
+              data-nav-column=""
               className="settings-compact max-w-3xl px-10 pb-12 pt-8"
             >
               {query.trim() ? <div>
