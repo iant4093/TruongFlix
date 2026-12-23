@@ -26,7 +26,8 @@ function networks(binding) {
 // A UDP socket bound to a single unicast address can miss LAN broadcasts.
 // Listen once, then reply only to private peers on a subnet served by HTTP.
 export async function startDiscovery(binding, info, signal) {
-  if (binding !== '0.0.0.0' && binding !== '::' && !privateAddress(binding)) return;
+  const wildcard = binding === '0.0.0.0' || binding === '::';
+  if (!wildcard && !privateAddress(binding)) return;
   let socket;
   function unavailable() {
     if (signal.aborted) return;
@@ -34,9 +35,11 @@ export async function startDiscovery(binding, info, signal) {
     console.warn('LAN discovery unavailable. Connect using the server address.');
   }
   try {
-    let allowed = networks(binding);
-    if (!allowed.length) return;
-    let checked = Date.now();
+    // A wildcard server can start before Wi-Fi. Recheck interfaces on
+    // discovery requests so a later connection needs no restart or timer.
+    let allowed = wildcard ? [] : networks(binding);
+    if (!wildcard && !allowed.length) return;
+    let checked = wildcard ? 0 : Date.now();
     const response = Buffer.from(JSON.stringify(info));
     const counts = new Map();
     let until = 0;
@@ -52,7 +55,7 @@ export async function startDiscovery(binding, info, signal) {
       }
       const count = counts.get(peer.address) ?? 0;
       if (total >= 64 || count >= 3) return;
-      if (now - checked > 30000) {
+      if (now - checked >= 2000) {
         checked = now;
         try {
           allowed = networks(binding);

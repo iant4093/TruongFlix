@@ -103,7 +103,11 @@ fn local_peer(peer: IpAddr, nets: &[if_addrs::Ifv4Addr]) -> bool {
     (ip.is_private() || ip.is_link_local())
         && nets.iter().any(|n| {
             let mask = u32::from(n.netmask);
-            mask != 0 && u32::from(ip) & mask == u32::from(n.ip) & mask
+            let hosts = !mask;
+            let host = u32::from(ip) & hosts;
+            mask != 0
+                && u32::from(ip) & mask == u32::from(n.ip) & mask
+                && (hosts <= 1 || (host != 0 && host != hosts))
         })
 }
 
@@ -112,15 +116,16 @@ pub(crate) async fn advertise() -> std::io::Result<tauri::async_runtime::JoinHan
     Ok(tauri::async_runtime::spawn(async move {
         let mut peers = HashMap::new();
         let mut buf = [0; 64];
-        let mut nets = interfaces();
-        let mut checked = Instant::now();
+        let mut nets = Vec::new();
+        let mut refresh = Instant::now();
         while let Ok((len, from)) = socket.recv_from(&mut buf).await {
             if &buf[..len] != QUERY || from.port() == 0 {
                 continue;
             }
-            if checked.elapsed() > Duration::from_secs(15) {
+            // Refresh on demand after a network change, including startup before Wi-Fi.
+            if Instant::now() >= refresh {
                 nets = interfaces();
-                checked = Instant::now();
+                refresh = Instant::now() + Duration::from_secs(2);
             }
             if !local_peer(from.ip(), &nets) {
                 continue;
@@ -227,6 +232,8 @@ mod tests {
         }];
         for (ip, allowed) in [
             ("192.168.1.10", true),
+            ("192.168.1.0", false),
+            ("192.168.1.255", false),
             ("192.168.10.5", false),
             ("8.8.8.8", false),
             ("127.0.0.1", false),

@@ -303,7 +303,8 @@ test('LAN discovery answers exact probes only on private HTTP subnets, throttles
     public: [entry('203.0.113.42')],
     local: [{ ...entry('192.168.9.1'), internal: true }],
   };
-  t.mock.method(os, 'networkInterfaces', () => interfaces);
+  let connected = true;
+  t.mock.method(os, 'networkInterfaces', () => (connected ? interfaces : {}));
   let binding = '127.0.0.1';
   const original = Server.prototype.address;
   t.mock.method(Server.prototype, 'address', function () {
@@ -374,6 +375,21 @@ test('LAN discovery answers exact probes only on private HTTP subnets, throttles
   assert.equal(replies.at(-1).address, '10.8.3.17');
   await server.restart({ discovery: false });
   assert.throws(() => sockets[1].address(), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' });
+
+  // A headless host may start before its network is available. Joining
+  // Wi-Fi should make it discoverable without restarting the server.
+  binding = '0.0.0.0';
+  connected = false;
+  await server.restart();
+  assert.equal(sockets.length, 3);
+  probe('192.168.6.2');
+  assert.equal(replies.length, 67);
+  connected = true;
+  now += 3000;
+  probe('10.9.1.3');
+  probe('192.168.6.2');
+  assert.equal(replies.length, 68);
+  assert.equal(replies.at(-1).address, '192.168.6.2');
 });
 
 function pairingClient(server) {
