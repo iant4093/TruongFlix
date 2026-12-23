@@ -6,6 +6,8 @@ sub init()
     m.name = m.top.findNode("title")
     m.meta = m.top.findNode("meta")
     m.track = m.top.findNode("track")
+    m.resume = m.top.findNode("resume")
+    m.listed = m.top.findNode("listed")
     m.elapsed = m.top.findNode("elapsed")
 end sub
 
@@ -25,6 +27,8 @@ sub paint()
     m.fallback.width = width-18
     m.fallback.height = height-10
     m.fallback.text = item.title
+    m.listed.translation = [width-41,2]
+    m.listed.visible = item.listed = true and item.resume <> true
     m.name.visible = not item.portrait
     m.meta.visible = not item.portrait
     m.name.text = item.title
@@ -36,6 +40,7 @@ sub paint()
     m.art.loadWidth = width
     m.art.loadHeight = height
     if m.art.uri <> item.uri then m.art.uri = item.uri
+    m.resume.visible = item.resume = true and not item.portrait
     m.track.visible = item.progress > 0
     m.track.translation = [0,height-5]
     m.track.width = width

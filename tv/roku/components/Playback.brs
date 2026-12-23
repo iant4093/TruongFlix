@@ -59,7 +59,13 @@ sub beginVideo(data as object)
     m.player.visible = true
     m.top.setFocus(true)
     m.player.control = "play"
-    m.top.findNode("playing").text = data.title
+    title = data.title
+    if data.subtitle <> invalid and data.subtitle <> ""
+        ' Standalone labels already include the show. Desktop sends the episode line.
+        if left(data.subtitle,len(title)+3) = title + " · " then title = data.subtitle else title += " · " + data.subtitle
+    end if
+    m.top.findNode("playing").text = title
+    m.options.focusBitmapUri = "pkg:/images/row-focus.9.png"
     showControls()
     m.timer.control = "start"
     checkQueue(true)
@@ -169,6 +175,7 @@ sub finishVideo(action as string)
     m.timer.control = "stop"
     m.hide.control = "stop"
     m.settings.visible = false
+    m.options.focusBitmapUri = m.optionsDefaultFocus
     m.top.findNode("syncHint").visible = false
     m.playbar.visible = false
     sampleTime()

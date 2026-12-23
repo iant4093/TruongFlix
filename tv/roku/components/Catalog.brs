@@ -77,7 +77,7 @@ sub setupLibraryTabs()
     if m.discovery then positions = [71,174,291,434,553,716,824,984,1088,1237]
     for i = 0 to m.tabs.getChildCount()-1
         tabNode = m.tabs.getChild(i)
-        tabNode.translation = [positions[i],93]
+        tabNode.translation = [positions[i],77]
         tabNode.width = positions[i+1]-positions[i]
     end for
 end sub
@@ -171,7 +171,7 @@ sub showPage()
         if m.library.layout = "List" then node.shortDescriptionLine1 = caption(item)
         ratio = item.progress
         if ratio = invalid or ratio < 0 or ratio > 1 then ratio = 0
-        node.addFields({progressWidth: int((m.tileWidth-8) * ratio), tileWidth:m.tileWidth, tileHeight:m.tileHeight})
+        node.addFields({progressWidth: int((m.tileWidth-8) * ratio), tileWidth:m.tileWidth, tileHeight:m.tileHeight, listed:item.myList = true})
     end for
     m.grid.content = content
     if m.titles.count() > 0 then m.grid.jumpToItem = m.index - m.page
@@ -191,7 +191,7 @@ sub focusTabs(active as boolean)
         node.color = "0xaaaaaaff"
         if i = m.tab
             node.color = "0xffffffff"
-            m.underline.translation = [node.translation[0], 137]
+            m.underline.translation = [node.translation[0], 119]
             m.underline.width = node.width - 30
         end if
     end for

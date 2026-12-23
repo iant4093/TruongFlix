@@ -1,6 +1,7 @@
 ' Management uses a separate, short-lived PIN grant. Never reuse a playback
 ' unlock here, or persist viewer drafts, PINs or management keys.
 sub clearManagement()
+    clearServerSettings()
     m.adminKey = ""
     m.managing = false
     m.managed = []
@@ -51,6 +52,7 @@ sub manageRequest(route as string)
 end sub
 
 sub manageHome()
+    clearServerSettings()
     m.viewerDraft = invalid
     m.deviceRows = []
     labels = []
@@ -60,8 +62,11 @@ sub manageHome()
     if m.canAdd then labels.push("Add profile")
     labels.push("Signed-in devices")
     if m.admin.standalone = true then labels.push("Scan library")
+    m.settingsRow = labels.count()
+    labels.push("Server settings")
     labels.push("Done")
     rows("Manage profiles",labels,"manage")
+    m.status.text = ""
 end sub
 
 sub manageReply(route as string, data as dynamic)
@@ -226,7 +231,9 @@ sub editField(i as integer)
 end sub
 
 sub manageChoice(i as integer)
-    if m.stage = "editViewer"
+    if m.stage = "serverSettings"
+        changeSetting(i)
+    else if m.stage = "editViewer"
         editField(i)
     else if m.stage = "devices"
         if m.deviceRows[i].current then return
@@ -240,6 +247,8 @@ sub manageChoice(i as integer)
         end if
     else if i < m.managed.count()
         beginEdit(m.managed[i])
+    else if i = m.settingsRow
+        serverSettingsRequest()
     else
         i -= m.managed.count()
         if m.canAdd
@@ -265,6 +274,17 @@ sub finishManagement()
 end sub
 
 function profileKey(key as string) as boolean
+    if m.stage = "serverSettings"
+        if key = "back"
+            settingsBack()
+        else if key = "left" or key = "right"
+            i = m.list.itemFocused
+            if i > 0 and i < m.preferenceRows.count() then changeSetting(i, key = "left")
+        else
+            return false
+        end if
+        return true
+    end if
     if m.stage = "buttonTest"
         if key = "back"
             viewers()

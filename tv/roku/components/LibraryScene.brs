@@ -3,6 +3,7 @@ sub init()
     m.top.backgroundColor = "0x141414ff"
     m.heading = m.top.findNode("heading")
     m.list = m.top.findNode("choices")
+    m.defaultFocus = m.list.focusBitmapUri
     m.grid = m.top.findNode("posters")
     m.tabs = m.top.findNode("tabs")
     m.viewer = m.top.findNode("viewer")
@@ -104,12 +105,14 @@ sub rows(title as string, labels as object, stage as string)
     m.heading.visible = true
     m.heading.text = title
     m.details.visible = stage = "title" or stage = "surprise" or (stage = "panel" and m.menuHeader = true)
+    m.list.focusBitmapUri = m.defaultFocus
     if m.details.visible
         m.heading.translation = [405,121]
         m.heading.width = 790
         m.list.translation = [405,346]
         m.list.itemSize = [780,54]
         m.list.numRows = 5
+        detailLayout(stage)
     else
         m.heading.translation = [72,132]
         m.heading.width = 1100
@@ -119,8 +122,10 @@ sub rows(title as string, labels as object, stage as string)
     end if
     list = createObject("roSGNode", "ContentNode")
     for each label in labels
+        index = list.getChildCount()
         node = list.createChild("ContentNode")
         node.title = label
+        if stage = "title" then listIcon(node, detailIcon(m.actions[index]))
     end for
     m.list.content = list
     m.list.jumpToItem = 0
@@ -136,6 +141,10 @@ sub keyboard(title as string, action as string)
     if action = "host" or action = "newHost" then dialog.keyboard.textEditBox.maxTextLength = 300
     if action = "host" then dialog.text = m.host
     if action = "search" then dialog.text = m.search
+    if action = "serverName"
+        dialog.keyboard.textEditBox.maxTextLength = 64
+        dialog.text = m.serverDraft.name
+    end if
     dialog.keyboard.textEditBox.secureMode = action = "code" or action = "pin" or action = "adminPin" or action = "viewerPin"
     dialog.observeField("buttonSelected", "entered")
     m.top.dialog = dialog
@@ -149,6 +158,8 @@ sub entered()
     if selected <> 0 then return
     if m.input = "host" or m.input = "newHost"
         connectAddress(value)
+    else if m.input = "serverName"
+        editServerName(value)
     else if m.input = "adminPin" or m.input = "viewerPin" or m.input = "profileName"
         editorInput(value)
     else if m.input = "room"
@@ -219,7 +230,7 @@ sub choose()
         else
             joinFromLibrary(m.rooms[i-2].code)
         end if
-    else if m.stage = "manage" or m.stage = "editViewer" or m.stage = "devices" or m.stage = "revoke"
+    else if m.stage = "manage" or m.stage = "editViewer" or m.stage = "devices" or m.stage = "revoke" or m.stage = "serverSettings"
         manageChoice(i)
     else if m.stage = "activity" or m.stage = "stopStream"
         activityChoice(i)
@@ -321,6 +332,9 @@ sub received()
         m.cancelled = false
         m.quickPlay = false
         m.status.text = ""
+        if route = "admin/settings"
+            if r.status = 401 or r.status = 403 then finishManagement() else settingsBack()
+        end if
         if m.managing and (route = "unlock" or left(route,9) = "profiles/") then finishManagement()
         if route = "login" and r.ok
             m.token = data.token
@@ -372,6 +386,8 @@ sub received()
         else if r.status = 429
             if route = "profiles" and m.stage = "home" then retryServer()
             m.status.text = "Please wait a moment and try again."
+        else if route = "admin/settings"
+            serverSettingsFailed(r)
         else if left(route,6) = "admin/"
             m.status.text = "Server activity unavailable. Check the server and your profile permissions."
         else if left(route,9) = "profiles/"
@@ -407,6 +423,8 @@ sub received()
         m.receive = m.saved[0].receive
         m.profiles = data
         viewers()
+    else if route = "admin/settings"
+        serverSettingsReply(data)
     else if route = "admin/status"
         m.activity = data
         showActivity()
@@ -477,6 +495,8 @@ function onKeyEvent(key as string, press as boolean) as boolean
         return true
     end if
     if m.task <> invalid
+        ' A confirmed save may already have reached the host.
+        if m.task.route = "admin/settings" and m.stage = "serverSettings" then return true
         if key = "back" and m.task.route <> "server" and m.closing = ""
             m.cancelled = true
             m.status.text = "Returning…"

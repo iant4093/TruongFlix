@@ -5,6 +5,7 @@
   <script type="text/brightscript" uri="pkg:/components/Servers.brs" />
   <script type="text/brightscript" uri="pkg:/components/Pairing.brs" />
   <script type="text/brightscript" uri="pkg:/components/Profiles.brs" />
+  <script type="text/brightscript" uri="pkg:/components/ServerSettings.brs" />
   <script type="text/brightscript" uri="pkg:/components/Admin.brs" />
   <script type="text/brightscript" uri="pkg:/components/Receiver.brs" />
   <script type="text/brightscript" uri="pkg:/components/OtherPlayers.brs" />
@@ -25,53 +26,84 @@
   <script type="text/brightscript" uri="pkg:/components/VideoQueue.brs" />
   <script type="text/brightscript" uri="pkg:/components/SourceCheck.brs" />
   <children>
-    <Poster translation="[65,28]" width="144" height="53" uri="pkg:/images/wordmark.png" loadDisplayMode="scaleToFit" />
+    <Poster translation="[65,22]" width="144" height="53" uri="pkg:/images/wordmark.png" loadDisplayMode="scaleToFit" />
     <Label id="update" translation="[319,36]" width="876" height="52" color="0xd5d5d5ff" horizAlign="right" font="font:SmallSystemFont" />
-    <Label id="viewer" translation="[944,36]" width="266" height="52" horizAlign="right" font="font:MediumBoldSystemFont" />
+    <Label id="viewer" translation="[944,28]" width="266" height="52" horizAlign="right" font="font:MediumBoldSystemFont" />
     <Group id="tabs" visible="false">
-      <Label translation="[71,93]" width="130" height="42" text="Home" />
-      <Label translation="[210,93]" width="113" height="42" text="Movies" />
-      <Label translation="[333,93]" width="149" height="42" text="TV shows" />
-      <Label translation="[495,93]" width="128" height="42" text="All titles" />
-      <Label translation="[630,93]" width="166" height="42" text="Collections" />
-      <Label translation="[806,93]" width="112" height="42" text="Search" />
-      <Label translation="[932,93]" width="166" height="42" text="Surprise me" />
-      <Label id="musicTab" translation="[1110,93]" width="99" height="42" text="Music" />
-      <Label id="discoverTab" translation="[1086,93]" width="140" height="42" text="Discover" visible="false"/>
+      <Label translation="[71,77]" width="130" height="42" text="Home" />
+      <Label translation="[210,77]" width="113" height="42" text="Movies" />
+      <Label translation="[333,77]" width="149" height="42" text="TV shows" />
+      <Label translation="[495,77]" width="128" height="42" text="All titles" />
+      <Label translation="[630,77]" width="166" height="42" text="Collections" />
+      <Label translation="[806,77]" width="112" height="42" text="Search" />
+      <Label translation="[932,77]" width="166" height="42" text="Surprise me" />
+      <Label id="musicTab" translation="[1110,77]" width="99" height="42" text="Music" />
+      <Label id="discoverTab" translation="[1086,77]" width="140" height="42" text="Discover" visible="false"/>
     </Group>
     <Rectangle id="underline" width="106" height="4" color="0xe50914ff" visible="false"/>
     <Group id="homeView" visible="false">
-      <Group id="hero" translation="[70,151]" visible="false">
-        <Rectangle width="1140" height="216" color="0x202020ff"/>
-        <Poster id="heroImage" translation="[478,0]" width="662" height="216" loadWidth="662" loadHeight="216" loadDisplayMode="scaleToZoom"/>
-        <Group id="shade" translation="[478,0]"/>
-        <Label id="heroKind" translation="[26,10]" width="620" height="32" font="font:SmallBoldSystemFont" color="0xf47779ff"/>
-        <Label id="heroName" translation="[26,44]" width="680" height="53" font="font:LargeBoldSystemFont"/>
-        <Label id="heroMeta" translation="[26,98]" width="630" height="36" font="font:SmallSystemFont" color="0xe0e0e0ff"/>
-        <Group translation="[26,148]">
-          <Rectangle id="playFill" width="154" height="49" color="0xffffffff"/>
-          <Label id="playText" width="154" height="49" vertAlign="center" horizAlign="center" text="Play" color="0x141414ff" font="font:SmallBoldSystemFont"/>
-          <Rectangle id="infoFill" translation="[169,0]" width="168" height="49" color="0x454545ff"/>
-          <Label id="infoText" translation="[169,0]" width="168" height="49" vertAlign="center" horizAlign="center" text="More info" font="font:SmallBoldSystemFont"/>
+      <Group id="hero" translation="[0,130]" visible="false">
+        <Poster id="heroImage" translation="[320,0]" width="960" height="276" loadWidth="960" loadHeight="276" loadDisplayMode="scaleToZoom"/>
+        <Poster translation="[320,0]" width="960" height="276" uri="pkg:/images/hero-shade.png" loadDisplayMode="scaleToFit"/>
+        <Rectangle translation="[72,12]" width="4" height="22" color="0xe50914ff"/>
+        <Label id="heroKind" translation="[86,10]" width="652" height="34" font="font:SmallBoldSystemFont" />
+        <Label id="heroName" translation="[72,42]" width="660" height="52" font="font:LargeBoldSystemFont"/>
+        <Label id="heroMeta" translation="[72,94]" width="658" height="32" font="font:SmallSystemFont" color="0xf0f0f0ff"/>
+        <Label id="heroSummary" translation="[72,128]" width="620" height="62" maxLines="2" wrap="true" vertAlign="top" font="font:SmallSystemFont" color="0xe8e8e8ff"/>
+        <Group id="heroActions" translation="[66,196]">
+          <Poster id="playFill" width="186" height="60" />
+          <Poster id="playIcon" translation="[24,16]" width="28" height="28"/>
+          <Label id="playText" translation="[56,0]" width="106" height="60" vertAlign="center" horizAlign="center" text="Play" font="font:SmallBoldSystemFont"/>
+          <Poster id="infoFill" translation="[194,0]" width="186" height="60" />
+          <Poster id="infoIcon" translation="[218,16]" width="28" height="28"/>
+          <Label id="infoText" translation="[252,0]" width="110" height="60" vertAlign="center" horizAlign="center" text="More Info" font="font:SmallBoldSystemFont"/>
+          <Group id="heroList" translation="[388,0]">
+            <Poster id="listFill" width="60" height="60"/>
+            <Poster id="listIcon" translation="[16,16]" width="28" height="28"/>
+          </Group>
         </Group>
+        <Label id="heroIndex" translation="[982,209]" width="220" height="42" font="font:SmallBoldSystemFont" horizAlign="right"/>
       </Group>
       <Group id="shelfOne" translation="[70,155]" visible="false">
         <Label id="shelfName1" width="1050" height="39" font="font:MediumBoldSystemFont"/>
       </Group>
-      <Group id="shelfTwo" translation="[70,391]" visible="false">
+      <Group id="shelfTwo" translation="[70,410]" visible="false">
         <Label id="shelfName2" width="1050" height="39" font="font:MediumBoldSystemFont"/>
       </Group>
     </Group>
     <MarkupGrid id="posters" translation="[68,161]" numColumns="7" numRows="2" itemComponentName="PosterCard" vertFocusAnimationStyle="floatingFocus"
                 itemSize="[152,222]" itemSpacing="[13,14]" drawFocusFeedback="false" visible="false" />
     <Group id="detail" visible="false">
-      <Poster id="panorama" translation="[510,82]" width="770" height="546" loadWidth="770" loadHeight="546" loadDisplayMode="scaleToZoom" opacity="0.12"/>
-      <Label id="eyebrow" translation="[405,90]" width="790" height="32" font="font:SmallBoldSystemFont" color="0xf47779ff" />
-      <Rectangle translation="[70,145]" width="288" height="432" color="0x242424ff" />
-      <Label id="fallback" vertAlign="center" translation="[98,203]" width="232" height="300" maxLines="6" wrap="true" horizAlign="center" font="font:LargeBoldSystemFont" />
-      <Poster id="artwork" translation="[70,145]" width="288" height="432" loadWidth="288" loadHeight="432" loadDisplayMode="scaleToZoom"/>
-      <Label id="meta" translation="[405,181]" width="790" height="38" color="0xc4c4c4ff" font="font:SmallBoldSystemFont" />
-      <Label id="summary" translation="[405,224]" width="790" height="112" wrap="true" maxLines="3" vertAlign="top" font="font:MediumSystemFont" />
+      <Poster id="panorama" translation="[320,84]" width="960" height="276" loadWidth="960" loadHeight="276" loadDisplayMode="scaleToZoom" opacity="0.46"/>
+      <Poster uri="pkg:/images/hero-shade.png" translation="[320,84]" width="960" height="276"/>
+      <Group id="titlePanel">
+        <Label id="eyebrow" translation="[405,93]" width="790" height="32" font="font:SmallBoldSystemFont" color="0xddddddff" />
+        <Rectangle translation="[70,145]" width="288" height="432" color="0x242424ff" />
+        <Label id="fallback" vertAlign="center" translation="[98,203]" width="232" height="300" maxLines="6" wrap="true" horizAlign="center" font="font:LargeBoldSystemFont" />
+        <Poster id="artwork" translation="[70,145]" width="288" height="432" loadWidth="288" loadHeight="432" loadDisplayMode="scaleToZoom"/>
+        <Group id="titleProgress" translation="[70,571]" visible="false">
+          <Rectangle width="288" height="6" color="0x646464ff"/>
+          <Rectangle id="titleElapsed" width="0" height="6" color="0xe50914ff"/>
+        </Group>
+        <Label id="titleHint" translation="[70,591]" width="288" height="39" font="font:SmallSystemFont" color="0xcdcdcdff"/>
+        <Label id="meta" translation="[405,181]" width="790" height="38" color="0xc4c4c4ff" font="font:SmallBoldSystemFont" />
+        <Label id="summary" translation="[405,224]" width="790" height="112" wrap="true" maxLines="3" vertAlign="top" font="font:MediumSystemFont" />
+      </Group>
+      <Group id="episodePanel" visible="false">
+        <Label id="episodeSeries" translation="[533,101]" width="654" height="38" font="font:SmallBoldSystemFont" color="0xcdcdcdff"/>
+        <Label id="episodeHeading" translation="[533,141]" width="654" height="88" wrap="true" maxLines="2" vertAlign="top" font="font:LargeBoldSystemFont"/>
+        <Group translation="[70,143]">
+          <Rectangle width="408" height="230" color="0x242424ff"/>
+          <Poster translation="[183,94]" width="42" height="42" opacity="0.6" uri="pkg:/images/play.png"/>
+          <Poster id="episodeStill" width="408" height="230" loadWidth="408" loadHeight="230" loadDisplayMode="scaleToZoom"/>
+          <Group id="episodeProgress" translation="[0,224]" visible="false">
+            <Rectangle width="408" height="6" color="0x646464ff"/>
+            <Rectangle id="episodeElapsed" width="0" height="6" color="0xe50914ff"/>
+          </Group>
+          <Label id="episodeMeta" translation="[0,248]" width="410" height="36" font="font:SmallBoldSystemFont"/>
+          <Label id="episodeSummary" translation="[0,297]" width="410" height="183" maxLines="6" wrap="true" vertAlign="top" color="0xd5d5d5ff" font="font:SmallSystemFont"/>
+        </Group>
+      </Group>
     </Group>
     <Label id="heading" translation="[72,132]" width="1100" height="56" font="font:LargeBoldSystemFont" />
     <LabelList id="choices" vertFocusAnimationStyle="floatingFocus" translation="[72,210]" itemSize="[1100,61]" numRows="6" />
@@ -116,14 +148,18 @@
     </Group>
     <Timer id="previewDelay" duration="0.18" repeat="false"/>
     <Timer id="previewHide" duration="2.0" repeat="false"/>
-    <Group id="playbar" visible="false" translation="[0,535]">
-      <Rectangle width="1280" height="185" color="0x080808e0"/>
-      <Label id="playing" translation="[68,16]" width="822" height="46" font="font:MediumBoldSystemFont" />
-      <Label id="time" translation="[900,16]" width="312" height="46" horizAlign="right" />
-      <Rectangle translation="[68,78]" width="1144" height="6" color="0x666666ff"/>
-      <Rectangle id="bar" translation="[68,78]" width="0" height="6" color="0xe50914ff"/>
-      <Label id="toggle" translation="[68,102]" width="250" height="42" font="font:MediumBoldSystemFont" />
-      <Label translation="[342,102]" width="870" height="42" horizAlign="right" text="Left / Right   Seek 10s      ·      Down   Playback options" font="font:SmallSystemFont"/>
+    <Group id="playbar" visible="false" translation="[0,510]">
+      <Poster width="1280" height="210" uri="pkg:/images/watch-shade.png" />
+      <Label id="playing" translation="[68,44]" width="822" height="46" font="font:MediumBoldSystemFont" />
+      <Label id="time" translation="[900,44]" width="312" height="46" horizAlign="right" />
+      <Rectangle translation="[68,103]" width="1144" height="6" color="0xffffff60"/>
+      <Rectangle id="bar" translation="[68,103]" width="0" height="6" color="0xe50914ff"/>
+      <Poster id="playhead" translation="[59,97]" width="18" height="18" uri="pkg:/images/playhead.png" visible="false"/>
+      <Poster id="toggleIcon" translation="[68,135]" width="28" height="28"/>
+      <Label id="toggle" translation="[111,128]" width="250" height="42" vertAlign="center" font="font:MediumBoldSystemFont" />
+      <Label translation="[360,128]" width="566" height="42" horizAlign="right" vertAlign="center" text="Left / Right    Seek 10s" font="font:SmallSystemFont"/>
+      <Poster translation="[972,135]" width="28" height="28" uri="pkg:/images/settings.png"/>
+      <Label translation="[1012,128]" width="200" height="42" vertAlign="center" horizAlign="right" text="Down for options" font="font:SmallSystemFont"/>
     </Group>
     <Group id="prompt" visible="false" translation="[678,396]">
       <Rectangle width="534" height="114" color="0x141414f2"/>

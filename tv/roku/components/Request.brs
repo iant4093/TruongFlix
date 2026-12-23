@@ -95,7 +95,7 @@ sub runRequest()
         event = wait(timeout, port)
         if type(event) = "roUrlEvent"
             status = event.getResponseCode()
-            if (route = "tv" or left(route,9) = "profiles/") and status >= 400 and left(event.getString(),1) = "{"
+            if (route = "tv" or route = "admin/settings" or left(route,9) = "profiles/") and status >= 400 and left(event.getString(),1) = "{"
                 why = parseJson(event.getString())
                 if why <> invalid and getInterface(why.error,"ifString") <> invalid then message = left(why.error,160)
             end if

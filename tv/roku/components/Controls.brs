@@ -2,8 +2,17 @@ sub initControls()
     initPlaybackTools()
     m.settings = m.top.findNode("settings")
     m.options = m.top.findNode("options")
+    m.optionsDefaultFocus = m.options.focusBitmapUri
     m.playbar = m.top.findNode("playbar")
     m.toggle = m.top.findNode("toggle")
+    m.toggleIcon = m.top.findNode("toggleIcon")
+    m.playhead = m.top.findNode("playhead")
+    m.videoIcons = {
+        close:"back", videoQueue:"queue", settings:"settings", next:"next"
+        languages:"subtitles", styles:"subtitles", timing:"quality", autoplay:"play", intro:"next"
+        room:"people", markers:"bookmark", devices:"devices", keep:"plus", information:"info"
+        tracks:"back", chapters:"bookmark", speed:"speed", timers:"timer", quality:"quality"
+    }
     m.time = m.top.findNode("time")
     m.bar = m.top.findNode("bar")
     m.hide = m.top.findNode("hide")
@@ -33,22 +42,31 @@ sub positionChanged()
     if not m.playbar.visible or not m.player.visible then return
     m.time.text = clockText(nowPlaying.time)
     m.bar.width = 0
+    m.playhead.visible = nowPlaying.duration > 0
     if nowPlaying.duration > 0
         m.time.text += " / " + clockText(nowPlaying.duration)
-        m.bar.width = int(1144 * nowPlaying.time / nowPlaying.duration)
+        amount = int(1144 * nowPlaying.time / nowPlaying.duration)
+        if amount < 0 then amount = 0
+        if amount > 1144 then amount = 1144
+        m.bar.width = amount
+        m.playhead.translation = [59 + amount,97]
     end if
 end sub
 
 sub showControls()
     if m.settings.visible then return
     m.playbar.visible = true
+    m.toggleIcon.visible = true
     m.hide.control = "stop"
     if m.player.state = "playing"
-        m.toggle.text = "OK   Pause"
+        m.toggleIcon.uri = "pkg:/images/pause.png"
+        m.toggle.text = "OK to pause"
         m.hide.control = "start"
     else if m.player.state = "paused"
-        m.toggle.text = "OK   Play"
+        m.toggleIcon.uri = "pkg:/images/play.png"
+        m.toggle.text = "OK to play"
     else
+        m.toggleIcon.visible = false
         m.toggle.text = "Loading…"
     end if
     positionChanged()
@@ -123,9 +141,16 @@ sub addOption(text as string, action as object, selected = false as boolean)
     node = m.menu.createChild("ContentNode")
     if selected then text += "    ·    Current"
     node.title = text
-    if action.kind = "chapters"
-        node.hdListItemIconUrl = "pkg:/images/bookmark.png"
-        node.hdListItemIconSelectedUrl = "pkg:/images/bookmark-focus.png"
+    if m.player.visible and (m.optionParent = "" or m.optionsHeading.text = "Playback settings")
+        icon = m.videoIcons[action.kind]
+        if action.kind = "seek"
+            if action.time = 0 then icon = "restart" else icon = "next"
+        else if action.kind = "change"
+            icon = "play"
+            if action.value.aid <> invalid then icon = "audio"
+            if action.value.sid <> invalid then icon = "subtitles"
+        end if
+        if icon <> invalid then listIcon(node, icon)
     end if
     m.actions.push(action)
 end sub
@@ -167,10 +192,10 @@ sub openOptions()
     m.menu = createObject("roSGNode", "ContentNode")
     m.actions = []
     addOption("Return to video", {kind: "close"})
-    if hasPlaybackSettings() then addOption("Settings", {kind:"settings"})
     if m.library.menus = true and not m.roomGuest and m.active.alternate = invalid
         addOption("Queue    ·    "+m.videoCount.toStr(),{kind:"videoQueue"})
     end if
+    if hasPlaybackSettings() then addOption("Settings", {kind:"settings"})
     if m.stream.next <> invalid and not m.roomGuest then addOption("Next    " + m.stream.next.label, {kind: "next"})
     for each segment in m.stream.segments
         if segment.start <= m.last and m.last < segment.end

@@ -5,20 +5,98 @@ sub addAction(label as string, action as object)
     m.actions.push(action)
 end sub
 
+' Keep Roku's native LabelList for paging, focus and accessibility. Both
+' foregrounds use the same glyph as desktop against black or white.
+sub listIcon(node as object, icon as string)
+    if icon = "" then return
+    node.hdListItemIconUrl = "pkg:/images/" + icon + ".png"
+    node.hdListItemIconSelectedUrl = "pkg:/images/" + icon + "-focus.png"
+end sub
+
+function detailIcon(action as object) as string
+    kind = action.kind
+    if kind = "episode"
+        if action.ep.watched then return "check"
+        return "play"
+    end if
+    if kind = "play"
+        if action.restart = true then return "restart"
+        return "play"
+    end if
+    if kind = "list"
+        if m.detail.item.myList then return "check"
+        return "plus"
+    end if
+    if kind = "watched"
+        if action.watched then return "eye-off"
+        return "eye"
+    end if
+    if kind = "devices" then return "devices"
+    if kind = "people" then return "people"
+    if kind = "seasons" or kind = "versions" or kind = "related" then return "queue"
+    if kind = "about" then return "info"
+    if kind = "manage" then return "more"
+    if kind = "catalog" then return "plus"
+    return ""
+end function
+
+function episodeLayout() as boolean
+    return m.detailPage = "episodes" or m.detailPage = "episode" or (m.detailPage = "versions" and m.versionParent = "episode")
+end function
+
+sub detailLayout(stage as string)
+    episode = stage = "title" and episodeLayout()
+    m.top.findNode("episodePanel").visible = episode
+    m.top.findNode("titlePanel").visible = not episode
+    m.top.findNode("titleProgress").visible = false
+    m.top.findNode("titleHint").text = ""
+    if stage = "title" then m.list.focusBitmapUri = "pkg:/images/row-focus.9.png"
+    if episode
+        m.heading.visible = false
+        m.list.translation = [533,215]
+        m.list.itemSize = [654,58]
+        m.list.numRows = 7
+        if m.detailPage = "episode"
+            m.list.translation = [533,245]
+            m.list.numRows = 6
+        end if
+    else
+        m.top.findNode("episodeStill").uri = ""
+    end if
+end sub
+
+sub detailProgress(prefix as string, item as object, width as integer)
+    track = m.top.findNode(prefix+"Progress")
+    track.visible = false
+    if item.watched = true or item.progress = invalid or item.progress <= 0 then return
+    amount = int(width * item.progress)
+    if amount > width then amount = width
+    m.top.findNode(prefix+"Elapsed").width = amount
+    track.visible = true
+end sub
+
 sub titleHeader(item as object)
     m.top.findNode("artwork").uri = artwork(item)
     m.top.findNode("panorama").uri = picture(item.backdrop)
     m.top.findNode("fallback").text = item.title
-    m.top.findNode("meta").text = caption(item)
+    ' Move the remaining time under the progress bar so ratings and formats fit.
+    info = {}
+    info.append(item)
+    info.delete("hint")
+    meta = caption(info)
+    hint = ""
+    if item.hint <> invalid then hint = item.hint
+    m.top.findNode("titleHint").text = hint
     m.top.findNode("summary").text = item.overview
+    detailProgress("title", item, 288)
     m.heading.text = item.title
     line = ""
     if item.genres <> invalid and item.genres.count() > 0 then line = item.genres.join("   ·   ")
     if line = "" and item.tagline <> invalid then line = item.tagline
     if item.badges <> invalid and item.badges.count() > 0
-        if line <> "" then line += "     "
-        line += item.badges.join("   ")
+        meta += "   ·   " + item.badges.join("   ")
     end if
+    m.top.findNode("meta").text = meta
     m.top.findNode("eyebrow").text = line
 end sub
 
@@ -27,7 +105,7 @@ sub detailMenu(page as string, cursor = 0 as integer)
     rows(m.detail.item.title, m.labels, "title")
     if cursor < m.actions.count() then m.list.jumpToItem = cursor
     titleHighlight()
-    if m.top.findNode("summary").text = "" and page <> "episodes"
+    if m.top.findNode("summary").text = "" and not episodeLayout() and page <> "related"
         m.list.translation = [405,245]
         m.list.numRows = 7
     end if
@@ -41,9 +119,20 @@ sub showTitle(cursor = 0 as integer)
     if play <> invalid
         label = "Play"
         if play.resume > 0 then label = "Resume"
-        if play.type = "episode" then label += "    " + play.label
+        if play.type = "episode"
+            hint = play.label
+            if m.detail.episodes <> invalid
+                for each ep in m.detail.episodes
+                    if ep.id = play.id
+                        hint = episodeCode(ep)
+                        exit for
+                    end if
+                end for
+            end if
+            label += "    " + hint
+        end if
         addAction(label,{kind:"play", target:play, startAt:play.resume})
-        if play.resume > 0 then addAction("Play from beginning",{kind:"play",target:play,startAt:0})
+        if play.resume > 0 then addAction("Play from beginning",{kind:"play",target:play,startAt:0,restart:true})
     end if
     if m.detail.episodes <> invalid and m.detail.episodes.count() > 0
         addAction("Episodes and seasons", {kind:"seasons"})
@@ -84,48 +173,69 @@ sub showTitle(cursor = 0 as integer)
     detailMenu("main",cursor)
 end sub
 
-sub showSeasons(cursor = 0 as integer)
+function seasonName(number as integer) as string
+    if number = 0 then return "Specials"
+    return "Season " + number.toStr()
+end function
+
+sub showSeasons(cursor = -1 as integer)
     m.labels = []
     m.actions = []
-    seen = {}
+    counts = {}
     for each ep in m.detail.episodes
         id = ep.season.toStr()
-        if not seen.doesExist(id)
-            seen[id] = true
-            label = "Season " + id
-            if ep.season = 0 then label = "Specials"
+        if not counts.doesExist(id) then counts[id] = 0
+        counts[id] += 1
+    end for
+    initial = 0
+    for each ep in m.detail.episodes
+        id = ep.season.toStr()
+        if counts.doesExist(id)
+            label = seasonName(ep.season) + "    ·    " + counts[id].toStr()
+            if counts[id] = 1 then label += " episode" else label += " episodes"
+            counts.delete(id)
             if m.detail.seasonRatings <> invalid and m.detail.seasonRatings.doesExist(id)
                 label += "     ·     IMDb " + m.detail.seasonRatings[id].toStr()
             end if
             addAction(label,{kind:"season",season:ep.season})
         end if
+        if m.detail.play <> invalid and m.detail.play.id = ep.id then initial = m.actions.count()-1
     end for
+    if cursor < 0 then cursor = initial
     detailMenu("seasons",cursor)
 end sub
 
-function episodeName(ep as object) as string
-    text = "S" + ep.season.toStr() + " E" + ep.episode.toStr()
-    if ep.title <> invalid
-        if left(ep.title,len(m.detail.item.title)) = m.detail.item.title then return ep.title
-        text += "    " + ep.title
-    end if
-    return text
+function episodeCode(ep as object) as string
+    return "S" + ep.season.toStr() + ":E" + ep.episode.toStr()
 end function
 
-sub showEpisodes(cursor = 0 as integer)
+function episodeTitle(ep as object) as string
+    if ep.title = invalid or ep.title = "" then return "Episode " + ep.episode.toStr()
+    return ep.title
+end function
+
+function episodeName(ep as object) as string
+    name = episodeTitle(ep)
+    if left(name,len(m.detail.item.title)) = m.detail.item.title then return name
+    return episodeCode(ep) + "    " + name
+end function
+
+sub showEpisodes(cursor = -1 as integer)
     m.labels = []
     m.actions = []
+    initial = 0
     for each ep in m.detail.episodes
         if ep.season = m.season
-            label = episodeName(ep)
-            if ep.watched
-                label += "   ·   Watched"
-            else if ep.progress <> invalid and ep.progress > 0
+            if m.detail.play <> invalid and m.detail.play.id = ep.id then initial = m.actions.count()
+            label = episodeTitle(ep)
+            if label <> "Episode " + ep.episode.toStr() then label = ep.episode.toStr() + ".  " + label
+            if not ep.watched and ep.progress <> invalid and ep.progress > 0
                 label += "   ·   " + int(ep.progress*100).toStr() + "%"
             end if
             addAction(label,{kind:"episode",ep:ep})
         end if
     end for
+    if cursor < 0 then cursor = initial
     detailMenu("episodes",cursor)
 end sub
 
@@ -136,7 +246,7 @@ sub showEpisode()
     target = {type:"episode",id:ep.id,label:episodeName(ep)}
     if ep.progress > 0 and not ep.watched
         addAction("Resume",{kind:"play",target:target})
-        addAction("Play from beginning",{kind:"play",target:target,startAt:0})
+        addAction("Play from beginning",{kind:"play",target:target,startAt:0,restart:true})
     else
         addAction("Play",{kind:"play",target:target,startAt:0})
     end if
@@ -152,7 +262,7 @@ sub showEpisode()
         target.resume = ep.resume
         addAction("Play on another device",{kind:"devices",target:target})
     end if
-    detailMenu("episode")
+    detailMenu("episode",m.episodeAction)
 end sub
 
 sub showVersions(action as object)
@@ -167,7 +277,43 @@ sub showVersions(action as object)
     detailMenu("versions")
 end sub
 
+sub episodePreview(ep as object)
+    item = m.detail.item
+    series = item.title
+    heading = m.top.findNode("episodeHeading")
+    if m.detailPage = "episodes"
+        heading.text = seasonName(ep.season)
+        m.status.text = "OK for episode details    ·    Play to start    ·    Back to seasons"
+    else
+        series += "   ·   " + seasonName(ep.season)
+        heading.text = episodeTitle(ep)
+        if m.detailPage = "versions" then heading.text = "Choose version"
+    end if
+    m.top.findNode("episodeSeries").text = series
+    uri = picture(ep.still)
+    if uri = "" then uri = picture(item.backdrop)
+    if uri = "" then uri = artwork(item)
+    m.top.findNode("episodeStill").uri = uri
+    m.top.findNode("panorama").uri = picture(item.backdrop)
+    detailProgress("episode", ep, 408)
+    meta = episodeCode(ep)
+    if ep.runtime <> invalid and ep.runtime > 0 then meta += "   ·   " + ep.runtime.toStr() + " min"
+    if ep.watched
+        meta += "   ·   Watched"
+    else if m.detailPage <> "episodes" and ep.progress <> invalid and ep.progress > 0
+        meta += "   ·   " + int(ep.progress*100).toStr() + "%"
+    end if
+    m.top.findNode("episodeMeta").text = meta
+    summary = ""
+    if ep.overview <> invalid then summary = ep.overview
+    m.top.findNode("episodeSummary").text = summary
+end sub
+
 sub titleHighlight()
+    if m.stage = "serverSettings" and m.task = invalid
+        serverSettingHint()
+        return
+    end if
     if m.stage = "activity" and m.task = invalid
         activityHighlight()
         return
@@ -180,29 +326,27 @@ sub titleHighlight()
     i = m.list.itemFocused
     if i < 0 or i >= m.actions.count() then return
     action = m.actions[i]
-    titleHeader(m.detail.item)
     m.status.text = "Play to start    ·    Back to return"
-    if m.detailPage = "related" and action.item <> invalid
+    if episodeLayout()
+        if m.detailPage = "episodes" then episodePreview(action.ep) else episodePreview(m.episode)
+        return
+    else if m.detailPage = "related" and action.item <> invalid
         titleHeader(action.item)
         m.status.text = m.related.heading
-    else if m.detailPage = "people" and action.person <> invalid
+        return
+    end if
+    titleHeader(m.detail.item)
+    if m.detailPage = "people" and action.person <> invalid
         person = action.person
+        m.top.findNode("titleProgress").visible = false
+        m.top.findNode("titleHint").text = ""
         if picture(person.photo) <> "" then m.top.findNode("artwork").uri = picture(person.photo)
         m.heading.text = person.name
         if person.role <> invalid then m.top.findNode("meta").text = person.role
         m.top.findNode("summary").text = "Find other titles in your library featuring " + person.name + "."
         m.status.text = "OK to see titles"
-    else if m.detailPage = "episodes" or m.detailPage = "episode"
-        ep = action.ep
-        if m.detailPage = "episode" then ep = m.episode
-        if ep = invalid then return
-        m.heading.text = episodeName(ep)
-        if picture(ep.still) <> "" then m.top.findNode("panorama").uri = picture(ep.still)
-        meta = m.detail.item.title
-        if ep.runtime <> invalid then meta += "   ·   " + ep.runtime.toStr() + " min"
-        if ep.watched then meta += "   ·   Watched"
-        m.top.findNode("meta").text = meta
-        if ep.overview <> invalid and ep.overview <> "" then m.top.findNode("summary").text = ep.overview
+    else if m.detailPage = "seasons"
+        m.status.text = "OK to browse episodes    ·    Back to title"
     end if
 end sub
 
@@ -269,6 +413,7 @@ sub titleChoice(i as integer)
     if i < 0 or i >= m.actions.count() then return
     action = m.actions[i]
     if m.detailPage = "main" then m.titleCursor = i
+    if m.detailPage = "episode" then m.episodeAction = i
     if action.kind = "devices"
         openRemotes(action.target)
     else if action.kind = "catalog"
@@ -291,6 +436,7 @@ sub titleChoice(i as integer)
         showEpisodes()
     else if action.kind = "episode"
         m.episodeCursor = i
+        m.episodeAction = 0
         m.episode = action.ep
         showEpisode()
     else if action.kind = "versions"

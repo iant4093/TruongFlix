@@ -14,6 +14,10 @@ import { startServer } from '../../server/test-host.mjs';
 // and lets the next remote press wait for the UI, including chained requests.
 const screens = {
   discover: 'Search movies and TV shows',
+  firstFeature: '1 / 2',
+  secondFeature: '2 / 2',
+  addFeature: 'Add to My List    ·    Rewind / Fast Forward for more    ·    * Library options',
+  removeFeature: 'Remove from My List    ·    Rewind / Fast Forward for more    ·    * Library options',
   movies: 'Trending',
   trending: 'Odyssey',
   title: 'Rate this title',
@@ -24,6 +28,13 @@ const screens = {
   lyrics: 'Meet me on the hill',
   rooms: 'Refresh rooms',
   profiles: 'Signed-in devices',
+  serverSettings: 'Server name    ·    Default',
+  serverAsk: 'Ask if still watching    ·    4 episodes',
+  serverLock: 'This setting is managed on the host.',
+  serverSaved: 'Server settings saved.',
+  serverConflict: 'Settings changed elsewhere. Reopen Server settings to try again.',
+  serverOld: 'Update the server to manage its settings from this TV.',
+  serverPin: 'Enter the admin PIN again to manage this server.',
   button: 'Button received    ·    right',
   subtitles: 'Select subtitles',
   recent: 'Recently Added',
@@ -47,6 +58,10 @@ const screens = {
   speed: 'Playback speed',
   timer: 'Sleep timer',
   queueBack: 'Back to playback options',
+  oneEpisode: 'Season 1    ·    1 episode',
+  episodes: 'OK for episode details    ·    Play to start    ·    Back to seasons',
+  episodeAction: 'Mark as watched',
+  resumeEpisode: 'Resume    S1:E1',
   skipHint: 'OK to skip    ·    Back to dismiss',
   quality: 'Playback quality',
   sync: 'Audio and subtitle sync',
@@ -216,11 +231,13 @@ for (const [extended, scenario] of [
   [false, 'Roku remote signs in, filters shows, resumes an episode and saves before releasing playback'],
   [true, 'Roku filters and shuffles titles, autoplays, restores the device session and signs out'],
   ['menus', 'Roku searches the catalog, rates a title, follows lyrics and synchronizes a Watch Together room'],
+  ['home', 'Roku cycles featured titles and keeps focus when the viewer adds or removes one from My List'],
   ['servers', 'Roku connects to and switches between servers without sharing credentials'],
   ['pair', 'Roku signs in by phone, cancels on Back and recovers from expired pairing codes'],
   ['quality', 'Roku remembers quality for this TV and keeps subtitle offsets with the active title'],
   ['players', 'Roku receives same-profile commands and hands playback off only after confirmation'],
   ['admin', 'Roku owners inspect and stop a stream, rescan and save or remove skip markers'],
+  ['configuration', 'Roku owners edit server settings with the management PIN and save one complete revision'],
   ['remux', 'Roku resumes and seeks an H.264 MKV remux, then falls back to conversion exactly once'],
 ])
   test(
@@ -283,7 +300,7 @@ for (const [extended, scenario] of [
       if (renderText)
         await writeFile(join(media, 'Aurora.en.forced.srt'), '1\n00:00:00,500 --> 00:00:09,000\nHello.\n');
       if (extended) await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Orbit S01E02.mp4'));
-      execFileSync(
+      if (extended !== 'configuration') execFileSync(
         'ffmpeg',
         [
           '-v',
@@ -326,7 +343,7 @@ for (const [extended, scenario] of [
       });
       const db = new DatabaseSync(join(data, 'server.sqlite'));
       t.after(() => db.close());
-      const { id: trackId } = db.prepare("SELECT id FROM files WHERE path='One.mp3'").get();
+      const trackId = extended === 'configuration' ? undefined : db.prepare("SELECT id FROM files WHERE path='One.mp3'").get().id;
       const { id } = db.prepare("SELECT id FROM files WHERE path='Orbit S01E01.mp4'").get();
       db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, id, 43.5, 90, Date.now());
       if (!extended || extended === 'remux') {
@@ -627,6 +644,58 @@ for (const [extended, scenario] of [
       }
       await type(code, screens.viewers);
       await response('/api/profiles');
+      if (extended === 'configuration') {
+        const endpoint = origin + '/api/admin/settings';
+        const token = (await savedServers())[0].token;
+        await press('down', 'down');
+        const [unlock] = await Promise.all([
+          page.waitForResponse(origin + '/api/unlock'),
+          type(profiles[1].pin, screens.profiles),
+        ]);
+        assert.equal(unlock.request().postDataJSON().manage, true);
+        const auth = { profile: 2, key: (await unlock.json()).key };
+        const requests = [];
+        page.on('request', request => {
+          if (request.url() === endpoint) requests.push(request.postDataJSON());
+        });
+        // An older host should leave the settings row focused for retry.
+        await page.route(endpoint, route => route.fulfill({ status: 404 }), { times: 1 });
+        await screen(screens.serverOld, 'down', 'down', 'down', 'down', 'select');
+        const [first] = await Promise.all([page.waitForResponse(endpoint), screen(screens.serverSettings, 'select')]);
+        const { settings: original, locked } = await first.json();
+        assert.ok(locked.includes('discovery'));
+        assert.deepEqual(requests, [auth, auth]);
+        await screen(screens.serverLock, 'down', 'select');
+        await press('down', 'select', 'back');
+        assert.equal(requests.length, 2, 'Back must discard the draft without writing.');
+        await screen(screens.serverSettings, 'select');
+        await type('den');
+        await press('down', 'select', 'down', 'select', 'down', 'select', 'down', 'select');
+        await press('down', 'left', 'right', 'right', 'down', 'select', 'down', 'select', 'down', 'select', 'down', 'select');
+        assert.deepEqual(requests, [auth, auth, auth], 'Only Save changes may submit edits.');
+        const [write] = await Promise.all([page.waitForResponse(endpoint), screen(screens.serverSaved, 'down', 'select')]);
+        const settings = { ...original, name: 'den', askAfter: 4 };
+        for (const field of ['autoScan', 'detectIntros', 'skipIntro', 'downloads', 'approvals', 'paused', 'prepareNext']) {
+          if (!locked.includes(field)) settings[field] = !original[field];
+        }
+        assert.deepEqual(requests.slice(3), [{ ...auth, expected: original, settings }]);
+        assert.deepEqual((await write.json()).settings, settings);
+        assert.deepEqual((await post('admin/settings', auth, token)).settings, settings);
+        // A second owner's change must not be overwritten by an older draft.
+        const [snapshot] = await Promise.all([page.waitForResponse(endpoint), screen(screens.serverAsk, 'select')]);
+        assert.deepEqual((await snapshot.json()).settings, settings);
+        await press('down', 'down', 'select');
+        const newer = { ...settings, paused: !settings.paused };
+        await post('admin/settings', { ...auth, expected: settings, settings: newer }, token);
+        await screen(screens.serverConflict, ...Array(8).fill('down'), 'select');
+        assert.deepEqual((await post('admin/settings', auth, token)).settings, newer);
+        await page.route(endpoint, route => route.fulfill({ status: 403 }), { times: 1 });
+        await screen(screens.serverPin, 'select');
+        assert.ok(!calls.some(call => call.path === '/api/library'));
+        assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes(auth.key));
+        assert.deepEqual(errors, []);
+        return;
+      }
       await press('down');
       await type('0000');
       await response('/api/unlock', 403);
@@ -634,6 +703,43 @@ for (const [extended, scenario] of [
         calls.some((c) => c.path === '/api/library'),
         false
       );
+      if (extended === 'home') {
+        // Keep the real signed-in library and mutations. The small fixture
+        // has no online metadata, so give both titles local artwork.
+        const edits = [];
+        files.set('/art.png', ['image/png', await readFile('../roku/images/icon.png')]);
+        await page.route(origin + '/api/library**', async route => {
+          const response = await route.fetch();
+          const data = await response.json();
+          for (const item of data.all) {
+            item.backdrop = '/art.png';
+            item.genres = ['Action', 'Comedy'];
+            item.overview = 'A very long synopsis. '.repeat(18);
+          }
+          data.featured = data.all.find(item => item.kind === 'movie');
+          await route.fulfill({ response, json: data });
+        });
+        page.on('request', request => {
+          if (request.url() === origin + '/api/mylist' && request.method() === 'POST') {
+            const { kind, value, profile } = request.postDataJSON();
+            edits.push({ kind, value, profile });
+          }
+        });
+        await type(profiles[1].pin);
+        await response('/api/library');
+        await screen(screens.secondFeature, 'fwd');
+        await screen(screens.firstFeature, 'rev');
+        await screen(screens.addFeature, 'fwd', 'right', 'right');
+        await screen(screens.removeFeature, 'select');
+        await screen(screens.addFeature, 'select');
+        assert.deepEqual(edits, [
+          { kind:'tv', value:true, profile:2 },
+          { kind:'tv', value:false, profile:2 },
+        ]);
+        assert.ok(!calls.some(call => call.path === '/api/play'));
+        assert.deepEqual(errors, []);
+        return;
+      }
       const library = !extended && page.waitForResponse((r) => new URL(r.url()).pathname === '/api/library');
       await type(profiles[1].pin);
       await response('/api/library');
@@ -840,9 +946,9 @@ for (const [extended, scenario] of [
         async function openSettings(label, checkBack = false) {
           await screen(screens.options, 'down');
           if (label === screens.quality) {
-            await screen(screens.settings, 'down', 'select');
+            await screen(screens.settings, 'down', 'down', 'select');
             if (checkBack) {
-              // Back restores each opener. From Settings one Down must
+              // Back restores each opener. From Settings one Up must
               // reach Queue even when tracks or skip actions are present.
               assert.equal(stream.chapters.length, 2);
               await screen(screens.chapters, 'select');
@@ -854,9 +960,9 @@ for (const [extended, scenario] of [
               await screen(screens.quality, 'down', 'select');
               await screen(screens.settings, 'back');
               await screen(screens.options, 'back');
-              await screen(screens.queueBack, 'down', 'select');
+              await screen(screens.queueBack, 'up', 'select');
               await screen(screens.options, 'back');
-              await screen(screens.settings, 'up', 'select');
+              await screen(screens.settings, 'down', 'select');
             }
             const index = Number(!!stream.chapters?.length) + Number(stream.renderedSpeed != null) + 1;
             return screen(label, ...Array(index).fill('down'), 'select');
@@ -1124,6 +1230,17 @@ for (const [extended, scenario] of [
       await press('select');
       const show = (await response('/api/title')).item;
       assert.match(show, /^tv-/);
+      // Back must restore each opener. Play starts the focused episode,
+      // whereas OK on its menu opens the actions for the current viewer.
+      await screen(screens.oneEpisode, 'down', 'down', 'select');
+      await screen(screens.episodes, 'select');
+      await screen(screens.episodeAction, 'select');
+      await screen(screens.episodes, 'back');
+      await screen(screens.oneEpisode, 'back');
+      await screen(screens.resumeEpisode, 'back');
+      await screen(screens.oneEpisode, 'select');
+      await screen(screens.resumeEpisode, 'back');
+      await press('up', 'up');
       await press('select');
       await response('/api/play');
       await page.waitForFunction(
@@ -1198,7 +1315,7 @@ for (const [extended, scenario] of [
       calls.length = 0;
       await press('down');
       await delay(350);
-      // Move past Settings, Queue and Play from beginning to request compatible playback.
+      // Move past Queue, Settings and Play from beginning to request compatible playback.
       await press('down', 'down', 'down', 'down', 'select');
       await restart();
       calls.length = 0;

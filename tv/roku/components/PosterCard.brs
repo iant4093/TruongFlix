@@ -1,6 +1,7 @@
 sub init()
     m.name = m.top.findNode("name")
     m.kind = m.top.findNode("type")
+    m.listed = m.top.findNode("listed")
     m.image = m.top.findNode("image")
     m.outline = m.top.findNode("outline")
     m.track = m.top.findNode("track")
@@ -50,6 +51,8 @@ sub paintCard()
     m.name.text = item.title
     m.kind.text = item.shortDescriptionLine1
     m.image.uri = item.hdPosterUrl
+    m.listed.translation = [w-49,2]
+    m.listed.visible = item.hasField("listed") and item.listed = true
     m.elapsed.width = item.progressWidth
     m.track.visible = item.progressWidth > 0
     paintFocus()
