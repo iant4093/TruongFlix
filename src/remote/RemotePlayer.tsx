@@ -250,7 +250,7 @@ export default function RemotePlayer({
   const forceConversion = useRef(false);
   const reopenedHls = useRef(false);
   const currentSource = useRef<RemoteStream | null>(null);
-  const restart = useRef<(safe: boolean, stalled?: HTMLVideoElement) => void>(() => {});
+  const restart = useRef<(safe: boolean, stalled?: HTMLVideoElement, recovery?: 'audio') => void>(() => {});
   const playbackFailed = useCallback((decodeFailure = false) => {
     if (!mounted.current || leaving.current || attached.current !== loadSeq.current) return;
     // canPlayType reports codec families, but actual profiles, bit depths and
@@ -332,6 +332,14 @@ export default function RemotePlayer({
           else h.loadSource(url);
           return;
         }
+        // After a seek, a poorly interleaved file can start with video-only
+        // segments. Reloading the same segments cannot create the missing
+        // audio buffer. Ask the host once to read earlier audio packets.
+        if (!reopenedHls.current && source.offset > 0 && d.sourceBufferName === 'audio' &&
+            d.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR && d.error?.name === 'HlsJsTrackRemovedError') {
+          restart.current(false, el, 'audio');
+          return;
+        }
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
           recoveredMedia = true;
           h.recoverMediaError();
@@ -359,7 +367,7 @@ export default function RemotePlayer({
   }, [playbackFailed]);
 
   const loadStream = useCallback(
-    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: RemoteSubStyle; verifyStyle?: boolean; prevToken?: string; paused?: boolean; hlsRetry?: boolean } = {}) => {
+    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: RemoteSubStyle; verifyStyle?: boolean; prevToken?: string; paused?: boolean; hlsRetry?: boolean; audioPreroll?: boolean } = {}) => {
       const seq = ++loadSeq.current;
       cancelPreparation();
       loadBusy.current = seq;
@@ -394,7 +402,8 @@ export default function RemotePlayer({
               operation,
               formats: browserVideoFormats(),
               alternate:target.alternate,
-              forceConversion: forceConversion.current,
+              forceConversion: forceConversion.current || !!opts.audioPreroll,
+              audioPreroll: opts.audioPreroll,
               noBFrames: vegaTv || undefined,
               type: target.type,
               id: target.id,
@@ -538,7 +547,7 @@ export default function RemotePlayer({
     return s;
   }
 
-  restart.current = (safe, stalled) => {
+  restart.current = (safe, stalled, recovery) => {
     const source = currentSource.current;
     let start = target.resume >= 0 ? target.resume : undefined;
     if (source) {
@@ -556,6 +565,7 @@ export default function RemotePlayer({
     const choice = choiceRef.current;
     void loadStream({
       start, prevToken, paused: stalled?.paused, hlsRetry: !!stalled && !safe,
+      audioPreroll: recovery === 'audio' || undefined,
       aid: choice?.aid ?? undefined, sid: choice?.sid, subStyle: choice?.subStyle,
     });
   };

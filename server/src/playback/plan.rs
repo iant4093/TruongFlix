@@ -41,6 +41,7 @@ pub(super) struct Plan {
     pub bitrate: u32,
     pub tone_map: bool,
     pub no_b_frames: bool,
+    pub audio_preroll: bool,
     pub audio: Value,
     pub sub: Value,
     pub style: Value,
@@ -73,6 +74,7 @@ impl Plan {
             remux: None,
             tone_map: hdr(&source["info"]),
             no_b_frames: false,
+            audio_preroll: false,
             audio: Value::Null,
             sub: Value::Null,
             style: Value::Null,
@@ -423,6 +425,10 @@ pub(super) fn select(
             bitrate: bitrate(media, q),
             tone_map,
             no_b_frames: input["noBFrames"] == true,
+            audio_preroll: format == Format::Hls
+                && input["forceConversion"] == true
+                && input["audioPreroll"] == true
+                && !audio.is_null(),
             audio: audio.clone(),
             sub: sub.clone(),
             style: tracks.style.clone(),
@@ -454,6 +460,20 @@ mod tests {
         let tracks = Tracks::choose(file, file, prefs, input, download, vec![]).unwrap();
         select(file, &tracks, input, prefs, download, true)
     }
+
+    #[test]
+    fn only_retry_conversions_with_audio_use_preroll() {
+        let mut file = source();
+        let mut input = json!({"audioPreroll":true});
+        assert!(!pick(&file, &input, &Value::Null, false).plan.audio_preroll);
+        input["forceConversion"] = json!(true);
+        let retry = pick(&file, &input, &Value::Null, false);
+        assert!(retry.plan.audio_preroll && retry.plan.remux.is_none());
+        assert!(!pick(&file, &input, &Value::Null, true).plan.audio_preroll);
+        file["info"]["info"]["audio"] = json!([]);
+        assert!(!pick(&file, &input, &Value::Null, false).plan.audio_preroll);
+    }
+
     #[test]
     fn remux_only_when_compatible_and_unmodified() {
         let file = source();

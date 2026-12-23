@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import RemotePlayer from '../src/remote/RemotePlayer';
 import DesktopViewer from '../src/remote/DesktopViewer';
 import { miniOptions, miniTarget } from '../src/remote/desktopMini';
+import { setDeviceQuality } from '../src/remote/qualityPref';
 import { replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import * as tv from '../src/remote/nativeTv';
 import { api } from '../src/remote/api';
@@ -445,6 +446,55 @@ it('previews a drag without seeking the underlying stream until the value is com
   fireEvent.pointerCancel(slider);
   expect(slider.valueAsNumber).toBe(800);
   expect(seek).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])('recovers a missing HLS audio buffer once at the current position, paused=%s', async (paused) => {
+  const { default: Hls } = await import('hls.js');
+  vi.spyOn(Hls, 'isSupported').mockReturnValue(true);
+  const load = vi.spyOn(Hls.prototype, 'loadSource').mockImplementation(() => {});
+  vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {});
+  vi.spyOn(Hls.prototype, 'recoverMediaError').mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const quality = { res: '720', level: 'high' } as const;
+  const requests: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path !== '/play') return {};
+    requests.push(init?.body);
+    const { start } = init?.body as { start: number };
+    return {
+      token: 'hls' + requests.length, url: '/movie.m3u8', mode: 'hls', offset: start, start,
+      title: 'Movie', duration: 1200, aid: 2, sid: 3, quality, qualities: [{ res: 'original' }, { res: '720' }],
+      chapters: [], audioTracks: [], subTracks: [], segments: [],
+    };
+  });
+  setDeviceQuality(8, quality);
+  const { container } = render(<RemotePlayer
+    who={{ id: 8, profile: { id: 8, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 12 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  setDeviceQuality(8);
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+  const video = container.querySelector('video')!;
+  Object.defineProperty(video, 'paused', { configurable: true, value: paused });
+  video.currentTime = 4.25;
+  const missing = (index: number) => load.mock.contexts[index].trigger(Hls.Events.ERROR, {
+    type: Hls.ErrorTypes.MEDIA_ERROR, details: Hls.ErrorDetails.BUFFER_APPEND_ERROR,
+    sourceBufferName: 'audio', fatal: true, error: Object.assign(new Error(), { name: 'HlsJsTrackRemovedError' }),
+  });
+  act(() => { missing(0); });
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  expect(requests[0]).toMatchObject({ start: 12, forceConversion: false, quality });
+  expect(requests[1]).toMatchObject({
+    start: 16.25, prevToken: 'hls1', aid: 2, sid: 3, quality, forceConversion: true, audioPreroll: true,
+  });
+  act(() => { load.mock.contexts[1].trigger(Hls.Events.MANIFEST_PARSED, {
+    levels: [{}], audioTracks: [], subtitleTracks: [], firstLevel: 0, audio: true, video: true, altAudio: false,
+  }); });
+  expect(play).toHaveBeenCalledTimes(paused ? 0 : 1);
+  await act(async () => { missing(1); missing(1); });
+  expect(requests).toHaveLength(2);
+  expect(screen.getByText('Playback failed. Try again.')).toBeTruthy();
 });
 
 it('bounds the 4K buffer and reloads a failed HLS playlist before releasing the stream', async () => {

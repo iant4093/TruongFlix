@@ -722,6 +722,12 @@ test('Playback timing moves actual audio, bitmap and text cues on the media cloc
       else assert.equal(caption, -1);
     }
     await timing(audioOnly.url, 2, false);
+    const recovered = await owner.post('play', {
+      ...target, sid: 0, start: 1, forceConversion: true, audioPreroll: true, prevToken: audioOnly.token,
+    });
+    assert.equal(recovered.mode, 'hls');
+    assert.equal(recovered.offset, 1);
+    await timing(recovered.url, 0.5, false);
     const filters = execFileSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' });
     for (const sid of /\s+subtitles\s/.test(filters) ? [1, 2] : [1]) {
       const later = await owner.post('play', { ...target, sid, audioDelay: 1, subDelay: 1, serverSpeed: 2 });

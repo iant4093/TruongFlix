@@ -161,10 +161,14 @@ fn command(
         text(&plan.sub["codec"]),
         "dvd_subtitle" | "hdmv_pgs_subtitle" | "dvb_subtitle" | "xsub"
     );
+    // A Matroska seek can land after the audio packets for the selected
+    // video frame. On a missing-audio retry, decode a bounded lead-in and
+    // trim both tracks to the requested time before rendering subtitles.
+    let preroll = if plan.audio_preroll && !vod { 30. } else { 0. };
     let lead = start.min(
         plan.audio_delay
             .max(if bitmap { plan.sub_delay } else { 0. })
-            .max(0.),
+            .max(preroll),
     );
     let sound = plan.audio["id"].as_u64().unwrap_or(1).saturating_sub(1);
     let audio_map = format!("0:a:{sound}?");
@@ -588,6 +592,32 @@ impl Encoder {
 mod tests {
     use super::*;
     use crate::json;
+
+    #[test]
+    fn missing_audio_retry_seeks_early_and_trims_both_tracks() {
+        let mut plan = Plan::optimized(&Value::Null, 480);
+        plan.format = Format::Hls;
+        plan.audio = json!({"id":2});
+        for (retry, vod, start, seek, trim) in [
+            (false, false, 75., "75", None),
+            (true, true, 75., "75", None),
+            (true, false, 75., "45", Some("30")),
+            (true, false, 12., "0", Some("12")),
+        ] {
+            plan.audio_preroll = retry;
+            let cmd = command(&Value::Null, Path::new("."), &plan, start, 120., vod).unwrap();
+            let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+            assert!(args.windows(2).any(|pair| pair == ["-ss", seek]));
+            assert!(args.contains(&"0:a:1?"));
+            let filters = args.join(" ");
+            if let Some(lead) = trim {
+                assert!(filters.contains(&format!("trim=start={lead},setpts=")));
+                assert!(filters.contains(&format!("atrim=start={lead},asetpts=")));
+            } else {
+                assert!(!filters.contains("trim=start="));
+            }
+        }
+    }
 
     #[test]
     fn delayed_audio_is_trimmed_without_padding() {
