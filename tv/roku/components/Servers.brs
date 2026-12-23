@@ -49,9 +49,13 @@ sub checkServer(token as string)
     m.playersAvailable = invalid
     m.retry = false
     m.retryToken = ""
-    home()
+    m.profiles = []
+    rows("Checking server…", [], "home")
+    m.top.setFocus(true)
+    m.list.visible = false
     m.token = token
     request("server/info")
+    m.status.text = "Back to cancel    ·    " + m.host
 end sub
 
 sub serverChecked(r as object)
@@ -81,6 +85,7 @@ function serverLabel(entry as object) as string
 end function
 
 sub serverPicker()
+    m.nearby = []
     serverList("servers")
     findServers()
 end sub

@@ -27,6 +27,12 @@ const screens = {
   button: 'Button received    ·    right',
   subtitles: 'Select subtitles',
   recent: 'Recently Added',
+  noServers: 'No new servers found. Enter an address or check your network and try again.',
+  server: 'TruongFlix Server',
+  study: 'Study library',
+  viewers: 'Who’s watching?',
+  checking: 'Checking server…',
+  returning: 'Returning…',
   bareAddress: 'Change address    ·    http://127.0.0.1:8732',
   offline: 'Retry connection',
   office: 'Office',
@@ -423,10 +429,11 @@ for (const [extended, scenario] of [
           headers: { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' },
         });
       });
-      await page.goto(origin);
+      // The engine starts before the registry and discovery tasks finish.
+      // Watch for the actual list before sending any remote input.
+      await Promise.all([screen(extended === 'servers' ? screens.nearby : screens.noServers), page.goto(origin)]);
       page.setDefaultTimeout(10000);
       await page.waitForFunction(() => window.started, undefined, { timeout: 25000 });
-      await delay(1100);
 
       async function press(...keys) {
         for (const key of keys) {
@@ -441,8 +448,10 @@ for (const [extended, scenario] of [
           press(...keys),
         ]);
       }
-      async function type(value) {
-        await press('select', 'up', ...[...value].map((c) => 'lit_' + c), 'down', 'down', 'down', 'down', 'select');
+      async function type(value, nextScreen) {
+        await press('select', 'up', ...[...value].map((c) => 'lit_' + c), 'down', 'down', 'down', 'down');
+        if (nextScreen) return screen(nextScreen, 'select');
+        await press('select');
         await delay(500);
       }
       async function response(path, status = 200) {
@@ -469,7 +478,11 @@ for (const [extended, scenario] of [
 
       if (extended === 'servers') {
         const second = 'http://192.168.45.9:9931';
-        await page.route('http://127.0.0.1:8732/**', (route) => route.fulfill({ status: 404 }));
+        const pendingCheck = Promise.withResolvers();
+        await page.route('http://127.0.0.1:8732/**', async (route) => {
+          await pendingCheck.promise;
+          return route.fulfill({ status: 404 });
+        });
         const secondSession = 'session-only-for-the-second-server';
         const secondCalls = [];
         await page.route(second + '/**', (route) => {
@@ -485,25 +498,30 @@ for (const [extended, scenario] of [
           secondCalls.push(path);
           const protectedRoute = path === '/api/profiles' || path === '/api/logout';
           assert.equal(req.headers()['x-tf-token'], protectedRoute ? secondSession : undefined);
-          if (path === '/api/server/info') return route.fulfill({ headers, json: study });
+          // The verified name differs from the discovery hint. It cannot appear
+          // until the screen accepts the metadata returned by this server.
+          if (path === '/api/server/info') return route.fulfill({ headers, json: { ...study, name: screens.study } });
           if (path === '/api/login') return route.fulfill({ headers, json: { token: secondSession } });
           if (path === '/api/profiles') return route.fulfill({ headers, json: [{ id: 1, name: 'Office' }] });
           if (path === '/api/logout') return route.fulfill({ headers, json: { ok: true } });
           return route.fulfill({ status: 404, headers });
         });
         // Bad ports must leave the editor usable. A bare host gets the app port.
-        await screen(screens.nearby);
         await type('bad:70000');
-        await Promise.all([screen(screens.bareAddress), type('127.0.0.1')]);
-        await page.reload();
+        await type('127.0.0.1', screens.checking);
+        // Back during the first server check must restore the address editor
+        // even before any profile management screen has initialized.
+        await screen(screens.returning, 'back');
+        await Promise.all([screen(screens.bareAddress), pendingCheck.resolve()]);
+        assert.deepEqual(await savedServers(), []);
+        await Promise.all([screen(screens.nearby), page.reload()]);
         await page.waitForFunction(() => window.started, undefined, { timeout: 25000 });
-        await screen(screens.nearby);
         await page.route(origin + '/api/profiles', (route) => route.fulfill({ status: 503 }), { times: 1 });
-        await type(origin);
-        await Promise.all([screen(screens.offline), type(code)]);
+        await type(origin, screens.server);
+        await type(code, screens.offline);
         await response('/api/login');
         assert.deepEqual(await savedServers(), []);
-        await press('select');
+        await screen(screens.viewers, 'select');
         await response('/api/profiles');
         assert.equal(calls.filter((call) => call.path === '/api/login').length, 1);
         const first = (await savedServers())[0];
@@ -512,18 +530,24 @@ for (const [extended, scenario] of [
         assert.match(first.id, /^[a-f0-9]{32}$/);
         await screen(screens.nearby, 'down', 'down', 'down', 'down', 'select');
         assert.deepEqual(secondCalls, []);
-        await press('down', 'down', 'down', 'select');
-        await delay(500);
+        await screen(screens.study, 'down', 'down', 'down', 'select');
         assert.deepEqual(secondCalls, ['/api/server/info']);
-        await Promise.all([screen(screens.office), type('867530')]);
+        await type('867530', screens.office);
         assert.deepEqual((await savedServers()).map((entry) => entry.host), [second, origin]);
         calls.length = 0;
-        await press('down', 'down', 'select', 'down', 'select', 'select');
+        // A saved sign-in can be rate limited while loading profiles. Its
+        // retry action must be reachable without entering the code again.
+        await page.route(origin + '/api/profiles', (route) => route.fulfill({ status: 429 }), { times: 1 });
+        await screen(screens.offline, 'down', 'down', 'select', 'down', 'select', 'select');
+        assert.equal((await savedServers())[0].host, second);
+        await screen(screens.viewers, 'select');
         await response('/api/profiles');
         assert.deepEqual((await savedServers())[0], first);
         assert.ok(!calls.some((call) => call.path === '/api/login'));
-        await press('down', 'down', 'down', 'down', 'select', 'down', 'select', 'down', 'select', 'down', 'select');
-        await delay(600);
+        await Promise.all([
+          page.waitForResponse((r) => r.url() === second + '/api/logout' && r.request().method() === 'POST'),
+          press('down', 'down', 'down', 'down', 'select', 'down', 'select', 'down', 'select', 'down', 'select'),
+        ]);
         assert.ok(secondCalls.includes('/api/logout'));
         assert.deepEqual(await savedServers(), [first]);
         // A different server has taken over the saved address.
@@ -545,7 +569,8 @@ for (const [extended, scenario] of [
         assert.deepEqual(errors, []);
         return;
       }
-      await type(origin.slice(7));
+      // Wait for the verified name. The channel ignores Select while checking the server.
+      await type(origin.slice(7), screens.server);
       if (extended === 'pair') {
         const { token } = await post('login', { code });
         const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, token);
@@ -584,7 +609,7 @@ for (const [extended, scenario] of [
         assert.deepEqual(errors, []);
         return;
       }
-      await type(code);
+      await type(code, screens.viewers);
       await response('/api/profiles');
       await press('down');
       await type('0000');

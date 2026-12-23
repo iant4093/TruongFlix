@@ -40,6 +40,7 @@ sub init()
     m.tab = 0
     m.closing = ""
     m.cancelled = false
+    m.managing = false
     home()
     request("server")
     m.update = createObject("roSGNode", "Request")
@@ -369,6 +370,7 @@ sub received()
             home()
             m.status.text = "Sign in again to reconnect."
         else if r.status = 429
+            if route = "profiles" and m.stage = "home" then retryServer()
             m.status.text = "Please wait a moment and try again."
         else if left(route,6) = "admin/"
             m.status.text = "Server activity unavailable. Check the server and your profile permissions."
