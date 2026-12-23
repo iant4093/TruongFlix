@@ -1,6 +1,7 @@
 //! Native GTK playback. Each pane owns one libmpv render context, released
 //! on GTK's thread before the event loop destroys the associated player.
-use super::mpv::{self, RenderParam};
+use super::mpv;
+use super::render::{self, end, param, BLOCK_FOR_TARGET_TIME};
 use gtk::{glib, prelude::*, DrawingArea, GLArea, Widget};
 use std::{
     cell::RefCell,
@@ -57,48 +58,13 @@ unsafe extern "C" fn update(data: *mut c_void) {
     });
 }
 
-fn param<T>(kind: i32, value: *mut T) -> RenderParam {
-    RenderParam {
-        kind,
-        data: value.cast(),
-    }
-}
-fn end() -> RenderParam {
-    RenderParam {
-        kind: mpv::RENDER_PARAM_INVALID,
-        data: ptr::null_mut(),
-    }
-}
-
 fn context(owner: usize, opengl: bool) -> Result<*mut mpv::RenderContext, String> {
-    let api = mpv::api()?;
-    let mut ctx = ptr::null_mut();
-    let mut gl = mpv::OpenGlInitParams {
+    let gl = opengl.then_some(mpv::OpenGlInitParams {
         get_proc_address: get_proc,
         get_proc_address_ctx: ptr::null_mut(),
-    };
-    let backend = if opengl { c"opengl" } else { c"sw" };
-    let mut params = [
-        param(mpv::RENDER_PARAM_API_TYPE, backend.as_ptr().cast_mut()),
-        if opengl {
-            param(mpv::RENDER_PARAM_OPENGL_INIT_PARAMS, &mut gl)
-        } else {
-            end()
-        },
-        end(),
-    ];
-    api.check(
-        unsafe { (api.render_context_create)(&mut ctx, owner as *mut _, params.as_mut_ptr()) },
-        "create video surface",
-    )?;
-    Ok(ctx)
+    });
+    unsafe { render::context(mpv::api()?, owner as *mut _, gl) }
 }
-
-const BLOCK_FOR_TARGET_TIME: i32 = 12;
-const SW_SIZE: i32 = 17;
-const SW_FORMAT: i32 = 18;
-const SW_STRIDE: i32 = 19;
-const SW_POINTER: i32 = 20;
 
 fn draw_gl(area: &GLArea, ctx: *mut mpv::RenderContext) {
     let Ok(api) = mpv::api() else { return };
@@ -131,40 +97,21 @@ fn draw_gl(area: &GLArea, ctx: *mut mpv::RenderContext) {
 fn draw_cpu(area: &DrawingArea, cr: &gtk::cairo::Context, ctx: *mut mpv::RenderContext) {
     let Ok(api) = mpv::api() else { return };
     let (w, h) = (area.allocated_width(), area.allocated_height());
-    if w < 1 || h < 1 {
+    let Some(size) = render::bitmap_size(w as f64, h as f64, area.scale_factor() as f64) else {
         return;
-    }
-    // Directly render into a Cairo RGB24 buffer (little-endian BGRX on
-    // amd64/arm64). Bound the fallback's memory on oversized displays.
-    let scale = (area.scale_factor() as f64)
-        .min(3840. / w as f64)
-        .min(2160. / h as f64);
-    let mut size = [
-        ((w as f64 * scale) as i32).max(1),
-        ((h as f64 * scale) as i32).max(1),
-    ];
+    };
     let Ok(mut image) =
         gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, size[0], size[1])
     else {
         return;
     };
-    let mut stride = image.stride() as usize;
+    let stride = image.stride() as usize;
     {
         let Ok(mut pixels) = image.data() else { return };
-        let mut block = 0i32;
-        let mut params = [
-            param(SW_SIZE, size.as_mut_ptr()),
-            param(SW_FORMAT, c"bgr0".as_ptr().cast_mut()),
-            param(SW_STRIDE, &mut stride),
-            param(SW_POINTER, pixels.as_mut_ptr()),
-            param(BLOCK_FOR_TARGET_TIME, &mut block),
-            end(),
-        ];
-        unsafe {
-            (api.render_context_update)(ctx);
-            if (api.render_context_render)(ctx, params.as_mut_ptr()) < 0 {
-                return;
-            }
+        if !unsafe {
+            render::draw_bitmap(api, ctx, size, stride, pixels.as_mut_ptr(), pixels.len())
+        } {
+            return;
         }
     }
     image.mark_dirty();

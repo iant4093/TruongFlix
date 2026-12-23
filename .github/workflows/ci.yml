@@ -337,6 +337,18 @@ jobs:
             -t 15 -c:v libx264 -g 72 -bf 4 -c:a eac3 -ac 6 -b:a 448k "$RUNNER_TEMP/remux.mkv"
           node ../scripts/bundle-remux.mjs --verify bin/remux-runtime "$RUNNER_TEMP/remux.mkv"
 
+      - name: Verify that software video renders changing frames on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TRUONGFLIX_SOFTWARE_VIDEO: "1"
+          TRUONGFLIX_PLAYER_PROBE: "1"
+        run: |
+          cargo run --locked --manifest-path src-tauri/Cargo.toml --example player_smoke -- "$RUNNER_TEMP/fixture.mp4" |
+            tee "$RUNNER_TEMP/software-video.log"
+          # The five-second test pattern must reach the video surface with at least ten distinct frames.
+          grep -Eq 'distinct images=[1-9][0-9]+' "$RUNNER_TEMP/software-video.log"
+
       - name: Verify Linux thumbnail extraction, downloads, HLS seeking and transcoding
         if: runner.os == 'Linux'
         working-directory: src-tauri

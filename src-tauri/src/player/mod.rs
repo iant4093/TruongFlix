@@ -1,10 +1,12 @@
 //! Built-in player: libmpv rendered inside the TruongFlix window, controlled by the React UI.
 //!
-//! Threading (see mpv/render.h): the main thread is the render thread and only calls
-//! `mpv_render_*`; every other libmpv call happens on async-runtime or event-loop threads.
+//! The platform surfaces serialize `mpv_render_*` on the render thread or in a draw
+//! callback. Playback commands run separately from rendering.
 
 pub(crate) mod mpv;
 pub(crate) mod multiview;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod render;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -270,7 +272,8 @@ fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_la
             ("sub-font", "Segoe UI Semibold"),
         ]
     } else if cfg!(target_os = "linux") {
-        &[("vo", "libmpv"), ("sub-font", "sans-serif"), ("cscale", "bilinear"), ("blend-subtitles", "yes")]
+        // GTK must draw without blocking its event loop, so ask for frames at their presentation time.
+        &[("vo", "libmpv"), ("sub-font", "sans-serif"), ("cscale", "bilinear"), ("blend-subtitles", "yes"), ("video-timing-offset", "0")]
     } else {
         // The embedded OpenGL renderer clips or drops glyphs in its separate overlay pass.
         // Composite subtitles with the video while keeping output-resolution text and Dolby Vision.

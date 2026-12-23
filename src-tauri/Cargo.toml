@@ -113,7 +113,8 @@ md-5 = "0.11"
 windows-webview = { version = "0.62", package = "windows", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Native video view (CAOpenGLLayer) for the built-in player.
+# Native video with a Core Graphics fallback on displays without accelerated OpenGL.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSValue"] }

@@ -1,10 +1,11 @@
 //! macOS video surface for the built-in player.
 //!
 //! A layer-hosting `NSView` is inserted *below* the WKWebView inside the window's content view.
-//! Its layer is a `CAOpenGLLayer` subclass that libmpv renders into via the render API, and the
-//! (transparent) webview above it draws the player controls — so HTML is composited over video.
+//! libmpv renders to an accelerated CAOpenGLLayer when available, or a bitmap-backed CALayer
+//! on displays without OpenGL. The same transparent webview draws the controls on top.
 
 use super::mpv::{self, OpenGlFbo, OpenGlInitParams, RenderParam};
+use super::render;
 use libloading::Library;
 use objc2::ffi;
 use objc2::rc::{Allocated, Retained};
@@ -108,7 +109,8 @@ static PRIMARY: Surface = Surface::new();
 static SECONDARY: Surface = Surface::new();
 
 unsafe fn surface_for_layer(layer: *mut AnyObject) -> &'static Surface {
-    if (*layer).class().name() == c"TruongFlixSecondaryVideoLayer" {
+    let name = (*layer).class().name();
+    if name == c"TruongFlixSecondaryVideoLayer" || name == c"TruongFlixSecondaryBitmapLayer" {
         &SECONDARY
     } else {
         &PRIMARY
@@ -196,7 +198,7 @@ pub mod probe {
         )
     }
 
-    fn enabled() -> bool {
+    pub(super) fn enabled() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| std::env::var_os("TRUONGFLIX_PLAYER_PROBE").is_some())
     }
@@ -215,19 +217,24 @@ pub mod probe {
         let (w, h) = (viewport[2].max(1) as usize, viewport[3].max(1) as usize);
         let mut buf = vec![0u8; w * h * 4];
         (read)(0, 0, w as c_int, h as c_int, 0x1908, 0x1401, buf.as_mut_ptr().cast());
+        record(buf.as_ptr(), w, h, w * 4, fbo, rc);
+    }
+
+    // The X in libmpv's BGRX output and any row padding are unspecified.
+    // Sample only the three actual colour bytes of each initialized pixel.
+    pub(super) unsafe fn record(buf: *const u8, w: usize, h: usize, stride: usize, fbo: c_int, rc: c_int) {
+        let pixel = |x: usize, y: usize| buf.add(y * stride + x * 4).cast::<[u8; 3]>().read();
         let mut hash: u32 = 2166136261;
         for gy in 1..=8 {
             for gx in 1..=8 {
-                let i = ((h * gy / 9) * w + (w * gx / 9)) * 4;
-                for b in &buf[i..i + 4] {
-                    hash = (hash ^ *b as u32).wrapping_mul(16777619);
+                for b in pixel(w * gx / 9, h * gy / 9) {
+                    hash = (hash ^ b as u32).wrapping_mul(16777619);
                 }
             }
         }
         let n = FRAMES.fetch_add(1, Ordering::Relaxed);
         if n % 20 == 0 {
-            let c = ((h / 2) * w + w / 2) * 4;
-            eprintln!("[probe] frame {n} fbo={fbo} render_rc={rc} viewport={w}x{h} centre rgba={:?}", &buf[c..c + 4]);
+            eprintln!("[probe] frame {n} fbo={fbo} render_rc={rc} viewport={w}x{h} centre={:?}", pixel(w / 2, h / 2));
         }
         COLORS.lock().unwrap().get_or_insert_with(HashSet::new).insert(hash);
     }
@@ -272,7 +279,7 @@ unsafe extern "C-unwind" fn draw(this: *mut AnyObject, _sel: Sel, _cgl: *mut c_v
 
     let mut viewport = [0 as c_int; 4];
     (gl.get_integerv)(GL_VIEWPORT, viewport.as_mut_ptr());
-    if st.ctx != 0 {
+    if st.ctx != 0 && st.cgl != 0 {
         let ctx = st.ctx as *mut mpv::RenderContext;
         (api.render_context_update)(ctx);
         let mut fbo_id: c_int = 0;
@@ -293,11 +300,52 @@ unsafe extern "C-unwind" fn draw(this: *mut AnyObject, _sel: Sel, _cgl: *mut c_v
     (gl.flush)();
 }
 
-fn layer_class(secondary: bool) -> Result<&'static AnyClass, String> {
-    static CLASSES: [OnceLock<usize>; 2] = [OnceLock::new(), OnceLock::new()];
-    let name = if secondary { c"TruongFlixSecondaryVideoLayer" } else { c"TruongFlixVideoLayer" };
-    let ptr = *CLASSES[usize::from(secondary)].get_or_init(|| unsafe {
-        let Some(superclass) = AnyClass::get(c"CAOpenGLLayer") else { return 0 };
+/// Use a fresh bitmap for each frame. Core Animation keeps the image until
+/// compositing is complete, so the next frame must not overwrite its pixels.
+unsafe extern "C-unwind" fn display_bitmap(this: *mut AnyObject, _sel: Sel) {
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData,
+        CGColorSpace, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
+    };
+    let Ok(api) = mpv::api() else { return };
+    let bounds: NSRect = msg_send![this, bounds];
+    let scale: f64 = msg_send![this, contentsScale];
+    let Some(size) = render::bitmap_size(bounds.size.width, bounds.size.height, scale) else { return };
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let stride = (w * 4).next_multiple_of(64);
+    let Some(space) = CGColorSpace::new_device_rgb() else { return };
+    let format = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::NoneSkipFirst.0;
+    let Some(bitmap) = CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, stride, Some(&space), format) else { return };
+    let pixels = CGBitmapContextGetData(Some(&bitmap)).cast::<u8>();
+    if pixels.is_null() { return; }
+    {
+        let st = surface_for_layer(this).render.lock().unwrap();
+        if st.ctx == 0 || st.cgl != 0 { return; }
+        if !render::draw_bitmap(api, st.ctx as *mut _, size, stride, pixels, stride * h) { return; }
+    }
+    let Some(image) = CGBitmapContextCreateImage(Some(&bitmap)) else { return };
+    // CALayer retains the CGImage. Suppress the default fade between frames.
+    let _: () = msg_send![class!(CATransaction), begin];
+    let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+    let _: () = msg_send![this, setContents: (&*image as *const CGImage) as *mut AnyObject];
+    let _: () = msg_send![class!(CATransaction), commit];
+    probe::DRAWS.fetch_add(1, Ordering::Relaxed);
+    if probe::enabled() {
+        let contents: *mut AnyObject = msg_send![this, contents];
+        let data = CGBitmapContextGetData(Some(&bitmap));
+        if !contents.is_null() && !data.is_null() {
+            probe::record(data.cast(), w, h, stride, -1, 0);
+        }
+    }
+}
+
+fn layer_class(secondary: bool, bitmap: bool) -> Result<&'static AnyClass, String> {
+    static CLASSES: [OnceLock<usize>; 4] = [const { OnceLock::new() }; 4];
+    let index = usize::from(secondary) + 2 * usize::from(bitmap);
+    let name = [c"TruongFlixVideoLayer", c"TruongFlixSecondaryVideoLayer",
+        c"TruongFlixBitmapLayer", c"TruongFlixSecondaryBitmapLayer"][index];
+    let ptr = *CLASSES[index].get_or_init(|| unsafe {
+        let Some(superclass) = AnyClass::get(if bitmap { c"CALayer" } else { c"CAOpenGLLayer" }) else { return 0 };
         let cls = ffi::objc_allocateClassPair(superclass, name.as_ptr(), 0);
         if cls.is_null() {
             return AnyClass::get(name).map(|c| c as *const AnyClass as usize).unwrap_or(0);
@@ -306,6 +354,12 @@ fn layer_class(secondary: bool) -> Result<&'static AnyClass, String> {
         let add = |name: Sel, imp: Imp, types: &CStr| {
             ffi::class_addMethod(cls, name, imp, types.as_ptr());
         };
+        if bitmap {
+            type Display = unsafe extern "C-unwind" fn(*mut AnyObject, Sel);
+            add(sel!(display), std::mem::transmute::<Display, Imp>(display_bitmap), c"v@:");
+            ffi::objc_registerClassPair(cls);
+            return cls as usize;
+        }
         type DrawFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut c_void, *mut c_void, f64, *const c_void);
         type CanDrawFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut c_void, *mut c_void, f64, *const c_void) -> Bool;
         type PixelFormatFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, u32) -> *mut c_void;
@@ -335,7 +389,7 @@ fn layer_class(secondary: bool) -> Result<&'static AnyClass, String> {
         cls as usize
     });
     if ptr == 0 {
-        return Err("CAOpenGLLayer is unavailable".into());
+        return Err("Couldn’t create the video layer".into());
     }
     Ok(unsafe { &*(ptr as *const AnyClass) })
 }
@@ -452,6 +506,35 @@ pub fn attach_secondary(ns_window: *mut c_void, handle: *mut mpv::Handle) -> Res
     attach_surface(ns_window, handle, true, Some(NSRect::default()))
 }
 
+unsafe fn accelerated_renderer(api: &mpv::Api, handle: *mut mpv::Handle) -> Result<RenderState, String> {
+    let gl = gl()?;
+    let pf = choose_pixel_format(gl);
+    if pf.is_null() {
+        return Err("No accelerated OpenGL pixel format".into());
+    }
+    let mut cgl = std::ptr::null_mut();
+    if (gl.cgl_create_context)(pf, std::ptr::null_mut(), &mut cgl) != 0 || cgl.is_null() {
+        (gl.cgl_release_pixel_format)(pf);
+        return Err("Couldn’t create an OpenGL context".into());
+    }
+    let result = if (gl.cgl_set_current_context)(cgl) == 0 {
+        let init = OpenGlInitParams { get_proc_address, get_proc_address_ctx: std::ptr::null_mut() };
+        let result = render::context(api, handle, Some(init));
+        (gl.cgl_set_current_context)(std::ptr::null_mut());
+        result
+    } else {
+        Err("Couldn’t make the OpenGL context current".into())
+    };
+    match result {
+        Ok(ctx) => Ok(RenderState { mpv: handle as usize, ctx: ctx as usize, cgl: cgl as usize, pf: pf as usize }),
+        Err(e) => {
+            (gl.cgl_release_context)(cgl);
+            (gl.cgl_release_pixel_format)(pf);
+            Err(e)
+        }
+    }
+}
+
 fn attach_surface(
     ns_window: *mut c_void,
     handle: *mut mpv::Handle,
@@ -460,50 +543,42 @@ fn attach_surface(
 ) -> Result<(), String> {
     let surface = if secondary { &SECONDARY } else { &PRIMARY };
     detach(surface);
-    let cls = layer_class(secondary)?;
     let view_class = view_class()?;
-    let (gl, api) = (gl()?, mpv::api()?);
+    let api = mpv::api()?;
     let window = ns_window as *mut AnyObject;
     let content: *mut AnyObject = unsafe { msg_send![window, contentView] };
     if content.is_null() {
         return Err("Window has no content view".into());
     }
 
-    // Our own GL context + the mpv render context, created before the layer ever draws.
-    unsafe {
-        let pf = choose_pixel_format(gl);
-        if pf.is_null() {
-            return Err("No suitable OpenGL pixel format".into());
+    // Create the renderer before attaching its layer. A virtual display can
+    // have OpenGL.framework installed but no accelerated pixel formats.
+    let force_software = std::env::var("TRUONGFLIX_SOFTWARE_VIDEO").is_ok_and(|v| v != "0");
+    let accelerated = if force_software { None } else {
+        layer_class(secondary, false)
+            .and_then(|cls| unsafe { accelerated_renderer(api, handle).map(|state| (cls, state)) })
+            .map_err(|err| eprintln!("[player] {err}. Using software video."))
+            .ok()
+    };
+    let (cls, state) = match accelerated {
+        Some(renderer) => renderer,
+        None => {
+            let cls = layer_class(secondary, true)?;
+            let ctx = unsafe { render::context(api, handle, None) }?;
+            (cls, RenderState { mpv: handle as usize, ctx: ctx as usize, ..RenderState::default() })
         }
-        let mut cgl = std::ptr::null_mut();
-        if (gl.cgl_create_context)(pf, std::ptr::null_mut(), &mut cgl) != 0 || cgl.is_null() {
-            (gl.cgl_release_pixel_format)(pf);
-            return Err("Couldn’t create an OpenGL context".into());
-        }
-        (gl.cgl_set_current_context)(cgl);
-        let mut init = OpenGlInitParams { get_proc_address, get_proc_address_ctx: std::ptr::null_mut() };
-        let mut params = [
-            RenderParam { kind: mpv::RENDER_PARAM_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
-            RenderParam { kind: mpv::RENDER_PARAM_OPENGL_INIT_PARAMS, data: (&mut init as *mut OpenGlInitParams).cast() },
-            RenderParam { kind: mpv::RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
-        ];
-        let mut ctx = std::ptr::null_mut();
-        let rc = (api.render_context_create)(&mut ctx, handle, params.as_mut_ptr());
-        (gl.cgl_set_current_context)(std::ptr::null_mut());
-        if rc < 0 || ctx.is_null() {
-            (gl.cgl_release_context)(cgl);
-            (gl.cgl_release_pixel_format)(pf);
-            return Err(format!("Couldn’t create the video renderer: {}", api.err(rc)));
-        }
-        *surface.render.lock().unwrap() = RenderState { mpv: handle as usize, ctx: ctx as usize, cgl: cgl as usize, pf: pf as usize };
-    }
+    };
+    let bitmap = state.cgl == 0;
+    *surface.render.lock().unwrap() = state;
 
     unsafe {
         let bounds: NSRect = initial_frame.unwrap_or_else(|| msg_send![content, bounds]);
         let scale: f64 = msg_send![window, backingScaleFactor];
 
         let layer: Retained<AnyObject> = msg_send![cls, new];
-        let _: () = msg_send![&*layer, setAsynchronous: false];
+        if !bitmap {
+            let _: () = msg_send![&*layer, setAsynchronous: false];
+        }
         let _: () = msg_send![&*layer, setNeedsDisplayOnBoundsChange: true];
         let _: () = msg_send![&*layer, setContentsScale: scale];
 
@@ -533,7 +608,8 @@ fn attach_surface(
         if std::env::var_os("TRUONGFLIX_PLAYER_DEBUG").is_some() || std::env::var_os("TRUONGFLIX_PLAYER_PROBE").is_some() {
             let content_cls = (*content).class().name().to_string_lossy().into_owned();
             eprintln!(
-                "[player] attached under webview={} in {content_cls} ({}x{} @{scale}x)",
+                "[player] attached {} video under webview={} in {content_cls} ({}x{} @{scale}x)",
+                if bitmap { "software" } else { "OpenGL" },
                 !webview.is_null(),
                 bounds.size.width,
                 bounds.size.height
@@ -613,19 +689,17 @@ fn detach(surface: &Surface) {
     let layer = std::mem::take(&mut *surface.layer.lock().unwrap()) as *mut AnyObject;
     {
         let mut st = surface.render.lock().unwrap();
-        if let Ok(gl) = gl() {
+        if st.cgl == 0 {
+            if st.ctx != 0 {
+                unsafe { (api.render_context_free)(st.ctx as *mut mpv::RenderContext) };
+            }
+        } else if let Ok(gl) = gl() {
             unsafe {
-                if st.ctx != 0 {
-                    (gl.cgl_set_current_context)(st.cgl as *mut c_void);
-                    (api.render_context_free)(st.ctx as *mut mpv::RenderContext);
-                    (gl.cgl_set_current_context)(std::ptr::null_mut());
-                }
-                if st.cgl != 0 {
-                    (gl.cgl_release_context)(st.cgl as *mut c_void);
-                }
-                if st.pf != 0 {
-                    (gl.cgl_release_pixel_format)(st.pf as *mut c_void);
-                }
+                (gl.cgl_set_current_context)(st.cgl as *mut c_void);
+                (api.render_context_free)(st.ctx as *mut mpv::RenderContext);
+                (gl.cgl_set_current_context)(std::ptr::null_mut());
+                (gl.cgl_release_context)(st.cgl as *mut c_void);
+                (gl.cgl_release_pixel_format)(st.pf as *mut c_void);
             }
         }
         *st = RenderState::default();
