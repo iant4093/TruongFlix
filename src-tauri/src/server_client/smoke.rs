@@ -14,6 +14,7 @@ pub fn run() {
     context.config_mut().app.windows.clear();
     static PASSED: AtomicBool = AtomicBool::new(false);
     tauri::Builder::default()
+        .on_window_event(super::on_window_event)
         .setup(move |app| {
             let main = WebviewWindowBuilder::new(
                 app,
@@ -47,12 +48,22 @@ pub fn run() {
             });
             crate::stream::init(&handle);
             tauri::async_runtime::spawn(async move {
-                let result = exercise(&handle, main, home, storage).await;
-                if let Err(message) = &result {
+                let result = exercise(&handle, main.clone(), home, storage).await;
+                if let Err(message) = result {
                     eprintln!("Server client check failed: {message}");
+                    handle.exit(1);
+                    return;
                 }
-                PASSED.store(result.is_ok(), Ordering::SeqCst);
-                handle.exit(if result.is_ok() { 0 } else { 1 });
+                // Native playback uses main while the server window is hidden. Closing
+                // main must exit normally, even with that second webview still around.
+                PASSED.store(true, Ordering::SeqCst);
+                if let Err(err) = main.close() {
+                    eprintln!("Cannot close the main window: {err}");
+                } else {
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    eprintln!("Closing the native player left the app running");
+                }
+                handle.exit(1);
             });
             Ok(())
         })
@@ -347,6 +358,14 @@ async fn exercise(
     for _ in 0..300 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if app.get_webview_window(LABEL).is_none() && main.is_visible().unwrap_or(false) {
+            WebviewWindowBuilder::new(
+                app,
+                LABEL,
+                WebviewUrl::External("about:blank".parse().unwrap()),
+            )
+            .visible(false)
+            .build()
+            .map_err(|err| format!("Cannot create hidden server window: {err}"))?;
             return Ok(());
         }
     }

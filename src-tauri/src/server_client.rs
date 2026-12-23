@@ -81,6 +81,17 @@ async fn check_host(url: Url) -> Result<(), &'static str> {
     Err("That address didn’t return a TruongFlix server. Copy the address from Settings → Devices.")
 }
 
+/// The server window stays hidden behind native playback. It must not keep
+/// the process alive when the player window is closed. Hiding to the tray
+/// cancels the close, so no Destroyed event is sent in that case.
+pub(crate) fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Destroyed) && window.label() == "main" {
+        if let Some(client) = window.app_handle().get_webview_window(LABEL) {
+            let _ = client.destroy();
+        }
+    }
+}
+
 pub(crate) fn focus(app: &AppHandle) -> bool {
     if native::video_open() {
         return false;

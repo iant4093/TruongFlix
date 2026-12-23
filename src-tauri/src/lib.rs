@@ -169,6 +169,7 @@ pub fn run() {
     backup::install_sql_guard();
 
     tauri::Builder::default()
+        .on_window_event(server_client::on_window_event)
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             torrent::handle_cli_args(app, &argv);
             // Opening TruongFlix (or a link or file with it) while it runs in the background.
