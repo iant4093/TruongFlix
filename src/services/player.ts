@@ -1,7 +1,7 @@
 import { endHandoff, handoffControl, isHandedOff, partyHandoffMessage, returnToPlayer, useServerHandoff } from './serverHandoff';
 import { getPlaybackDetails, rejectReplacement, updateMovie } from './serverStreams';
 import { isPartySwitching, leaveParty, preparePartySwitch, useDesktopParty } from './watchpartyDesktop';
-import { desktopTarget, nativePosition, nativeReply, serverSubtitleDelay, serverVideo, updateServerQueue, type ServerVideo } from './serverVideo';
+import { desktopTarget, nativePosition, nativeReply, serverSidecarId, serverSubtitleDelay, serverVideo, updateServerQueue, type ServerVideo } from './serverVideo';
 import { chooseLanguage, playbackSpeeds } from '../lib/profileSync';
 import { subtitleAppearance } from '../lib/subtitleAppearance';
 import { currentChoices, editChoices, useProfileChoices } from '../lib/profileStore';
@@ -1489,16 +1489,13 @@ export function chooseTrack(kind: 'aid' | 'sid', value: number | 'no') {
   const track = value === 'no' ? null : playerTracks.find((t) => t.id === value && t.type === (kind === 'aid' ? 'audio' : 'sub'));
   const remote = playerSession.target.serverVideo;
   if (remote) {
-    // mpv assigns new IDs to attached files and cannot infer language from
-    // the opaque grant. Return only the server's own track ID to its viewer.
-    const external = kind === 'sid' && track?.['external-filename'];
-    const sidecar = external && remote.sidecars.find(name => new URL(name, remote.path).href === external);
-    const id = sidecar ? Number(sidecar.slice(4).split('.')[0]) : value === 'no' ? 0 : value;
+    const sidecar = serverSidecarId(remote, track ?? undefined);
+    const id = sidecar ?? (value === 'no' ? 0 : value);
     if (remote.tools) updateMovie(remote, { [kind]: id });
     void nativeReply(remote, 'tracks', {
       ...(remote.tools && { track: id }),
       kind, lang: value === 'no' ? 'off' : track?.lang,
-      sidecar: sidecar ? Number(sidecar.slice(4).split('.')[0]) : undefined,
+      sidecar,
     });
     return;
   }

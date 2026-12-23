@@ -6,7 +6,7 @@ import { isHandedOff, openServerVlc } from '../../services/serverHandoff';
 import ServerHandoff from '../cast/ServerHandoff';
 import { PlayOn } from '../../remote/PlayerPicker';
 import { pageSize, type QueueEdit } from '../../remote/desktopQueue';
-import { nativeReply, saveServerMarkers, serverPlayers, type ServerVideo } from '../../services/serverVideo';
+import { nativeReply, saveServerMarkers, serverPlayers, serverSidecarId, type ServerVideo } from '../../services/serverVideo';
 import { chapterAt, ChapterList, isSettingsPanel, PlayerMenuButtons, playerMenuActions, PlayerSettings, usePlayerMenus } from './PlayerMenus';
 import { useCountdown } from './SleepOptions';
 import { editChoices, useProfileChoices } from '../../lib/profileStore';
@@ -520,7 +520,10 @@ function audioLabel(t: PlayerTrack) {
   return { main: lang, detail: [t.title && trackLang(t) ? t.title : '', codec, ch].filter(Boolean).join(' · ') };
 }
 
-function subLabel(t: PlayerTrack) {
+function subLabel(t: PlayerTrack, movie?: ServerVideo) {
+  const id = movie && serverSidecarId(movie, t);
+  const saved = id == null ? undefined : movie?.playback?.subTracks.find(track => track.id === id);
+  if (saved?.label) return { main: saved.label, detail: saved.detail || 'External file' };
   const lang = trackLang(t) ?? t.title ?? `Subtitle ${t.id}`;
   const flags = [t.forced ? 'Forced' : '', t['hearing-impaired'] ? 'SDH' : ''].filter(Boolean).join(', ');
   const detail = [t.external ? 'External file' : t.title && trackLang(t) ? t.title : '', t.codec === 'hdmv_pgs_subtitle' ? 'Image' : '']
@@ -608,7 +611,7 @@ function TracksPanel({ tracks, state, movie }: { tracks: PlayerTrack[]; state: B
               <TrackRow key={t.id} selected={movie.sid === t.id} main={t.label} detail={t.detail ?? undefined}
                 onClick={() => { if (movie.sid !== t.id) void changeServerStream(movie, { sid: t.id }); }} />
             )) : subs.map((t) => {
-              const l = subLabel(t);
+              const l = subLabel(t, movie);
               return <TrackRow key={t.id} selected={!!t.selected} main={l.main} detail={l.detail} onClick={() => chooseTrack('sid', t.id)} />;
             })}
           </div>

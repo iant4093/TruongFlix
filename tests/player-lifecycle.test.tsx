@@ -4,14 +4,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { desktopHost } from './desktopHost';
 import PlayerScreen from '../src/components/player/PlayerScreen';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import { autoAdvance, closeBuiltin, dismissPrompt, playerCommand, playerSet, retuneLive } from '../src/services/player';
+import { autoAdvance, chooseTrack, closeBuiltin, dismissPrompt, playerCommand, playerSet, retuneLive } from '../src/services/player';
 import type { BuiltinPlayerState, PlayerSession } from '../src/types/media';
 import { useLiveStore } from '../src/services/live';
 import { useTvMode } from '../src/lib/tvMode';
 import { movie } from './fixtures';
 
 vi.mock('../src/services/player', () => ({
-  detectVlc: vi.fn(async (): Promise<string | null> => null),
+  chooseTrack: vi.fn(), detectVlc: vi.fn(async (): Promise<string | null> => null),
   playerSet: vi.fn(), playerCommand: vi.fn(), autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(), noteUserActivity: vi.fn(),
   retuneLive: vi.fn(), stopForSleep: () => false, setSleepTimer: vi.fn(),
   listAudioDevices: async () => [],
@@ -298,6 +298,34 @@ it('hands off once when a local episode becomes available during playback', asyn
   expect(autoAdvance).not.toHaveBeenCalled();
   act(()=>useLibraryStore.setState({playerState:{loaded:true,eof:true,time:100,duration:100} as BuiltinPlayerState}));
   expect(autoAdvance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({id:2,type:'episode'}));
+});
+
+it('shows server languages for attached subtitles but selects the native track, even when IDs differ', async () => {
+  const root = 'http://127.0.0.1:1234/_play/token/';
+  useLibraryStore.setState({
+    playerMini: false,
+    playerSession: { ...session, target: { ...session.target, serverVideo: {
+      request: 'viewer', path: root + 'file', skip: false, segments: [], sidecars: ['sub-9.srt', 'sub-7.srt'],
+      playback: { chapters: [], subTracks: [
+        { id: 1, label: 'German' }, { id: 7, label: 'French', detail: 'SDH' }, { id: 9, label: 'English' },
+      ] },
+    } as never } },
+    playerState: { loaded: true, paused: true, time: 20, duration: 100, sub_delay: 0, audio_delay: 0 } as BuiltinPlayerState,
+    playerTracks: [
+      { id: 1, type: 'sub', title: 'Embedded commentary' },
+      { id: 2, type: 'sub', title: 'sub-7.srt', external: true, 'external-filename': root + 'sub-7.srt' },
+      { id: 3, type: 'sub', title: 'sub-9.srt', external: true, 'external-filename': root + 'sub-9.srt' },
+      { id: 4, type: 'sub', title: 'Other track', external: true, 'external-filename': root + 'other/sub-9.srt' },
+    ],
+  });
+  render(<PlayerScreen />);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Audio & Subtitles (A)' })); });
+  expect(screen.getByText('English')).toBeTruthy();
+  expect(screen.getByText('Embedded commentary')).toBeTruthy();
+  expect(screen.getByText('Other track')).toBeTruthy();
+  expect(screen.queryByText('sub-7.srt')).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: /French.*SDH/}));
+  expect(chooseTrack).toHaveBeenCalledWith('sid', 2);
 });
 
 it('allows timing adjustments but never offers local file editing for a server subtitle', async () => {

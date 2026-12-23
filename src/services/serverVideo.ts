@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { invoke } from '@tauri-apps/api/core';
-import type { BuiltinPlayerState, PlaybackSession, PlayTarget } from '../types/media';
+import type { BuiltinPlayerState, PlaybackSession, PlayerTrack, PlayTarget } from '../types/media';
 import type { QueuePage } from '../remote/desktopQueue';
 import type { RemoteSegment, RemoteSubStyle } from '../remote/types';
 
@@ -33,6 +33,15 @@ export interface ServerVideo {
   segments: RemoteSegment[];
   queue?: QueuePage;
   sidecars: string[];
+}
+
+/** mpv numbers external subtitles in load order. Only an exact match with
+ * a file granted for this video identifies its track on the server. */
+export function serverSidecarId(movie: ServerVideo, track?: PlayerTrack) {
+  const external = track?.['external-filename'];
+  if (!external || track.type !== 'sub') return;
+  const name = movie.sidecars?.find(file => new URL(file, movie.path).href === external);
+  return name ? Number(name.slice(4).split('.')[0]) : undefined;
 }
 
 export function serverSubtitleDelay(movie: ServerVideo, state?: BuiltinPlayerState | null, choice?: number) {

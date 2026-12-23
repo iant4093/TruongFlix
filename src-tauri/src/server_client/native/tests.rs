@@ -283,6 +283,10 @@ async fn real_mpv_seeks_on_paused_proxy_vod_and_returns_to_direct_with_sidecars(
                 .command(core.h, &["sub-add", &sub, "select"])
                 .unwrap();
             assert_eq!(core.get("track-list/1/type").as_deref(), Some("sub"));
+            assert_eq!(
+                core.get("track-list/1/external-filename").as_deref(),
+                Some(sub.as_str())
+            );
         }
         core.api
             .command(core.h, &["seek", "4", "absolute+exact"])
