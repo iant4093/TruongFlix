@@ -49,9 +49,9 @@ Point TruongFlix at folders on your computer or NAS. It groups episodes by seaso
 ## Features
 
 - **Find something to watch.** Browse by genre, actor or release year. Save titles to My List, build collections or let Surprise me pick from your library.
-- **Pick up on another screen.** Start an episode on your TV and finish it on your phone. Your profile keeps your place, the rest of your queue and your library layout.
+- **Pick up on another screen.** Move a playing episode to your TV or resume it later. Open the same profile on both screens to control playback and keep your queue in sync.
 - **Give everyone a profile.** Keep separate watch histories and recommendations. Set PINs and choose which folders each viewer can see.
-- **Stream from one library.** Play compatible files directly. When a device needs a different format or a lower bitrate, the server converts the video as you watch.
+- **Stream from one library.** Play compatible files directly. If a screen only needs a different container or audio track, the server can keep the original H.264 picture. Choose a lower quality for slower connections.
 - **Control playback.** Preview scenes on the timeline, switch audio tracks, find subtitles and skip intros. Turn on autoplay to start the next episode.
 - **Watch together.** Start a party from the player and share the code with another viewer on your server. Play, pause and seek together.
 - **Listen to your music.** Browse albums and artists, make playlists, rearrange the queue and follow synced lyrics.
@@ -73,9 +73,13 @@ For automatic desktop updates, enable **Settings → About → Install updates a
 
 Keep the host running. On a desktop host, enable **Settings → Devices → Browser access** to see the address and six-digit access code. For a standalone server, use its network address and the code you set at startup.
 
-- In a **web browser** on a phone, tablet or computer, open the address, enter the code and choose a profile.
-- In the **desktop app** on another computer, choose **Connect to a server** during setup or **Settings → Devices → Connect to another server** later. **Connect on startup** remembers your choice. Select **This computer** from the profile screen to return to your local library.
-- On a **TV**, follow the [TV setup and remote guide](tv/README.md) for Android TV, Google TV, Fire TV or Roku. Fire OS uses the APK and Vega OS uses the VPKG.
+- **Desktop** — Choose **Connect to a server** during setup or **Settings → Devices → Connect to another server** later. Select a nearby or saved server. **Connect on startup** opens it automatically. Videos use the built-in desktop player by default. From the profile menu, choose **Switch server** or **This computer** to change libraries.
+- **TV** — Install the app using the [TV setup and remote guide](tv/README.md), then select your server. Android TV, Google TV and Fire OS use the APK. Vega OS uses the VPKG and Roku uses the ZIP.
+- **Web** — Open the full server address in a browser or scan the address QR code in **Devices**.
+
+Nearby servers appear on the same local network. If yours is missing, enter the hostname or IP address in the desktop or TV app. Include the port if it differs from `8732`. Use the full URL for HTTPS.
+
+Sign in with the access code and choose a profile. To avoid typing the access code on a TV, choose **Sign in with your phone**. Scan the QR code or enter the temporary code under **Link a device** on an already signed-in owner profile. Check the screen and code before approving.
 
 ## Tech
 
@@ -101,6 +105,8 @@ npm run build
 (cd src-tauri && cargo test --locked)
 npm run app:dev
 ```
+
+For local testing of H.264 remuxing, run `node scripts/bundle-remux.mjs`. This builds the bundled FFmpeg helper from pinned source. The [release workflow](.github/workflows/ci.yml) shows the required compiler and build tools for each platform.
 
 [CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. Run **CI** on the same commit with **publish** enabled to release the tested `3.0.x` build.
 

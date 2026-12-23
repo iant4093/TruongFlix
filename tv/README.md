@@ -12,8 +12,11 @@ Play from a running TruongFlix desktop app or [standalone server](../server/READ
 ## Connect to your library
 
 1. Connect the TV and server to the same trusted network. If you host on a computer, turn on **Settings → Devices → Browser access**. The **Install TV apps** section has download links and QR codes.
-2. On the TV, enter the server’s network address, including the port. Use the address shown in **Devices** or the address of your standalone server, such as `http://192.168.1.20:8732`. Using `localhost` would point the TV at itself.
-3. Enter the six-digit access code from **Devices** or the standalone server’s `TF_CODE`. Choose a profile and enter its PIN if prompted. A remembered sign-in still respects profile PINs.
+2. Pick a nearby or saved server. If yours is missing, enter a hostname or IP address such as `media.local` or `192.168.1.20`. Include the port if it differs from `8732`. For HTTPS, use the full address.
+3. Choose phone sign-in and scan the QR code if shown. You can also enter the temporary code under **Link a device** in the owner’s profile menu on a signed-in browser. Check the device and code before approving. The code expires in two minutes.
+4. You can always enter the six-digit access code from **Devices** or the standalone server’s `TF_CODE` instead. Choose your profile and enter its PIN if prompted.
+
+Nearby discovery works on the same private network. Guest Wi-Fi, Docker or a firewall can block UDP broadcasts on port `8733`. If a saved address now belongs to a different server, verify the address, forget the old entry and sign in again.
 
 Android TV, Google TV and both Fire TV versions use the web player served by your host. The **Compatibility player** on Android and Fire OS provides simpler playback on older devices. Roku uses a native channel with the same profiles, watch progress, collections and queues. Online discovery, subtitles and download requests depend on the services and permissions your host provides.
 
@@ -45,6 +48,8 @@ Use the D-pad to move, **OK** to select and **Back** to close a menu or return t
 
 - **Android TV, Google TV and Fire TV** have a button tester under **TV controls → Test buttons**. With a mapped gamepad, **A** selects, **B** goes back, **Y** searches and the bumpers change tabs. **Start** plays or pauses and the triggers seek.
 - **Roku** has **Test remote or controller** on the profile screen. While browsing, press **✱** for filters, shelves, Surprise me and Watch Together. Press **Play** on a poster to start the title or **OK** to see details. During a video, press **OK** to play or pause, **Left** or **Right** to jump 10 seconds, and **Up**, **Down** or **✱** for playback options.
+
+To move a video, open the same profile on both screens. Choose **Move playback** in the player or **Move playback or control** on Roku, then pick the receiving screen. The first player waits for the other device to confirm playback. For voices or captions that arrive too early or late, open the audio and subtitle controls and adjust timing. On Roku, choose **Audio and subtitle sync**.
 
 Gamepad support depends on which buttons the TV passes through to the app. Some TVs send only remote keys.
 

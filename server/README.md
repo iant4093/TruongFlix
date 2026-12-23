@@ -17,7 +17,15 @@ export TF_CODE TF_ADMIN_PIN
 node server/server.mjs
 ```
 
-Open [the local player](http://127.0.0.1:8732), sign in with the access code and choose **Home**. For another device, set `TF_HOST` to the server’s private network address before starting it. Use that address and port in a browser, on TV or under **Connect to a server** in the desktop app. The default `TF_PORT` is `8732`.
+Open [the local player](http://127.0.0.1:8732), sign in with the access code and choose **Home**.
+
+### Connect other screens
+
+For access from your home network, set `TF_HOST` to the server’s private network address before starting it. Set `TF_NAME` to a name you’ll recognize, such as `Living room`. The default `TF_PORT` is `8732`.
+
+- In the desktop or TV app, select the nearby server. If it’s missing, enter its hostname or IP address. Include the port if you changed it. In a browser, open the full address, such as `http://192.168.1.20:8732`.
+- Enter your access code or choose **Sign in with your phone**. On an already signed-in owner profile, open **Link a device**, check that the screen and code match, then approve within two minutes. Profile PINs still apply.
+- Discovery uses UDP port `8733` on the same private IPv4 subnet. Set `TF_DISCOVERY=false` to disable replies. Manual connections still work.
 
 Use HTTP only on a trusted network. Codes, PINs and streams travel in clear text over HTTP. For access away from home, use a private VPN or an HTTPS reverse proxy that preserves the Host header.
 
@@ -31,7 +39,7 @@ docker run --rm -p 127.0.0.1:8732:8732 -e TF_CODE -e TF_ADMIN_PIN \
   -v /mnt/media:/media:ro -v truongflix-data:/data truongflix
 ```
 
-The container runs as the `node` user. Give it read access to the media mount and write access to the data volume. Pass additional settings with `-e NAME` after exporting them on the host.
+The container runs as the `node` user. Give it read access to the media mount and write access to the data volume. Pass additional settings with `-e NAME` after exporting them on the host. Docker bridge networks can block discovery broadcasts. If your server doesn’t appear, enter the host’s address and published port once and select it from saved servers next time.
 
 ## Organize your library
 
@@ -51,11 +59,11 @@ Music/Artist/Album/01 Song.lrc
 Music/Artist/Album/cover.jpg
 ```
 
-Compatible files play directly. The server uses FFmpeg for conversions, additional audio tracks, rendered subtitles and timeline previews. Install a build with libass for text subtitles and zscale and tonemap for HDR conversion. Opening credits are detected in the background. Set `TF_DETECT_INTROS=false` to use chapter markers alone.
+Compatible files play directly. When the player supports the H.264 picture but needs a different container or audio format, the server can repackage the original video and convert only the audio. The server uses FFmpeg for conversions, additional audio tracks, rendered subtitles and timeline previews. Install a build with libass for text subtitles and zscale and tonemap for HDR conversion. Opening credits are detected in the background. Set `TF_DETECT_INTROS=false` to use chapter markers alone.
 
 ## Manage viewers
 
-With an owner PIN, open the profile picker and choose **Manage Profiles**. Under **Signed-in devices** you can sign out a device or rescan the library. Without a PIN, the default Home profile is open to everyone with the access code.
+Choose the owner profile and open **Server activity** to see active streams, stop one or request a library scan. With an owner PIN, open the profile picker and choose **Manage Profiles**. Under **Signed-in devices** you can sign out a device or rescan the library. Without a PIN, the default Home profile is open to everyone with the access code.
 
 For folder restrictions or multiple initial profiles, set `TF_PROFILES` instead of `TF_ADMIN_PIN`. Change the sample PIN before using it.
 
