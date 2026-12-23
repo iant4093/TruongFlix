@@ -53,6 +53,9 @@ for (const mode of ['/UPDATE', '', '/DELETEAPPDATA']) {
   for (const helper of ['yt-dlp.exe', 'deno.exe', '_internal/base_library.zip']) {
     assert.equal(existsSync(join(dir, 'trailer-runtime', helper)), false, helper);
   }
+  for (const file of ['ffmpeg.exe', 'FFmpeg-LICENSE.txt', 'FFmpeg-build.txt']) {
+    assert.equal(existsSync(join(dir, 'remux-runtime', file)), false, file);
+  }
   verify(personal, true);
   verify(settings, mode !== '/DELETEAPPDATA');
   verify(temporary, mode === '/UPDATE');
