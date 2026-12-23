@@ -66,7 +66,9 @@ export function TogetherPanel({
       className={desktop ? "max-h-[calc(100vh-9rem)] w-[min(480px,90vw)] overflow-y-auto overscroll-contain rounded-md bg-nf-panel/95 p-5 text-left text-white shadow-2xl backdrop-blur" : "max-h-[calc(100dvh-6rem)] w-[min(360px,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-nf-surface/95 p-4 text-left text-white shadow-2xl backdrop-blur"}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={e => {
-        if (e.key.startsWith('Arrow')) return;
+        // Desktop TV navigation turns controller OK into a button click
+        // when its synthetic Enter bubbles to the window.
+        if (e.key.startsWith('Arrow') || (desktop && e.key === 'Enter')) return;
         if (e.key === 'Escape') { e.preventDefault(); onClose(); }
         e.stopPropagation();
       }}

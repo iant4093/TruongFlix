@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event';
 import { api } from '../src/remote/api';
 import { desktopParty, partyTarget } from '../src/remote/desktopParty';
 import type { TogetherState } from '../src/remote/together';
+import TvNavigation from '../src/components/common/TvNavigation';
+import { startGamepadLoop } from '../src/lib/gamepad';
 import WatchTogetherButton, { WatchTogetherMenu } from '../src/components/player/WatchTogetherButton';
 import { desktopTarget, type ServerVideo } from '../src/services/serverVideo';
 import {
@@ -13,6 +15,7 @@ import {
 import { playBuiltin, playerCommand, playerSet } from '../src/services/player';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 
+vi.mock('../src/lib/gamepad', () => ({ startGamepadLoop: vi.fn(() => () => {}) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 vi.mock('../src/remote/api', async original => ({
@@ -113,13 +116,30 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it('uses the same native menu to list, start, control, and leave the viewer’s server party', async () => {
-  render(<><WatchTogetherButton active onClick={vi.fn()} /><WatchTogetherMenu onClose={vi.fn()} /></>);
+function renderMenu() {
+  render(<>
+    <TvNavigation />
+    <div data-tv-player="">
+      <WatchTogetherButton active onClick={vi.fn()} />
+      <div data-player-menu=""><WatchTogetherMenu onClose={vi.fn()} /></div>
+    </div>
+  </>);
+  const pad = vi.mocked(startGamepadLoop).mock.calls.at(-1)![0];
+  return (el: HTMLElement) => {
+    el.focus();
+    pad.onAction('accept');
+    pad.onAcceptRelease?.();
+  };
+}
+
+it.each(['mouse', 'controller'])('lists, starts, controls and leaves a server party with a %s', async input => {
+  const select = renderMenu();
+  const activate = (el: HTMLElement) => input === 'mouse' ? fireEvent.click(el) : select(el);
   await act(tick);
   expect(api).toHaveBeenCalledWith('/together/rooms?profile=48&key=viewer-grant', undefined);
   expect(screen.getByText(room.label)).toBeTruthy();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start a watch party' }));
+    activate(screen.getByRole('button', { name: 'Start a watch party' }));
     await tick();
   });
   expect(api).toHaveBeenCalledWith('/together/create', expect.objectContaining({
@@ -127,18 +147,31 @@ it('uses the same native menu to list, start, control, and leave the viewer’s 
   }));
   expect(screen.getByRole('button', { name: 'Watch together: 2 watching' })).toBeTruthy();
   await act(async () => {
-    fireEvent.click(screen.getByRole('checkbox', { name: /Wait for everyone/ }));
+    activate(screen.getByRole('checkbox', { name: /Wait for everyone/ }));
     await tick();
   });
   expect(api).toHaveBeenCalledWith('/together/report', expect.objectContaining({
     body: expect.objectContaining({ ...auth, code: room.code, membership: 17, action: 'wait', on: false }),
   }));
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Leave party' }));
+    activate(screen.getByRole('button', { name: 'Leave party' }));
     await tick();
   });
   expect(api).toHaveBeenCalledWith('/together/leave', { body: { code: room.code, membership: 17 }, keepalive: true });
   expect(state().state).toBeNull();
+});
+
+it('joins an open party with the focused room and the controller select button', async () => {
+  const select = renderMenu();
+  await act(tick);
+  await act(async () => {
+    select(screen.getByRole('button', { name: /Alex/ }));
+    await tick();
+  });
+  expect(api).toHaveBeenCalledWith('/together/join', expect.objectContaining({
+    body: { ...auth, code: room.code },
+  }));
+  expect(screen.getByRole('button', { name: 'Leave party' })).toBeTruthy();
 });
 
 it('follows a remote pause and seek without reporting an echo, then forwards a local resume', async () => {
