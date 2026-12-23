@@ -693,6 +693,7 @@ fn open_blocking(
         ("aid", "auto"), ("sid", sid),
         // A subtitle timing fix belongs to that file: the next episode starts in sync.
         ("sub-delay", "0")] {
+        if native.is_some() && matches!(name, "aid" | "sid") { continue; }
         let _ = api.set_property(h, name, value);
     }
     // Preferred languages apply to every file, not only the one that created the core.
@@ -707,19 +708,23 @@ fn open_blocking(
         if !source.user_agent.is_empty() { api.set_property(h, "user-agent", &source.user_agent)?; }
         for (k, v) in [("cache", "yes"), ("demuxer-max-bytes", "128MiB"), ("demuxer-max-back-bytes", "64MiB")] { api.set_property(h, k, v)?; }
     }
-    let pause = connected::initial_pause(native, options.as_deref().unwrap_or_default());
-    for (name, value) in options.unwrap_or_default() {
-        if native.is_some() && name == "pause" { continue; }
-        if !property_allowed(&name, &value) {
+    let options = options.as_deref().unwrap_or_default();
+    let pause = connected::initial_pause(native, options);
+    for (name, value) in options {
+        if native.is_some() && matches!(name.as_str(), "pause" | "aid" | "sid") { continue; }
+        if !property_allowed(name, value) {
             eprintln!("[player] ignored option {name}");
             continue;
         }
-        if let Err(e) = api.set_property(h, &name, &value) {
+        if let Err(e) = api.set_property(h, name, value) {
             eprintln!("[player] {e}");
         }
     }
     if live_source.is_none() { api.set_property(h, "start", &format!("{:.3}", start_time.max(0.0)))?; }
     api.set_property(h, "pause", pause)?;
+    if native.is_some() {
+        return connected::load_file(api, h, &file_path, options);
+    }
     api.command(h, &["loadfile", &file_path, "replace"])
 }
 

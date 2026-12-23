@@ -26,6 +26,12 @@ async fn fixture_request(
     if !path.starts_with('/') {
         return Err("Missing path".into());
     }
+    if matches!(
+        path.as_str(),
+        "/login" | "/unlock" | "/admin/settings" | "/play" | "/admin/stop" | "/logout"
+    ) {
+        println!("Desktop host test requesting {path}");
+    }
     let url = format!("http://127.0.0.1:{}/api{path}", state.port);
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -175,6 +181,13 @@ pub fn run() {
             )
             .title("TruongFlix desktop host test")
             .visible(false)
+            // WebKit can suspend the invisible test page between IPC calls.
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+            .on_page_load(|_, event| {
+                if matches!(event.event(), tauri::webview::PageLoadEvent::Finished) {
+                    println!("Desktop host test page loaded");
+                }
+            })
             .build()?;
             Ok(())
         })

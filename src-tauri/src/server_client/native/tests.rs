@@ -190,23 +190,72 @@ async fn real_mpv_seeks_on_paused_proxy_vod_and_returns_to_direct_with_sidecars(
         media::Core,
         player::{connected, mpv},
     };
-    let original = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let video = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../.github/scripts/fixtures/client.mp4");
     let tmp = tempfile::tempdir().unwrap();
+    // The original has two silent audio tracks and an embedded subtitle.
+    // The converted stream carries just one audio track and no subtitles.
+    let original = tmp.path().join("original.mkv");
+    std::fs::write(
+        tmp.path().join("one.srt"),
+        "1\n00:00:00,000 --> 00:00:24,000\nOne\n",
+    )
+    .unwrap();
+    assert!(std::process::Command::new("ffmpeg")
+        .current_dir(tmp.path())
+        .args(["-loglevel", "error", "-i"])
+        .arg(video)
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=d=28",
+            "-i",
+            "one.srt",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "1:a",
+            "-map",
+            "2:s",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-c:s",
+            "srt",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "language=fra",
+        ])
+        .arg(&original)
+        .status()
+        .unwrap()
+        .success());
     let status = std::process::Command::new("ffmpeg")
         .current_dir(tmp.path())
         .args(["-loglevel", "error", "-i"])
         .arg(&original)
         .args([
-            "-an",
+            "-map",
+            "0:v",
+            "-map",
+            "0:a:1",
+            "-c:a",
+            "aac",
             "-c:v",
             "libx264",
-            "-g",
-            "8",
+            "-bf",
+            "0",
+            "-force_key_frames",
+            "expr:gte(t,n_forced*4)",
             "-f",
             "hls",
             "-hls_time",
-            "2",
+            "4",
             "-hls_playlist_type",
             "vod",
             "-hls_segment_filename",
@@ -240,7 +289,7 @@ async fn real_mpv_seeks_on_paused_proxy_vod_and_returns_to_direct_with_sidecars(
         ("keep-open", "yes"),
     ])
     .unwrap();
-    for hls in [false, true, false] {
+    for (hls, aid, sid) in [(false, "1", "no"), (true, "auto", "no"), (false, "2", "1")] {
         let mut grant = grant();
         let origin = home.join("stream/valid/").unwrap();
         let (vod, files) = if hls {
@@ -262,9 +311,8 @@ async fn real_mpv_seeks_on_paused_proxy_vod_and_returns_to_direct_with_sidecars(
         let pause = connected::initial_pause(native, &[("pause".into(), "yes".into())]);
         core.api.set_property(core.h, "pause", pause).unwrap();
         core.api.set_property(core.h, "start", "19").unwrap();
-        core.api
-            .command(core.h, &["loadfile", &path, "replace"])
-            .unwrap();
+        let tracks = [("aid".into(), aid.into()), ("sid".into(), sid.into())];
+        connected::load_file(core.api, core.h, &path, &tracks).unwrap();
         assert!(
             core.wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(12))
                 .is_some(),
@@ -272,6 +320,17 @@ async fn real_mpv_seeks_on_paused_proxy_vod_and_returns_to_direct_with_sidecars(
         );
         assert_eq!(core.get("path").as_deref(), Some(path.as_str()));
         assert_eq!(core.get("pause").as_deref(), Some("yes"));
+        assert_eq!(
+            core.get("aid").as_deref(),
+            Some(if hls { "1" } else { aid })
+        );
+        assert_eq!(core.get("sid").as_deref(), Some(sid));
+        if aid == "2" {
+            assert_eq!(
+                core.get("current-tracks/audio/lang").as_deref(),
+                Some("fra")
+            );
+        }
         let position = || core.get("time-pos").unwrap().parse::<f64>().unwrap();
         assert!(
             (position() - 19.).abs() < 0.5,
@@ -282,9 +341,9 @@ async fn real_mpv_seeks_on_paused_proxy_vod_and_returns_to_direct_with_sidecars(
             core.api
                 .command(core.h, &["sub-add", &sub, "select"])
                 .unwrap();
-            assert_eq!(core.get("track-list/1/type").as_deref(), Some("sub"));
+            assert_eq!(core.get("track-list/4/type").as_deref(), Some("sub"));
             assert_eq!(
-                core.get("track-list/1/external-filename").as_deref(),
+                core.get("track-list/4/external-filename").as_deref(),
                 Some(sub.as_str())
             );
         }

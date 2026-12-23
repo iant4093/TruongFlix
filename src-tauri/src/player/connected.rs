@@ -8,6 +8,48 @@ pub(super) fn is_proxy(path: &str) -> bool {
     path.starts_with("http://127.0.0.1:") && path.contains("/_play/")
 }
 
+// Applying a track ID while the old stream is open resolves it against that
+// stream. A converted file has just one audio track, so aid=2 would mute the
+// original. Give each new file its own validated track choices at load time.
+fn track_options(options: &[(String, String)]) -> String {
+    let track = |key: &str| {
+        options
+            .iter()
+            .rev()
+            .find(|(name, value)| name == key && super::property_allowed(name, value))
+            .map(|(_, value)| value.as_str())
+    };
+    // External subtitles are attached explicitly once the file has loaded.
+    format!(
+        "aid={},sid={}",
+        track("aid").unwrap_or("auto"),
+        track("sid").unwrap_or("no")
+    )
+}
+
+pub(crate) fn load_file(
+    api: &mpv::Api,
+    h: *mut mpv::Handle,
+    path: &str,
+    options: &[(String, String)],
+) -> Result<(), String> {
+    // Distribution builds may have either loadfile signature. Ask the
+    // loaded library once whether it takes a playlist index before options.
+    static HAS_INDEX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let indexed = HAS_INDEX.get_or_init(|| {
+        api.get_property(h, "command-list")
+            .and_then(|list| serde_json::from_str::<Vec<serde_json::Value>>(&list).ok())
+            .and_then(|commands| commands.into_iter().find(|c| c["name"] == "loadfile"))
+            .is_none_or(|c| c["args"][2]["name"] != "options")
+    });
+    let tracks = track_options(options);
+    if *indexed {
+        api.command(h, &["loadfile", path, "replace", "-1", &tracks])
+    } else {
+        api.command(h, &["loadfile", path, "replace", &tracks])
+    }
+}
+
 /// Apply pause exactly once before loadfile. A temporarily unpaused core
 /// can emit sound before a paused quality change displays its first frame.
 pub(crate) fn initial_pause(
@@ -84,6 +126,20 @@ pub(crate) fn configure(
 mod tests {
     use super::*;
     use crate::media::Core;
+
+    #[test]
+    fn incoming_track_choices_are_scoped_to_audio_and_subtitles() {
+        assert_eq!(track_options(&[]), "aid=auto,sid=no");
+        let options = [
+            ("aid".into(), "1".into()),
+            ("sid".into(), "3".into()),
+            ("aid".into(), "2".into()),
+            ("aid".into(), "1,volume=200".into()),
+            ("sid".into(), "4,aid=no".into()),
+            ("pause".into(), "yes".into()),
+        ];
+        assert_eq!(track_options(&options), "aid=2,sid=3");
+    }
 
     #[test]
     fn a_paused_remote_stream_stays_paused_during_replacement() {
