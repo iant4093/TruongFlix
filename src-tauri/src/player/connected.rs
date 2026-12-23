@@ -62,8 +62,10 @@ pub(crate) fn configure(
                 "yes"
             },
         ),
+        // Our generated .m3u8 identifies itself to libavformat. Forcing
+        // demuxer-lavf-format breaks the next file on mpv 0.37, which
+        // interprets clearing the property as an empty format name.
         ("demuxer", if hls { "+lavf" } else { "" }),
-        ("demuxer-lavf-format", if hls { "hls" } else { "" }),
         (
             "demuxer-lavf-o",
             if hls {
@@ -117,9 +119,9 @@ mod tests {
                 Some(if source.is_some() { "no" } else { "yes" })
             );
             assert_eq!(
-                core.get("options/demuxer-lavf-format").as_deref(),
+                core.get("options/demuxer").as_deref(),
                 Some(if source == Some(NativeSource::Vod) {
-                    "hls"
+                    "+lavf"
                 } else {
                     ""
                 })

@@ -1,6 +1,6 @@
 /**
  * Where saved titles live in the browser: IndexedDB, which (unlike service workers or OPFS) also
- * works on a plain-http home-network address. Bytes are stored as numbered Blob chunks.
+ * works on a plain-http home-network address. Bytes are stored as numbered chunks.
  */
 import { sameDownloadWorker, sameProgress, type OfflineItem, type PendingProgress } from './offlineLogic';
 
@@ -35,6 +35,7 @@ const PROGRESS = 'progress';
 const QUEUE = 'queue';
 const LEASE = 'lease';
 type QueueLease = { owner: string; expires: number };
+type Chunk = { index: number; data: Blob | ArrayBuffer };
 
 function withPosition(current: OfflineItem | undefined, expected: OfflineItem, position: number) {
   return current?.state === 'done' && current.createdAt === expected.createdAt && current.generation === expected.generation
@@ -56,7 +57,8 @@ const done = <T>(req: IDBRequest<T>) =>
 const finished = (tx: IDBTransaction) =>
   new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    // Request errors bubble before tx.error is populated. Wait for rollback
+    // so the caller sees the actual error and can safely retry a chunk.
     tx.onabort = () => reject(tx.error ?? new DOMException('Aborted', 'AbortError'));
   });
 
@@ -64,6 +66,7 @@ const chunkRange = (id: string) => IDBKeyRange.bound([id, 0], [id, Number.MAX_SA
 
 export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBlocked?: (blocked: boolean) => void): OfflineStore & { close(): void } {
   let opening: Promise<IDBDatabase> | null = null;
+  let useBuffers = false;
   const db = () =>
     (opening ??= new Promise<IDBDatabase>((resolve, reject) => {
       const req = factory.open(DB_NAME, 2);
@@ -175,14 +178,28 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
     savePosition(expected, position) {
       return this.update(expected.id, (current) => withPosition(current, expected, position));
     },
-    putChunk: (item, index, data) =>
-      writeItem(item, [ITEMS, CHUNKS], (tx) => {
+    async putChunk(item, index, blob) {
+      const save = (data: Chunk['data']) => writeItem(item, [ITEMS, CHUNKS], (tx) => {
         tx.objectStore(CHUNKS).put({ item: item.id, index, data });
         tx.objectStore(ITEMS).put(item);
-      }),
+      });
+      if (!useBuffers) {
+        try {
+          return await save(blob);
+        } catch (error) {
+          // WebKit can allow IndexedDB but refuse file-backed Blobs in a
+          // temporary session. Never retry quota errors or lost queue leases.
+          if (!(error instanceof DOMException && error.name === 'UnknownError' && /blob/i.test(error.message))) throw error;
+        }
+      }
+      // Convert one chunk outside the transaction. save rechecks the lease
+      // and item revision before committing the bytes and updated progress.
+      await save(await blob.arrayBuffer());
+      useBuffers = true;
+    },
     async chunks(id) {
-      const rows = await done((await db()).transaction(CHUNKS).objectStore(CHUNKS).getAll(chunkRange(id)) as IDBRequest<{ index: number; data: Blob }[]>);
-      return rows.sort((a, b) => a.index - b.index).map((r) => r.data);
+      const rows = await done((await db()).transaction(CHUNKS).objectStore(CHUNKS).getAll(chunkRange(id)) as IDBRequest<Chunk[]>);
+      return rows.sort((a, b) => a.index - b.index).map(({ data }) => data instanceof Blob ? data : new Blob([data]));
     },
     async contiguousSize(id, count) {
       const req = (await db()).transaction(CHUNKS).objectStore(CHUNKS).openCursor(chunkRange(id));
@@ -193,7 +210,8 @@ export function idbStore(factory: IDBFactory = indexedDB, owner?: string, onBloc
           const row = req.result;
           if (!row) return resolve(index === count ? size : null);
           if (row.value.index !== index++ || index > count) return resolve(null);
-          size += row.value.data.size;
+          const { data } = row.value as Chunk;
+          size += data instanceof Blob ? data.size : data.byteLength;
           row.continue();
         };
         req.onerror = () => reject(req.error);

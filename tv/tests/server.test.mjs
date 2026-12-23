@@ -458,33 +458,53 @@ test(
     // A title dialog bleeds outside the safe area on mobile. The download
     // picker must stay on screen and own Back, and the saved movie must open
     // from a fresh navigation while the server is unreachable.
-    const phone = await connect({
-      viewport: { width: 390, height: 844 },
-      hasTouch: true,
-      isMobile: true,
-      userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36',
-    });
-    await login(phone);
-    await btn(phone, 'Shelves').tap();
-    await btn(phone, 'Info').first().tap();
-    const download = btn(phone, 'Download: Arrival');
-    await download.tap();
-    const save = btn(phone, 'Save on this device');
-    await save.waitFor();
-    await phone.keyboard.press('Escape');
-    await save.waitFor({ state: 'hidden' });
-    await download.tap();
-    await save.tap();
-    await btn(phone, 'Downloaded: Arrival').tap();
-    await btn(phone, 'Play Arrival').waitFor();
-    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
-    await phone.context().setOffline(true);
-    await phone.goto(origin + '/offline');
-    await btn(phone, 'Play Arrival').tap();
-    await phone.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
-    await phone.context().setOffline(false);
-    await btn(phone, 'Back').tap();
-    await btn(phone, 'Play Arrival').waitFor();
+    for (const temporary of [false, true]) {
+      const phone = await connect({
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36',
+      });
+      await login(phone);
+      if (temporary) await phone.evaluate(() => {
+        // Temporary WebKit sessions can reject a Blob when committing the
+        // transaction. Reproduce the rollback in Chromium and let the real
+        // IndexedDB store, reload and play the replacement bytes.
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+          const request = put.apply(this, args);
+          if (this.name === 'chunks' && args[0].data instanceof Blob) {
+            const tx = this.transaction;
+            Object.defineProperty(tx, 'error', { value: new DOMException('Error preparing Blob/File data', 'UnknownError') });
+            queueMicrotask(() => tx.abort());
+            window.rejectedChunk = true;
+          }
+          return request;
+        };
+      });
+      await btn(phone, 'Shelves').tap();
+      await btn(phone, 'Info').first().tap();
+      const download = btn(phone, 'Download: Arrival');
+      await download.tap();
+      const save = btn(phone, 'Save on this device');
+      await save.waitFor();
+      await phone.keyboard.press('Escape');
+      await save.waitFor({ state: 'hidden' });
+      await download.tap();
+      await save.tap();
+      await btn(phone, 'Downloaded: Arrival').tap();
+      await btn(phone, 'Play Arrival').waitFor();
+      assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
+      if (temporary) assert.equal(await phone.evaluate(() => window.rejectedChunk), true);
+      await phone.context().setOffline(true);
+      await phone.goto(origin + '/offline');
+      await btn(phone, 'Play Arrival').tap();
+      await phone.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
+      await phone.context().setOffline(false);
+      await btn(phone, 'Back').tap();
+      await btn(phone, 'Play Arrival').waitFor();
+      await phone.close();
+    }
     for (const path of [
       'download',
       'together/report',
@@ -690,8 +710,13 @@ test('Owner settings round-trip across web, TV remote and gamepad through the re
       await key('accept');
       await ones(4);
       await button('Server settings').waitFor();
-      await key('down');
-      await key('down');
+      // The closest button below Close varies with the installed fonts.
+      // Verify the whole route with directional input on each platform.
+      for (let i = 0; i < 3 && !await page.evaluate(() =>
+        ['Signed-in devices', 'Server settings', 'Done'].includes(document.activeElement.textContent.trim())); i++)
+        await key('down');
+      for (let i = 0; i < 2 && !await button('Done').evaluate(el => el === document.activeElement); i++)
+        await key('right');
       await focused('Done');
       assert.ok(await button('Done').evaluate(el => parseFloat(getComputedStyle(el).outlineOffset) > 0));
       await key('left');

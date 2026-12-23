@@ -492,7 +492,7 @@ struct PendingReply {
 const SIGN_IN_REQUIRED: &str = r#"{"error":"Sign in with the access code"}"#;
 
 impl Inner {
-    fn check_pair(&self, options: &mut StreamOptions, owner: Option<&str>, path: &Path) -> Result<(), String> {
+    fn check_pair(&self, options: &mut StreamOptions, owner: Option<&str>, path: &Path, now: Instant) -> Result<(), String> {
         let Some(parent) = options.paired_token.take() else {
             return if options.playback.as_ref().is_some_and(|v| v.casting) {
                 Err("Playback changed.".into())
@@ -501,7 +501,7 @@ impl Inner {
         let permitted = self.streams.get(&parent).is_some_and(|stream| {
             let (Some(current), Some(next), Some(session), Some(target)) =
                 (&stream.opts.playback, &options.playback, &stream.owner, owner) else { return false };
-            stream.touched.elapsed() < IDLE_STREAM && current.permits((session, &stream.path), next, (target, path))
+            now.duration_since(stream.touched) < IDLE_STREAM && current.permits((session, &stream.path), next, (target, path))
         });
         if permitted { Ok(()) } else { Err("Playback changed.".into()) }
     }
@@ -2683,7 +2683,7 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
     if owner.as_ref().is_some_and(|id| !inner.web_sessions.values().any(|session| &session.id == id && !session.expired(SystemTime::now()))) {
         return Err("Sign in again".into());
     }
-    inner.check_pair(&mut options, owner.as_deref(), &p)?;
+    inner.check_pair(&mut options, owner.as_deref(), &p, Instant::now())?;
     inner.streams.insert(token.clone(), Stream {
         path: p,
         opts: options,
@@ -3651,26 +3651,26 @@ mod tests {
     #[test]
     fn connected_replacements_bind_to_the_active_owner_and_file_without_forwarding_grants() {
         let mut inner = Inner::default();
+        let now = Instant::now();
         let path = Path::new("movie.mp4");
         let options: StreamOptions = serde_json::from_value(serde_json::json!({
             "format":"direct", "playback":{"kind":"movie","id":5,"profile":1,"version":"source","casting":false}
         })).unwrap();
         inner.streams.insert("original".into(), Stream {
-            path: path.to_owned(), opts:options.clone(), dir: PathBuf::new(), hls:None, job:None, touched:Instant::now(),
+            path: path.to_owned(), opts:options.clone(), dir: PathBuf::new(), hls:None, job:None, touched: now,
             owner:Some("device".into()), open:tokio::sync::watch::channel(()).0,
         });
         let mut candidate = options;
         candidate.playback.as_mut().unwrap().casting = true;
-        assert!(inner.check_pair(&mut candidate, Some("device"), path).is_err());
+        assert!(inner.check_pair(&mut candidate, Some("device"), path, now).is_err());
         candidate.paired_token = Some("original".into());
         assert_eq!(serde_json::to_value(&candidate).unwrap().get("paired_token"), None);
-        assert!(inner.check_pair(&mut candidate.clone(), Some("other"), path).is_err());
-        assert!(inner.check_pair(&mut candidate.clone(), Some("device"), Path::new("extra.mp4")).is_err());
-        inner.check_pair(&mut candidate, Some("device"), path).unwrap();
+        assert!(inner.check_pair(&mut candidate.clone(), Some("other"), path, now).is_err());
+        assert!(inner.check_pair(&mut candidate.clone(), Some("device"), Path::new("extra.mp4"), now).is_err());
+        inner.check_pair(&mut candidate, Some("device"), path, now).unwrap();
         assert!(candidate.paired_token.is_none());
-        inner.streams.get_mut("original").unwrap().touched = Instant::now() - IDLE_STREAM;
         candidate.paired_token = Some("original".into());
-        assert!(inner.check_pair(&mut candidate, Some("device"), path).is_err());
+        assert!(inner.check_pair(&mut candidate, Some("device"), path, now + IDLE_STREAM).is_err());
     }
 
     #[test]
