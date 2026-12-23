@@ -1,5 +1,7 @@
 // This entry is loaded by the isolated desktop CI example, never by a shipped app.
 import { invoke } from '@tauri-apps/api/core';
+import { hashPin } from '../src/services/pin';
+import { checkSharedHost } from './shared-host.mjs';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw Error(message);
@@ -13,7 +15,7 @@ async function exercise() {
   let token = '';
   const request = async (path: string, body?: unknown, expected = 200) => {
     const result = await invoke<{ status: number; value: any }>('fixture_request', { path, body, token });
-    assert(result.status === expected, path + ' returned ' + result.status + ' ' + JSON.stringify(result.value));
+    assert(result.status === expected, path.split('?')[0] + ' returned ' + result.status + ' ' + JSON.stringify(result.value));
     return result.value;
   };
   const sql = await db.getDb();
@@ -85,6 +87,10 @@ async function exercise() {
   await request('/watched', { type: 'movie', id: 1, profile: 1, generation: webProfile.generation, watched: true });
   const after = await db.loadLibrary(owner.id);
   assert(after.movies[0]?.watched === 1, 'Browser change did not reach desktop');
+  await sql.execute('UPDATE profiles SET pin=$1 WHERE id=1', [await hashPin('7204')]);
+  const protectedProfiles = await db.listProfiles();
+  useLibraryStore.setState({ profiles: protectedProfiles, activeProfile: protectedProfiles[0] });
+  await checkSharedHost(request, (path: string) => invoke('fixture_stream', { path }));
   await request('/logout', {});
   await request('/profiles', undefined, 401);
 }

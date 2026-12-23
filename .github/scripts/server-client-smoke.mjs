@@ -4,7 +4,7 @@ import { startServer } from '../../server/test-host.mjs';
 import { join, resolve, extname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { copyFile, mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { createServer as createViteServer } from 'vite';
@@ -14,7 +14,7 @@ async function exercise() {
     return [...document.querySelectorAll('button')].find((b) => b.textContent.includes(text));
   }
   async function wait(test) {
-    for (let n = 0; n < 160; ++n) {
+    for (let n = 0; n < 500; ++n) {
       const result = test();
       if (result) return result;
       await new Promise((done) => setTimeout(done, 80));
@@ -118,12 +118,16 @@ server.on('request', async (req, res) => {
 
 try {
   const exe = resolve(
-    'src-tauri/target/debug/examples/server_client_smoke' + (process.platform === 'win32' ? '.exe' : '')
+    process.env.CARGO_TARGET_DIR || 'src-tauri/target',
+    'debug/examples/server_client_smoke' + (process.platform === 'win32' ? '.exe' : '')
   );
   // Exercise the desktop host separately. Its SQL plugin, access code, media,
   // webview storage and listener are all isolated from installed applications.
   const ui = await createViteServer({
-    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false, watch: null },
+    // A null override is skipped when Vite merges the project's watch settings.
+    // Disable file watching after the merge so an isolated test never watches the workspace.
+    plugins: [{ name: 'smoke-no-watch', config(config) { config.server.watch = null; } }],
+    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false },
     logLevel: 'warn',
   });
   try {
@@ -143,10 +147,12 @@ try {
   } finally {
     await ui.close();
   }
+  const converts = ['ffmpeg', 'ffprobe'].every(cmd => spawnSync(cmd, ['-version'], { stdio: 'ignore' }).status === 0);
   const proc = spawn(exe, {
-    env: { ...process.env, TF_TEST_ORIGIN: origin, TF_TEST_STORAGE: join(testRoot, 'client') },
+    env: { ...process.env, TF_TEST_ORIGIN: origin, TF_TEST_STORAGE: join(testRoot, 'client'),
+      TF_TEST_CONVERSION: converts ? '1' : undefined },
     stdio: 'inherit',
-    timeout: 55000,
+    timeout: converts ? 85000 : 55000,
     killSignal: 'SIGKILL',
   });
   const [code, signal] = await once(proc, 'exit');
@@ -158,7 +164,7 @@ try {
     'The desktop client called an unavailable API'
   );
   assert.ok(
-    requests.filter(([path, status]) => path === '/api/play' && status === 200).length >= 4,
+    requests.filter(([path, status]) => path === '/api/play' && status === 200).length >= (converts ? 6 : 4),
     'Native, mini, expanded and party playback'
   );
   for (const path of [
@@ -168,6 +174,8 @@ try {
     '/api/library',
     '/api/play',
     '/api/progress',
+    '/api/together/create',
+    '/api/together/leave',
     '/api/stop',
     '/client-tested',
   ]) {

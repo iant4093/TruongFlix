@@ -391,6 +391,7 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 \
             -t 38 -c:v libx264 -preset ultrafast -c:a aac "$TRUONGFLIX_STREAM_TEST"
           cargo test --locked --lib -- --ignored real_remux_preserves_video
+          cargo test --locked --lib -- --ignored --test-threads=1 real_mpv_seeks real_mpv_reuses
           # Reordered Matroska frames require probing even when copying the video.
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=160x144:rate=24000/1001 -f lavfi -i sine=sample_rate=48000 \
             -t 15 -c:v libx264 -g 72 -bf 4 -c:a eac3 -ac 6 -b:a 448k "$RUNNER_TEMP/remux.mkv"

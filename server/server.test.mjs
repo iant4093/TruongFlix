@@ -8,6 +8,7 @@ import { copyFile, mkdtemp, rm, mkdir, writeFile, symlink, readdir, readFile } f
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { startServer } from './test-host.mjs';
+import { checkSharedHost } from '../tests/shared-host.mjs';
 
 test('Server enforces folder grants on direct IDs and streams, supports ranges and saves progress', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tf-test-'));
@@ -397,6 +398,20 @@ test('TV pairing limits starts and approval guesses, and honors the access-code 
   const fresh = await pair('start');
   await admin.post('pair/approve', { code: fresh.code });
   assert.ok((await pair('status', { secret: fresh.secret })).token);
+});
+
+test('Desktop and standalone servers honor the same owner, TV and playback contract', async t => {
+  const server = await libraryServer(t, async media => {
+    await copyFile(new URL('../.github/scripts/fixtures/client.mp4', import.meta.url), join(media, 'Waves.mp4'));
+  }, { profiles: [{ name: 'Owner', pin: '7204' }] });
+  const { request } = await server.login();
+  await checkSharedHost((path, body, expected) => request(path.slice(1), body, expected), ffmpegAvailable && (async path => {
+    const reply = await server.resource(path);
+    assert.equal(reply.status, 200);
+    if (path.endsWith('.m3u8')) return reply.text();
+    const bytes = new Uint8Array(await reply.arrayBuffer());
+    return { length: bytes.length, first: bytes[0] };
+  }));
 });
 
 test('Admin stream controls require an owner grant and stop exactly one stream without exposing credentials', async (t) => {
@@ -817,6 +832,59 @@ test('Remux preserves video, selects the right audio and seeks on the original k
   }
 );
 
+test('Connected desktop keeps its original while preparing a seekable, bounded conversion',
+  { skip: !ffmpegAvailable }, async (t) => {
+    const server = await libraryServer(t, async (media) => {
+      fixture('-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=10:duration=144.5',
+        '-an', '-c:v', 'libx264', '-preset', 'ultrafast', join(media, 'Voyage.mp4'));
+    });
+    const device = await server.login();
+    const owner = device.as(1);
+    const { all } = await owner.get('library');
+    const { play } = await owner.get('title', { item: all[0].key });
+    const target = { type: 'movie', id: play.id, sid: 0, formats: ['mp4:h264:aac'] };
+    const original = await owner.post('play', { ...target, native: true });
+    const settings = { ...target, pairedToken: original.token, start: 71, desktopVod: true,
+      forceConversion: true, quality: { res: '480', level: 'low' } };
+    await (await server.login()).as(1).post('play', settings, 403);
+    for (const refused of [{prevToken:original.token}, {pairedToken:''}, {pairedToken:{}}])
+      await owner.post('play', { ...settings, ...refused }, 403);
+    await owner.post('play', { ...target, casting:true }, 403);
+    const converted = await owner.post('play', settings);
+    assert.equal(converted.offset, 0);
+    assert.equal(converted.growing, false);
+    assert.equal(converted.start, 71);
+    const playlist = await (await server.resource(converted.url)).text();
+    assert.match(playlist, /#EXT-X-PLAYLIST-TYPE:VOD/);
+    assert.match(playlist, /000036\.ts\n#EXT-X-ENDLIST/);
+    assert.equal((await server.resource(original.url, { method:'HEAD' })).status, 200);
+    const segment = (name) => server.resource(converted.url.replace('index.m3u8', name));
+    for (const bad of ['0.ts', '000037.ts', '999999.ts']) assert.equal((await segment(bad)).status, 404);
+    async function timestamp(name) {
+      const response = await segment(name);
+      assert.equal(response.status, 200);
+      const sample = join(server.data, 'window.ts');
+      await writeFile(sample, Buffer.from(await response.arrayBuffer()));
+      return Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=start_time',
+        '-of', 'default=nw=1:nk=1', sample], { encoding:'utf8', timeout: 15000 }));
+    }
+    const origin = await timestamp('000000.ts');
+    for (const [name, time] of [['000035.ts', 140], ['000036.ts', 144], ['000001.ts', 4], ['000002.ts', 8]]) {
+      const start = await timestamp(name);
+      assert.ok(Math.abs(start - origin - time) < 0.15, 'wrong clock for ' + name + ' at ' + start + ' from ' + origin);
+    }
+    await device.request('stop', {token: converted.token});
+    assert.equal((await segment('000001.ts')).status, 404);
+    assert.equal((await server.resource(original.url, { method:'HEAD' })).status, 200);
+    const cast = await owner.post('play', { ...target, native:true, casting:true, pairedToken:original.token });
+    await owner.post('play', { ...settings, pairedToken:cast.token }, 403);
+    assert.equal((await server.resource(cast.url, { method:'HEAD' })).status, 200);
+    await device.request('stop', {token: original.token});
+    assert.equal((await server.resource(cast.url, { method:'HEAD' })).status, 404);
+    await owner.post('play', settings, 403);
+  }
+);
+
 test('Native playback keeps originals and their text sidecars scoped to the authorized title and stream', async (t) => {
   const srt = '1\n00:00:03,000 --> 00:00:06,000\nFirst caption\n';
   const server = await libraryServer(t, async (media) => {
@@ -926,14 +994,16 @@ test(
         subtitleKey: 'test',
         fetcher: async (url) => {
           const { pathname, searchParams } = new URL(url);
-          if (pathname === '/api/v1/subtitles' && searchParams.get('tmdb_id') === '125')
+          if (pathname === '/api/v1/subtitles' && searchParams.get('tmdb_id') === '125') {
+            const language = searchParams.get('languages');
             return Response.json({
               data: [
                 {
-                  attributes: { release: 'Journey', moviehash_match: true, language: 'es', files: [{ file_id: 45 }] },
+                  attributes: { release: 'Journey', moviehash_match: true, language, files: [{ file_id: language === 'fr' ? 46 : 45 }] },
                 },
               ],
             });
+          }
           if (pathname === '/api/v1/download')
             return Response.json({ link: 'https://download.opensubtitles.com/sub.srt' });
           if (pathname === '/sub.srt') return new Response(srt);
@@ -989,6 +1059,19 @@ test(
     assert.equal(original.sid, 2);
     const downloaded = original.subTracks.find((s) => s.selected).url;
     assert.equal(await (await server.resource(downloaded)).text(), srt);
+    // Another viewer adds a caption before this viewer changes quality.
+    // Clients using just the original sid must still get Spanish.
+    const other = await server.login();
+    const viewer = other.as(1);
+    const second = await viewer.post('play', { ...target, native: true });
+    await viewer.post('play/subtitles', { token: second.token, language: 'fr' });
+    await viewer.post('play/subtitles/select', { token: second.token, fileId: 46 });
+    await other.request('stop', { token: second.token });
+    const reload = await owner.post('play', { ...target, native: true, pairedToken: original.token, sid: original.sid });
+    assert.equal(reload.subTracks.find((s) => s.selected).lang, 'es');
+    assert.notEqual(reload.subTracks.find((s) => s.lang === 'fr').id, original.sid);
+    await device.request('stop', { token: reload.token });
+    assert.equal((await server.resource(downloaded)).status, 200);
     const converted = await owner.post('play', {
       ...target,
       start: 2,
@@ -1006,7 +1089,7 @@ test(
     assert.equal(converted.offset, 2);
     assert.equal(converted.renderedSpeed, 1.5);
     assert.equal(converted.audioTracks[1].selected, true);
-    if (canRender) assert.equal(converted.subTracks[1].selected, true);
+    if (canRender) assert.equal(converted.subTracks.find((s) => s.selected).lang, 'es');
     const manifest = await (await server.resource(converted.url)).text();
     assert.match(manifest, /#EXTM3U/);
     const segment = new URL(manifest.match(/^\d+\.ts$/m)[0], 'http://localhost' + converted.url).pathname;
@@ -1059,6 +1142,12 @@ test(
     const optimized = versions.find((v) => !v.extra);
     assert.match(optimized.label, /480p/);
     assert.equal((await owner.post('play', { ...target, alternate: optimized.alternate })).mode, 'direct');
+    const version = await owner.post('play', { ...target, alternate: optimized.alternate, native: true });
+    assert.equal(version.native, true);
+    await owner.post('play', { ...target, alternate: extra.alternate, native:true, pairedToken:version.token }, 403);
+    const bonus = await owner.post('play', { ...target, alternate: extra.alternate, native:true });
+    assert.equal(bonus.native, true);
+    assert.equal(bonus.next, null);
     await device.request('logout', {});
     assert.equal((await server.resource(trailer.videoUrl)).status, 404);
   }
@@ -1625,6 +1714,68 @@ test(
   }
 );
 
+test('Autoplay respects gaps, specials, combined episodes and disappearing local copies', async (t) => {
+  const server = await libraryServer(t, async (media) => {
+    for (const code of ['S00E01', 'S01E01', 'S01E03', 'S01E04E05', 'S01E06', 'S02E01'])
+      await writeFile(join(media, 'Orion ' + code + '.mp4'), code);
+  });
+  const me = (await server.login()).as(1);
+  const item = (await me.get('library')).all[0].key;
+  const { episodes } = await me.get('title', { item });
+  assert.equal(episodes.length, 6);
+  const open = (i) => me.post('play', { type: 'episode', id: episodes[i].id, native: true });
+  assert.equal((await open(0)).next, null);
+  const gap = await open(1);
+  assert.equal(gap.next, null);
+  assert.equal((await me.post('play/next', { token: gap.token })).ready, undefined);
+  assert.equal((await open(2)).next.id, episodes[3].id);
+  assert.equal((await open(3)).next.id, episodes[4].id);
+  const last = await open(4);
+  assert.equal(last.next.id, episodes[5].id);
+  const cast = await me.post('play', { type: 'episode', id: episodes[4].id, casting: true, native: true, pairedToken: last.token });
+  assert.equal(cast.keepEpisodes, false);
+  await me.post('play/next', { token: cast.token }, 403);
+  await me.post('play/keep', { token: cast.token }, 403);
+  await rm(join(server.media, 'Orion S02E01.mp4'));
+  assert.equal((await me.post('play/next', { token: last.token })).ready, undefined);
+});
+
+test('A guide confirms local season boundaries and reports unaired episodes without a download provider', async (t) => {
+  const server = await libraryServer(t, async (media) => {
+    const folder = join(media, 'Orion');
+    await mkdir(folder);
+    await writeFile(join(folder, 'tvshow.nfo'), '<tvshow><uniqueid type="tmdb">41</uniqueid></tvshow>');
+    for (const code of ['S01E01', 'S02E01', 'S03E01'])
+      await writeFile(join(folder, 'Orion ' + code + '.mp4'), code);
+  }, {
+    tmdbKey: 'test',
+    fetcher: async (url) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/tv/41')) return Response.json({
+        id: 41, name: 'Orion', status: 'Ended', genres: [], number_of_seasons: 3,
+        seasons: [1, 2, 3].map((n) => ({ season_number: n, episode_count: n === 2 ? 2 : 1, name: 'Season ' + n })),
+      });
+      const season = Number(path.split('/').pop());
+      return Response.json({ episodes: [1, 2].map((n) => ({
+        id: 100 * season + n, episode_number: n, season_number: season, runtime: 1,
+        name: 'Day ' + n, air_date: '2098-01-01',
+      })) });
+    },
+  });
+  const me = (await server.login()).as(1);
+  const item = (await me.get('library')).all[0].key;
+  const { episodes } = await me.get('title', { item });
+  assert.equal(episodes.length, 3);
+  const next = async (i) => {
+    const stream = await me.post('play', { type: 'episode', id: episodes[i].id, native: true });
+    assert.equal(stream.next, null);
+    return me.post('play/next', { token: stream.token });
+  };
+  assert.equal((await next(0)).ready.id, episodes[1].id);
+  assert.equal((await next(1)).upcoming, true);
+  assert.equal((await next(2)).message, 'Series complete');
+});
+
 test(
   'An episode stream can prepare the next episode, keep copies, and complete a season without duplicates',
   { skip: !ffmpegAvailable },
@@ -1684,14 +1835,25 @@ test(
     const selected = await me.post('catalog/stream', { ...pick, episode: 1, request: 'stream123' });
     const stream = await me.post('play', selected);
     assert.equal(stream.keepEpisodes, true);
-    const next = await me.post('play/next', { token: stream.token });
+    const alternate = await me.post('play/next', { token: stream.token, quality: '4K' });
+    assert.equal(alternate.alternative, '1080p');
+    assert.equal(alternate.retry, true);
+    const next = await me.post('play/next', { token: stream.token, quality: 'Auto' });
     assert.ok(next.ready.id !== selected.id);
     assert.match(next.ready.label, /E2/);
     const declined = await me.post('catalog/request', { ...pick, fullSeason: true });
     await me.post('catalog/decision', { request: declined.job.id, accept: false });
     const temporary = await me.post('play', selected);
     assert.equal(temporary.keepEpisodes, true, 'Declining a season must not save earlier streams');
+    const other = (await server.login()).as(1);
+    const cached = { type: 'episode', id: next.ready.id };
+    const onTv = await other.post('play', cached);
+    assert.equal(onTv.keepEpisodes, true);
+    await other.post('play/keep', { token: temporary.token }, 403);
     await me.post('play/keep', { token: temporary.token });
+    assert.equal((await me.post('play', selected)).keepEpisodes, false);
+    assert.equal((await other.post('play', cached)).keepEpisodes, true,
+      'Keeping a run must skip a prepared episode played only by another device');
     const { job } = await me.post('catalog/request', { ...pick, fullSeason: true });
     assert.equal(job.copy.skipped, 2);
     assert.equal(job.copy.episodes, 1);
@@ -1937,13 +2099,20 @@ test(
           join(media, 'Cloud S01E0' + (i + 1) + '.mp4')
         );
       }
-    });
+    }, { profiles: [{ name: 'Owner', pin: '2916' }, { name: 'Viewer' }] });
     const db = new DatabaseSync(join(server.data, 'server.sqlite'));
     t.after(() => db.close());
     const entries = () => db.prepare("SELECT rowid,value FROM state WHERE area='intros' ORDER BY key").all();
     const records = await until(entries, (rows) => rows.length === 2, 30000);
+    async function detection(enabled) {
+      const device = await server.login();
+      const { key } = await device.request('unlock', { profile: 1, pin: '2916', manage: true });
+      const owner = device.as(1, key);
+      const { settings } = await owner.post('admin/settings');
+      await owner.post('admin/settings', { expected: settings, settings: { ...settings, detectIntros: enabled } });
+    }
     async function check() {
-      const viewer = (await server.login()).as(1);
+      const viewer = (await server.login()).as(2);
       const { all } = await viewer.get('library');
       const { episodes } = await viewer.get('title', { item: all[0].key });
       assert.equal(episodes.length, 2);
@@ -1959,12 +2128,33 @@ test(
     await server.restart();
     await check();
     assert.deepEqual(entries(), records);
+    await detection(false);
     await server.restart({ detectIntros: false });
-    const viewer = (await server.login()).as(1);
+    const viewer = (await server.login()).as(2);
     const { all } = await viewer.get('library');
     const { play } = await viewer.get('title', { item: all[0].key });
     const { segments } = await viewer.post('play', play);
     assert.deepEqual(segments, []);
+
+    // A fresh pair enters the library while analysis is disabled. Enabling
+    // it should restore the old pair and analyze the new one without a scan.
+    for (const i of [1, 2])
+      await copyFile(join(server.media, 'Cloud S01E0' + i + '.mp4'), join(server.media, 'Sky S01E0' + i + '.mp4'));
+    await server.restart();
+    const reader = (await server.login()).as(2);
+    assert.deepEqual((await reader.post('play', play)).segments, []);
+    assert.deepEqual(entries(), records);
+    await writeFile(join(server.media, 'Outside the index.mp4'), 'unindexed');
+    await detection(true);
+    const analyzed = await until(entries, (rows) => rows.length === 4, 30000);
+    assert.deepEqual(analyzed.slice(0, 2), records);
+    const titles = (await reader.get('library')).all;
+    assert.equal(titles.length, 2);
+    for (const title of titles) {
+      const { play } = await reader.get('title', { item: title.key });
+      const { segments } = await reader.post('play', play);
+      assert.ok(segments.some((s) => s.source === 'audio'));
+    }
   }
 );
 
@@ -2102,4 +2292,57 @@ test('Upgrading an existing share preserves collection membership, episode clips
     assert.equal(guest.lists[0].cover, undefined);
     assert.equal((await me.get('title', { item: item('Moon').key })).play.resume, 43);
   }
+});
+
+test('Owner server settings survive restarts, preserve environment overrides and refuse stale changes', async t => {
+  const server = await libraryServer(t, media => writeFile(join(media,'Example.mp4'),'sample'), {
+    profiles: [{ name:'Owner', pin:'2916' }, { name:'Viewer' }],
+    tmdbKey: 'secret-key', subtitleKey: 'private-key',
+  });
+  const settings = async () => {
+    const device = await server.login();
+    const { key } = await device.request('unlock',{profile:1,pin:'2916',manage:true});
+    const owner = device.as(1,key);
+    return {device,key,owner,config:await owner.post('admin/settings')};
+  };
+  const {device,owner,config,key} = await settings();
+  const viewer = device.as(1,(await device.request('unlock',{profile:1,pin:'2916'})).key);
+  await viewer.post('admin/settings', {},403);
+  await device.as(2).post('admin/settings', {},403);
+  await (await server.login()).as(1,key).post('admin/settings', {},403);
+  assert.doesNotMatch(JSON.stringify(config), /private-key|secret-key|2916|043743|media\b|\/tmp/);
+  const expected = config.settings;
+  assert.equal(expected.autoScan,false);
+  assert.equal(expected.askAfter,3);
+  assert.equal(expected.discovery,true);
+  for(const patch of [{subtitles:true},{source:'/private'},{discovery:'yes'},{askAfter:1},{name:'a'.repeat(65)}])
+    await owner.post('admin/settings',{expected,settings:{...expected,...patch}},400);
+  const update = { ...expected,name:'Theater',autoScan:true,skipIntro:true,discovery:false,detectIntros:false,downloads:false,
+    askAfter:4,approvals:true,paused:true,prepareNext:false };
+  const response = await owner.post('admin/settings',{expected,settings:update});
+  assert.deepEqual(response.settings,update);
+  await owner.post('admin/settings',{expected,settings:update},409);
+  const info = async () => (await (await server.resource('/api/server/info')).json());
+  const id=(await info()).id;
+  assert.equal((await info()).name,'Theater');
+  const library = await viewer.get('library');
+  const { play } = await viewer.get('title', {item:library.all[0].key});
+  const stream = await viewer.post('play',{type:play.type,id:play.id,native:true});
+  assert.equal(stream.askAfter,4);
+  assert.equal(stream.skipIntro,true);
+  assert.equal(stream.subtitleLanguages,undefined);
+  await server.restart({name:'Office',discovery:true,approvals:false,detectIntros:true});
+  const forced = await settings();
+  assert.equal((await info()).id,id);
+  assert.equal((await info()).name,'Office');
+  assert.deepEqual(forced.config.locked.sort(),['approvals','detectIntros','discovery','name']);
+  assert.equal(forced.config.settings.paused,true);
+  await forced.owner.post('admin/settings',{expected:forced.config.settings,settings:update},403);
+  await forced.owner.post('admin/settings',{expected:forced.config.settings,settings:{...forced.config.settings,askAfter:2}});
+  await server.restart();
+  const restored = await settings();
+  assert.deepEqual(restored.config.settings,{...update,askAfter:2});
+  assert.equal((await info()).name,'Theater');
+  await server.setClock(Date.now()+6*60*1000);
+  await restored.owner.post('admin/settings',{},403);
 });

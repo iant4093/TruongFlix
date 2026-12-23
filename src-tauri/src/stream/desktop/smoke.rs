@@ -50,6 +50,38 @@ async fn fixture_request(
     Ok(json!({"status":status,"value":value}))
 }
 
+// Read the actual bytes over loopback, just as the connected desktop proxy
+// does. Keep large media buffers out of IPC.
+#[tauri::command]
+async fn fixture_stream(state: State<'_, Fixture>, path: String) -> Result<Value, String> {
+    if !path.starts_with("/stream/") || path.contains("..") {
+        return Err("Invalid test stream path".into());
+    }
+    let url = format!("http://127.0.0.1:{}{path}", state.port);
+    let reply = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !reply.status().is_success() {
+        return Err(format!("Media request returned {}", reply.status()));
+    }
+    if path.ends_with(".m3u8") {
+        return reply
+            .text()
+            .await
+            .map(Value::String)
+            .map_err(|e| e.to_string());
+    }
+    let bytes = reply.bytes().await.map_err(|e| e.to_string())?;
+    Ok(json!({"length":bytes.len(),"first":bytes.first()}))
+}
+
 #[tauri::command]
 fn fixture_done(app: AppHandle, error: Option<String>) {
     if let Some(e) = error {
@@ -57,7 +89,7 @@ fn fixture_done(app: AppHandle, error: Option<String>) {
         app.exit(1)
     } else {
         println!(
-            "Embedded desktop and HTTP clients shared a library, queue, history and watch party."
+            "Desktop, web and TV clients shared a library, queue, history, watch party, owner settings and playback grants."
         );
         app.exit(0)
     }
@@ -82,12 +114,21 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             storage::library_db_url,
             scanner::check_paths,
+            scanner::scan_file_identities,
+            crate::server_tools::server_usage,
+            stream::stream_probe,
+            stream::stream_video_plan,
+            stream::stream_register,
+            stream::stream_url,
+            stream::stream_release,
+            stream::stream_touch,
             super::configure_library_host,
             super::library_request,
             super::desktop_action_complete,
             super::disconnect_local_player,
             fixture_file,
             fixture_request,
+            fixture_stream,
             fixture_done,
         ])
         .setup(move |app| {
@@ -112,6 +153,8 @@ pub fn run() {
             });
             {
                 let mut inner = stream::shared()?.inner.lock().unwrap();
+                // Keep native video on the same loopback-only listener.
+                inner.port = listener.local_addr()?.port();
                 inner.web_enabled = true;
                 inner.access_code = "592376".into();
             }
