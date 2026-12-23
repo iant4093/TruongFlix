@@ -150,6 +150,7 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
         title={moved ? 'Move playback' : target ? 'Play on another device' : 'Playback devices'}
         size="sm"
         priority={245}
+        backdropProps={moved ? { 'data-cast-dialog': 'move' } : undefined}
         onClose={dismiss}
         closeDisabled={busy && !!moved}
         focusKey={players?.length}

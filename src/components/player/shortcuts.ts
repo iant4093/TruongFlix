@@ -13,6 +13,9 @@ export function stepSpeed(key: string, current: number, set: (speed: number) => 
 /** Let focused controls handle their own keyboard input before player shortcuts. */
 export function isPlayerShortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return false;
+  // Move playback is portalled outside the player. Its own Back and navigation
+  // handlers must run before a player shortcut can seek or close the video.
+  if (document.querySelector('[data-cast-dialog="move"]')) return false;
   if (event.target instanceof Element && event.target.closest('[data-tv-keyboard]')) return false;
   if (event.key === 'Escape') return true;
   const target = event.target;

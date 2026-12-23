@@ -8,6 +8,7 @@ import { PlayOn } from '../../remote/PlayerPicker';
 import { localPlayers } from '../../services/screenPlayers';
 import { closeBuiltin,playerSet } from '../../services/player';
 import { useDesktopParty } from '../../services/watchpartyDesktop';
+import { partyHandoffMessage } from '../../services/serverHandoff';
 import { formatClock } from '../../lib/format';
 import { IS_MAC } from '../../lib/platform';
 import Dialog from '../common/Dialog';
@@ -29,16 +30,18 @@ function Picker({ picker }: { picker: { target: PlayTarget; start: number } }) {
   const playing = useLibraryStore(s=>s.playerSession?.target);
   const { target } = picker;
   const moving = playing?.id===target.id && playing.type===target.type;
+  const blocked = !!target.serverVideo && inParty;
   const [devices, setDevices] = useState<CastDevice[] | null>(null);
   const search = () => {
     setDevices(null);
     void discoverDevices().then(setDevices).catch(() => setDevices([]));
   };
-  useEffect(search, []);
+  useEffect(() => { if (!blocked) search(); }, [blocked]);
 
   return (
     <Dialog
       onClose={() => setPicker(null)}
+      backdropProps={{ 'data-cast-dialog': 'picker' }}
       priority={230}
       size="sm"
       icon={<Cast className="h-5 w-5" />}
@@ -54,7 +57,7 @@ function Picker({ picker }: { picker: { target: PlayTarget; start: number } }) {
               void playerSet('pause','yes');
               return ()=>{if(useLibraryStore.getState().playerSession?.target===playing)void playerSet('pause','no');};
             }}/></div>}
-        {devices == null ? (
+        {blocked ? <p role="status" className="text-sm text-nf-secondary">{partyHandoffMessage}</p> : devices == null ? (
           <LoadingState inline label="Looking for Chromecasts and TVs…" className="py-8" />
         ) : devices.length ? (
           <div className="divide-y divide-white/10 overflow-hidden rounded-lg border border-white/10">
@@ -85,9 +88,9 @@ function Picker({ picker }: { picker: { target: PlayTarget; start: number } }) {
             {IS_MAC && <p>If macOS asked, allow TruongFlix to find devices on your local network (System Settings › Privacy &amp; Security › Local Network).</p>}
           </div>
         )}
-        <button onClick={search} disabled={devices == null} className="nf-btn-ghost mt-4 h-9 px-3 py-0 text-sm">
+        {!blocked && <button onClick={search} disabled={devices == null} className="nf-btn-ghost mt-4 h-9 px-3 py-0 text-sm">
           <RefreshCw className="h-4 w-4" /> Search again
-        </button>
+        </button>}
     </Dialog>
   );
 }

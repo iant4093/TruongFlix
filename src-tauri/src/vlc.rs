@@ -284,6 +284,76 @@ fn playback_command(vlc: &str, file: &str, start: u64, port: u16, password: &str
     command
 }
 
+#[derive(serde::Deserialize)]
+pub struct ServerTracks {
+    aid: Option<u32>,
+    sid: u32,
+    embedded: u32,
+    delay: f64,
+}
+
+impl ServerTracks {
+    fn apply(&self, command: &mut Command, tracks: &[String]) {
+        if let Some(audio) = self.aid.and_then(|id| id.checked_sub(1)) {
+            command.arg(format!("--audio-track={audio}"));
+        }
+        if self.sid == 0 {
+            command.arg("--no-spu");
+            return;
+        }
+        let prefix = format!("sub-{}.", self.sid);
+        // VLC's --sub-file is a filesystem path. Supply the selected HTTP
+        // track as an extra input, after the container's subtitle streams.
+        if let Some(url) = tracks.iter().find(|url|
+            url.rsplit('/').next().is_some_and(|name| name.starts_with(&prefix))) {
+            command.arg(format!("--input-slave={url}"));
+            command.arg(format!("--sub-track={}", self.embedded));
+        } else if self.sid <= self.embedded {
+            command.arg(format!("--sub-track={}", self.sid - 1));
+        } else {
+            command.arg("--no-spu");
+            return;
+        }
+        let tenths = (self.delay.clamp(-10.0, 10.0) * 10.0).round() as i32;
+        command.arg(format!("--sub-delay={tenths}"));
+    }
+}
+
+/// A connected library can hand off only the active, loopback playback
+/// capability. No media location, filename or subtitle path crosses this IPC.
+#[tauri::command]
+pub async fn launch_server_vlc(
+    window: tauri::WebviewWindow,
+    state: State<'_, VlcState>,
+    request: String,
+    launch_id: u64,
+    start_time: u64,
+    vlc_path: Option<String>,
+    tracks: ServerTracks,
+) -> Result<(), String> {
+    if window.label() != "main" || start_time > 604800 || !crate::player::active() {
+        return Err("Open a video in the desktop player first.".into());
+    }
+    let path = crate::server_client::native::playback_path(&request)
+        .ok_or("The server playback session has ended.")?;
+    start_vlc(
+        window.app_handle().clone(), state, launch_id, path, start_time,
+        "movie".into(), -2, vlc_path, None, Some(tracks),
+    ).await
+}
+
+fn restrict_stream(command: &mut Command, direct: bool) {
+    command.args([
+        "--no-sub-autodetect-file", "--no-metadata-network-access",
+        "--no-auto-preparse", "--no-media-library",
+    ]);
+    if direct {
+        // The AVFormat demuxer receives the byte stream from VLC. Disallow
+        // opening linked network or filesystem resources from that input.
+        command.args(["--demux=avformat", "--avformat-options={protocol_whitelist=pipe}"]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn launch_vlc(
@@ -296,6 +366,22 @@ pub async fn launch_vlc(
     media_id: i64,
     vlc_path: Option<String>,
     subtitle_path: Option<String>,
+) -> Result<(), String> {
+    start_vlc(app, state, launch_id, file_path, start_time, media_type, media_id, vlc_path, subtitle_path, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_vlc(
+    app: AppHandle,
+    state: State<'_, VlcState>,
+    launch_id: u64,
+    file_path: String,
+    start_time: u64,
+    media_type: String,
+    media_id: i64,
+    vlc_path: Option<String>,
+    subtitle_path: Option<String>,
+    server_tracks: Option<ServerTracks>,
 ) -> Result<(), String> {
     // A saved path that no longer exists falls back to the detected install.
     let vlc = match vlc_path.filter(|p| Path::new(p).is_file()) {
@@ -316,6 +402,14 @@ pub async fn launch_vlc(
     let port = pick_port();
     let password = random_password();
     let mut cmd = playback_command(&vlc, &file_path, start_time, port, &password);
+    let connected = media_id == -2 && is_local_stream;
+    if connected {
+        let direct = file_path.ends_with("/file");
+        restrict_stream(&mut cmd, direct);
+        if let Some(tracks) = server_tracks.filter(|_| direct) {
+            tracks.apply(&mut cmd, &crate::server_client::native::tracks(&file_path));
+        }
+    }
     // Selected external subtitle (downloaded or sidecar); silently skipped if it was deleted.
     if let Some(sub) = subtitle_path.filter(|p| Path::new(p).is_file()) {
         cmd.arg(format!("--sub-file={sub}"));
@@ -375,7 +469,7 @@ pub async fn launch_vlc(
             .current
             .lock()
             .map(|mut cur| {
-                if cur.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &child)) { return true; }
+                if (connected && cur.is_none()) || cur.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &child)) { return true; }
                 *cur = None;
                 false
             })
@@ -410,6 +504,46 @@ mod tests {
     fn vlc_only_gets_the_single_instance_override_on_windows() {
         let command = playback_command("vlc", "fixture.mp4", 0, 1234, "test");
         assert_eq!(command.get_args().any(|arg| arg == "--no-one-instance"), cfg!(windows));
+    }
+
+    #[test]
+    fn connected_vlc_uses_only_the_active_loopback_file_or_validated_vod() {
+        for direct in [true, false] {
+            let asset = if direct { "file" } else { "index.m3u8" };
+            let path = format!("http://127.0.0.1:31000/_play/{}/{asset}", "a".repeat(32));
+            let mut command = playback_command("vlc", &path, 32, 1234, "test");
+            restrict_stream(&mut command, direct);
+            let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+            assert_eq!(args[0], path);
+            assert_eq!(args.iter().filter(|a| !a.starts_with("--")).count(), 1);
+            for flag in [
+                "--start-time=32", "--http-host=127.0.0.1", "--no-sub-autodetect-file",
+                "--no-metadata-network-access", "--no-auto-preparse", "--no-media-library",
+            ] {
+                assert!(args.iter().any(|a| a == flag));
+            }
+            assert_eq!(args.iter().any(|a| a == "--demux=avformat"), direct);
+            assert_eq!(args.iter().any(|a| a == "--avformat-options={protocol_whitelist=pipe}"), direct);
+        }
+    }
+
+    #[test]
+    fn connected_vlc_uses_granted_subtitles_and_keeps_audio_and_timing() {
+        let mut choice = ServerTracks { aid: Some(2), sid: 4, embedded: 2, delay: 0.74 };
+        let urls = ["http://127.0.0.1:39212/_play/active/sub-40.srt".to_owned(),
+                    "http://127.0.0.1:39212/_play/active/sub-4.vtt".to_owned()];
+        let args = |selection: &ServerTracks| {
+            let mut command = Command::new("vlc");
+            selection.apply(&mut command, &urls);
+            command.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(args(&choice), ["--audio-track=1", "--input-slave=http://127.0.0.1:39212/_play/active/sub-4.vtt", "--sub-track=2", "--sub-delay=7"]);
+        choice.sid = 2;
+        assert_eq!(args(&choice), ["--audio-track=1", "--sub-track=1", "--sub-delay=7"]);
+        for id in [0, 3] {
+            choice.sid = id;
+            assert_eq!(args(&choice), ["--audio-track=1", "--no-spu"]);
+        }
     }
 
     #[test]
@@ -487,6 +621,7 @@ pub async fn control_vlc(state: State<'_, VlcState>, launch_id: u64, action: Str
     };
     let (port, auth) = target.ok_or("VLC is not running.")?;
     let query = match action.as_str() {
+        "position" => String::new(),
         "play" => "?command=pl_forceresume".to_string(),
         "pause" => "?command=pl_forcepause".to_string(),
         "seek" => format!("?command=seek&val={}", seconds.ok_or("Missing seek position.")?),

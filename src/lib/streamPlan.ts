@@ -1,4 +1,5 @@
 import type { EpisodeRow, MovieRow } from '../types/media';
+import { episodeChoices } from '../store/selectors';
 import { parseMediaInfo } from '../services/mediainfo';
 import type { RemoteStream, RemoteSubStyle } from '../remote/types';
 import type { LanguageChoice } from './profileSync';
@@ -7,6 +8,9 @@ import type { Quality } from './quality';
 export type StreamClient = 'browser' | 'chromecast' | 'dlna' | 'dlna-compat';
 
 export interface StreamOptions {
+  /** Host-generated only. Checked against the native registry before a quality change or cast. */
+  playback?: { profile: number; kind: 'movie' | 'episode'; id: number; version: string; casting: boolean };
+  paired_token?: string;
   /** Preserve the H.264 bitstream and optionally convert just the audio to AAC. */
   remux?: 'copy' | 'audio';
   /** Compatibility for TV decoders that stall on reordered frames. */
@@ -75,7 +79,23 @@ export interface StreamProbe {
   chapters: StreamChapter[];
 }
 
+/** Pass just the first later slot and its preferred copy to the shared
+ * playback planner. A blocked slot must not be skipped over. */
+export function episodeInput(current: EpisodeRow, rows: EpisodeRow[], blocked: ReadonlySet<string>, guided: boolean) {
+  const season = current.season_number, episode = current.episode_number;
+  const next = episodeChoices(rows, blocked).episodes.find(row =>
+    row.season_number > season || (row.season_number === season && row.episode_number > episode));
+  return {
+    season, episode, guided,
+    candidate: next && {
+      id: next.id, season: next.season_number, episode: next.episode_number,
+      blocked: blocked.has(next.file_path),
+    },
+  };
+}
+
 export interface StreamChoice {
+  current?: ReturnType<typeof episodeInput>;
   probe?: StreamProbe | null;
   saved?: { id: number; lang?: string | null; canAttach?: boolean };
   language?: LanguageChoice;
@@ -96,6 +116,7 @@ export interface StreamChoice {
 }
 
 export type VideoPlan = Pick<RemoteStream, 'aid' | 'sid' | 'audioTracks' | 'subTracks' | 'quality' | 'subStyle'> & {
+  nextId?: number | null;
   options: StreamOptions;
   choices: RemoteStream['qualities'];
   default: Quality;

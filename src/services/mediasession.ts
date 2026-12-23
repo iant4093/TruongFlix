@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { closeBuiltin, noteUserActivity, playBuiltin, playerCommand, playerSet, retuneLive, seekLive } from './player';
+import { handoffControl, isHandedOff, useServerHandoff } from './serverHandoff';
+import { serverVideo } from './serverVideo';
 import { resize } from './tmdb';
 import { musicCoverForSystem } from './music';
 import * as music from '../music/player';
@@ -68,6 +70,19 @@ function describeNowPlaying(): SessionUpdate | null {
   if (!session) return describeMusic();
   if (!state?.loaded) return null;
   if (session.target.type === 'live') return { title: session.title, artist: session.subtitle || 'Live TV', album: 'TruongFlix Live TV', duration: 0, position: 0, state: state.paused ? 'paused' : 'playing', rate: 1, cover_url: null, can_next: true };
+  const movie = session.target.serverVideo;
+  if (movie) {
+    const handoff = useServerHandoff.getState().current;
+    const device = handoff?.request === movie.request ? handoff : null;
+    return {
+      title: movie.title, artist: movie.subtitle || 'TruongFlix', album: null, cover_url: null,
+      duration: device?.duration ?? state.duration,
+      position: device?.time ?? state.time,
+      state: (device ? device.phase === 'playing' : !state.paused && !state.eof) ? 'playing' : 'paused',
+      rate: device ? 1 : state.speed || 1,
+      can_next: !!session.next,
+    };
+  }
   const item = allItems.find((i) => i.key === session.itemKey);
   const ep = session.target.type === 'episode' ? episodes.find((e) => e.id === session.target.id) : undefined;
   const cover = resize(ep?.still_path ?? item?.backdrop ?? item?.poster ?? null, 'w780');
@@ -123,6 +138,20 @@ async function handle(action: string, value: number) {
     return;
   }
   noteUserActivity();
+  const movie = serverVideo(session);
+  if (movie && isHandedOff(movie) && action !== 'stop' && action !== 'next') {
+    const device = useServerHandoff.getState().current;
+    if (!device || device.request !== movie.request || (store.playerPrompt && action !== 'pause')) return;
+    switch (action) {
+      case 'play': return handoffControl(movie, 'resume');
+      case 'pause': return handoffControl(movie, 'pause');
+      case 'toggle': return handoffControl(movie, device.phase === 'playing' ? 'pause' : 'resume');
+      case 'previous': return handoffControl(movie, 'seek', 0);
+      case 'seek_by': return handoffControl(movie, 'seek', device.time + value);
+      case 'set_position': return handoffControl(movie, 'seek', value);
+      default: return;
+    }
+  }
   switch (action) {
     case 'play':
       if (store.playerPrompt) return; // the prompt needs an answer first
@@ -164,8 +193,9 @@ export async function initMediaSession() {
   if (started) return;
   started = true;
   await listen<{ action: string; value: number }>('media-control', ({ payload }) => void handle(payload.action, payload.value));
+  useServerHandoff.subscribe(sync);
   useLibraryStore.subscribe((s, prev) => {
-    if (s.playerSession !== prev.playerSession || s.playerState !== prev.playerState) sync();
+    if (s.playerSession !== prev.playerSession || (s.playerState !== prev.playerState && !isHandedOff())) sync();
   });
   useMusicPlayer.subscribe((s, prev) => {
     if (s.track !== prev.track || s.playing !== prev.playing || s.time !== prev.time || s.queue !== prev.queue) sync();

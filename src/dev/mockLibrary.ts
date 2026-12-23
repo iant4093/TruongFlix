@@ -35,6 +35,14 @@ function fail(status: number, error: string): never {
 
 const day = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
+// Browser preview only has the seeded library, with no provider for missing episodes.
+function previewNext(input: Input) {
+  const current = input.current as ReturnType<typeof import('../lib/streamPlan').episodeInput> | undefined;
+  const next = current?.candidate;
+  return current && next && !next.blocked && current.season > 0 && current.episode > 0 &&
+    current.season === next.season && current.episode + 1 === next.episode ? next.id : null;
+}
+
 export function previewPlan(input: Input) {
   const original = { res: 'original', level: 'high' };
   const format = input.client === 'dlna-compat' ? 'ts' : input.client === 'download' ? 'mp4' : 'direct';
@@ -44,6 +52,7 @@ export function previewPlan(input: Input) {
     native: !!input.native, aid: input.aid ?? null, sid: input.sid ?? 0, audioTracks: [], subTracks: [], videoFormat: 'mp4:h264:aac',
     reason: '', method: 'Direct play', estimate: null, subStyle: { size: 'medium', background: 'none' },
     audioDelay: 0, subDelay: 0, renderedSpeed: 1,
+    nextId: previewNext(input),
   };
 }
 
@@ -70,6 +79,7 @@ export function previewLibrary(data: Fixtures) {
     const p = data.profiles.find((profile) => profile.id === viewer);
     if (!p) fail(403, 'Open a profile to continue.');
     const owner = p.id;
+    if (path === '/play/next') return input.guide ? { message: 'You’re caught up' } : { nextId: previewNext(input) };
     if (path === '/players/list') return { players: [] };
     if (path === '/players/sync') return {};
     if (path === '/players/result') return { status: 'expired' };

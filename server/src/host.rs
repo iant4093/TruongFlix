@@ -27,7 +27,8 @@ pub struct Inner {
     pub storage: PathBuf,
     pub work: PathBuf,
     pub options: Value,
-    pub info: Value,
+    info: Value,
+    pub(crate) configuration: administration::Configuration,
     pub index: index::Index,
     pub playback: playback::Playback,
     pub music: music::Music,
@@ -93,17 +94,8 @@ impl Host {
         )?;
         let db = Store::open(&storage.join("server.sqlite"))?;
         let server_id = db.identifier("serverId", 32)?;
-        let name = regex::Regex::new(r"[\p{Cc}\p{Cf}\s]+")
-            .unwrap()
-            .replace_all(options["name"].as_str().unwrap_or_default(), " ");
-        let name = name
-            .trim()
-            .chars()
-            .take(64)
-            .collect::<String>()
-            .trim()
-            .to_owned();
-        let info = json!({"name":if name.is_empty(){"TruongFlix Server"}else{&name},"type":"truongflix","version":1,"id":server_id,"port":port});
+        let configuration = administration::Configuration::open(&db, &options)?;
+        let info = json!({"type":"truongflix","version":1,"id":server_id,"port":port});
         let auth = auth::Authority::init(&db, &options)?;
         // Media workers do not need access to unhashed profile PINs or the sign-in code.
         options["profiles"] = Value::Null;
@@ -126,6 +118,7 @@ impl Host {
             work,
             options,
             info,
+            configuration,
             instance,
             client,
             async_client,
@@ -170,6 +163,19 @@ impl Host {
     }
     pub fn profile(&self, p: i64) -> Option<Value> {
         self.auth.lock().profiles.get(&p).cloned()
+    }
+    pub(crate) fn settings(&self) -> models::ServerPreferences {
+        self.configuration.settings()
+    }
+    pub fn public_info(&self) -> Value {
+        let mut info = self.info.clone();
+        let name = self.settings().name;
+        info["name"] = if name.is_empty() {
+            json!("TruongFlix Server")
+        } else {
+            json!(name)
+        };
+        info
     }
     pub fn profiles(&self) -> Vec<Value> {
         self.auth.lock().profiles.values().cloned().collect()

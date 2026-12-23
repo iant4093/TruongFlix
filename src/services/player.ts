@@ -1,5 +1,9 @@
-import { desktopTarget, nativePosition, nativeReply, serverVideo, updateServerQueue, type ServerVideo } from './serverVideo';
-import { chooseLanguage } from '../lib/profileSync';
+import { endHandoff, handoffControl, isHandedOff, partyHandoffMessage, returnToPlayer, useServerHandoff } from './serverHandoff';
+import { getPlaybackDetails, rejectReplacement, updateMovie } from './serverStreams';
+import { isPartySwitching, leaveParty, preparePartySwitch, useDesktopParty } from './watchpartyDesktop';
+import { desktopTarget, nativePosition, nativeReply, serverSubtitleDelay, serverVideo, updateServerQueue, type ServerVideo } from './serverVideo';
+import { chooseLanguage, playbackSpeeds } from '../lib/profileSync';
+import { subtitleAppearance } from '../lib/subtitleAppearance';
 import { currentChoices, editChoices, useProfileChoices } from '../lib/profileStore';
 import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { invoke } from '@tauri-apps/api/core';
@@ -20,6 +24,7 @@ import type {
   PlayerTrack,
   PlayTarget,
   Settings,
+  SleepTimer,
   SubtitleStyle,
 } from '../types/media';
 import { getSelectedSubtitlePath, logLiveViewing, logWatchTime, recordProgress } from './db';
@@ -203,7 +208,7 @@ export function syncAudioFilters() {
 /** The viewing profile controls size and background. Fonts and layout
  * remain device settings, including while connected to a remote library. */
 function playbackSubtitleStyle(style: SubtitleStyle, movie?: ServerVideo): SubtitleStyle {
-  const selected = movie ? movie.subStyle : currentChoices().subStyle;
+  const selected = subtitleAppearance(movie ? movie.subStyle : currentChoices().subStyle);
   return selected ? { ...style, size: selected.size, background: selected.background } : style;
 }
 
@@ -579,7 +584,7 @@ function describeTitle(target: PlayTarget): PlayerSession {
 async function saveBuiltinProgress(finished = false) {
   const { playerSession, playerState, patchProgress } = useLibraryStore.getState();
   const remote=serverVideo(playerSession);
-  if (remote) return nativePosition(remote,playerState,true);
+  if (remote) return isHandedOff(remote) ? undefined : nativePosition(remote,playerState,true);
   if (!playerSession || playerSession.target.type === 'live' || playerSession.target.extra || !playerState?.loaded || !playerState.duration) return;
   const { type, id } = playerSession.target;
   const time = playerState.eof || finished ? playerState.duration : playerState.time;
@@ -642,7 +647,9 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
       : await Promise.all([subtitleFor(target), resolvePlaybackSource(target.filePath)]);
     if (intent !== playbackIntent) return;
     const langs = remote ? {audioLang:null,subLang:null,extra:[] as [string,string][]} : rememberedTracks(describe(target));
-    if (remote) {
+    if (remote?.paused) langs.extra.push(['pause', 'yes']);
+    if (remote && !remote.hls) {
+      if (remote.delay) langs.extra.push(['sub-delay', String(remote.delay)]);
       if (remote.aid) langs.extra.push(['aid', String(remote.aid)]);
       if (!selected) langs.extra.push(['sid',remote.sid ? String(remote.sid) : 'no']);
     }
@@ -674,6 +681,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
     if (generation !== openGeneration || intent !== playbackIntent) return;
     // The title before it (Next was pressed) may still be playing: stop it and clear the mini
     // player, sleep timer and full screen, instead of leaving it playing with no controls.
+    if (remote && rejectReplacement(remote, errorMessage(e))) return false;
     if (remote) serverAction='failed';
     await finishAndClose(generation).catch(() => {});
     if (remote) return false;
@@ -707,6 +715,7 @@ let openGeneration = 0;
 let playbackIntent = Date.now();
 
 export const currentPlaybackIntent = () => playbackIntent;
+export const reserveVlcLaunch = () => ++playbackIntent;
 
 /** Binds deferred playback to the request and profile that started the work. */
 export function deferPlayback() {
@@ -1028,8 +1037,22 @@ export async function closeBuiltin() {
 }
 
 let serverAction: 'closed'|'next'|'failed'|'web'|'mini'|'party'='closed';
-export function closeServerPlayback(action:'next'|'failed'|'web'|'mini'|'party') {
-  if (serverVideo(useLibraryStore.getState().playerSession)) serverAction=action;
+export async function closeServerPlayback(action:'next'|'failed'|'web'|'mini'|'party') {
+  const store = useLibraryStore.getState();
+  const remote = serverVideo(store.playerSession);
+  if (!remote) return;
+  if (action === 'mini' || action === 'web') {
+    const party = useDesktopParty.getState();
+    if (party.state || party.busy) {
+      store.toast(action === 'mini' ? 'Leave Watch Together before using the mini player.' : partyHandoffMessage, 'info');
+      return;
+    }
+    if (remote.changing) {
+      store.toast('Wait for the stream to finish switching.', 'info');
+      return;
+    }
+  }
+  serverAction=action;
   return closeBuiltin();
 }
 
@@ -1050,12 +1073,27 @@ async function closeBuiltinSession() {
   return closed.status === 'fulfilled';
 }
 
+function finishConnected(movie: ServerVideo, next: boolean) {
+  if (next) preparePartySwitch(movie);
+  const leave = useDesktopParty.getState().state && !isPartySwitching(movie)
+    ? Promise.race([leaveParty().catch(() => {}), new Promise(resolve => window.setTimeout(resolve, 2500))]) : undefined;
+  return Promise.all([leave, endHandoff(movie).catch(() => {})]);
+}
+
 function finishAndClose(generation: number) {
-  const remote=serverVideo(useLibraryStore.getState().playerSession);
+  const { playerSession, playerState, sleepTimer } = useLibraryStore.getState();
+  const remote=serverVideo(playerSession);
   const action=serverAction;
   serverAction='closed';
+  const resume = remote && (action === 'mini' || action === 'web') ? {
+    paused: playerState?.paused ?? remote.paused ?? false,
+    speed: playerState && playbackSpeeds.includes(playerState.speed) ? playerState.speed : remote.speed,
+    subDelay: serverSubtitleDelay(remote, playerState),
+    sleep: sleepTimer,
+  } : undefined;
+  const release = remote && finishConnected(remote, action === 'next');
   const transparent = document.documentElement.matches('.player-mode.player-surface');
-  finishSession(false, transparent);
+  finishSession(false, transparent, action === 'next');
   // Windows hides the backing popup immediately on close. Keep it behind the
   // webview until the opaque library has actually reached the compositor.
   const close = openQueue.catch(() => {}).then(async () => {
@@ -1063,17 +1101,17 @@ function finishAndClose(generation: number) {
     if (generation !== openGeneration) return;
     leavePlayerFullscreen();
     try { await invoke('player_close'); }
-    finally { if (remote) await nativeReply(remote,action); }
+    finally { if (remote) { await release; await nativeReply(remote, action, resume); } }
   });
   openQueue = close;
   return close;
 }
 
-function finishSession(reload = true, deferFullscreen = false) {
+function finishSession(reload = true, deferFullscreen = false, keepStreak = false) {
   const store = useLibraryStore.getState();
   if (!store.playerSession) return;
   tick = null;
-  autoStreak = 0;
+  if (!keepStreak) autoStreak = 0;
   pendingNext = null;
   setSleepTimer(null);
   stopOutputWatch();
@@ -1127,7 +1165,7 @@ export function autoAdvance(next: PlayTarget) {
   const store = useLibraryStore.getState();
   if (stopForSleep()) return;
   autoStreak += 1;
-  const limit = store.settings.still_watching_after;
+  const limit = serverVideo(store.playerSession)?.playback?.askAfter ?? store.settings.still_watching_after;
   if (limit > 0 && autoStreak >= limit) {
     pendingNext = next;
     void pauseForPrompt('still-watching');
@@ -1177,13 +1215,13 @@ let fading = false;
 const SLEEP_FADE_S = 10;
 
 /** Starts (or cancels, with null) the sleep timer. */
-export function setSleepTimer(choice: number | 'episode' | null) {
+export function setSleepTimer(choice: number | 'episode' | null, deadline?: number) {
   const store = useLibraryStore.getState();
   if (sleepTick != null) window.clearInterval(sleepTick);
   sleepTick = null;
   if (choice == null) return store.setSleepTimer(null);
   if (choice === 'episode') return store.setSleepTimer({ mode: 'episode' });
-  store.setSleepTimer({ mode: 'minutes', minutes: choice, endsAt: Date.now() + choice * 60_000 });
+  store.setSleepTimer({ mode: 'minutes', minutes: choice, endsAt: deadline ?? Date.now() + choice * 60_000 });
   sleepTick = window.setInterval(() => {
     const { sleepTimer, playerSession } = useLibraryStore.getState();
     if (!playerSession || sleepTimer?.mode !== 'minutes') {
@@ -1197,20 +1235,37 @@ export function setSleepTimer(choice: number | 'episode' | null) {
 
 /** Lowers the volume over a few seconds, pauses, then restores the volume for next time. */
 async function fadeOutAndPause() {
+  const handoff = serverVideo(useLibraryStore.getState().playerSession);
+  if (handoff && isHandedOff(handoff)) {
+    // A receiver manages its own volume. Leave it alone and return paused
+    // when the timer actually expires.
+    const state = useLibraryStore.getState();
+    if (state.sleepTimer?.mode !== 'minutes' || state.sleepTimer.endsAt > Date.now()) return;
+    setSleepTimer(null);
+    await returnToPlayer(handoff, false);
+    if (serverVideo(useLibraryStore.getState().playerSession)?.request === handoff.request)
+      useLibraryStore.getState().setPlayerPrompt('sleep-ended');
+    return;
+  }
+  const timer = useLibraryStore.getState().sleepTimer;
+  if (timer?.mode !== 'minutes') return;
   fading = true;
   const start = useLibraryStore.getState().playerState?.volume ?? 100;
-  for (let i = 1; i <= SLEEP_FADE_S * 2; i++) {
-    if (useLibraryStore.getState().sleepTimer?.mode !== 'minutes') {
+  // Resuming from the mini player can leave only part of the fade window.
+  const steps = Math.min(SLEEP_FADE_S * 2, Math.ceil((timer.endsAt - Date.now()) / 500));
+  for (let i = 1; i <= steps; i++) {
+    if (useLibraryStore.getState().sleepTimer !== timer) {
       await playerSet('volume', start).catch(() => {}); // cancelled mid-fade
       fading = false;
       return;
     }
-    await playerSet('volume', Math.round(start * (1 - i / (SLEEP_FADE_S * 2)))).catch(() => {});
-    await new Promise((r) => setTimeout(r, 500));
+    await playerSet('volume', Math.round(start * (1 - i / steps))).catch(() => {});
+    await new Promise((r) => setTimeout(r, Math.min(500, timer.endsAt - Date.now())));
   }
-  await playerSet('pause', 'yes').catch(() => {});
+  if (useLibraryStore.getState().sleepTimer === timer) await playerSet('pause', 'yes').catch(() => {});
   await playerSet('volume', start).catch(() => {});
   fading = false;
+  if (useLibraryStore.getState().sleepTimer !== timer) return;
   if (sleepTick != null) window.clearInterval(sleepTick);
   sleepTick = null;
   const store = useLibraryStore.getState();
@@ -1438,7 +1493,10 @@ export function chooseTrack(kind: 'aid' | 'sid', value: number | 'no') {
     // the opaque grant. Return only the server's own track ID to its viewer.
     const external = kind === 'sid' && track?.['external-filename'];
     const sidecar = external && remote.sidecars.find(name => new URL(name, remote.path).href === external);
+    const id = sidecar ? Number(sidecar.slice(4).split('.')[0]) : value === 'no' ? 0 : value;
+    if (remote.tools) updateMovie(remote, { [kind]: id });
     void nativeReply(remote, 'tracks', {
+      ...(remote.tools && { track: id }),
       kind, lang: value === 'no' ? 'off' : track?.lang,
       sidecar: sidecar ? Number(sidecar.slice(4).split('.')[0]) : undefined,
     });
@@ -1490,17 +1548,30 @@ export async function initPlayerEvents() {
     // Keep the screen from dimming and locking on its own while something plays.
     Promise.resolve(useLibraryStore.subscribe(syncKeepAwake)),
     Promise.resolve(useLiveStore.subscribe(syncKeepAwake)),
-    listen<ServerVideo>('server-video', async ({payload}) => {
+    listen<ServerVideo & { sleep?: SleepTimer }>('server-video', async ({payload}) => {
       const current=useLibraryStore.getState();
       if (current.playerSession || current.profileGate || current.activeProfile?.role!=='admin' || !(await engineStatus()).available) {
         await nativeReply(payload,'failed');
         return;
       }
+      if (!payload.partyFrom) noteUserActivity();
+      const timer = payload.sleep;
+      if (timer?.mode === 'minutes' && timer.endsAt <= Date.now()) payload.paused = true;
+      if (payload.hls) payload.renderedDelay = payload.delay;
       await nativeReply(payload,'open');
       if (!await playBuiltin(desktopTarget(payload)).catch(()=>false)) await nativeReply(payload,'failed');
+      else if (serverVideo(useLibraryStore.getState().playerSession)?.request === payload.request) {
+        if (timer?.mode === 'episode') setSleepTimer('episode');
+        else if (timer) {
+          if (timer.endsAt <= Date.now()) void pauseForPrompt('sleep-ended');
+          else setSleepTimer(timer.minutes, timer.endsAt);
+        }
+        if (payload.tools) void getPlaybackDetails(payload);
+      }
     }),
     listen<{request:string;action:'seek'|'pause'|'resume';position?:number}>('server-video-control', ({payload}) => {
-      if (serverVideo(useLibraryStore.getState().playerSession)?.request !== payload.request) return;
+      const active = serverVideo(useLibraryStore.getState().playerSession);
+      if (active?.request !== payload.request || handoffControl(active, payload.action, payload.position)) return;
       if (payload.action === 'seek' && Number.isFinite(payload.position)) void playerCommand('seek',payload.position!,'absolute+exact');
       else if (payload.action === 'pause' || payload.action === 'resume') void playerSet('pause',payload.action==='pause'?'yes':'no');
     }),
@@ -1564,7 +1635,7 @@ export async function initPlayerEvents() {
         return;
       }
       const remote=serverVideo(store.playerSession);
-      if (remote) { void nativePosition(remote,payload); return; }
+      if (remote) { if (!isHandedOff(remote)) void nativePosition(remote,payload); return; }
       if (payload.loaded) positionChangedAt(store.playerSession, payload.eof ? payload.duration : payload.time);
       if (payload.loaded && !payload.paused) countWatchTime(store.playerSession.target.type, store.playerSession.target.id, payload.time, payload.speed);
       // Persist the resume point every few seconds (and right away at the end).
@@ -1600,7 +1671,11 @@ export async function initPlayerEvents() {
     listen<{ message: string; load_id?: string }>('player-error', ({ payload }) => {
       const store = useLibraryStore.getState();
       if (payload.load_id && payload.load_id !== store.playerSession?.loadId) return;
-      if (serverVideo(store.playerSession)) {void closeServerPlayback('failed');return;}
+      const remote=serverVideo(store.playerSession);
+      if (remote) {
+        if (!rejectReplacement(remote, payload.message)) void closeServerPlayback('failed');
+        return;
+      }
       store.toast(`Playback error: ${payload.message}`, 'error');
       if (store.playerSession?.target.type === 'live') { useLiveStore.setState({ playbackError: 'The stream could not be played.' }); return; }
       if (!store.playerState?.loaded) void closeBuiltin();
@@ -1608,7 +1683,11 @@ export async function initPlayerEvents() {
     listen<BuiltinPlayerState>('player-closed', ({ payload }) => {
       if (!payload?.load_id || payload.load_id !== useLibraryStore.getState().playerSession?.loadId) return;
       const remote=serverVideo(useLibraryStore.getState().playerSession);
-      if(remote){ void nativePosition(remote,payload,true); void nativeReply(remote,'closed'); }
+      if (remote) {
+        if (rejectReplacement(remote, 'The new stream closed.')) return;
+        if (!isHandedOff(remote)) void nativePosition(remote,payload,true);
+        void finishConnected(remote,false).then(() => nativeReply(remote,'closed'));
+      }
       finishSession();
     }),
     // Screen locked, display asleep or the computer going to sleep (lid closed).
@@ -1625,6 +1704,11 @@ export async function initPlayerEvents() {
 /** Pauses the video being watched in TruongFlix (and VLC's, when `vlc`). */
 function pauseUnseenVideo(why: string, vlc: boolean) {
   const store = useLibraryStore.getState();
+  const movie = serverVideo(store.playerSession);
+  if (movie && isHandedOff(movie)) {
+    if (vlc && useServerHandoff.getState().current?.kind === 'vlc') handoffControl(movie, 'pause');
+    return;
+  }
   if (store.playerSession && ((store.playerState && !store.playerState.paused) ||
       ('multiview' in store.playerSession && store.playerSession.multiview))) {
     void playerSet('pause', 'yes');
@@ -1644,6 +1728,8 @@ export function disposePlayerEvents() {
 export function isPlayingVideo(): boolean {
   const { playerSession: session, playerState: state, playback } = useLibraryStore.getState();
   if (playback.active) return true;
+  const handoff = useServerHandoff.getState().current;
+  if (handoff?.kind === 'vlc') return handoff.phase === 'playing' || handoff.phase === 'buffering';
   if (!session) return false;
   const playing = (s: BuiltinPlayerState | LiveMultiviewState | null) =>
     !!s?.loaded && !s.paused && !('eof' in s ? s.eof : s.failed);

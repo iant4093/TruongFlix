@@ -24,7 +24,6 @@ export function desktopQueue(
 ) {
   let offset = 0;
   let revision = 0;
-  const details = { ...stream.details, Playback: 'Direct play · Desktop player' };
   const refreshNext = () => {
     if (queue) {
       const [next, ...tail] = queue;
@@ -41,7 +40,7 @@ export function desktopQueue(
       conflict,
       total: tracks.length,
       next: stream.next?.label.slice(0, 160),
-      details,
+      details: { ...stream.details, Playback: stream.mode === 'hls' ? 'Converted · Desktop player' : 'Direct play · Desktop player' },
       tracks: tracks.slice(offset, offset + pageSize).map((t) => ({ key: id(t), label: t.label.slice(0, 160) })),
     });
   };

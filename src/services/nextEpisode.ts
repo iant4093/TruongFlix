@@ -2,7 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { episodeChoices, epLabel } from '../store/selectors';
 import type { Profile, EpisodeRow } from '../types/media';
-import { successor, type NextInfo, type Quality } from '../lib/following';
+import type { NextInfo, Quality } from '../lib/following';
+import { episodeInput } from '../lib/streamPlan';
+import { localMedia } from './libraryHost';
 import { canDownload } from '../lib/downloadAccess';
 import { acquire, automation, copies, lookup } from './automation';
 import { canStreamTorrent, torrentForFile, resolvePlayablePathOrStream } from './torrents';
@@ -40,7 +42,7 @@ export async function prepareEpisode(
   const s = store();
   const current = s.episodes.find((e) => e.id === id);
   const series = current && s.series.find((t) => t.id === current.series_id);
-  if (!current || !series?.tmdb_id || current.season_number < 1 || p.video_access || p.maturity !== 'all') return {};
+  if (!current || !series || current.season_number < 1 || current.episode_number < 1 || p.video_access || p.maturity !== 'all') return {};
   const session = torrentForFile(current.file_path, s.torrents);
   const allowed = () => {
     const settings = automation().prefs;
@@ -55,20 +57,26 @@ export async function prepareEpisode(
     if (signal.aborted || profile().id !== p.id || !allowed()) throw Error('Preparation cancelled');
     return p.id;
   };
-  // Warm an adjacent local copy even when the catalog provider is offline.
-  const sameSeason = (s.episodesBySeries.get(series.id) ?? []).filter(
-    (e) =>
-      e.season_number === current.season_number &&
-      e.episode_number === current.episode_number + 1 &&
-      !s.blockedDownloads.has(e.file_path)
-  );
-  const local = episodeChoices(sameSeason).episodes[0];
-  if (local) return ready(local);
+  const client = localMedia(() => {
+    if (profile().id !== p.id) throw Error('Playback ended');
+    return p.id;
+  });
+  const input = episodeInput(current, s.episodesBySeries.get(series.id) ?? [], s.blockedDownloads, !!series.tmdb_id);
+  // Check the adjacent copy even when the catalog provider is offline.
+  if (input.candidate && !input.candidate.blocked) {
+    const { nextId } = await client.post<{ nextId: number | null }>('/play/next', { current: input }, { signal });
+    const live = store();
+    const local = nextId && live.episodesBySeries.get(series.id)?.find(e => e.id === nextId);
+    if (local && !live.blockedDownloads.has(local.file_path)) return ready(local);
+  }
+  if (!series.tmdb_id) return {};
   const detail = await lookup({ kind: 'tv', id: series.tmdb_id });
-  const slot = successor(detail, current.season_number, current.episode_number);
-  if (!slot) return { message: ['Ended', 'Canceled'].includes(detail.status) ? 'Series complete' : 'You’re caught up' };
-  const guide = await getCatalogSeason(detail, slot.season);
-  const entry = guide.episodes.find((e) => e.episode_number === slot.episode);
+  const guide = { status: detail.status, seasons: detail.seasons
+    .filter(s => s.number === input.season || s.number === input.season + 1).map(({ number, count }) => ({ number, count })) };
+  const choice = await client.post<NextInfo & { slot?: { season: number; episode: number } }>(
+    '/play/next', { current: input, guide }, { signal });
+  const { slot } = choice;
+  if (!slot) return choice;
   const name = 'S' + slot.season + ' E' + slot.episode;
   const playable = () => {
     const live = store();
@@ -76,26 +84,31 @@ export async function prepareEpisode(
     return episodeChoices(rows).episodes[0];
   };
   async function ready(next: EpisodeRow) {
+    if (signal.aborted || profile().id !== p.id) throw Error('Playback ended');
     if (automation().prefs.prepare) await warm(next, web, signal);
     if (signal.aborted || profile().id !== p.id) throw Error('Playback ended');
     return { ready: { id: next.id, label: epLabel(next) + ' · ' + next.title } };
   }
   const found = playable();
   if (found) return ready(found);
-  if (!entry?.air_date) return { message: name + ' · Release date unconfirmed' };
-  const instant = entry.airTime ?? Date.parse(entry.air_date + 'T00:00:00');
-  if (!Number.isFinite(instant)) return { message: name + ' · Release date unconfirmed' };
-  if (instant > Date.now())
+  const season = await getCatalogSeason(detail, slot.season);
+  const entry = season.episodes.find((e) => e.episode_number === slot.episode && e.season_number === slot.season);
+  const available = playable();
+  if (available) return ready(available);
+  const result = await client.post<NextInfo & { acquire?: boolean }>('/play/next', {
+    current: input, guide, entry: entry ? { air_date: entry.air_date, airTime: entry.airTime } : null,
+    now: Date.now(), blocked: !!copies(detail, slot).length, allowed: allowed(),
+  }, { signal });
+  if (result.upcoming && entry?.air_date)
     return {
       message:
         name +
         ' arrives ' +
         airDayLabel(entry.air_date) +
-        (entry.airTime ? ' · ' + new Date(instant).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''),
+        (entry.airTime ? ' · ' + new Date(entry.airTime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''),
       upcoming: true,
     };
-  if (copies(detail, slot).length) return { message: name + ' is downloading', retry: true };
-  if (!allowed()) return { message: name + ' isn’t in your library' };
+  if (!result.acquire) return result;
   const q = requested ?? (web ? 'Auto' : localStorage.getItem('browse-quality:' + p.id));
   const quality = q === '4K' || q === '1080p' ? q : 'Auto';
   const group = /-([\w]+)\.[^.]+$/.exec(current.raw_filename)?.[1]?.toLowerCase();

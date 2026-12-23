@@ -119,7 +119,7 @@ pub(crate) fn reset(h: &Host, files: &mut BTreeMap<i64, Value>) -> Result<()> {
             h.db.put("intros", 0, key, &Value::Null)?;
             continue;
         };
-        if h.options["detectIntros"] != false && !f["info"]["info"].is_null() {
+        if h.settings().detect_intros && !f["info"]["info"].is_null() {
             apply(f, &row["range"])
         }
     }
@@ -134,8 +134,8 @@ struct Episode {
     pending: bool,
 }
 
-pub(crate) fn analyze(h: &Host, generation: u64) -> Result<()> {
-    if h.options["detectIntros"] == false {
+pub(crate) fn analyze(h: &Host, generation: u64, restore: bool) -> Result<()> {
+    if !h.settings().detect_intros {
         return Ok(());
     }
     let mut seasons: BTreeMap<(String, i64), BTreeMap<i64, Episode>> = BTreeMap::new();
@@ -165,7 +165,8 @@ pub(crate) fn analyze(h: &Host, generation: u64) -> Result<()> {
                 pending: false,
             });
     }
-    let stopped = || h.stopped() || generation != h.index.generation();
+    let stopped =
+        || h.stopped() || generation != h.index.generation() || !h.settings().detect_intros;
     for group in seasons.into_values() {
         if stopped() {
             return Ok(());
@@ -185,7 +186,21 @@ pub(crate) fn analyze(h: &Host, generation: u64) -> Result<()> {
                 ])
                 .to_string(),
             );
-            entries[i].pending = h.db.read("intros", 0, entries[i].file)["scope"] != scope;
+            let cached = h.db.read("intros", 0, entries[i].file);
+            entries[i].pending = cached["scope"] != scope;
+            if restore && !entries[i].pending {
+                // A scan performed while disabled omits saved audio markers.
+                // Restore them without decoding the same season again.
+                if let Some(file) = h
+                    .index
+                    .files
+                    .write()
+                    .get_mut(&entries[i].file)
+                    .filter(|f| f["fingerprint"] == entries[i].fingerprint)
+                {
+                    apply(file, &cached["range"]);
+                }
+            }
             entries[i].scope = scope;
         }
         let mut begin = None;

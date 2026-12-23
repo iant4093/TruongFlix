@@ -6,27 +6,7 @@ import { formatBytes } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { api } from './api';
 import { useBackToClose } from './backStack';
-
-interface Stream {
-  id: string;
-  device: string;
-  profile: string;
-  title: string;
-  kind: 'play' | 'download';
-  converted: boolean;
-  progress: number;
-  method?: string;
-  reason?: string;
-}
-interface Status {
-  streams: Stream[];
-  used?: number;
-  total?: number;
-  cpu?: number;
-  sent?: number;
-  videoCount?: number;
-  scanning?: boolean;
-}
+import type { ServerStream as Stream, ServerStatus as Status } from '../lib/serverTypes';
 
 export default function ServerActivity({
   profile,

@@ -44,14 +44,19 @@ async function runningOnBattery() {
 }
 export const automation = () => readAutomation(store().settings.automation);
 let writes = Promise.resolve();
+// A remote settings save may change preferences while a background check
+// is updating a rule. Both must start with the latest completed write.
+export function serializeAutomation(edit: (a: Automation) => Promise<void>) {
+  const next = writes.then(() => edit(automation()));
+  writes = next.catch(() => {});
+  return next;
+}
+
 function change(edit: (a: Automation) => void) {
-  const next = writes.then(async () => {
-    const state = automation();
+  return serializeAutomation(async state => {
     edit(state);
     await store().updateSettings({ automation: JSON.stringify(state) });
   });
-  writes = next.catch(() => {});
-  return next;
 }
 
 export function preferences(patch: Partial<Preferences>) {

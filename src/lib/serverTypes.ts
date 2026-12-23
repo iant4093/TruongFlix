@@ -46,6 +46,16 @@ export type SourceQuality = "Auto" | "1080p" | "4K";
 
 export type EpisodeSelection = "all" | "watched" | "unwatched" | "one";
 
+export type ServerPreferences = { name: string, discovery: boolean, autoScan: boolean, detectIntros: boolean, skipIntro: boolean, askAfter: number, downloads: boolean, approvals: boolean, paused: boolean, prepareNext: boolean, };
+
+export type ServerConfiguration = { settings: ServerPreferences, locked: Array<string>, };
+
+export type StreamKind = "play" | "download";
+
+export type ServerStream = { id: string, device: string, profile: string, title: string, kind: StreamKind, converted: boolean, progress: number, method?: string, reason?: string, };
+
+export type ServerStatus = { streams: Array<ServerStream>, videoCount: number, scanning: boolean, used?: number, total?: number, sent?: number, cpu?: number, };
+
 export type RemoteProfile = {
 /**
  * A headless library has no desktop player or attached TV sources.
@@ -406,6 +416,7 @@ export type WritePath =
   | '/together/poll'
   | '/together/report'
   | '/together/leave'
+  | '/admin/settings'
   | '/admin/status'
   | '/admin/scan'
   | '/admin/stop'
@@ -502,6 +513,7 @@ export const operations = {
   PollRoom: '/together/poll',
   ReportRoom: '/together/report',
   LeaveRoom: '/together/leave',
+  AdminSettings: '/admin/settings',
   AdminStatus: '/admin/status',
   AdminScan: '/admin/scan',
   AdminStop: '/admin/stop',

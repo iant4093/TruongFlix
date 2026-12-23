@@ -148,6 +148,7 @@ impl Desktop {
             op,
             Sync | SyncPlayer
                 | Progress
+                | PlayNext
                 | Watched
                 | MyList
                 | MusicCatalog
@@ -452,6 +453,7 @@ impl Backend for Running<'_> {
         match r.op {
             Profiles => self.core.profiles(),
             Progress if self.session == LOCAL => progress::report(self.core, p, input),
+            PlayNext if self.session == LOCAL => Ok(crate::episodes::desktop(input)),
             Watched | MyList => progress::change(self, r, p),
             Catalog | CatalogTitle | MusicCatalog => catalog::handle(self, r, p),
             Unlock => {

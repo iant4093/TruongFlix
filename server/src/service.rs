@@ -144,6 +144,13 @@ pub fn dispatch(h: &dyn Backend, request: Request) -> Result {
         h.viewer(&request)?
     };
     let action = || match request.op {
+        Play => {
+            playback::validate_pair(request.input())?;
+            h.perform(&request, &viewer)
+        }
+        AdminSettings | AdminStatus | AdminScan | AdminStop | AdminMarkers => {
+            admin::dispatch(h, &request, &viewer)
+        }
         ProfileAccess => Ok(
             json!({"maturity":viewer["maturity"],"offlineAllowed":auth::offline_allowed(&viewer)&&viewer["video_access"].as_str().is_none_or(str::is_empty)}),
         ),

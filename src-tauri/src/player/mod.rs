@@ -3,6 +3,7 @@
 //! The platform surfaces serialize `mpv_render_*` on the render thread or in a draw
 //! callback. Playback commands run separately from rendering.
 
+pub(crate) mod connected;
 pub(crate) mod mpv;
 pub(crate) mod multiview;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -416,7 +417,13 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 }
                 state.loaded = true;
                 state.eof = false;
-                let (pending, path) = SESSION.lock().unwrap().as_mut().map(|s| (s.pending_subtitle.take(), s.expected_path.clone())).unwrap_or_default();
+                // An earlier load can finish while a quality switch is already queued.
+                // Its event must not consume the replacement's selected subtitle.
+                let actual = api.get_property(h, "path");
+                let (pending, path) = SESSION.lock().unwrap().as_mut()
+                    .filter(|s| !connected::is_proxy(&s.expected_path) ||
+                        (s.load_id == state.load_id && actual.as_ref() == Some(&s.expected_path)))
+                    .map(|s| (s.pending_subtitle.take(), s.expected_path.clone())).unwrap_or_default();
                 let tracks = crate::server_client::native::tracks(&path);
                 if let Err(message) = attach_subtitles(pending.as_deref(), &tracks, |path, mode| {
                     api.command(h, &["sub-add", path, mode])
@@ -428,6 +435,15 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
             // mpv's own window exists once video is configured: keep it from taking the mouse.
             mpv::EVENT_VIDEO_RECONFIG => video_started(&app),
             mpv::EVENT_PLAYBACK_RESTART if state.loaded && !state.rendered => {
+                if let Some(path) = api.get_property(h, "path").filter(|path| connected::is_proxy(path)) {
+                    let matches = SESSION.lock().unwrap().as_ref().is_some_and(|s|
+                        s.handle == handle_addr && !s.closing && s.load_id == state.load_id && s.expected_path == path);
+                    if !matches { continue; }
+                    // Property notifications may arrive after RESTART. The first rendered
+                    // state is also the commit signal, so read the new clock from mpv now.
+                    connected::first_frame(api, h, &mut state);
+                    crate::server_client::native::rendered(&path);
+                }
                 state.rendered = true;
                 dirty = true;
                 last_emit = Instant::now() - Duration::from_secs(1);
@@ -485,6 +501,12 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
         if dirty && last_emit.elapsed() >= Duration::from_millis(200) {
             let expected = SESSION.lock().unwrap().as_ref().filter(|s| s.handle == handle_addr).map(|s| (s.load_id.clone(), s.expected_path.clone()));
             if let Some((id, path)) = expected {
+                // loadfile can already expose the replacement URL while queued events
+                // still belong to the previous file. Only START_FILE can adopt its ID.
+                if connected::is_proxy(&path) && state.load_id != id {
+                    dirty = false;
+                    continue;
+                }
                 state.load_id = id;
                 let mut payload = state.clone();
                 if !api.get_property(h, "path").is_some_and(|actual| source_matches(&actual, &path)) { payload.loaded = false; payload.rendered = false; payload.eof = false; payload.seekable_ranges.clear(); }
@@ -580,14 +602,18 @@ fn open_blocking(
     if live_source.is_none() && !is_local_stream && !std::path::Path::new(&file_path).is_file() {
         return Err(format!("File not found: {file_path}"));
     }
-    let native_tracks = crate::server_client::native::tracks(&file_path);
-    let subtitle = subtitle_path.filter(|p| std::path::Path::new(p).is_file() || native_tracks.contains(p));
+    let _lifecycle = LIFECYCLE.lock().unwrap();
+    let native = if live_source.is_none() {
+        crate::server_client::native::player_source(&file_path, subtitle_path.as_deref())?
+    } else { None };
+    let subtitle = subtitle_path.filter(|p| native.is_some() || std::path::Path::new(p).is_file());
     // Hold back the automatically selected track until FILE_LOADED attaches
     // the explicitly selected sidecar, so its first cue cannot flash onscreen.
     let sid = if subtitle.is_some() { "no" } else { "auto" };
-    let _lifecycle = LIFECYCLE.lock().unwrap();
 
-    let existing = SESSION.lock().unwrap().as_ref().filter(|s| !s.closing).map(|s| s.handle);
+    let (existing, previous_remote) = SESSION.lock().unwrap().as_ref().filter(|s| !s.closing)
+        .map(|s| (Some(s.handle), connected::is_proxy(&s.expected_path)))
+        .unwrap_or_default();
     multiview::stop(&app, existing);
     let h = match existing {
         Some(addr) => {
@@ -655,6 +681,10 @@ fn open_blocking(
         }
     };
 
+    if native.is_some() || previous_remote {
+        connected::configure(api, h, native)?;
+    }
+
     // Per-play settings (subtitle style, audio filters, preferred tracks) applied before loading.
     // The core is reused: a live provider's headers/cache/offset must never leak into the next file.
     for (name, value) in [("http-header-fields", ""), ("referrer", ""), ("user-agent", "mpv"), ("speed", "1"),
@@ -677,7 +707,9 @@ fn open_blocking(
         if !source.user_agent.is_empty() { api.set_property(h, "user-agent", &source.user_agent)?; }
         for (k, v) in [("cache", "yes"), ("demuxer-max-bytes", "128MiB"), ("demuxer-max-back-bytes", "64MiB")] { api.set_property(h, k, v)?; }
     }
+    let pause = connected::initial_pause(native, options.as_deref().unwrap_or_default());
     for (name, value) in options.unwrap_or_default() {
+        if native.is_some() && name == "pause" { continue; }
         if !property_allowed(&name, &value) {
             eprintln!("[player] ignored option {name}");
             continue;
@@ -687,7 +719,7 @@ fn open_blocking(
         }
     }
     if live_source.is_none() { api.set_property(h, "start", &format!("{:.3}", start_time.max(0.0)))?; }
-    api.set_property(h, "pause", "no")?;
+    api.set_property(h, "pause", pause)?;
     api.command(h, &["loadfile", &file_path, "replace"])
 }
 

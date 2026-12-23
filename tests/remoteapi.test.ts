@@ -5,6 +5,7 @@ import { desktopHost, type TestApp, type TestDesktop } from './desktopHost';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock('../src/services/enrich', () => ({ startBackgroundAnalysis: vi.fn(async () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
   setSegments: vi.fn(async()=>{}),
@@ -19,6 +20,7 @@ vi.mock('../src/services/db', () => ({
   selectSubtitle: vi.fn(),
   getSelectedSubtitlePath: vi.fn(async () => null),
   getDb: vi.fn(),
+  saveServerSettings: vi.fn(),
   recoveryGeneration: vi.fn(async () => 'library-current'),
   readLiveData: vi.fn(async (_key: string, fallback: unknown) => fallback),
   writeLiveData: vi.fn(async () => {}),
@@ -245,6 +247,51 @@ describe('browser API rules', () => {
       expect.objectContaining({format:'hls'}),A.session);
     for (const path of ['/play/next','/play/keep'])
       await expect(remote.route(B,'POST',path,{}, {profile:1,token:'tok1'})).rejects.toMatchObject({status:403});
+  });
+
+  it('plans only adjacent episodes, selects a ready alternate and defers guided season boundaries', async () => {
+    const { useLibraryStore } = await import('../src/store/useLibraryStore');
+    const series = { ...family, tmdb_id: 10 };
+    const rows = [[0, 1], [1, 1], [1, 3], [1, 4], [1, 4], [2, 1]].map(([season_number, episode_number], index) => ({
+      ...family, id: index + 1, series_id: series.id, season_number, episode_number, file_path: '/TV/' + index + '.mp4',
+    }));
+    const library = { movies: [], series: [series], episodes: rows };
+    vi.mocked(db.loadLibrary).mockResolvedValue(library as never);
+    host.videos([], [series], rows);
+    vi.mocked(db.getDb).mockResolvedValue(host.db as never);
+    useLibraryStore.setState({ episodes: rows as never, series: [series] as never, episodesBySeries: new Map([[series.id, rows as never]]),
+      incompleteFiles: new Set([rows[3].file_path]), blockedDownloads: new Set([rows[3].file_path]) });
+    const open = (id: number) => remote.route(A, 'POST', '/play', {}, { profile: 1, id, type: 'episode', native: true });
+    await expect(open(1)).resolves.toMatchObject({ next: null });
+    await expect(open(2)).resolves.toMatchObject({ next: null });
+    const stream = await open(3) as { token: string };
+    expect(stream).toMatchObject({ next: { type: 'episode', id: 5 } });
+    await expect(remote.route(B, 'POST', '/play/next', {}, { profile: 1, token: stream.token })).rejects.toMatchObject({ status: 403 });
+    await expect(remote.route(A, 'POST', '/play/next', {}, { profile: 1, token: stream.token })).resolves.toMatchObject({ ready: { id: 5 } });
+    await expect(open(5)).resolves.toMatchObject({ next: null });
+    useLibraryStore.setState({ incompleteFiles: new Set([rows[3].file_path, rows[4].file_path]) });
+    await expect(open(3)).resolves.toMatchObject({ next: null });
+    expect(JSON.stringify(stream)).not.toContain('/TV/');
+  });
+
+  it('reserves episode preparation and keeping for the player, excluding bonus and renderer streams', async () => {
+    const series = { ...family, tmdb_id: 10 };
+    const ep = { ...family, series_id: series.id, season_number: 1, episode_number: 1 };
+    vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [], series: [series], episodes: [ep] } as never);
+    host.videos([], [series], [ep]);
+    vi.mocked(db.getDb).mockResolvedValue(host.db as never);
+    vi.mocked(core.invoke).mockImplementation(async (cmd, args) => cmd === 'companions'
+      ? [{ id: 'clip', label: 'Bonus', path: '/TV/bonus.mp4', optimized: false }] : host.invoke(cmd, args));
+    const open = (options = {}) => remote.route(A, 'POST', '/play', {}, {
+      profile: 1, id: ep.id, type: 'episode', native: true, ...options,
+    }) as Promise<{ token: string; keepEpisodes: boolean }>;
+    const parent = await open();
+    for (const options of [{ casting: true, pairedToken: parent.token }, { alternate: 'clip' }]) {
+      const { token, keepEpisodes } = await open(options);
+      expect(keepEpisodes).toBe(false);
+      for (const path of ['/play/next', '/play/keep'])
+        await expect(remote.route(A, 'POST', path, {}, { profile: 1, token })).rejects.toMatchObject({ status: 403 });
+    }
   });
 
   it('offers both versions in one episode and resumes the most recently watched copy', async () => {
@@ -1408,4 +1455,82 @@ it.each([false,true])('preserves compatible video and retries once if the remux 
     expect(vi.mocked(streaming.registerStream).mock.calls[1][1].remux).toBeUndefined();
     expect(stream.remux).toBeUndefined();
   }else expect(stream).toMatchObject({remux:'copy',mode:'hls',growing:true,start:65,quality:{res:'original'}});
+});
+
+it('keeps one original open for a same-title desktop quality change and revokes its cast with it', async () => {
+  const target = { type: 'movie', id: 2, profile: 1, native: true };
+  const current = await remote.route(A, 'POST', '/play', {}, target) as { token: string };
+  const pair = { ...target, native: false, pairedToken: current.token, forceConversion: true,
+    desktopVod: true, formats:['mp4:h264:aac'], quality:{ res:'720', level:'medium' } };
+  await expect(remote.route(B, 'POST', '/play', {}, pair)).rejects.toMatchObject({ status:403 });
+  await expect(remote.route(A, 'POST', '/play', {}, { ...pair, id:1 })).rejects.toMatchObject({ status:403 });
+  await expect(remote.route(A, 'POST', '/play', {}, { ...pair, profile:2 })).rejects.toMatchObject({ status:403 });
+  const child = await remote.route(A, 'POST', '/play', {}, pair) as { token:string; mode:string };
+  expect(child.mode).toBe('hls');
+  expect(streaming.releaseStream).not.toHaveBeenCalledWith(current.token);
+  const cast = await remote.route(A, 'POST', '/play', {}, { ...pair, casting:true }) as { token:string };
+  expect(streaming.releaseStream).toHaveBeenCalledWith(child.token);
+  expect(streaming.releaseStream).not.toHaveBeenCalledWith(current.token);
+  expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1]).toMatchObject({
+    paired_token:current.token, playback:{profile:1,kind:'movie',id:2,casting:true},
+  });
+  for (const malformed of [{pairedToken:cast.token},{pairedToken:''},{pairedToken:[]},{prevToken:current.token}]) {
+    await expect(remote.route(A,'POST','/play',{},{...pair,...malformed})).rejects.toMatchObject({status:403});
+  }
+  await expect(remote.route(A,'POST','/play',{},{...target,casting:true})).rejects.toMatchObject({status:403});
+  expect(streaming.releaseStream).not.toHaveBeenCalledWith(cast.token);
+  await remote.route(A, 'POST', '/stop', {}, { token:current.token });
+  expect(streaming.releaseStream).toHaveBeenCalledWith(cast.token);
+  expect(streaming.releaseStream).toHaveBeenCalledWith(current.token);
+  await expect(remote.route(A,'POST','/play',{},pair)).rejects.toMatchObject({status:403});
+});
+
+it('manages only allowed desktop settings with a short-lived owner grant and persists one atomic edit', async () => {
+  const { useLibraryStore } = await import('../src/store/useLibraryStore');
+  const real = await vi.importActual<typeof import('../src/services/db')>('../src/services/db');
+  vi.mocked(db.saveServerSettings).mockImplementation(real.saveServerSettings);
+  useLibraryStore.setState({ profiles:[adult,kid,{...locked,role:'admin'}] as never });
+  const unlock = (manage:boolean) => remote.route(A,'POST','/unlock',{},{ profile:3, pin:'4321', manage }) as Promise<{key:string}>;
+  const normal = await unlock(false);
+  const owner = await unlock(true);
+  const request = (data:Record<string,unknown> = {}, caller=A) =>
+    remote.route(caller,'POST','/admin/settings',{},{profile:3,...owner,...data}) as Promise<import('../src/lib/serverTypes').ServerConfiguration>;
+  await expect(request(normal)).rejects.toMatchObject({status:403});
+  await expect(request({},B)).rejects.toMatchObject({status:403});
+  await expect(request({profile:kid.id})).rejects.toMatchObject({status:403});
+  const { settings: expected, locked: protectedKeys }=await request();
+  expect(expected).toMatchObject({name:'',discovery:true,downloads:false,skipIntro:false,askAfter:3});
+  expect(protectedKeys).toEqual([]);
+  expect(JSON.stringify(expected)).not.toMatch(/4321|api_key|remote_code|browse_source|folder|password/);
+  const settings = {...expected,name:' Living    Room ',autoScan:false,detectIntros:false,skipIntro:true,askAfter:4,
+    downloads:true,approvals:true,paused:true,prepareNext:false,discovery:false};
+  for(const patch of [{remote_code:'012345'},{media_directories:['/']},{askAfter:12},{watchFolders:false}]) {
+    await expect(request({expected,settings:{...settings,...patch}})).rejects.toMatchObject({status:400});
+  }
+  const saved = await request({expected,settings});
+  expect(saved.settings).toEqual({...settings,name:'Living Room'});
+  expect(useLibraryStore.getState().settings).toMatchObject({
+    server_name:'Living Room',server_discovery:false,watch_folders:false,
+    remote_downloads:true,intro_detection:false,still_watching_after:4,skip_intro_auto:true,
+  });
+  const rows = Object.fromEntries(host.db.raw.prepare('SELECT key,value FROM settings').all().map(r=>[r.key,r.value]));
+  expect(rows.server_name).toBe('Living Room');
+  expect(JSON.parse(rows.automation)).toMatchObject({prefs:{paused:true,approvals:true,prepare:false}});
+  await expect(request({expected,settings})).rejects.toMatchObject({status:409});
+  expect(db.saveServerSettings).toHaveBeenCalledTimes(1);
+  host.db.raw.exec("CREATE TRIGGER fail_preference BEFORE INSERT ON settings WHEN new.key='server_discovery' BEGIN SELECT RAISE(ABORT, 'fixture'); END;");
+  await expect(request({ expected:saved.settings,settings:expected })).rejects.toMatchObject({status:500});
+  expect((await request()).settings).toEqual(saved.settings);
+  expect(host.db.raw.prepare("SELECT value FROM settings WHERE key='server_name'").get()?.value).toBe('Living Room');
+  const { startBackgroundAnalysis } = await import('../src/services/enrich');
+  expect(startBackgroundAnalysis).not.toHaveBeenCalled();
+  let finish!: () => void;
+  vi.mocked(startBackgroundAnalysis).mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
+  const enabled = { ...saved.settings, detectIntros:true };
+  const accepted = await request({ expected:saved.settings, settings:enabled });
+  expect(accepted.settings.detectIntros).toBe(true);
+  await vi.waitFor(() => expect(startBackgroundAnalysis).toHaveBeenCalledTimes(1));
+  await request({ expected:enabled, settings:{ ...enabled, askAfter:2 } });
+  expect(startBackgroundAnalysis).toHaveBeenCalledTimes(1);
+  finish();
 });

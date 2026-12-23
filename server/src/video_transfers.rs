@@ -422,9 +422,7 @@ pub fn acquire(
         owner.check()?;
         require(!job.transfer.cancelled(), 409, "Cancelled")?;
         if plan.files.is_empty() {
-            for file in &plan.keep {
-                source::touch(h, file, true);
-            }
+            source::retain(h, &plan.keep)?;
             job.finish("Already in Library", "Complete");
             return Ok(if stream {
                 existing

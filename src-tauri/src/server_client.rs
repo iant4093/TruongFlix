@@ -94,7 +94,7 @@ pub(crate) fn focus(app: &AppHandle) -> bool {
     true
 }
 
-fn navigate(app: &AppHandle, home: &Url, url: &Url) -> bool {
+fn navigate(app: &AppHandle, home: &Url, url: &Url, viewer: &native::Viewer) -> bool {
     if url.origin() != home.origin() || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
@@ -106,8 +106,9 @@ fn navigate(app: &AppHandle, home: &Url, url: &Url) -> bool {
             | native::CONTROL
             | native::PLAYERS
             | native::QUEUE
+            | native::TOOL
     ) {
-        native::navigate(app, home, url);
+        native::navigate(app, home, url, viewer);
         return false;
     }
     if matches!(url.path(), RETURN_PATH | SWITCH_PATH) {
@@ -144,6 +145,8 @@ fn open(app: &AppHandle, home: Url, _storage: PathBuf) -> Result<(), String> {
         .map(|s| s.to_logical::<f64>(scale))
         .unwrap_or(tauri::LogicalSize::new(1280., 800.));
     let handle = app.clone();
+    let viewer = native::Viewer::default();
+    let navigation = viewer.clone();
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(home.clone()))
         .title(format!(
             "TruongFlix · {}",
@@ -164,13 +167,14 @@ fn open(app: &AppHandle, home: Url, _storage: PathBuf) -> Result<(), String> {
             }
             window.__TRUONGFLIX_CLIENT__ = true;
             window.__TRUONGFLIX_NATIVE__ = true;
+            window.__TRUONGFLIX_TOOLS__ = true;
             addEventListener('contextmenu', e => e.preventDefault());
             addEventListener('keydown', e => {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') e.preventDefault();
             });
         "#,
         )
-        .on_navigation(move |url| navigate(&handle, &home, url))
+        .on_navigation(move |url| navigate(&handle, &home, url, &navigation))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_permission_request(|_, _| PermissionResponse::Deny)
         .on_download(|_, _| false);
@@ -188,7 +192,7 @@ fn open(app: &AppHandle, home: Url, _storage: PathBuf) -> Result<(), String> {
     let handle = app.clone();
     client.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
-            native::destroyed(&handle);
+            native::destroyed(&handle, &viewer);
             let _ = handle.emit_to("main", "server-client-active", false);
             crate::background::restore_library(&handle);
         }

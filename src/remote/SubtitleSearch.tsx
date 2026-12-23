@@ -7,13 +7,15 @@ import { api } from './api';
 import type { RemoteStream } from './types';
 
 interface Props {
-  viewer: { profile: number; key?: string };
-  stream: RemoteStream;
+  viewer?: { profile: number; key?: string };
+  stream: Pick<RemoteStream, 'subtitleLanguages' | 'subtitleLanguage'> & { token?: string };
+  requestSearch?: (language: string, signal: AbortSignal) => Promise<SubtitleResult[]>;
+  requestDownload?: (language: string, fileId: number, signal: AbortSignal) => Promise<number>;
   select: (subtitleId: number, language: string) => void;
 }
 
 /** The server resolves the media and credentials from this playback. */
-export default function SubtitleSearch({ viewer, stream, select }: Props) {
+export default function SubtitleSearch({ viewer, stream, select, requestSearch, requestDownload }: Props) {
   const options = stream.subtitleLanguages?.map((l) => ({ value: l.code, label: l.name })) ?? [];
   const [language, setLanguage] = useState(
     () => options.find((l) => l.value === stream.subtitleLanguage)?.value ?? options[0]?.value ?? 'en'
@@ -38,12 +40,19 @@ export default function SubtitleSearch({ viewer, stream, select }: Props) {
     setError('');
     try {
       if (result) {
-        const { subtitleId } = await api<{ subtitleId: number }>('/play/subtitles/select', options);
+        const subtitleId = requestDownload ? await requestDownload(language, result.fileId, controller.signal)
+          : (await api<{ subtitleId: number }>('/play/subtitles/select', options)).subtitleId;
+        if (!Number.isSafeInteger(subtitleId) || subtitleId <= 0) throw Error('Could not add this subtitle.');
         if (!controller.signal.aborted) select(subtitleId, result.language);
       } else {
         setResults(undefined);
-        const response = await api<{ results: SubtitleResult[] }>('/play/subtitles', options);
-        if (!controller.signal.aborted) setResults(response.results);
+        const matches = requestSearch ? await requestSearch(language, controller.signal)
+          : (await api<{ results: SubtitleResult[] }>('/play/subtitles', options)).results;
+        if (!Array.isArray(matches) || matches.some(r => !r || typeof r.language !== 'string' ||
+          typeof r.release !== 'string' || !Number.isSafeInteger(r.fileId) || !Number.isFinite(r.downloads))) {
+          throw Error('Could not read subtitle matches.');
+        }
+        if (!controller.signal.aborted) setResults(matches);
       }
     } catch (e) {
       if (!controller.signal.aborted) {

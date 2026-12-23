@@ -1,15 +1,102 @@
 use crate::*;
+use protocol::{Operation, Request};
+use service::Backend;
 use std::sync::atomic::Ordering;
-pub fn route(c: &Context) -> Result {
+
+/// Authorize and validate owner actions once for either host. Adapters only
+/// receive the fields they need. In particular no PIN grant crosses into the
+/// desktop shell, or into a serialized monitoring response.
+pub(super) fn dispatch(host: &dyn Backend, r: &Request, viewer: &Value) -> Result {
+    use Operation::*;
     require(
-        c.p["role"] == "admin" && c.p["maturity"] == "all",
+        viewer["role"] == "admin" && viewer["maturity"] == "all",
         403,
         "Choose the owner profile.",
     )?;
+    let input = r.input();
+    let mut body = match r.op {
+        AdminSettings => {
+            host.rate("admin-settings", 30, 60_000)?;
+            administration::request(input)?
+        }
+        AdminStatus => {
+            host.rate("server-status", 40, 60_000)?;
+            json!({})
+        }
+        AdminScan => {
+            host.rate("admin-scan", 2, 60_000)?;
+            json!({})
+        }
+        AdminStop => {
+            host.rate("admin-stop", 60, 60_000)?;
+            let key = input["id"]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 128)
+                .ok_or_else(|| Error::bad("Choose a stream."))?;
+            json!({"id":key})
+        }
+        AdminMarkers => {
+            host.rate("admin-markers", 30, 60_000)?;
+            let media_id = id(&input["id"]);
+            check(media_id > 0 && matches!(input["type"].as_str(), Some("episode" | "movie")))?;
+            // Catch overlap, duplicate kinds and untrusted source labels before
+            // opening any media. Each adapter checks the actual video duration.
+            let segments =
+                playback::validate_markers(&input["segments"], f64::MAX).ok_or_else(|| {
+                    Error::bad("Keep each marker inside the video, with no overlaps.")
+                })?;
+            json!({"type": input["type"],"id":media_id,"generation":input["generation"],"segments":segments})
+        }
+        _ => return Err(Error::status(404)),
+    };
+    // The standalone adapter probes the file and reauthorizes immediately
+    // before saving. The desktop adapter has its own bound viewer handle.
+    if host.standalone() && r.op == AdminMarkers {
+        let selector = r.selector();
+        body["profile"] = selector["profile"].clone();
+        body["key"] = selector["key"].clone();
+    }
+    let answer = host.perform(
+        &Request {
+            op: r.op,
+            method: r.method,
+            query: &json!({}),
+            body: &body,
+        },
+        viewer,
+    )?;
+    match r.op {
+        AdminSettings => Ok(json!(
+            serde_json::from_value::<models::ServerConfiguration>(answer)?
+        )),
+        AdminStatus => {
+            let mut status: models::ServerStatus = serde_json::from_value(answer)?;
+            status.cpu = status.cpu.map(|cpu| cpu.clamp(0., 100.).round());
+            for stream in &mut status.streams {
+                stream.progress = stream.progress.clamp(0., 1.);
+            }
+            Ok(json!(status))
+        }
+        AdminStop | AdminScan => Ok(json!({"ok":true})),
+        _ => Ok(answer),
+    }
+}
+
+pub fn route(c: &Context) -> Result {
     let h = &c.h;
     match c.path.as_str() {
+        "/admin/settings" => {
+            let result = h.configuration.apply(&h.db, &c.input)?;
+            if c.input["expected"]["detectIntros"] == false
+                && c.input["settings"]["detectIntros"] == true
+            {
+                if let Err(e) = index::enable_intros(h) {
+                    eprintln!("Could not start intro analysis: {e}");
+                }
+            }
+            Ok(result)
+        }
         "/admin/status" => {
-            c.rate("server-status", 40, 60_000)?;
             let (used, total, cpu) = {
                 let mut system = h.stats.lock();
                 system.refresh_memory();
@@ -44,12 +131,8 @@ pub fn route(c: &Context) -> Result {
             )?;
             Ok(json!({"ok":true}))
         }
-        "/admin/markers" => {
-            c.rate("admin-markers", 30, 60000)?;
-            playback::markers(c)
-        }
+        "/admin/markers" => playback::markers(c),
         "/admin/scan" => {
-            c.rate("admin-scan", 2, 60000)?;
             if !h.scanning.load(Ordering::Acquire) {
                 let h = h.clone();
                 tokio::task::spawn_blocking(move || {

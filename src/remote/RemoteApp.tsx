@@ -29,6 +29,7 @@ import { api, ApiStatusError, AuthError, getToken, login, qs, SIGNED_OUT } from 
 import RemotePlayer from './RemotePlayer';
 import { useScreenReceiver } from './playerControl';
 import DesktopViewer from './DesktopViewer';
+import { nextPlaybackMode, type CompatibilityMode } from './desktopPlayback';
 import { NowPlayingBar, RemoteSheet, useNowPlaying } from './RemoteControl';
 import { errorMessage } from '../lib/errors';
 import RemoteLiveSection from './RemoteLive';
@@ -55,7 +56,7 @@ type Screen =
   | { name: 'home' }
   | { name: 'title'; key: string; position?: { season: number | null; scrollTop: number } }
   | { name: 'downloads' }
-  | { name: 'play'; mode?:'web'|'party'|'failed'; target: RemotePlayable; offline?: OfflineItem; from?: Screen };
+  | { name: 'play'; mode?: CompatibilityMode; target: RemotePlayable; offline?: OfflineItem; from?: Screen };
 
 /**
  * While the music bar is closed (music still playing or paused on a song), a small pill in the
@@ -334,7 +335,7 @@ export default function RemoteApp() {
   if (handoff) return <RemoteVerification key={who.id} token={handoff} who={who} companion onAuthError={onAuthError}
     switchProfile={clearProfile} close={() => setHandoff(undefined)} />;
   if (screen.name === 'play') {
-    const Viewer = desktopPlayback() && !screen.mode && !screen.offline && !screen.target.alternate ? DesktopViewer : RemotePlayer;
+    const Viewer = desktopPlayback() && !screen.mode && !screen.offline && (!screen.target.alternate || (window as Window & {__TRUONGFLIX_TOOLS__?:boolean}).__TRUONGFLIX_TOOLS__) ? DesktopViewer : RemotePlayer;
     return (
       <>
         <RemoteMenus />
@@ -352,7 +353,7 @@ export default function RemoteApp() {
           }}
           compatibility={(target,mode)=>setScreen({...screen,target,mode})}
           onExit={() => setScreen(screen.from ?? { name: 'home' })}
-          onPlay={(t) => setScreen({ name: 'play', target: t, from: screen.from, mode:screen.mode && 'web' })}
+          onPlay={(t, inRoom) => setScreen({ name: 'play', target: t, from: screen.from, mode: nextPlaybackMode(screen.mode, screen.target, t, inRoom) })}
         />
       </>
     );

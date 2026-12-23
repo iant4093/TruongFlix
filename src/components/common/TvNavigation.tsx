@@ -39,6 +39,10 @@ const playerOpen = () => {
 const playerMenu = () => (playerOpen() ? document.querySelector<HTMLElement>('[data-player-menu]') : null);
 const playerRoot = () => playerOpen() ? document.querySelector<HTMLElement>('[data-tv-player]') : null;
 const playerControl = () => document.activeElement?.closest('[data-tv-player]');
+// Casting panels sit above the video in a portal. A library detail dialog
+// underneath the player must not take focus when the panel goes away.
+const castOverlay = () => playerOpen() && document.querySelector('[data-cast-dialog] [role="dialog"]:not([aria-hidden="true"])')
+  ? topDialogRoot() : null;
 
 /** Keydown as if from a keyboard, so every existing shortcut and dialog handles controller input too. */
 export function sendKey(key: string, target: EventTarget = document.activeElement ?? document.body) {
@@ -178,8 +182,14 @@ function handlePlayerPad(action: PadAction) {
 function handlePad(action: PadAction) {
   useTvMode.setState({ keyboard: true, controller: true });
   engageAuto();
+  const overlay = castOverlay();
+  if (overlay?.closest('[data-cast-dialog="controls"]') && (action === 'start' || action === 'seekBack' || action === 'seekForward')) {
+    sendKey(action === 'start' ? 'k' : action === 'seekBack' ? 'j' : 'l', overlay);
+    return;
+  }
   if (
     playerOpen() &&
+    !overlay &&
     !document.activeElement?.closest('[data-tv-keyboard]') &&
     !playerMenu() &&
     (!playerControl() || action === 'start') &&
@@ -190,7 +200,7 @@ function handlePad(action: PadAction) {
   }
   switch (action) {
     case 'seekBack': case 'seekForward':
-      if (playerOpen()) sendKey(action === 'seekBack' ? 'j' : 'l', document.body);
+      if (playerOpen() && !overlay) sendKey(action === 'seekBack' ? 'j' : 'l', document.body);
       break;
     case 'up': sendKey('ArrowUp'); break;
     case 'down': sendKey('ArrowDown'); break;
@@ -222,6 +232,7 @@ export default function TvNavigation() {
     configureSpatialNav({
       scope: () =>
         document.querySelector<HTMLElement>('[data-tv-keyboard] [role="dialog"]') ??
+        castOverlay() ??
         playerMenu() ??
         playerRoot()?.querySelector<HTMLElement>('[role="dialog"]') ??
         playerRoot() ??

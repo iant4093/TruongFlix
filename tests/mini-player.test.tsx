@@ -6,8 +6,14 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined), c
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false, setFullscreen: async () => {} }) }));
 
+import TvNavigation, { sendKey } from '../src/components/common/TvNavigation';
+import { scopeRoot } from '../src/lib/spatialNav';
+import * as connected from '../src/services/serverVideo';
+import { useTvMode } from '../src/lib/tvMode';
+import PlayerScreen from '../src/components/player/PlayerScreen';
 import MiniPlayer from '../src/components/player/MiniPlayer';
-import { enterMini, exitMini, miniRect } from '../src/services/player';
+import { closeServerPlayback, enterMini, exitMini, miniRect } from '../src/services/player';
+import { useDesktopParty } from '../src/services/watchpartyDesktop';
 import {
   clampToViewport,
   cornerPosition,
@@ -275,6 +281,35 @@ describe('the mini player', () => {
   });
 });
 
+it('keeps controller navigation and Back in the portalled Move playback dialog', async () => {
+  vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
+  useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+  const client = vi.spyOn(connected, 'serverPlayers').mockReturnValue(vi.fn().mockResolvedValue({ players: [] }));
+  useLibraryStore.setState({
+    playerMini: false,
+    playerSession: { ...session, target: connected.desktopTarget({
+      request: 'a', title: 'Movie', players: true, path: '', speed: 1, sid: 0, start: 0, skip: false, segments: [], sidecars: [],
+    }) },
+    playerState: { loaded: true, paused: true, time: 10, duration: 100 } as BuiltinPlayerState,
+  });
+  try {
+    render(<><TvNavigation /><PlayerScreen /></>);
+    const move = screen.getByRole('button', { name: 'Move playback' });
+    move.focus();
+    await act(async () => { fireEvent.click(move); });
+    expect(scopeRoot()).toBe(screen.getByRole('dialog', { name: 'Move playback' }));
+    act(() => { sendKey('ArrowLeft'); sendKey('Escape'); });
+    expect(screen.queryByRole('dialog', { name: 'Move playback' })).toBeNull();
+    expect(useLibraryStore.getState().playerSession).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalledWith('player_command', expect.anything());
+    expect(document.activeElement).toBe(move);
+  } finally {
+    cleanup();
+    client.mockRestore();
+    useTvMode.setState(useTvMode.getInitialState(), true);
+  }
+});
+
 describe('switching to and from the mini player', () => {
   beforeEach(() => {
     vi.mocked(invoke).mockReset();
@@ -284,6 +319,34 @@ describe('switching to and from the mini player', () => {
     useMiniLayout.setState({ corner: 'top-right', free: null, viewport: { width: 1024, height: 768 } });
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['mini', 'web'] as const)('protects connected rooms and transfers only playback choices to %s', async event => {
+    const transfer = () => event === 'mini' ? enterMini() : closeServerPlayback('web');
+    const server = {
+      request:'sample', path:'http://127.0.0.1/private-grant/file', tools:true,
+      title:'Movie', start:0, skip:true, sid:1, speed:1, segments:[], sidecars:[],
+    };
+    const sleep = { mode: 'minutes', minutes: 15, endsAt: Date.now() + 80_000 } as const;
+    const toast = vi.fn();
+    useLibraryStore.setState({
+      playerSession: { ...session, target: connected.desktopTarget(server) }, toast, sleepTimer: sleep,
+      playerState: { loaded:true, time:12, duration:300, paused:true, speed:1.5, sub_delay:0.7 } as BuiltinPlayerState,
+    });
+    useDesktopParty.setState({ state: { members: [] } as never });
+    try {
+      await transfer();
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining('Leave Watch Together'), 'info');
+      expect(useLibraryStore.getState().playerSession).toBeTruthy();
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      useDesktopParty.setState({ state: null });
+    }
+    await transfer();
+    expect(invoke).toHaveBeenCalledWith('server_video_event', {
+      request: 'sample', event, value: { paused: true, speed: 1.5, subDelay: 0.7, sleep },
+    });
+    expect(useLibraryStore.getState().sleepTimer).toBeNull();
+  });
 
   it('moves the video into the corner only after the opaque page has painted', async () => {
     const frames: FrameRequestCallback[] = [];

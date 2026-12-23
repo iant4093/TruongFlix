@@ -16,6 +16,16 @@ export interface ServerVideo {
   skip: boolean;
   edit?: boolean;
   players?: boolean;
+  tools?: boolean;
+  changing?: boolean;
+  hls?: boolean;
+  paused?: boolean;
+  delay?: number;
+  renderedDelay?: number;
+  mediaId?: number;
+  mediaType?: 'movie' | 'episode';
+  partyFrom?: string;
+  playback?: import('../remote/desktopPlayback').PlaybackDetails;
   aid?: number;
   sid: number;
   speed: number;
@@ -25,13 +35,18 @@ export interface ServerVideo {
   sidecars: string[];
 }
 
+export function serverSubtitleDelay(movie: ServerVideo, state?: BuiltinPlayerState | null, choice?: number) {
+  const delay = choice ?? (movie.hls ? movie.renderedDelay : state?.sub_delay);
+  return delay != null && Number.isFinite(delay) ? Math.max(-10, Math.min(10, delay)) : 0;
+}
+
 export function serverVideo(session?: PlaybackSession | null) {
   return session && session.target.type !== 'live' ? session.target.serverVideo : undefined;
 }
 
 export function desktopTarget(movie: ServerVideo): PlayTarget {
   return {
-    type: movie.subtitle ? 'episode' : 'movie',
+    type: movie.mediaType ?? (movie.subtitle ? 'episode' : 'movie'),
     id: -2,
     label: movie.title,
     filePath: movie.path,
@@ -52,6 +67,7 @@ export function nativeReply(
     | 'web'
     | 'mini'
     | 'party'
+    | 'tool'
     | 'markers'
     | 'players'
     | 'queue',

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
-import { chooseLanguage } from '../lib/profileSync';
-import { currentChoices, editChoices } from '../lib/profileStore';
+import { editChoices } from '../lib/profileStore';
+import { playbackSpeeds } from '../lib/profileSync';
+import { subtitleAppearance } from '../lib/subtitleAppearance';
 import { replaceQueue, useVideoQueue } from '../lib/videoQueue';
 import { errorMessage } from '../lib/errors';
 import { api, ApiStatusError } from './api';
@@ -9,11 +10,16 @@ import type { PlayerState } from '../lib/players';
 import RemotePlayer from './RemotePlayer';
 import type { RemoteStream } from './types';
 import { desktopQueue, type QueueEdit } from './desktopQueue';
-import { browserVideoFormats } from './videoFormats';
+import { miniOptions, miniTarget, type MiniPosition } from './desktopMini';
+import { deviceQuality, savedQuality } from './qualityPref';
+import { desktopTools, nativePlan, operationId, rememberTrack, supportedStream, trackFiles, type CompatibilityMode } from './desktopPlayback';
+
+// Only the exact object passed to the next player can continue a watch party.
+const continuation = new WeakMap<Options['target'], string>();
 
 type Options = ComponentProps<typeof RemotePlayer> & {
   dock: (target: Options['target'], paused: boolean) => void;
-  compatibility: (target: Options['target'], mode: 'web' | 'party' | 'failed') => void;
+  compatibility: (target: Options['target'], mode: CompatibilityMode) => void;
 };
 type Position = {
   time: number;
@@ -22,16 +28,21 @@ type Position = {
   eof: boolean;
   speed: number;
   buffering: boolean;
+  handoff?: boolean;
   seeking?: boolean;
 };
 type Reply = {
   request: string;
   event: string;
   value?: Position &
+    MiniPosition &
     QueueEdit & {
       kind?: string;
       lang?: string;
       sidecar?: number;
+      track?: number;
+      operation?: string;
+      input?: unknown;
       segments?: RemoteStream['segments'];
       id?: string;
       path?: string;
@@ -40,15 +51,6 @@ type Reply = {
 };
 
 export function playRequest(s: RemoteStream, request: string, next?: string) {
-  // Keep the selected track inside the shell's bounded grant, even on an
-  // older server that returns a URL for every subtitle in the directory.
-  const sidecars: string[] = [];
-  for (const track of s.subTracks) {
-    const name = track.url?.split('/').at(-1);
-    if (!name || !/^sub-\d{1,10}\.(srt|ass|ssa|vtt)$/.test(name) || !name.startsWith('sub-' + track.id + '.')) continue;
-    if (track.id === s.sid) sidecars.unshift(name);
-    else if (sidecars.length < 16) sidecars.push(name);
-  }
   return {
     request,
     token: s.token,
@@ -59,14 +61,14 @@ export function playRequest(s: RemoteStream, request: string, next?: string) {
     speed: s.speed ?? 1,
     aid: s.aid,
     sid: s.sid,
-    sidecars: sidecars.slice(0, 16),
-    subStyle: s.subStyle && { size: s.subStyle.size, background: s.subStyle.background },
+    sidecars: trackFiles(s),
+    subStyle: subtitleAppearance(s.subStyle),
     skip: !!s.skipIntro,
     segments: s.segments.slice(0, 16).map(({ kind, start, end }) => ({ kind, start, end })),
   };
 }
 
-function launch(command: 'watch' | 'stop' | 'markers' | 'control' | 'players' | 'queue', data: string) {
+function launch(command: 'tool' | 'watch' | 'stop' | 'markers' | 'control' | 'players' | 'queue', data: string) {
   location.assign('/_truongflix/' + command + '?data=' + encodeURIComponent(data));
 }
 
@@ -90,10 +92,15 @@ export default function DesktopViewer(props: Options) {
         },
   );
   useEffect(() => {
-    const request = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(
-      '',
-    );
+    const request = operationId();
+    const mini = miniOptions(target);
+    const enhanced = !!(window as Window & { __TRUONGFLIX_TOOLS__?: boolean }).__TRUONGFLIX_TOOLS__;
+    let tools: ReturnType<typeof desktopTools> | undefined;
+    let recommendation: string | undefined;
+    let partySwitch = false;
+    let committing = false;
     const auth = { profile: who.id, key: who.key };
+    const privateTitle = !!target.extra || !!target.alternate;
     const controller = new AbortController();
     let movie: RemoteStream | undefined;
     let queuePanel: ReturnType<typeof desktopQueue> | undefined;
@@ -108,20 +115,25 @@ export default function DesktopViewer(props: Options) {
       acknowledged = 0;
     let position: Position | undefined;
     let write = Promise.resolve();
+    let latestWrite = 0;
     const release = (token: string) =>
       api('/stop', { body: { token }, keepalive: true, timeout: 5000 }).catch(() => {});
     const report = (final = false) => {
       const p = position;
       const stream = movie;
-      if (!stream || !p || !p.duration) return write;
+      if (!stream || !p || !p.duration || committing) return write;
       const total = Math.floor(watched);
       const time = p.eof ? p.duration : p.time;
-      const unchanged = time === lastTime;
+      const revision = ++latestWrite;
       const positionAt = Date.now();
-      lastTime = time;
       reportAt = positionAt;
       write = write
         .then(async () => {
+          // The latest position includes cumulative watch time. Keep one
+          // request in flight and collapse any waiting pause/seek reports.
+          if (revision !== latestWrite) return;
+          const unchanged = time === lastTime;
+          lastTime = time;
           const result = await api<{ blocked?: string; token?: string }>('/progress', {
             body: {
               ...auth,
@@ -184,24 +196,41 @@ export default function DesktopViewer(props: Options) {
         } else latest.current.onPlay(next);
       },
     };
-    const finish = async (event: string) => {
+    const continueWith = (next: Options['target']) => {
+      const copy = { ...next };
+      if (enhanced) continuation.set(copy, request);
+      latest.current.onPlay(copy);
+    };
+    const finish = async (event: string, docked?: MiniPosition) => {
       if (closing) return;
       closing = true;
+      tools?.close();
       clearTimeout(timeout);
       if (sent && !opened) launch('stop', request);
       await report(true);
       if (movie) await release(movie.token);
       if (controller.signal.aborted) return;
-      if (replacement) latest.current.onPlay(replacement);
-      else if (event === 'next' && movie?.next) latest.current.onPlay(movie.next);
+      if (recommendation && latest.current.onRecommendation) latest.current.onRecommendation(recommendation);
+      else if (replacement) {
+        if (partySwitch) continueWith(replacement);
+        else latest.current.onPlay(replacement);
+      } else if (event === 'next' && movie?.next) continueWith(movie.next);
       else if (event === 'mini' || event === 'failed' || event === 'web' || event === 'party') {
         const copy = {
           ...target,
           queue: queuePanel?.current() ?? target.queue,
           resume: position?.time ?? movie?.start ?? target.resume,
         };
-        if (event === 'mini') latest.current.dock(copy, !!position?.paused);
-        else latest.current.compatibility(copy, event === 'failed' && !movie?.native ? 'web' : event);
+        if (event === 'mini' || event === 'web') {
+          const state = docked ?? { paused: !!position?.paused, speed: position?.speed };
+          const next = miniTarget(copy, state, movie, tools?.subtitleId());
+          if (event === 'mini') latest.current.dock(next, state.paused);
+          else latest.current.compatibility(next, 'web');
+        } else {
+          // A failed native open on expand must not start a paused mini player.
+          const next = event === 'failed' && mini && !position ? miniTarget(copy, mini, mini, mini.subtitleId) : copy;
+          latest.current.compatibility(next, event === 'failed' && !movie?.native ? 'fallback' : event);
+        }
       } else latest.current.onExit();
     };
     const receive = (e: Event) => {
@@ -222,11 +251,25 @@ export default function DesktopViewer(props: Options) {
         const previous = position;
         position = value;
         if (!previous) queuePanel?.send();
-        if (previous && previous.speed !== value.speed) editChoices({ speed: value.speed });
+        // Old clients only report the playing rate. New clients explicitly
+        // save user choices so Watch Together's clock corrections stay local.
+        if (!enhanced && previous && !previous.handoff && !value.handoff && previous.speed !== value.speed &&
+            playbackSpeeds.includes(value.speed)) editChoices({ speed: value.speed });
         if (now - reportAt >= 5000 || previous?.paused !== value.paused || value.eof) void report();
+      } else if (event === 'tool' && tools && value?.id && value.operation) {
+        const { id, operation, input } = value;
+        const reply = (response: object) => {
+          if (closing) return;
+          launch('tool', JSON.stringify({ request, id, ...response }));
+          if ((operation === 'partySwitch' && partySwitch) || (operation === 'episodeOpen' && recommendation)) {
+            window.setTimeout(() => { if (!closing) launch('stop', request); }, 0);
+          }
+        };
+        void tools.run(id, operation, input).then(reply, (e) =>
+          reply({ error: errorMessage(e), status: e?.status }));
       } else if (event === 'queue' && value) {
         queuePanel?.edit(value);
-      } else if (event === 'players' && who.profile.players && value?.id && value.path && value.body) {
+      } else if (event === 'players' && !privateTitle && who.profile.players && value?.id && value.path && value.body) {
         const { path, body, id } = value;
         const reply = (result: unknown) => {
           if (!closing) launch('players', JSON.stringify({ request, id, result }));
@@ -234,7 +277,7 @@ export default function DesktopViewer(props: Options) {
         if (!['/players/list', '/players/send', '/players/result'].includes(path)) return reply(null);
         const playing = body.action === 'play' ? { type: target.type, mediaId: target.id } : undefined;
         void api(path, { body: { ...body, ...playing, ...auth }, timeout: 6500 }).then(reply, () => reply(null));
-      } else if (event === 'markers' && value && who.profile.admin && value.segments) {
+      } else if (event === 'markers' && !privateTitle && value && who.profile.admin && value.segments) {
         const reply = (ok: boolean) => {
           if (!closing) launch('markers', JSON.stringify({ request, id: value.id, ok }));
         };
@@ -244,30 +287,26 @@ export default function DesktopViewer(props: Options) {
           () => reply(true),
           () => reply(false),
         );
-      } else if (event === 'tracks' && value && movie.trackScope) {
-        const scope = movie.trackScope;
-        const lang = value.sidecar ? movie.subTracks.find(t => t.id === value.sidecar)?.lang : undefined;
-        editChoices(
-          chooseLanguage(
-            scope,
-            currentChoices().languages?.[scope],
-            value.kind === 'aid' ? 'audio' : 'sub',
-            lang ?? value.lang,
-          ),
-        );
-      } else if (['closed', 'next', 'failed', 'web', 'mini', 'party'].includes(event)) void finish(event);
+      } else if (event === 'tracks' && value && (value.kind === 'aid' || value.kind === 'sid')) {
+        rememberTrack(movie, value.kind, value.sidecar ?? value.track, value.lang);
+      } else if (['closed', 'next', 'failed', 'web', 'mini', 'party'].includes(event)) void finish(event, value);
     };
     window.addEventListener('tf-native-video', receive);
     const start = async () => {
       if (controller.signal.aborted) return;
+      const preferred = enhanced ? mini?.quality ?? deviceQuality(who.id) ?? savedQuality() : undefined;
       const result = await api<RemoteStream>('/play', {
         signal: controller.signal,
         timeout: 190000,
         body: {
           ...auth,
           operation: request,
-          native: true,
-          formats: browserVideoFormats(),
+          ...nativePlan(preferred),
+          ...(mini && {
+            aid: mini.aid ?? undefined, sid: mini.subtitleId == null ? mini.sid : undefined,
+            subtitleId: mini.subtitleId, subStyle: mini.subStyle, subDelay: mini.subDelay,
+          }),
+          alternate: target.alternate,
           type: target.type,
           id: target.id,
           start: target.resume >= 0 ? target.resume : undefined,
@@ -278,25 +317,57 @@ export default function DesktopViewer(props: Options) {
         return;
       }
       movie = result;
-      if (!result.native || result.mode !== 'direct') return finish('failed');
+      if (!supportedStream(result, enhanced)) return finish('failed');
       const pending = useVideoQueue.getState();
-      const queue =
+      const queue = target.extra ? undefined :
         target.queue ??
         (pending.owner === who.id && pending.tracks.length
           ? pending.tracks.filter((t) => t.id !== target.id || t.type !== target.type)
           : undefined);
-      if (queue || pending.owner !== who.id) replaceQueue(who.id, queue ?? []);
+      if (!target.extra && (queue || pending.owner !== who.id)) replaceQueue(who.id, queue ?? []);
       queuePanel = desktopQueue(who.id, movie, queue, (page) => {
         if (!closing && opened && position) launch('queue', JSON.stringify({ request, ...page }));
       });
+      if (enhanced) {
+        tools = desktopTools(auth, target, result, controller.signal, () => position?.time ?? result.start, release,
+          (title) => { partySwitch = true; replacement = title; },
+          async (apply) => {
+            // A new grant has its own server-side watch-time counters. Finish
+            // every old write before changing the token captured by report().
+            const saved = report();
+            committing = true;
+            try {
+              await saved;
+              if (closing) throw Error('Playback ended.');
+              apply();
+              watched = Math.max(0, watched - acknowledged);
+              acknowledged = 0;
+            } finally {
+              committing = false;
+            }
+            queuePanel?.send();
+          },
+          {
+            allowed: !privateTitle && who.profile.maturity === 'all',
+            queued: () => !!queuePanel?.current(),
+            updateNext: () => queuePanel?.send(),
+            open: key => { recommendation = key; },
+          }, mini?.subtitleId);
+      }
       sent = true;
-      timeout = window.setTimeout(() => void finish('failed'), 10000);
+      timeout = window.setTimeout(() => void finish('failed'), result.mode === 'hls' ? 35000 : 10000);
       launch(
         'watch',
         JSON.stringify({
           ...playRequest(movie, request, movie.next?.label),
-          players: !!who.profile.players,
-          edit: !!who.profile.admin && who.profile.maturity === 'all',
+          ...(mini && {
+            paused: mini.paused, delay: mini.subDelay, sleep: mini.sleep,
+            speed: mini.speed ?? movie.speed ?? 1,
+          }),
+          ...(enhanced && { tools: true, hls: result.mode === 'hls' }),
+          ...(enhanced && !privateTitle && { mediaId: target.id, mediaType: target.type, partyFrom: continuation.get(target) }),
+          players: !privateTitle && !!who.profile.players,
+          edit: !privateTitle && !!who.profile.admin && who.profile.maturity === 'all',
         }),
       );
     };
@@ -307,6 +378,7 @@ export default function DesktopViewer(props: Options) {
         }),
     );
     return () => {
+      tools?.close();
       queuePanel?.close();
       active.current = undefined;
       window.removeEventListener('tf-native-video', receive);

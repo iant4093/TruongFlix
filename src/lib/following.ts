@@ -165,13 +165,6 @@ export function schedule(
     .sort((a, b) => a.season - b.season || a.episode - b.episode);
 }
 
-export function successor(detail: CatalogDetail, season: number, episode: number) {
-  const count = detail.seasons.find((s) => s.number === season)?.count;
-  if (season < 1 || episode < 1) return null;
-  if (!count || episode < count) return { season, episode: episode + 1 };
-  if (count === episode && detail.seasons.some((s) => s.number === season + 1)) return { season: season + 1, episode: 1 };
-  return null;
-}
 export function prepareAt(duration: number) {
   return Math.max(duration * 0.5, Math.min(duration * 0.7, duration - 300));
 }

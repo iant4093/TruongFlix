@@ -262,7 +262,6 @@ pub(super) fn select(
     let partial = source["partial"] == true;
     let native = !download
         && input["native"] == true
-        && original
         && !partial
         && tracks.native_subtitle()
         && input["forceConversion"] != true;

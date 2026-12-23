@@ -34,7 +34,8 @@ pub(super) struct Matches {
 
 pub(super) fn available(h: &Host, p: &Value, f: &Value) -> bool {
     let flag = if f["type"] == "movie" { 1 } else { 2 };
-    !text(&h.options["subtitleKey"]).is_empty()
+    h.settings().downloads
+        && !text(&h.options["subtitleKey"]).is_empty()
         && p["maturity"] == "all"
         && (p["role"] == "admin" || p["download_mask"].as_i64().unwrap_or(7) & flag != 0)
 }

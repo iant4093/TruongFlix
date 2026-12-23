@@ -544,50 +544,70 @@ pub fn route(c: &Context) -> Result {
     }
 }
 
-fn successor(d: &Value, season: i64, episode: i64) -> Option<(i64, i64)> {
-    if season < 1 || episode < 1 {
-        return None;
-    }
-    let seasons = list(&d["seasons"]);
-    let count = seasons
-        .iter()
-        .find(|s| s["number"] == season)
-        .map_or(0, |s| id(&s["count"]));
-    if count == 0 || episode < count {
-        return Some((season, episode.checked_add(1)?));
-    }
-    let next = season.checked_add(1)?;
-    (count == episode && seasons.iter().any(|s| s["number"] == next)).then_some((next, 1))
-}
-
-pub fn next(c: &Context, f: &Value) -> Result {
-    let caught_up = json!({"message":"You’re caught up"});
+pub fn next(c: &Context, f: &Value, title: &Value, check: impl Fn() -> Result<()>) -> Result {
+    use episodes::Slot;
+    let current = Slot::after(f);
+    let tmdb = &title["item"]["tmdbId"];
     let import = text(&f["importKey"]);
-    if !source::enabled(&c.h)
-        || import.is_empty()
-        || f["type"] != "episode"
-        || f["expires"].is_null()
-        || !source::allowed(&c.p, "tv")
+    let allowed = c.h.settings().prepare_next
+        && source::enabled(&c.h)
+        && !import.is_empty()
+        && !f["expires"].is_null()
+        && source::allowed(&c.p, "tv");
+    // A count inferred from local files cannot prove that a season ended.
+    if !current.regular()
+        || !valid_id(tmdb)
+        || !metadata::enabled(&c.h)
+        || c.p["maturity"] != "all"
+        || (!c.p["folders"].is_null() && !allowed)
     {
-        return Ok(caught_up);
+        return Ok(episodes::finished(&Value::Null));
     }
     let owner = Owner::viewer(c);
-    let d = detail(&owner, "tv", id_of(&f["local"]["tmdbId"])?)?;
-    let Some((season, number)) = successor(&d, id(&f["season"]), id(&f["episode"])) else {
-        return Ok(caught_up);
+    let d = detail(&owner, "tv", id(tmdb))?;
+    check()?;
+    let Some(slot) = current.successor(&d) else {
+        return Ok(episodes::finished(&d));
     };
-    let data = season_data(&owner, &d, season)?;
-    let Some(ep) = list(&data["episodes"])
+    let mut blocked = false;
+    for file in list(&title["files"])
         .iter()
-        .find(|e| e["episode_number"] == number && aired(e))
-    else {
-        return Ok(caught_up);
-    };
+        .filter(|file| Slot::of(file) == slot)
+    {
+        if file["partial"] == true || file["blocked"] == true {
+            blocked = true;
+        } else if index::current_file(text(&file["full"]), file["fingerprint"].as_str()) {
+            return Ok(json!({"ready":{"id":file["id"],"label":file["label"]}}));
+        }
+    }
+    let data = season_data(&owner, &d, slot.season)?;
+    check()?;
+    let ep = list(&data["episodes"])
+        .iter()
+        .find(|e| e["season_number"] == slot.season && e["episode_number"] == slot.episode)
+        .unwrap_or(&Value::Null);
+    if let Some(info) = slot.unavailable(ep, now(), blocked, allowed) {
+        return Ok(info);
+    }
     let quality = c.body["quality"]
         .as_str()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && *s != "Auto")
         .unwrap_or_else(|| import.rsplit('/').next().unwrap_or_default());
-    let result =
-        video_transfers::acquire(&owner, &d, std::slice::from_ref(ep), quality, true, false)?;
+    let result = match video_transfers::acquire(
+        &owner,
+        &d,
+        std::slice::from_ref(ep),
+        quality,
+        true,
+        false,
+    ) {
+        Err(e) if e.status == 404 => {
+            return Ok(json!({
+                "message":format!("{} isn’t available in {quality} yet", slot.name()),
+                "retry":true, "alternative":if quality == "4K" { "1080p" } else { "4K" }
+            }))
+        }
+        other => other?,
+    };
     Ok(json!({"ready":{"id":result["id"],"label":result["label"]}}))
 }

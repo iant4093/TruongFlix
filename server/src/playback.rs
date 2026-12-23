@@ -2,6 +2,9 @@
 //!
 //! Session management uses a short-lived registry lock. File checks, database
 //! writes, provider requests and waiting for FFmpeg happen outside this lock.
+mod binding;
+pub(crate) use binding::validate_pair;
+pub use binding::VideoBinding;
 mod desktop;
 mod encoder;
 mod media;
@@ -10,6 +13,8 @@ pub mod process;
 mod stream;
 mod subtitles;
 mod tracks;
+mod vod;
+pub use vod::playlist as vod_playlist;
 
 use crate::{
     id, index, json, now, random, require, source, state, Context, Error, Host, Resource, Result,
@@ -17,6 +22,7 @@ use crate::{
 };
 pub use desktop::video_plan;
 use encoder::Encoder;
+pub(crate) use media::validate as validate_markers;
 pub use media::{companions, markers};
 use parking_lot::Mutex;
 #[cfg(test)]
@@ -109,6 +115,8 @@ struct Session {
     cancelled: AtomicBool,
     expires: AtomicI64,
     held: AtomicBool,
+    cast_parent: Option<String>,
+    vod: Option<vod::Vod>,
     state: Mutex<StreamState>,
     activity: Mutex<Value>,
     matches: Mutex<Option<subtitles::Matches>>,
@@ -139,6 +147,8 @@ impl Session {
             cancelled: false.into(),
             expires: (now + HOUR).into(),
             held: false.into(),
+            cast_parent: None,
+            vod: None,
             state: Mutex::default(),
             matches: Mutex::default(),
             frames: Mutex::default(),
@@ -213,6 +223,19 @@ impl Registry {
             stopped.push(Arc::clone(s));
             false
         });
+        // A renderer has no independent playback session. Its stream
+        // disappears as soon as the desktop grant is revoked.
+        if !stopped.is_empty() {
+            let parents = stopped.iter().map(|s| s.token.clone()).collect::<Vec<_>>();
+            self.streams.retain(|_, s| {
+                if s.cast_parent.as_ref().is_some_and(|v| parents.contains(v)) {
+                    s.cancelled.store(true, Ordering::Release);
+                    stopped.push(Arc::clone(s));
+                    return false;
+                }
+                true
+            });
+        }
         stopped
     }
 }
@@ -228,7 +251,7 @@ fn owned(c: &Context, token: &str, kind: &str) -> Result<Arc<Session>> {
         })
         .ok_or_else(|| Error::new(403, "Playback ended. Open this title again."))?;
     s.expires.store(now() + HOUR, Ordering::Relaxed);
-    source::touch(&c.h, &s.file, false);
+    source::touch(&c.h, &s.file);
     Ok(s)
 }
 fn stop_all(sessions: Vec<Arc<Session>>) {
@@ -237,10 +260,8 @@ fn stop_all(sessions: Vec<Arc<Session>>) {
     }
 }
 fn stop(h: &Host, token: &str) {
-    let stream = h.playback.registry.lock().streams.remove(token);
-    if let Some(stream) = stream {
-        stream.stop();
-    }
+    let stopped = h.playback.registry.lock().remove(|s| s.token == token);
+    stop_all(stopped);
 }
 fn snapshot(h: &Host) -> Vec<Arc<Session>> {
     h.playback
@@ -390,6 +411,9 @@ pub fn resource(h: &Host, path: &str, _headers: &http::HeaderMap) -> Result<Reso
             "text/plain"
         };
         return Ok(Resource::Bytes(bytes, mime.into()));
+    }
+    if let Some(vod) = &s.vod {
+        return vod.resource(h, &s, name);
     }
     let e = encoder.filter(|_| s.kind == PLAY).ok_or_else(missing)?;
     if name != "index.m3u8" {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
+import { desktopHost } from './desktopHost';
 import PlayerScreen from '../src/components/player/PlayerScreen';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import { autoAdvance, closeBuiltin, dismissPrompt, playerCommand, playerSet, retuneLive } from '../src/services/player';
@@ -15,6 +17,9 @@ vi.mock('../src/services/player', () => ({
 }));
 vi.mock('../src/services/frames', () => ({ cancelFrames: vi.fn(), extractFrames: vi.fn(async () => {}), coarseToFine: () => [] }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false }) }));
+vi.mock('@tauri-apps/api/core', async (original) => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(async () => null),
+}));
 const session: PlayerSession = {
   loadId: 'one',
   target: { type: 'movie', id: 1, filePath: '/sample.mp4', label: 'Sample', startTime: 0 },
@@ -270,17 +275,25 @@ it('replaces Watch together with another menu and dismisses menus on the bottom 
   expect(playerCommand).not.toHaveBeenCalledWith('cycle', 'pause');
 });
 
-it('hands off once when a local episode becomes available during playback', async () => {
+it('hands off once when a local episode becomes available during playback', async ({ onTestFinished }) => {
+  vi.useRealTimers();
+  const host = await desktopHost();
+  onTestFinished(async () => {
+    vi.mocked(invoke).mockReset();
+    await host.close();
+  });
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
+  const profile = { id: 1, maturity: 'all' } as const;
+  host.setProfiles([profile as never]);
   const episodes = [1,2].map(id => ({...movie,id,series_id:7,season_number:1,episode_number:id,file_path:'/show/'+id}));
   useLibraryStore.setState({
-    activeProfile: {id:1,maturity:'all'} as never, episodes:episodes as never, episodesBySeries:new Map([[7,episodes]]) as never,
+    activeProfile: profile as never, episodes:episodes as never, episodesBySeries:new Map([[7,episodes]]) as never,
     series:[{id:7,tmdb_id:55}] as never,
     playerMini:false, playerSession:{...session,target:{...session.target,type:'episode',filePath:'/show/1'}},
     playerState:{loaded:true,eof:false,time:80,duration:100} as BuiltinPlayerState,
   });
   render(<PlayerScreen />);
-  await act(async()=>{ await vi.advanceTimersByTimeAsync(50); });
-  expect(useLibraryStore.getState().playerSession?.next?.id).toBe(2);
+  await waitFor(() => expect(useLibraryStore.getState().playerSession?.next?.id).toBe(2));
   expect(autoAdvance).not.toHaveBeenCalled();
   act(()=>useLibraryStore.setState({playerState:{loaded:true,eof:true,time:100,duration:100} as BuiltinPlayerState}));
   expect(autoAdvance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({id:2,type:'episode'}));

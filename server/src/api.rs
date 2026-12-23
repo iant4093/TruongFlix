@@ -58,10 +58,18 @@ fn env_options() -> Result {
         }
         None => json!([owner]),
     };
-    options["approvals"] = json!(env("TF_APPROVALS").as_deref() == Some("true"));
-    options["detectIntros"] = json!(env("TF_DETECT_INTROS").as_deref() != Some("false"));
-    options["discovery"] = json!(!env("TF_DISCOVERY")
-        .is_some_and(|s| matches!(s.trim().to_lowercase().as_str(), "false" | "0" | "off")));
+    if let Some(value) = env("TF_APPROVALS") {
+        options["approvals"] = json!(value == "true");
+    }
+    if let Some(value) = env("TF_DETECT_INTROS") {
+        options["detectIntros"] = json!(value != "false");
+    }
+    if let Some(value) = env("TF_DISCOVERY") {
+        options["discovery"] = json!(!matches!(
+            value.trim().to_lowercase().as_str(),
+            "false" | "0" | "off"
+        ));
+    }
     Ok(options)
 }
 
@@ -123,21 +131,34 @@ async fn serve(options: Value) -> Result<()> {
         .await
         .map_err(|e| Error::bad(format!("Could not bind {binding}:{port}: {e}")))?;
     let address = socket.local_addr()?;
-    let discover = options["discovery"] != false;
-    let minutes = options["scanMinutes"].as_u64().unwrap_or(30);
+    let minutes = options["scanMinutes"]
+        .as_u64()
+        .filter(|&m| m > 0)
+        .unwrap_or(30);
     let h = blocking(move || Host::open(options, address.port())).await?;
-    let response = h.info.to_string().into_bytes();
-    let discovery = if discover {
-        match discovery::advertise(address.ip(), false, move || Some(response.clone())).await {
-            Ok(handle) => Some(handle),
-            Err(_) => {
-                eprintln!("LAN discovery unavailable. Connect using the server address.");
-                None
+    let advertise = || {
+        let host = h.clone();
+        async move {
+            if !host.settings().discovery {
+                return None;
+            }
+            match discovery::advertise(address.ip(), false, move || {
+                host.settings()
+                    .discovery
+                    .then(|| host.public_info().to_string().into_bytes())
+            })
+            .await
+            {
+                Ok(handle) => Some(handle),
+                Err(_) => {
+                    eprintln!("LAN discovery unavailable. Connect using the server address.");
+                    None
+                }
             }
         }
-    } else {
-        None
     };
+    let mut changes = h.configuration.observe_discovery();
+    let mut discovery = advertise().await;
     let periodic = |interval: u64, task: fn(&Host)| {
         let host = h.clone();
         tokio::spawn(async move {
@@ -161,15 +182,13 @@ async fn serve(options: Value) -> Result<()> {
         source::sweep(h);
     });
     let sweep = periodic(30, Host::sweep);
-    let scans = if minutes > 0 {
-        Some(periodic(60 * minutes.min(525600), |h| {
+    let scans = periodic(60 * minutes.min(525600), |h| {
+        if h.settings().auto_scan {
             if let Err(e) = h.scan() {
                 eprintln!("Library scan failed: {e}")
             }
-        }))
-    } else {
-        None
-    };
+        }
+    });
     let state = Server {
         host: h.clone(),
         dist: Arc::new(dist_dir()),
@@ -181,13 +200,29 @@ async fn serve(options: Value) -> Result<()> {
         socket,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     );
-    tokio::select! {
-        _=signal()=>{},
-        result=async{service.await}=>{if let Err(e)=result {eprintln!("HTTP listener stopped: {e}");}}
+    let run = async { service.await };
+    let shutdown = signal();
+    tokio::pin!(run, shutdown);
+    loop {
+        tokio::select! {
+            _=&mut shutdown=>break,
+            result=&mut run=>{
+                if let Err(e)=result {eprintln!("HTTP listener stopped: {e}");}
+                break;
+            }
+            _=changes.changed()=>{
+                if let Some(handle) = discovery.take() {
+                    handle.abort();
+                    let _ = handle.await;
+                }
+                discovery = advertise().await;
+            }
+        }
     }
     cleanup.abort();
     sweep.abort();
-    for handle in [scans, discovery].into_iter().flatten() {
+    scans.abort();
+    if let Some(handle) = discovery {
         handle.abort();
     }
     blocking(move || {
@@ -281,7 +316,7 @@ async fn respond(server: Server, peer: SocketAddr, req: Request) -> Result<Respo
     let h = server.host;
     if path == "/server/info" {
         require(method == "GET", 405, "Invalid method")?;
-        return Ok(axum::Json(h.info.clone()).into_response());
+        return Ok(axum::Json(h.public_info()).into_response());
     }
     let body = if method == "POST" {
         check(

@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { defaults, hour, prepareAt, readAutomation, retryAt, schedule, successor, withinHours } from '../src/lib/following';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { desktopHost, type TestDesktop } from './desktopHost';
+import { defaults, hour, prepareAt, readAutomation, retryAt, schedule, withinHours } from '../src/lib/following';
 import { following, automation, preferences, checkFollowing } from '../src/services/automation';
 import { prepareEpisode, rememberEpisode, streamedEpisodes } from '../src/services/nextEpisode';
 import { useLibraryStore } from '../src/store/useLibraryStore';
@@ -11,6 +13,9 @@ import { quickTorrent } from '../src/services/browse';
 import { movie, torrentItem } from './fixtures';
 
 vi.mock('../src/services/tmdb', () => ({ getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async (original) => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(),
+}));
 vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn() }));
 
 const detail = {
@@ -35,6 +40,13 @@ const guide = {
 } as CatalogSeason;
 const admin = { id: 1, maturity: 'all', role: 'admin' } as Profile;
 const user = { id: 2, maturity: 'all', download_mask: 0 } as Profile;
+let host: TestDesktop;
+beforeAll(async () => {
+  host = await desktopHost();
+  host.setProfiles([admin, user]);
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
+});
+afterAll(async () => { await host?.close(); });
 function episode(n: number, season = 1) {
   return {
     ...movie,
@@ -73,12 +85,23 @@ it('limits catch-up to known regular episodes, preserves airing instants and res
 });
 
 it('never jumps over missing, special or blocked episodes', () => {
-  expect(successor(detail, 0, 1)).toBeNull();
-  expect(successor(detail, 1, 2)).toEqual({ season: 1, episode: 3 });
-  expect(successor(detail, 1, 3)).toEqual({ season: 2, episode: 1 });
-  expect(successor(detail, 2, 2)).toBeNull();
   expect(followingEpisode(episode(1), [episode(1), episode(3)])).toBeUndefined();
+  expect(followingEpisode(episode(1, 0), [episode(1, 0), episode(1)])).toBeUndefined();
   expect(followingEpisode(episode(1), [episode(1), episode(2), episode(3)], new Set(['/stream/2']))).toBeUndefined();
+});
+
+it('uses the guide before rolling into a saved season and never acquires over a blocked copy', async () => {
+  const next = { ...episode(1, 2), id: 4, file_path: '/stream/4' };
+  const episodes = [episode(1), episode(2), episode(3), next];
+  const signal = new AbortController().signal;
+  useLibraryStore.setState({ episodes, episodesBySeries: new Map([[50, episodes]]), blockedDownloads: new Set(['/stream/2']) });
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 0, 4));
+  await preferences({ library: true });
+  expect(await prepareEpisode(1, () => admin, false, signal)).toMatchObject({ retry: true, message: 'S1 E2 is downloading' });
+  expect(await prepareEpisode(3, () => admin, false, signal)).toMatchObject({ ready: { id: 4 } });
+  expect(getCatalogSeason).toHaveBeenCalledTimes(1);
+  expect(quickTorrent).not.toHaveBeenCalled();
 });
 
 it('backs off after release, supports overnight hours and leaves cleanup off by default', () => {

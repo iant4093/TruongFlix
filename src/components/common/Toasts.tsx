@@ -29,6 +29,7 @@ export default function Toasts() {
   const toasts = useLibraryStore((s) => s.toasts);
   const dismiss = useLibraryStore((s) => s.dismissToast);
   const scan = useLibraryStore((s) => s.scan);
+  const overPlayer = useLibraryStore(s => !s.playerMini && !!s.playerSession && s.playerSession.target.type !== 'live');
 
   // The scan card stays mounted after a scan and switches to its result state in place
   // (same element, same height), so nothing else in the stack shifts when a scan finishes.
@@ -64,7 +65,7 @@ export default function Toasts() {
         : 'Library is up to date';
 
   return (
-    <div data-nav-skip="" data-toast-stack="" className="pointer-events-none fixed right-6 z-[180] flex w-[360px] flex-col items-end gap-2 transition-[bottom]" style={{ bottom }}>
+    <div data-nav-skip="" data-toast-stack="" className={`pointer-events-none fixed right-6 ${overPlayer ? 'z-[250]' : 'z-[180]'} flex w-[360px] flex-col items-end gap-2 transition-[bottom]`} style={{ bottom }}>
       {/* popLayout removes exiting items from the flow immediately, so the stack never jumps. */}
       <AnimatePresence initial={false} mode="popLayout">
         {toasts.map((t) => (

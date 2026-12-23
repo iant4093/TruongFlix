@@ -25,14 +25,29 @@ fn mime(f: &Value) -> &'static str {
     }
 }
 fn next_for(title: &Value, f: &Value) -> Option<Value> {
+    use crate::episodes::Slot;
     if f["type"] != "episode" {
         return None;
     }
-    let ordered = title["ordered"].as_array()?;
-    let index = ordered
+    let slot = Slot::after(f);
+    let candidate = title["ordered"]
+        .as_array()?
         .iter()
-        .position(|v| v["signature"] == f["signature"])?;
-    ordered.get(index + 1).map(library::target)
+        .find(|v| Slot::of(v) > slot)?;
+    let guided = id(&title["item"]["tmdbId"]) > 0;
+    slot.local(candidate, guided)?;
+    if current(candidate) {
+        return Some(library::target(candidate));
+    }
+    title["files"]
+        .as_array()?
+        .iter()
+        .find(|copy| {
+            Slot::of(copy) == Slot::of(candidate)
+                && slot.local(copy, guided).is_some()
+                && current(copy)
+        })
+        .map(library::target)
 }
 fn check_limits(c: &Context, download: bool) -> Result<()> {
     if let Some(blocked) = state::blocked(&c.h, &c.p) {
@@ -129,8 +144,29 @@ fn register(c: &Context, session: &Arc<Session>, request: Option<&Request>) -> R
         409,
         CHANGED,
     )?;
+    // Keep only the active title while preparing a quality switch or cast.
+    // The replacement still counts against both stream and conversion limits.
+    let paired = if session.kind == PLAY {
+        text(&c.body["pairedToken"])
+    } else {
+        ""
+    };
+    if !paired.is_empty() {
+        require(
+            registry.streams.get(paired).is_some_and(|s| {
+                s.kind == PLAY
+                    && !s.cancelled.load(Ordering::Acquire)
+                    && s.expires.load(Ordering::Relaxed) > now()
+                    && s.binding()
+                        .permits(s.origin(), &session.binding(), session.origin())
+            }),
+            403,
+            CHANGED,
+        )?;
+    }
     let remove = |s: &Session| {
         s.session == c.session
+            && s.token != paired
             && (s.token == prev
                 || (s.profile["id"] == c.p["id"]
                     && s.kind == session.kind
@@ -156,7 +192,7 @@ fn register(c: &Context, session: &Arc<Session>, request: Option<&Request>) -> R
     Ok(())
 }
 
-fn launch(
+pub(super) fn launch(
     h: &Host,
     s: &Session,
     start: f64,
@@ -193,7 +229,7 @@ fn launch(
             )?;
             state.encoder = Some(Arc::clone(&encoder));
         }
-        let result = encoder.start(&s.source, &plan, start, duration, valid);
+        let result = encoder.start(&s.source, &plan, start, duration, s.vod.is_some(), valid);
         valid()?;
         match result {
             // If the source cannot be copied or its keyframe cannot be read,
@@ -277,6 +313,17 @@ fn prepare(c: &Context, kind: &'static str) -> Result {
     if extra {
         s.title = text(&source["label"]).to_owned();
     }
+    if kind == PLAY && !direct && input["desktopVod"] == true {
+        require(
+            selection.plan.remux.is_none() && selection.plan.speed == 1.,
+            400,
+            "Invalid VOD selection.",
+        )?;
+        s.vod = Some(vod::Vod::new(duration)?);
+    }
+    if kind == PLAY && input["casting"] == true && !text(&c.body["pairedToken"]).is_empty() {
+        s.cast_parent = Some(text(&c.body["pairedToken"]).to_owned());
+    }
     s.source = source;
     s.extra = extra;
     s.activity.get_mut()["extra"] = json!(extra);
@@ -292,16 +339,17 @@ fn prepare(c: &Context, kind: &'static str) -> Result {
         ..Default::default()
     };
     let s = Arc::new(s);
-    source::touch(h, f, false);
+    source::touch(h, f);
     register(c, &s, Some(&request))?;
     let verify = || {
         request.check(f)?;
         require(!s.cancelled.load(Ordering::Acquire), 409, CHANGED)
     };
-    let result = launch(h, &s, start, "", verify).and_then(|offset| {
-        verify()?;
-        Ok(offset)
-    });
+    let result =
+        launch(h, &s, if s.vod.is_some() { 0. } else { start }, "", verify).and_then(|offset| {
+            verify()?;
+            Ok(offset)
+        });
     let offset = match result {
         Ok(offset) => offset,
         Err(err) => {
@@ -386,12 +434,13 @@ fn prepare(c: &Context, kind: &'static str) -> Result {
     response["previews"] = json!(!extra && duration > 0.);
     response["audioDelay"] = json!(plan.audio_delay);
     response["subDelay"] = json!(plan.sub_delay);
-    response["skipIntro"] = json!(prefs["skipIntro"] == true);
-    response["askAfter"] = json!(h.options["askAfter"].as_i64().unwrap_or(3));
+    let settings = h.settings();
+    response["skipIntro"] = json!(prefs["skipIntro"].as_bool().unwrap_or(settings.skip_intro));
+    response["askAfter"] = json!(settings.ask_after);
     response["mode"] = json!(if direct { "direct" } else { "hls" });
     response["start"] = json!(start);
     response["offset"] = json!(offset);
-    response["growing"] = json!(!direct);
+    response["growing"] = json!(!direct && s.vod.is_none());
     response["aid"] = plan.audio["id"].clone();
     response["sid"] = json!(id(&plan.sub["id"]));
     response["audioTracks"] = Value::Array(tracks.audio_tracks());
@@ -400,16 +449,21 @@ fn prepare(c: &Context, kind: &'static str) -> Result {
     response["qualities"] = selection.choices;
     response["next"] = next;
     response["keepEpisodes"] = json!(
-        f["type"] == "episode"
-            && num(&f["expires"]) > 0.
+        !extra
+            && s.cast_parent.is_none()
+            && f["type"] == "episode"
             && source::enabled(h)
             && source::allowed(&c.p, "tv")
+            && source::remember_episode(c, f, title)
     );
     response["details"] = tracks::details(&s.source, &plan, reason);
     Ok(response)
 }
 
 fn seek(c: &Context, s: &Session) -> Result {
+    if s.vod.is_some() {
+        return Ok(json!({"url":format!("/stream/{}/index.m3u8",s.token),"offset":0}));
+    }
     if s.state
         .lock()
         .plan
@@ -600,6 +654,13 @@ fn progress(c: &Context) -> Result {
             stream.duration = num(&body["duration"]);
         }
     }
+    if s.kind == PLAY {
+        for child in c.h.playback.registry.lock().streams.values() {
+            if child.cast_parent.as_deref() == Some(token) {
+                child.expires.store(now() + HOUR, Ordering::Relaxed);
+            }
+        }
+    }
     let blocked = state::blocked(&c.h, &c.p);
     if blocked.is_some() {
         revoke(&c.h, None, Some(c.profile()));
@@ -612,30 +673,49 @@ fn progress(c: &Context) -> Result {
 }
 
 fn keep(c: &Context, s: &Session) -> Result {
-    source::authorize(&c.h, &c.p, "tv", false)?;
     require(
-        s.file["type"] == "episode" && !text(&s.file["importKey"]).is_empty(),
+        s.file["type"] == "episode" && !s.extra && s.cast_parent.is_none(),
         403,
         CHANGED,
     )?;
+    source::authorize(&c.h, &c.p, "tv", false)?;
     let lib = c.library()?;
-    let title = lib.title(text(&s.file["key"]))?;
-    for f in title["files"].as_array().into_iter().flatten() {
-        if f["type"] == "episode" && num(&f["expires"]) > 0. {
-            source::touch(&c.h, f, true);
-        }
-    }
+    let current = lib.file(id(&s.file["id"]), "episode")?;
+    require(
+        current["fingerprint"] == s.file["fingerprint"],
+        409,
+        CHANGED,
+    )?;
+    c.authorize()?;
+    source::keep_episodes(c, lib.title(text(&current["key"]))?)?;
     Ok(json!({"ok":true}))
 }
 fn next(c: &Context, s: &Session, check: impl Fn() -> Result<()>) -> Result {
-    require(s.file["type"] == "episode" && !s.extra, 403, CHANGED)?;
+    require(
+        s.file["type"] == "episode" && !s.extra && s.cast_parent.is_none(),
+        403,
+        CHANGED,
+    )?;
     let next = s.state.lock().next.clone();
-    if !next.is_null() {
+    if !next.is_null()
+        && c.h
+            .index
+            .get(id(&next["id"]))
+            .is_some_and(|f| index::allowed(&f, &c.p) && current(&f))
+    {
         return Ok(json!({"ready":{"id":next["id"],"label":next["label"]}}));
     }
     c.rate("next-episode", 10, 60_000)?;
     check()?;
-    let answer = catalog::next(c, &s.file)?;
+    let lib = c.library()?;
+    let file = lib.file(id(&s.file["id"]), "episode")?;
+    require(file["fingerprint"] == s.file["fingerprint"], 409, CHANGED)?;
+    let title = lib.title(text(&file["key"]))?;
+    let answer = if let Some(target) = next_for(title, file) {
+        json!({"ready":{"id":target["id"],"label":target["label"]}})
+    } else {
+        catalog::next(c, file, title, &check)?
+    };
     check()?;
     if let Some(ready) = answer["ready"].as_object() {
         let mut target = Value::Object(ready.clone());

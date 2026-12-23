@@ -4,6 +4,81 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The only host settings that a signed-in owner can change remotely.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerPreferences {
+    pub name: String,
+    pub discovery: bool,
+    pub auto_scan: bool,
+    pub detect_intros: bool,
+    pub skip_intro: bool,
+    pub ask_after: u8,
+    pub downloads: bool,
+    pub approvals: bool,
+    pub paused: bool,
+    pub prepare_next: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfiguration {
+    pub settings: ServerPreferences,
+    pub locked: Vec<String>,
+}
+
+/// Only the public activity ID can be used to stop a stream. The server's
+/// playback grant and source location never belong in this response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStream {
+    pub id: String,
+    pub device: String,
+    pub profile: String,
+    pub title: String,
+    pub kind: StreamKind,
+    pub converted: bool,
+    pub progress: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum StreamKind {
+    Play,
+    Download,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatus {
+    pub streams: Vec<ServerStream>,
+    pub video_count: u64,
+    pub scanning: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub used: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sent: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub cpu: Option<f64>,
+}
+
 mod preferences;
 pub use preferences::*;
 
@@ -1076,6 +1151,8 @@ pub fn verify(path: &str, value: &Value) -> crate::Result<()> {
     };
     let result = match op {
         Profiles => decode::<Vec<RemoteProfile>>(value),
+        AdminSettings => decode::<ServerConfiguration>(value),
+        AdminStatus => decode::<ServerStatus>(value),
         Operation::ProfileAccess => decode::<self::ProfileAccess>(value),
         Library if value["menus"] == true => decode::<TvLibrary>(value),
         Library => decode::<RemoteLibrary>(value),
@@ -1153,6 +1230,11 @@ mod generate {
             RemoteCommandAction,
             SourceQuality,
             EpisodeSelection,
+            ServerPreferences,
+            ServerConfiguration,
+            StreamKind,
+            ServerStream,
+            ServerStatus,
             RemoteProfile,
             RemoteItem,
             RemotePerson,

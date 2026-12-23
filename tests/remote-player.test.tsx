@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import RemotePlayer from '../src/remote/RemotePlayer';
+import DesktopViewer from '../src/remote/DesktopViewer';
+import { miniOptions, miniTarget } from '../src/remote/desktopMini';
+import { replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import * as tv from '../src/remote/nativeTv';
 import { api } from '../src/remote/api';
 import { queueProgress } from '../src/remote/offline';
@@ -27,6 +30,58 @@ function playerActions(video: HTMLVideoElement) {
   fireEvent(video, event);
   return requestedActions(event)!.items.filter((item): item is ContextAction => item !== 'divider');
 }
+
+it('drains just the latest queued watch position before changing the native playback grant', async () => {
+  const who = { id: 7, profile: { id: 7, name: 'Home', color: 'red', maturity: 'all', locked: false } } as const;
+  const target = { type: 'movie', id: 2, label: 'Movie', resume: 0 } as const;
+  const old = 'a'.repeat(40), next = 'b'.repeat(40);
+  const stream = {
+    token: old, offset: 0, duration: 1200, title: 'Movie', start: 0, quality: { res: 'original', level: 'high' },
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [], mode: 'direct', native: true, sid: 0,
+  };
+  const progress: Array<{ time: number; token: string }> = [];
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    const body = init?.body as { time: number; token: string; pairedToken?: string };
+    if (path === '/play') return { ...stream, token: body.pairedToken ? next : old };
+    if (path === '/progress') {
+      progress.push(body);
+      if (progress.length === 1) await waiting;
+    }
+    return {};
+  });
+  const assign = vi.fn();
+  vi.stubGlobal('location', { ...location, assign });
+  vi.stubGlobal('__TRUONGFLIX_TOOLS__', true);
+  try {
+    const view = render(<DesktopViewer who={who} target={target} onExit={vi.fn()} onPlay={vi.fn()} dock={vi.fn()} compatibility={vi.fn()} />);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    const messages = () => assign.mock.calls.map(([path]) => JSON.parse(new URL(path, 'http://localhost').searchParams.get('data')!));
+    const request = messages()[0].request;
+    const send = (event: string, value?: unknown) => window.dispatchEvent(
+      new CustomEvent('tf-native-video', { detail: { request, event, value } }));
+    const position = (time: number, paused: boolean) => send('state', { time, paused, duration: 1200, speed: 1 });
+    send('open');
+    position(1, false);
+    await vi.waitFor(() => expect(progress.length).toBe(1));
+    position(2, true);
+    position(3, false);
+    position(4, true);
+    send('tool', { id: 'pending', operation: 'stream', input: { sid: 0 } });
+    await vi.waitFor(() => expect(messages()).toContainEqual(expect.objectContaining({ id: 'pending', source: expect.anything() })));
+    send('tool', { id: 'commit', operation: 'commit', input: { id: 'pending' } });
+    release();
+    await vi.waitFor(() => expect(messages()).toContainEqual(expect.objectContaining({ id: 'commit', result: expect.anything() })));
+    position(5, false);
+    await vi.waitFor(() => expect(progress.map(p => [p.time, p.token])).toEqual([[1, old], [4, old], [5, next]]));
+    view.unmount();
+  } finally {
+    release();
+    vi.unstubAllGlobals();
+    useVideoQueue.setState(useVideoQueue.getInitialState(), true);
+  }
+});
 
 it('opens Settings from the player menu, keeps Queue visible and supports the direct chapter shortcut', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
@@ -83,6 +138,68 @@ it('keeps the mini player controls scoped to its own video and expands at the cu
   expect(actions.map(a => a.label)).not.toContain('Settings');
   act(() => { actions.find(a => a.label === 'Expand')!.onSelect(); });
   expect(expand).toHaveBeenCalledWith(expect.objectContaining({ id: 1, resume: 31 }));
+});
+
+it.each([['minutes', 'web'], ['episode', 'failed']] as const)('restores a paused desktop title with its current queue, tracks and %s timer, including on %s handoff', async (mode, event) => {
+  const sleep = mode === 'episode' ? { mode } : { mode, minutes: 15, endsAt: Date.now() + 120000 };
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const who = { id: 7, key: 'profile-secret', profile: { id: 7, name: 'Home', color: 'red', maturity: 'all', locked: false } } as const;
+  const source = {
+    quality: { res: 'original', level: 'high' }, aid: 2, sid: 4, subStyle: { size: 'large', background: 'solid' },
+    token: 'do-not-transfer', url: '/private/file',
+  } as const;
+  const next = { type: 'movie', id: 6, resume: 0, label: 'Next movie' } as const;
+  const target = miniTarget({ type: 'movie', id: 2, label: 'Movie', resume: 12, queue: [next] },
+    { paused: true, subDelay: -0.7, speed: 1.5, sleep }, source, 89);
+  const stream = {
+    ...source, token:'a'.repeat(40), url: '/movie.mp4', offset: 0, duration: 1200, title: 'Movie', start: 12,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [], speed: 1, mode: 'direct', native: true, sid: 9,
+  };
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? { ...stream } : {});
+  const expand = vi.fn();
+  const assign = vi.fn();
+  vi.stubGlobal('location', { ...location, assign });
+  vi.stubGlobal('__TRUONGFLIX_TOOLS__', true);
+  try {
+    const mini = render(<RemotePlayer who={who} target={target} expand={expand} onExit={vi.fn()} onPlay={vi.fn()} />);
+    const video = mini.container.querySelector('video')!;
+    await vi.waitFor(() => expect(video.src).toContain('/movie.mp4'));
+    expect(play).not.toHaveBeenCalled();
+    expect(video.playbackRate).toBe(1.5);
+    expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({ body: expect.objectContaining({
+      aid: 2, subtitleId: 89, sid: undefined, subDelay: -0.7, subStyle: source.subStyle, quality: source.quality,
+    }) }));
+    const queue = [{ ...next, id: 9, label: 'Changed queue' }];
+    act(() => replaceQueue(7, queue));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+    const resumed = expand.mock.calls[0][0];
+    expect(resumed.queue).toEqual(queue);
+    expect(miniOptions(resumed)).toMatchObject({ paused: true, sleep, speed: 1.5, subtitleId: 89 });
+    expect(JSON.stringify(miniOptions(resumed))).not.toMatch(/private|transfer|secret|token/);
+    expect(miniOptions({ ...resumed })).toBeUndefined();
+    mini.unmount();
+    vi.mocked(api).mockClear();
+    const compatibility = vi.fn();
+    const full = render(<DesktopViewer who={who} target={resumed} onExit={vi.fn()} onPlay={vi.fn()} dock={vi.fn()} compatibility={compatibility} />);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({ body: expect.objectContaining({
+      native: true, aid: 2, subtitleId: 89, sid: undefined, subDelay: -0.7, subStyle: source.subStyle,
+    }) }));
+    const watch = JSON.parse(new URL(assign.mock.calls[0][0], 'http://localhost').searchParams.get('data')!);
+    expect(watch).toMatchObject({ paused:true, speed:1.5, sleep, delay:-0.7, aid:2, sid:9, next:'Changed queue' });
+    const send = (event: string, value?: unknown) => window.dispatchEvent(
+      new CustomEvent('tf-native-video', { detail: { request: watch.request, event, value } }));
+    send('open');
+    send(event, event === 'web' ? { paused: true, speed: 1.25, subDelay: -1, sleep } : undefined);
+    await vi.waitFor(() => expect(compatibility).toHaveBeenCalledWith(expect.objectContaining({ queue }), event));
+    expect(miniOptions(compatibility.mock.calls[0][0])).toMatchObject({
+      paused: true, sleep, speed: event === 'web' ? 1.25 : 1.5, subDelay: event === 'web' ? -1 : -0.7, subtitleId: 89,
+    });
+    full.unmount();
+  } finally {
+    vi.unstubAllGlobals();
+    useVideoQueue.setState(useVideoQueue.getInitialState(), true);
+  }
 });
 
 it.each([[120, 120], [1030, 1200]])('reports Next at %i seconds without charging skipped credits as viewing time', async (position, saved) => {
@@ -557,7 +674,8 @@ it('debounces remote scrubbing and reopens the same position with a downloaded s
     if (path === '/play') return {
       token:'preview'+ ++starts, url:'/preview.mp4', offset:0, duration:180, title:'Preview test', start:0,
       previews:true, subtitleLanguage:'en', subtitleLanguages:[{code:'en',name:'English'}],
-      chapters:[], audioTracks:[], subTracks:[], qualities:[], segments:[], sid:0, aid:2, subStyle:{size:'medium',background:'shadow'},
+      chapters:[], audioTracks:[{id: 1, label: 'Alternative audio'}], subTracks:[], qualities:[], segments:[],
+      sid:starts === 1 ? 0 : starts, aid:2, subStyle:{size:'medium',background:'shadow'},
     };
     if (path === '/play/preview') return { jpeg:'AAAA' };
     if (path === '/play/subtitles') return { results:[{fileId:55,language:'en',release:'Matching track',downloads:2}] };
@@ -587,6 +705,18 @@ it('debounces remote scrubbing and reopens the same position with a downloaded s
   expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({body:expect.objectContaining({
     prevToken:'preview1', subtitleId:6, sid:undefined, start:88, aid:2,
   })}));
+  fireEvent.click(screen.getByRole('button',{name:'Audio & Subtitles'}));
+  fireEvent.click(screen.getByText('Alternative audio'));
+  await tick(10);
+  expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({body:expect.objectContaining({
+    prevToken:'preview2', subtitleId:6, sid:undefined, aid:1,
+  })}));
+  fireEvent.click(screen.getByRole('button',{name:'Audio & Subtitles'}));
+  fireEvent.click(screen.getByText('Off'));
+  await tick(10);
+  expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({body:expect.objectContaining({
+    prevToken:'preview3', subtitleId:undefined, sid:0,
+  })}));
 });
 
 it('acknowledges control only for the target title after the requested state takes effect', async () => {
@@ -607,4 +737,58 @@ it('acknowledges control only for the target title after the requested state tak
   expect(tookEffect({ ...cmd, action:'seek' },{ ...state,time:25.8 })).toBe(true);
   expect(tookEffect({ ...cmd, action:'stop' },state)).toBe(false);
   expect(tookEffect({ ...cmd, action:'stop' },undefined,false)).toBe(true);
+});
+
+it.each([true, false])('retains TV focus and only saves an accepted subtitle style (accepted %s)', async accepted => {
+  const { useProfileChoices } = await import('../src/lib/profileStore');
+  const { runTvAction } = await import('../src/remote/tvActions');
+  const before = { size: 'medium', background: 'shadow' };
+  const after = { ...before, size: 'large' };
+  const edit = vi.fn();
+  useProfileChoices.setState({ owner: 7, choices: {}, edit });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const requests: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path !== '/play') return {};
+    const n = requests.push(options?.body);
+    return {
+      token: 'style' + n, url: '/movie' + n + '.mp4', offset: 0, duration: 1200, start: n === 1 ? 0 : 42,
+      title: 'Movie', aid: 1, sid: 2, chapters: [], audioTracks: [], segments: [], qualities: [],
+      subTracks: [{ id: 2, label: 'English', lang: 'en', selected: true }],
+      subStyle: n === 2 ? (accepted ? after : { ...after, size: 'invalid' }) : before,
+    };
+  });
+  try {
+    const { container } = render(<RemotePlayer
+      who={{ id: 7, profile: { id: 7, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+      target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+      onPlay={vi.fn()} onExit={vi.fn()} />);
+    const video = container.querySelector('video')!;
+    await vi.waitFor(() => expect(video.src).toContain('/movie1.mp4'));
+    fireEvent.playing(video);
+    video.currentTime = 42;
+    fireEvent.timeUpdate(video);
+    fireEvent.click(screen.getByRole('button', { name: 'Audio & Subtitles' }));
+    const large = screen.getByRole('button', { name: 'Large subtitles' });
+    large.focus();
+    await act(async () => { runTvAction('accept'); });
+    expect(requests[1]).toMatchObject({ start: 42, aid: 1, sid: 2, subStyle: after });
+    expect(document.activeElement).toBe(large);
+    expect(large.getAttribute('aria-disabled')).toBeNull();
+    expect(large.getAttribute('aria-pressed')).toBe(String(accepted));
+    if (accepted) {
+      expect(edit).toHaveBeenCalledWith({ subStyle: after });
+      expect(video.src).toContain('/movie2.mp4');
+    } else {
+      expect(edit).not.toHaveBeenCalled();
+      expect(api).toHaveBeenCalledWith('/stop', { body: { token: 'style2' } });
+      expect(requests[2]).toMatchObject({ start: 42, sid: 2, subStyle: before });
+      expect(video.src).toContain('/movie3.mp4');
+      expect(screen.getByRole('status').textContent).toContain('Restoring your previous choice');
+    }
+    act(() => { runTvAction('back'); });
+    expect(screen.queryByRole('button', { name: 'Large subtitles' })).toBeNull();
+  } finally {
+    useProfileChoices.setState(useProfileChoices.getInitialState(), true);
+  }
 });

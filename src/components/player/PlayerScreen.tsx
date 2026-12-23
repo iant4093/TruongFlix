@@ -1,4 +1,9 @@
 import SkipMarkers from './SkipMarkers';
+import { NativeSubtitleAppearance, ServerQuality, ServerSubtitles } from './ServerOptions';
+import { qualityLabel } from '../../lib/quality';
+import { changeServerStream, setServerSkip, setServerSpeed } from '../../services/serverStreams';
+import { isHandedOff, openServerVlc } from '../../services/serverHandoff';
+import ServerHandoff from '../cast/ServerHandoff';
 import { PlayOn } from '../../remote/PlayerPicker';
 import { pageSize, type QueueEdit } from '../../remote/desktopQueue';
 import { nativeReply, saveServerMarkers, serverPlayers, type ServerVideo } from '../../services/serverVideo';
@@ -12,6 +17,7 @@ import { PlayerButton, SkipTen } from './PlayerButton';
 import { transportActions } from './Transport';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNext, EndScreen, KeepButton, useCreditsStart } from './UpNext';
+import { keepServerEpisodes, prepareServerEpisode, ServerEndScreen, useServerPreview } from './ServerEpisode';
 import { useDesktopParty } from '../../services/watchpartyDesktop';
 import { prepareAt } from '../../lib/following';
 import { episodeTarget } from '../../store/selectors';
@@ -138,12 +144,15 @@ function useAutoAdvance(session: PlayerSession | null) {
   const mini = useLibraryStore(s => s.playerMini);
   const prompt = useLibraryStore(s => s.playerPrompt);
   const guest = useDesktopParty(s => !!s.state?.members.some(m => m.you && !m.host));
-  const eligible = !session?.target.serverVideo && !session?.target.queue && session?.target.type === 'episode' && profile?.maturity === 'all';
+  const remote = session?.target.serverVideo;
+  const visit = remote?.request ?? session?.loadId;
+  const eligible = !remote && !session?.target.queue && session?.target.type === 'episode' && profile?.maturity === 'all';
+  const serverEligible = remote?.tools && remote.playback?.prepareNext && !remote.queue?.total && !session?.next;
   const reached = useLibraryStore(s => {
     const ps = s.playerState;
     return !!ps?.duration && (ps.eof || ps.time >= prepareAt(ps.duration)) && s.sleepTimer?.mode !== 'episode';
   });
-  const active = !!eligible && reached && !guest && !prompt;
+  const active = !!(eligible || serverEligible) && reached && !guest && !prompt;
   const currentProfile = () => {
     const s = useLibraryStore.getState();
     if (!s.activeProfile || s.activeProfile.id !== profile?.id || s.profileGate || s.playerSession?.loadId !== session?.loadId)
@@ -153,38 +162,46 @@ function useAutoAdvance(session: PlayerSession | null) {
   useEffect(() => {
     if (eligible && profile && session) rememberEpisode(profile.id,session.target.id);
   },[session?.loadId,profile?.id,eligible]);
-  const {info,retry} = useNext(session?.loadId,active,(signal,quality) =>
-    prepareEpisode(session!.target.id,currentProfile,false,signal,quality));
+  const {info,retry} = useNext(visit,active,(signal,quality) =>
+    remote ? prepareServerEpisode(remote,signal,quality) : prepareEpisode(session!.target.id,currentProfile,false,signal,quality));
   useEffect(() => {
     if (!session || !info?.ready || !active) return;
     const s = useLibraryStore.getState();
+    if (remote) {
+      // The viewer owns the next file. The placeholder only asks it to advance.
+      if (s.playerSession === session && !session.next && !s.profileGate)
+        s.setPlayerSession({...session,next:{...session.target,serverNext:true,label:info.ready.label},nextLabel:info.ready.label});
+      return;
+    }
     const ep = s.episodes.find(e => e.id === info.ready!.id);
     if (ep && s.playerSession === session && session.next?.id !== ep.id)
       s.setPlayerSession({...session,next:episodeTarget(ep,session),nextLabel:info.ready.label});
-  },[info,session,active]);
+  },[info,session,active,remote]);
   const advancedFor = useRef<number | null>(null);
-  useEffect(() => { advancedFor.current = null; }, [session?.loadId]);
+  useEffect(() => { advancedFor.current = null; }, [visit]);
   useEffect(() => {
     if (!session || !eof || prompt || guest || advancedFor.current === session.target.id) return;
     if (stopForSleep()) return;
-    if (!mini && !session.next && profile && !session.target.serverVideo) return;
-    advancedFor.current = session.target.id;
-    if (session.next) autoAdvance(session.next);
-    else {
+    if (session.next) {
+      advancedFor.current = session.target.id;
+      autoAdvance(session.next);
+    } else if (mini || !profile || (remote && !remote.tools)) {
       const timer = window.setTimeout(() => void closeBuiltin(), 1200);
       return () => window.clearTimeout(timer);
     }
-  }, [eof, session,mini,guest,profile,prompt]);
+  }, [eof,session,mini,guest,profile,prompt,remote]);
 
   // Sleep timer "end of episode": stop as the credits begin rather than after them.
   const row = usePlayingRow(session);
-  const creditsStart = useMemo(() => parseSegments(row?.segments).find((x) => x.kind === 'credits')?.start ?? null, [row?.segments]);
+  const creditsStart = useMemo(() => (remote?.segments ?? parseSegments(row?.segments)).find((x) => x.kind === 'credits')?.start ?? null, [remote?.segments,row?.segments]);
   const pastCredits = useLibraryStore((s) => creditsStart != null && !!s.playerState?.loaded && s.playerState.time >= creditsStart);
   const sleepAtEnd = useLibraryStore((s) => s.sleepTimer?.mode === 'episode');
   useEffect(() => {
-    if (pastCredits && sleepAtEnd) stopForSleep();
-  }, [pastCredits, sleepAtEnd]);
-  if (!session || session.target.serverVideo || !profile || !eof || mini || guest || prompt || session.next || (active && info?.ready)) return null;
+    if (!guest && pastCredits && sleepAtEnd) stopForSleep();
+  }, [pastCredits,sleepAtEnd,guest]);
+  if (!session || !profile || !eof || mini || guest || prompt || session.next || sleepAtEnd || (active && info?.ready)) return null;
+  if (remote) return remote.tools ? <ServerEndScreen key={remote.request} movie={remote} title={session.title}
+    info={info} retry={retry} pending={active && !info} /> : null;
   const s = useLibraryStore.getState();
   const item = s.items.find(i => i.key === session.itemKey);
   const suggestions = s.items.filter(i => i.key !== session.itemKey && i.kind === item?.kind && i.genres.some(g => item.genres.includes(g)))
@@ -246,12 +263,12 @@ function useScrubThumbnails(session: PlayerSession | null) {
     return () => window.clearTimeout(t);
   }, [path, mtime, hasDuration]);
   useEffect(() => {
-    if (session) return;
+    if (path) return;
     thumbStore.key = '';
     thumbStore.started = '';
     thumbStore.frames = new Map();
     cancelFrames('scrub');
-  }, [session]);
+  }, [path]);
 }
 
 function thumbAt(time: number): string | null {
@@ -327,7 +344,8 @@ function Scrubber({
   const bands = duration > 0 ? segments.filter((s) => s.end > s.start && s.start < duration) : [];
   const inSegment = preview != null ? bands.find((s) => previewTime >= s.start && previewTime < s.end) : undefined;
   const label = inSegment ? SEGMENT_NAMES[inSegment.kind] : chapter?.title;
-  const thumb = preview != null ? thumbAt(previewTime) : null;
+  const serverThumb = useServerPreview(preview != null ? previewTime : null, duration);
+  const thumb = serverThumb === undefined && preview != null ? thumbAt(previewTime) : serverThumb;
   // Clamp the centre, never the preview width. Absolute auto-width boxes
   // otherwise shrink as the space to the right of the pointer runs out.
   const half = thumb || label ? '8rem' : '3rem';
@@ -553,19 +571,24 @@ function DelayControl({ label, value, prop, onSet }: { label: string; value: num
   );
 }
 
-function TracksPanel({ tracks, state, connected }: { tracks: PlayerTrack[]; state: BuiltinPlayerState | null; connected: boolean }) {
+function TracksPanel({ tracks, state, movie }: { tracks: PlayerTrack[]; state: BuiltinPlayerState | null; movie?: ServerVideo }) {
+  const converted = movie?.hls && movie.playback;
+  const connected = !!movie;
   const audio = tracks.filter((t) => t.type === 'audio');
   const subs = tracks.filter((t) => t.type === 'sub');
-  const subsOff = !subs.some((t) => t.selected);
+  const subsOff = converted ? !movie.sid : !subs.some((t) => t.selected);
   const selectedSub = subs.find((t) => t.selected);
   const audioOutput = useLibraryStore((s) => s.audioOutput);
   return (
-    <div className="w-[min(640px,90vw)] rounded-md bg-nf-panel/95 p-5 shadow-2xl backdrop-blur">
+    <div className="max-h-[calc(100dvh-9rem)] w-[min(640px,90vw)] overflow-y-auto rounded-md bg-nf-panel/95 p-5 shadow-2xl backdrop-blur">
       <div className="grid grid-cols-2 gap-6">
         <div className="min-w-0">
           <h3 className="mb-2 px-3 text-2xl font-bold">Audio</h3>
           <div className="max-h-[38vh] overflow-y-auto">
-            {audio.length ? (
+            {converted ? converted.audioTracks.map(t => (
+              <TrackRow key={t.id} selected={movie.aid === t.id} main={t.label} detail={t.detail ?? undefined}
+                onClick={() => { if (movie.aid !== t.id) void changeServerStream(movie, { aid: t.id }); }} />
+            )) : audio.length ? (
               audio.map((t) => {
                 const l = audioLabel(t);
                 return <TrackRow key={t.id} selected={!!t.selected} main={l.main} detail={l.detail} onClick={() => chooseTrack('aid', t.id)} />;
@@ -578,19 +601,27 @@ function TracksPanel({ tracks, state, connected }: { tracks: PlayerTrack[]; stat
         <div className="min-w-0">
           <h3 className="mb-2 px-3 text-2xl font-bold">Subtitles</h3>
           <div className="max-h-[38vh] overflow-y-auto">
-            <TrackRow selected={subsOff} main="Off" onClick={() => chooseTrack('sid', 'no')} />
-            {subs.map((t) => {
+            <TrackRow selected={subsOff} main="Off" onClick={() => converted
+              ? (!subsOff && void changeServerStream(movie, { sid: 0 })) : chooseTrack('sid', 'no')} />
+            {converted ? converted.subTracks.map(t => (
+              <TrackRow key={t.id} selected={movie.sid === t.id} main={t.label} detail={t.detail ?? undefined}
+                onClick={() => { if (movie.sid !== t.id) void changeServerStream(movie, { sid: t.id }); }} />
+            )) : subs.map((t) => {
               const l = subLabel(t);
               return <TrackRow key={t.id} selected={!!t.selected} main={l.main} detail={l.detail} onClick={() => chooseTrack('sid', t.id)} />;
             })}
           </div>
         </div>
       </div>
+      {movie?.tools && <ServerSubtitles movie={movie} />}
+      {(!movie || movie.tools) && !!(converted ? converted.subTracks.length : subs.length) &&
+        <NativeSubtitleAppearance movie={movie} />}
       <AudioEnhancements />
       <AudioOutput />
       {state && (
         <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
-          {!subsOff && <DelayControl label="Subtitle timing" value={state.sub_delay} prop="sub-delay" />}
+          {!subsOff && <DelayControl label="Subtitle timing" value={converted ? movie.renderedDelay ?? 0 : state.sub_delay} prop="sub-delay"
+            onSet={converted ? subDelay => void changeServerStream(movie, { subDelay: Math.max(-10, Math.min(10, subDelay)) }) : undefined} />}
           {!connected && selectedSub?.external && selectedSub['external-filename'] && <SubtitleSync subtitlePath={selectedSub['external-filename']} />}
           <DelayControl label={`Audio timing${audioOutput ? ` · ${audioOutput.label}` : ''}`} value={state.audio_delay} prop="audio-delay" onSet={(v) => void setAudioDelay(v)} />
         </div>
@@ -894,7 +925,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const row = usePlayingRow(session);
   const segments = useMemo(() => remote?.segments.map(s => ({...s,source:'manual' as const})) ?? parseSegments(row?.segments), [row?.segments, remote]);
   const info = useMemo(() => parseMediaInfo(row?.media_info), [row?.media_info]);
-  const chapters = useMemo(() => liveChapters.length ? liveChapters : info?.chapters ?? [], [liveChapters, info]);
+  const chapters = useMemo(() => liveChapters.length ? liveChapters : remote?.playback?.chapters ?? info?.chapters ?? [], [liveChapters, remote?.playback?.chapters, info]);
   const video = tracks.find(t => t.type === 'video' && t.selected && !t.image);
   const width = video?.['demux-w'] || info?.width || 0;
   const height = video?.['demux-h'] || info?.height || 0;
@@ -913,7 +944,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const hideTimer = useRef<number | null>(null);
   const overControls = useRef(false);
   const autoSkipped = useRef(new Set<string>());
-  const creditsAdvanced = useRef<number | null>(null);
+  // A connected title retains its request while a quality change reloads mpv.
+  const visit = remote?.request ?? session.loadId ?? `${session.target.type}:${session.target.id}`;
+  const creditsAdvanced = useRef<string>();
 
   const loading = !state?.loaded || state.buffering || (state.seeking && !state.paused) || (state.idle && !state.paused && !state.eof);
   const time = state?.time ?? 0;
@@ -938,42 +971,43 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     ? segments.find((x) => (x.kind === 'intro' || x.kind === 'recap') && time >= x.start && time < x.end - 1)
     : undefined;
   const skipTo = (seg: Segment) => void playerCommand('seek', Math.min(seg.end, duration - 1).toFixed(2), 'absolute');
+  const followingHost = useDesktopParty(s => !!s.state?.members.some(m => m.you && !m.host));
+  useEffect(() => { autoSkipped.current.clear(); }, [visit]);
   useEffect(() => {
-    if (!autoSkip || skippable?.kind !== 'intro' || state?.paused) return;
-    const key = `${session.target.id}:${skippable.start}`;
+    if (!autoSkip || followingHost || skippable?.kind !== 'intro' || state?.paused) return;
+    const key = `${visit}:${skippable.start}`;
     if (autoSkipped.current.has(key)) return; // only once, so seeking back into the intro works
     autoSkipped.current.add(key);
     skipTo(skippable);
     toast('Skipped intro', 'info');
-  }, [autoSkip, skippable, session.target.id]);
+  }, [autoSkip,skippable,visit,followingHost,state?.paused]);
 
   // Next episode: from the start of the credits (with a countdown), else the last 30 seconds.
   const credits = segments.find((x) => x.kind === 'credits' && x.start < duration - 5);
   const nextFrom = credits ? credits.start : duration - NEXT_EPISODE_WINDOW_S;
-  const followingHost = useDesktopParty(s => !!s.state?.members.some(m => m.you && !m.host));
   const showNext = !followingHost && !!session.next && duration > 0 && time >= nextFrom && !nextDismissed && !prompt && sleepTimer?.mode !== 'episode';
 
-  const visibleFrom = useCreditsStart(session.loadId, showNext, time, credits?.start);
+  const visibleFrom = useCreditsStart(visit, showNext, time, credits?.start);
   const nextUntil = credits ? Math.min(visibleFrom + CREDITS_COUNTDOWN_S, duration) : duration;
   const countdownStart = credits ? visibleFrom : nextFrom;
   // Credits scene: shown once the credits begin (or in the last 8 minutes when they aren't marked).
   const stinger = useLibraryStore((s) =>
-    session.target.type === 'movie' ? (s.allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === session.target.id))?.stinger ?? null) : null,
+    remote ? remote.playback?.stinger : session.target.type === 'movie' ? (s.allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === session.target.id))?.stinger ?? null) : null,
   );
   const creditsFrom = credits ? credits.start : duration - 480;
   const stingerShown = !!stinger && duration > 600 && time >= creditsFrom && time < duration - 2 && !prompt;
   const nextProgress = showNext ? Math.min(1, Math.max(0, (time - countdownStart) / Math.max(1, nextUntil - countdownStart))) : 0;
   useEffect(() => {
-    if (!showNext || !credits || state?.eof || state?.paused || time < nextUntil || creditsAdvanced.current === session.target.id) return;
-    creditsAdvanced.current = session.target.id;
+    if (!showNext || !credits || state?.eof || state?.paused || time < nextUntil || creditsAdvanced.current === visit) return;
+    creditsAdvanced.current = visit;
     autoAdvance(session.next!);
-  }, [showNext, credits, time, nextUntil, state?.paused, state?.eof, session]);
+  }, [showNext, credits, time, nextUntil, state?.paused, state?.eof, session, visit]);
 
   // Reset per-item UI when the next episode starts.
   useEffect(() => {
     setNextDismissed(false);
     setPanel(null);
-  }, [session.target.id]);
+  }, [visit]);
 
   // Auto-hide the controls while playing.
   const poke = useCallback(() => {
@@ -1048,6 +1082,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
 
   const changeSpeed = (speed: number) => {
     if (!remote) editChoices({ speed });
+    else if (remote.tools) void setServerSpeed(remote, speed);
     void playerSet('speed', speed);
   };
 
@@ -1061,7 +1096,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { castPicker, playerPrompt } = useLibraryStore.getState();
-      if (castPicker || document.querySelector('[data-context-menu]') || !isPlayerShortcut(e)) return;
+      if ((remote && isHandedOff(remote)) || castPicker || document.querySelector('[data-context-menu]') || !isPlayerShortcut(e)) return;
       noteUserActivity();
       if (playerPrompt) {
         if (e.key === 'Enter' || e.key === ' ') dismissPrompt();
@@ -1178,8 +1213,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
       {...pictureDoubleClick}
       className={`fixed inset-0 z-[200] select-none overflow-hidden text-white ${controlsShown || pausedIdle ? '' : 'cursor-none has-[:focus-visible]:cursor-auto'}`}
     >
+      {remote && <ServerHandoff movie={remote} />}
       {/* Loading / buffering */}
-      {loading && (
+      {(loading || remote?.changing) && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="h-16 w-16 animate-spin rounded-full border-[5px] border-nf-red border-t-transparent" />
         </div>
@@ -1246,7 +1282,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
             <ArrowLeft className="size-8" />
           </ControlButton>
           <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
-            {session.target.type === 'episode' && viewer && canDownload(viewer,'tv') &&
+            {remote?.tools && remote.playback?.keepEpisodes &&
+              <KeepButton key={remote.request} save={() => keepServerEpisodes(remote)} />}
+            {!remote && session.target.type === 'episode' && viewer && canDownload(viewer,'tv') &&
               !!streamedEpisodes(viewer.id,session.target.id).length &&
               <KeepButton key={session.loadId} save={() => keepEpisodes(() => {
                 const live = useLibraryStore.getState();
@@ -1273,10 +1311,11 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                 void playerSet('pause','yes');
                 return () => { if (useLibraryStore.getState().playerSession?.loadId === session.loadId) void playerSet('pause','no'); };
               }}/>}
-            {remote ? <button type="button" className="rounded border border-white/30 px-3 py-1.5 text-xs font-semibold hover:border-white"
+            {remote && !remote.tools ? <button type="button" className="rounded border border-white/30 px-3 py-1.5 text-xs font-semibold hover:border-white"
               title="Watch Together, change streaming quality or find subtitles on the server"
               onClick={() => void closeServerPlayback('web')}>Use web player</button> : <button
               type="button"
+              disabled={remote?.changing}
               onClick={() => useLibraryStore.getState().setCastPicker({ target: session.target, start: time })}
               title="Cast to a TV"
               aria-label="Cast to a TV"
@@ -1284,10 +1323,11 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
             >
               <Cast className="h-5 w-5" />
             </button>}
-            {vlcPath && !remote && (
+            {vlcPath && (
               <button
                 type="button"
-                onClick={() => void openCurrentInVlc()}
+                disabled={remote?.changing}
+                onClick={() => remote ? void openServerVlc(remote) : void openCurrentInVlc()}
                 title="Continue in VLC (for files the built-in player struggles with)"
                 className="rounded border border-white/30 px-3 py-1.5 text-xs font-semibold text-white/80 transition-colors hover:border-white hover:text-white"
               >
@@ -1352,7 +1392,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               </ControlButton>
               <PlayerMenuButtons panel={panel} timer={!!sleepTimer}
                 open={next => { noteUserActivity(); setPanel(next); }} />
-              <WatchTogetherButton active={panel === 'party'} onClick={() => remote ? void closeServerPlayback('party') : setPanel(panel === 'party' ? null : 'party')} />
+              {(!remote?.tools || remote.mediaId) && <WatchTogetherButton active={panel === 'party'} onClick={() => remote && !remote.tools ? void closeServerPlayback('party') : setPanel(panel === 'party' ? null : 'party')} />}
               <ControlButton label="Mini player (I) — keep browsing while you watch" onClick={() => void enterMini()}>
                 <PictureInPicture2 className="size-7" />
               </ControlButton>
@@ -1377,7 +1417,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                       </div>
                     )}
                     {panel === 'party' && <WatchTogetherMenu onClose={() => setPanel(null)} />}
-                    {panel === 'tracks' && <TracksPanel tracks={tracks} state={state} connected={!!remote} />}
+                    {panel === 'tracks' && <TracksPanel tracks={tracks} state={state} movie={remote} />}
                     {isSettingsPanel(panel) && (
                       <div className={`max-h-[calc(100dvh-9rem)] overflow-y-auto rounded-xl border border-white/15 bg-nf-menu/95 p-4 shadow-modal backdrop-blur ${
                         panel === 'chapters' ? 'w-[min(560px,90vw)]' : 'w-[min(440px,90vw)]'
@@ -1385,12 +1425,13 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                         <PlayerSettings panel={panel} open={setPanel}
                           speed={state?.speed ?? 1} setSpeed={changeSpeed}
                           timer={sleepTimer} remaining={sleepLeft} isEpisode={session.target.type === 'episode'} setTimer={setSleepTimer}
-                          skipIntro={autoSkip} toggleSkip={remote ? undefined : () => editChoices({ skipIntro: !autoSkip })}
+                          skipIntro={autoSkip} toggleSkip={remote ?
+                            (remote.tools ? () => void setServerSkip(remote, !autoSkip) : undefined) : () => editChoices({ skipIntro: !autoSkip })}
                           chapter={chapters[chapterAt(chapters, time)]?.title}
                           chapters={<ChaptersPanel session={session} chapters={chapters} segments={segments} time={time}
                             duration={duration} onPick={() => setPanel(null)} />}
-                          resolution={quality ?? 'Original'}
-                          quality={<div className="space-y-2 px-2 py-1 text-sm">
+                          resolution={remote?.playback ? qualityLabel(remote.playback.quality) : quality ?? 'Original'}
+                          quality={remote?.tools ? <ServerQuality movie={remote} close={() => setPanel(null)} /> : <div className="space-y-2 px-2 py-1 text-sm">
                             <p className="flex items-center gap-2 font-semibold"><Check className="size-4" />
                               Original{quality && ` · ${quality}`}{isHdr && ' · HDR'}
                             </p>

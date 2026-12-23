@@ -79,9 +79,9 @@ impl Backend for LibraryServer<'_> {
             Profiles => Ok(auth::list(h)),
             Unlock | PairInspect | PairApprove | ManageProfiles | Devices | CreateProfile
             | UpdateProfile | RevokeDevice | ScanProfiles => auth::route(&c),
-            RemoteState => Ok(json!({"active":false,"pc":h.info["name"]})),
+            RemoteState => Ok(json!({"active":false,"pc":h.public_info()["name"]})),
             Sync | Wrapped | Activity | HideActivity => state::route(&c),
-            AdminStatus | AdminScan | AdminStop | AdminMarkers => admin::route(&c),
+            AdminSettings | AdminStatus | AdminScan | AdminStop | AdminMarkers => admin::route(&c),
             Library | Title | Shelves | ShelfIndex | ShelfCollections | ShelfArtwork
             | BrowseShelf | ChangeShelf | ShelfFiles | ShelfQueue | MyList | Watched => {
                 shelves::route(&c)

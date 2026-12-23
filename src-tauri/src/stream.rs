@@ -63,6 +63,11 @@ const AUDIO_ENCODE_WAIT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct StreamOptions {
+    // Never serialize grants into cache keys, diagnostic output or encoder options.
+    #[serde(default, skip_serializing)]
+    pub playback: Option<truongflix_server::playback::VideoBinding>,
+    #[serde(default, skip_serializing)]
+    pub paired_token: Option<String>,
     /// "direct" | "hls" | "ts" | "mp4" (a single progressive MP4 for saving offline) | "aac" (audio-only, for music)
     /// | "alac" (lossless audio-only, for Safari: it seeks inside FLAC files only roughly)
     pub format: String,
@@ -298,20 +303,7 @@ impl HlsPlan {
     }
 
     fn playlist(&self) -> String {
-        use std::fmt::Write;
-        let target = self.seg_len.max(self.last_len).ceil() as u32;
-        let mut out = String::with_capacity(160 + self.seg_count as usize * 32);
-        let _ = writeln!(
-            out,
-            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MEDIA-SEQUENCE:0",
-            target.max(1)
-        );
-        for i in 0..self.seg_count {
-            let len = if i + 1 == self.seg_count { self.last_len } else { self.seg_len };
-            let _ = writeln!(out, "#EXTINF:{len:.6},\nseg{i}.ts");
-        }
-        out.push_str("#EXT-X-ENDLIST\n");
-        out
+        truongflix_server::playback::vod_playlist(self.seg_count, self.seg_len, self.last_len, true)
     }
 }
 
@@ -500,6 +492,20 @@ struct PendingReply {
 const SIGN_IN_REQUIRED: &str = r#"{"error":"Sign in with the access code"}"#;
 
 impl Inner {
+    fn check_pair(&self, options: &mut StreamOptions, owner: Option<&str>, path: &Path) -> Result<(), String> {
+        let Some(parent) = options.paired_token.take() else {
+            return if options.playback.as_ref().is_some_and(|v| v.casting) {
+                Err("Playback changed.".into())
+            } else { Ok(()) };
+        };
+        let permitted = self.streams.get(&parent).is_some_and(|stream| {
+            let (Some(current), Some(next), Some(session), Some(target)) =
+                (&stream.opts.playback, &options.playback, &stream.owner, owner) else { return false };
+            stream.touched.elapsed() < IDLE_STREAM && current.permits((session, &stream.path), next, (target, path))
+        });
+        if permitted { Ok(()) } else { Err("Playback changed.".into()) }
+    }
+
     fn can_reply(&self, session: &str) -> bool {
         self.web_enabled && self.web_sessions.values().any(|entry| entry.id == session && !entry.expired(SystemTime::now()))
     }
@@ -2634,8 +2640,15 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
         if options.format != "hls" || owner.is_none() {
             return Err("This stream requires a browser playback session".into());
         }
-    } else if !tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
-        return Err(format!("File not found: {path}"));
+    } else {
+        let Some(metadata) = tokio::fs::metadata(&p).await.ok().filter(|m| m.is_file()) else {
+            return Err(format!("File not found: {path}"));
+        };
+        if let Some(video) = &mut options.playback {
+            // Use the selected file itself too: a companion can have changed
+            // since the last scan while the main library row stayed the same.
+            video.version.push_str(&format!(":{}:{:?}", metadata.len(), metadata.modified().ok()));
+        }
     }
     let hls = if matches!(options.format.as_str(), "hls" | "mp4" | "ts") {
         let probe_path = p.clone();
@@ -2670,6 +2683,7 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
     if owner.as_ref().is_some_and(|id| !inner.web_sessions.values().any(|session| &session.id == id && !session.expired(SystemTime::now()))) {
         return Err("Sign in again".into());
     }
+    inner.check_pair(&mut options, owner.as_deref(), &p)?;
     inner.streams.insert(token.clone(), Stream {
         path: p,
         opts: options,
@@ -3632,6 +3646,31 @@ mod tests {
         // A missing or too-low peak becomes 1.5 × the target.
         assert_eq!(ovcopts_for("h264_mf", 48, 800, 0), "b=800k,maxrate=1200k,bufsize=2400k,g=48");
         assert_eq!(ovcopts_for("h264_mf", 48, 2000, 10), "b=2000k,maxrate=2000k,bufsize=4000k,g=48");
+    }
+
+    #[test]
+    fn connected_replacements_bind_to_the_active_owner_and_file_without_forwarding_grants() {
+        let mut inner = Inner::default();
+        let path = Path::new("movie.mp4");
+        let options: StreamOptions = serde_json::from_value(serde_json::json!({
+            "format":"direct", "playback":{"kind":"movie","id":5,"profile":1,"version":"source","casting":false}
+        })).unwrap();
+        inner.streams.insert("original".into(), Stream {
+            path: path.to_owned(), opts:options.clone(), dir: PathBuf::new(), hls:None, job:None, touched:Instant::now(),
+            owner:Some("device".into()), open:tokio::sync::watch::channel(()).0,
+        });
+        let mut candidate = options;
+        candidate.playback.as_mut().unwrap().casting = true;
+        assert!(inner.check_pair(&mut candidate, Some("device"), path).is_err());
+        candidate.paired_token = Some("original".into());
+        assert_eq!(serde_json::to_value(&candidate).unwrap().get("paired_token"), None);
+        assert!(inner.check_pair(&mut candidate.clone(), Some("other"), path).is_err());
+        assert!(inner.check_pair(&mut candidate.clone(), Some("device"), Path::new("extra.mp4")).is_err());
+        inner.check_pair(&mut candidate, Some("device"), path).unwrap();
+        assert!(candidate.paired_token.is_none());
+        inner.streams.get_mut("original").unwrap().touched = Instant::now() - IDLE_STREAM;
+        candidate.paired_token = Some("original".into());
+        assert!(inner.check_pair(&mut candidate, Some("device"), path).is_err());
     }
 
     #[test]

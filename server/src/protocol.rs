@@ -90,6 +90,7 @@ api! {
     PollRoom, Write, Session, "/together/poll";
     ReportRoom, Write, Session, "/together/report";
     LeaveRoom, Write, Session, "/together/leave";
+    AdminSettings, Write, Manage, "/admin/settings";
     AdminStatus, Write, Viewer, "/admin/status";
     AdminScan, Write, Viewer, "/admin/scan";
     AdminStop, Write, Viewer, "/admin/stop";

@@ -11,6 +11,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
+mod handoff;
+mod relay;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CastDevice {
     pub id: String,
@@ -79,7 +82,14 @@ enum Command {
 /// land on the new title, and Stop then saved the old title's position onto it).
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-static SESSION: Mutex<Option<mpsc::Sender<Command>>> = Mutex::new(None);
+struct Session {
+    id: u32,
+    commands: mpsc::Sender<Command>,
+    // Dropping the sender revokes the connected-server relay and outstanding reads.
+    relay: Option<tokio::sync::watch::Sender<()>>,
+}
+
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
 // ---------------------------------------------------------------------------
 // Discovery
@@ -285,7 +295,7 @@ fn absolute(base: &str, path: &str) -> String {
 }
 
 async fn dlna_describe(location: String) -> Option<CastDevice> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(4)).build().ok()?;
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(4)).build().ok()?;
     let xml = client.get(&location).send().await.ok()?.text().await.ok()?;
     if !xml.contains("MediaRenderer") {
         return None;
@@ -330,10 +340,10 @@ fn ssdp_locations(timeout: Duration) -> Vec<String> {
             let _ = socket.send_to(search.as_bytes(), "239.255.255.250:1900");
             last_send = Instant::now();
         }
-        if let Ok((n, _)) = socket.recv_from(&mut buf) {
+        if let Ok((n, peer)) = socket.recv_from(&mut buf) {
             let text = String::from_utf8_lossy(&buf[..n]);
             if let Some(loc) = text.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.trim().to_string())) {
-                if !out.contains(&loc) {
+                if out.len() < 128 && handoff::local_endpoint(&loc, peer.ip()) && !out.contains(&loc) {
                     out.push(loc);
                 }
             }
@@ -361,6 +371,7 @@ pub async fn cast_discover() -> Vec<CastDevice> {
         }
     }
     devices.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    handoff::remember(&devices);
     devices
 }
 
@@ -678,7 +689,7 @@ async fn soap(url: &str, service: &str, action: &str, args: &str) -> Result<Stri
     let body = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="urn:schemas-upnp-org:service:{service}:1">{args}</u:{action}></s:Body></s:Envelope>"#
     );
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
     let res = client
         .post(url)
         .header("Content-Type", r#"text/xml; charset="utf-8""#)
@@ -837,22 +848,47 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
 /// Starts casting `media` to `device` (replacing any current cast).
 #[tauri::command]
 pub fn cast_start(app: AppHandle, cast_id: u32, device: CastDevice, media: CastMedia) -> Result<(), String> {
+    let rx = replace(cast_id, None);
+    launch(reporter(app, cast_id), device, media, rx);
+    Ok(())
+}
+
+fn replace(id: u32, relay: Option<tokio::sync::watch::Sender<()>>) -> mpsc::Receiver<Command> {
     let (tx, rx) = mpsc::channel();
-    if let Some(old) = SESSION.lock().unwrap().replace(tx) {
-        let _ = old.send(Command::Replaced);
+    if let Some(old) = SESSION.lock().unwrap().replace(Session { id, commands: tx, relay }) {
+        let _ = old.commands.send(Command::Replaced);
     }
-    let app = reporter(app, cast_id);
+    rx
+}
+
+fn launch(app: Reporter, device: CastDevice, media: CastMedia, rx: mpsc::Receiver<Command>) {
     emit(&app, "connecting", media.start, media.duration, None);
     if device.kind == "chromecast" {
         std::thread::spawn(move || chromecast_session(app, device, media, rx));
     } else {
         tauri::async_runtime::spawn(dlna_session(app, device, media, rx));
     }
-    Ok(())
+}
+
+/// Only the local player may start this handoff. Its payload has no source URL,
+/// filesystem path, device host, or credentials.
+#[tauri::command]
+pub async fn cast_server_video(
+    window: tauri::WebviewWindow,
+    cast_id: u32,
+    request: String,
+    device_id: String,
+    media: handoff::Media,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if window.label() != "main" || !crate::player::active() {
+        return Err("Open the desktop player first.".into());
+    }
+    handoff::start(window.app_handle().clone(), cast_id, &request, &device_id, media).await
 }
 
 #[tauri::command]
-pub fn cast_control(action: String, value: Option<f64>) -> Result<(), String> {
+pub fn cast_control(action: String, value: Option<f64>, cast_id: Option<u32>) -> Result<(), String> {
     let cmd = match action.as_str() {
         "play" => Command::Play,
         "pause" => Command::Pause,
@@ -862,7 +898,11 @@ pub fn cast_control(action: String, value: Option<f64>) -> Result<(), String> {
         other => return Err(format!("Unknown action {other}")),
     };
     let mut session = SESSION.lock().unwrap();
-    let result = session.as_ref().ok_or("Not casting")?.send(cmd).map_err(|_| "Casting has ended".to_string());
+    let current = session.as_ref().filter(|s| match cast_id {
+        Some(id) => id == s.id,
+        None => s.relay.is_none(),
+    }).ok_or("Not casting")?;
+    let result = current.commands.send(cmd).map_err(|_| "Casting has ended".to_string());
     if action == "stop" {
         session.take();
     }

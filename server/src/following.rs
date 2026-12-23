@@ -23,7 +23,7 @@ struct Queue {
 }
 
 fn approvals(h: &Host) -> bool {
-    h.options["approvals"] == true && source::enabled(h)
+    h.settings().approvals && source::enabled(h)
 }
 fn admin(p: &Value) -> bool {
     p["role"] == "admin" && !p["pin"].is_null() && p["pin"] != false && p["pin"] != ""
@@ -186,7 +186,7 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
         update(h, rule, fields);
         return Ok(());
     }
-    if owner.authorize(kind).is_err() {
+    if h.settings().paused || owner.authorize(kind).is_err() {
         fields["status"] = json!("Downloads paused");
         update(h, rule, fields);
         return Ok(());
@@ -433,7 +433,9 @@ pub fn route(c: &Context) -> Result {
                 .collect(),
         );
     }
-    Ok(json!({"rules":rows,"requests":requests,"can":can,"approvals":approval,"paused":false}))
+    Ok(
+        json!({"rules":rows,"requests":requests,"can":can,"approvals":approval,"paused":h.settings().paused}),
+    )
 }
 
 #[cfg(test)]

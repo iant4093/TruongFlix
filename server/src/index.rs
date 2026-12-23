@@ -37,8 +37,22 @@ pub struct Index {
     pub(crate) shelf_lock: Mutex<()>,
     pub(crate) shelf_version: AtomicU64,
     scan_lock: Mutex<()>,
+    analysis: Mutex<AnalysisQueue>,
     probing: [Mutex<()>; 16],
 }
+
+#[derive(Default)]
+struct AnalysisQueue {
+    running: bool,
+    pending: Option<Analysis>,
+}
+
+struct Analysis {
+    generation: u64,
+    probes: Vec<i64>,
+    restore_intros: bool,
+}
+
 impl Index {
     pub fn get(&self, file_id: i64) -> Option<Value> {
         self.files.read().get(&file_id).cloned()
@@ -579,22 +593,72 @@ pub fn scan(h: &Host) -> Result<()> {
         *h.index.legacy_keys.write() = snap.legacy;
         *files = snap.files;
     }
-    let host = h.clone();
-    std::thread::Builder::new()
-        .name("media-analysis".into())
-        .spawn(move || {
-            for id in todo {
-                if host.stopped() || generation != host.index.generation() {
-                    return;
-                }
-                if let Some(mut f) = host.index.get(id) {
-                    let _ = load_info(&host, &mut f);
-                }
-            }
-            if !host.stopped() && generation == host.index.generation() {
-                let _ = intros::analyze(&host, generation);
-            }
-        })?;
+    queue_analysis(h, generation, Some(todo))?;
     metadata::scan(h, generation);
     Ok(())
+}
+
+/// Enabling detection reuses the published snapshot. It never walks media
+/// folders, refreshes online metadata or probes unrelated files.
+pub(crate) fn enable_intros(h: &Host) -> Result<()> {
+    queue_analysis(h, h.index.generation(), None)
+}
+
+fn queue_analysis(h: &Host, generation: u64, probes: Option<Vec<i64>>) -> Result<()> {
+    let mut queue = h.index.analysis.lock();
+    if h.stopped() || generation != h.index.generation() {
+        return Ok(());
+    }
+    if queue
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.generation != generation)
+    {
+        queue.pending = None;
+    }
+    let pending = queue.pending.get_or_insert_with(|| Analysis {
+        generation,
+        probes: Vec::new(),
+        restore_intros: false,
+    });
+    if let Some(ids) = probes {
+        pending.probes = ids;
+    } else {
+        pending.restore_intros = true;
+    }
+    if !queue.running {
+        let host = h.clone();
+        std::thread::Builder::new()
+            .name("media-analysis".into())
+            .spawn(move || run_analysis(&host))?;
+        queue.running = true;
+    }
+    Ok(())
+}
+
+fn run_analysis(h: &Host) {
+    loop {
+        // A setting may change between generation rollover and publication.
+        // Only the worker waits for that snapshot, never the owner's request.
+        let snapshot = h.index.scan_lock.lock();
+        let mut queue = h.index.analysis.lock();
+        let Some(work) = queue.pending.take() else {
+            queue.running = false;
+            return;
+        };
+        drop(queue);
+        drop(snapshot);
+        let current = || !h.stopped() && work.generation == h.index.generation();
+        for id in work.probes {
+            if !current() {
+                break;
+            }
+            if let Some(mut f) = h.index.get(id) {
+                let _ = load_info(h, &mut f);
+            }
+        }
+        if current() {
+            let _ = intros::analyze(h, work.generation, work.restore_intros);
+        }
+    }
 }

@@ -147,8 +147,21 @@ impl Tracks {
             .unwrap_or(&Value::Null);
         let mut subs = media["subs"].as_array().cloned().unwrap_or_default();
         let external = source["subs"].as_array().into_iter().flatten().cloned();
-        for mut track in external.chain(saved) {
+        for mut track in external {
             track["id"] = json!(subs.len() + 1);
+            subs.push(track);
+        }
+        // Saved captions are newest-first and shared by all viewers. Indexing
+        // them by menu position could switch an existing viewer to another
+        // language after a download or eviction. Keep the file's regular
+        // track numbers, then address downloads by their persistent IDs.
+        let regular = subs.len() as i64;
+        for mut track in saved {
+            let download = crate::id(&track["download"]);
+            if !(1..=i32::MAX as i64 - regular).contains(&download) {
+                continue;
+            }
+            track["id"] = json!(regular + download);
             subs.push(track);
         }
         let chosen = if num(&input["aid"]) > 0. {
@@ -428,7 +441,7 @@ mod tests {
         assert_eq!(normal.default_audio()["id"], 2);
         assert_eq!(normal.subtitle()["id"], 2);
         let selected = choose(json!({"subtitleId":45}), false).unwrap();
-        assert_eq!(selected.subtitle()["id"], 3);
+        assert_eq!(selected.subtitle()["id"], 2 + 45);
         let (labels, sidecars) = selected.sub_tracks(false, "token");
         assert!(sidecars.is_empty());
         assert_eq!(labels[2]["label"], "Portuguese");
@@ -455,5 +468,26 @@ mod tests {
             .status,
             400
         );
+    }
+
+    #[test]
+    fn saved_subtitle_ids_survive_new_downloads_and_never_select_an_evicted_track() {
+        let file = json!({"type":"movie","subs":[{"file":"sidecar.srt"}]});
+        let saved = |downloads: &[u32], input: Value| {
+            let tracks = downloads.iter().map(|id| json!({"download":id})).collect();
+            Tracks::choose(&file, &file, &Value::Null, &input, false, tracks)
+        };
+        let original = saved(&[10, 5], json!({"subtitleId":10})).unwrap();
+        let sid = &original.subtitle()["id"];
+        let newer = saved(&[11, 10], json!({"sid":sid})).unwrap();
+        assert_eq!(newer.subtitle()["download"], 10);
+        let (menu, _) = newer.sub_tracks(false, "");
+        assert_eq!(menu[1]["selected"], false);
+        assert_eq!(menu[2]["id"], *sid);
+        assert_eq!(menu[2]["selected"], true);
+        let off = saved(&[11, 10], json!({"sid":0,"subtitleId":10})).unwrap();
+        assert!(off.subtitle().is_null());
+        let missing = saved(&[30, 22], json!({"sid":sid})).err().unwrap();
+        assert_eq!(missing.status, 404);
     }
 }

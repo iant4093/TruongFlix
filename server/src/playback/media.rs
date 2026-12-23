@@ -95,7 +95,7 @@ fn optimize(c: &Context, f: &Value, height: i64) -> Result<()> {
                     CHANGED,
                 )
             };
-            if worker.start(&file, &plan, 0., 0., check).is_ok() {
+            if worker.start(&file, &plan, 0., 0., false, check).is_ok() {
                 while worker.status().0 == "converting" && !ctx.h.stopped() {
                     thread::sleep(Duration::from_millis(100));
                 }
@@ -155,7 +155,7 @@ pub(super) fn source_for(c: &Context, f: &Value, alternate: Option<&str>) -> Res
     Ok(source)
 }
 
-fn validate(value: &Value, duration: f64) -> Option<Value> {
+pub(crate) fn validate(value: &Value, duration: f64) -> Option<Value> {
     const TOLERANCE: f64 = 0.001;
     let list = value.as_array()?;
     if !duration.is_finite() || duration <= 0. || list.len() > 3 {

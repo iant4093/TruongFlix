@@ -13,6 +13,7 @@ import { stillDownloadingMessage } from './torrents';
 import { errorMessage } from '../lib/errors';
 import { watchMeta } from './watchMeta';
 import { holdMediaSource } from './mediaUse';
+import { startServerCast } from './serverHandoff';
 
 export type { CastDevice, CastState } from '../types/media';
 
@@ -70,7 +71,15 @@ let castFor: number | undefined;
 
 /** Only a deliberate handoff to the TV should close a local player. A retry, seek or
  * automatic next episode belongs to the existing cast, even if another movie is open. */
-export function castTo(device: CastDevice, target: PlayTarget, start = target.startTime) {
+export async function castTo(device: CastDevice, target: PlayTarget, start = target.startTime) {
+  if (target.serverVideo) {
+    const { playerSession, cast } = useLibraryStore.getState();
+    if (!target.serverVideo.tools || !playerSession || playerSession.target.type === 'live' ||
+        playerSession.target.serverVideo?.request !== target.serverVideo.request) return;
+    if (cast) await stopCasting();
+    else ++intent;
+    return startServerCast(target.serverVideo, device);
+  }
   return startCast(device, target, start, true);
 }
 

@@ -787,6 +787,17 @@ export async function hasSetting(key: keyof Settings): Promise<boolean> {
   return (rows[0]?.n ?? 0) > 0;
 }
 
+/** One SQLite statement so a failed owner edit cannot leave half the changes on disk. */
+export async function saveServerSettings(patch: Partial<Pick<Settings,
+  'server_name' | 'server_discovery' | 'watch_folders' | 'intro_detection' | 'skip_intro_auto' |
+  'still_watching_after' | 'remote_downloads' | 'automation'>>) {
+  const entries = Object.entries(patch);
+  if (!entries.length) return;
+  const placeholders = entries.map((_, i) => '($' + (2 * i + 1) + ', $' + (2 * i + 2) + ')');
+  await exec('INSERT INTO settings (key,value) VALUES ' + placeholders.join(',') +
+    ' ON CONFLICT(key) DO UPDATE SET value=excluded.value', entries.flatMap(([k, v]) => [k, String(v)]));
+}
+
 export async function saveSetting(key: keyof Settings, value: string | string[] | boolean | number | object) {
   const stored = typeof value === 'object' ? JSON.stringify(value) : String(value);
   if (isSecretSetting(key)) {

@@ -7,11 +7,13 @@ pub use serde_json::{json, Value};
 pub use store::Store;
 
 mod admin;
+mod administration;
 mod api;
 mod auth;
 pub mod catalog;
 pub mod desktop;
 pub mod discovery;
+pub(crate) mod episodes;
 pub mod following;
 mod host;
 pub mod index;

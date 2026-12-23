@@ -2,15 +2,24 @@
 //! No remote origin gets Tauri IPC, file access or arbitrary player commands.
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::Emitter;
-use tokio::{io::AsyncWriteExt, net::TcpStream};
+use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch};
+
+mod proxy;
+mod tools;
+mod vod;
+pub(crate) use proxy::serve;
+use proxy::Source;
+use tools::Tools;
+pub(crate) use vod::{cast_manifest, cast_segment};
 
 pub(super) const PLAY: &str = "/_truongflix/watch";
 pub(super) const CONTROL: &str = "/_truongflix/control";
 pub(super) const QUEUE: &str = "/_truongflix/queue";
 pub(super) const PLAYERS: &str = "/_truongflix/players";
 pub(super) const MARKERS: &str = "/_truongflix/markers";
+pub(super) const TOOL: &str = "/_truongflix/tool";
 pub(super) const STOP: &str = "/_truongflix/stop";
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -21,6 +30,25 @@ pub(crate) struct Marker {
 }
 
 #[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "lowercase")]
+enum MediaType {
+    Episode,
+    Movie,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+enum SleepTimer {
+    Episode {},
+    Minutes {
+        minutes: u8,
+        #[serde(rename = "endsAt")]
+        ends_at: u64,
+    },
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Movie {
     request: String,
     #[serde(skip_serializing)]
@@ -30,6 +58,12 @@ pub(crate) struct Movie {
     next: Option<String>,
     start: f64,
     speed: f64,
+    #[serde(default)]
+    paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delay: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sleep: Option<SleepTimer>,
     #[serde(rename = "subStyle", skip_serializing_if = "Option::is_none")]
     sub_style: Option<truongflix_server::models::RemoteSubStyle>,
     aid: Option<u32>,
@@ -39,21 +73,74 @@ pub(crate) struct Movie {
     edit: bool,
     #[serde(default)]
     players: bool,
+    #[serde(default)]
+    tools: bool,
+    #[serde(default)]
+    hls: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_type: Option<MediaType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    party_from: Option<String>,
     segments: Vec<Marker>,
     #[serde(skip_deserializing)]
     path: String,
     sidecars: Vec<String>,
 }
 
+/// Navigation callbacks and asynchronous opens belong to this particular
+/// webview instance, even when another server subsequently reuses its label.
+#[derive(Default)]
+pub(super) struct ViewerState {
+    closed: bool,
+    loading: Option<(String, watch::Sender<()>)>,
+}
+pub(super) type Viewer = Arc<Mutex<ViewerState>>;
+
 struct Grant {
     request: String,
-    origin: Url,
-    local: String,
-    files: Vec<String>,
+    viewer: Viewer,
+    home: Url,
+    port: u16,
     client: reqwest::Client,
-    closed: tokio::sync::watch::Sender<bool>,
+    active: Source,
+    tools: Option<Tools>,
 }
+
+impl Grant {
+    fn sources(&self) -> impl Iterator<Item = &Source> {
+        std::iter::once(&self.active).chain(self.tools.as_ref().and_then(Tools::staged))
+    }
+
+    fn owns(&self, viewer: &Viewer, request: &str) -> bool {
+        Arc::ptr_eq(&self.viewer, viewer) && self.request == request
+    }
+
+    fn activate(&mut self, path: &str) {
+        if let Some(next) = self
+            .tools
+            .as_mut()
+            .and_then(|tools| tools.activate(Some(path), None))
+        {
+            self.active = next;
+        }
+    }
+}
+
 static GRANT: Mutex<Option<Grant>> = Mutex::new(None);
+
+fn valid_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_token(s: &str) -> bool {
+    matches!(s.len(), 32 | 40) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_tracks(names: &[String]) -> bool {
+    names.len() <= 16 && names.iter().all(|v| valid_track(v))
+}
 
 pub(crate) fn valid_track(name: &str) -> bool {
     let Some((id, ext)) = name.strip_prefix("sub-").and_then(|s| s.split_once('.')) else {
@@ -70,14 +157,32 @@ fn decode(data: &str) -> Option<Movie> {
         return None;
     }
     let request: Movie = serde_json::from_str(data).ok()?;
-    let hex = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit());
-    if request.request.len() != 32
-        || !hex(&request.request)
-        || ![32, 40].contains(&request.token.len())
-        || !hex(&request.token)
+    if let Some(SleepTimer::Minutes { minutes, ends_at }) = &request.sleep {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis() as u64;
+        if !matches!(minutes, 15 | 30 | 45 | 60 | 90)
+            || *ends_at > now + u64::from(*minutes) * 60_000
+        {
+            return None;
+        }
+    }
+    if !valid_id(&request.request)
+        || !valid_token(&request.token)
+        || request
+            .party_from
+            .as_deref()
+            .is_some_and(|id| !valid_id(id) || id == request.request)
+        || request.media_type.is_some() != request.media_id.is_some()
+        || request
+            .media_id
+            .is_some_and(|id| !(1..=9_007_199_254_740_991).contains(&id))
+        || request.hls && (!request.tools || !request.sidecars.is_empty())
         || request.start < 0.
         || request.start > 604800.
         || !(0.25..=4.).contains(&request.speed)
+        || request.delay.is_some_and(|v| !(-10.0..=10.0).contains(&v))
         || request.segments.len() > 16
         || request.segments.iter().any(|s| {
             !matches!(s.kind.as_str(), "intro" | "credits" | "recap")
@@ -85,8 +190,7 @@ fn decode(data: &str) -> Option<Movie> {
                 || s.end <= s.start
                 || s.end > 604800.
         })
-        || request.sidecars.len() > 16
-        || request.sidecars.iter().any(|v| !valid_track(v))
+        || !valid_tracks(&request.sidecars)
     {
         return None;
     }
@@ -100,10 +204,17 @@ fn send(viewer: &WebviewWindow, request: &str, event: &str, value: serde_json::V
     ));
 }
 
-pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
+pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url, viewer: &Viewer) {
+    if viewer.lock().unwrap().closed || url.query().is_some_and(|q| q.len() > tools::LIMIT * 3 + 16)
+    {
+        return;
+    }
     let Some((_, data)) = url.query_pairs().find(|(key, _)| key == "data") else {
         return;
     };
+    if url.path() == TOOL {
+        return tools::navigate(app, &data, viewer);
+    }
     if url.path() == CONTROL {
         #[derive(Deserialize, Serialize, Clone)]
         struct Control {
@@ -127,7 +238,7 @@ pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|g| g.request == cmd.request)
+                    .is_some_and(|g| g.owns(viewer, &cmd.request))
             {
                 let _ = app.emit_to("main", "server-video-control", cmd);
             }
@@ -162,7 +273,7 @@ pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|g| g.request == page.request)
+                    .is_some_and(|g| g.owns(viewer, &page.request))
             {
                 let _ = app.emit_to("main", "server-video-queue", page);
             }
@@ -184,7 +295,7 @@ pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_some_and(|g| g.request == reply.request)
+                .is_some_and(|g| g.owns(viewer, &reply.request))
             {
                 let _ = app.emit_to("main", "server-players", reply);
             }
@@ -203,7 +314,7 @@ pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_some_and(|g| g.request == reply.request)
+                .is_some_and(|g| g.owns(viewer, &reply.request))
             {
                 let _ = app.emit_to("main", "server-markers", reply);
             }
@@ -211,11 +322,17 @@ pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
         return;
     }
     if url.path() == STOP {
+        {
+            let mut state = viewer.lock().unwrap();
+            if state.loading.as_ref().is_some_and(|(id, _)| *id == data) {
+                state.loading = None;
+            }
+        }
         if GRANT
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|g| g.request == data)
+            .is_some_and(|g| g.owns(viewer, &data))
         {
             let _ = app.emit_to("main", "server-video-stop", data.as_ref());
         }
@@ -227,51 +344,95 @@ pub(super) fn navigate(app: &AppHandle, home: &Url, url: &Url) {
     let Some(mut movie) = decode(&data) else {
         return;
     };
-    let app = app.clone();
-    let origin = home.join(&format!("/stream/{}/", movie.token)).unwrap();
-    tauri::async_runtime::spawn(async move {
-        let Some(viewer) = app.get_webview_window(LABEL) else {
-            return;
-        };
-        let reject = || send(&viewer, &movie.request, "failed", serde_json::Value::Null);
-        let Ok(port) = crate::stream::ensure_server(0).await else {
-            return reject();
-        };
-        let Ok(client) = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-        else {
-            return reject();
-        };
-        let local = format!(
-            "http://127.0.0.1:{port}/_play/{}/",
-            crate::stream::random_token()
-        );
-        let (closed, _) = tokio::sync::watch::channel(false);
-        let grant = Grant {
-            request: movie.request.clone(),
-            origin,
-            local: local.clone(),
-            files: movie.sidecars.clone(),
-            client,
-            closed,
-        };
-        movie.path = format!("{local}file");
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let mut cancelled = {
+        let mut state = viewer.lock().unwrap();
+        // A duplicate navigation must never be interpreted as a failure of
+        // the active request. That would cause the viewer to release its token.
+        let current = GRANT
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|g| g.owns(viewer, &movie.request));
+        if state.closed
+            || current == Some(true)
+            || state
+                .loading
+                .as_ref()
+                .is_some_and(|(id, _)| id == &movie.request)
         {
-            let mut lock = GRANT.lock().unwrap();
-            if lock.is_some() || crate::player::active() {
-                drop(lock);
-                return reject();
-            }
-            *lock = Some(grant);
+            return;
         }
-        if app.emit_to("main", "server-video", &movie).is_err() {
-            end(&movie.request);
-            reject();
+        if current.is_some() || crate::player::active() {
+            drop(state);
+            return send(&window, &movie.request, "failed", serde_json::Value::Null);
+        }
+        let (tx, rx) = watch::channel(());
+        state.loading = Some((movie.request.clone(), tx));
+        rx
+    };
+    let viewer = viewer.clone();
+    let app = app.clone();
+    let home = home.clone();
+    tauri::async_runtime::spawn(async move {
+        let prepared = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return,
+            result = prepare(&movie, &home, &viewer) => result,
+        };
+        let accepted = {
+            let mut state = viewer.lock().unwrap();
+            if state.closed || cancelled.has_changed().is_err() {
+                return;
+            }
+            state.loading = None;
+            let mut slot = GRANT.lock().unwrap();
+            if let Some(grant) = prepared.filter(|_| slot.is_none() && !crate::player::active()) {
+                movie.path = grant.active.path();
+                *slot = Some(grant);
+                true
+            } else {
+                false
+            }
+        };
+        if !accepted || app.emit_to("main", "server-video", &movie).is_err() {
+            if accepted {
+                end(&movie.request);
+            }
+            send(&window, &movie.request, "failed", serde_json::Value::Null);
         }
     });
+}
+
+fn client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+}
+
+async fn prepare(movie: &Movie, home: &Url, viewer: &Viewer) -> Option<Grant> {
+    let port = crate::stream::ensure_server(0).await.ok()?;
+    let client = client().ok()?;
+    let origin = home.join(&format!("/stream/{}/", movie.token)).ok()?;
+    let vod = if movie.hls {
+        Some(proxy::manifest(&client, &origin).await?)
+    } else {
+        None
+    };
+    Some(Grant {
+        request: movie.request.clone(),
+        viewer: viewer.clone(),
+        home: home.clone(),
+        port,
+        client,
+        active: Source::new(port, origin, movie.sidecars.clone(), vod),
+        tools: movie.tools.then(Tools::default),
+    })
 }
 
 pub(crate) fn video_open() -> bool {
@@ -283,24 +444,86 @@ pub(crate) fn tracks(path: &str) -> Vec<String> {
         .lock()
         .unwrap()
         .as_ref()
-        .filter(|g| path.strip_prefix(&g.local) == Some("file"))
-        .map(|g| g.files.iter().map(|f| format!("{}{f}", g.local)).collect())
+        .and_then(|g| g.sources().find(|s| s.matches(path)).map(Source::tracks))
         .unwrap_or_default()
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum NativeSource {
+    File,
+    Vod,
+}
+
+/// Returns whether the path is an authorized HLS manifest, a direct file or an
+/// ordinary local source. Never treat a discarded capability as a local file.
+pub(crate) fn player_source(
+    path: &str,
+    subtitle: Option<&str>,
+) -> Result<Option<NativeSource>, String> {
+    let slot = GRANT.lock().unwrap();
+    if let Some(grant) = &*slot {
+        let source = grant
+            .sources()
+            .find(|s| s.matches(path))
+            .ok_or("This server video is no longer active.")?;
+        if subtitle.is_some_and(|sub| !source.tracks().iter().any(|s| s == sub)) {
+            return Err("This subtitle does not belong to the current server video.".into());
+        }
+        return Ok(Some(if path.ends_with("/index.m3u8") {
+            NativeSource::Vod
+        } else {
+            NativeSource::File
+        }));
+    }
+    if path.starts_with("http://127.0.0.1:") && path.contains("/_play/") {
+        return Err("This server video is no longer active.".into());
+    }
+    Ok(None)
+}
+
+pub(crate) fn rendered(path: &str) {
+    if let Some(grant) = GRANT.lock().unwrap().as_mut() {
+        grant.activate(path);
+    }
+}
+
+pub(crate) fn playback_path(request: &str) -> Option<String> {
+    GRANT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|g| g.request == request)
+        .map(|g| g.active.path())
+}
+
+pub(crate) fn cast_source(request: &str) -> Option<(Url, watch::Receiver<bool>)> {
+    GRANT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|g| g.request == request)
+        .and_then(|g| g.tools.as_ref()?.cast())
 }
 
 fn end(request: &str) {
     let mut lock = GRANT.lock().unwrap();
     if lock.as_ref().is_some_and(|g| g.request == request) {
-        if let Some(grant) = lock.take() {
-            let _ = grant.closed.send(true);
-        }
+        *lock = None;
     }
 }
 
-pub(super) fn destroyed(app: &AppHandle) {
-    if let Some(grant) = GRANT.lock().unwrap().take() {
-        let _ = grant.closed.send(true);
-        let _ = app.emit_to("main", "server-video-stop", grant.request);
+pub(super) fn destroyed(app: &AppHandle, viewer: &Viewer) {
+    {
+        let mut state = viewer.lock().unwrap();
+        state.closed = true;
+        state.loading = None;
+    }
+    let grant = GRANT
+        .lock()
+        .unwrap()
+        .take_if(|g| Arc::ptr_eq(&g.viewer, viewer));
+    if let Some(grant) = grant {
+        let _ = app.emit_to("main", "server-video-stop", grant.request.clone());
     }
 }
 
@@ -313,11 +536,11 @@ pub(crate) fn server_video_event(
     value: Option<serde_json::Value>,
 ) {
     if window.label() != "main"
-        || !GRANT
+        || GRANT
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|g| g.request == request)
+            .is_none_or(|g| g.request != request)
     {
         return;
     }
@@ -348,112 +571,23 @@ pub(crate) fn server_video_event(
                 crate::background::hide_main(app);
             }
         }
+        "tool" => {
+            if !GRANT
+                .lock()
+                .unwrap()
+                .as_mut()
+                .filter(|g| g.request == request)
+                .and_then(|g| g.tools.as_mut())
+                .is_some_and(|tools| value.as_ref().is_some_and(|v| tools.register(v)))
+            {
+                return;
+            }
+        }
         "state" | "tracks" | "markers" | "players" | "queue" => {}
         _ => return,
     };
     send(&viewer, &request, &event, value.unwrap_or_default());
 }
 
-/// Forward byte ranges only. No redirection, credential forwarding or host supplied by mpv.
-pub(crate) async fn serve(
-    conn: &mut TcpStream,
-    path: &str,
-    head: bool,
-    range: Option<&str>,
-) -> std::io::Result<()> {
-    let asset = GRANT.lock().unwrap().as_ref().and_then(|g| {
-        let (_, prefix) = g.local.split_once("/_play/")?;
-        let file = path.strip_prefix(prefix)?;
-        if file != "file" && !g.files.iter().any(|v| v == file) {
-            return None;
-        }
-        Some((
-            g.client.clone(),
-            g.origin.join(file).ok()?,
-            g.closed.subscribe(),
-        ))
-    });
-    let Some((client, source, mut closed)) = asset else {
-        return conn
-            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
-            .await;
-    };
-    let run = async {
-        let mut request = if head {
-            client.head(source)
-        } else {
-            client.get(source)
-        };
-        if let Some(r) = range.filter(|v| v.len() < 100 && v.starts_with("bytes=")) {
-            request = request.header("Range", r);
-        }
-        let mut res = match request.send().await {
-            Ok(r) if matches!(r.status().as_u16(), 200 | 206 | 416) => r,
-            _ => {
-                return conn
-                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
-                    .await
-            }
-        };
-        let mut headers = format!(
-            "HTTP/1.1 {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
-            res.status()
-        );
-        for key in [
-            "content-length",
-            "content-range",
-            "accept-ranges",
-            "content-type",
-        ] {
-            if let Some(v) = res.headers().get(key).and_then(|s| s.to_str().ok()) {
-                headers += &format!("{key}: {v}\r\n");
-            }
-        }
-        headers += "\r\n";
-        conn.write_all(headers.as_bytes()).await?;
-        if !head {
-            while let Some(bytes) = res.chunk().await.map_err(std::io::Error::other)? {
-                conn.write_all(&bytes).await?;
-            }
-        }
-        Ok(())
-    };
-    tokio::select! {result=run=>result,_=closed.changed()=>Ok(())}
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_handoff_allows_only_a_token_and_known_text_tracks() {
-        let mut data = serde_json::json!({"token":"f".repeat(40),"request":"4".repeat(32),"title":"Example","subtitle":null,
-            "start":3.5,"speed":1,"aid":1,"sid":0,"next":null,"skip":true,"segments":[],"sidecars":["sub-1.srt"],"path":"file:///etc/passwd"});
-        let movie = decode(&data.to_string()).unwrap();
-        assert_eq!(movie.path, "");
-        assert!(serde_json::to_value(movie).unwrap().get("token").is_none());
-        let style = serde_json::json!({"size":"large","background":"solid"});
-        data["subStyle"] = style.clone();
-        data["subStyle"]["font"] = serde_json::json!("/private/font");
-        let movie = decode(&data.to_string()).unwrap();
-        assert_eq!(serde_json::to_value(movie).unwrap()["subStyle"], style);
-        for field in ["size", "background"] {
-            data["subStyle"] = style.clone();
-            data["subStyle"][field] = serde_json::json!("invalid");
-            assert!(decode(&data.to_string()).is_none());
-        }
-        data["subStyle"] = style;
-        for name in [
-            "../../host",
-            "sub-1.exe",
-            "sub-0.srt?a",
-            "https://site",
-            "sub-.ass",
-        ] {
-            data["sidecars"] = serde_json::json!([name]);
-            assert!(decode(&data.to_string()).is_none());
-        }
-        data["sidecars"] = serde_json::json!([]);
-        data["token"] = serde_json::json!("../".repeat(12));
-        assert!(decode(&data.to_string()).is_none());
-    }
-}
+mod tests;

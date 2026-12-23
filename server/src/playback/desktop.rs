@@ -164,6 +164,7 @@ pub fn video_plan(input: &Value) -> Result {
     Ok(
         json!({"options":options, "quality":s.quality,"choices":s.choices,"default":s.default,"native":s.native,
         "method":p.method(download),"reason":s.reason,"videoFormat":s.video_format,"estimate":estimate,
+        "nextId":crate::episodes::initial(&input["current"]),
         "aid":p.audio["id"],"sid":id(&p.sub["id"]),"subStyle":tracks.style,
         "audioTracks":tracks.audio_tracks(),"subTracks":tracks.sub_tracks(false,"").0,
         "audioDelay":p.audio_delay,"subDelay":p.sub_delay,"renderedSpeed":p.speed}),

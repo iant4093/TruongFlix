@@ -149,7 +149,14 @@ fn audio_filters(plan: &Plan, lead: f64, start: f64, duration: f64) -> Vec<Strin
     sound
 }
 
-fn command(source: &Value, dir: &Path, plan: &Plan, start: f64, duration: f64) -> Result<Command> {
+fn command(
+    source: &Value,
+    dir: &Path,
+    plan: &Plan,
+    start: f64,
+    duration: f64,
+    vod: bool,
+) -> Result<Command> {
     let bitmap = matches!(
         text(&plan.sub["codec"]),
         "dvd_subtitle" | "hdmv_pgs_subtitle" | "dvb_subtitle" | "xsub"
@@ -291,7 +298,7 @@ fn command(source: &Value, dir: &Path, plan: &Plan, start: f64, duration: f64) -
             .arg("-bufsize")
             .arg(format!("{}k", 2 * peak));
     }
-    if plan.no_b_frames || plan.speed != 1. {
+    if vod || plan.no_b_frames || plan.speed != 1. {
         cmd.args(["-bf", "0"]);
     }
     if plan.speed != 1. {
@@ -303,6 +310,10 @@ fn command(source: &Value, dir: &Path, plan: &Plan, start: f64, duration: f64) -
     }
     cmd.args(AAC);
     if plan.format == Format::Hls {
+        if vod {
+            // Keep MPEG-TS timestamps on the same clock after a random seek.
+            cmd.arg("-output_ts_offset").arg(start.to_string());
+        }
         cmd.args(["-force_key_frames", "expr:gte(t,n_forced*4)"])
             .args(HLS);
     } else {
@@ -492,10 +503,11 @@ impl Encoder {
         plan: &Plan,
         start: f64,
         duration: f64,
+        vod: bool,
         check: impl Fn() -> Result<()>,
     ) -> Result<f64> {
         check()?;
-        let mut args = command(source, self.dir(), plan, start, duration)?;
+        let mut args = command(source, self.dir(), plan, start, duration, vod)?;
         check()?;
         let output = {
             let mut job = self.job.lock();

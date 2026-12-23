@@ -1,9 +1,10 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { SleepTimer } from '../types/media';
 
 /** Keep elapsed time across episodes, stream restarts and background timer throttling. */
-export function useVideoSleep(video: RefObject<HTMLVideoElement | null>, target: string, guest: boolean) {
-  const [timer, set] = useState<SleepTimer | null>(null);
+export function useVideoSleep(video: RefObject<HTMLVideoElement | null>, target: string, guest: boolean, initial?: SleepTimer | null) {
+  const [timer, set] = useState<SleepTimer | null>(initial ?? null);
+  const previous = useRef(target);
   const [expired, setExpired] = useState(false);
   function pick(choice: number | 'episode' | null) {
     setExpired(false);
@@ -16,6 +17,8 @@ export function useVideoSleep(video: RefObject<HTMLVideoElement | null>, target:
     );
   }
   useEffect(() => {
+    if (previous.current === target) return;
+    previous.current = target;
     setExpired(false);
     set((t) => (t?.mode === 'episode' ? null : t));
   }, [target]);
@@ -41,6 +44,7 @@ export function useVideoSleep(video: RefObject<HTMLVideoElement | null>, target:
         }
       }
     };
+    tick();
     const handle = window.setInterval(tick, 500);
     document.addEventListener('visibilitychange', tick);
     return () => {

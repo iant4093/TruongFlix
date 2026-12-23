@@ -132,6 +132,89 @@ describe('the page over the video at playback start', () => {
     expect(logWatchTime).not.toHaveBeenCalled();
   });
 
+  it.each(['minutes','episode','expired'])('restores native mini playback with its original %s timer and subtitle delay', async mode => {
+    vi.mocked(invoke).mockImplementation(async command => command === 'player_status' ? { available:true } : undefined);
+    useLibraryStore.setState({ activeProfile: { id: 9, role: 'admin', maturity: 'all' } as never });
+    const sleep = mode === 'episode' ? { mode } : {
+      mode: 'minutes', minutes: 15, endsAt: Date.now() + (mode === 'expired' ? -1000 : 70000),
+    };
+    const payload = {
+      request: 'd'.repeat(32), path:'http://127.0.0.1:50000/_play/secret/file', title:'Server title',
+      start: 67, speed: 1.5, aid: 2, sid: 1, sidecars: [], segments: [], skip: false,
+      paused: mode !== 'expired', delay: 0.7, sleep,
+    };
+    await handlers.get('server-video')!({ payload });
+    expect(invoke).toHaveBeenCalledWith('player_open', expect.objectContaining({
+      startTime: 67,
+      options: expect.arrayContaining([['pause', 'yes'], ['sub-delay', '0.7'], ['speed', '1.5']]),
+    }));
+    expect(useLibraryStore.getState().sleepTimer).toEqual(mode === 'expired' ? null : sleep);
+    expect(useLibraryStore.getState().playerPrompt).toBe(mode === 'expired' ? 'sleep-ended' : null);
+    await closeBuiltin();
+  });
+
+  it.each(['ready','failed','foreign','invalid style'])('stages a connected stream until the first frame and recovers from %s playback', async (outcome) => {
+    const { changeServerStream } = await import('../src/services/serverStreams');
+    const { desktopTarget, serverVideo } = await import('../src/services/serverVideo');
+    const movie = {
+      request:'a'.repeat(32), path:'http://127.0.0.1:49152/_play/'+'1'.repeat(40)+'/file',
+      title:'On the server', start:43.5, sid:2, aid:2, speed:1.25, skip:false, segments:[],
+      tools:true, sidecars:['sub-2.vtt'], mediaId:42, renderedDelay: -1,
+      subStyle: { size:'medium', background:'shadow' } as const,
+    };
+    const path = 'http://127.0.0.1:49152/_play/'+'2'.repeat(40)+'/index.m3u8';
+    const quality = {res:'720',level:'medium'} as const;
+    const subStyle = { size:'large', background:'solid' } as const;
+    const details = {mode:'hls', quality, subStyle:outcome === 'invalid style' ? { size:'large', background:'bogus' } : subStyle,
+      qualities:[{res:'original',label:'Original'},{res:'720',label:'720p'}],
+      chapters:[{title:'Intro',time:0}], preferredLevel:'high', audioTracks:[], subTracks:[], aid:2, sid:2, sidecars:[]};
+    const events: string[] = [];
+    const frames = () => state({time:43.5,duration:7200,sub_delay:0.75,speed:1.25,loaded:true,paused:true,rendered:true,
+      load_id:useLibraryStore.getState().playerSession?.loadId});
+    let staged: string | undefined;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      const {event,value,filePath} = args as {event?:string; value?:{id:string;operation:string;input?:{id:string}};filePath?:string} ?? {};
+      if (cmd === 'server_video_event' && event === 'tool' && value) {
+        const { operation, id, input } = value;
+        events.push(operation);
+        if (operation === 'stream') {
+          expect(input).toMatchObject({ subDelay: 0.75, subStyle });
+          staged=id;
+        }
+        if (operation === 'commit' || operation === 'discard') expect(input?.id).toBe(staged);
+        const reply = handlers.get('server-tool')!;
+        reply({payload:{request:'old', id,result:details,path}});
+        reply({payload:{request:movie.request, id, result:details, path:outcome==='foreign'?'file:///private/movie':path}});
+      } else if (cmd === 'player_open' && filePath === path) {
+        expect(events).toEqual(['stream']);
+        const frame=frames();
+        handlers.get('player-state')!({payload:{...frame,rendered:false}});
+        expect(events).toEqual(['stream']);
+        if (outcome === 'failed') handlers.get('player-error')!({payload:{load_id:frame.load_id,message:'No frames'}});
+        else handlers.get('player-state')!({payload:frame});
+      }
+    });
+    await playBuiltin(desktopTarget(movie));
+    handlers.get('player-state')!({payload:frames()});
+    await changeServerStream(movie, { quality, subStyle });
+    await flush();
+    const active = serverVideo(useLibraryStore.getState().playerSession);
+    expect(active?.path).toBe(outcome==='ready'?path:movie.path);
+    expect(active?.subStyle).toEqual(outcome === 'ready' ? subStyle : movie.subStyle);
+    expect(active?.changing).toBe(false);
+    expect(events).toEqual(['stream',outcome==='ready'?'commit':'discard']);
+    if (outcome === 'ready') expect(active?.renderedDelay).toBe(0.75);
+    if (outcome !== 'foreign' && outcome !== 'invalid style') {
+      const opened = vi.mocked(invoke).mock.calls.filter(([c])=>c==='player_open').at(1)?.[1] as { options:string[][] };
+      expect(opened).toMatchObject({filePath:path,startTime:43.5,subtitlePath:null,
+        options:expect.arrayContaining([['pause','yes'],['speed','1.25']])});
+      expect(opened.options.find(([k])=>k==='sid'||k==='aid')).toBeUndefined();
+    } else {
+      expect(vi.mocked(invoke).mock.calls.filter(([c])=>c==='player_open')).toHaveLength(1);
+    }
+    await closeBuiltin();
+  });
+
   it('stays opaque until the video’s first frame is on screen', async () => {
     await playBuiltin(target);
     expect(invoke).toHaveBeenCalledWith('player_open', expect.anything());

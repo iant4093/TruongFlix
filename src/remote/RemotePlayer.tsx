@@ -2,6 +2,9 @@ import { chooseLanguage, playbackSpeeds as SPEEDS } from '../lib/profileSync';
 import SkipMarkers from '../components/player/SkipMarkers';
 import { useCountdown } from '../components/player/SleepOptions';
 import { useVideoSleep } from './useVideoSleep';
+import { miniOptions, miniTarget } from './desktopMini';
+import SubtitleAppearance from '../components/player/SubtitleAppearance';
+import { defaultAppearance, sameAppearance, subtitleAppearance } from '../lib/subtitleAppearance';
 import { editChoices, currentChoices, useProfileChoices } from '../lib/profileStore';
 import {QueueContents} from '../components/library/Queue';
 import { chapterAt, ChapterList, isSettingsPanel, MenuHeading, PlayerMenuButtons, playerMenuActions, PlayerSettings, usePlayerMenus } from '../components/player/PlayerMenus';
@@ -40,7 +43,8 @@ import { formatClock } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { isPlayerShortcut, playerControlTitles, stepSpeed } from '../components/player/shortcuts';
 import { useIntroPrompt } from '../components/player/useIntroPrompt';
-import { AUDIO_KBPS, BITRATES, QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
+import StreamQuality from '../components/player/StreamQuality';
+import { AUDIO_KBPS, BITRATES, resLabel, type Quality } from '../lib/quality';
 import { nativeTv, vegaTv, NATIVE_PAUSE } from './nativeTv';
 import { savedQuality, saveQuality, deviceQuality, setDeviceQuality } from './qualityPref';
 import PlaybackTiming, {deviceTiming, rememberTiming} from './PlaybackTiming';
@@ -68,21 +72,7 @@ function bufferedAt(ranges: TimeRanges, time: number) {
   return false;
 }
 
-const DEFAULT_SUB_STYLE: RemoteSubStyle = { size: 'medium', background: 'shadow' };
-
 const REPORT_MS = 10_000;
-const SUB_SIZES: { id: RemoteSubStyle['size']; label: string }[] = [
-  { id: 'small', label: 'S' },
-  { id: 'medium', label: 'M' },
-  { id: 'large', label: 'L' },
-  { id: 'xlarge', label: 'XL' },
-];
-const SUB_BACKGROUNDS: { id: RemoteSubStyle['background']; label: string }[] = [
-  { id: 'none', label: 'None' },
-  { id: 'shadow', label: 'Shadow' },
-  { id: 'translucent', label: 'Dim' },
-  { id: 'solid', label: 'Solid' },
-];
 
 /** Prefer Apple's native CoreMedia HLS on iOS / iPadOS / macOS Safari (full VOD scrub bar, AirPlay, PiP). */
 const PREFER_NATIVE_HLS =
@@ -130,12 +120,17 @@ export default function RemotePlayer({
   target: RemotePlayable;
   onExit: () => void;
   onRecommendation?: (key:string) => void;
-  onPlay: (t: RemotePlayable) => void;
+  onPlay: (t: RemotePlayable, inRoom?: boolean) => void;
   /** Plays this saved copy instead of streaming from the PC. */
   offline?: OfflineItem;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const miniStart = miniOptions(target);
+  const [guest,setGuest] = useState(false);
+  const sleep = useVideoSleep(video, target.type + '-' + target.id, guest, miniStart?.sleep);
+  const asleep = useRef(false);
+  asleep.current = sleep.expired || (sleep.timer?.mode === 'minutes' && sleep.timer.endsAt <= Date.now());
   const hls = useRef<Hls | null>(null);
   const streamToken = useRef<string | null>(null);
   const pendingSeek = useRef<number | null>(null);
@@ -159,6 +154,7 @@ export default function RemotePlayer({
     })
   },[who.id,offline,target.type,target.id,target.alternate]);
   const [stream, setStream] = useState<RemoteStream | null>(null);
+  const [styleError, setStyleError] = useState('');
   /** Where playback last was (seconds into the title), for saving after the video element is gone. */
   const lastPos = useRef<number | null>(null);
   const positionChangedAt = useRef<number | null>(null);
@@ -320,7 +316,7 @@ export default function RemotePlayer({
         if (hls.current !== h) return;
         manifestReady = true;
         el.playbackRate = speedRef.current;
-        if (paused) return;
+        if (paused || asleep.current) return;
         void el.play().catch(reason => {
           if (hls.current !== h) return;
           setPaused(true);
@@ -351,7 +347,7 @@ export default function RemotePlayer({
     pendingSeek.current = startAt > 0.1 ? startAt : null;
     el.src = isHls && startAt > 0.1 ? `${url}#t=${startAt}` : url;
     el.playbackRate = speedRef.current;
-    if (paused) { el.preload = 'auto'; return; }
+    if (paused || asleep.current) { el.preload = 'auto'; return; }
     void el.play().catch((reason) => {
       if (attached.current !== seq) return;
       if (reason?.name === 'NotSupportedError') playbackFailed(true);
@@ -363,7 +359,7 @@ export default function RemotePlayer({
   }, [playbackFailed]);
 
   const loadStream = useCallback(
-    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle>; prevToken?: string; paused?: boolean; hlsRetry?: boolean } = {}) => {
+    async (opts: { start?: number; aid?: number; sid?: number; subStyle?: RemoteSubStyle; verifyStyle?: boolean; prevToken?: string; paused?: boolean; hlsRetry?: boolean } = {}) => {
       const seq = ++loadSeq.current;
       cancelPreparation();
       loadBusy.current = seq;
@@ -404,7 +400,8 @@ export default function RemotePlayer({
               id: target.id,
               start: opts.start,
               aid: opts.aid,
-              sid: opts.sid,
+              // A new probe may assign a downloaded caption a different sid.
+              sid: subtitleId.current == null ? opts.sid : undefined,
               subtitleId: subtitleId.current,
               subStyle: opts.subStyle,
               prevToken: opts.prevToken,
@@ -417,9 +414,15 @@ export default function RemotePlayer({
             void api('/stop', { body: { token: s.token } }).catch(() => {});
             return null;
           }
-          if (!choiceRef.current && s.speed && SPEEDS.includes(s.speed)) {
-            speedRef.current = s.speed;
-            setSpeed(s.speed);
+          if (opts.verifyStyle && opts.subStyle && (!s.sid || !sameAppearance(s.subStyle, opts.subStyle))) {
+            void api('/stop', { body: { token: s.token } }).catch(() => {});
+            throw Error('The server could not apply the subtitle appearance.');
+          }
+          s.subStyle = subtitleAppearance(s.subStyle) ?? defaultAppearance;
+          const initialSpeed = miniStart?.speed ?? s.speed;
+          if (!choiceRef.current && initialSpeed && SPEEDS.includes(initialSpeed)) {
+            speedRef.current = initialSpeed;
+            setSpeed(initialSpeed);
           }
           streamToken.current = s.token;
           reopenedHls.current = !!opts.hlsRetry;
@@ -524,7 +527,7 @@ export default function RemotePlayer({
       chapters: offline.chapters,
       segments: offline.segments,
       stinger: offline.stinger,
-      subStyle: DEFAULT_SUB_STYLE,
+      subStyle: defaultAppearance,
       quality: offline.quality ?? { res: 'original', level: 'high' },
       qualities: [],
     };
@@ -589,10 +592,12 @@ export default function RemotePlayer({
     leaving.current = false;
     currentSource.current = null;
     choiceRef.current = null;
-    subtitleId.current = undefined;
+    subtitleId.current = miniStart?.subtitleId;
+    setStyleError('');
     hidePeek();
     timing.current = deviceTiming();
-    qualityRef.current = deviceQuality(who.id) ?? savedQuality();
+    if (miniStart?.subDelay != null) timing.current.subDelay = miniStart.subDelay;
+    qualityRef.current = miniStart?.quality ?? deviceQuality(who.id) ?? savedQuality();
     forceConversion.current = initialConversion;
     setDismissedSeg(null);
     setCreditsDismissed(false);
@@ -605,7 +610,10 @@ export default function RemotePlayer({
     watched.current = { last: 0, total: 0, acknowledged: 0 };
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
-    void loadStream({ start: target.resume >= 0 ? target.resume : undefined, prevToken: prev, paused: initialPause });
+    void loadStream({
+      start: target.resume >= 0 ? target.resume : undefined, prevToken: prev, paused: miniStart?.paused ?? initialPause,
+      aid: miniStart?.aid ?? undefined, sid: miniStart?.sid, subStyle: miniStart?.subStyle,
+    });
     return () => {
       loadSeq.current++;
     };
@@ -841,6 +849,7 @@ export default function RemotePlayer({
     const start = switchPosition();
     const prevToken = stream.token;
     streamToken.current = null;
+    timing.current.subDelay = 0;
     subtitleId.current = id;
     const scope = stream.trackScope;
     if (scope) editChoices(chooseLanguage(scope, currentChoices().languages?.[scope], 'sub', language));
@@ -848,19 +857,41 @@ export default function RemotePlayer({
     void loadStream({ start, prevToken, aid: stream.aid ?? undefined, subStyle: stream.subStyle, paused: video.current?.paused });
   };
 
-  const changeTracks = async (next: { aid?: number; sid?: number; subStyle?: Partial<RemoteSubStyle> }) => {
+  const changeAppearance = async (subStyle: RemoteSubStyle) => {
+    const before = choiceRef.current;
+    if (!before || !stream || offline || loadBusy.current) return;
+    setStyleError('');
+    if (!before.sid) {
+      choiceRef.current = { ...before, subStyle };
+      setStream({ ...stream, subStyle });
+    } else {
+      const play = { start: switchPosition(), aid: before.aid ?? undefined, sid: before.sid,
+        prevToken: stream.token, paused: video.current?.paused && !loading };
+      const attempt = loadSeq.current + 1;
+      const result = await loadStream({ ...play, subStyle, verifyStyle: true });
+      if (!mounted.current || leaving.current || loadSeq.current !== attempt) return;
+      if (!result) {
+        setStyleError('Could not change subtitle appearance. Restoring your previous choice.');
+        await loadStream({ ...play, subStyle: before.subStyle });
+        return;
+      }
+    }
+    editChoices({ subStyle });
+  };
+
+  const changeTracks = async (next: { aid?: number; sid?: number }) => {
     const baseChoice = choiceRef.current ?? (stream ? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle } : null);
     if (!stream || !baseChoice) return;
     const aid = next.aid !== undefined ? next.aid : baseChoice.aid;
     const sid = next.sid !== undefined ? next.sid : baseChoice.sid;
+    if (next.sid != null && (!sid || sid !== baseChoice.sid)) subtitleId.current = undefined;
     if (sid !== baseChoice.sid) timing.current.subDelay = 0;
-    const subStyle: RemoteSubStyle = { ...baseChoice.subStyle, ...next.subStyle };
+    const subStyle = baseChoice.subStyle;
     const scope = stream.trackScope;
     if (scope && next.aid !== undefined)
       editChoices(chooseLanguage(scope, currentChoices().languages?.[scope], 'audio', stream.audioTracks.find(t=>t.id===aid)?.lang));
     if (scope && next.sid !== undefined)
       editChoices(chooseLanguage(scope, currentChoices().languages?.[scope], 'sub', sid === 0 ? 'off' : stream.subTracks.find(t=>t.id===sid)?.lang));
-    if (next.subStyle) editChoices({ subStyle });
     choiceRef.current = { aid, sid, subStyle };
     setStream((prev) =>
       prev
@@ -969,7 +1000,6 @@ export default function RemotePlayer({
     else if (el.webkitSetPresentationMode) el.webkitSetPresentationMode(el.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
   };
 
-  const [guest,setGuest] = useState(false);
   const [room, setRoom] = useState(false);
   const privatePlayback = !!offline || room || !!target.alternate || !!target.extra;
   useScreenPlayer(who.profile.players ? {
@@ -999,7 +1029,6 @@ export default function RemotePlayer({
       else if (cmd.action === 'stop') exitRef.current();
     },
   } : undefined);
-  const sleep = useVideoSleep(video, target.type + '-' + target.id, guest);
   const remaining = useCountdown(sleep.timer?.mode === 'minutes' ? sleep.timer.endsAt : null);
   const skipIntro = useProfileChoices(s => s.choices.skipIntro) ?? stream?.skipIntro ?? false;
   const skipped = useRef('');
@@ -1029,9 +1058,11 @@ export default function RemotePlayer({
   const playNext = useCallback((automatic = false) => {
     if (!stream?.next || leaving.current) return;
     handoff.current = retire(true);
-    onPlay({...stream.next, ...(automatic ? {streak:(target.streak ?? 0)+1} : {}),
-      ...(target.sourceQuality ? {sourceQuality:target.sourceQuality} : {})});
-  }, [onPlay, retire, stream?.next, target.streak, target.sourceQuality]);
+    const next = {...stream.next, ...(automatic ? {streak:(target.streak ?? 0)+1} : {}),
+      ...(target.sourceQuality ? {sourceQuality:target.sourceQuality} : {})};
+    if (room) onPlay(next, true);
+    else onPlay(next);
+  }, [onPlay, retire, room, stream?.next, target.streak, target.sourceQuality]);
 
   const playNextRef = useRef(playNext);
   playNextRef.current = playNext;
@@ -1182,8 +1213,12 @@ export default function RemotePlayer({
   const expandPlayer = () => {
     if (!expand || leaving.current) return;
     const resume = switchPosition();
+    const next = miniTarget({ ...target, resume, queue: queueRef.current }, {
+      paused: asleep.current || (stream ? video.current?.paused ?? paused : initialPause),
+      sleep: sleep.timer, subDelay: timing.current.subDelay, speed: speedRef.current,
+    }, miniStart ?? stream, subtitleId.current);
     void retire();
-    expand({...target,resume});
+    expand(next);
   };
   const transport = { paused, toggle, seekBy: (seconds: number) => seekTo(absolute + seconds) };
   const mini = { expand: expandPlayer, stop: exit, next: stream?.next ? () => playNext() : undefined };
@@ -1503,38 +1538,10 @@ export default function RemotePlayer({
                   void changeTracks({});
                 }} />}
               {!offline && !menu.closing && <SubtitleSearch key={stream.token} viewer={base} stream={stream} select={activateDownloadedSubtitle} />}
-              {stream.subTracks.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3 text-xs">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-nf-muted">Size</span>
-                    {SUB_SIZES.map((sz) => (
-                      <button
-                        key={sz.id}
-                        onClick={() => void changeTracks({ subStyle: { size: sz.id } })}
-                        className={`rounded px-2 py-1 font-medium ${
-                          stream.subStyle.size === sz.id ? 'bg-white text-black' : 'bg-white/10 text-nf-secondary hover:text-white'
-                        }`}
-                      >
-                        {sz.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-nf-muted">Window</span>
-                    {SUB_BACKGROUNDS.map((bg) => (
-                      <button
-                        key={bg.id}
-                        onClick={() => void changeTracks({ subStyle: { background: bg.id } })}
-                        className={`rounded px-2 py-1 font-medium ${
-                          stream.subStyle.background === bg.id ? 'bg-white text-black' : 'bg-white/10 text-nf-secondary hover:text-white'
-                        }`}
-                      >
-                        {bg.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {!offline && stream.subTracks.length > 0 && <>
+                <SubtitleAppearance value={stream.subStyle} change={changeAppearance} busy={!!loadBusy.current} />
+                {styleError && <p role="status" className="text-xs text-nf-secondary">{styleError}</p>}
+              </>}
             </div>
           )}
 
@@ -1602,7 +1609,7 @@ export default function RemotePlayer({
               el.pause();
               return () => { if (!leaving.current && el === video.current) void el.play().catch(() => {}); };
             }} />}
-          {!offline && <WatchTogether initiallyOpen={initialParty} onRoom={setRoom} onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={(t) => seekTo(t, true)} reportSeek={reportSeek} onSwitch={onPlay} />}
+          {!offline && <WatchTogether initiallyOpen={initialParty} onRoom={setRoom} onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={(t) => seekTo(t, true)} reportSeek={reportSeek} onSwitch={t => onPlay(t, true)} />}
         </div>
 
         <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-10 max-[539px]:px-3 ${chromePointer}`}>
@@ -1735,60 +1742,6 @@ export default function RemotePlayer({
         </div>
       </div>
       </>}
-    </div>
-  );
-}
-
-function StreamQuality({ stream, deviceOnly, onDeviceOnly, preferredLevel, onPick }: {
-  stream: RemoteStream;
-  deviceOnly: boolean;
-  onDeviceOnly: (on: boolean) => void;
-  preferredLevel: Quality['level'];
-  onPick: (choice: Quality) => void;
-}) {
-  return (
-    <div className="space-y-1">
-      <button type="button" role="switch" aria-checked={deviceOnly}
-        className="flex w-full items-center justify-between gap-3 rounded px-3 py-2 text-sm hover:bg-white/10"
-        onClick={() => onDeviceOnly(!deviceOnly)}>
-        <span>Quality for this device only</span><span className="text-nf-secondary">{deviceOnly ? 'On' : 'Off'}</span>
-      </button>
-      {stream.qualities.map((o) => {
-        const active = stream.quality.res === o.res;
-        const detail =
-          o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : stream.remux === 'copy' ? 'Original video and audio' :
-            stream.remux === 'audio' ? 'Original video with AAC audio' : 'Converted on the server at full resolution') : null;
-        return (
-          <div key={o.res} className={`flex items-center gap-2 rounded px-2.5 py-1.5 ${active ? 'bg-white/15' : ''}`}>
-            <button type="button" aria-pressed={active} data-nav-autofocus={active ? '' : undefined}
-              onClick={() => onPick({ res: o.res, level: active ? stream.quality.level : preferredLevel })}
-              className={`flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-sm ${active ? 'font-semibold text-white' : 'text-nf-secondary hover:text-white'}`}
-            >
-              <Check className={`h-4 w-4 shrink-0 ${active ? 'opacity-100' : 'opacity-0'}`} />
-              <div className="min-w-0">
-                <div>{o.label}</div>
-                {detail && <div className="truncate text-[11px] font-normal text-nf-muted">{detail}</div>}
-              </div>
-            </button>
-            {o.res !== 'original' && (
-              <div className="flex shrink-0 gap-1" role="group" aria-label={`${o.label} bitrate`}>
-                {QUALITY_LEVELS.map((level) => (
-                  <button
-                    key={level}
-                    onClick={() => onPick({ res: o.res, level })}
-                    aria-pressed={active && stream.quality.level === level}
-                    className={`rounded px-2 py-1 text-xs font-medium ${
-                      active && stream.quality.level === level ? 'bg-white text-black' : 'bg-white/10 text-nf-secondary hover:text-white'
-                    }`}
-                  >
-                    {levelLabel(level)}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
     </div>
   );
 }

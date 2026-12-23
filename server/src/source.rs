@@ -34,9 +34,26 @@ pub struct Source {
 #[derive(Default)]
 struct Imports {
     entries: HashMap<String, Value>,
+    viewed: HashMap<(i64, String), Viewed>,
     locks: HashSet<String>,
     active: HashMap<String, Arc<Transfer>>,
     reserved: u64,
+}
+
+// Match desktop's viewing session: one recent series per profile and signed-in
+// device. A newly downloaded copy at the same archive key is a different file.
+#[derive(Default)]
+struct Viewed {
+    series: String,
+    files: HashMap<String, String>,
+    last: i64,
+}
+
+impl Imports {
+    fn expire_viewers(&mut self) {
+        let cutoff = now() - 4 * HOUR;
+        self.viewed.retain(|_, v| v.last >= cutoff);
+    }
 }
 
 #[derive(Clone)]
@@ -270,7 +287,7 @@ pub fn init(h: &Host) -> Result<()> {
 }
 
 pub fn enabled(h: &Host) -> bool {
-    h.source.archive.get().is_some()
+    h.settings().downloads && h.source.archive.get().is_some()
 }
 
 pub fn permitted(p: &Value) -> bool {
@@ -293,7 +310,7 @@ pub fn allowed(p: &Value, kind: &str) -> bool {
 
 pub fn authorize(h: &Host, p: &Value, kind: &str, approved: bool) -> Result<()> {
     require(enabled(h), 409, "No source is configured on this server.")?;
-    let grant = approved && h.options["approvals"] == true && permitted(p);
+    let grant = approved && h.settings().approvals && permitted(p);
     require(
         h.profile(id(&p["id"])).as_ref() == Some(p) && (grant || allowed(p, kind)),
         403,
@@ -302,7 +319,11 @@ pub fn authorize(h: &Host, p: &Value, kind: &str, approved: bool) -> Result<()> 
 }
 
 pub fn revoke(h: &Host, session: Option<&str>, profile: Option<i64>) {
-    for job in h.source.state.lock().active.values() {
+    let mut state = h.source.state.lock();
+    state
+        .viewed
+        .retain(|(p, s), _| profile != Some(*p) && session != Some(s.as_str()));
+    for job in state.active.values() {
         if job.matches(session, profile) {
             job.cancel();
         }
@@ -321,7 +342,91 @@ pub fn stored(h: &Host, key: &str) -> bool {
     h.source.state.lock().entries.contains_key(key)
 }
 
-pub fn touch(h: &Host, f: &Value, keep: bool) {
+pub(crate) fn remember_episode(c: &Context, f: &Value, title: &Value) -> bool {
+    let mut state = c.h.source.state.lock();
+    state.expire_viewers();
+    let Imports {
+        entries, viewed, ..
+    } = &mut *state;
+    let recent = viewed.entry((c.profile(), c.session.clone())).or_default();
+    let series = library::identity(&title["item"]);
+    if recent.series != series {
+        recent.series = series;
+        recent.files.clear();
+    }
+    recent.last = now();
+    if let (Some(key), Some(fp)) = (f["importKey"].as_str(), f["fingerprint"].as_str()) {
+        recent.files.insert(key.into(), fp.into());
+    }
+    recent.files.retain(|key, fp| {
+        entries.get(key).is_some_and(|entry| {
+            entry["expires"].is_i64() && entry["fingerprint"].as_str() == Some(fp.as_str())
+        })
+    });
+    !recent.files.is_empty()
+}
+
+pub(crate) fn keep_episodes(c: &Context, title: &Value) -> Result<()> {
+    const EMPTY: &str = "No recent streams to keep.";
+    let mut state = c.h.source.state.lock();
+    state.expire_viewers();
+    let key = (c.profile(), c.session.clone());
+    let recent = state
+        .viewed
+        .get(&key)
+        .filter(|v| v.series == library::identity(&title["item"]))
+        .ok_or_else(|| Error::new(409, EMPTY))?;
+    let files: Vec<_> = catalog::list(&title["files"])
+        .iter()
+        .filter(|f| {
+            f["type"] == "episode"
+                && f["expires"].is_i64()
+                && recent
+                    .files
+                    .get(catalog::text(&f["importKey"]))
+                    .is_some_and(|fp| f["fingerprint"] == *fp)
+        })
+        .collect();
+    require(!files.is_empty(), 409, EMPTY)?;
+    persist(&c.h, &mut state, &[], files)?;
+    state.viewed.remove(&key);
+    Ok(())
+}
+
+fn set_expiry(db: &rusqlite::Connection, entry: &Value, expires: Value) -> Result<()> {
+    let key = catalog::text(&entry["importKey"]);
+    let mut record = Store::read_at(db, "imports", 0, key)?;
+    require(
+        record["key"] == key
+            && record["file"]["id"] == entry["id"]
+            && record["file"]["fingerprint"] == entry["fingerprint"]
+            && record["file"]["expires"] == entry["expires"]
+            && Path::new(catalog::text(&entry["full"]))
+                .file_name()
+                .and_then(|s| s.to_str())
+                == record["name"].as_str(),
+        409,
+        CHANGED,
+    )?;
+    record["file"]["expires"] = expires;
+    save_record(db, &record)
+}
+
+fn save_record(db: &rusqlite::Connection, record: &Value) -> Result<()> {
+    let key = catalog::text(&record["key"]);
+    Store::put_at(db, "imports", 0, key, record)?;
+    let saved = Store::read_at(db, "imports", 0, key)?;
+    require(
+        saved["name"] == record["name"]
+            && saved["file"]["fingerprint"] == record["file"]["fingerprint"]
+            && saved["file"].get("expires") == record["file"].get("expires"),
+        500,
+        "Could not save this download.",
+    )
+}
+
+// An ordinary read may extend the cache lifetime, but never makes it permanent.
+pub fn touch(h: &Host, f: &Value) {
     let Some(key) = f["importKey"].as_str() else {
         return;
     };
@@ -332,20 +437,14 @@ pub fn touch(h: &Host, f: &Value, keep: bool) {
     let Some(expiry) = entry["expires"].as_i64() else {
         return;
     };
-    if entry["fingerprint"] != f["fingerprint"] || (!keep && expiry > now() + 42 * HOUR) {
+    if entry["fingerprint"] != f["fingerprint"] || expiry > now() + 42 * HOUR {
         return;
     }
-    let mut record = h.db.read("imports", 0, key);
-    if record["file"]["fingerprint"] != entry["fingerprint"] {
-        return;
-    }
-    let expires = if keep {
-        Value::Null
-    } else {
-        json!(now() + 48 * HOUR)
-    };
-    record["file"]["expires"] = expires.clone();
-    if h.db.put("imports", 0, key, &record).is_ok() {
+    let expires = json!(now() + 48 * HOUR);
+    if h.db
+        .transaction(|db| set_expiry(db, entry, expires.clone()))
+        .is_ok()
+    {
         entry["expires"] = expires;
         h.index
             .files
@@ -354,16 +453,73 @@ pub fn touch(h: &Host, f: &Value, keep: bool) {
     }
 }
 
+// Commit a season's new copies and any existing temporary copies together.
+// Neither the in-memory index nor cleanup may see a partially saved selection.
+fn persist<'a>(
+    h: &Host,
+    state: &mut Imports,
+    records: &[Value],
+    keep: impl IntoIterator<Item = &'a Value>,
+) -> Result<()> {
+    let mut keys = vec![];
+    for copy in keep {
+        let key = catalog::text(&copy["importKey"]);
+        let entry = state
+            .entries
+            .get(key)
+            .ok_or_else(|| Error::new(409, CHANGED))?;
+        require(
+            entry["id"] == copy["id"]
+                && entry["fingerprint"] == copy["fingerprint"]
+                && index::current_file(
+                    catalog::text(&entry["full"]),
+                    entry["fingerprint"].as_str(),
+                ),
+            409,
+            CHANGED,
+        )?;
+        if !entry["expires"].is_null() {
+            keys.push(key);
+        }
+    }
+    h.db.transaction(|db| {
+        for record in records {
+            save_record(db, record)?;
+        }
+        for key in &keys {
+            set_expiry(db, &state.entries[*key], Value::Null)?;
+        }
+        Ok(())
+    })?;
+    if !keys.is_empty() {
+        let mut index = h.index.files.write();
+        for key in keys {
+            let entry = state.entries.get_mut(key).unwrap();
+            entry["expires"] = Value::Null;
+            index.insert(id(&entry["id"]), entry.clone());
+        }
+        h.changed();
+    }
+    Ok(())
+}
+
+pub(crate) fn retain(h: &Host, keep: &[Value]) -> Result<()> {
+    if !keep.is_empty() {
+        persist(h, &mut h.source.state.lock(), &[], keep)?;
+    }
+    Ok(())
+}
+
 pub fn sweep(h: &Host) {
-    let expired: Vec<_> = h
-        .source
-        .state
-        .lock()
+    let mut state = h.source.state.lock();
+    state.expire_viewers();
+    let expired: Vec<_> = state
         .entries
         .iter()
         .filter(|(_, f)| f["expires"].as_i64().is_some_and(|t| t <= now()))
         .map(|(key, f)| (key.clone(), f.clone()))
         .collect();
+    drop(state);
     for (key, f) in expired {
         if h.stopped() {
             return;
@@ -714,18 +870,10 @@ pub fn start(
     }
     job.check(h)?;
     owner.authorize(kind)?;
-    h.db.transaction(|db| {
-        for record in &records {
-            Store::put_at(db, "imports", 0, record["key"].as_str().unwrap(), record)?;
-        }
-        Ok(())
-    })?;
-    staged.0.clear();
-    for copy in retain {
-        touch(h, copy, true);
-    }
     {
         let mut state = h.source.state.lock();
+        persist(h, &mut state, &records, retain)?;
+        staged.0.clear();
         let mut index = h.index.files.write();
         for f in &imported {
             state
@@ -741,6 +889,137 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn episode_fixture() -> Result<(tempfile::TempDir, Context, Value)> {
+        let dir = tempfile::tempdir()?;
+        let media = dir.path().join("media");
+        fs::create_dir(&media)?;
+        let h = Host::open(
+            json!({"media":media,"data":dir.path().join("data"),"code":"123456"}),
+            0,
+        )?;
+        let folder = h.storage.join("downloads");
+        fs::create_dir_all(&folder)?;
+        for n in 1..=3 {
+            let key = format!("tv/55/1/{n}/1080p");
+            let name = format!("{}.mp4", random());
+            let path = folder.join(&name);
+            fs::write(&path, [n])?;
+            let fingerprint = index::fingerprint(&fs::metadata(path)?);
+            let record = json!({"name":name, "key":key, "file":{
+                "id":n, "type":"episode", "key":"tv-42", "fingerprint":fingerprint,
+                "expires": now() + HOUR
+            }});
+            h.db.put("imports", 0, &key, &record)?;
+        }
+        // Exercise an existing server's cached copies, including their original IDs.
+        init(&h)?;
+        let files = h.index.files.read();
+        let title = json!({"item":{"key":"tv-42"},"files":[files[&1],files[&2],files[&3]]});
+        drop(files);
+        let c = Context {
+            p: h.profile(1).unwrap(),
+            h,
+            session: "phone".into(),
+            device: "Phone".into(),
+            method: "POST".into(),
+            path: "/play".into(),
+            input: Value::Null,
+            query: Value::Null,
+            body: Value::Null,
+        };
+        Ok((dir, c, title))
+    }
+
+    #[test]
+    fn viewing_runs_end_on_series_change_inactivity_or_revocation() -> Result<()> {
+        let (_dir, c, title) = episode_fixture()?;
+        let first = &title["files"][0];
+        let other = json!({"item":{"key":"tv-55"}});
+        assert!(remember_episode(&c, first, &title));
+        assert!(!remember_episode(&c, &Value::Null, &other));
+        assert_eq!(keep_episodes(&c, &title).unwrap_err().status, 409);
+        assert!(remember_episode(&c, first, &title));
+        let viewer = (c.profile(), c.session.clone());
+        let mut state = c.h.source.state.lock();
+        state.viewed.get_mut(&viewer).unwrap().last -= 4 * HOUR + 1;
+        drop(state);
+        assert_eq!(keep_episodes(&c, &title).unwrap_err().status, 409);
+        assert!(remember_episode(&c, first, &title));
+        revoke(&c.h, Some(&c.session), None);
+        assert_eq!(keep_episodes(&c, &title).unwrap_err().status, 409);
+        touch(&c.h, first);
+        let key = catalog::text(&first["importKey"]);
+        assert!(id(&c.h.db.read("imports", 0, key)["file"]["expires"]) > now() + 47 * HOUR);
+        c.h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn expired_or_replaced_copies_cannot_be_promoted() -> Result<()> {
+        let (_dir, c, title) = episode_fixture()?;
+        let first = &title["files"][0];
+        let second = &title["files"][1];
+        let key = catalog::text(&first["importKey"]);
+        assert!(remember_episode(&c, first, &title));
+        // Simulate cleanup at the next scan, without altering the process clock.
+        let mut old = c.h.db.read("imports", 0, key);
+        old["file"]["expires"] = json!(now() - 1);
+        c.h.db.put("imports", 0, key, &old)?;
+        init(&c.h)?;
+        sweep(&c.h);
+        assert!(!stored(&c.h, key));
+        assert!(!Path::new(catalog::text(&first["full"])).exists());
+        assert_eq!(keep_episodes(&c, &title).unwrap_err().status, 409);
+        assert!(remember_episode(&c, second, &title));
+        let replacement = catalog::text(&second["full"]);
+        fs::write(replacement, "replacement")?;
+        assert_eq!(keep_episodes(&c, &title).unwrap_err().status, 409);
+        let key = catalog::text(&second["importKey"]);
+        let mut state = c.h.source.state.lock();
+        state.entries.get_mut(key).unwrap()["expires"] = json!(now() - 1);
+        drop(state);
+        sweep(&c.h);
+        assert!(!stored(&c.h, key));
+        assert_eq!(fs::read_to_string(replacement)?, "replacement");
+        c.h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn keeping_episodes_rolls_back_ignored_writes_and_allows_retry() -> Result<()> {
+        let (_dir, c, title) = episode_fixture()?;
+        let files = &title["files"];
+        let mut other = c.clone();
+        other.p["id"] = json!(2);
+        assert!(remember_episode(&c, &files[0], &title));
+        assert!(remember_episode(&other, &files[2], &title));
+        assert!(remember_episode(&c, &files[1], &title));
+        c.h.db.conn().execute_batch(
+            "CREATE TRIGGER ignore_second BEFORE INSERT ON state
+            WHEN NEW.area='imports' AND NEW.key='tv/55/1/2/1080p'
+            BEGIN SELECT RAISE(IGNORE); END;",
+        )?;
+        assert_eq!(keep_episodes(&c, &title).unwrap_err().status, 500);
+        let expiry = |n: i64| {
+            let key = format!("tv/55/1/{n}/1080p");
+            let value = c.h.db.read("imports", 0, &key)["file"]["expires"].clone();
+            assert_eq!(value, c.h.source.state.lock().entries[&key]["expires"]);
+            assert_eq!(value, c.h.index.files.read()[&n]["expires"]);
+            value
+        };
+        assert!(expiry(1).is_i64() && expiry(2).is_i64());
+        c.h.db.conn().execute_batch("DROP TRIGGER ignore_second;")?;
+        keep_episodes(&c, &title)?;
+        assert!(expiry(1).is_null() && expiry(2).is_null());
+        assert!(expiry(3).is_i64());
+        assert!(!remember_episode(&c, &files[0], &title));
+        keep_episodes(&other, &title)?;
+        assert!(expiry(3).is_null());
+        c.h.close();
+        Ok(())
+    }
+
     #[test]
     fn source_addresses_never_escape_the_archive() {
         for key in ["movie/42/1080p.mp4", "tv/1/2/3/4K.mkv", "music/5/6.flac"] {
