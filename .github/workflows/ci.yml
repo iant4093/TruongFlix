@@ -298,6 +298,8 @@ jobs:
             -Dcplayer=false -Dplain-gl=enabled -Dmacos-cocoa-cb=disabled
           meson compile -C player
           echo "BUNDLED_MPV=$RUNNER_TEMP/player/libmpv.2.dylib" >> "$GITHUB_ENV"
+          # Exercise the packaged engine in the Rust tests and the desktop client.
+          echo "TRUONGFLIX_LIBMPV=$GITHUB_WORKSPACE/src-tauri/libmpv/libmpv.2.dylib" >> "$GITHUB_ENV"
 
       - name: Bundle player engine
         shell: bash
@@ -320,9 +322,7 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         shell: bash
-        run: |
-          if [ "$RUNNER_OS" = macOS ]; then export TRUONGFLIX_LIBMPV="$GITHUB_WORKSPACE/src-tauri/libmpv/libmpv.2.dylib"; fi
-          cargo test --locked
+        run: cargo test --locked
 
       - name: Verify H.264 video is preserved when remuxing
         if: runner.os != 'Windows'

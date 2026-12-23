@@ -40,6 +40,7 @@ const screens = {
   quality: 'Playback quality',
   sync: 'Audio and subtitle sync',
   activity: 'Server activity    ·    1 active',
+  idle: 'Server activity    ·    0 active',
   markers: 'Skip markers',
   otherPlayers: 'Other devices',
   playElsewhere: 'Play on this device',
@@ -734,10 +735,12 @@ for (const [extended, scenario] of [
         await screen(screens.activity, 'info', ...down, 'select');
         await press('down', 'down', 'select', 'back');
         assert.ok(!calls.some((call) => call.path === '/api/admin/stop'));
-        await press('select', 'down', 'select');
+        // Stop and scan both load a fresh activity list. Wait for the channel
+        // to leave the stop dialog before navigating the new list.
+        await screen(screens.idle, 'select', 'down', 'select');
         await response('/api/admin/stop');
         assert.ok(!(await fetch(origin + other.url)).ok);
-        await press('down', 'select');
+        await Promise.all([page.waitForResponse(origin + '/api/admin/status'), press('down', 'select')]);
         await response('/api/admin/scan');
         calls.length = 0;
         await press('back', 'back', 'up', 'right', 'select', 'play');

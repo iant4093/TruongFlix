@@ -21,8 +21,15 @@ pub fn run() {
                 WebviewUrl::External("about:blank".parse().unwrap()),
             )
             .title("TruongFlix client test")
-            .inner_size(1000., 720.)
-            .build()?;
+            .inner_size(1000., 720.);
+            #[cfg(windows)]
+            let main = main.transparent(true);
+            let main = main.build()?;
+            #[cfg(target_os = "macos")]
+            crate::window::configure_main(&main)?;
+            #[cfg(target_os = "linux")]
+            crate::linux::setup(&main)?;
+            main.on_window_event(crate::player::on_main_window_event);
             let handle = app.handle().clone();
             let root = storage.join("player");
             std::fs::create_dir_all(&root)?;
