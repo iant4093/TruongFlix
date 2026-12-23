@@ -1089,7 +1089,7 @@ export default function RemotePlayer({
 
   const creditsSeg = useMemo(() => stream?.segments.find((s) => s.kind === 'credits') ?? null, [stream?.segments]);
   const inCredits = creditsSeg ? absolute >= creditsSeg.start : duration > 300 && absolute >= duration - 210;
-  const showNextPrompt = !sleep.stopAtEnd && !guest && !!stream?.next && !ended && !creditsDismissed && duration > 0 &&
+  const showNextPrompt = !panel && !sleep.stopAtEnd && !guest && !!stream?.next && !ended && !creditsDismissed && duration > 0 &&
     absolute >= (creditsSeg?.start ?? duration - Math.min(30,duration * .1));
   const stingerNote = stream?.stinger && inCredits ? stingerText(stream.stinger) : null;
 
@@ -1383,7 +1383,7 @@ export default function RemotePlayer({
       )}
 
       {/* Stinger ("Stay for the credits") reminder */}
-      {stingerNote && !ended && (
+      {stingerNote && !panel && !ended && (
         <div className="pointer-events-none absolute left-1/2 top-20 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/20 bg-black/80 px-4 py-2 text-xs font-medium shadow-lg backdrop-blur sm:text-sm">
           <Sparkles className="h-4 w-4 shrink-0 text-[#f5c518]" />
           <span>{stingerNote}</span>
@@ -1391,7 +1391,7 @@ export default function RemotePlayer({
       )}
 
       {/* Skip Intro / Skip Recap */}
-      {activeSkip && showSkip && !ended && !error && (
+      {activeSkip && showSkip && !panel && !ended && !error && (
         <div className="absolute bottom-28 right-4 z-20 flex items-center gap-2 max-[539px]:bottom-[calc(9.75rem+env(safe-area-inset-bottom))] sm:right-8">
           <button
             onClick={skipActive}

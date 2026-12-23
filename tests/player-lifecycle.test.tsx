@@ -215,6 +215,34 @@ it('shows active video resolution beside HDR and falls back to the indexed file'
   expect(screen.getByText('HDR')).toBeTruthy();
 });
 
+it('keeps credits from covering the open player menu or advancing while choosing a setting', () => {
+  useTvMode.setState({ engaged: true, keyboard: true, controller: true });
+  const at = (time: number) => ({ loaded: true, paused: false, time, duration: 200, speed: 1 } as BuiltinPlayerState);
+  useLibraryStore.setState({
+    playerMini: false,
+    playerSession: { ...session, next: { ...session.target, id: 2 } },
+    movies: [{ ...movie, segments: JSON.stringify([{ kind: 'credits', start: 120, end: 200 }]) }],
+    playerState: at(119),
+  });
+  render(<PlayerScreen />);
+  const settings = screen.getByRole('button', { name: 'Settings' });
+  settings.focus();
+  fireEvent.click(settings);
+  fireEvent.click(screen.getByRole('button', { name: 'Speed' }));
+  const selected = document.activeElement;
+  act(() => useLibraryStore.setState({ playerState: at(121) }));
+  act(() => useLibraryStore.setState({ playerState: at(134) }));
+  expect(screen.queryByText('Watch Credits')).toBeNull();
+  expect(document.activeElement).toBe(selected);
+  expect(autoAdvance).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.getByText('Watch Credits')).toBeTruthy();
+  expect(autoAdvance).not.toHaveBeenCalled();
+  act(() => useLibraryStore.setState({ playerState: at(150) }));
+  expect(autoAdvance).toHaveBeenCalledTimes(1);
+});
+
 it('keeps Queue outside Settings and restores the controller selection one level at a time', () => {
   useTvMode.setState({ engaged: true, keyboard: true, controller: true });
   useLibraryStore.setState({

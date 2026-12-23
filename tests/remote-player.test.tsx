@@ -202,6 +202,37 @@ it.each([['minutes', 'web'], ['episode', 'failed']] as const)('restores a paused
   }
 });
 
+it('keeps skip and next episode prompts out of the open web and TV player menus', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token: 'one', url: '/one.mp4', offset: 0, duration: 1200, title: 'Episode one', start: 0,
+    next: { id: 2, type: 'episode', label: 'Two', resume: 0 },
+    chapters: [], audioTracks: [], subTracks: [], qualities: [],
+    segments: [{ kind: 'recap', start: 1, end: 90 }, { kind: 'credits', start: 1020, end: 1200 }],
+  } : {});
+  const onPlay = vi.fn();
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'episode', id: 1, label: 'Episode one', resume: 0 }}
+    onExit={vi.fn()} onPlay={onPlay}
+  />);
+  const settings = await screen.findByRole('button', { name: 'Settings' });
+  const video = container.querySelector('video')!;
+  const move = (n: number) => { video.currentTime = n; fireEvent.timeUpdate(video); };
+  fireEvent.playing(video);
+  move(10);
+  expect(screen.getByText('Skip Recap')).toBeTruthy();
+  fireEvent.click(settings);
+  expect(screen.queryByText('Skip Recap')).toBeNull();
+  move(1021);
+  move(1034);
+  expect(screen.queryByText('Watch Credits')).toBeNull();
+  expect(onPlay).not.toHaveBeenCalled();
+  fireEvent.click(settings);
+  expect(screen.getByText('Watch Credits')).toBeTruthy();
+  expect(onPlay).not.toHaveBeenCalled();
+});
+
 it.each([[120, 120], [1030, 1200]])('reports Next at %i seconds without charging skipped credits as viewing time', async (position, saved) => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   const next = { id: 2, type: 'episode', label: 'Episode two', resume: 0 };

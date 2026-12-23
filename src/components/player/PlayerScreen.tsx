@@ -1000,7 +1000,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   // Next episode: from the start of the credits (with a countdown), else the last 30 seconds.
   const credits = segments.find((x) => x.kind === 'credits' && x.start < duration - 5);
   const nextFrom = credits ? credits.start : duration - NEXT_EPISODE_WINDOW_S;
-  const showNext = !followingHost && !!session.next && duration > 0 && time >= nextFrom && !nextDismissed && !prompt && sleepTimer?.mode !== 'episode';
+  const showNext = !panel && !followingHost && !!session.next && duration > 0 && time >= nextFrom && !nextDismissed && !prompt && sleepTimer?.mode !== 'episode';
 
   const visibleFrom = useCreditsStart(visit, showNext, time, credits?.start);
   const nextUntil = credits ? Math.min(visibleFrom + CREDITS_COUNTDOWN_S, duration) : duration;
@@ -1010,7 +1010,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     remote ? remote.playback?.stinger : session.target.type === 'movie' ? (s.allItems.find((i) => i.kind === 'movie' && i.versions.some((v) => v.id === session.target.id))?.stinger ?? null) : null,
   );
   const creditsFrom = credits ? credits.start : duration - 480;
-  const stingerShown = !!stinger && duration > 600 && time >= creditsFrom && time < duration - 2 && !prompt;
+  const stingerShown = !panel && !!stinger && duration > 600 && time >= creditsFrom && time < duration - 2 && !prompt;
   const nextProgress = showNext ? Math.min(1, Math.max(0, (time - countdownStart) / Math.max(1, nextUntil - countdownStart))) : 0;
   useEffect(() => {
     if (!showNext || !credits || state?.eof || state?.paused || time < nextUntil || creditsAdvanced.current === visit) return;
