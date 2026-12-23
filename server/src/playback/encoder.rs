@@ -18,6 +18,11 @@ use tempfile::TempDir;
 
 pub(super) const TONE_MAP:&str="zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
 const HLS: &[&str] = &[
+    // With sparse tracks, the default 10s interleave window can flush audio
+    // into the preceding segment before its video arrives. Allow more skew
+    // while keeping the muxer bounded if a track ends early.
+    "-max_interleave_delta",
+    "30000000",
     "-f",
     "hls",
     "-hls_time",

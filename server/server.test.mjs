@@ -838,6 +838,43 @@ test('Remux preserves video, selects the right audio and seeks on the original k
   }
 );
 
+test('Seeking into converted video finds audio in the same segment even when source packets are grouped by track',
+  { skip: !ffmpegAvailable }, async (t) => {
+    const server = await libraryServer(t, async (media) => {
+      const file = join(media, 'Interleave.ts');
+      fixture('-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=12:duration=24',
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=24',
+        '-c:v', 'libx264', '-g', '48', '-bf', '0', '-preset', 'ultrafast', '-c:a', 'aac',
+        '-mpegts_start_pid', '256', '-f', 'mpegts', file);
+      // Keep the opening stream headers, then move the audio packets (PID 257)
+      // ahead of video without changing timestamps or the order within a track.
+      const bytes = await readFile(file);
+      const audio = [], video = [];
+      const header = 150 * 188;
+      for (let i = header; i < bytes.length; i += 188) {
+        const pid = bytes.readUInt16BE(i + 1) & 0x1fff;
+        (pid === 257 ? audio : video).push(bytes.subarray(i, i + 188));
+      }
+      await writeFile(file, Buffer.concat([bytes.subarray(0, header), ...audio, ...video]));
+    });
+    const owner = (await server.login()).as(1);
+    const { all } = await owner.get('library');
+    const { play } = await owner.get('title', { item: all[0].key });
+    const stream = await owner.post('play', {
+      type: 'movie', id: play.id, start: 9.64, desktopVod: true, forceConversion: true,
+    });
+    assert.equal(stream.start, 9.64);
+    for (const name of ['000000.ts', '000002.ts']) {
+      const response = await server.resource(stream.url.replace('index.m3u8', name));
+      assert.equal(response.status, 200);
+      const pcm = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', '8000',
+        '-f', 's16le', 'pipe:1'], { input: Buffer.from(await response.arrayBuffer()), timeout: 15000 });
+      const seconds = pcm.length / 16000;
+      assert.ok(Math.abs(seconds - 4) < 0.1, name + ' has ' + seconds + 's of audio');
+    }
+  }
+);
+
 test('Connected desktop keeps its original while preparing a seekable, bounded conversion',
   { skip: !ffmpegAvailable }, async (t) => {
     const server = await libraryServer(t, async (media) => {
