@@ -5,7 +5,7 @@ import { useServerPreview } from '../src/components/player/ServerEpisode';
 import { api } from '../src/remote/api';
 import { desktopEpisode } from '../src/remote/desktopEpisode';
 import type { RemotePlayable, RemoteStream } from '../src/remote/types';
-import { autoAdvance, closeBuiltin, playerCommand, playerSet, stopForSleep } from '../src/services/player';
+import { autoAdvance, closeBuiltin, detectVlc, playerCommand, playerSet, stopForSleep } from '../src/services/player';
 import { desktopTarget, type ServerVideo } from '../src/services/serverVideo';
 import { serverTool } from '../src/services/serverTools';
 import { useDesktopParty } from '../src/services/watchpartyDesktop';
@@ -18,6 +18,7 @@ vi.mock('../src/remote/api', async original => ({
   ...await original<typeof import('../src/remote/api')>(), api: vi.fn(),
 }));
 vi.mock('../src/services/player', () => ({
+  detectVlc: vi.fn(async (): Promise<string | null> => null),
   playerSet: vi.fn(), playerCommand: vi.fn(), autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(),
   noteUserActivity: vi.fn(), stopForSleep: vi.fn(), setSleepTimer: vi.fn(), listAudioDevices: async () => [],
 }));
@@ -84,6 +85,34 @@ afterEach(() => {
   vi.useRealTimers();
   for (const local of [streamedEpisodes, keepEpisodes, prepareEpisode, rememberEpisode, extractFrames])
     expect(local).not.toHaveBeenCalled();
+});
+
+it('offers installed VLC on a connected desktop before visiting local settings', async () => {
+  vi.mocked(detectVlc).mockResolvedValueOnce('/usr/bin/vlc');
+  playAt(15);
+  render(<PlayerScreen />);
+  await tick();
+  expect(screen.getByRole('button', { name: 'Open in VLC' })).toBeTruthy();
+  expect(detectVlc).toHaveBeenCalledOnce();
+  expect(useLibraryStore.getState().settings.vlc_executable_path).toBe('');
+});
+
+it('uses the configured VLC location on a connected desktop without detecting again', () => {
+  useLibraryStore.setState({
+    settings: { ...useLibraryStore.getState().settings, vlc_executable_path: '/opt/custom/vlc' },
+  });
+  playAt(15);
+  render(<PlayerScreen />);
+  expect(screen.getByRole('button', { name: 'Open in VLC' })).toBeTruthy();
+  expect(detectVlc).not.toHaveBeenCalled();
+});
+
+it('leaves VLC out when detection is unavailable', async () => {
+  vi.mocked(detectVlc).mockRejectedValueOnce(new Error('Unavailable'));
+  playAt(15);
+  render(<PlayerScreen />);
+  await tick();
+  expect(screen.queryByRole('button', { name: 'Open in VLC' })).toBeNull();
 });
 
 it('keeps the native end screen open for a delayed next episode and advances only through the viewer', async () => {

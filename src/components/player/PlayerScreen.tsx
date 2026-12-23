@@ -57,6 +57,7 @@ import {
   autoAdvance,
   closeBuiltin,
   closeServerPlayback,
+  detectVlc,
   dismissPrompt,
   enterMini,
   noteUserActivity,
@@ -913,6 +914,17 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const state = useLibraryStore((s) => s.playerState);
   const tracks = useLibraryStore((s) => s.playerTracks);
   const vlcPath = useLibraryStore((s) => s.settings.vlc_executable_path);
+  const [vlcDetected, setVlcDetected] = useState(false);
+  useEffect(() => {
+    // Connecting during setup skips local playback settings. Check the
+    // desktop installation without saving or sending its path to the host.
+    if (vlcPath) return;
+    let active = true;
+    void detectVlc().then(path => {
+      if (active) setVlcDetected(!!path);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [vlcPath]);
   const autoSkipDefault = useLibraryStore((s) => s.settings.skip_intro_auto);
   const remote=session.target.serverVideo;
   const profileSkip = useProfileChoices(s => s.choices.skipIntro);
@@ -1323,7 +1335,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
             >
               <Cast className="h-5 w-5" />
             </button>}
-            {vlcPath && (
+            {(vlcPath || vlcDetected) && (
               <button
                 type="button"
                 disabled={remote?.changing}

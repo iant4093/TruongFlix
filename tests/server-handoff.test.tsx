@@ -149,6 +149,27 @@ it('passes only a device ID and movie facts, follows the receiver and returns to
   expect(JSON.stringify(vi.mocked(invoke).mock.calls)).not.toContain('private');
 });
 
+it('restores remote focus after a converted DLNA seek unless the viewer moved to a different control', async () => {
+  vi.mocked(serverTool).mockResolvedValue({ mode: 'hls' });
+  await castTo({ ...tv, kind: 'dlna' }, desktopTarget(movie));
+  render(<ServerHandoff movie={movie} />);
+  const ready = () => act(() => dispatch('cast-status', { cast_id: cast().castId, state: 'playing', time: 30 }));
+  ready();
+  const forward = screen.getByRole('button', { name: 'Forward 10 seconds' }) as HTMLButtonElement;
+  forward.focus();
+  fireEvent.click(forward);
+  expect(forward.disabled).toBe(true);
+  forward.blur(); // WebKit blurs disabled buttons, unlike jsdom.
+  ready();
+  expect(document.activeElement).toBe(forward);
+
+  fireEvent.click(forward);
+  const local = screen.getByRole('button', { name: 'Play here' });
+  local.focus();
+  ready();
+  expect(document.activeElement).toBe(local);
+});
+
 it('retries a refused original once and seeks converted DLNA by replacing only its relay', async () => {
   await castTo({ ...tv, kind: 'dlna' }, desktopTarget(movie));
   const original = cast().castId;

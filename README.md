@@ -85,7 +85,7 @@ Sign in with the access code and choose a profile. To avoid typing the access co
 
 ### Play from another computer
 
-Update both the host and the desktop app for the full set of controls. In the built-in player, open **Settings → Quality** to change the stream, use the subtitle menu to search and adjust captions, or start **Watch Together**. You can also cast to a compatible Chromecast or DLNA device on your network, or open the stream in VLC if it’s configured on this computer.
+Update both the host and the desktop app for the full set of controls. In the built-in player, open **Settings → Quality** to change the stream, use the subtitle menu to search and adjust captions, or start **Watch Together**. You can also cast to a compatible Chromecast or DLNA device on your network. **Open in VLC** uses VLC installed on the computer you’re watching from.
 
 **Mini player** lets you browse the connected library using the server’s web player. Expand the video to return to the built-in player. Leave a watch party before using Mini, casting or switching players.
 

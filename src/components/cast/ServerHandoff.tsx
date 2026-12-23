@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Cast, MonitorPlay, Pause, Play, RotateCcw, RotateCw, Square, Tv } from 'lucide-react';
 import { formatClock } from '../../lib/format';
+import { topDialogRoot } from '../../hooks/useModalDialog';
 import { closeBuiltin } from '../../services/player';
 import { handoffControl, returnToPlayer, useServerHandoff } from '../../services/serverHandoff';
 import type { ServerVideo } from '../../services/serverVideo';
@@ -16,13 +17,24 @@ const phaseLabel = { connecting: 'Connecting…', buffering: 'Loading…', playi
 export default function ServerHandoff({ movie }: { movie: ServerVideo }) {
   const view = useServerHandoff(s => s.current);
   const first = useRef<HTMLButtonElement>(null);
+  const lastControl = useRef<HTMLElement | null>(null);
   const [scrub, setScrub] = useState<number | null>(null);
+  const busy = view?.phase !== 'playing' && view?.phase !== 'paused';
+  useLayoutEffect(() => {
+    // Seeking converted DLNA restarts the receiver. WebKit drops focus
+    // when a transport control becomes disabled during that interval.
+    if (busy) return;
+    const control = lastControl.current;
+    const dialog = topDialogRoot();
+    if (control && dialog?.contains(control) && (document.activeElement === document.body || document.activeElement === dialog)) {
+      control.focus({ preventScroll: true });
+    }
+  }, [busy]);
   if (!view || view.request !== movie.request) return null;
   const { phase, duration, time, kind } = view;
   const Icon = kind === 'vlc' ? MonitorPlay : kind === 'dlna' ? Tv : Cast;
   const playing = phase === 'playing';
   const stopping = phase === 'stopping';
-  const busy = !playing && phase !== 'paused';
   const toggle = () => !busy && handoffControl(movie, playing ? 'pause' : 'resume');
   const seek = (seconds: number) => !busy && handoffControl(movie, 'seek', seconds);
   const apply = () => {
@@ -31,6 +43,9 @@ export default function ServerHandoff({ movie }: { movie: ServerVideo }) {
   };
   return createPortal(
     <div
+      onFocusCapture={e => {
+        if (e.target.matches('button, input')) lastControl.current = e.target;
+      }}
       onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
       onContextMenu={e => e.stopPropagation()}
       onPointerDown={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}

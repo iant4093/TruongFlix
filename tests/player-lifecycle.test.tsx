@@ -11,6 +11,7 @@ import { useTvMode } from '../src/lib/tvMode';
 import { movie } from './fixtures';
 
 vi.mock('../src/services/player', () => ({
+  detectVlc: vi.fn(async (): Promise<string | null> => null),
   playerSet: vi.fn(), playerCommand: vi.fn(), autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(), noteUserActivity: vi.fn(),
   retuneLive: vi.fn(), stopForSleep: () => false, setSleepTimer: vi.fn(),
   listAudioDevices: async () => [],
