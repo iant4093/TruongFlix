@@ -67,6 +67,10 @@ Compatible files play directly. When the player supports the H.264 picture but n
 
 Choose the owner profile and open **Server activity** to see active streams, stop one or request a library scan. With an owner PIN, open the profile picker and choose **Manage Profiles**. Under **Signed-in devices** you can sign out a device or rescan the library. Without a PIN, the default Home profile is open to everyone with the access code.
 
+In **Manage Profiles → Server settings**, you can change the name, discovery, automatic scanning, intro detection and skipping, the still-watching prompt, and how the server handles downloads, requests and upcoming episodes. Select **Save changes**. If another screen has changed these settings, reload before editing again.
+
+Explicit values for `TF_NAME`, `TF_DISCOVERY`, `TF_DETECT_INTROS` and `TF_APPROVALS` lock the corresponding controls. Remove the override and restart the server to make that setting editable. Configure media paths, network binding, access codes and service credentials on the host.
+
 For folder restrictions or multiple initial profiles, set `TF_PROFILES` instead of `TF_ADMIN_PIN`. Change the sample PIN before using it.
 
 ```bash
@@ -101,8 +105,10 @@ The server verifies each copy before playback. Temporary streams expire after ab
 
 ## Back up or upgrade
 
+These steps apply to the standalone server and Docker. If you hosted your library with the desktop app, use its normal update instead.
+
 Keep `TF_DATA` outside the media tree. It holds the SQLite database, edits, downloaded subtitles, imported files, optimized copies and temporary conversion files.
 
 1. Stop the server and back up the entire `TF_DATA` directory or Docker data volume. Keep your existing environment settings.
-2. Extract v4 into a separate directory. Point your startup command at the new `start.sh` in place of `node server/server.mjs`. For Docker, rebuild the image and reuse the existing mounts.
+2. Extract the new release into a separate directory. If you’re upgrading from v3, replace `node server/server.mjs` with `start.sh` in your startup command. For a v4 update, use the new copy of `start.sh`. For Docker, rebuild the image and reuse the existing mounts.
 3. Start one server with the same `TF_MEDIA`, `TF_DATA`, access code and profile order. Open a profile and check its Continue Watching row and collections before removing the old installation.

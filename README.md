@@ -42,7 +42,7 @@ Host your library in the desktop app or run the [standalone server](server/READM
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/5-watch-together.webp" alt="Two profiles watching Wing It! together with Queue and Settings beside the playback controls"><p align="center"><sub><b>Watch Together</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/6-roku.webp" alt="The Roku home screen with a featured movie and focus on Sprite Fright in the Continue Watching row"><p align="center"><sub><b>Your library on Roku</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/6-roku.webp" alt="Roku Home with Play, More Info and My List for Agent 327 and focus on Sprite Fright in Continue Watching"><p align="center"><sub><b>Your library on Roku</b></sub></p></td>
   </tr>
 </table>
 
@@ -63,7 +63,7 @@ Host your library in the desktop app or run the [standalone server](server/READM
 
 ### Host your library
 
-Install TruongFlix on the computer that has access to your media, then add your folders during setup. For a Linux server or NAS without a desktop, use the [native x64 or ARM64 server or Docker](server/README.md). Upgrading a standalone server from v3? [Keep your data and switch to `start.sh`](server/README.md#back-up-or-upgrade).
+Install TruongFlix on the computer that has access to your media, then add your folders during setup. For a Linux server or NAS without a desktop, use the [native x64 or ARM64 server or Docker](server/README.md). If you used only the desktop app in v3, update it normally, even if you enabled browser access. The [v3 server migration](server/README.md#back-up-or-upgrade) applies only to a separate server or Docker installation.
 
 - **On macOS** (Apple silicon, macOS 15+), open the DMG and drag TruongFlix to Applications. The app uses an ad hoc signature without Apple notarization. If macOS blocks the first launch, verify the download before choosing **System Settings → Privacy & Security → Open Anyway**.
 - **On Windows** (x64, Windows 10 or 11), run the setup EXE. If SmartScreen appears, compare the file’s hash with [SHA256SUMS](https://github.com/iant4093/TruongFlix/releases/latest/download/SHA256SUMS) before continuing.
@@ -82,6 +82,16 @@ Keep the host running. On a desktop host, enable **Settings → Devices → Brow
 Nearby servers appear on the same local network. If yours is missing, enter the hostname or IP address in the desktop or TV app. Include the port if it differs from `8732`. Use the full URL for HTTPS.
 
 Sign in with the access code and choose a profile. To avoid typing the access code on a TV, choose **Sign in with your phone**. Scan the QR code or enter the temporary code under **Link a device** on an already signed-in owner profile. Check the screen and code before approving.
+
+### Play from another computer
+
+Update both the host and the desktop app for the full set of controls. In the built-in player, open **Settings → Quality** to change the stream, use the subtitle menu to search and adjust captions, or start **Watch Together**. You can also cast to a compatible Chromecast or DLNA device on your network, or open the stream in VLC if it’s configured on this computer.
+
+**Mini player** lets you browse the connected library using the server’s web player. Expand the video to return to the built-in player. Leave a watch party before using Mini, casting or switching players.
+
+### Manage a server remotely
+
+From the profile picker on a connected desktop, web browser or TV, choose **Manage Profiles**, enter the owner PIN and open **Server settings**. Change the server name, nearby discovery, automatic scans, playback defaults and download permissions. Choose **Save changes** to apply them. Media folders, network addresses and service credentials stay on the host.
 
 ## Tech
 
