@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import { useLibrary } from '../components/library/Provider';
-import { showResume } from '../lib/library';
+import { resumeInSection } from '../lib/library';
 import type { RemoteItem, RemoteLibrary, RemoteRow } from './types';
 import { Row, type RemoteWho } from './RemoteBits';
 import RemoteFeatured, { asTitle } from './RemoteFeatured';
+import { featuredTitles } from '../hooks/useFeaturedTitles';
 
 /** Home for libraries with no external film catalog. Use only titles already visible to this profile. */
 export default function LibraryPicks({
@@ -31,7 +32,7 @@ export default function LibraryPicks({
     const watching =
       lib.rows
         .find((row) => row.title === 'Continue Watching')
-        ?.items.filter((i) => i.kind === kind && showResume(i, settings)) ?? [];
+        ?.items.filter((i) => resumeInSection(i, kind, settings)) ?? [];
     const interests = new Map<string, number>();
     for (const item of all)
       if (item.watched || item.myList) {
@@ -57,8 +58,7 @@ export default function LibraryPicks({
         remaining.filter((i) => i.watched)
       );
     const candidates = rows.flatMap((row) => row.items);
-    const art = candidates.filter((i) => i.backdrop);
-    const slides = (art.length ? art : candidates).slice(0, 5).map((local) => ({
+    const slides = featuredTitles(candidates, 'all').map((local) => ({
       local,
       title: asTitle(local),
       reason: local.genres.slice(0, 3).join(' · ') || 'In your library',

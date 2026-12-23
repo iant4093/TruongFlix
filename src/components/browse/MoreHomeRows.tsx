@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import type { Shelf } from '../../services/discovery/rank';
+import { Slider, useItemsPerRow } from '../common/Slider';
 
 // Recheck the distance after every batch, including on tall screens. A
 // duplicate-only catalog must not start an unbounded background scan.
@@ -60,6 +62,31 @@ export default function MoreHomeRows({ load, blocked }: { load: () => Promise<bo
         {failed ? 'Retry' : 'More recommendations'}
       </button>}
   </div>;
+}
+
+type RowOptions = Pick<ComponentProps<typeof Slider>, 'onMove' | 'onSeeAll' | 'onNearEnd' | 'savedPosition'>;
+
+/** The same shelf structure keeps D-pad paging, deferred artwork and continuation
+ * in sync. Clients supply their card, scroll storage and optional category actions. */
+export function DiscoveryRows<T extends Shelf>({ rows, options, card, placeholder, load, cursor = '', blocked }: {
+  rows: T[];
+  options: (row: T, perPage: number) => RowOptions;
+  card: (item: T['items'][number]) => ReactNode;
+  placeholder: ReactNode;
+  load?: () => Promise<boolean>;
+  cursor?: string;
+  blocked: boolean;
+}) {
+  const perPage = useItemsPerRow();
+  return <>
+    {rows.map((row, index) => <HomeRow key={row.key} defer={index >= 8}>{near =>
+      <Slider memoryKey={row.key} shape="wide" title={row.title} count={row.items.length} perPage={perPage}
+        {...options(row, perPage)}
+        itemKey={i => row.items[i].kind + ':' + row.items[i].id}
+        renderItem={i => near ? card(row.items[i]) : placeholder} />
+    }</HomeRow>)}
+    {load && <MoreHomeRows key={cursor + ':' + rows.length} load={load} blocked={blocked} />}
+  </>;
 }
 
 // Leave the heading, keyboard controls, horizontal position and exact card

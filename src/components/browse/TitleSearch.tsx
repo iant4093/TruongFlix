@@ -2,9 +2,9 @@ import { contextActions, copyText } from '../../lib/contextActions';
 import { listAction, watchTrailer } from '../common/ContextMenu';
 import { Info, UserRound } from 'lucide-react';
 import { titleMatches } from '../../lib/titleMatches';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { useLibrarySearch } from '../home/Browse';
+import { useCatalogLibrary, useLibraryResults, usePeopleSearch } from '../../hooks/useCatalogSearch';
 import MediaCard from '../home/MediaCard';
 import useCatalogFeed from '../../hooks/useCatalogFeed';
 import useMyList, { titleKey } from '../../hooks/useMyList';
@@ -17,18 +17,10 @@ import { isAdmin } from '../../services/profilelock';
 
 export default function TitleSearch({ query, profileId }: { query: string; profileId: number }) {
   const api = useLibraryStore(s => s.settings.tmdb_api_key);
-  const [people, setPeople] = useState<Awaited<ReturnType<typeof searchPeople>>>([]);
-  useEffect(() => {
-    setPeople([]);
-    if (!api || query.trim().length < 2) return;
-    let alive = true;
-    const timer = setTimeout(() => {
-      void searchPeople(query).then(rows => { if (alive) setPeople(rows); }).catch(() => {});
-    }, 400);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [query, api]);
-  const matches = useLibrarySearch(query);
+  const lookup = useCallback((term: string) => searchPeople(term), [api, profileId]);
+  const people = usePeopleSearch(api ? query : undefined, lookup, 400);
   const library = useLibraryStore(s => s.items);
+  const { results: matches } = useLibraryResults(query, library, 'full');
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const { savedTitles, isSaved, saving, toggleSave } = useMyList(profileId);
   const [selected, select] = useState<SearchResult | null>(null);
@@ -37,7 +29,7 @@ export default function TitleSearch({ query, profileId }: { query: string; profi
     onSave: savedTitles && !saving ? toggleSave : undefined }), [savedTitles, saving, toggleSave]);
   const movies = useCatalogFeed('movie', 'trending', query, api, profileId, !!api);
   const shows = useCatalogFeed('tv', 'trending', query, api, profileId, !!api);
-  const owned = useMemo(() => new Map(library.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [library]);
+  const owned = useCatalogLibrary(library);
   const local = useMemo(() => {
     const byKey = new Map(matches.map(i => [i.key, i]));
     for (const page of [movies, shows]) if (!page.stale) for (const item of page.items) {

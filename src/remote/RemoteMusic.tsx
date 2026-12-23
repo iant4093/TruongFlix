@@ -1,12 +1,10 @@
 import { httpMusicApi } from '../music/api';
-import { resetMusicLibrary } from '../music/actions';
-import { openTab, useMusicNav } from '../music/nav';
+import { resetMusicSession } from '../music/session';
 import FullPlayer, { useWide } from '../music/components/FullPlayer';
 import MiniBar from '../music/components/MiniBar';
 import MusicLibrary from '../music/components/MusicLibrary';
-import MusicOverlays, { cancelMusicPrompt } from '../music/components/Overlays';
-import { closeTrackPointMenu } from '../music/components/TrackMenu';
-import { initMusicPlayer, stopMusic, useMusicPlayer } from '../music/player';
+import MusicOverlays from '../music/components/Overlays';
+import { initMusicPlayer, useMusicPlayer } from '../music/player';
 import { api } from './api';
 
 type ArtOverride = (art: string | null | undefined) => string | null;
@@ -16,13 +14,8 @@ let profile: { id: number; key?: string } | null = null;
 /** Changes the Music owner before mounting the next profile's screens. */
 export function selectRemoteMusic(who: { id: number; key?: string } | null) {
   if (profile?.id === who?.id && profile?.key === who?.key) return;
-  stopMusic();
-  useMusicPlayer.setState({ api: null, panel: null, error: null });
-  resetMusicLibrary();
-  cancelMusicPrompt();
-  closeTrackPointMenu();
-  openTab('listen');
-  useMusicNav.setState({ toast: null });
+  resetMusicSession();
+  useMusicPlayer.setState({ api: null });
   profile = who;
   if (!who) return;
   const client = httpMusicApi(api, who);

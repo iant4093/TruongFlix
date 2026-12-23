@@ -6,12 +6,14 @@ import CastCards from '../common/CastCards';
 import { resolveTrailer } from '../../services/trailers';
 import TrailerPlayer from '../player/TrailerPlayer';
 import { TitleSummary, TitleFacts } from '../common/TitleSummary';
+import { CatalogEpisodeText, catalogSeasons } from './CatalogEpisodes';
 import { cachedLogo } from '../../services/catalogArtwork';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
 import TasteButtons from './TasteButtons';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import useTitleRequest from '../../hooks/useTitleRequest';
 import { ArrowLeft, Check, Clapperboard, Plus, Download, Play, SlidersHorizontal, Star } from 'lucide-react';
 import { keepStreamPermanently, pickDestinationFolder, torrentForFile } from '../../services/torrents';
 import { formatBytes } from '../../lib/format';
@@ -23,7 +25,7 @@ import useBrowseLibrary from '../../hooks/useBrowseLibrary';
 import ProgressBar from '../common/ProgressBar';
 import { getCatalogDetail, getCatalogSeason, resize, type SearchResult } from '../../services/tmdb';
 import { cancelSourceBrowser, quickTorrent } from '../../services/browse';
-import type { BrowseEpisodeSelection, BrowseScope, BrowseTarget, CatalogDetail, CatalogSeason, SourceRelease } from '../../types/browse';
+import type { BrowseEpisodeSelection, BrowseScope, BrowseTarget, SourceRelease } from '../../types/browse';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import type { TorrentMode } from '../../types/media';
 import CatalogDialog from './CatalogDialog';
@@ -69,17 +71,18 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   const publicScores = usePublicScores(item.kind, item.id);
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const sourceUrl = useLibraryStore((s) => s.settings.browse_source_url);
-  const [detail, setDetail] = useState<CatalogDetail | null>(null);
+  const [retry, setRetry] = useState(0);
+  const titleKey = item.kind + ':' + item.id;
+  const loadDetail = useCallback(() => getCatalogDetail(item), [item.id, item.kind]);
+  const { data: detail, error: detailError } = useTitleRequest(titleKey, loadDetail, retry);
   const [error, setError] = useState('');
-  const [detailError, setDetailError] = useState('');
   const [pickedSeason, setPickedSeason] = useState<number | null>(initialEpisode?.season ?? null);
   const library = useBrowseLibrary(item, detail, pickedSeason);
   const { owned, next } = library;
   const { imdbRating, imdbVotes, rtScore, metacritic } = useCatalogRatings(detail?.imdbId, owned);
   const season = pickedSeason ?? next?.season ?? detail?.seasons[0]?.number ?? 1;
-  const [loadedSeason, setLoadedSeason] = useState<{ number: number; data: CatalogSeason } | null>(null);
-  const seasonData = loadedSeason?.number === season ? loadedSeason.data : null;
-  const [seasonError, setSeasonError] = useState('');
+  const loadSeason = useCallback(() => detail?.kind === 'tv' ? getCatalogSeason(detail, season) : null, [detail, season]);
+  const { data: seasonData, error: seasonError, setError: setSeasonError } = useTitleRequest(titleKey + ':' + season, loadSeason, retry);
   const [pickedEpisode, setPickedEpisode] = useState<number | null>(initialEpisode?.episode ?? null);
   const entries = seasonData?.episodes ?? [];
   const suggested = next?.season === season && entries.some(e => e.episode_number === next.episode) ? next.episode : null;
@@ -125,28 +128,9 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   const pickerRef = useRef<HTMLDivElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
-  const [retry, setRetry] = useState(0);
   const logo = owned?.logo ?? cachedLogo(item.kind + ':' + item.id)?.logo ?? detail?.logo;
   const [logoFailed, setLogoFailed] = useState(false);
   const [logoShown, setLogoShown] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    setDetailError('');
-    void getCatalogDetail(item).then((d) => {
-      if (!alive) return;
-      setDetail(d);
-    }).catch((e) => { if (alive) setDetailError(errorMessage(e)); });
-    return () => { alive = false; };
-  }, [item.id, item.kind, retry]);
-  useEffect(() => {
-    if (!detail || detail.kind !== 'tv') return;
-    let alive = true; setLoadedSeason(null); setSeasonError('');
-    void getCatalogSeason(detail, season).then((data) => {
-      if (!alive) return;
-      setLoadedSeason({ number: season, data });
-    }).catch((e) => { if (alive) setSeasonError(errorMessage(e)); });
-    return () => { alive = false; };
-  }, [detail, season, retry]);
   useEffect(() => { active.current = true; return () => { active.current = false; controller.current?.abort(); cancelSourceBrowser(); }; }, []);
   const scope: BrowseScope = tv ? { kind: 'episode', season, episode } : { kind: 'movie' };
   const today = localDateKey();
@@ -157,8 +141,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   const pack: BrowseScope = { kind: 'season', season, expected: entries.map(e => e.episode_number), complete };
   const comparingPack = whole && complete;
   const compare = comparingPack ? pack : scope;
-  const seasonOptions = (detail?.seasons ?? []).map(s => ({ value: s.number, label: s.name || 'Season ' + s.number, hint: s.count + ' episodes' }));
-  if (tv && !seasonOptions.some(s => s.value === season)) seasonOptions.unshift({ value: season, label: season === 0 ? 'Specials' : 'Season ' + season, hint: '' });
+  const seasonOptions = catalogSeasons(detail?.seasons, tv ? season : undefined);
   const makeTarget = (s: BrowseScope, q: Quality): BrowseTarget => ({
     ...s, imdbId: detail!.imdbId, title: detail!.title, year: detail!.year, quality: q === 'Auto' ? '1080p' : q,
   });
@@ -452,11 +435,10 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
           <TitleSummary text={(selected ? selected.overview : detail?.overview || item.overview) || 'No synopsis available.'} />
           {reason && !selected && <p className="text-xs text-nf-muted">{reason}</p>}
         </div>
-        <TitleFacts rows={[
-          ['Genres', detail?.genres.join(', ')],
-          ['Cast', people.length > 0 && people.slice(0, 3).map((person, i) => <span key={person.id ?? person.name}>
+        <TitleFacts genres={detail?.genres} cast={people}
+          castLinks={people.slice(0, 3).map((person, i) => <span key={person.id ?? person.name}>
             {i > 0 && ', '}<button type="button" data-nav-skip="" onClick={() => openCast(person)} className="text-left hover:underline">{person.name}</button>
-          </span>)],
+          </span>)} rows={[
           ...Array.from(new Set(crew.map(person => person.job!)), (job): [string, string] =>
             [job, crew.filter(person => person.job === job).map(person => person.name).join(', ')]),
           ['Network', detail?.networks?.join(', ')],
@@ -515,11 +497,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
                   <Artwork src={e.still_path || detail.backdrop} alt="" className="h-full w-full" />
                   {!!(copy.progress || copy.download) && <ProgressBar value={copy.download?.progress ?? copy.progress} tone={copy.download ? 'download' : 'red'} className="absolute inset-x-0 bottom-0" size="regular" />}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block font-semibold">{n}. {e.title}</span>
-                  <span className="mt-1 block text-xs text-nf-secondary">{facts}</span>
-                  {e.overview && <span className="mt-2 line-clamp-2 text-sm leading-relaxed text-white/65">{e.overview}</span>}
-                </span>
+                <CatalogEpisodeText episode={e} facts={facts} />
               </button>
               {!future && (!copy.download || copy.target) && <button type="button" disabled={busy || library.checking || (!copy.target && !detail.imdbId)}
                 title={copy.progress ? 'Resume' : 'Play'} aria-label={(copy.progress ? 'Resume' : 'Play') + ' episode ' + n}

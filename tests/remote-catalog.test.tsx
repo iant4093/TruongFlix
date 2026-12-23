@@ -5,9 +5,10 @@ import { MyListButton } from '../src/remote/RemoteBits';
 import { useSaved } from '../src/remote/RemoteSaved';
 import { Ratings, useRatings } from '../src/remote/RemoteRatings';
 import type { RemoteItem } from '../src/remote/types';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import RemoteCatalog from '../src/remote/RemoteCatalog';
+import RemoteFeatured from '../src/remote/RemoteFeatured';
 import { api } from '../src/remote/api';
 
 vi.mock('../src/remote/api', async importOriginal => ({
@@ -21,6 +22,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 it('keeps a server download in the same title through quality selection, confirmation and transfer progress', async () => {
@@ -99,12 +101,16 @@ it('rotates featured artwork on Home and keeps Continue Watching and the catalog
   vi.mocked(api).mockImplementation(async path => path.startsWith('/catalog?')
     ? { items: [first, second], pages: 1 } : { job: null, transfers: [] });
   render(<RemoteCatalog who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()}
-    resume={{ title: 'Continue Watching', items: [{ key: 'movie-4', kind: 'movie', title: 'Resume me' } as never] }} />);
+    resume={{ title: 'Continue Watching', items: [
+      { key: 'movie-4', kind: 'movie', title: 'Resume me' } as never,
+      { key: 'tv-4', kind: 'tv', title: 'Resume series' } as never,
+    ] }} />);
   const hero = await screen.findByRole('region', { name: 'Featured titles' });
   expect(within(hero).getByRole('heading').textContent).toBe('Blue');
   fireEvent.click(within(hero).getByLabelText('Next featured title'));
   expect(within(hero).getByRole('heading').textContent).toBe('Green');
   const card = screen.getByRole('button', { name: 'Resume me' });
+  expect(screen.queryByRole('button', { name: 'Resume series' })).toBeNull();
   expect(card.closest('[data-nav-row]')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Blue' }).closest('[data-nav-row]')).not.toBe(card.closest('[data-nav-row]'));
 });
@@ -276,4 +282,118 @@ it('fills a remote rating search past three empty pages and keeps the active min
   await screen.findByRole('button', { name: 'High Water' });
   expect(pages).toEqual([1, 2, 3, 4]);
   expect(screen.getByText('End of results · 1 title')).toBeTruthy();
+});
+
+it('aborts superseded title and people searches and ignores both late responses', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const old: { signal: AbortSignal; finish: () => void }[] = [];
+  const props = { who: { id: 4 }, library: [], open: vi.fn(), play: vi.fn(), onAuthError: vi.fn() };
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (path.startsWith('/catalog/status')) return { job: null, transfers: [] };
+    const query = new URLSearchParams(path.split('?')[1]).get('q');
+    const response = path.startsWith('/catalog/people?') ? [{ id: 2, name: query + ' actor' }] :
+      { items: [{ id: 1, kind: 'movie', title: query + ' movie', voteAverage: 8 }], pages: 1 };
+    if (query === 'Old') return new Promise(resolve => old.push({ signal: options!.signal!, finish: () => resolve(response) }));
+    return response;
+  });
+  const view = render(<RemoteCatalog {...props} search="Old" />);
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(old).toHaveLength(2);
+  view.rerender(<RemoteCatalog {...props} search="Now" />);
+  expect(old.every(request => request.signal.aborted)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  await act(async () => old.forEach(request => request.finish()));
+  expect(screen.getByRole('button', { name: 'Now movie' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Now actor' })).toBeTruthy();
+  expect(screen.queryByText(/Old (movie|actor)/)).toBeNull();
+  expect(props.onAuthError).not.toHaveBeenCalled();
+});
+
+it('keeps card focus through poster fallback and retries only the failed page', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const first = { id: 3, kind: 'movie', title: 'Harbor', backdrop: '/w1280/still.jpg', poster: '/poster.jpg', voteAverage: 8 };
+  const pages: number[] = [];
+  vi.mocked(api).mockImplementation(async path => {
+    if (!path.startsWith('/catalog?')) return { job: null, transfers: [] };
+    const query = new URLSearchParams(path.split('?')[1]);
+    const page = Number(query.get('page'));
+    pages.push(page);
+    if (pages.length === 2) throw new Error('Offline');
+    return { items: page === 1 ? [first] : [first, { ...first, id: 5, title: 'Dawn' }], pages: 2 };
+  });
+  render(<RemoteCatalog who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  const card = await screen.findByRole('button', { name: 'Harbor' });
+  card.focus();
+  expect(card.querySelector('[data-tv-card] img')?.getAttribute('src')).toBe('/w780/still.jpg');
+  fireEvent.error(card.querySelector('img')!);
+  expect(card.querySelector('img')?.getAttribute('src')).toBe('/poster.jpg');
+  fireEvent.error(card.querySelector('img')!);
+  expect(card.querySelector('img')).toBeNull();
+  expect(document.activeElement).toBe(card);
+  fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Offline.*Retry/ }));
+  await screen.findByRole('button', { name: 'Dawn' });
+  expect(screen.getByRole('button', { name: 'Harbor' })).toBe(card);
+  expect(pages).toEqual([1, 2, 2]);
+});
+
+it('keeps the chosen season and its actions when a skipped season responds late', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const item = { id: 9, kind: 'tv' as const, title: 'Harbor', year: 2024, overview: '', poster: null, backdrop: null, voteAverage: 7 };
+  const seasons = [1, 2, 3].map(number => ({ number, name: 'Season ' + number }));
+  let finish!: () => void;
+  let skipped!: AbortSignal;
+  vi.mocked(api).mockImplementation(async (path, opts) => {
+    if (path.startsWith('/catalog/following?')) return { rules: [], requests: [], can: [] };
+    if (!path.startsWith('/catalog/title?')) return { job: null, transfers: [] };
+    const season = Number(new URLSearchParams(path.split('?')[1]).get('season')) || 1;
+    const info = { detail: { ...item, seasons }, season, allowed: true, enabled: true, configured: true,
+      complete: true, episodes: [{ episode_number: 1, title: 'Pilot ' + season, overview: 'Season ' + season + ' preview' }] };
+    if (season !== 2) return info;
+    skipped = opts!.signal!;
+    return new Promise(resolve => { finish = () => resolve(info); });
+  });
+  render(<RemoteCatalog initial={item} who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()} />);
+  await screen.findByText('1. Pilot 1');
+  const choose = async (n: number) => {
+    fireEvent.click(screen.getByRole('button', { name: 'Season' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Season ' + n }));
+  };
+  await choose(2);
+  expect(screen.queryByRole('button', { name: 'Download season 1' })).toBeNull();
+  await choose(3);
+  expect(skipped.aborted).toBe(true);
+  await screen.findByText('1. Pilot 3');
+  await act(async () => finish());
+  expect(screen.getByRole('button', { name: 'Download season 3' })).toBeTruthy();
+  expect(screen.getByText('Season 3 preview')).toBeTruthy();
+  expect(screen.queryByText('1. Pilot 2')).toBeNull();
+});
+
+it('keeps the featured title stable under remote focus, then resumes rotation and honors a manual pause', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const slides = ['Harbor', 'River'].map((title, id) => ({
+    title: { id: id + 1, title, kind: 'movie' as const, year: 2025, voteAverage: 8, backdrop: null, poster: null, logo: '/logo', overview: '' },
+    reason: 'Picks',
+  }));
+  render(<RemoteFeatured slides={slides} who={{ id: 1 }} play={vi.fn()} open={vi.fn()} />);
+  const hero = screen.getByRole('region', { name: 'Featured titles' });
+  vi.spyOn(hero, 'getBoundingClientRect').mockReturnValue({ bottom: 480 } as DOMRect);
+  const next = screen.getByRole('button', { name: 'Next featured title' });
+  next.focus();
+  await act(async () => vi.advanceTimersByTimeAsync(12_000));
+  expect(screen.getByRole('heading', { name: 'Harbor' })).toBeTruthy();
+  next.blur();
+  await act(async () => vi.advanceTimersByTimeAsync(12_000));
+  expect(screen.getByRole('heading', { name: 'River' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Pause title rotation' }));
+  fireEvent.click(next);
+  await act(async () => vi.advanceTimersByTimeAsync(12_000));
+  expect(screen.getByRole('heading', { name: 'Harbor' })).toBeTruthy();
 });

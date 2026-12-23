@@ -5,6 +5,7 @@ import type { Maturity, Profile, ProfileInput } from '../../types/media';
 import { allDownloads, downloadFlags } from '../../lib/downloadAccess';
 import { MATURITY_LABEL } from '../../store/selectors';
 import ProfileAvatar from '../common/ProfileAvatar';
+import { PinInput, PIN_DIGITS } from './PinInput';
 import Dropdown from '../common/Dropdown';
 import { errorMessage } from '../../lib/errors';
 import { PROFILE_COLORS, nextProfileColor } from '../../lib/profileColors';
@@ -64,7 +65,7 @@ export default function ProfileForm({ profiles, profile, onDone, onDirty, submit
   }, [dirty, onDirty]);
   // A PIN of 1–3 digits used to be dropped without a word, leaving the profile unlocked.
   const needsPin = role === 'admin' && (!profile || profiles.length > 1) && !keepPin;
-  const pinIncomplete = (needsPin || pin.length > 0) && pin.length < 4;
+  const pinIncomplete = (needsPin || pin.length > 0) && pin.length < PIN_DIGITS;
   const save = async () => {
     if (saving || pinIncomplete) return;
     const clean = name.trim();
@@ -193,14 +194,10 @@ export default function ProfileForm({ profiles, profile, onDone, onDirty, submit
           <div>
             <div className="mb-2 text-sm text-nf-secondary">Profile lock</div>
             <div className="flex items-center gap-3">
-              <input
-                type="password"
-                autoComplete="off"
+              <PinInput
                 aria-label="Profile PIN"
                 value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                inputMode="numeric"
-                maxLength={4}
+                onChange={setPin}
                 placeholder={keepPin ? 'New PIN' : '4-digit PIN'}
                 className="w-36 rounded-lg border border-white/25 focus:border-white bg-nf-cardHover px-3 py-1.5 tracking-[0.4em] text-white outline-none placeholder:tracking-normal placeholder:text-white/50"
               />

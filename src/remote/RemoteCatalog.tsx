@@ -1,19 +1,24 @@
 import {useLibrary} from '../components/library/Provider';
-import {showResume} from '../lib/library';
-import MoreHomeRows, { HomeRow } from '../components/browse/MoreHomeRows';
+import { resumeInSection } from '../lib/library';
+import { DiscoveryRows } from '../components/browse/MoreHomeRows';
+import { ratingLabels } from '../components/common/RatingMenu';
+import { rowPosition } from './scrollMemory';
 import TitlePager from '../components/browse/TitlePager';
 import { CatalogActions, useCardMenu } from './RemoteMenus';
 import { contextActions, copyText } from '../lib/contextActions';
 import { CheckNotice } from '../components/common/AutoChecks';
 import { homeScope, rotateSuggestions } from '../services/discovery/rotation';
-import { SuggestionVisibility, useHomeObserver, useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
+import { SuggestionVisibility, useHomeObserver } from '../hooks/useSuggestionVisibility';
+import CatalogTile, { catalogMeta, useCardArtwork } from '../components/browse/CatalogTile';
 import RemoteVerification from './RemoteVerification';
 import RemoteTrailer from './RemoteTrailer';
-import { BrowseTabs } from '../components/browse/BrowseNav';
+import { CatalogTabs, type CatalogView } from '../components/browse/BrowseNav';
 import ExploreFilters from '../components/browse/ExploreFilters';
 import type { CatalogFilters, CatalogList } from '../services/tmdb';
 import { TitleFacts, TitleSummary } from '../components/common/TitleSummary';
+import { CatalogEpisodeText, catalogSeasons } from '../components/browse/CatalogEpisodes';
 import RemoteFeatured from './RemoteFeatured';
+import { featuredTitles } from '../hooks/useFeaturedTitles';
 import { SaveButton, type Saved } from './RemoteSaved';
 import { useRemoteFollowing } from './following';
 import { FollowButton } from '../components/common/Following';
@@ -21,7 +26,10 @@ import { formatBytes, formatSpeed } from '../lib/format';
 import ProgressBar from '../components/common/ProgressBar';
 import { RemoteRating, Ratings } from './RemoteRatings';
 import type { Shelf as RankedShelf } from '../services/discovery/rank';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import useCatalogPages from '../hooks/useCatalogPages';
+import useTitleRequest from '../hooks/useTitleRequest';
+import { useCatalogLibrary, usePeopleSearch } from '../hooks/useCatalogSearch';
 import { Download, ChevronRight, Check, Film, Play, Loader2, Tv, Server } from 'lucide-react';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
 import type { CatalogPage, SearchResult } from '../services/tmdb';
@@ -61,18 +69,15 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const [continuation, setContinuation] = useState<{ cursor: string; step: number }>();
   const [searchKind, setKind] = useState<'movie' | 'tv'>('movie');
   const kind = media ?? searchKind;
-  const [list, setList] = useState('trending');
+  const [view, setView] = useState<CatalogView>('discover');
+  const list = view === 'discover' ? 'trending' : view === 'explore' ? 'discover' : 'ratings';
   const [source, setSource] = useState<CatalogList>('discover');
   const [filters, filter] = useState<CatalogFilters>({});
-  const [page, setPage] = useState(1);
-  const [result, setResult] = useState<CatalogPage & { page: number; scope: string }>();
   const quick = useRef<{ item: SearchResult; mode: 'stream' | 'download' }>();
   const [selected, select] = useState<SearchResult | undefined>(initial);
   const close = () => { quick.current = undefined; select(undefined); dismiss?.(); };
   useBackToClose(!!selected && !initial, close);
-  const [error, fail] = useState('');
-  const [loading, setLoading] = useState(true);
-  const byId = useMemo(() => new Map(library.filter(i => i.tmdbId).map(i => [i.kind + ':' + i.tmdbId, i])), [library]);
+  const byId = useCatalogLibrary(library);
   const seed = library.find(i => i.kind === kind && i.watched && i.tmdbId);
   const second = library.find(i => i.kind === kind && i.myList && i.tmdbId && i.tmdbId !== seed?.tmdbId);
   const [rails, setRails] = useState<{ title: string; items: Card[] }[]>([]);
@@ -90,13 +95,37 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const scope = homeScope(who.id, kind, who.profile?.generation);
   const filterScope = JSON.stringify([scope, list, source, query, filters]);
   const observe = useHomeObserver(discover && !selected && !initial && ranked.length ? scope : null);
+  useLayoutEffect(() => { filter({}); setSource('discover'); }, [kind, list]);
+  useLayoutEffect(() => { setRails([]); setRanked([]); setContinuation(undefined); }, [filterScope]);
+  const requestPage = useCallback(async (page: number, signal: AbortSignal): Promise<CatalogPage> => {
+    if (profileFeed && discover && page === 1) {
+      const rows = await api<(RankedShelf & { cursor?: string })[]>('/catalog/discover' + qs({ ...access(who), kind }), { signal, timeout: 8500 })
+        .catch(() => null);
+      if (signal.aborted) throw signal.reason;
+      if (Array.isArray(rows) && rows[0]?.items.length) {
+        const rotated = rotateSuggestions(scope, rows);
+        setRanked(rotated);
+        setContinuation(rows[0].cursor ? { cursor: rows[0].cursor, step: 1 } : undefined);
+        return { items: rotated[0].items, pages: 1 };
+      }
+      setRanked([]);
+      setContinuation(undefined);
+    }
+    return api<CatalogPage>('/catalog' + qs({ ...access(who), kind, page, list: list === 'discover' ? source : list, q: query,
+      genre: filters.genre, year: filters.year, rating: filters.rating, language: filters.language, limited: filters.limited ? 1 : undefined }),
+      { signal, timeout: 15000 }).catch(error => {
+        if (!signal.aborted) onAuthError(error);
+        throw error;
+      });
+  }, [who, query, list, kind, filters, source, retry, onAuthError, discover, profileFeed, revision, scope]);
+  const feed = useCatalogPages({ scope: filterScope, enabled: !initial && !personal, delay: query ? 330 : 0,
+    request: requestPage, skipEmpty: true });
+  const { page, error, loading, loadMore } = feed;
+  const result = page ? feed : undefined;
   const first = discover ? result?.items[0] as Card | undefined : undefined;
-  const featured = useMemo(() => {
-    const art = result?.items.filter(item => item.backdrop).slice(0, 5);
-    return art?.length ? art : first ? [first] : [];
-  }, [first, result]);
+  const featured = useMemo(() => featuredTitles(result?.items ?? [], 'first'), [result?.items]);
   const prefs=useLibrary()?.prefs.settings;
-  const continuing = resume?.items.filter(i => i.kind === kind && (!prefs||showResume(i,prefs))) ?? [];
+  const continuing = resume?.items.filter((i) => resumeInSection(i, kind, prefs)) ?? [];
   useEffect(() => {
     setRails([]);
     if (!first || ranked.length) return;
@@ -123,46 +152,6 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     }, 320);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [first, ranked, kind, who, seed?.tmdbId, seed?.title, second?.tmdbId, second?.title]);
-  useLayoutEffect(() => { filter({}); setSource('discover'); }, [kind, list]);
-  useLayoutEffect(() => { setPage(1); setResult(undefined); setRails([]); setRanked([]); setContinuation(undefined); }, [query, scope, list, filters, source]);
-  useEffect(() => {
-    if (initial || personal) { setLoading(false); fail(''); return; }
-    const controller = new AbortController();
-    const signal = controller.signal;
-    setLoading(true);
-    fail('');
-    const timer = setTimeout(() => {
-      const load = async (): Promise<CatalogPage> => {
-        if (profileFeed && discover && page === 1) {
-          const rows = await api<(RankedShelf & { cursor?: string })[]>('/catalog/discover' + qs({ ...access(who), kind }), { signal, timeout: 8500 })
-            .catch(() => null);
-          if (signal.aborted) throw signal.reason;
-          if (Array.isArray(rows) && rows[0]?.items.length) {
-            const rotated = rotateSuggestions(scope, rows);
-            setRanked(rotated);
-            setContinuation(rows[0].cursor ? { cursor: rows[0].cursor, step: 1 } : undefined);
-            return { items: rotated[0].items, pages: 1 };
-          }
-          setRanked([]);
-          setContinuation(undefined);
-        }
-        return api<CatalogPage>('/catalog' + qs({ ...access(who), kind, page, list: list === 'discover' ? source : list, q: query,
-          genre: filters.genre, year: filters.year, rating: filters.rating, language: filters.language, limited: filters.limited ? 1 : undefined }), { signal, timeout: 15000 });
-      };
-      load()
-        .then(data => {
-          if (signal.aborted) return;
-          setResult(prev => {
-            const previous = page > 1 && prev?.scope === filterScope ? prev.items : [];
-            const ids = new Set(previous.map(i => i.id));
-            const additions = data.items.filter(i => !ids.has(i.id) && ids.add(i.id));
-            return { ...data, page, scope: filterScope, items: [...previous, ...additions] };
-          });
-        }).catch(e => { if (!signal.aborted) { fail(errorMessage(e)); onAuthError(e); } })
-        .finally(() => { if (!signal.aborted) setLoading(false); });
-    }, query && page === 1 ? 330 : 0);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [who, query, page, list, kind, filters, source, retry, onAuthError, discover, personal, profileFeed, revision, scope, filterScope]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -210,7 +199,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
       ? batch.more ? { cursor: current.cursor, step: current.step + 1 } : undefined : current);
     return !!additions.length;
   };
-  const retryPage = error && <button className="text-sm text-white/75" onClick={() => refresh(n => n + 1)}>{error} · Retry</button>;
+  const retryPage = error && <button className="text-sm text-white/75" onClick={feed.retry}>{error} · Retry</button>;
   const shelves = discover && !!first;
   const billboard = discover && (shelves || loading);
   const lookup = async (item: SearchResult, signal: AbortSignal) => {
@@ -248,9 +237,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
         })}
       </div>}
       {!query && <div className={media ? '' : 'order-last w-full lg:order-none lg:w-auto'}>
-        <BrowseTabs ariaLabel="Browse view" value={list} options={[
-          { value: 'trending', label: 'Discover' }, { value: 'discover', label: 'Explore' }, { value: 'ratings', label: 'Ratings' },
-        ]} onChange={id => { setList(id); window.scrollTo({ top: 0, behavior: 'instant' }); }} />
+        <CatalogTabs value={view} onChange={id => { setView(id); window.scrollTo({ top: 0, behavior: 'instant' }); }} />
       </div>}
       <button className="nf-btn-ghost !px-3"
         aria-label="Server downloads" aria-expanded={transfers} onClick={() => showTransfers(v => !v)}>
@@ -267,17 +254,17 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     </div>}
     {(!!query || list === 'discover') && <ExploreFilters key={kind} kind={kind} searching={!!query}
       filters={filters} setFilters={filter} list={source} setList={setSource} setScore={() => {}} />}
-    {page === 1 && retryPage}
+    {page === 0 && retryPage}
     </div>
     {discover && continuing.length > 0 && <Row scope={'discover-' + kind} row={{ title: 'Continue Watching', items: continuing }} open={open} />}
-    {shelves && ranked.map((row, index) => <HomeRow key={kind + row.key} defer={index >= 8}>{near =>
-      <CatalogRail title={row.title} scope={kind} items={row.items} select={select} library={byId} near={near} />
-    }</HomeRow>)}
-    {shelves && continuation && <MoreHomeRows key={continuation.cursor + ':' + ranked.length}
-      blocked={loading || !!selected || transfers} load={loadMoreRows} />}
+    {shelves && !!ranked.length && <DiscoveryRows key={scope} rows={ranked}
+      load={continuation && loadMoreRows} cursor={continuation?.cursor} blocked={loading || !!selected || transfers}
+      options={row => ({ savedPosition: rowPosition('discover-' + kind + ':' + row.title) })}
+      card={item => <div className="w-full"><Tile item={item} local={byId.has(item.kind + ':' + item.id)} select={select} /></div>}
+      placeholder={<div className="w-full"><div aria-hidden className="pb-[2.625rem] lg:pb-0"><div className="aspect-video rounded-md bg-white/5" /></div></div>} />}
     {shelves && !ranked.length && result && <>
       <CatalogRail title="Trending this week" scope={kind} items={result.items} select={select} library={byId}
-        more={!loading && !error && page < result.pages ? () => setPage(p => p + 1) : undefined} />
+        more={!loading && !error && page < result.pages ? loadMore : undefined} />
       {rails.map(row => <CatalogRail key={kind + row.title} scope={kind} title={row.title} items={row.items} select={select} library={byId} />)}
     </>}
     <div className="space-y-4 px-4 md:px-[4%]">
@@ -285,7 +272,7 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
       {personal && rated?.map(({ item, value }) => <div key={item.id} className="min-w-0">
         <Tile item={item} local={byId.has(kind + ':' + item.id)} select={select} />
         <div className="mt-1 flex items-center justify-between gap-2 text-sm text-white/75">
-          {{ love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' }[value]}
+          {ratingLabels[value]}
           <RemoteRating item={item} />
         </div>
       </div>)}
@@ -295,10 +282,10 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     {personal && (ratings?.error ? <button className="nf-btn-ghost" onClick={ratings.retry}>Retry loading ratings</button> :
       !rated?.length && <p className="text-white/60">{rated ? 'Discover learns from what you watch. Any ratings you add will appear here.' : 'Loading ratings…'}</p>)}
     {!personal && !loading && !error && !result?.items.length && <p className="text-sm text-white/60">No matching titles.</p>}
-    {page > 1 && retryPage}
-    {!shelves && !personal && result?.scope === filterScope && <TitlePager key={filterScope} page={result.page}
-      count={result.items.length} more={result.page < result.pages} mode={filters.rating ? 'ratings' : 'manual'}
-      ready={!selected && !loading && !error && result.page === page} load={() => setPage(page + 1)} />}
+    {page > 0 && retryPage}
+    {!shelves && !personal && result && <TitlePager key={filterScope} page={page}
+      count={result.items.length} more={page < result.pages} mode={filters.rating ? 'ratings' : 'manual'}
+      ready={!selected && !loading && !error} load={loadMore} />}
     </div>
     </SuggestionVisibility.Provider>
     </CatalogActions.Provider>
@@ -365,9 +352,10 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
   const follow = useRemoteFollowing(who);
   const controls = useRef<HTMLDivElement>(null);
   const [season, setSeason] = useState<number>();
-  const [info, setInfo] = useState<Title>();
-  const [error, fail] = useState('');
   const [retry, setRetry] = useState(0);
+  const loadInfo = useCallback((signal: AbortSignal) =>
+    api<Title>('/catalog/title' + qs({ ...access(who), kind: item.kind, id: item.id, season }), { signal }), [item, season, who]);
+  const { data: info, error, setError: fail } = useTitleRequest(who.id + ':' + item.kind + ':' + item.id, loadInfo, retry, onAuthError);
   const [busy, setBusy] = useState(false);
   const preference = 'tf-server-quality:' + who.id;
   const [quality, setQuality] = useState(() => localStorage.getItem(preference) === '4K' ? '4K' : '1080p');
@@ -380,14 +368,6 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
   const locked = busy || !!(job && !job.done);
   const allowed = info?.allowed && info.enabled && info.configured;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fail('');
-    api<Title>('/catalog/title' + qs({ ...access(who), kind: item.kind, id: item.id, season }), { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setInfo(data); })
-      .catch(e => { if (!controller.signal.aborted) { fail(errorMessage(e)); onAuthError(e); } });
-    return () => controller.abort();
-  }, [item, season, who, retry, onAuthError]);
   const opening = useRef<AbortController>();
   const [streamStatus, setStreamStatus] = useState<{ verification?: string; message?: string }>();
   useEffect(() => () => opening.current?.abort(), [item]);
@@ -523,9 +503,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
       </div>
       <div className="grid gap-4 md:grid-cols-[1.6fr_1fr] md:gap-8">
         <TitleSummary text={detail?.overview || item.overview} />
-        <TitleFacts rows={[
-          ['Genres', (detail?.genres ?? item.genres)?.join(', ')],
-          ['Cast', detail?.cast?.slice(0, 3).map(c => c.name).join(', ')],
+        <TitleFacts genres={detail?.genres ?? item.genres} cast={detail?.cast} rows={[
           ['Status', detail?.status],
           ['Release', detail?.releaseDate],
         ]} />
@@ -534,7 +512,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="mr-auto text-lg font-semibold">Episodes</h3>
           <Dropdown<number> className="max-w-[58%]" align="right" ariaLabel="Season" value={season ?? info.season ?? 1}
-            onChange={setSeason} options={info.detail.seasons.map(s => ({value: s.number, label: s.name || 'Season ' + s.number}))} />
+            onChange={setSeason} options={catalogSeasons(info.detail.seasons)} />
           {info.complete && (season == null || info.season === season) &&
             <button className="nf-btn-info min-h-11 text-sm" onClick={() => void request(undefined, true)}>
               <Download size={17} />Download season {info.season}
@@ -549,10 +527,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
           ])} className="flex items-center gap-3 border-t border-white/10 pt-4">
           <div className="flex min-w-0 flex-1 items-center gap-3 p-1 text-sm">
             {e.still_path && <img alt="" loading="lazy" className="aspect-video w-1/4 rounded object-cover" src={e.still_path} />}
-            <span className="min-w-0 flex-1"><span className="font-semibold">{e.episode_number}. {e.title}</span>
-              {e.runtime && <span className="ml-2 text-xs text-white/60">{e.runtime} min</span>}
-              {e.overview && <span className="mt-1 line-clamp-2 text-xs text-white/60">{e.overview}</span>}
-            </span>
+            <CatalogEpisodeText episode={e} />
           </div>
           {actions.startStream && <button className="nf-glass size-10" title="Stream on this device" aria-label={'Stream episode ' + e.episode_number} onClick={() => void stream(e.episode_number)}><Play size={17} className="fill-white" /></button>}
           <button className="nf-glass size-11" title="Download to Library" aria-label={'Download episode ' + e.episode_number + ': ' + e.title}
@@ -570,45 +545,33 @@ type Person = { id: number; name: string; character?: string; profile?: string |
 function People({ who, open, select, query, cast }: {
   who: Who; open: (key: string) => void; select: (item: Card) => void; query?: string; cast?: Person[];
 }) {
-  const [matches, setMatches] = useState<Person[]>([]);
-  useEffect(() => {
-    if (!query || query.length > 100) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void api<Person[]>('/catalog/people' + qs({ ...access(who), q: query }), { signal: controller.signal })
-        .then(rows => {
-          if (controller.signal.aborted) return;
-          setMatches(rows);
-        }).catch(() => {});
-    }, 450);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [query, who.id, who.key]);
+  const request = useCallback((q: string, signal: AbortSignal) =>
+    api<Person[]>('/catalog/people' + qs({ profile: who.id, key: who.key, q }), { signal }), [who.id, who.key]);
+  const matches = usePeopleSearch(query && query.length <= 100 ? query : undefined, request, 450);
   return <RemoteCast who={who} open={open} select={select} title={cast ? 'Cast' : 'People'}
     people={(cast ?? matches).slice(0, 12).map(p => ({ ...p, profile_path: p.profile }))} />;
 }
 
 function Tile({ item, local, select }: { item: Card; local?: boolean; select: (i: Card) => void }) {
   const menu = useCardMenu();
-  const root = useRef<HTMLButtonElement>(null);
-  useSuggestionVisibility(root, item.id);
-  return <button ref={root} data-context-card="" onContextMenu={e => menu(e, item, () => select(item))} className="nf-press group w-full min-w-0 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2" aria-label={item.title} onClick={() => select(item)}>
-    <div data-tv-card="" className="relative aspect-video overflow-hidden rounded-md bg-white/[.06] transition-shadow group-hover:ring-2 group-hover:ring-white/80">
-      {(item.backdrop || item.poster) && <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
-        src={(item.backdrop || item.poster || '').replace('/w1280/', '/w780/')} />}
-      <div className="absolute inset-0 hidden bg-gradient-to-t from-black/80 via-transparent to-transparent lg:block">
-        {item.logo ? <img alt="" src={item.logo} loading="lazy" className="absolute bottom-[10%] left-[6%] max-h-[34%] max-w-[60%]" /> :
-          <span className="text-shadow absolute inset-x-[6%] bottom-[10%] line-clamp-2 font-bold leading-tight">{item.title}</span>}
-      </div>
-      <CardInfo item={item} />
-      {local && <span title="In Library" className="absolute right-2 top-2 rounded-full bg-black/75 p-1"><Check size={14} /></span>}
-    </div>
+  const { src, onError } = useCardArtwork(item.backdrop?.replace('/w1280/', '/w780/'), item.poster?.replace('/w1280/', '/w780/'));
+  const open = () => select(item);
+  return <CatalogTile item={item} open={open} menu={e => menu(e, item, open)} caption={<>
     <p className="mt-1.5 truncate text-sm font-semibold lg:hidden">{item.title}</p>
-    <p className="truncate text-xs text-white/60 lg:hidden">{[item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ')}</p>
-  </button>;
+    <p className="truncate text-xs text-white/60 lg:hidden">{catalogMeta(item)}</p>
+  </>}>
+    {src && <img loading="lazy" decoding="async" alt="" className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 lg:group-hover:scale-105"
+      src={src} onError={onError} />}
+    <div className="absolute inset-0 hidden bg-gradient-to-t from-black/80 via-transparent to-transparent lg:block">
+      {item.logo ? <img alt="" src={item.logo} loading="lazy" className="absolute bottom-[10%] left-[6%] max-h-[34%] max-w-[60%]" /> :
+        <span className="text-shadow absolute inset-x-[6%] bottom-[10%] line-clamp-2 font-bold leading-tight">{item.title}</span>}
+    </div>
+    <CardInfo item={item} />
+    {local && <span title="In Library" className="absolute right-2 top-2 rounded-full bg-black/75 p-1"><Check size={14} /></span>}
+  </CatalogTile>;
 }
 
-function CatalogRail({ title, items, select, scope, library, more, near = true }: {
-  near?: boolean;
+function CatalogRail({ title, items, select, scope, library, more }: {
   more?: () => void;
   title: string; items: Card[]; select: (i: Card) => void; scope: string; library: Map<string, RemoteItem>;
 }) {
@@ -617,8 +580,7 @@ function CatalogRail({ title, items, select, scope, library, more, near = true }
     {!items.length && [0, 1, 2, 3, 4].map(n => <div key={n} className={width} aria-hidden>
       <div className="aspect-video rounded-md bg-white/5 motion-safe:animate-pulse" /></div>)}
     {items.map(i => <div key={i.id} className={width}>
-      {near ? <Tile item={i} local={library.has(i.kind + ':' + i.id)} select={select} /> :
-        <div aria-hidden className="pb-[2.625rem] lg:pb-0"><div className="aspect-video rounded-md bg-white/5" /></div>}
+      <Tile item={i} local={library.has(i.kind + ':' + i.id)} select={select} />
     </div>)}
     {more && <button className="nf-btn-info my-auto shrink-0" onClick={more}>More trending titles <ChevronRight size={16} /></button>}
   </Shelf>;

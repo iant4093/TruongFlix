@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
-import { Delete, Lock, X } from 'lucide-react';
+import { Lock, X } from 'lucide-react';
+import { DigitPad, PIN_DIGITS } from './PinInput';
 import { useLibraryStore, type PinRequest } from '../../store/useLibraryStore';
 import { FullScreenOverlay } from '../common/Dialog';
 import IconButton from '../common/IconButton';
@@ -18,11 +19,13 @@ function Pad({ request }: { request: PinRequest }) {
   const [checking, setChecking] = useState(false);
   const present = useIsPresent();
 
-  const type = (d: string) => {
-    if (pin.length >= 4 || checking) return;
-    const next = pin + d;
+  const reset = useRef<number>();
+  useEffect(() => () => window.clearTimeout(reset.current), [request]);
+  const change = (next: string) => {
+    if (checking) return;
+    window.clearTimeout(reset.current);
     setPin(next);
-    if (next.length === 4) {
+    if (next.length === PIN_DIGITS) {
       setChecking(true);
       void Promise.resolve(request.check(next))
         .catch(() => false)
@@ -35,26 +38,11 @@ function Pad({ request }: { request: PinRequest }) {
             request.then();
           } else {
             setWrong((w) => w + 1);
-            window.setTimeout(() => setPin(''), 350);
+            reset.current = window.setTimeout(() => setPin(''), 350);
           }
         });
     }
   };
-
-  useEffect(() => {
-    if (!present) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (/^[0-9]$/.test(e.key)) type(e.key);
-      else if (e.key === 'Backspace') {
-        if (!checking) setPin((p) => p.slice(0, -1));
-      }
-      else return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  });
 
   return (
     <FullScreenOverlay
@@ -71,31 +59,18 @@ function Pad({ request }: { request: PinRequest }) {
         <h2 className="text-3xl font-medium">{request.title}</h2>
         {request.subtitle && <p className="mt-2 text-nf-secondary">{request.subtitle}</p>}
         <motion.div key={wrong} animate={wrong ? { x: [0, -12, 12, -8, 8, 0] } : {}} transition={{ duration: 0.35 }} className="my-8 flex gap-4">
-          {[0, 1, 2, 3].map((i) => (
+          {Array.from({ length: PIN_DIGITS }, (_, i) => (
             <span
               key={i}
               className={`flex h-16 w-14 items-center justify-center border-2 text-3xl ${i === pin.length ? 'border-white' : 'border-white/40'} ${
-                wrong && pin.length === 4 ? 'border-nf-red' : ''
+                wrong && pin.length === PIN_DIGITS ? 'border-nf-red' : ''
               }`}
             >
               {pin[i] ? '•' : ''}
             </span>
           ))}
         </motion.div>
-        <div className="grid grid-cols-3 gap-3">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-            <button key={d} onClick={() => type(d)} data-nav-autofocus={d === '1' ? '' : undefined} className="h-14 w-20 rounded bg-white/10 text-2xl font-semibold hover:bg-white/20">
-              {d}
-            </button>
-          ))}
-          <span />
-          <button onClick={() => type('0')} className="h-14 w-20 rounded bg-white/10 text-2xl font-semibold hover:bg-white/20">
-            0
-          </button>
-          <button onClick={() => !checking && setPin((p) => p.slice(0, -1))} aria-label="Delete" className="flex h-14 w-20 items-center justify-center rounded hover:bg-white/10">
-            <Delete className="h-6 w-6" />
-          </button>
-        </div>
+        <DigitPad value={pin} disabled={checking} active={present} onChange={change} />
         {wrong > 0 && <p className="mt-6 text-sm text-nf-red">Wrong PIN. Try again.</p>}
       </div>
     </FullScreenOverlay>

@@ -1,4 +1,5 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useLibraryResults } from '../../hooks/useCatalogSearch';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { MediaItem, TorrentItem } from '../../types/media';
 import { useLibraryStore, type View } from '../../store/useLibraryStore';
@@ -191,37 +192,9 @@ export function MyListView() {
   return <GridView title="My List" items={list} empty="You haven’t added any titles to your list yet. Hover a title and press +." />;
 }
 
-export function useLibrarySearch(typed: string) {
-  const items = useLibraryStore((s) => s.items);
-  // Typing stays responsive: results follow the search when the app has a moment.
-  const query = useDeferredValue(typed);
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    // One or two letters only match titles, genres and years (as text they appear in every story).
-    const deep = q.length >= 3;
-    const score = (i: MediaItem) => {
-      const t = i.title.toLowerCase();
-      if (t === q) return 100;
-      if (t.startsWith(q)) return 80;
-      if (t.includes(q)) return 60;
-      if (deep && i.cast.some((c) => c.name.toLowerCase().includes(q))) return 40;
-      if (i.genres.some((g) => g.toLowerCase().includes(q))) return 30;
-      if (String(i.year ?? '') === q) return 20;
-      if (deep && i.overview.toLowerCase().includes(q)) return 10;
-      return 0;
-    };
-    return items
-      .map((i) => [i, score(i)] as const)
-      .filter(([, s]) => s > 0)
-      .sort((a, b) => b[1] - a[1] || a[0].title.localeCompare(b[0].title))
-      .map(([i]) => i);
-  }, [items, query]);
-  return results;
-}
-
 export function SearchView({ query }: { query: string }) {
-  const results = useLibrarySearch(query);
+  const items = useLibraryStore(s => s.items);
+  const { results } = useLibraryResults(query, items, 'full');
   return (
     <GridView
       title={`Results for “${query}”`}

@@ -1,12 +1,13 @@
 import {useLibrary} from '../../components/library/Provider';
-import {showResume} from '../../lib/library';
+import { resumeInSection } from '../../lib/library';
 import { SuggestionVisibility, useHomeObserver } from '../../hooks/useSuggestionVisibility';
 import Dropdown from '../common/Dropdown';
 import { ListSections } from '../common/Following';
 import { localFollowing, asSearch } from '../../services/automation';
 import type { TorrentMode } from '../../types/media';
 import { titleMatches } from '../../lib/titleMatches';
-import MoreHomeRows, { HomeRow } from './MoreHomeRows';
+import { DiscoveryRows } from './MoreHomeRows';
+import { ratingLabels } from '../common/RatingMenu';
 import TitlePager from './TitlePager';
 import { useScoreFilter } from '../../hooks/usePublicScores';
 import { useEffect, useMemo, useState } from 'react';
@@ -17,18 +18,21 @@ import { recommendationFeedback } from '../../services/db';
 import type { CatalogFilters, CatalogList, SearchResult } from '../../services/tmdb';
 import type { BrowseEntry, SavedBrowseTitle } from '../../types/browse';
 import useCatalogFeed from '../../hooks/useCatalogFeed';
+import { useCatalogLibrary } from '../../hooks/useCatalogSearch';
 import { cancelSourceBrowser } from '../../services/browse';
 import ExploreFilters from './ExploreFilters';
-import { Slider, useItemsPerRow } from '../home/MediaRow';
+import { clearPreview, useItemsPerRow } from '../home/MediaRow';
 import { tasteChanged, useDiscovery } from '../../hooks/useDiscovery';
 import SourceSettings from './SourceSettings';
-import { BrowseTabs, BrowseSearch } from './BrowseNav';
+import { CatalogTabs, BrowseSearch, type CatalogView } from './BrowseNav';
 import CategoryPage, { prefetchShelf } from './CategoryPage';
 import PosterGrid from '../common/PosterGrid';
 import useRowCategory, { useCategoryLocation } from '../../hooks/useRowCategory';
 import { LoadingState, RestrictedProfileNotice } from '../common/States';
 import CatalogTitle from './CatalogTitle';
 import DiscoverHero from './DiscoverHero';
+import { catalogMeta } from './CatalogTile';
+import { featuredTitles } from '../../hooks/useFeaturedTitles';
 import CatalogCard, { type CatalogCardActions } from './CatalogCard';
 import { BillboardSkeleton, PosterGridSkeleton, RowSkeleton, SkeletonStatus } from '../common/Skeleton';
 import { SectionMemory, useSection, useSectionState } from '../../lib/sectionMemory';
@@ -43,7 +47,7 @@ import { continueWatching } from '../../store/selectors';
 import MediaRow from '../home/MediaRow';
 import MediaCard from '../home/MediaCard';
 import { isAdmin } from '../../services/profilelock';
-type View = 'discover' | 'explore' | 'saved' | 'ratings';
+type View = CatalogView | 'saved';
 function upcomingDate(value?: string | null) {
   if (!value || value <= new Date().toISOString().slice(0, 10)) return null;
   const date = new Date(`${value}T12:00:00Z`);
@@ -106,8 +110,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   const settings = useLibraryStore((s) => s.settings);
   const items = useLibraryStore((s) => s.items);
-  // Which feed titles are already in the library, looked up by TMDB id (not a search per card).
-  const ownedByTmdb = useMemo(() => new Map(items.filter((i) => i.tmdbId != null).map((i) => [`${i.kind}:${i.tmdbId}`, i])), [items]);
+  const ownedByTmdb = useCatalogLibrary(items);
   const episodes = useLibraryStore((s) => s.episodesBySeries);
   const blocked = useLibraryStore((s) => s.blockedDownloads);
   const browseEntry = useLibraryStore((s) => s.browseEntry);
@@ -140,14 +143,17 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
     window.addEventListener(tasteChanged, load);
     return () => { active = false; window.removeEventListener(tasteChanged, load); };
   }, [ratings, profileId, savedRetry]);
-  const labels = useMemo(() => new Map(feedback.map(({ item, value }) => [titleKey(item),
-    { love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' }[value]])), [feedback]);
+  const labels = useMemo(() => new Map(feedback.map(({ item, value }) => [titleKey(item), ratingLabels[value]])), [feedback]);
   const searching = !!query.trim();
   const home = view === 'discover' && !searching;
   const [filters, setFilters] = useSectionState<CatalogFilters>('filters', {});
   const perPage = useItemsPerRow();
   const prefs=useLibrary()?.prefs.settings;
-  const resume = useMemo(() => home ? continueWatching(items, episodes, blocked).filter(({item})=>!prefs||showResume(item,prefs)).map(entry => ({ item: entry.item, entry })) : [], [home, items, episodes, blocked,prefs]);
+  const resume = useMemo(() => {
+    if (!home) return [];
+    const section = items.filter((item) => resumeInSection(item, kind, prefs));
+    return continueWatching(section, episodes, blocked).map((entry) => ({ item: entry.item, entry }));
+  }, [home, kind, items, episodes, blocked, prefs]);
   const { savedTitles, isSaved, saving, savedError, toggleSave } = useMyList(profileId, savedRetry);
   const [selected, setSelected] = useState<(BrowseEntry & { quick?: TorrentMode }) | null>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -205,7 +211,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   </div>;
   // Reuse the current kind's loaded billboard so tabs keep their position.
   // Opening Explore directly should never require loading recommendations.
-  const discoverFeatured = !savedOnly && canDiscover ? picks.filter(item => item.backdrop).slice(0, 5) : [];
+  const discoverFeatured = !savedOnly && canDiscover ? featuredTitles(picks, 'none') : [];
   const featured = searching ? [] : discoverFeatured;
   const heroLoading = !featured.length && home && canDiscover && loading && !data.length;
   const hasHero = featured.length > 0 || heroLoading;
@@ -220,7 +226,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const poster = (item: SearchResult, expand = false) => {
     const owned = ownedByTmdb.get(titleKey(item));
     const date = upcomingDate(item.releaseDate);
-    const meta = [date ? 'Coming ' + date : item.year, item.genres?.[0], item.voteAverage > 0 && '★ ' + item.voteAverage.toFixed(1)].filter(Boolean).join(' · ');
+    const meta = catalogMeta(item, date);
     return <CatalogCard expand={expand} item={item} owned={owned} inLibrary={!!owned} meta={meta} saved={isSaved(item)} actions={cardActions} />;
   };
   const covered = useLibraryStore(s => !!s.playerSession || s.settingsOpen || !!s.detailKey || !!s.actor || !!s.overlay || !!s.addTorrentModal?.open);
@@ -246,10 +252,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
     </div>}
     <section className={`relative z-10 flow-root px-[4%] ${hasHero ? '-mt-24' : 'pt-7'}`}>
       <div className="mb-7 flex min-h-10 flex-wrap items-center justify-between gap-4">
-        {!savedOnly && <BrowseTabs<View> ariaLabel="Browse view" value={view}
-          options={[{ label: 'Discover', value: 'discover' }, { label: 'Explore', value: 'explore' },
-            { label: 'Ratings', value: 'ratings' }]}
-          onChange={next => { setView(next); setQuery(''); }} />}
+        {!savedOnly && <CatalogTabs value={view} onChange={next => { setView(next); setQuery(''); }} />}
         {visibleFeed && !home && <BrowseSearch ariaLabel="Search titles to browse" value={query} onChange={value => {
           if (value.trim() && !searching && window.scrollY) window.scrollTo({ top: 0, behavior: 'instant' });
           setQuery(value);
@@ -272,15 +275,15 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
           : home && visibleFeed ? (
             <div className="-mx-[4.348%]">
               {!!resume.length && <MediaRow title="Continue Watching" entries={resume} />}
-              {discovery.rows.map((row, index) => <HomeRow key={row.key} defer={index >= 8}>{near =>
-                <Slider memoryKey={row.key} shape="wide" title={row.title} count={row.items.length} perPage={perPage}
-                  onSeeAll={row.loadPage || row.items.length > perPage ? () => category.showAll(row.key) : undefined}
-                  onNearEnd={row.loadPage ? () => prefetchShelf(row) : undefined}
-                  itemKey={i => titleKey(row.items[i])} renderItem={i => near ? poster(row.items[i], true) :
-                    <div aria-hidden className="aspect-video rounded-sm bg-white/5" />} />
-              }</HomeRow>)}
-              {discovery.loadMore && <MoreHomeRows key={discovery.rows.length} load={discovery.loadMore}
-                blocked={!!selected || sourceOpen || covered} />}
+              <DiscoveryRows rows={discovery.rows} load={discovery.loadMore}
+                blocked={!!selected || sourceOpen || covered}
+                options={(row, size) => ({
+                  onMove: clearPreview,
+                  onSeeAll: row.loadPage || row.items.length > size ? () => category.showAll(row.key) : undefined,
+                  onNearEnd: row.loadPage ? () => prefetchShelf(row) : undefined,
+                })}
+                card={item => poster(item, true)}
+                placeholder={<div aria-hidden className="aspect-video rounded-sm bg-white/5" />} />
             </div>
           ) : <div aria-busy={stale || undefined} className={`transition-opacity duration-300 ${stale ? 'opacity-50' : ''}`}>
             {!!other.length && <div className="mb-7"><PosterGrid landscape items={other} itemKey={i => i.key} renderItem={item => <MediaCard item={item} />} /></div>}

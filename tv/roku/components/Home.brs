@@ -78,6 +78,13 @@ function sectionName() as string
     return "home"
 end function
 
+function inLibrarySection(item as dynamic, section as string) as boolean
+    if item = invalid then return false
+    if section = "movies" then return item.kind = "movie"
+    if section = "tv" then return item.kind = "tv" or item.episodeRef <> invalid
+    return true
+end function
+
 sub configureSection(refresh = false as boolean)
     data = m.library
     name = sectionName()
@@ -102,15 +109,21 @@ sub configureSection(refresh = false as boolean)
         m.heroItem = invalid
         if selected.featured <> invalid then m.heroItem = m.titleMap[selected.featured]
     end if
+    if not inLibrarySection(m.heroItem,name) then m.heroItem = invalid
+    ' Older hosts only send combined Home rows. Scope the visible copy and
+    ' leave the original available when the viewer returns to Home.
     for each shelf in strips
+        items = []
         if shelf.keys <> invalid
-            items = []
             for each id in shelf.keys
-                if m.titleMap.doesExist(id) then items.push(m.titleMap[id])
+                if inLibrarySection(m.titleMap[id],name) then items.push(m.titleMap[id])
             end for
-            shelf.items = items
+        else if shelf.items <> invalid
+            for each item in shelf.items
+                if inLibrarySection(item,name) then items.push(item)
+            end for
         end if
-        if shelf.items <> invalid and shelf.items.count() > 0 then m.homeRows.push(shelf)
+        if items.count() > 0 then m.homeRows.push({id:shelf.id,title:shelf.title,items:items})
     end for
     if m.homeRows.count() = 0 and data.all.count() > 0
         m.homeRows.push({title:"All titles",items:baseTitles()})

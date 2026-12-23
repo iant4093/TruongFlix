@@ -2,6 +2,8 @@ import { Check, ChevronDown, EyeOff, Heart, ThumbsDown, ThumbsUp } from 'lucide-
 import TitleMenu, { titleMenuItem } from '../common/TitleMenu';
 import type { Feedback } from '../../types/recommendations';
 
+export const ratingLabels: Record<Feedback, string> = { love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' };
+
 const choices = [
   ['love', Heart, 'Love'], ['like', ThumbsUp, 'Like'], ['dislike', ThumbsDown, 'Dislike'], ['hide', EyeOff, 'Not interested'],
 ] as const;
@@ -10,7 +12,7 @@ export default function RatingMenu({ value, busy, rate, compact = false }: {
   value?: Feedback | null; busy: boolean; rate: (value: Feedback) => void; compact?: boolean;
 }) {
   const Current = choices.find(([choice]) => choice === value)?.[1] ?? ThumbsUp;
-  const label = value ? { love: 'Loved', like: 'Liked', dislike: 'Disliked', hide: 'Not interested' }[value] : 'Rate';
+  const label = value ? ratingLabels[value] : 'Rate';
   return <TitleMenu label={value ? `Change rating (${label})` : 'Rate this title'} disabled={busy || value === undefined}
     className={compact ? `nf-circle-btn h-11 w-11 ${value ? '!bg-white/25 !text-white' : ''}`
       : 'inline-flex h-8 items-center gap-1.5 rounded-full bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20'}

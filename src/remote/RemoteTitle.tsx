@@ -9,7 +9,8 @@ import { useCardMenu, useWatchAction } from './RemoteMenus';
 import { contextActions, copyText } from '../lib/contextActions';
 import { RemoteRating } from './RemoteRatings';
 import { asTitle } from './RemoteFeatured';
-import { TitleFacts } from '../components/common/TitleSummary';
+import { TitleFacts, TitleSummary } from '../components/common/TitleSummary';
+import { seasonName } from '../components/browse/CatalogEpisodes';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Monitor, Play, RotateCcw } from 'lucide-react';
 import RemoteCast from './RemoteCast';
@@ -191,15 +192,11 @@ export default function TitlePage({
           <div className="space-y-2">
             {(item.metadata?.edition||!!item.metadata?.tags?.length)&&<p className="text-sm text-white/70">{[item.metadata?.edition,...(item.metadata?.tags??[])].filter(Boolean).join(' · ')}</p>}
             {item.tagline && <p className="text-sm italic text-white/65">{item.tagline}</p>}
-            <p className="text-[15px] leading-relaxed text-white/90">{item.overview}</p>
+            <TitleSummary plain text={item.overview} />
           </div>
-          <TitleFacts rows={[
-            ['Genres', item.genres.join(', ')],
-            ['Cast', people.slice(0, 3).map(p => p.name).join(', ')],
-            [crew[0]?.role === 'Creator' ? 'Creator' : 'Director', !!crew.length && <RemoteCast inline
-              people={crew.map(p => ({ id:p.id, name:p.name, job:p.role??undefined, profile_path:p.photo }))}
-              who={who} open={open} select={searchPerson}/>],
-          ]} />
+          <TitleFacts genres={item.genres} cast={people} crew={crew} crewLinks={<RemoteCast inline
+            people={crew.map(p => ({ id:p.id, name:p.name, job:p.role??undefined, profile_path:p.photo }))}
+            who={who} open={open} select={searchPerson} />} />
         </div>
 
         <RemoteCast people={people.map(p => ({ id: p.id, name: p.name, profile_path: p.photo, character: p.role ?? undefined }))}
@@ -210,7 +207,7 @@ export default function TitlePage({
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-xl font-bold">Episodes</h2>
               {seasons.length > 1 && season != null && <Dropdown<number> ariaLabel="Season" align="right" value={season} onChange={setSeason}
-                options={seasons.map(n => ({ value: n, label: n === 0 ? 'Specials' : 'Season ' + n,
+                options={seasons.map(n => ({ value: n, label: seasonName(n),
                   hint: data.seasonRatings?.[n] != null ? '★ ' + data.seasonRatings[n].toFixed(1) : undefined }))} />}
             </div>
             <div key={season} className="nf-fade divide-y divide-white/10">

@@ -3,14 +3,14 @@ import ProfileForm from './ProfileForm';
 import Dialog from '../common/Dialog';
 import { useRef, useState } from 'react';
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
-import { Pencil, Plus } from 'lucide-react';
+import ProfileGrid from './ProfileGrid';
+import { PinInput } from './PinInput';
 import type { Profile, ProfileInput } from '../../types/media';
 import { guardAdult, isAdmin, switchProfileGuarded } from '../../services/profilelock';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useModalDialog } from '../../hooks/useModalDialog';
 import * as db from '../../services/db';
 import { MATURITY_LABEL } from '../../store/selectors';
-import ProfileAvatar from '../common/ProfileAvatar';
 import { Wordmark } from '../layout/Navbar';
 import { errorMessage } from '../../lib/errors';
 import { removeProfileImports } from '../../services/playlistImport';
@@ -43,8 +43,8 @@ function ProtectAdmin({ profile, onReady, onCancel }: { profile: Profile; onRead
       } catch (e) { setError(errorMessage(e)); setBusy(false); }
     }}>
       {['New PIN', 'Confirm PIN'].map((label, i) => <label className="mb-4 block" key={label}>{label}
-        <input autoFocus={i === 0} className="mt-1 block w-full rounded bg-white/10 p-3" type="password" inputMode="numeric" autoComplete="new-password" maxLength={4}
-          value={i ? repeat : pin} onChange={e => (i ? setRepeat : setPin)(e.target.value.replace(/[^0-9]/g, ''))} />
+        <PinInput autoFocus={i === 0} className="mt-1 block w-full rounded bg-white/10 p-3" autoComplete="new-password"
+          value={i ? repeat : pin} onChange={i ? setRepeat : setPin} />
       </label>)}
       {repeat.length === 4 && pin !== repeat && <p role="alert">PINs don’t match.</p>}
       {error && <p role="alert">{error}</p>}
@@ -113,42 +113,13 @@ function Gate({ mode }: { mode: 'select' | 'manage' }) {
             <motion.div key="grid" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex flex-col items-center">
               <h1 className="mb-10 text-[clamp(2rem,3.5vw,3.5rem)] font-medium">{managing ? 'Manage Profiles' : 'Who’s watching?'}</h1>
               {managing && <p className="-mt-6 mb-8 text-center text-nf-secondary">Choose a profile to edit or add a new viewer.</p>}
-              <div className="flex flex-wrap justify-center gap-[2vw]">
-                {profiles.map((p) => (
-                  <button
-                    key={p.id}
-                    aria-label={managing ? 'Edit ' + p.name : 'Watch as ' + p.name}
-                    aria-current={!managing && p.id === active?.id ? true : undefined}
-                    onClick={() => (managing ? setEditing(p) : switchProfileGuarded(p.id))}
-                    className="group flex w-[clamp(84px,10vw,160px)] flex-col items-center gap-3"
-                  >
-                    <span className="relative inline-flex">
-                      <ProfileAvatar
-                        color={p.color}
-                        maturity={p.maturity}
-                        size={150}
-                        className="!h-[clamp(84px,10vw,150px)] !w-[clamp(84px,10vw,150px)] ring-white transition group-hover:ring-[3px]"
-                      />
-                      {managing && (
-                        <span className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/55">
-                          <Pencil className="h-8 w-8" />
-                        </span>
-                      )}
-                    </span>
-                    <span className="text-[clamp(0.9rem,1.2vw,1.25rem)] text-nf-muted transition group-hover:text-white">{p.name}</span>
-                    {isAdmin(p) && <span className="-mt-2 text-xs text-nf-secondary">Admin</span>}
-                    {p.maturity !== 'all' && <span className="-mt-2 text-xs text-nf-muted">{MATURITY_LABEL[p.maturity]}</span>}
-                  </button>
-                ))}
-                {managing && profiles.length < 6 && (
-                  <button onClick={() => needsPin ? setProtect(needsPin) : setEditing('new')} className="group flex w-[clamp(84px,10vw,160px)] flex-col items-center gap-3">
-                    <span className="flex h-[clamp(84px,10vw,150px)] w-[clamp(84px,10vw,150px)] items-center justify-center rounded text-nf-muted transition group-hover:bg-white/10 group-hover:text-white">
-                      <Plus className="h-16 w-16" strokeWidth={1.5} />
-                    </span>
-                    <span className="text-[clamp(0.9rem,1.2vw,1.25rem)] text-nf-muted group-hover:text-white">Add Profile</span>
-                  </button>
-                )}
-              </div>
+              <ProfileGrid profiles={profiles} editing={managing} current={active?.id}
+                choose={p => managing ? setEditing(p) : switchProfileGuarded(p.id)}
+                add={() => needsPin ? setProtect(needsPin) : setEditing('new')}
+                details={p => <>
+                  {isAdmin(p) && <span className="-mt-2 text-xs text-nf-secondary">Admin</span>}
+                  {p.maturity !== 'all' && <span className="-mt-2 text-xs text-nf-muted">{MATURITY_LABEL[p.maturity]}</span>}
+                </>} />
               <div className="mt-14 flex gap-3">
                 {managing ? (
                   <button onClick={finishManaging} className="nf-btn-play px-8 py-2 text-lg">

@@ -1,6 +1,6 @@
 import { useCardMenu } from './RemoteMenus';
-import { useSuggestionVisibility } from '../hooks/useSuggestionVisibility';
-import { useEffect, useRef, useState } from 'react';
+import { useFeaturedRotation, useFeaturedTitles } from '../hooks/useFeaturedTitles';
+import { useEffect, useState } from 'react';
 import { Info, Play } from 'lucide-react';
 import FeaturedControls from '../components/home/FeaturedControls';
 import type { SearchResult } from '../services/tmdb';
@@ -48,24 +48,15 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
   slides: Slide[]; who: RemoteWho; play: (key: string) => void; open: (slide: Slide) => void;
   trailers?: boolean; blocked?: boolean; onListChange?: (item: RemoteItem, added: boolean) => void; saved?: Saved;
 }) {
-  const root = useRef<HTMLElement>(null);
   const [watching, watch] = useState(false);
-  const [index, move] = useState(0);
-  const [rotating, rotate] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const count = slides.length;
-  useEffect(() => {
-    if (watching || !rotating || blocked || count < 2) return;
-    const timer = setInterval(() => {
-      const node = root.current;
-      if (!node || document.hidden || node.getBoundingClientRect().bottom < 200 || node.contains(document.activeElement)) return;
-      move(i => (i + 1) % count);
-    }, 12000);
-    return () => clearInterval(timer);
-  }, [watching, rotating, blocked, count]);
-  useSuggestionVisibility(root, slides[index % count]?.title.id ?? 0);
+  const [reducedMotion] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const { root, slide, controls } = useFeaturedTitles(slides, item => item.title.id, reducedMotion);
+  useFeaturedRotation(controls.move, controls.rotating && controls.count > 1 && !watching && !blocked, () => {
+    const node = root.current;
+    return !!node && node.getBoundingClientRect().bottom >= 200 && !node.contains(document.activeElement);
+  });
   const menu = useCardMenu();
-  if (!count) return null;
-  const slide = slides[index % count];
+  if (!slide) return null;
   const { title, local } = slide;
   const key = local?.key ?? title.kind + ':' + title.id;
   return <section ref={root} data-context-card="" onContextMenu={e => menu(e, local ?? title, () => open(slide))} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero tf-remote-hero"
@@ -98,8 +89,7 @@ export default function RemoteFeatured({ slides, who, play, open, blocked, onLis
     </div>
     <div className="relative flex h-12 items-center">
       {local?.certification && <span className="absolute bottom-full right-0 mb-2 hidden rounded border border-white/50 bg-black/30 px-2 py-1 text-sm font-semibold lg:block">{local.certification}</span>}
-      <FeaturedControls item="title" position={index % count} count={count} rotating={rotating} onRotate={rotate}
-        move={step => move(i => (i + count + step) % count)} />
+      <FeaturedControls item="title" {...controls} />
     </div>
   </section>;
 }

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ProfileGate from '../src/components/profiles/ProfileGate';
+import PinPrompt from '../src/components/profiles/PinPrompt';
 import * as db from '../src/services/db';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { Profile } from '../src/types/media';
@@ -61,4 +62,24 @@ it('protects the admin first and continues to a blank create form without openin
   fireEvent.click(screen.getByRole('button', { name: 'Create profile' }));
   await waitFor(() => expect(db.createProfile).toHaveBeenCalledWith(expect.objectContaining({ name: 'Sam', role: 'user', pin: '' })));
   expect(db.updateProfile).not.toHaveBeenCalled();
+});
+
+it('keeps a corrected PIN after Backspace during a failed check animation', async () => {
+  vi.useFakeTimers();
+  try {
+    const check = vi.fn((pin: string) => pin === '1235');
+    const access = vi.fn();
+    useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+    useLibraryStore.setState({ pinRequest: { title: 'Locked', check, then: access } });
+    render(<PinPrompt />);
+    for (const key of '1234') fireEvent.keyDown(window, { key });
+    await act(async () => {});
+    expect(screen.getByText('Wrong PIN. Try again.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '5' })); });
+    expect(check.mock.calls).toEqual([['1234'], ['1235']]);
+    expect(access).toHaveBeenCalledOnce();
+    expect(useLibraryStore.getState().pinRequest).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

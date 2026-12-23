@@ -1,14 +1,37 @@
 import { Fragment, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 
-export function TitleSummary({ text }: { text: string }) {
-  return <p className="whitespace-pre-line text-[15px] leading-relaxed text-white/90 [overflow-wrap:anywhere]">{text}</p>;
+export function TitleSummary({ text, plain }: { text: string; plain?: boolean }) {
+  return <p className={plain ? 'text-[15px] leading-relaxed text-white/90' :
+    'whitespace-pre-line text-[15px] leading-relaxed text-white/90 [overflow-wrap:anywhere]'}>{text}</p>;
 }
 
-export function TitleFacts({ rows }: { rows: [string, ReactNode][] }) {
+export function stingerNote(stinger?: 'during' | 'after' | 'both' | null) {
+  if (stinger === 'during') return 'Scene during the credits';
+  if (stinger === 'after') return 'Scene after the credits';
+  return stinger === 'both' ? 'Scenes during & after the credits' : null;
+}
+
+type Credit = { name: string; job?: string | null; role?: string | null };
+
+/** Keep the same credit order and limits whether people are links or plain
+ * names. Adapters supply the interactive links and any source-specific rows. */
+export function TitleFacts({ genres, cast, castLinks, crew, crewLinks, rows = [] }: {
+  genres?: string[];
+  cast?: Credit[];
+  castLinks?: ReactNode;
+  crew?: Credit[];
+  crewLinks?: ReactNode;
+  rows?: [string, ReactNode][];
+}) {
+  const facts: [string, ReactNode][] = [];
+  if (genres?.length) facts.push(['Genres', genres.join(', ')]);
+  if (cast?.length) facts.push(['Cast', castLinks ?? cast.slice(0, 3).map(person => person.name).join(', ')]);
+  if (crew?.length) facts.push([(crew[0].job ?? crew[0].role) === 'Creator' ? 'Creator' : 'Director', crewLinks]);
+  facts.push(...rows);
   return (
     <dl className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] content-start items-baseline gap-x-4 gap-y-2.5 self-start text-sm leading-relaxed empty:hidden md:border-l md:border-white/10 md:pl-5">
-      {rows.map(([label, value]) => value ? (
+      {facts.map(([label, value]) => value ? (
         <Fragment key={label}>
           <dt className="text-nf-muted">{label}</dt>
           <dd className="text-white/90 [overflow-wrap:anywhere]">{value}</dd>

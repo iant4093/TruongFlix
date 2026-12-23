@@ -15,6 +15,13 @@ export function BrowseTabs<T extends string>({ value, options, onChange, ariaLab
   </div>;
 }
 
+export type CatalogView = 'discover' | 'explore' | 'ratings';
+export function CatalogTabs({ value, onChange }: { value: CatalogView; onChange: (view: CatalogView) => void }) {
+  return <BrowseTabs<CatalogView> ariaLabel="Browse view" value={value} onChange={onChange}
+    options={[{ label: 'Discover', value: 'discover' }, { label: 'Explore', value: 'explore' },
+      { label: 'Ratings', value: 'ratings' }]} />;
+}
+
 export function BrowseSearch({ value, onChange, placeholder, ariaLabel }: {
   value: string; onChange: (v: string) => void; placeholder: string; ariaLabel: string;
 }) {

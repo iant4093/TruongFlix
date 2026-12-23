@@ -1,16 +1,16 @@
 import { canDownload } from '../../../lib/downloadAccess';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, Download, EyeOff, FolderSearch, ListMusic } from 'lucide-react';
 import { useSectionState } from '../../../lib/sectionMemory';
-import { editChoices, useProfileChoices } from '../../../lib/profileStore';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { loadMusicLibrary } from '../../../music/actions';
 import { isAdmin } from '../../../services/profilelock';
+import { localMedia } from '../../../services/libraryHost';
+import { hostMusicCatalog, MusicCatalogClient } from './CatalogClient';
 import TrackList from '../../../music/components/TrackList';
 import { setMusicQuery, openTab } from '../../../music/nav';
-import { useMusicPlayer } from '../../../music/player';
 import {
-  albumDetail,
+  chartCountry,
   albumKey,
   type CatalogAlbum,
   type CatalogArtist, type ChartSong,
@@ -20,32 +20,15 @@ import { downloadTrack, initMusicDownloads, isActive, useMusicDownloads } from '
 import { profileCanManageImport, usePlaylistImports } from '../../../services/playlistImport';
 import { BrowseTabs } from '../BrowseNav';
 import { topDialogRoot } from '../../../hooks/useModalDialog';
-import { AlbumTile, GridSkeleton, MusicGrid, type TileState } from './MusicArt';
+import type { TileState } from './MusicArt';
 import MusicAlbumDialog from './MusicAlbumDialog';
-import MusicArtistView from './MusicArtistView';
 import MusicDownloadsDialog, { SoulseekDot } from './MusicDownloadsDialog';
 import SoulseekSearchDialog from './SoulseekSearchDialog';
 import MusicPlaylistImport from './MusicPlaylistImport';
 import { artistKey } from '../../../services/musicDiscovery';
 
-import { ChartRow, Home, SearchResults, Chip } from './CatalogViews';
-
-function useDebounced<T>(value: T, ms: number) {
-  const [current, setCurrent] = useState(value);
-  useEffect(() => {
-    const t = window.setTimeout(() => setCurrent(value), ms);
-    return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return current;
-}
-
-const tabs = [
-  { value: 'discover', label: 'Discover' },
-  { value: 'charts', label: 'Charts' },
-  { value: 'saved', label: 'Saved' },
-  { value: 'new', label: 'New releases' },
-] as const;
-type Tab = typeof tabs[number]['value'];
+import { ChartRow } from './CatalogViews';
+import CatalogPage, { downloadingSong, musicTabs as tabs, useCatalogAlbums, type Chart, type MusicBrowseTab as Tab } from './CatalogPage';
 
 export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedOnly?: boolean; searchQuery?: string }) {
   const embedded = savedOnly || searchQuery != null;
@@ -57,20 +40,25 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   const [importId, setImportId] = useSectionState<string | null>('music:import-id', null);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [soulseekOpen, setSoulseekOpen] = useState(false);
-  const search = useDebounced(query.trim(), 400);
-  const library = useMusicPlayer((s) => s.library);
   const jobs = useMusicDownloads((s) => s.jobs);
   const status = useMusicDownloads((s) => s.status.state);
   const profile = useLibraryStore((s) => s.activeProfile);
   const admin = isAdmin(profile);
+  const profileId = profile?.id;
+  const fallback = useContext(MusicCatalogClient);
+  const client = useMemo(() => {
+    const preview = import.meta.env.DEV && (window as { __TF_DESKTOP_MOCK__?: boolean }).__TF_DESKTOP_MOCK__;
+    if (profileId == null || preview || !('__TAURI_INTERNALS__' in window)) return fallback;
+    return { ...hostMusicCatalog(localMedia(() => profileId), chartCountry()), cachedCover: fallback.cachedCover };
+  }, [profileId, fallback]);
   const activeImports = usePlaylistImports((s) => s.order.filter((id) => {
     const entry = s.imports[id];
     return entry?.running && profileCanManageImport(entry, profile);
   }).length);
   const transfers = useMemo(() => Object.values(jobs).filter(isActive), [jobs]);
   const activeJobs = transfers.length + activeImports;
-  const activeMusic = useMemo(() => new Set(transfers.map(j => j.kind === 'song'
-    ? albumKey(j.album, j.artist) : j.releaseId)), [transfers]);
+  const { library, owned, activeMusic, saved, toggleAlbum } = useCatalogAlbums(profile?.id, transfers, () =>
+    useLibraryStore.getState().toast('Could not update your saved albums on this device.', 'error'));
   const hiddenKey = 'music:hidden-artists:' + profile?.id;
   const [hidden, setHidden] = useState<string[]>(() => {
     try {
@@ -93,7 +81,6 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   }, []);
 
   // Which albums are already yours, and which are downloading.
-  const owned = useMemo(() => new Set((library?.albums ?? []).map((a) => albumKey(a.title, a.artist))), [library]);
   const jobByAlbum = useMemo(() => new Map(Object.values(jobs).filter(j => j.kind !== 'song').map((j) => [albumKey(j.album, j.artist), j])), [jobs]);
   const tileState = (a: CatalogAlbum): TileState => {
     const key = albumKey(a.title, a.artist);
@@ -101,26 +88,10 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   };
   const [localTab, setTab] = useSectionState<Tab>('music:tab', 'discover');
   const tab = savedOnly ? 'saved' : localTab;
-  const [chart, setChart] = useSectionState<'songs' | 'albums'>('music:chart', 'songs');
+  const [chart, setChart] = useSectionState<Chart>('music:chart', 'songs');
   const [collection, setCollection] = useSectionState<string | null>('music:collection', null);
   const [positions, setPositions] = useSectionState<Record<string, number>>('music:positions', {});
   const destination = useRef<number | null>(null);
-  const savedKey = 'music:saved-albums:' + profile?.id;
-  const savedOnServer = useProfileChoices(s => s.choices.albums);
-  const [localSaved, setSaved] = useState<CatalogAlbum[]>(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem(savedKey) ?? '[]');
-      return Array.isArray(value) ? value.filter(a => a && typeof a.id === 'string' && typeof a.title === 'string' && typeof a.artist === 'string') : [];
-    } catch { return []; }
-  });
-  const saved = savedOnServer ?? localSaved;
-  function toggleAlbum(a: CatalogAlbum) {
-    const next = saved.some(s => s.id === a.id) ? saved.filter(s => s.id !== a.id) : [a, ...saved];
-    try {
-      localStorage.setItem(savedKey, JSON.stringify(next));
-      setSaved(next); editChoices({albums:next});
-    } catch { useLibraryStore.getState().toast('Could not update your saved albums on this device.', 'error'); }
-  }
 
   const searching = !!query.trim();
   const localHits = useMemo(() => {
@@ -130,7 +101,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
   }, [library, searchQuery]);
   useEffect(() => { if (searchQuery != null) { setArtist(null); setAlbum(null); } }, [searchQuery]);
 
-  const page = collection ?? (tab === 'charts' ? chart : tab);
+  const page = savedOnly ? 'saved' : collection ?? (tab === 'charts' ? chart : tab);
   const route = importing ? 'import' : artist ? 'artist' : searching ? 'search' : page;
   function navigate(to: string, restore = false) {
     if (to !== route) setPositions(prev => ({ ...prev, [route]: window.scrollY }));
@@ -183,7 +154,7 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
     ? 'collection' : tabs.find(t => t.value === tab)?.label;
   const actions = { onAlbum: setAlbum, onArtist: openArtist, tileState };
   const tools = 'inline-flex items-center gap-2 rounded-full p-2.5 text-sm font-medium text-white/75 hover:bg-white/10 hover:text-white';
-  return (
+  return <MusicCatalogClient.Provider value={client}>
     <div data-music-library="" className="px-[4%] pb-24 pt-6">
       {!embedded && <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <BrowseTabs<Tab> ariaLabel="Music views" value={tab} onChange={chooseTab} options={tabs} />
@@ -228,39 +199,24 @@ export default function MusicBrowse({ savedOnly = false, searchQuery }: { savedO
           {hidden.map(name => <button key={name} className="nf-btn-ghost text-sm" onClick={() => toggleArtist(name)}>Show {name}</button>)}
         </div>
       )}
-      {!nested && tab === 'charts' && <div className="mb-5 flex gap-2">
-        {(['songs', 'albums'] as const).map(c => <Chip key={c} active={chart === c} onClick={() => setChart(c)}>{c === 'songs' ? 'Songs' : 'Albums'}</Chip>)}
-      </div>}
-      {importing && canDownload(profile, 'music') ? (
-        <MusicPlaylistImport openId={importId} onOpen={setImportId} />
-      ) : artist ? (
-        <MusicArtistView key={artist.id} artist={artist} {...actions} />
-      ) : searching ? (
-        search === query.trim() ? <SearchResults query={search} {...actions} /> : <GridSkeleton count={7} />
-      ) : tab === 'saved' ? (
-        <section>
-          <h2 className="mb-2 text-2xl font-bold">Saved albums</h2>
-          <p className="mb-6 text-sm text-nf-secondary">Open an album to download it or play it from Library.</p>
-          {saved.length ? <MusicGrid name="saved" items={saved.map(a =>
-            <AlbumTile key={a.id} album={a} onOpen={setAlbum} state={tileState(a)} />)} />
-            : <p className="py-16 text-center text-nf-secondary">Open a release and choose Save album to find it here.</p>}
-        </section>
-      ) : (
-        <Home SongRow={SongRow} activeMusic={activeMusic} page={page} blocked={blocked} owned={owned} onMore={openCollection} {...actions} />
-      )}
+      {importing && canDownload(profile, 'music') ? <MusicPlaylistImport openId={importId} onOpen={setImportId} /> :
+        <CatalogPage query={query} artist={artist} saved={saved} chart={!nested && tab === 'charts' ? chart : undefined}
+          onChart={setChart} SongRow={SongRow} activeMusic={activeMusic} page={page} blocked={blocked}
+          owned={owned} onMore={openCollection} {...actions} />}
       {album && <MusicAlbumDialog saved={saved.some(a => a.id === album.id)} onSave={toggleAlbum}
         hidden={blocked.has(artistKey(album.artist))} onToggleArtist={() => toggleArtist(album.artist)}
         key={album.id} album={album} onClose={() => setAlbum(null)} onArtist={openArtist} active={!downloadsOpen} />}
       {admin && downloadsOpen && <MusicDownloadsDialog onClose={() => setDownloadsOpen(false)} />}
       {admin && soulseekOpen && <SoulseekSearchDialog release={null} onClose={() => setSoulseekOpen(false)} />}
     </div>
-  );
+  </MusicCatalogClient.Provider>;
 }
 
 export function SongRow({ song, onAlbum, activeMusic, featured }: { featured?: boolean; activeMusic: Set<string>; song: ChartSong; onAlbum: (album: CatalogAlbum) => void }) {
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, 'music') && !!s.settings.music_directories.length);
   const [pending, setPending] = useState(false);
-  const downloading = activeMusic.has('itunes:' + song.albumId) || activeMusic.has(albumKey(song.title, song.artist));
+  const { albumDetail } = useContext(MusicCatalogClient);
+  const downloading = downloadingSong(song, activeMusic);
   async function download() {
     const { activeProfile, settings, toast } = useLibraryStore.getState();
     setPending(true);

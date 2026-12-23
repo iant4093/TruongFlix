@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { BarChart3, History, Lock, Pencil, Plus } from 'lucide-react';
+import { BarChart3, History } from 'lucide-react';
+import ProfileGrid from '../components/profiles/ProfileGrid';
+import { PIN_DIGITS, PinInput } from '../components/profiles/PinInput';
 import { api, qs } from './api';
 import type { RemoteProfile } from './types';
 import type { Profile } from '../types/media';
@@ -36,6 +38,7 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
   const [members, list] = useState<Profile[]>([]);
   const [editing, edit] = useState<Profile | 'new'>();
   const [pin, enter] = useState('');
+  const pinInput = useRef<HTMLInputElement>(null);
   const [error, fail] = useState('');
   const [busy, wait] = useState(false);
   const request = useRef<AbortController>();
@@ -49,15 +52,16 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
     else if (prompt) { ask(undefined); enter(''); }
     else close?.();
   };
-  const dismiss = useBackToClose(!!close, leave);
-  useBackToClose(!!prompt || !!admin, leave);
-  useBackToClose(!!editing || devices, leave);
-  useBackToClose(!!confirmDevice, leave);
+  const blocked = () => busy;
+  const dismiss = useBackToClose(!!close, leave, blocked);
+  useBackToClose(!!prompt || !!admin, leave, blocked);
+  useBackToClose(!!editing || devices, leave, blocked);
+  useBackToClose(!!confirmDevice, leave, blocked);
   useEffect(() => {
     const controller = new AbortController();
     request.current = controller;
     api<RemoteProfile[]>('/profiles', { signal: controller.signal, timeout: 12000 })
-      .then(setProfiles).catch(e => {
+      .then(rows => { if (!controller.signal.aborted) setProfiles(rows); }).catch(e => {
         if (!controller.signal.aborted) { onAuthError(e); fail(errorMessage(e)); }
       });
     return () => controller.abort();
@@ -79,8 +83,14 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
       ask(undefined);
       enter('');
       fail('');
-    } catch (e) { fail(errorMessage(e)); enter(''); }
+    } catch (e) { if (!signal?.aborted) { fail(errorMessage(e)); enter(''); } }
     finally { wait(false); }
+  };
+  const changePin = (value: string) => {
+    if (busy) return;
+    enter(value);
+    fail('');
+    if (value.length === PIN_DIGITS) void unlock(value);
   };
   const owner = profiles?.find(p => p.admin);
   const panel = <div data-tv-entry={nativeTv && !close && !prompt && !admin && !editing ? 'profiles' : undefined} className={`mx-auto flex max-w-3xl flex-col items-center ${keypad && prompt ? 'gap-3' : 'gap-7'}`}>
@@ -89,13 +99,9 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
     {admin && devices ? <ProfileDevices profile={admin.id} adminKey={admin.key} standalone={admin.profile.standalone}
       confirm={confirmDevice} setConfirm={setConfirmDevice} close={leave} /> : prompt ? <>
       <ProfileAvatar color={prompt.viewer.color} maturity={prompt.viewer.maturity} size={keypad ? 52 : 82} />
-      {keypad ? <TvDigits value={pin} label="Profile PIN" length={4} disabled={busy}
-        onChange={v => { enter(v); fail(''); if (v.length === 4) void unlock(v); }} /> : <input autoFocus aria-label="Profile PIN" type="password" inputMode="numeric" autoComplete="off" value={pin}
-        readOnly={busy} onChange={e => {
-          const v = e.target.value.replace(/\D/g, '').slice(0, 4);
-          enter(v); fail('');
-          if (v.length === 4) void unlock(v);
-        }} className="w-44 rounded-lg border border-white/30 bg-black/50 py-3 pl-3 text-center text-3xl tracking-[0.5em]" />}
+      {keypad ? <TvDigits value={pin} label="Profile PIN" length={PIN_DIGITS} disabled={busy} onChange={changePin} /> :
+        <PinInput ref={pinInput} aria-label="Profile PIN" value={pin} readOnly={busy} onChange={changePin}
+          className="w-44 rounded-lg border border-white/30 bg-black/50 py-3 pl-3 text-center text-3xl tracking-[0.5em]" />}
       <button disabled={busy} className="nf-btn-ghost" onClick={leave}>{busy ? 'Checking…' : 'Cancel'}</button>
     </> : admin && editing ? <ProfileForm key={editing === 'new' ? 'new' : editing.id}
       profile={editing === 'new' ? null : editing} profiles={members} onDone={() => edit(undefined)}
@@ -111,35 +117,19 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
         } catch (e) { fail(errorMessage(e)); throw e; }
         finally { wait(false); }
       }} /> : admin ? <>
-      <div className="flex flex-wrap justify-center gap-6">
-        {members.filter(p => p.role !== 'admin').map(p => <button key={p.id} className="flex w-24 flex-col items-center gap-2 rounded-xl"
-          aria-label={'Edit ' + p.name} onClick={() => edit(p)}>
-          <ProfileAvatar color={p.color} maturity={p.maturity} size={84} />
-          <span className="flex items-center gap-1"><Pencil size={14} />{p.name}</span>
-        </button>)}
-        {members.length < 6 && <button className="flex flex-col items-center gap-2 rounded-xl" onClick={() => edit('new')}>
-          <span className="grid size-[84px] place-items-center rounded-xl bg-white/10"><Plus size={34} /></span>Add Profile
-        </button>}
-      </div>
+      <ProfileGrid profiles={members} editing editable={p => p.role !== 'admin'}
+        choose={p => edit(p)} add={() => edit('new')} />
       <div className="flex flex-wrap justify-center gap-3">
         {admin.profile.manageDevices && <button className="nf-btn-ghost" onClick={() => { fail(''); showDevices(true); }}>Signed-in devices</button>}
         <button className="nf-btn-play" onClick={leave}>Done</button>
       </div>
     </> : <>
-      <div className="flex flex-wrap justify-center gap-5">
-        {profiles?.map(p => <button key={p.id} aria-current={p.id === current} onClick={() => {
-          fail('');
-          if (p.id === current && close) close();
-          else if (p.locked) ask({ viewer: p, manage: false });
-          else onPick({ id: p.id, profile: p });
-        }} className="group flex w-24 flex-col items-center gap-2 rounded-xl sm:w-32">
-          <ProfileAvatar color={p.color} maturity={p.maturity} size={128} className="!size-24 ring-white group-hover:ring-2 sm:!size-32" />
-          <span className="flex max-w-full items-center gap-1 text-nf-secondary group-hover:text-white">
-            <span className="truncate">{p.name}</span>{p.locked && <Lock className="size-3.5 shrink-0" />}
-          </span>
-          {p.id === current && <span className="text-xs text-white/65">Watching now</span>}
-        </button>)}
-      </div>
+      <ProfileGrid profiles={profiles ?? []} current={current} choose={p => {
+        fail('');
+        if (p.id === current && close) close();
+        else if (p.locked) ask({ viewer: p, manage: false });
+        else onPick({ id: p.id, profile: p });
+      }} />
       {profiles && activity && current != null && <div className="flex flex-wrap justify-center gap-3">
         {viewer?.profile.players && <PlayOn auth={{profile: viewer.id, key: viewer.key}} />}
         {viewer?.profile.admin && viewer.profile.maturity === 'all' && <>
@@ -159,7 +149,7 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
     </>}
     {error && !editing && <p role="alert" className="text-red-300">{error}</p>}
   </div>;
-  return close || editing || admin || prompt ? <Dialog label="Profiles" priority={140} size="xl" chrome="floating" onClose={leave}
+  return close || editing || admin || prompt ? <Dialog label="Profiles" priority={140} size="xl" chrome="floating" onClose={leave} initialFocus={pinInput}
     focusKey={confirmDevice ? 'confirm-device' : devices ? 'devices' : editing ? 'editing' : admin ? 'manage' : prompt ? 'pin' : 'pick'}><div className={keypad && prompt ? 'px-5 py-8' : 'px-5 py-14 sm:px-10'}>{panel}</div></Dialog> :
     <main className="grid min-h-[100dvh] place-items-center p-5">{panel}</main>;
 }

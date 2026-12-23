@@ -5,7 +5,7 @@ import MediaCard from './MediaCard';
 import { Slider as SharedSlider, useItemsPerRow } from '../common/Slider';
 
 export { useItemsPerRow };
-function clearPreview() {
+export function clearPreview() {
   const state = useLibraryStore.getState();
   if (state.hover) state.setHover(null);
 }

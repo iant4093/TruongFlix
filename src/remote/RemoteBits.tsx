@@ -2,6 +2,7 @@ import { Children, isValidElement, useEffect, useRef, useState, type CSSProperti
 import { Check, Info, Play, Plus } from 'lucide-react';
 import { RemoteScores } from './RemoteScores';
 import ProgressBar from '../components/common/ProgressBar';
+import { stingerNote } from '../components/common/TitleSummary';
 import { backdropSrcSet } from '../lib/images';
 import { Slider, useItemsPerRow } from '../components/common/Slider';
 import { rowPosition } from './scrollMemory';
@@ -36,8 +37,6 @@ export function Img({ src, srcSet, sizes, alt = '', className = '', eager = fals
   );
 }
 
-const stinger = (s: RemoteItem['stinger']) => (s === 'during' ? 'Scene during the credits' : s === 'after' ? 'Scene after the credits' : s === 'both' ? 'Scenes during & after the credits' : null);
-
 export function runtimeLabel(item: RemoteItem): string | null {
   if (item.kind === 'tv') return item.seasonCount ? `${item.seasonCount} Season${item.seasonCount === 1 ? '' : 's'}` : null;
   if (!item.runtime) return null;
@@ -64,7 +63,7 @@ export function MetaLine({ who, item, className = '', badges = true }: { who: Re
 }
 
 export function StingerNote({ item }: { item: RemoteItem }) {
-  const text = stinger(item.stinger ?? null);
+  const text = stingerNote(item.stinger);
   return text ? <span className="text-xs text-[#ffd76a]">✦ {text}</span> : null;
 }
 

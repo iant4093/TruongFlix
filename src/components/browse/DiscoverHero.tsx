@@ -1,8 +1,8 @@
 import { contextActions, copyText } from '../../lib/contextActions';
 import { listAction, watchTrailer } from '../common/ContextMenu';
-import { useSuggestionVisibility } from '../../hooks/useSuggestionVisibility';
+import { useFeaturedRotation, useFeaturedTitles } from '../../hooks/useFeaturedTitles';
 import { cachedLogo } from '../../services/catalogArtwork';
-import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import FeaturedControls from '../home/FeaturedControls';
 import { Bookmark, Info } from 'lucide-react';
@@ -16,7 +16,6 @@ import { BillboardControls, BillboardMedia } from '../home/BannerTrailer';
 import BillboardCopy from '../home/BillboardCopy';
 import { useBannerTrailer, useBannerVisibility } from '../home/useBannerTrailer';
 
-const ARTWORK_DURATION = 12_000;
 const TRAILER_LOAD_LIMIT = 45_000;
 
 interface Watchlist {
@@ -32,16 +31,8 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
   blocked: boolean;
   onSelect: (item: SearchResult) => void;
 }) {
-  const [index, setIndex] = useState(0);
-  const [rotation, setRotation] = useState<boolean | null>(null);
-  const reducedMotion = useReducedMotion();
-  const rotating = rotation ?? !reducedMotion;
-  const count = titles.length;
-  const position = index % count;
-  const item = titles[position];
-  const root = useRef<HTMLElement>(null);
-  useSuggestionVisibility(root, item.id);
-  const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
+  const { root, slide: item, controls } = useFeaturedTitles(titles, title => title.id, useReducedMotion());
+  if (!item) return null;
 
   return (
     <section ref={root} data-context-card="" onContextMenu={event => contextActions(event, item.title, [
@@ -51,18 +42,17 @@ export default function DiscoverHero({ watchlist, titles, blocked, onSelect, rea
       copyText(item.title),
     ])} aria-label="Featured titles" data-nav-hero="" className="nf-billboard nf-video-hero browse-hero">
       <FeaturedSlide watchlist={watchlist} key={`${item.kind}:${item.id}`} item={item} reason={reasons?.[item.id]} blocked={blocked}
-        multiple={count > 1} rotating={rotating} move={move} onSelect={onSelect} />
-      <FeaturedControls item="title" rotating={rotating} onRotate={setRotation} move={move} position={position} count={count} />
+        rotating={controls.rotating && controls.count > 1} move={controls.move} onSelect={onSelect} />
+      <FeaturedControls item="title" {...controls} />
     </section>
   );
 }
 
-function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, move, onSelect }: {
+function FeaturedSlide({ watchlist, item, reason, blocked, rotating, move, onSelect }: {
   watchlist?: Watchlist;
   item: SearchResult;
   reason?: string;
   blocked: boolean;
-  multiple: boolean;
   rotating: boolean;
   move: (step: number) => void;
   onSelect: (item: SearchResult) => void;
@@ -103,16 +93,11 @@ function FeaturedSlide({ watchlist, item, reason, blocked, multiple, rotating, m
     return () => { alive = false; window.clearTimeout(timer); };
   }, [item, owned, tmdbKey]);
 
-  useEffect(() => {
-    if (!visible || !rotating || !multiple || (enabled && trailer.phase === 'playing')) return;
-    // Give the trailer time to start. Leave its artwork up briefly after playback ends or fails.
-    const delay = enabled && trailer.phase === 'loading' ? TRAILER_LOAD_LIMIT : ARTWORK_DURATION;
-    const timer = window.setInterval(() => {
-      const focus = document.activeElement;
-      if (!titleActions.current?.contains(focus) && !trailerActions.current?.contains(focus)) move(1);
-    }, delay);
-    return () => window.clearInterval(timer);
-  }, [move, multiple, visible, rotating, enabled, trailer.phase]);
+  // Give trailers time to start. Never rotate away from active controls.
+  useFeaturedRotation(move, visible && rotating && !(enabled && trailer.phase === 'playing'), () => {
+    const focus = document.activeElement;
+    return !titleActions.current?.contains(focus) && !trailerActions.current?.contains(focus);
+  }, enabled && trailer.phase === 'loading' ? TRAILER_LOAD_LIMIT : undefined);
 
   return (
     <>

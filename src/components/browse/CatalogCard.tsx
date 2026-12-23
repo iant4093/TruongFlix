@@ -1,6 +1,6 @@
 import { contextActions, copyText } from '../../lib/contextActions';
 import { listAction, watchTrailer } from '../common/ContextMenu';
-import { useSuggestionVisibility } from '../../hooks/useSuggestionVisibility';
+import CatalogTile, { useCardArtwork } from './CatalogTile';
 import { canDownload } from '../../lib/downloadAccess';
 import { localDateKey } from '../../services/airdates';
 import { usePublicScores, warmScores } from '../../hooks/usePublicScores';
@@ -17,7 +17,8 @@ import { getCatalogDetail, resize, type SearchResult } from '../../services/tmdb
 import { playItem } from '../../services/player';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import useCatalogLogo from '../../hooks/useCatalogLogo';
-import type { CatalogDetail, BrowseEpisodeSelection } from '../../types/browse';
+import type { BrowseEpisodeSelection } from '../../types/browse';
+import useTitleRequest from '../../hooks/useTitleRequest';
 import type { TorrentMode, MediaItem } from '../../types/media';
 import { FadeImage } from '../common/Artwork';
 import { GenreDots, HoverButton, HoverCardFrame, MoreInfoButton, useHoverIntentCore } from '../common/HoverCard';
@@ -55,14 +56,11 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
     // Share the detail request with both the preview and a subsequent click.
     void getCatalogDetail(item).catch(() => {});
   });
-  useSuggestionVisibility(intent.ref, item.id);
   const logo = useCatalogLogo(item, owned?.logo, intent.ref);
-  const [failed, setFailed] = useState<string[]>([]);
-  const image = [resize(owned?.backdrop, 'w780'), resize(item.backdrop, 'w780'), item.poster]
-    .find(src => src && !failed.includes(src));
+  const { src: image, onError } = useCardArtwork(resize(owned?.backdrop, 'w780'), resize(item.backdrop, 'w780'), item.poster);
   const open = () => { close(); actions.onOpen(item, selection); };
   const artwork = (preview = false) => <>
-    {image && <FadeImage eager={preview} key={image} src={image} onError={() => setFailed(previous => [...previous, image])}
+    {image && <FadeImage eager={preview} key={image} src={image} onError={onError}
       alt="" className="absolute inset-0 h-full w-full" />}
     <CardTitleOverlay preview={preview} key={item.title} item={{ title: item.title, logo }} />
   </>;
@@ -85,15 +83,10 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
   };
   const hover = useLibraryStore(s => s.hover && 'catalog' in s.hover && s.hover.catalog === token ? s.hover.rect : null);
   return <>
-    <button type="button" onClick={open} data-context-card="" onContextMenu={menu} onFocus={expand ? intent.onFocus : undefined} onBlur={intent.onBlur}
-      data-tv-card-host="" className="relative block w-full min-w-0 text-left" aria-label={`View ${item.title}`}>
-      <div ref={intent.ref} onPointerMove={expand ? intent.onPointerMove : undefined} onPointerLeave={intent.onPointerLeave}
-        data-tv-card="" className={`relative aspect-video w-full overflow-hidden rounded-sm bg-[#232323] ${expand ? '' : 'nf-poster'}`}>
-        {artwork()}
-      </div>
-      {badge &&
-        <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold">{badge}</span>}
-    </button>
+    <CatalogTile item={item} open={open} menu={menu} intent={intent} expand={expand}
+      caption={badge && <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-semibold">{badge}</span>}>
+      {artwork()}
+    </CatalogTile>
     {mounted && createPortal(<AnimatePresence onExitComplete={() => setMounted(false)}>
       {hover && <HoverCardFrame onContextMenu={menu} rect={hover} onClose={close} onMediaClick={open} media={artwork(true)} label={item.title}
         actions={<>
@@ -122,14 +115,10 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
 });
 
 function PreviewInfo({ item, owned, meta }: { item: SearchResult; owned?: MediaItem; meta: string }) {
-  const [detail, setDetail] = useState<CatalogDetail>();
+  const request = useCallback(() => getCatalogDetail(item), [item]);
+  const { data: detail } = useTitleRequest(item.kind + ':' + item.id, request);
   const scores = usePublicScores(item.kind, item.id);
   const { imdbRating, rtScore, metacritic } = useCatalogRatings(detail?.imdbId, owned);
-  useEffect(() => {
-    let active = true;
-    void getCatalogDetail(item).then(value => { if (active) setDetail(value); }).catch(() => {});
-    return () => { active = false; };
-  }, [item]);
   const genres = detail?.genres ?? item.genres ?? [];
   return <>
     <div className="flex min-h-5 flex-wrap items-center gap-2 text-xs font-medium">

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import Discover from '../src/components/browse/Discover';
+import TitleSearch from '../src/components/browse/TitleSearch';
 import { attachTrailerMedia } from '../src/services/trailerMedia';
 import ActorModal from '../src/components/modals/ActorModal';
 import CatalogTitle from '../src/components/browse/CatalogTitle';
@@ -18,7 +19,7 @@ vi.mock('../src/services/omdb', () => ({ cachedCriticScores: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../src/services/db');
 vi.mock('../src/services/trailerMedia', () => ({ attachTrailerMedia: vi.fn() }));
-vi.mock('../src/services/tmdb', () => ({ getPerson: vi.fn(), getPersonTitles: vi.fn(), getTrailerCandidates: vi.fn(), setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
+vi.mock('../src/services/tmdb', () => ({ searchPeople: vi.fn(), getPerson: vi.fn(), getPersonTitles: vi.fn(), getTrailerCandidates: vi.fn(), setApiKey: vi.fn(), catalogGenres: () => [], getCatalog: vi.fn(), getCatalogDetail: vi.fn(), getCatalogSeason: vi.fn(), getSeasonEpisodes: vi.fn(async () => new Map()), resize: (src: string | null) => src }));
 vi.mock('../src/services/browse', () => ({ quickTorrent: vi.fn(), searchTorrentReleases: vi.fn(), browseSource: vi.fn(), cancelSourceBrowser: vi.fn(), validateSourceUrl: (s: string) => new URL(s).origin }));
 const item = { id: 1, kind: 'tv' as const, title: 'Example', year: 2024, overview: 'A series.', poster: '/test-poster.jpg', backdrop: null, voteAverage: 8 };
 const detail: CatalogDetail = { ...item, imdbId: 'tt1234567', certification: 'TV-14', genres: [], runtime: null,
@@ -42,6 +43,25 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const librarySeries = { ...item, id: 40, tmdbId: item.id, key: 'tv-40', cast: [], genres: [], versions: [],
   imdbSeasons: {}, matched: true, tmdbSeasons: 2, tech: {} } as unknown as MediaItem;
+
+it('changes Continue Watching when switching Home from Movies to TV with mixed progress', async () => {
+  const stamp = '2026-01-01T00:00:00Z';
+  const series = { ...librarySeries, title: 'Series in progress', lastWatchedAt: stamp };
+  const film = { ...series, key: 'movie-40', kind: 'movie' as const, title: 'Film in progress',
+    filePath: '/film.mkv', progressSeconds: 80, durationSeconds: 600 };
+  const pilot = { id: 42, series_id: series.id, title: 'Pilot', file_path: '/pilot.mkv', season_number: 1,
+    episode_number: 1, progress_seconds: 40, duration_seconds: 900, last_watched_at: stamp, watched: 0 } as EpisodeRow;
+  useLibraryStore.setState({ view: 'browse', browseKind: 'movie', items: [series, film],
+    episodes: [pilot], episodesBySeries: new Map([[series.id, [pilot]]]) });
+  render(<Discover />);
+  await screen.findByLabelText('View Film in progress');
+  expect(screen.queryByLabelText('View Series in progress')).toBeNull();
+  act(() => useLibraryStore.setState({ browseKind: 'tv' }));
+  await screen.findByLabelText('View Series in progress');
+  expect(screen.queryByLabelText('View Film in progress')).toBeNull();
+  act(() => useLibraryStore.setState({ items: [film] }));
+  await waitFor(() => expect(screen.queryByText('Continue Watching')).toBeNull());
+});
 
 function LibraryGapFlow() {
   const view = useLibraryStore((state) => state.view);
@@ -806,4 +826,31 @@ it('offers the same Play action after verification expires', async () => {
   await waitFor(() => expect(screen.queryByText('Verification expired.')).toBeNull());
   expect(quickTorrent).toHaveBeenCalledTimes(2);
   expect(vi.mocked(quickTorrent).mock.calls[1][0]).toMatchObject({ mode: 'stream', target: { episode: 2 } });
+});
+
+it('combines local cast matches and both catalog kinds without mixing equal movie and TV ids or late people results', async () => {
+  vi.useFakeTimers();
+  try {
+    const series = { ...librarySeries, title: 'Local series' };
+    const actorMatch = { ...librarySeries, id: 51, key: 'tv-51', tmdbId: 51, title: 'Other series', cast: [{ name: 'Aurora Harper' }] };
+    useLibraryStore.setState({ items: [series, actorMatch] });
+    let release!: () => void;
+    vi.mocked(tmdb.searchPeople).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve([{ id: 5, name: 'Earlier actor', profile: null, department: 'Acting' }]);
+    })).mockResolvedValue([{ id: 6, name: 'Aurora Harper', profile: null, department: 'Acting' }]);
+    vi.mocked(tmdb.getCatalog).mockImplementation(async (kind, _list, _page, q) => ({
+      items: [{ ...item, kind, title: q + ' ' + kind }], pages: 1,
+    }));
+    const view = render(<TitleSearch query="Earlier" profileId={1} />);
+    await act(async () => vi.advanceTimersByTimeAsync(420));
+    view.rerender(<TitleSearch query="Aurora" profileId={1} />);
+    await act(async () => vi.advanceTimersByTimeAsync(420));
+    await act(async () => release());
+    expect(screen.getByRole('button', { name: 'View Local series' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'View Other series' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'View Aurora movie' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'View Aurora tv' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Aurora Harper/ })).toBeTruthy();
+    expect(screen.queryByText(/Earlier/)).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

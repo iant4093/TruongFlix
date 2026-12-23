@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined), convertFileSrc: (s: string) => s }));
@@ -30,7 +30,10 @@ import {
 } from '../src/services/musicCatalog';
 import { useMusicDownloads } from '../src/services/musicDownloads';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import { SongRow } from '../src/components/browse/music/MusicBrowse';
+import MusicBrowse, { SongRow } from '../src/components/browse/music/MusicBrowse';
+import RemoteMusicBrowse from '../src/remote/RemoteMusicBrowse';
+import { consumeBack } from '../src/remote/backStack';
+import type { RemoteProfile } from '../src/remote/types';
 import MusicAlbumDialog from '../src/components/browse/music/MusicAlbumDialog';
 import MusicDownloadsDialog from '../src/components/browse/music/MusicDownloadsDialog';
 import { albumQuery } from '../src/components/browse/music/SoulseekSearchDialog';
@@ -44,7 +47,7 @@ beforeEach(() => {
   useLibraryStore.setState({ activeProfile: { id: 1, role: 'admin', maturity: 'all' } as import('../src/types/media').Profile });
   useMusicDownloads.setState({ status: { state: 'offline', username: '', message: '' }, jobs: {} });
 });
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('reads the most-played charts in order, with square artwork, EPs told apart and genres kept', () => {
   const albums = feedAlbums({
@@ -349,4 +352,106 @@ it('queues just the chart song by track id without opening its album', async () 
   expect(vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'slsk_download_song')?.[1]).toMatchObject({ request: { title: 'Airbag', track: 1, disc: 1 } });
   act(() => useLibraryStore.setState(s => ({ activeProfile: { ...s.activeProfile!, role: 'user', download_mask: 1 } })));
   expect(screen.queryByRole('button', { name: 'Download Airbag' })).toBeNull();
+});
+
+it('restores the focused song after using the album’s artist link and pressing Back', async () => {
+  const { artist, browse } = pairedMusicSearch();
+  const pop = () => consumeBack();
+  window.addEventListener('popstate', pop);
+  document.documentElement.classList.add('tv-focus');
+  vi.stubGlobal('scrollTo', vi.fn());
+  try {
+    render(browse('Sunrise'));
+    const song = await screen.findByRole('button', { name: /Sunrise/ });
+    song.focus();
+    fireEvent.click(song);
+    fireEvent.click(await screen.findByRole('button', { name: artist.name }));
+    await screen.findByRole('heading', { name: artist.name });
+    await waitFor(() => expect(history.state?.tf).toBe('overlay'));
+    history.back();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Sunrise/ })));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  } finally {
+    window.removeEventListener('popstate', pop);
+    document.documentElement.classList.remove('tv-focus');
+  }
+});
+
+it.each(['desktop', 'paired'])('uses profile-scoped music search and release details in the %s UI', async host => {
+  const id = host === 'desktop' ? '6011' : '6012';
+  const record = album(id);
+  const queries: Record<string, unknown>[] = [];
+  const answer = (request: Record<string, unknown>) => {
+    queries.push(request);
+    if (request.view === 'search') return { albums: [record], songs: [], artists: [] };
+    if (request.view === 'album') return { ...releaseFrom(LOOKUP), id: 'itunes:' + id, title: record.title };
+    throw new Error('Unexpected catalog view');
+  };
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'slsk_status') return { state: 'offline' };
+    if (cmd === 'slsk_jobs') return [];
+    if (cmd === 'library_request' && args && 'path' in args && args.path === '/music/catalog')
+      return answer(args.input as Record<string, unknown>);
+    return null;
+  });
+  const query = 'music ' + host;
+  if (host === 'desktop') {
+    render(<MusicBrowse searchQuery={query} />);
+  } else {
+    vi.stubGlobal('fetch', async (path: string) => {
+      const url = new URL(path, 'http://host');
+      if (url.pathname === '/api/music/downloads') return Response.json({ jobs: [], country: 'us', enabled: false });
+      if (url.pathname === '/api/music/catalog') return Response.json(answer(Object.fromEntries(url.searchParams)));
+      throw new Error('Unexpected path ' + path);
+    });
+    render(<RemoteMusicBrowse who={{ id: 12, key: 'grant', profile: { id: 12 } as RemoteProfile }}
+      query={query} toLibrary={vi.fn()} />);
+  }
+  fireEvent.click(await screen.findByText(record.title));
+  expect(await screen.findByText('Airbag')).toBeTruthy();
+  const viewer = host === 'desktop' ? { profile: 1 } : { profile: '12', key: 'grant' };
+  expect(queries).toMatchObject([{ ...viewer, view: 'search', q: query }, { ...viewer, view: 'album', id }]);
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'music_catalog')).toBe(false);
+});
+
+function pairedMusicSearch() {
+  const artist = { id: '7019', name: 'Clouds', genre: 'Pop' };
+  const record = album('7018', { title: 'Blue skies', artist: artist.name, artistId: artist.id });
+  const song = { id: '7020', title: 'Sunrise', artist: artist.name, album: record, lengthMs: 120000 };
+  vi.stubGlobal('fetch', async (path: string) => {
+    const { pathname, searchParams } = new URL(path, 'http://host');
+    if (pathname === '/api/music/downloads') return Response.json({ jobs: [], country: 'us', enabled: false });
+    if (pathname !== '/api/music/catalog') throw new Error('Unexpected path ' + path);
+    switch (searchParams.get('view')) {
+      case 'album': return Response.json({ ...releaseFrom(LOOKUP), ...record, id: 'itunes:' + record.id });
+      case 'artist': return Response.json({ artist, albums: [], popular: [], eps: [], singles: [] });
+      case 'photo': return Response.json(null);
+      case 'search': return Response.json(searchParams.get('q') === artist.name
+        ? { artists: [artist], albums: [], songs: [] } : { artists: [], albums: [record], songs: [song] });
+      default: throw new Error('Unexpected music request');
+    }
+  });
+  const who = { id: 13, key: 'grant', profile: { id: 13 } as RemoteProfile };
+  const browse = (query: string) => <RemoteMusicBrowse who={who} query={query} toLibrary={vi.fn()} />;
+  return { artist, record, browse };
+}
+
+it('returns to music results when the viewer edits a search from an artist page', async () => {
+  const { artist, record, browse } = pairedMusicSearch();
+  const { rerender } = render(browse(artist.name));
+  fireEvent.click(await screen.findByRole('button', { name: artist.name }));
+  expect(await screen.findByRole('heading', { name: artist.name })).toBeTruthy();
+  rerender(browse('Blue'));
+  expect(await screen.findByText(record.title)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Back to music' })).toBeNull();
+});
+
+it('keeps browser desktop preview on the preview catalog when no native host is present', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.stubGlobal('__TF_DESKTOP_MOCK__', true);
+  vi.mocked(invoke).mockImplementation(async cmd => cmd === 'music_catalog' ? LOOKUP : null);
+  render(<MusicBrowse searchQuery="preview search" />);
+  expect(await screen.findByText('OK Computer')).toBeTruthy();
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'library_request')).toBe(false);
 });
