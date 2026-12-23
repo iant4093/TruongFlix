@@ -345,7 +345,8 @@ html.tv-focus [data-now-playing] [data-lyrics] button:focus {
 }
 html.tv-focus .nf-glass:focus, html.tv-focus .nf-circle-btn:focus { background: #383838; }
 html.tv-focus :is(button,summary):focus:not([class*="rounded"], .nf-circle-btn, .nf-trailer-button, .nf-glass, [class*="nf-btn-"]) { border-radius: .45rem; }
-html.tv-focus button.nf-btn-play:focus { outline-offset: 2px; box-shadow: 0 0 0 2px #111; }
+/* An inset white outline disappears against a white primary button in a scroller. */
+html.tv-focus button.nf-btn-play:focus { outline-offset: 2px !important; box-shadow: 0 0 0 2px #111; }
 html.tv-focus [data-music-volume]:focus-within { outline: 3px solid white; outline-offset: 3px; border-radius: 1rem; }
 html.tv-focus [data-music-volume] input:focus { outline: none !important; }
 html.tv-focus [data-tv-player] :is(.group\/player-chrome,.group\/live-chrome):focus-within {

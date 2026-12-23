@@ -635,3 +635,109 @@ test('Quick sign-in and playback handoff work between independent screens', { ti
   await button(owner, 'Scan library').waitFor();
   assert.deepEqual(problems, []);
 });
+
+test('Owner settings round-trip across web, TV remote and gamepad through the released web client', { timeout: 90000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tf-management-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const media = join(root, 'media');
+  await mkdir(media);
+  const server = await startServer({
+    media, data: join(root, 'data'), code: '111111', port: 0,
+    profiles: [{ name: 'Owner', pin: '1111' }], discovery: false,
+  });
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  t.after(() => browser.close());
+  const errors = [];
+  async function open(kind) {
+    const tv = kind !== 'web';
+    const vega = kind === 'vega';
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 },
+      ...(tv && { userAgent: 'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36 TruongFlixTV/4.0' + (vega ? ' VegaTV/4.0' : '') }),
+    });
+    page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(10000);
+    await page.goto(origin);
+    await page.bringToFront();
+    const button = name => page.getByRole('button', { name, exact: true });
+    const focused = label => page.waitForFunction(name => {
+      const el = document.activeElement;
+      return el?.getAttribute('aria-label') === name || el?.textContent?.trim() === name;
+    }, label);
+    const pad = vega ? await padSupport(page) : undefined;
+    const key = async action => {
+      if (pad) await pad({ accept: 0, back: 1, down: 13, left: 14, right: 15 }[action]);
+      else {
+        await page.evaluate(action => {
+          for (const release of [false, true])
+            window.dispatchEvent(new CustomEvent('tf-tv-input', { detail: { action, release } }));
+        }, action);
+        await delay(150);
+      }
+    };
+    async function ones(count) {
+      await focused('1');
+      for (let i = 0; i < count; i++) await key('accept');
+    }
+    if (tv) {
+      await ones(6);
+      await focused('Continue');
+      await key('accept');
+      await focused('Owner');
+      await key('down');
+      await focused('Manage Profiles');
+      await key('accept');
+      await ones(4);
+      await button('Server settings').waitFor();
+      await key('down');
+      await key('down');
+      await focused('Done');
+      assert.ok(await button('Done').evaluate(el => parseFloat(getComputedStyle(el).outlineOffset) > 0));
+      await key('left');
+      await focused('Server settings');
+      await key('accept');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'switch');
+      assert.ok(await page.getByRole('switch').first().evaluate(el => el === document.activeElement));
+    } else {
+      await page.locator('input').fill('111111');
+      await page.keyboard.press('Enter');
+      await button('Manage Profiles').click();
+      await page.getByLabel('Profile PIN').fill('1111');
+      await button('Server settings').click();
+    }
+    const dialog = page.getByRole('dialog', { name: 'Server settings' });
+    const skip = dialog.getByRole('switch', { name: 'Skip intros automatically' });
+    await skip.waitFor();
+    return { page, dialog, skip, key, focused, button };
+  }
+  const web = await open('web');
+  const initial = await web.skip.getAttribute('aria-checked');
+  await web.skip.click();
+  await web.button('Save changes').click();
+  await web.dialog.getByText('Server settings saved.').waitFor();
+  const remote = await open('android');
+  assert.notEqual(await remote.skip.getAttribute('aria-checked'), initial);
+  for (let i = 0; i < 10 && !await remote.skip.evaluate(el => el === document.activeElement); i++)
+    await remote.key('down');
+  await remote.focused('Skip intros automatically');
+  await remote.key('accept');
+  for (let i = 0; i < 10 && !await remote.page.evaluate(() =>
+    ['Cancel', 'Save changes'].includes(document.activeElement.textContent.trim())); i++) await remote.key('down');
+  if (await remote.button('Cancel').evaluate(el => el === document.activeElement)) await remote.key('right');
+  await remote.focused('Save changes');
+  await remote.key('accept');
+  await remote.dialog.getByText('Server settings saved.').waitFor();
+  await remote.focused('Back');
+  await remote.key('back');
+  await remote.focused('Server settings');
+  const gamepad = await open('vega');
+  assert.equal(await gamepad.skip.getAttribute('aria-checked'), initial);
+  await gamepad.key('down');
+  await gamepad.key('accept');
+  await gamepad.button('Cancel').waitFor();
+  await gamepad.key('back');
+  await gamepad.focused('Server settings');
+  await gamepad.dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+});

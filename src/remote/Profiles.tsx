@@ -13,6 +13,7 @@ import { nativeTv } from './nativeTv';
 import ServerActions, { useNumberPad } from './ServerActions';
 import { PlayOn } from './PlayerPicker';
 import ServerActivity from './ServerActivity';
+import ServerSettings from './ServerSettings';
 import { LinkDevice } from './PairDevice';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
@@ -34,6 +35,7 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
   const [prompt, ask] = useState<{ viewer: RemoteProfile; manage: boolean }>();
   const [admin, manage] = useState<Who>();
   const [devices, showDevices] = useState(false);
+  const [settings, showSettings] = useState(false);
   const [confirmDevice, setConfirmDevice] = useState<Device>();
   const [members, list] = useState<Profile[]>([]);
   const [editing, edit] = useState<Profile | 'new'>();
@@ -121,6 +123,8 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
         choose={p => edit(p)} add={() => edit('new')} />
       <div className="flex flex-wrap justify-center gap-3">
         {admin.profile.manageDevices && <button className="nf-btn-ghost" onClick={() => { fail(''); showDevices(true); }}>Signed-in devices</button>}
+        <button className="nf-btn-ghost" onClick={() => { fail(''); showSettings(true); }}>Server settings</button>
+        {settings && <ServerSettings profile={admin.id} adminKey={admin.key} standalone={admin.profile.standalone} close={() => showSettings(false)} />}
         <button className="nf-btn-play" onClick={leave}>Done</button>
       </div>
     </> : <>
@@ -142,7 +146,9 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
         <button className="nf-btn-ghost" onClick={()=>dismiss(()=>activity('wrapped'))}><BarChart3 size={18}/> TruongFlix Wrapped</button>
       </div>}
       {owner?.locked ? <button className="nf-btn-info" onClick={() => ask({ viewer: owner, manage: true })}>Manage Profiles</button> :
-        owner && !owner.standalone && <p className="text-center text-sm text-white/65">To add a viewer, choose Manage Profiles → Add Profile on your server computer and set your admin PIN.</p>}
+        owner && <p className="text-center text-sm text-white/65">{owner.standalone
+          ? 'To manage profiles and server settings, set TF_ADMIN_PIN or the owner PIN in TF_PROFILES on the server.'
+          : 'Set an admin PIN in Manage Profiles on the server computer to add viewers and change server settings.'}</p>}
       {!profiles && (error ? <button className="nf-btn-ghost" onClick={() => { fail(''); refresh(n => n + 1); }}>Try again</button> : <p>Loading profiles…</p>)}
       {/* Give remote focus to a viewer, never Sign out during a slow profile fetch. */}
       {(profiles || error) && <><ServerActions signedIn root={!close}/><TvControls /></>}

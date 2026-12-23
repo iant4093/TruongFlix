@@ -33,6 +33,7 @@ export default function DevicesPage() {
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [localHttp, setLocalHttp] = useState(false);
   const [name, setName] = useState(settings.server_name || '');
+  useEffect(() => setName(settings.server_name || ''), [settings.server_name]);
   const [port, setPort] = useState(String(settings.remote_port || 8732));
   const [savingPort, setSavingPort] = useState(false);
   const [encoder, setEncoder] = useState<string | null>(null);
