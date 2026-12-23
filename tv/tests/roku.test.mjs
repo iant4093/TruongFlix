@@ -630,13 +630,18 @@ for (const [extended, scenario] of [
           return route.continue({ postData: JSON.stringify(body) });
         });
         async function start(action) {
+          const previous = await page.locator('video').evaluate((v) => v.currentSrc);
           const [reply] = await Promise.all([page.waitForResponse(origin + '/api/play'), action()]);
           assert.equal(reply.status(), 200);
           const stream = await reply.json();
-          await page.waitForFunction((offset) => {
+          // The simulator uses one slot for decoder events. A seek's final
+          // "playing" can overwrite an injected error before Roku sees it.
+          // Wait for the replacement stream to play past the requested point.
+          await page.waitForFunction(({ previous, offset }) => {
             const v = document.querySelector('video');
-            return v.videoWidth > 0 && !v.paused && v.currentTime >= offset - 0.6;
-          }, stream.start - stream.offset, { timeout: 16000 });
+            return v.currentSrc !== previous && v.videoWidth > 0 && !v.paused && !v.seeking
+              && v.readyState >= v.HAVE_FUTURE_DATA && v.currentTime >= offset + 0.1;
+          }, { previous, offset: stream.start - stream.offset }, { timeout: 16000 });
           return stream;
         }
         const initial = await start(() => press('up', 'right', 'select', 'play'));
