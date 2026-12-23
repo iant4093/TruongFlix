@@ -25,7 +25,9 @@ A personal media server and player for your movies, shows and music.
 
 </div>
 
-Point TruongFlix at folders on your computer or NAS. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Run the server in the desktop app or on a Linux host, then connect from a browser, another computer or a TV.
+Point TruongFlix at your media folders. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Start an episode on your computer and pick up where you left off on the TV.
+
+Host your library in the desktop app or run the [standalone server](server/README.md) on Linux or a NAS. Connect from another computer, a browser or a [TV](tv/README.md). Profiles, watch history, playlists and queues stay with the server.
 
 ## Screenshots
 
@@ -39,20 +41,20 @@ Point TruongFlix at folders on your computer or NAS. It groups episodes by seaso
     <td width="50%"><img src="docs/screenshots/4-music.webp" alt="Kimiko Ishizaka’s Open Goldberg Variations playing with the rest of the album queued"><p align="center"><sub><b>Music and the play queue</b></sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/5-watch-together.webp" alt="Two profiles watching Wing It! in the same party with the playback controls visible"><p align="center"><sub><b>Watch Together</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/5-watch-together.webp" alt="Two profiles watching Wing It! together with Queue and Settings beside the playback controls"><p align="center"><sub><b>Watch Together</b></sub></p></td>
     <td width="50%"><img src="docs/screenshots/6-roku.webp" alt="The Roku home screen with a featured movie and focus on Sprite Fright in the Continue Watching row"><p align="center"><sub><b>Your library on Roku</b></sub></p></td>
   </tr>
 </table>
 
-<sub>Captured in the web player and Roku SceneGraph simulator. [Blender Open Movies](https://studio.blender.org/films/) artwork and frames © Blender Foundation | [studio.blender.org](https://studio.blender.org/remixing/). [Wing It!](https://studio.blender.org/projects/wing-it/pages/licensing/) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Llama Drama](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv) by Pablo Vazquez, Beorn Leonard and Francesco Siddi, sound by Jan Morgenstern · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [The Open Goldberg Variations](https://freemusicarchive.org/music/Kimiko_Ishizaka/The_Open_Goldberg_Variations/) performed by Kimiko Ishizaka.</sub>
+<sub>Captured in the web player and Roku SceneGraph simulator. [Blender Open Movies](https://studio.blender.org/films/) artwork and frames © Blender Foundation | [studio.blender.org](https://studio.blender.org/remixing/). [Wing It! frame](https://studio.blender.org/projects/wing-it/3c402f7c9ab362/?asset=7037) by Blender Studio, shown in the player under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Llama Drama](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv) by Pablo Vazquez, Beorn Leonard and Francesco Siddi, sound by Jan Morgenstern · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [The Open Goldberg Variations](https://freemusicarchive.org/music/Kimiko_Ishizaka/The_Open_Goldberg_Variations/) performed by Kimiko Ishizaka.</sub>
 
 ## Features
 
 - **Find something to watch.** Browse by genre, actor or release year. Save titles to My List, build collections or let Surprise me pick from your library.
-- **Pick up on another screen.** Move a playing episode to your TV or resume it later. Open the same profile on both screens to control playback and keep your queue in sync.
+- **Continue watching.** Movies and TV each show their own unfinished titles. The Library brings both together. Use the same profile on two screens to move playback or control the other player.
 - **Give everyone a profile.** Keep separate watch histories and recommendations. Set PINs and choose which folders each viewer can see.
 - **Stream from one library.** Play compatible files directly. If a screen only needs a different container or audio track, the server can keep the original H.264 picture. Choose a lower quality for slower connections.
-- **Control playback.** Preview scenes on the timeline, switch audio tracks, find subtitles and skip intros. Turn on autoplay to start the next episode.
+- **Control playback.** Preview scenes, switch audio tracks, find subtitles and skip intros. Open Settings for chapters, speed, a sleep timer and quality. Queue stays one button away.
 - **Watch together.** Start a party from the player and share the code with another viewer on your server. Play, pause and seek together.
 - **Listen to your music.** Browse albums and artists, make playlists, rearrange the queue and follow synced lyrics.
 - **Follow new releases.** Save upcoming movies and series from the online catalog. If the host allows downloads, request a movie or have new episodes added as they arrive.
@@ -61,7 +63,7 @@ Point TruongFlix at folders on your computer or NAS. It groups episodes by seaso
 
 ### Host your library
 
-Install TruongFlix on the computer that has access to your media, then add your folders during setup. For a Linux server or NAS without a desktop, follow the [standalone server guide](server/README.md) for Node.js or Docker.
+Install TruongFlix on the computer that has access to your media, then add your folders during setup. For a Linux server or NAS without a desktop, use the [native x64 or ARM64 server or Docker](server/README.md). Upgrading a standalone server from v3? [Keep your data and switch to `start.sh`](server/README.md#back-up-or-upgrade).
 
 - **On macOS** (Apple silicon, macOS 15+), open the DMG and drag TruongFlix to Applications. The app uses an ad hoc signature without Apple notarization. If macOS blocks the first launch, verify the download before choosing **System Settings → Privacy & Security → Open Anyway**.
 - **On Windows** (x64, Windows 10 or 11), run the setup EXE. If SmartScreen appears, compare the file’s hash with [SHA256SUMS](https://github.com/iant4093/TruongFlix/releases/latest/download/SHA256SUMS) before continuing.
@@ -85,30 +87,32 @@ Sign in with the access code and choose a profile. To avoid typing the access co
 
 | Area | Stack |
 |---|---|
-| Desktop | Tauri 2, Rust, SQLite, libmpv, FFmpeg |
-| Frontend | React 18, TypeScript, Vite, Zustand, Tailwind CSS |
-| Standalone server | Node.js, SQLite, FFmpeg, Rust compiled to WebAssembly |
-| TV | Android WebView, React Native for Vega, Roku SceneGraph |
+| Shared server | Rust, SQLite and FFmpeg, embedded in the desktop app or run as a standalone Linux process |
+| Desktop | Tauri 2, libmpv, native file and device access |
+| Shared frontend | React 18, TypeScript, Vite, Zustand and Tailwind CSS for desktop, web, Android TV, Google TV and Fire TV |
+| TV clients | Android WebView, React Native for Vega, native Roku SceneGraph with server-provided menus |
 | Delivery | GitHub Actions, signed desktop updates (`latest.json`), `tv-latest.json`, `SHA256SUMS` |
 
 ## Build and test
 
-Use Node.js 22.18+, Rust 1.94 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Install mpv with Homebrew on macOS, 7-Zip on Windows or the [Linux build dependencies](.github/workflows/ci.yml) including `libmpv-dev`. Local builds may ask for a [TMDB API key](https://developer.themoviedb.org/docs/getting-started) during setup.
+Use Node.js 22.18+, Rust 1.94, FFmpeg with `ffprobe` and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Install mpv with Homebrew on macOS, 7-Zip on Windows or the [Linux build dependencies](.github/workflows/ci.yml) including `libmpv-dev`. Local builds may ask for a [TMDB API key](https://developer.themoviedb.org/docs/getting-started) during setup.
 
 ```bash
 npm ci
 npm run bundle:libmpv
 npm run bundle:trailers
 npm test
-node --test server/server.test.mjs
+npm run test:server
 npm run build
 (cd src-tauri && cargo test --locked)
 npm run app:dev
 ```
 
+The desktop and standalone servers share the [Rust API](server/src/protocol.rs). After changing its routes or models, run `npm run generate:api` and commit the generated [TypeScript types](src/lib/serverTypes.ts). CI checks that they match.
+
 For local testing of H.264 remuxing, run `node scripts/bundle-remux.mjs`. This builds the bundled FFmpeg helper from pinned source. The [release workflow](.github/workflows/ci.yml) shows the required compiler and build tools for each platform.
 
-[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. Run **CI** on the same commit with **publish** enabled to release the tested `3.0.x` build.
+[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. Run **CI** on the same commit with **publish** enabled to release the tested `4.0.x` build.
 
 TruongFlix is licensed under the [MIT License](LICENSE).
 
