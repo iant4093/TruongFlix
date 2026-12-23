@@ -82,7 +82,7 @@ sub editMarkers(cursor = 1 as integer)
             m.markerDraft[part.kind] = {kind:part.kind,start:part.start,end:part.end}
         end for
     end if
-    subtitleMenu("Skip markers")
+    beginPlaybackMenu("Skip markers")
     for each kind in ["intro","credits","recap"]
         label = markerName(kind)
         part = m.markerDraft[kind]
@@ -94,7 +94,7 @@ sub editMarkers(cursor = 1 as integer)
     end for
     addOption("Save changes",{kind:"markerSave"})
     addOption("Discard changes",{kind:"markerDiscard"})
-    showSubtitleChoices(cursor)
+    showPlaybackMenu(cursor)
 end sub
 
 sub markerChoice(action as object)
@@ -103,13 +103,13 @@ sub markerChoice(action as object)
         editMarkers()
     else if action.kind = "markerEdit"
         kind = action.name
-        subtitleMenu(markerName(kind))
+        beginPlaybackMenu(markerName(kind), "markers")
         point = snapshot()
         label = " at " + clockText(point.time)
         addOption("Set start"+label,{kind:"markerStart",name:kind,time:point.time})
         addOption("Set end"+label,{kind:"markerEnd",name:kind,time:point.time})
         if m.markerDraft[kind] <> invalid then addOption("Remove marker",{kind:"markerRemove",name:kind})
-        showSubtitleChoices(1)
+        showPlaybackMenu(1)
     else if action.kind = "markerSave"
         saveMarkers()
     else if action.kind = "markerDiscard"

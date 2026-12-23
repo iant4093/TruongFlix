@@ -79,19 +79,14 @@ sub videoQueueReply(event as object)
     m.loadingQueue = false
 end sub
 
-sub showVideoQueue()
-    m.optionsHeading.text = "Queue    ·    " + m.videoCount.toStr()
-    m.menu = createObject("roSGNode","ContentNode")
-    m.actions = []
-    addOption("Back to playback options",{kind:"tracks"})
+sub showVideoQueue(cursor = 0 as integer)
+    beginPlaybackMenu("Queue    ·    " + m.videoCount.toStr())
     for n = 0 to m.videoQueue.count()-1
         entry = m.videoQueue[n]
         addOption(entry.label,{kind:"videoChoose",index:n,track:entry,version:m.queueVersion})
     end for
     if m.videoCount > 80 then addOption("See all titles in Library options",{kind:"tracks"})
-    m.options.content = m.menu
-    m.options.jumpToItem = 0
-    m.options.setFocus(true)
+    showPlaybackMenu(cursor)
 end sub
 
 sub videoQueueOption(action as object)
@@ -101,12 +96,11 @@ sub videoQueueOption(action as object)
         if m.videoJob = invalid then showVideoQueue()
     else if action.kind = "videoChoose"
         m.videoAction = action
-        subtitleMenu(action.track.label)
+        beginPlaybackMenu(action.track.label, "queue")
         addOption("Play now",{kind:"videoEdit",move:"play"})
         if action.index > 0 then addOption("Play next",{kind:"videoEdit",move:"first"})
         addOption("Remove from queue",{kind:"videoEdit",move:"remove"})
-        addOption("Back to queue",{kind:"videoQueue"})
-        showSubtitleChoices(1)
+        showPlaybackMenu(1)
     else if action.kind = "videoEdit"
         if m.videoJob <> invalid then return
         chosen = m.videoAction
@@ -116,7 +110,7 @@ sub videoQueueOption(action as object)
 end sub
 
 sub showPlaybackInfo()
-    subtitleMenu("Playback information")
+    beginPlaybackMenu("Playback information")
     addOption(m.stream.title,{kind:"tracks"})
     if m.stream.mode = "direct" then method = "Direct play" else method = "Converted    ·    HLS"
     if m.stream.details = invalid
@@ -127,11 +121,11 @@ sub showPlaybackInfo()
             if value <> invalid and value <> "" then addOption(field + "    ·    " + value,{kind:"tracks"})
         end for
     end if
-    showSubtitleChoices()
+    showPlaybackMenu()
 end sub
 
 sub styles()
-    subtitleMenu("Subtitle appearance")
+    beginPlaybackMenu("Subtitle appearance")
     style = m.stream.subStyle
     for each size in ["small","medium","large","xlarge"]
         label = ucase(left(size,1))+mid(size,2)
@@ -141,7 +135,7 @@ sub styles()
     for each bg in ["none","shadow","translucent","solid"]
         addOption("Background    ·    "+ucase(left(bg,1))+mid(bg,2),{kind:"style",style:{size:style.size,background:bg}},style.background=bg)
     end for
-    showSubtitleChoices()
+    showPlaybackMenu()
 end sub
 
 sub rememberVideoChoice(value as object)

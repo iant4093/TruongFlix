@@ -2,14 +2,14 @@ import SkipMarkers from './SkipMarkers';
 import { PlayOn } from '../../remote/PlayerPicker';
 import { pageSize, type QueueEdit } from '../../remote/desktopQueue';
 import { nativeReply, saveServerMarkers, serverPlayers, type ServerVideo } from '../../services/serverVideo';
-import { playbackSpeeds as SPEEDS } from '../../lib/profileSync';
-import { SleepOptions, useCountdown } from './SleepOptions';
+import { chapterAt, ChapterList, isSettingsPanel, PlayerMenuButtons, playerMenuActions, PlayerSettings, usePlayerMenus } from './PlayerMenus';
+import { useCountdown } from './SleepOptions';
 import { editChoices, useProfileChoices } from '../../lib/profileStore';
 import {QueueContents, QueueList} from '../library/Queue';
-import {ListVideo as QueueIcon} from 'lucide-react';
 import {playbackDetails} from '../../services/mediainfo';
 import { contextActions } from '../../lib/contextActions';
 import { PlayerButton, SkipTen } from './PlayerButton';
+import { transportActions } from './Transport';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNext, EndScreen, KeepButton, useCreditsStart } from './UpNext';
 import { useDesktopParty } from '../../services/watchpartyDesktop';
@@ -23,7 +23,6 @@ import {
   ArrowLeft,
   Cast,
   Check,
-  Gauge,
   Maximize,
   MessageSquareText,
   Minimize,
@@ -31,7 +30,6 @@ import {
   Pause,
   PictureInPicture2,
   Play,
-  ListVideo,
   SkipForward,
   Sparkles,
   Speech,
@@ -73,7 +71,7 @@ import { parseMediaInfo, parseSegments, resolutionLabel } from '../../services/m
 import { setSegments, subtitleUsedByAnotherTitle } from '../../services/db';
 import { cancelFrames, coarseToFine, extractFrames } from '../../services/frames';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { isPlayerShortcut, playerControlTitles } from './shortcuts';
+import { isPlayerShortcut, playerControlTitles, stepSpeed } from './shortcuts';
 import { useIntroPrompt } from './useIntroPrompt';
 import WatchTogetherButton, { WatchTogetherMenu } from './WatchTogetherButton';
 import { usePictureDoubleClick } from './pictureDoubleClick';
@@ -102,8 +100,6 @@ function ServerQueue({ movie }: { movie: ServerVideo }) {
     </div>}
   </>;
 }
-
-type Panel = 'queue' | 'tracks' | 'speed' | 'sleep' | 'chapters' | 'party' | null;
 
 /** Full-window Netflix-style player chrome drawn over the native video surface. */
 export default function PlayerScreen() {
@@ -557,7 +553,7 @@ function DelayControl({ label, value, prop, onSet }: { label: string; value: num
   );
 }
 
-function TracksPanel({ tracks, state }: { tracks: PlayerTrack[]; state: BuiltinPlayerState | null }) {
+function TracksPanel({ tracks, state, connected }: { tracks: PlayerTrack[]; state: BuiltinPlayerState | null; connected: boolean }) {
   const audio = tracks.filter((t) => t.type === 'audio');
   const subs = tracks.filter((t) => t.type === 'sub');
   const subsOff = !subs.some((t) => t.selected);
@@ -595,7 +591,7 @@ function TracksPanel({ tracks, state }: { tracks: PlayerTrack[]; state: BuiltinP
       {state && (
         <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
           {!subsOff && <DelayControl label="Subtitle timing" value={state.sub_delay} prop="sub-delay" />}
-          {selectedSub?.external && selectedSub['external-filename'] && <SubtitleSync subtitlePath={selectedSub['external-filename']} />}
+          {!connected && selectedSub?.external && selectedSub['external-filename'] && <SubtitleSync subtitlePath={selectedSub['external-filename']} />}
           <DelayControl label={`Audio timing${audioOutput ? ` · ${audioOutput.label}` : ''}`} value={state.audio_delay} prop="audio-delay" onSet={(v) => void setAudioDelay(v)} />
         </div>
       )}
@@ -739,42 +735,6 @@ function AudioEnhancements() {
   );
 }
 
-function SpeedPanel({ speed }: { speed: number }) {
-  return (
-    <div className="w-[min(560px,90vw)] rounded-md bg-nf-panel/95 px-8 pb-7 pt-5 shadow-2xl backdrop-blur">
-      <h3 className="mb-6 text-2xl font-bold">Playback speed</h3>
-      <div className="relative flex justify-between">
-        <div className="absolute left-3 right-3 top-[11px] h-[2px] bg-white/30" />
-        {SPEEDS.map((s) => {
-          const on = Math.abs(speed - s) < 0.01;
-          return (
-            <button key={s} type="button" onClick={() => {
-              const session=useLibraryStore.getState().playerSession;
-              if (session && session.target.type !== 'live' && !session.target.serverVideo) editChoices({speed: s});
-              void playerSet('speed', s);
-            }} className="relative z-10 flex flex-col items-center gap-3">
-              <span
-                className={`flex h-6 w-6 items-center justify-center rounded-full ${on ? 'border-[5px] border-white bg-nf-red' : 'bg-white/40 hover:bg-white'}`}
-              />
-              <span className={`text-sm ${on ? 'font-bold text-white' : 'text-nf-dim'}`}>{s === 1 ? '1x (Normal)' : `${s}x`}</span>
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function SleepPanel({ isEpisode, onPick }: { isEpisode: boolean; onPick: () => void }) {
-  const timer = useLibraryStore((s) => s.sleepTimer);
-  return (
-    <div className="w-[min(520px,90vw)] rounded-md bg-nf-panel/95 p-6 shadow-2xl backdrop-blur">
-      <h3 className="text-2xl font-bold">Sleep timer</h3>
-      <SleepOptions timer={timer} isEpisode={isEpisode} pick={(choice) => { setSleepTimer(choice); onPick(); }} />
-    </div>
-  );
-}
-
 /** "Are you still watching?" / "Sleep timer ended" over the paused video. */
 function PlayerPrompt({ session }: { session: PlayerSession }) {
   const prompt = useLibraryStore((s) => s.playerPrompt);
@@ -867,8 +827,8 @@ function ChaptersPanel({
   const reload = useLibraryStore((s) => s.reload);
   const toast = useLibraryStore((s) => s.toast);
   const [thumbs, setThumbs] = useState<Record<number, string>>({});
-  const list = chapters.length > 1 ? chapters : [];
-  const currentIdx = list.reduce((acc, c, i) => (c.time <= time + 0.5 ? i : acc), 0);
+  const list = chapters;
+  const currentIdx = chapterAt(list, time);
 
   useEffect(() => {
     if (!list.length || !row) return;
@@ -895,32 +855,15 @@ function ChaptersPanel({
     toast(message, 'success');
   };
   return (
-    <div className="w-[min(560px,90vw)] rounded-md bg-nf-panel/95 p-5 shadow-2xl backdrop-blur">
+    <div>
       {list.length > 0 && (
-        <>
-          <h3 className="mb-3 text-2xl font-bold">Chapters</h3>
-          <div className="mb-4 max-h-[40vh] space-y-1 overflow-y-auto pr-1">
-            {list.map((c, i) => (
-              <button
-                key={`${c.time}-${i}`}
-                type="button"
-                onClick={() => {
-                  void playerCommand('seek', c.time.toFixed(2), 'absolute');
-                  onPick();
-                }}
-                className={`flex w-full items-center gap-3 rounded p-1.5 text-left transition-colors hover:bg-white/10 ${i === currentIdx ? 'bg-white/10' : ''}`}
-              >
-                <span className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-sm bg-black">
-                  {thumbs[i] && <img src={thumbs[i]} alt="" className="h-full w-full object-cover" />}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className={`block truncate ${i === currentIdx ? 'font-semibold text-white' : 'text-nf-soft'}`}>{c.title || `Chapter ${i + 1}`}</span>
-                  <span className="text-xs tabular-nums text-nf-faint">{formatClock(c.time)}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </>
+        <div className="mb-4 max-h-[40vh] space-y-1 overflow-y-auto pr-1">
+          <ChapterList chapters={list} current={currentIdx} thumbnails={row ? thumbs : undefined}
+            onPick={position => {
+              void playerCommand('seek', position.toFixed(2), 'absolute');
+              onPick();
+            }} />
+        </div>
       )}
       {(!session.target.serverVideo || session.target.serverVideo.edit) && <SkipMarkers type={session.target.type}
         segments={segments} time={time} duration={duration} divided={list.length>0} onSave={save} />}
@@ -958,27 +901,10 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const quality = width >= 7000 || height >= 4000 ? '8K'
     : height === 1440 ? '1440p' : resolutionLabel(width, height) ?? row?.resolution;
   const [visible, setVisible] = useState(true);
-  const [panel, setPanel] = useState<Panel>(null);
-  const menuOpener = useRef<HTMLElement | null>(null);
+  const { panel, setPanel, back, menuRef } = usePlayerMenus(!prompt);
   // Using a TV remote, keyboard or gamepad: Skip Intro and Next Episode take focus when they appear.
   // (Only with a game controller: on a keyboard, Space must keep pausing rather than press the button.)
   const tvKeys = useTvMode((s) => s.controller);
-  // A menu opened from the remote starts on its current choice.
-  useEffect(() => {
-    if (!useTvMode.getState().keyboard) return;
-    if (!panel) {
-      menuOpener.current?.focus({ preventScroll: true });
-      menuOpener.current = null;
-      return;
-    }
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-controls]'))
-      menuOpener.current = document.activeElement;
-    const id = requestAnimationFrame(() => {
-      const menu = document.querySelector<HTMLElement>('[data-player-menu]');
-      (menu?.querySelector<HTMLElement>('[aria-pressed="true"], [aria-checked="true"]') ?? menu?.querySelector<HTMLElement>('button'))?.focus();
-    });
-    return () => cancelAnimationFrame(id);
-  }, [panel]);
   const [fullscreen, setFullscreen] = useState(false);
   const pictureDoubleClick = usePictureDoubleClick(() => void toggleFullscreen().then(setFullscreen));
   const [pausedIdle, setPausedIdle] = useState(false);
@@ -1120,6 +1046,11 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     void playerCommand('cycle', 'pause');
   }, [state]);
 
+  const changeSpeed = (speed: number) => {
+    if (!remote) editChoices({ speed });
+    void playerSet('speed', speed);
+  };
+
   const seekBy = (s: number) => {
     // A keyframe-only jump can turn a 10-second skip into almost 20 seconds.
     void playerCommand('seek', s, 'relative+exact');
@@ -1195,12 +1126,12 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
           else handled = false;
           break;
         case 'Escape':
-          if (panel) setPanel(null);
+          if (panel) back();
           else if (fullscreen) void toggleFullscreen().then(setFullscreen);
           else void closeBuiltin();
           break;
         default:
-          handled = false;
+          handled = stepSpeed(e.key, state?.speed ?? 1, changeSpeed);
       }
       if (handled) {
         e.preventDefault();
@@ -1228,14 +1159,11 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         if (prompt || !state?.loaded || useLibraryStore.getState().castPicker) return;
         poke();
         contextActions(event, session.title, [
-          { label: state.paused ? 'Play' : 'Pause', icon: state.paused ? Play : Pause, onSelect: togglePause },
-          { label: state.muted ? 'Unmute' : 'Mute', icon: state.muted ? Volume2 : VolumeX, onSelect: () => playerCommand('cycle', 'mute') },
+          ...transportActions({ paused: state.paused, toggle: togglePause, seekBy,
+            muted: state.muted, mute: () => playerCommand('cycle', 'mute') }),
           'divider',
           { label: 'Audio & subtitles', icon: MessageSquareText, onSelect: () => setPanel('tracks') },
-          { label:'Queue and playback info',icon:QueueIcon,onSelect:()=>setPanel('queue') },
-          { label: 'Playback speed', icon: Gauge, onSelect: () => setPanel('speed') },
-          { label: 'Chapters & skip markers', icon: ListVideo, onSelect: () => setPanel('chapters') },
-          { label: 'Sleep timer', icon: Timer, onSelect: () => setPanel('sleep') },
+          ...playerMenuActions(setPanel),
           'divider',
           { label: 'Mini player', icon: PictureInPicture2, onSelect: () => enterMini() },
           { label: fullscreen ? 'Exit full screen' : 'Full screen', icon: fullscreen ? Minimize : Maximize, onSelect: () => toggleFullscreen().then(setFullscreen) },
@@ -1422,17 +1350,9 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               <ControlButton label={playerControlTitles.tracks} onClick={() => setPanel(panel === 'tracks' ? null : 'tracks')} active={panel === 'tracks'}>
                 <MessageSquareText className="size-7" />
               </ControlButton>
-              <ControlButton label="Queue and playback info" onClick={()=>setPanel(panel==='queue'?null:'queue')} active={panel==='queue'}><QueueIcon className="size-6"/></ControlButton>
-              <ControlButton label="Playback speed" onClick={() => setPanel(panel === 'speed' ? null : 'speed')} active={panel === 'speed'}>
-                <Gauge className="size-7" />
-              </ControlButton>
-              <ControlButton label="Chapters & skip markers (C)" onClick={() => setPanel(panel === 'chapters' ? null : 'chapters')} active={panel === 'chapters'}>
-                <ListVideo className="size-7" />
-              </ControlButton>
+              <PlayerMenuButtons panel={panel} timer={!!sleepTimer}
+                open={next => { noteUserActivity(); setPanel(next); }} />
               <WatchTogetherButton active={panel === 'party'} onClick={() => remote ? void closeServerPlayback('party') : setPanel(panel === 'party' ? null : 'party')} />
-              <ControlButton label="Sleep timer" onClick={() => setPanel(panel === 'sleep' ? null : 'sleep')} active={panel === 'sleep'}>
-                <Timer className={`size-7 ${sleepTimer ? 'text-nf-red' : ''}`} />
-              </ControlButton>
               <ControlButton label="Mini player (I) — keep browsing while you watch" onClick={() => void enterMini()}>
                 <PictureInPicture2 className="size-7" />
               </ControlButton>
@@ -1443,23 +1363,44 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
               <AnimatePresence>
                 {panel && !prompt && (
                   <motion.div
+                    ref={menuRef}
                     data-player-menu=""
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 10 }}
                     transition={{ duration: 0.15 }}
-                    className="absolute bottom-full right-0 mb-3"
+                    className={`absolute bottom-full right-0 ${isSettingsPanel(panel) ? 'mb-10' : 'mb-3'}`}
                   >
-                    {panel==='queue'?<div className="max-h-[60vh] w-[min(26rem,80vw)] overflow-auto rounded-xl bg-nf-menu p-5 shadow-modal">{remote ? <ServerQueue movie={remote}/> : <QueueContents details={playbackDetails(row??undefined,'Direct · Built-in player')}/>}</div>:panel === 'party' ? (
-                      <WatchTogetherMenu onClose={() => setPanel(null)} />
-                    ) : panel === 'tracks' ? (
-                      <TracksPanel tracks={tracks} state={state} />
-                    ) : panel === 'chapters' ? (
-                      <ChaptersPanel session={session} chapters={chapters} segments={segments} time={time} duration={duration} onPick={() => setPanel(null)} />
-                    ) : panel === 'sleep' ? (
-                      <SleepPanel isEpisode={session.target.type === 'episode'} onPick={() => setPanel(null)} />
-                    ) : (
-                      <SpeedPanel speed={state?.speed ?? 1} />
+                    {panel === 'queue' && (
+                      <div className="max-h-[60vh] w-[min(26rem,80vw)] overflow-auto rounded-xl bg-nf-menu p-5 shadow-modal">
+                        {remote ? <ServerQueue movie={remote} /> : <QueueContents details={playbackDetails(row ?? undefined, 'Direct · Built-in player')} />}
+                      </div>
+                    )}
+                    {panel === 'party' && <WatchTogetherMenu onClose={() => setPanel(null)} />}
+                    {panel === 'tracks' && <TracksPanel tracks={tracks} state={state} connected={!!remote} />}
+                    {isSettingsPanel(panel) && (
+                      <div className={`max-h-[calc(100dvh-9rem)] overflow-y-auto rounded-xl border border-white/15 bg-nf-menu/95 p-4 shadow-modal backdrop-blur ${
+                        panel === 'chapters' ? 'w-[min(560px,90vw)]' : 'w-[min(440px,90vw)]'
+                      }`}>
+                        <PlayerSettings panel={panel} open={setPanel}
+                          speed={state?.speed ?? 1} setSpeed={changeSpeed}
+                          timer={sleepTimer} remaining={sleepLeft} isEpisode={session.target.type === 'episode'} setTimer={setSleepTimer}
+                          skipIntro={autoSkip} toggleSkip={remote ? undefined : () => editChoices({ skipIntro: !autoSkip })}
+                          chapter={chapters[chapterAt(chapters, time)]?.title}
+                          chapters={<ChaptersPanel session={session} chapters={chapters} segments={segments} time={time}
+                            duration={duration} onPick={() => setPanel(null)} />}
+                          resolution={quality ?? 'Original'}
+                          quality={<div className="space-y-2 px-2 py-1 text-sm">
+                            <p className="flex items-center gap-2 font-semibold"><Check className="size-4" />
+                              Original{quality && ` · ${quality}`}{isHdr && ' · HDR'}
+                            </p>
+                            {width > 0 && height > 0 && <p className="pl-6 text-nf-secondary">{width} × {height}</p>}
+                            {remote && <button type="button" className="nf-btn-ghost" onClick={() => void closeServerPlayback('web')}>
+                              Change quality in web player
+                            </button>}
+                          </div>}
+                        />
+                      </div>
                     )}
                   </motion.div>
                 )}

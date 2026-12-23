@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-const { startServer } = await import(process.env.ROKU_SERVER || '../../server/server.mjs');
+import { startServer } from '../../server/test-host.mjs';
 const padSupport = async (page) => {
   await page.evaluate(() => {
     const pad = {
@@ -152,13 +152,17 @@ test(
     await p.waitForFunction(() =>
       [...document.images].some((img) => img.src.startsWith('data:image/jpeg;base64,') && img.naturalWidth > 0)
     );
-    await btn(p, 'Playback speed').click();
+    await btn(p, 'Settings').click();
     const skipIntro = (page) => page.getByRole('switch', { name: 'Skip intros automatically' });
     await skipIntro(p).click();
+    await btn(p, 'Sleep timer').click();
     await btn(p, '15 min').click();
     await btn(p, '15 min').waitFor({ state: 'hidden' });
-    await btn(p, 'Playback speed').click();
+    await btn(p, 'Settings').click();
+    await btn(p, 'Sleep timer').click();
     await p.getByText(/Pausing in /).waitFor();
+    await btn(p, 'Back to settings').click();
+    await btn(p, 'Speed').click();
     await btn(p, '1.25×').click();
     await btn(p, 'Close menu').waitFor({ state: 'hidden' });
     await btn(p, 'Forward 10 seconds').click();
@@ -238,11 +242,19 @@ test(
     assert.equal(await level(), 1);
     await remote(tv, 'right');
     await focused(tv, 'Audio & Subtitles');
-    await remote(tv, 'right', 'right');
-    await focused(tv, 'Playback speed');
+    await remote(tv, 'right');
+    await focused(tv, 'Queue and playback info');
+    await remote(tv, 'right');
+    await focused(tv, 'Settings');
     await remote(tv, 'accept');
     assert.equal(await skipIntro(tv).getAttribute('aria-checked'), 'true');
+    await focused(tv, 'Speed');
+    await remote(tv, 'accept');
+    await focused(tv, '1.25×');
     await remote(tv, 'back');
+    await focused(tv, 'Speed');
+    await remote(tv, 'back');
+    await focused(tv, 'Settings');
     await tv.getByRole('switch', { name: 'Skip intros automatically' }).waitFor({ state: 'hidden' });
     // Joining briefly holds playback for both players. A real Pause at that
     // point should reach the room even if the automatic pause just echoed.
@@ -367,8 +379,16 @@ test(
     await focused(vega, 'Audio & Subtitles');
     await pad(14);
     await focused(vega, 'Mute');
-    await pad(15, 15, 15, 15);
+    await pad(15, 15, 15);
+    await focused(vega, 'Settings');
+    await pad(0, 13, 13);
     await focused(vega, 'Quality');
+    await pad(0);
+    await vega.getByRole('switch', { name: /Quality for this device only/ }).waitFor();
+    await pad(1);
+    await focused(vega, 'Quality');
+    await pad(1);
+    await focused(vega, 'Settings');
     await btn(vega, 'Watch together').click();
     const partyCode = vega.getByRole('textbox', { name: 'Party code' });
     await partyCode.focus();

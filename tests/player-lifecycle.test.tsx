@@ -5,11 +5,13 @@ import { useLibraryStore } from '../src/store/useLibraryStore';
 import { autoAdvance, closeBuiltin, dismissPrompt, playerCommand, playerSet, retuneLive } from '../src/services/player';
 import type { BuiltinPlayerState, PlayerSession } from '../src/types/media';
 import { useLiveStore } from '../src/services/live';
+import { useTvMode } from '../src/lib/tvMode';
 import { movie } from './fixtures';
 
 vi.mock('../src/services/player', () => ({
   playerSet: vi.fn(), playerCommand: vi.fn(), autoAdvance: vi.fn(), closeBuiltin: vi.fn(), dismissPrompt: vi.fn(), noteUserActivity: vi.fn(),
-  retuneLive: vi.fn(), stopForSleep: () => false,
+  retuneLive: vi.fn(), stopForSleep: () => false, setSleepTimer: vi.fn(),
+  listAudioDevices: async () => [],
 }));
 vi.mock('../src/services/frames', () => ({ cancelFrames: vi.fn(), extractFrames: vi.fn(async () => {}), coarseToFine: () => [] }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false }) }));
@@ -37,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useTvMode.setState(useTvMode.getInitialState());
   vi.useRealTimers();
 });
 
@@ -206,6 +209,44 @@ it('shows active video resolution beside HDR and falls back to the indexed file'
   expect(screen.getByText('HDR')).toBeTruthy();
 });
 
+it('keeps Queue outside Settings and restores the controller selection one level at a time', () => {
+  useTvMode.setState({ engaged: true, keyboard: true, controller: true });
+  useLibraryStore.setState({
+    playerMini: false,
+    playerChapters: [{ time: 0, title: 'Opening' }, { time: 30, title: 'Finale' }],
+    playerState: { loaded: true, paused: true, time: 31, duration: 100, speed: 1 } as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  const button = (name: string) => screen.getByRole('button', { name });
+  const settings = button('Settings');
+  expect(button('Queue and playback info')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Chapters' })).toBeNull();
+  settings.focus();
+  fireEvent.click(settings);
+  expect(document.activeElement).toBe(button('Chapters'));
+  expect(button('Chapters').querySelector('.lucide-bookmark')).toBeTruthy();
+  expect(button('Sleep timer')).toBeTruthy();
+  expect(button('Quality')).toBeTruthy();
+  fireEvent.click(button('Chapters'));
+  expect(document.activeElement?.textContent).toContain('Finale');
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(document.activeElement).toBe(button('Chapters'));
+  fireEvent.click(button('Speed'));
+  expect(document.activeElement).toBe(button('1×'));
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(document.activeElement).toBe(button('Speed'));
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(document.activeElement).toBe(settings);
+  expect(closeBuiltin).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: ',' });
+  expect(playerSet).toHaveBeenLastCalledWith('speed', 0.75);
+  fireEvent.click(settings);
+  fireEvent.click(button('Speed'));
+  fireEvent.click(button('1.25×'));
+  expect(playerSet).toHaveBeenLastCalledWith('speed', 1.25);
+  expect(document.activeElement).toBe(settings);
+});
+
 it('replaces Watch together with another menu and dismisses menus on the bottom bar', () => {
   useLibraryStore.setState({
     playerMini: false,
@@ -219,13 +260,13 @@ it('replaces Watch together with another menu and dismisses menus on the bottom 
   expect(party.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(party);
   expect(party.getAttribute('aria-expanded')).toBe('true');
-  const speed = screen.getByRole('button', { name: 'Playback speed' });
-  fireEvent.click(speed);
-  expect(speed.getAttribute('aria-expanded')).toBe('true');
+  const settings = screen.getByRole('button', { name: 'Settings' });
+  fireEvent.click(settings);
+  expect(settings.getAttribute('aria-expanded')).toBe('true');
   expect(screen.queryByRole('dialog', { name: 'Watch together' })).toBeNull();
-  expect(document.querySelector('[data-player-menu]')?.textContent).toContain('Playback speed');
+  expect(screen.getByRole('button', { name: 'Speed' })).toBeTruthy();
   fireEvent.click(party.closest('[data-controls]')!);
-  expect(speed.getAttribute('aria-expanded')).toBe('false');
+  expect(settings.getAttribute('aria-expanded')).toBe('false');
   expect(playerCommand).not.toHaveBeenCalledWith('cycle', 'pause');
 });
 
@@ -243,4 +284,19 @@ it('hands off once when a local episode becomes available during playback', asyn
   expect(autoAdvance).not.toHaveBeenCalled();
   act(()=>useLibraryStore.setState({playerState:{loaded:true,eof:true,time:100,duration:100} as BuiltinPlayerState}));
   expect(autoAdvance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({id:2,type:'episode'}));
+});
+
+it('allows timing adjustments but never offers local file editing for a server subtitle', async () => {
+  useLibraryStore.setState({
+    playerMini: false,
+    playerSession: { ...session, target: { ...session.target, serverVideo: {
+      request: 'viewer', path: 'http://127.0.0.1:1234/_play/token/file', skip: false, segments: [],
+    } as never } },
+    playerState: { loaded: true, paused: true, time: 20, duration: 100, sub_delay: 0, audio_delay: 0 } as BuiltinPlayerState,
+    playerTracks: [{ id: 1, type: 'sub', selected: true, external: true, 'external-filename': 'http://127.0.0.1:1234/_play/token/sub-1.srt' }],
+  });
+  render(<PlayerScreen />);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Audio & Subtitles (A)' })); });
+  expect(screen.getByText('Subtitle timing')).toBeTruthy();
+  expect(screen.queryByRole('button', {name: 'Sync to dialogue'})).toBeNull();
 });

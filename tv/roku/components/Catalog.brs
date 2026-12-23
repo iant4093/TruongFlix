@@ -30,7 +30,7 @@ function baseTitles() as object
     if m.activeTab < 3 and m.sectionOrder <> invalid and m.filtered = invalid
         items = []
         for each id in m.sectionOrder
-            if m.titleMap.doesExist(id) then items.push(m.titleMap[id])
+            if inLibrarySection(m.titleMap[id],sectionName()) then items.push(m.titleMap[id])
         end for
         return items
     end if

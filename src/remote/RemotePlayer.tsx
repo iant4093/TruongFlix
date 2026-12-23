@@ -1,13 +1,13 @@
 import { chooseLanguage, playbackSpeeds as SPEEDS } from '../lib/profileSync';
 import SkipMarkers from '../components/player/SkipMarkers';
-import { SleepOptions, useCountdown } from '../components/player/SleepOptions';
+import { useCountdown } from '../components/player/SleepOptions';
 import { useVideoSleep } from './useVideoSleep';
 import { editChoices, currentChoices, useProfileChoices } from '../lib/profileStore';
 import {QueueContents} from '../components/library/Queue';
-import {ListVideo as QueueIcon} from 'lucide-react';
+import { chapterAt, ChapterList, isSettingsPanel, MenuHeading, PlayerMenuButtons, playerMenuActions, PlayerSettings, usePlayerMenus } from '../components/player/PlayerMenus';
 import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { contextActions, copyText } from '../lib/contextActions';
-import { Rewind, FastForward } from 'lucide-react';
+import { transportActions, MiniTransport, miniActions } from '../components/player/Transport';
 import { PlayerButton, SkipTen } from '../components/player/PlayerButton';
 import './remoteVideo.css';
 import { EndScreen, useNext, KeepButton, useCreditsStart } from '../components/player/UpNext';
@@ -19,8 +19,6 @@ import Hls from 'hls.js';
 import {
   ArrowLeft,
   Check,
-  Gauge,
-  ListVideo,
   Loader2,
   Maximize,
   MessageSquareText,
@@ -28,7 +26,6 @@ import {
   Pause,
   PictureInPicture2,
   Play,
-  Settings2,
   SkipForward,
   Sparkles,
   Timer,
@@ -41,7 +38,7 @@ import type { RemotePlayable, RemoteProfile, RemoteStream, RemoteSubStyle } from
 import { api, ApiStatusError, AuthError } from './api';
 import { formatClock } from '../lib/format';
 import { errorMessage } from '../lib/errors';
-import { isPlayerShortcut, playerControlTitles } from '../components/player/shortcuts';
+import { isPlayerShortcut, playerControlTitles, stepSpeed } from '../components/player/shortcuts';
 import { useIntroPrompt } from '../components/player/useIntroPrompt';
 import { AUDIO_KBPS, BITRATES, QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
 import { nativeTv, vegaTv, NATIVE_PAUSE } from './nativeTv';
@@ -58,7 +55,6 @@ import WatchTogether from './WatchTogether';
 import { setVideoOwnsMediaSession } from '../music/player';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
-type Panel = 'queue' | 'tracks' | 'speed' | 'chapters' | 'quality' | null;
 // Some TV decoders briefly report a few milliseconds at the beginning
 // even though the requested resume frame is already on screen.
 function awaitingResume(want: number | null, current: number) {
@@ -194,7 +190,7 @@ export default function RemotePlayer({
   }, [loading, error, offline, stream?.token]);
   const lower = slow && stream?.qualities.find(o => Number(o.res) <= 720 &&
     Number(o.res) < Number(stream.quality.res === 'original' ? stream.qualities.find(q => q.res !== 'original')?.res : stream.quality.res));
-  const [panel, setPanel] = useState<Panel>(null);
+  const { panel, setPanel, back, menuRef } = usePlayerMenus(!!stream && !expand);
   // The open menu, kept for a moment after it closes so it can animate out.
   const menu = useLeaving(panel, 220);
   const [showRemaining, setShowRemaining] = useState(false);
@@ -1080,7 +1076,7 @@ export default function RemotePlayer({
     if (expand) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented && e.key.startsWith('Arrow')) { poke(); return; }
-      if (!isPlayerShortcut(e)) return;
+      if (document.querySelector('[data-context-menu]') || !isPlayerShortcut(e)) return;
       const k = e.key;
       if (k.startsWith('Arrow') && (panel || k === 'ArrowDown' || container.current?.contains(document.activeElement))) {
         poke();
@@ -1124,34 +1120,23 @@ export default function RemotePlayer({
       } else if ((k === 'c' || k === 'C') && (stream?.chapters.length || canEditMarkers)) {
         setPanel((p) => (p === 'chapters' ? null : 'chapters'));
         poke();
-      } else if (k === '>' || k === '.') {
-        const idx = SPEEDS.indexOf(speedRef.current);
-        if (idx >= 0 && idx + 1 < SPEEDS.length) applySpeed(SPEEDS[idx + 1]);
-        poke();
-      } else if (k === '<' || k === ',') {
-        const idx = SPEEDS.indexOf(speedRef.current);
-        if (idx > 0) applySpeed(SPEEDS[idx - 1]);
+      } else if (stepSpeed(k, speedRef.current, applySpeed)) {
+        e.preventDefault();
         poke();
       } else if ((k === 'n' || k === 'N') && stream?.next) {
         void playNext();
       } else if (k === 'Escape') {
         e.preventDefault();
-        if (panel) setPanel(null);
+        if (panel) back();
         else void exit();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [absolute, activeSkip, ended, error, exit, fullscreen, panel, playNext, poke, seekTo, skipActive, stream?.chapters.length, canEditMarkers, stream?.next, toggle]);
+  }, [absolute, activeSkip, back, ended, error, exit, fullscreen, offline, panel, playNext, poke, seekTo, skipActive, stream?.chapters.length, canEditMarkers, stream?.next, toggle]);
 
-  const currentChapterIdx = useMemo(() => {
-    if (!stream?.chapters.length) return -1;
-    let idx = 0;
-    for (let i = 0; i < stream.chapters.length; i++) {
-      if (absolute >= stream.chapters[i].time - 0.5) idx = i;
-    }
-    return idx;
-  }, [absolute, stream?.chapters]);
+  const currentChapterIdx = useMemo(() => chapterAt(stream?.chapters ?? [], absolute), [absolute, stream?.chapters]);
+  const queueAvailable = !guest && !offline;
 
   const onVideoClick = (e: React.MouseEvent<HTMLVideoElement>) => {
     if (panel) {
@@ -1200,14 +1185,16 @@ export default function RemotePlayer({
     void retire();
     expand({...target,resume});
   };
+  const transport = { paused, toggle, seekBy: (seconds: number) => seekTo(absolute + seconds) };
+  const mini = { expand: expandPlayer, stop: exit, next: stream?.next ? () => playNext() : undefined };
   return (
     <div ref={container} data-tv-player={expand ? undefined : ''} role={expand ? 'region' : undefined}
       aria-label={expand ? 'Mini player' : undefined} onContextMenu={event => contextActions(event, target.label, [
-      { label: paused ? 'Play' : 'Pause', icon: paused ? Play : Pause, onSelect: toggle },
-      { label: 'Back 10 seconds', icon: Rewind, onSelect: () => seekTo(absolute - 10) },
-      { label: 'Forward 10 seconds', icon: FastForward, onSelect: () => seekTo(absolute + 10) },
-      { label: muted ? 'Unmute' : 'Mute', icon: VolumeIcon, onSelect: () => { if (video.current) video.current.muted = !video.current.muted; } },
+      ...transportActions({ ...transport, muted, mute: () => { if (video.current) video.current.muted = !video.current.muted; } }),
       'divider',
+      ...(expand ? miniActions(mini) : []),
+      !expand && !offline && !!stream && { label: 'Audio & subtitles', icon: MessageSquareText, onSelect: () => setPanel('tracks') },
+      ...(!expand && stream ? [...playerMenuActions(setPanel, queueAvailable), 'divider' as const] : []),
       canPip && { label: 'Picture in picture', icon: PictureInPicture2, onSelect: togglePip },
       { label: isFullscreen ? 'Exit full screen' : 'Full screen', icon: isFullscreen ? Minimize : Maximize, onSelect: fullscreen },
       copyText(target.label),
@@ -1316,12 +1303,9 @@ export default function RemotePlayer({
       {expand ? <>
         <div className="h-1 bg-white/20"><div className="h-full bg-nf-red" style={{width:duration>0?Math.min(100,100*absolute/duration)+'%':'0%'}}/></div>
         <div className="flex items-center gap-1 p-2">
-          <button className="nf-circle-btn size-9" aria-label={paused?'Play':'Pause'} onClick={toggle}>{paused?<Play size={17}/>:<Pause size={17}/>}</button>
-          <button className="nf-circle-btn size-9" aria-label="Back 10 seconds" onClick={()=>seekTo(absolute-10)}><Rewind size={17}/></button>
-          <span className="flex-1 truncate px-1 text-xs">{error || stream?.title || target.label}</span>
-          {stream?.next && <button className="nf-circle-btn size-9" aria-label="Next" onClick={()=>playNext()}><SkipForward size={17}/></button>}
-          <button className="nf-circle-btn size-9" aria-label="Expand" onClick={expandPlayer}><Maximize size={17}/></button>
-          <button className="nf-circle-btn size-9" aria-label="Stop" onClick={exit}><X size={17}/></button>
+          <MiniTransport {...transport} {...mini}>
+            <span className="flex-1 truncate px-1 text-xs">{error || stream?.title || target.label}</span>
+          </MiniTransport>
         </div>
       </> : <>
       {ripple && (
@@ -1429,24 +1413,20 @@ export default function RemotePlayer({
         </div>
       )}
 
-      {/* Audio & Subtitles / Speed / Chapters popovers */}
+      {/* Playback menus */}
       {menu.shown && stream && (
         <div
+          ref={menuRef}
           aria-hidden={menu.closing || undefined}
           data-player-menu={menu.closing ? undefined : ''}
           key={menu.shown}
-          className={`nf-pop-in ${leavingClass(menu.closing)} absolute inset-x-3 bottom-24 z-30 mx-auto max-h-[calc(100dvh-7rem)] max-w-xl overflow-y-auto rounded-xl border border-white/15 bg-[#181818]/95 p-4 shadow-2xl backdrop-blur max-[539px]:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] max-[539px]:max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] max-[539px]:overflow-y-auto sm:inset-x-auto sm:right-6 sm:w-[440px]`}
+          className={`nf-pop-in ${leavingClass(menu.closing)} absolute inset-x-3 bottom-24 z-30 mx-auto max-h-[calc(100dvh-7rem)] max-w-xl overflow-y-auto rounded-xl border border-white/15 bg-[#181818]/95 p-4 shadow-2xl backdrop-blur max-[539px]:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] max-[539px]:max-h-[calc(100dvh-10rem-env(safe-area-inset-bottom))] sm:inset-x-auto sm:right-6 sm:w-[440px] ${isSettingsPanel(menu.shown) ? 'lg:bottom-28 lg:max-h-[calc(100dvh-8rem)]' : ''}`}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-white/90">
-              {menu.shown==='queue'?'Queue and playback info':menu.shown === 'tracks' ? 'Audio & Subtitles' : menu.shown === 'speed' ? 'Playback Speed' : menu.shown === 'quality' ? 'Quality' : 'Chapters'}
-            </h3>
-            <button onClick={() => setPanel(null)} aria-label="Close menu" className="rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-white">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
+          {(menu.shown === 'queue' || menu.shown === 'tracks') && (
+            <MenuHeading title={menu.shown === 'queue' ? 'Queue and playback info' : 'Audio & Subtitles'}
+              close={() => setPanel(null)} />
+          )}
           {menu.shown==='queue'&&<QueueContents details={stream?.details}/>}
           {menu.shown === 'tracks' && (
             <div className="space-y-4">
@@ -1458,6 +1438,7 @@ export default function RemotePlayer({
                     {stream.audioTracks.map((a) => (
                       <button
                         key={a.id}
+                        aria-pressed={a.selected}
                         onClick={() => {
                           setPanel(null);
                           void changeTracks({ aid: a.id });
@@ -1557,128 +1538,47 @@ export default function RemotePlayer({
             </div>
           )}
 
-          {menu.shown === 'quality' && (
-            <div className="space-y-1">
-              <button type="button" role="switch" aria-checked={deviceOnly}
-                className="flex w-full items-center justify-between gap-3 rounded px-3 py-2 text-sm hover:bg-white/10"
-                onClick={() => {
-                  const on = !deviceOnly;
-                  setDeviceOnly(on);
-                  setDeviceQuality(who.id, on ? stream.quality : undefined);
-                  if (!on) void changeQuality(savedQuality() ?? { res:'original',level:'high' }, false);
-                }}>
-                <span>Quality for this device only</span><span className="text-nf-secondary">{deviceOnly ? 'On' : 'Off'}</span>
-              </button>
-              {stream.qualities.map((o) => {
-                const active = stream.quality.res === o.res;
-                const detail =
-                  o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : stream.remux === 'copy' ? 'Original video and audio' :
-                    stream.remux === 'audio' ? 'Original video with AAC audio' : 'Converted on the server at full resolution') : null;
-                return (
-                  <div key={o.res} className={`flex items-center gap-2 rounded px-2.5 py-1.5 ${active ? 'bg-white/15' : ''}`}>
-                    <button
-                      onClick={() => {
-                        setPanel(null);
-                        void changeQuality({ res: o.res, level: active ? stream.quality.level : (qualityRef.current?.level ?? 'high') });
-                      }}
-                      className={`flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-sm ${active ? 'font-semibold text-white' : 'text-nf-secondary hover:text-white'}`}
-                    >
-                      <Check className={`h-4 w-4 shrink-0 ${active ? 'opacity-100' : 'opacity-0'}`} />
-                      <div className="min-w-0">
-                        <div>{o.label}</div>
-                        {detail && <div className="truncate text-[11px] font-normal text-nf-muted">{detail}</div>}
-                      </div>
-                    </button>
-                    {o.res !== 'original' && (
-                      <div className="flex shrink-0 gap-1" role="group" aria-label={`${o.label} bitrate`}>
-                        {QUALITY_LEVELS.map((level) => (
-                          <button
-                            key={level}
-                            onClick={() => {
-                              setPanel(null);
-                              void changeQuality({ res: o.res, level });
-                            }}
-                            aria-pressed={active && stream.quality.level === level}
-                            className={`rounded px-2 py-1 text-xs font-medium ${
-                              active && stream.quality.level === level ? 'bg-white text-black' : 'bg-white/10 text-nf-secondary hover:text-white'
-                            }`}
-                          >
-                            {levelLabel(level)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {menu.shown === 'speed' && <>
-            <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
-              {SPEEDS.map((s) => (
-                <button
-                  key={s}
-                  onClick={() => {
-                    applySpeed(s);
-                    setPanel(null);
+          {isSettingsPanel(menu.shown) && (
+            <PlayerSettings panel={menu.shown} open={setPanel}
+              speed={speed} setSpeed={applySpeed}
+              timer={sleep.timer} remaining={remaining} isEpisode={target.type === 'episode'} setTimer={guest ? undefined : sleep.pick}
+              skipIntro={skipIntro} toggleSkip={queueAvailable ? () => editChoices({ skipIntro: !skipIntro }) : undefined}
+              resolution={stream.quality && resLabel(stream.quality.res)}
+              quality={!offline && !!stream.qualities.length && (
+                <StreamQuality stream={stream} deviceOnly={deviceOnly} preferredLevel={qualityRef.current?.level ?? 'high'}
+                  onDeviceOnly={on => {
+                    setDeviceOnly(on);
+                    setDeviceQuality(who.id, on ? stream.quality : undefined);
+                    if (!on) void changeQuality(savedQuality() ?? { res: 'original', level: 'high' }, false);
                   }}
-                  className={`rounded-md py-2 text-center text-sm font-semibold transition ${
-                    speed === s ? 'bg-white text-black' : 'bg-white/10 text-nf-secondary hover:bg-white/20 hover:text-white'
-                  }`}
-                >
-                  {s}×
-                </button>
-              ))}
-            </div>
-            {!guest && <>
-              {!offline && <button type="button" role="switch" aria-checked={skipIntro}
-                onClick={() => editChoices({skipIntro: !skipIntro})}
-                className="mt-4 flex w-full items-center justify-between gap-3 border-t border-white/10 py-3 text-sm">
-                Skip intros automatically
-                <span aria-hidden className={`flex h-5 w-9 items-center rounded-full px-0.5 ${skipIntro ? 'justify-end bg-nf-red' : 'bg-white/30'}`}>
-                  <span className="size-4 rounded-full bg-white" />
-                </span>
-              </button>}
-              <div className="mt-1 border-t border-white/10 pt-3">
-                <h3 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-white/90"><Timer size={16}/> Sleep timer</h3>
-                <SleepOptions timer={sleep.timer} isEpisode={target.type==='episode'} pick={c=>{sleep.pick(c);setPanel(null);}}/>
-              </div>
-            </>}
-          </>}
-
-          {menu.shown === 'chapters' && (
-            <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
-              {stream.chapters.map((c, idx) => (
-                <button
-                  key={`${c.time}-${idx}`}
-                  onClick={() => {
-                    seekTo(c.time);
+                  onPick={choice => { setPanel(null); void changeQuality(choice); }} />
+              )}
+              chapter={stream.chapters[currentChapterIdx]?.title}
+              chapters={(!!stream.chapters.length || canEditMarkers) && (
+                <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
+                  <ChapterList chapters={stream.chapters} current={currentChapterIdx} onPick={time => {
+                    seekTo(time);
                     setPanel(null);
-                  }}
-                  className={`flex w-full items-center justify-between gap-3 rounded px-3 py-2 text-left text-sm transition ${
-                    idx === currentChapterIdx ? 'bg-white/15 font-semibold text-white' : 'text-nf-secondary hover:bg-white/5 hover:text-white'
-                  }`}
-                >
-                  <span className="truncate">{c.title || `Chapter ${idx + 1}`}</span>
-                  <span className="shrink-0 font-mono text-xs text-nf-muted">{formatClock(c.time)}</span>
-                </button>
-              ))}
-              {canEditMarkers && <SkipMarkers type={target.type} time={absolute} duration={duration}
-                divided={stream.chapters.length>0} segments={stream.segments.map(s=>({...s,source:'manual' as const}))}
-                onSave={async segments=>{
-                  const saved=await api<{segments:RemoteStream['segments']}>('/admin/markers',{
-                    body:{...base,type:target.type,id:target.id,segments}
-                  });
-                  setStream(prev=>prev?.token===stream.token?{...prev,segments:saved.segments}:prev);
-                }} />}
-            </div>
+                  }} />
+                  {canEditMarkers && <SkipMarkers type={target.type} time={absolute} duration={duration}
+                    divided={stream.chapters.length > 0} segments={stream.segments.map(s => ({ ...s, source: 'manual' as const }))}
+                    onSave={async segments => {
+                      const saved = await api<{segments: RemoteStream['segments']}>('/admin/markers', {
+                        body: { ...base, type: target.type, id: target.id, segments },
+                      });
+                      setStream(prev => prev?.token === stream.token ? { ...prev, segments: saved.segments } : prev);
+                    }} />}
+                </div>
+              )}
+            />
           )}
         </div>
       )}
 
       {/* Top & bottom player chrome */}
-      <div data-tv-transport="" className={`group/player-chrome pointer-events-none absolute inset-0 transition-opacity duration-300 ${controlsShown ? 'opacity-100' : 'opacity-0 has-[:focus-visible]:opacity-100 has-[:focus-visible]:transition-none'}`}>
+      <div data-tv-transport="" onClickCapture={event => {
+        if (panel && !(event.target as Element).closest('button[aria-expanded]')) setPanel(null);
+      }} className={`group/player-chrome pointer-events-none absolute inset-0 transition-opacity duration-300 ${controlsShown ? 'opacity-100' : 'opacity-0 has-[:focus-visible]:opacity-100 has-[:focus-visible]:transition-none'}`}>
         <div className={`absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-black/85 to-transparent px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))] ${chromePointer}`}>
           <button onClick={() => void exit()} aria-label="Back" title="Back (Esc)" className="nf-glass size-10">
             <ArrowLeft className="size-6" />
@@ -1691,7 +1591,7 @@ export default function RemotePlayer({
           {stream?.keepEpisodes && <KeepButton save={async () => {
             await api('/play/keep',{body:{...base,token:stream.token}});
           }} />}
-          {(sleep.timer || sleep.expired) && <button onClick={() => setPanel('speed')} className="flex shrink-0 items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 text-xs font-semibold">
+          {(sleep.timer || sleep.expired) && <button onClick={() => setPanel('sleep')} className="flex shrink-0 items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 text-xs font-semibold">
             <Timer size={16}/>{sleep.expired ? 'Sleep timer ended' : sleep.timer?.mode === 'minutes' ? 'Sleep in ' + formatClock(remaining) : 'Stop at end'}
           </button>}
           {who.profile.players && stream && !privatePlayback && !error && !ended && <PlayOn auth={base}
@@ -1820,23 +1720,7 @@ export default function RemotePlayer({
                   {(stream?.sid ?? 0) > 0 && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-nf-red" />}
                 </PlayerButton>
               )}
-              {!guest&&!offline&&<PlayerButton responsive onClick={()=>setPanel(panel==='queue'?null:'queue')} label="Queue and playback info" title="Queue and playback info" active={panel==='queue'}><QueueIcon className="size-5 lg:size-7"/></PlayerButton>}
-              <PlayerButton responsive onClick={() => setPanel(p => p === 'speed' ? null : 'speed')}
-                label="Playback speed" title={`Playback speed · ${speed}×${guest ? "" : " · Sleep timer"}`} active={panel === 'speed'}>
-                <Gauge className="size-5 lg:size-7" />
-              </PlayerButton>
-              {(!!stream?.chapters.length || canEditMarkers) && (
-                <PlayerButton responsive onClick={() => setPanel(p => p === 'chapters' ? null : 'chapters')}
-                  label="Chapters" title={playerControlTitles.chapters} active={panel === 'chapters'}>
-                  <ListVideo className="size-5 lg:size-7" />
-                </PlayerButton>
-              )}
-              {!offline && !!stream?.qualities.length && (
-                <PlayerButton responsive onClick={() => setPanel(p => p === 'quality' ? null : 'quality')}
-                  label="Quality" title={`Quality · ${resLabel(stream.quality.res)}`} active={panel === 'quality'}>
-                  <Settings2 className="size-5 lg:size-7" />
-                </PlayerButton>
-              )}
+              <PlayerMenuButtons responsive panel={panel} open={setPanel} queue={queueAvailable} timer={!!sleep.timer} />
               {canPip && (
                 <PlayerButton responsive onClick={togglePip} label="Picture in Picture" className="hidden sm:inline-flex">
                   <PictureInPicture2 className="size-5 lg:size-7" />
@@ -1851,6 +1735,60 @@ export default function RemotePlayer({
         </div>
       </div>
       </>}
+    </div>
+  );
+}
+
+function StreamQuality({ stream, deviceOnly, onDeviceOnly, preferredLevel, onPick }: {
+  stream: RemoteStream;
+  deviceOnly: boolean;
+  onDeviceOnly: (on: boolean) => void;
+  preferredLevel: Quality['level'];
+  onPick: (choice: Quality) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <button type="button" role="switch" aria-checked={deviceOnly}
+        className="flex w-full items-center justify-between gap-3 rounded px-3 py-2 text-sm hover:bg-white/10"
+        onClick={() => onDeviceOnly(!deviceOnly)}>
+        <span>Quality for this device only</span><span className="text-nf-secondary">{deviceOnly ? 'On' : 'Off'}</span>
+      </button>
+      {stream.qualities.map((o) => {
+        const active = stream.quality.res === o.res;
+        const detail =
+          o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : stream.remux === 'copy' ? 'Original video and audio' :
+            stream.remux === 'audio' ? 'Original video with AAC audio' : 'Converted on the server at full resolution') : null;
+        return (
+          <div key={o.res} className={`flex items-center gap-2 rounded px-2.5 py-1.5 ${active ? 'bg-white/15' : ''}`}>
+            <button type="button" aria-pressed={active} data-nav-autofocus={active ? '' : undefined}
+              onClick={() => onPick({ res: o.res, level: active ? stream.quality.level : preferredLevel })}
+              className={`flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-sm ${active ? 'font-semibold text-white' : 'text-nf-secondary hover:text-white'}`}
+            >
+              <Check className={`h-4 w-4 shrink-0 ${active ? 'opacity-100' : 'opacity-0'}`} />
+              <div className="min-w-0">
+                <div>{o.label}</div>
+                {detail && <div className="truncate text-[11px] font-normal text-nf-muted">{detail}</div>}
+              </div>
+            </button>
+            {o.res !== 'original' && (
+              <div className="flex shrink-0 gap-1" role="group" aria-label={`${o.label} bitrate`}>
+                {QUALITY_LEVELS.map((level) => (
+                  <button
+                    key={level}
+                    onClick={() => onPick({ res: o.res, level })}
+                    aria-pressed={active && stream.quality.level === level}
+                    className={`rounded px-2 py-1 text-xs font-medium ${
+                      active && stream.quality.level === level ? 'bg-white text-black' : 'bg-white/10 text-nf-secondary hover:text-white'
+                    }`}
+                  >
+                    {levelLabel(level)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

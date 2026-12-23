@@ -17,8 +17,46 @@ function qualityLabel(value as object) as string
     return label
 end function
 
+function hasPlaybackSettings() as boolean
+    if not m.roomGuest or m.stream.quality <> invalid then return true
+    if m.library.menus = true and m.stream.renderedSpeed <> invalid then return true
+    return m.stream.chapters <> invalid and m.stream.chapters.count() > 0
+end function
+
+sub playbackSettings(cursor = 1 as integer)
+    beginPlaybackMenu("Playback settings")
+    if m.stream.chapters <> invalid and m.stream.chapters.count() > 0
+        addOption("Chapters    ·    "+m.stream.chapters.count().toStr(),{kind:"chapters"})
+    end if
+    if m.library.menus = true and m.stream.renderedSpeed <> invalid
+        addOption("Speed    ·    "+m.mediaRate.toStr()+"×",{kind:"speed"})
+    end if
+    if not m.roomGuest
+        timer = "Off"
+        if m.sleep <> invalid
+            if m.sleep.atEnd then timer = "End of title" else timer = m.sleep.minutes.toStr()+" min"
+        end if
+        addOption("Sleep timer    ·    "+timer,{kind:"timers"})
+    end if
+    if m.stream.quality <> invalid then addOption("Quality    ·    "+qualityLabel(m.stream.quality),{kind:"quality"})
+    showPlaybackMenu(cursor)
+end sub
+
+sub chapterOptions()
+    beginPlaybackMenu("Chapters", "settings")
+    position = snapshot().time
+    cursor = 1
+    for i = 0 to m.stream.chapters.count()-1
+        if m.stream.chapters[i].time <= position + 0.5 then cursor = i+1
+    end for
+    for each chapter in m.stream.chapters
+        addOption(clockText(chapter.time)+"    "+chapter.title,{kind:"seek",time:chapter.time},cursor=m.actions.count())
+    end for
+    showPlaybackMenu(cursor)
+end sub
+
 sub videoQualities(cursor as integer)
-    subtitleMenu("Playback quality")
+    beginPlaybackMenu("Playback quality", "settings")
     if m.library.menus = true
         if m.forProfile then scope = "Profile" else scope = "This TV"
         addOption("Save to    ·    "+scope,{kind:"qualityScope"})
@@ -33,7 +71,7 @@ sub videoQualities(cursor as integer)
             addOption(qualityLabel(value),{kind:"qualitySet",value:value},active)
         end for
     end for
-    showSubtitleChoices(cursor)
+    showPlaybackMenu(cursor)
 end sub
 
 sub qualityChoice(action as object)
@@ -69,13 +107,13 @@ function offsetLabel(ms as integer) as string
 end function
 
 sub timingMenu(cursor as integer)
-    subtitleMenu("Audio and subtitle sync")
+    beginPlaybackMenu("Audio and subtitle sync")
     addOption("Audio on this TV"+offsetLabel(m.timing[0]),{kind:"timingAdjust"})
     addOption("Subtitles for this title"+offsetLabel(m.timing[1]),{kind:"timingAdjust"})
     addOption("Apply changes",{kind:"timingApply"})
     addOption("Reset both to zero",{kind:"timingReset"})
     m.top.findNode("syncHint").visible = true
-    showSubtitleChoices(cursor)
+    showPlaybackMenu(cursor)
 end sub
 
 function adjustTiming(key as string) as boolean

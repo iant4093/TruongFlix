@@ -119,16 +119,16 @@ function promptAction(key as string) as boolean
 end function
 
 sub sleepOptions()
-    m.menu = createObject("roSGNode", "ContentNode")
-    m.actions = []
-    addOption("Sleep timer    ·    Off", {kind:"sleep",minutes:0}, m.sleep = invalid)
+    beginPlaybackMenu("Sleep timer", "settings")
+    cursor = 1
+    addOption("Off", {kind:"sleep",minutes:0}, m.sleep = invalid)
     for each mins in [15,30,45,60,90]
+        if m.sleep <> invalid and m.sleep.minutes = mins then cursor = m.actions.count()
         addOption(mins.toStr()+" min", {kind:"sleep",minutes:mins}, m.sleep <> invalid and m.sleep.minutes = mins)
     end for
+    if m.sleep <> invalid and m.sleep.atEnd then cursor = m.actions.count()
     addOption("End of this title", {kind:"sleep",minutes:-1}, m.sleep <> invalid and m.sleep.atEnd)
-    m.options.content = m.menu
-    m.options.jumpToItem = 0
-    m.options.setFocus(true)
+    showPlaybackMenu(cursor)
 end sub
 
 ' Resolve an adjacent episode on the host while there is still time to

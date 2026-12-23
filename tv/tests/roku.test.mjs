@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
-const { startServer } = await import(process.env.ROKU_SERVER || '../../server/server.mjs');
+import { startServer } from '../../server/test-host.mjs';
 
 // The simulator renders SceneGraph labels into a worker canvas. Observe only
 // these screen markers, never typed text. This keeps the channel ZIP intact
@@ -42,6 +42,11 @@ const screens = {
   expired: 'Code expired. Choose Sign in with phone for another code.',
   unavailable: 'Phone sign-in is unavailable. Enter your server access code instead.',
   options: 'Playback options',
+  settings: 'Playback settings',
+  chapters: 'Chapters',
+  speed: 'Playback speed',
+  timer: 'Sleep timer',
+  queueBack: 'Back to playback options',
   skipHint: 'OK to skip    ·    Back to dismiss',
   quality: 'Playback quality',
   sync: 'Audio and subtitle sync',
@@ -262,6 +267,17 @@ for (const [extended, scenario] of [
           '-v', 'error', '-i', join(media, 'Orbit S01E01.mp4'), '-f', 'lavfi', '-i', 'sine=frequency=440',
           '-c:v', 'copy', '-c:a', 'aac', '-shortest', join(media, 'Aurora.mkv'),
         ], { timeout: 20000 });
+      } else if (extended === 'quality') {
+        const metadata = join(tmp, 'chapters.txt');
+        await writeFile(metadata, [
+          ';FFMETADATA1',
+          '[CHAPTER]', 'TIMEBASE=1/1000', 'START=0', 'END=45000', 'title=First light',
+          '[CHAPTER]', 'TIMEBASE=1/1000', 'START=45000', 'END=90000', 'title=The crossing', '',
+        ].join('\n'));
+        execFileSync('ffmpeg', [
+          '-v', 'error', '-i', join(media, 'Orbit S01E01.mp4'), '-i', metadata,
+          '-map', '0', '-map_chapters', '1', '-c', 'copy', join(media, 'Aurora.mp4'),
+        ], { timeout: 20000 });
       } else await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Aurora.mp4'));
       const renderText = extended === 'quality' && execFileSync('ffmpeg', ['-hide_banner', '-filters']).includes(' subtitles ');
       if (renderText)
@@ -294,7 +310,7 @@ for (const [extended, scenario] of [
       );
       const profiles = [{ name: 'Guest' }, { name: 'Home', pin: '7531' }];
       const code = '385274';
-      const server = await startServer({
+      const server = await startServer({ intercept: true,
         code,
         profiles,
         port: 0,
@@ -313,8 +329,8 @@ for (const [extended, scenario] of [
       const { id: trackId } = db.prepare("SELECT id FROM files WHERE path='One.mp3'").get();
       const { id } = db.prepare("SELECT id FROM files WHERE path='Orbit S01E01.mp4'").get();
       db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, id, 43.5, 90, Date.now());
-      if (extended === 'remux') {
-        const movie = db.prepare("SELECT id FROM files WHERE path='Aurora.mkv'").get();
+      if (!extended || extended === 'remux') {
+        const movie = db.prepare("SELECT id FROM files WHERE path=?").get(extended ? 'Aurora.mkv' : 'Aurora.mp4');
         db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, movie.id, 43.5, 90, Date.now());
       }
       const prefs = {
@@ -329,7 +345,7 @@ for (const [extended, scenario] of [
       db.prepare('INSERT INTO preferences VALUES(?,?)').run(2, JSON.stringify(prefs));
       if (!extended)
         db.prepare("INSERT INTO state VALUES('sync',2,'',?)").run(
-          JSON.stringify({ revision: '1', queueRevision: '0', data: { tvMode: 'Shelves' } })
+          JSON.stringify({ revision: '1', queueRevision: '0', data: { tvMode: 'Shelves', moviesMode: 'Shelves' } })
         );
       const origin = 'http://127.0.0.1:' + server.address().port;
       const engine = await readFile('node_modules/brs-engine/lib/brs.worker.js');
@@ -618,8 +634,16 @@ for (const [extended, scenario] of [
         calls.some((c) => c.path === '/api/library'),
         false
       );
+      const library = !extended && page.waitForResponse((r) => new URL(r.url()).pathname === '/api/library');
       await type(profiles[1].pin);
       await response('/api/library');
+      if (library) {
+        const home = await (await library).json();
+        const watching = ({ rows }) => rows.find((r) => r.id === 'continue').keys.map((key) => key.split('-')[0]).sort();
+        assert.deepEqual(watching(home), ['movie', 'tv']);
+        assert.deepEqual(watching(home.sections.movies), ['movie']);
+        assert.deepEqual(watching(home.sections.tv), ['tv']);
+      }
       if (extended === 'remux') {
         const requests = [];
         await page.route(origin + '/api/play', (route) => {
@@ -813,20 +837,42 @@ for (const [extended, scenario] of [
           const position = stream.offset + elapsed * (stream.renderedSpeed ?? 1);
           return stream.segments.filter(({ start, end }) => start <= position && position < end);
         }
-        async function openSettings(label) {
+        async function openSettings(label, checkBack = false) {
           await screen(screens.options, 'down');
+          if (label === screens.quality) {
+            await screen(screens.settings, 'down', 'select');
+            if (checkBack) {
+              // Back restores each opener. From Settings one Down must
+              // reach Queue even when tracks or skip actions are present.
+              assert.equal(stream.chapters.length, 2);
+              await screen(screens.chapters, 'select');
+              await screen(screens.settings, 'back');
+              await screen(screens.speed, 'down', 'select');
+              await screen(screens.settings, 'back');
+              await screen(screens.timer, 'down', 'select');
+              await screen(screens.settings, 'back');
+              await screen(screens.quality, 'down', 'select');
+              await screen(screens.settings, 'back');
+              await screen(screens.options, 'back');
+              await screen(screens.queueBack, 'down', 'select');
+              await screen(screens.options, 'back');
+              await screen(screens.settings, 'up', 'select');
+            }
+            const index = Number(!!stream.chapters?.length) + Number(stream.renderedSpeed != null) + 1;
+            return screen(label, ...Array(index).fill('down'), 'select');
+          }
           // Each active marker adds a Skip row before the tracks.
-          let index = 2 + Number(!!stream.next) + stream.audioTracks.length;
+          let index = 4 + Number(!!stream.next) + stream.audioTracks.length;
           index += (await activeMarkers()).length;
           if (stream.subTracks.length) index += 1 + stream.subTracks.length;
           if (stream.subtitleLanguages) index++;
-          if (label === screens.sync) index += 1 + Number(stream.mode === 'direct' || !!stream.remux);
+          if (label === screens.sync) index += Number(stream.mode === 'direct' || !!stream.remux);
           await screen(label, ...Array(index).fill('down'), 'select');
         }
         const movie = await play('up', 'right', 'select', 'play');
         assert.equal(movie.type, 'movie');
         if (renderText) assert.ok(stream.sid > 0);
-        await openSettings(screens.quality);
+        await openSettings(screens.quality, true);
         const medium = { res: '480', level: 'medium' };
         assert.deepEqual((await play('down', 'down', 'down', 'down', 'select')).quality, medium);
         assert.deepEqual(stream.quality, medium);
@@ -1118,7 +1164,7 @@ for (const [extended, scenario] of [
       await page.waitForFunction(() => document.querySelector('video').paused);
       const position = await video.evaluate((el) => el.currentTime);
       calls.length = 0;
-      await screen(screens.subtitles, 'down', 'down', 'down', 'select', 'select');
+      await screen(screens.subtitles, 'down', 'down', 'down', 'down', 'down', 'select', 'select');
       await press('select');
       await response('/api/play');
       assert.equal(subtitleRequests[0].language, 'en');
@@ -1152,8 +1198,8 @@ for (const [extended, scenario] of [
       calls.length = 0;
       await press('down');
       await delay(350);
-      // Skip Play from beginning and Original quality to request compatible playback.
-      await press('down', 'down', 'down', 'select');
+      // Move past Settings, Queue and Play from beginning to request compatible playback.
+      await press('down', 'down', 'down', 'down', 'select');
       await restart();
       calls.length = 0;
       await press('left');

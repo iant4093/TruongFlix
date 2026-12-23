@@ -1,3 +1,15 @@
+import { playbackSpeeds } from '../../lib/profileSync';
+
+/** The browser and native player use the same speed steps as the Settings menu. */
+export function stepSpeed(key: string, current: number, set: (speed: number) => void) {
+  const delta = key === '>' || key === '.' ? 1 : key === '<' || key === ',' ? -1 : 0;
+  if (!delta) return false;
+  const index = playbackSpeeds.indexOf(current);
+  const next = playbackSpeeds[index + delta];
+  if (index >= 0 && next !== undefined) set(next);
+  return true;
+}
+
 /** Let focused controls handle their own keyboard input before player shortcuts. */
 export function isPlayerShortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return false;

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { desktopHost, type TestDesktop } from './desktopHost';
 import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { BuiltinPlayerState, PlayTarget } from '../src/types/media';
@@ -24,7 +25,10 @@ vi.mock('../src/services/limits', () => ({
   startLimitWatch: vi.fn(),
 }));
 
-const { closeBuiltin, disposePlayerEvents, initPlayerEvents, openCurrentInVlc, playBuiltin, playInVlc, toggleFullscreen, videoShowing } = await import('../src/services/player');
+const { closeBuiltin, disposePlayerEvents, initPlayerEvents, openCurrentInVlc, playBuiltin, playInVlc, syncSubtitleStyle, toggleFullscreen, videoShowing } = await import('../src/services/player');
+let desktop: TestDesktop;
+beforeAll(async () => { desktop = await desktopHost(); });
+afterAll(async () => { await desktop?.close(); });
 const { createResizeSettle, resizeSettle, SETTLE_FIRST_RESIZE_MS, SETTLE_MAX_MS, SETTLE_QUIET_MS } = await import('../src/services/resizeSettle');
 
 const target: PlayTarget = { type: 'movie', id: movie.id, filePath: movie.file_path, startTime: 0, label: 'Sintel' };
@@ -75,7 +79,11 @@ describe('the page over the video at playback start', () => {
     const payload={
       request, path:'http://127.0.0.1:50000/_play/secret/file',title:'Library on the NAS',
       start:45,speed:1.25,aid:2,sid:9,sidecars:['sub-9.srt'],segments:[],skip:true,next:'The next episode',
+      subStyle:{size:'xlarge',background:'solid'},
     };
+    const settings = useLibraryStore.getState().settings;
+    useLibraryStore.setState({ settings:{ ...settings, subtitle_style:{
+      ...settings.subtitle_style, size:'small', background:'none', customFont:'Local Sans' } } });
     useLibraryStore.setState({activeProfile:{id:9,role:'user'} as never});
     await handlers.get('server-video')!({payload});
     expect(invoke).toHaveBeenCalledWith('server_video_event',expect.objectContaining({request,event:'failed'}));
@@ -87,8 +95,19 @@ describe('the page over the video at playback start', () => {
     expect(current.title).toBe(payload.title);
     expect(invoke).toHaveBeenCalledWith('player_open',expect.objectContaining({
       filePath:payload.path,startTime:45,subtitlePath:'http://127.0.0.1:50000/_play/secret/sub-9.srt',
-      options:expect.arrayContaining([['aid','2'],['speed','1.25']]),
+      options:expect.arrayContaining([['aid','2'],['speed','1.25'],['sub-font-size','72'],['sub-font','Local Sans'],['sub-outline-color','#FF000000']]),
     }));
+    syncSubtitleStyle();
+    expect(invoke).toHaveBeenCalledWith('player_set',{name:'sub-font-size',value:'72'});
+    expect(invoke).toHaveBeenCalledWith('player_set',{name:'sub-outline-color',value:'#FF000000'});
+    const {chooseTrack} = await import('../src/services/player');
+    useLibraryStore.setState({playerTracks:[{
+      type:'sub',id:3,external:true,'external-filename':'http://127.0.0.1:50000/_play/secret/sub-9.srt',
+    }]});
+    chooseTrack('sid',3);
+    expect(invoke).toHaveBeenCalledWith('server_video_event',{
+      request,event:'tracks',value:{kind:'sid',lang:undefined,sidecar:9},
+    });
     handlers.get('player-state')!({payload:state({load_id:current.loadId,loaded:true,rendered:true,time:47,duration:300})});
     expect(invoke).toHaveBeenCalledWith('server_video_event',expect.objectContaining({
       request,event:'state',value:expect.objectContaining({time:47,duration:300}),
@@ -214,7 +233,8 @@ describe('the page over the video at playback start', () => {
     vi.useFakeTimers();
     vi.mocked(recordProgress).mockResolvedValue('ignored');
     useLibraryStore.setState({ movies: [{ ...movie, duration_seconds: 300 }], reload: vi.fn(async () => {}) });
-    vi.mocked(invoke).mockImplementation(async (command) => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'stream_video_plan') return desktop.invoke(command, args);
       if (command === 'stream_register') return 'cast-token';
       if (command === 'stream_url') return { offset: 0, url: '/video.mp4' };
     });
@@ -238,6 +258,7 @@ describe('the page over the video at playback start', () => {
     await initCastEvents();
     useLibraryStore.setState({ movies: [{ ...movie, duration_seconds: 300 }], reload: vi.fn(async () => {}) });
     vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'stream_video_plan') return desktop.invoke(command, args);
       if (command === 'stream_register') return 'retry-token';
       if (command === 'stream_url') return { offset: (args as { start: number }).start, url: '/video' };
     });

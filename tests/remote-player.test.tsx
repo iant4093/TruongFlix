@@ -4,6 +4,7 @@ import RemotePlayer from '../src/remote/RemotePlayer';
 import * as tv from '../src/remote/nativeTv';
 import { api } from '../src/remote/api';
 import { queueProgress } from '../src/remote/offline';
+import { requestedActions, type ContextAction } from '../src/lib/contextActions';
 
 vi.mock('../src/remote/api', async (original) => ({ ...await original<typeof import('../src/remote/api')>(), api: vi.fn() }));
 vi.mock('../src/remote/WatchTogether', () => ({ default: () => null }));
@@ -19,6 +20,69 @@ afterEach(() => {
   vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
+});
+
+function playerActions(video: HTMLVideoElement) {
+  const event = new MouseEvent('contextmenu', { bubbles: true });
+  fireEvent(video, event);
+  return requestedActions(event)!.items.filter((item): item is ContextAction => item !== 'divider');
+}
+
+it('opens Settings from the player menu, keeps Queue visible and supports the direct chapter shortcut', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token: 'chapters', url: '/movie.mp4', offset: 0, duration: 1200, title: 'Movie', start: 0,
+    chapters: [{ time: 0, title: 'Opening' }, { time: 120, title: 'Arrival' }],
+    audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const onExit = vi.fn();
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+    onExit={onExit} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.src).toContain('/movie.mp4'));
+  const settings = await screen.findByRole('button', { name: 'Settings' });
+  expect(screen.getByRole('button', { name: 'Queue and playback info' })).toBeTruthy();
+  const actions = playerActions(video);
+  expect(actions.map(a => a.label)).toContain('Queue and playback info');
+  act(() => { actions.find(a => a.label === 'Settings')!.onSelect(); });
+  expect(settings.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Chapters' }));
+  fireEvent.click(screen.getByText('Arrival'));
+  expect(video.currentTime).toBe(120);
+  fireEvent.keyDown(window, { key: 'c' });
+  expect(screen.getByText('Arrival').closest('button')?.getAttribute('aria-current')).toBe('true');
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(settings.getAttribute('aria-expanded')).toBe('false');
+  expect(onExit).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: '>' });
+  expect(video.playbackRate).toBe(1.25);
+});
+
+it('keeps the mini player controls scoped to its own video and expands at the current position', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token: 'mini', url: '/movie.mp4', offset: 0, duration: 1200, title: 'Movie', start: 0,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const expand = vi.fn();
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+    expand={expand} onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.src).toContain('/movie.mp4'));
+  video.currentTime = 41;
+  fireEvent.timeUpdate(video);
+  fireEvent.click(screen.getByRole('button', { name: 'Back 10 seconds' }));
+  expect(video.currentTime).toBe(31);
+  const actions = playerActions(video);
+  expect(actions.map(a => a.label)).not.toContain('Settings');
+  act(() => { actions.find(a => a.label === 'Expand')!.onSelect(); });
+  expect(expand).toHaveBeenCalledWith(expect.objectContaining({ id: 1, resume: 31 }));
 });
 
 it.each([[120, 120], [1030, 1200]])('reports Next at %i seconds without charging skipped credits as viewing time', async (position, saved) => {
@@ -279,11 +343,13 @@ it('keeps the requested resume point when changing quality before the first fram
     target={{ type: 'movie', id: 1, label: 'Movie', resume: 540 }}
     onExit={vi.fn()} onPlay={vi.fn()}
   />);
+  const settings = await screen.findByRole('button', { name: 'Settings' });
+  expect(settings.textContent).toBe('');
+  fireEvent.click(settings);
   const quality = await screen.findByRole('button', { name: 'Quality' });
-  expect(quality.textContent).toBe('');
-  expect(quality.title).toContain('Original');
+  expect(quality.textContent).toContain('Original');
   fireEvent.click(quality);
-  expect(quality.getAttribute('aria-expanded')).toBe('true');
+  expect(settings.getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByText('Original')).toBeTruthy();
   fireEvent.click(await screen.findByText('720p'));
   await vi.waitFor(() => expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/play')).toHaveLength(2));
@@ -473,7 +539,8 @@ it('skips the intro once, leaves recaps alone and respects the end-of-episode sl
   move(6); expect(video.currentTime).toBe(6);
   move(41); expect(video.currentTime).toBe(80);
   move(41); expect(video.currentTime).toBe(41);
-  fireEvent.click(screen.getByRole('button',{name:'Playback speed'}));
+  fireEvent.click(screen.getByRole('button',{name:'Settings'}));
+  fireEvent.click(screen.getByRole('button',{name:'Sleep timer'}));
   fireEvent.click(screen.getByRole('button',{name:'End of episode'}));
   expect(screen.getByText('Stop at end')).toBeTruthy();
   move(1199);fireEvent.ended(video);
@@ -520,4 +587,24 @@ it('debounces remote scrubbing and reopens the same position with a downloaded s
   expect(api).toHaveBeenCalledWith('/play', expect.objectContaining({body:expect.objectContaining({
     prevToken:'preview1', subtitleId:6, sid:undefined, start:88, aid:2,
   })}));
+});
+
+it('acknowledges control only for the target title after the requested state takes effect', async () => {
+  const { tookEffect } = await import('../src/lib/receiver');
+  const cmd = { id:'transfer', mediaId:7, type:'movie' as const, position:25 };
+  const state = { type:'movie' as const, id:7, title:'Movie', time:25, duration:120, paused:false };
+  const paused = { ...state, paused:true };
+  for (const action of ['play','resume','seek'] as const) {
+    expect(tookEffect({ ...cmd, action },state,false)).toBe(false);
+    expect(tookEffect({ ...cmd, action },{ ...state, type:'episode' })).toBe(false);
+    expect(tookEffect({ ...cmd, action },state)).toBe(true);
+  }
+  expect(tookEffect({ ...cmd, action:'play' },paused)).toBe(false);
+  expect(tookEffect({ ...cmd, action:'resume' },paused)).toBe(false);
+  expect(tookEffect({ ...cmd, action:'pause' },state)).toBe(false);
+  expect(tookEffect({ ...cmd, action:'pause' },paused,false)).toBe(true);
+  expect(tookEffect({ ...cmd, action:'seek' },{ ...state,time:28 })).toBe(false);
+  expect(tookEffect({ ...cmd, action:'seek' },{ ...state,time:25.8 })).toBe(true);
+  expect(tookEffect({ ...cmd, action:'stop' },state)).toBe(false);
+  expect(tookEffect({ ...cmd, action:'stop' },undefined,false)).toBe(true);
 });

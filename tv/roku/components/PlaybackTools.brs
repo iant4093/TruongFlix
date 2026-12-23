@@ -89,27 +89,37 @@ sub previewReceived()
     end if
 end sub
 
-sub subtitleMenu(title as string)
+sub beginPlaybackMenu(title as string, parent = "options" as string)
+    if parent = "settings" and m.optionParent <> parent then m.settingsCursor = m.options.itemSelected
+    if parent = "queue" then m.queueCursor = m.options.itemSelected
+    if parent = "markers" then m.markerCursor = m.options.itemSelected
+    m.optionParent = parent
     m.optionsHeading.text = title
     m.menu = createObject("roSGNode", "ContentNode")
     m.actions = []
-    addOption("Back to playback options", {kind:"tracks"})
+    label = "Back to playback options"
+    if parent = "settings" then label = "Back to settings"
+    if parent = "queue" then label = "Back to queue"
+    if parent = "markers" then label = "Back to skip markers"
+    if parent = "languages" then label = "Change language"
+    addOption(label, {kind:"tracks"})
 end sub
 
-sub showSubtitleChoices(index = 0 as integer)
+sub showPlaybackMenu(index = 0 as integer)
+    if index < 0 or index >= m.actions.count() then index = 0
     m.options.content = m.menu
     m.options.jumpToItem = index
     m.options.setFocus(true)
 end sub
 
 sub chooseLanguage()
-    subtitleMenu("Find subtitles")
+    beginPlaybackMenu("Find subtitles")
     index = 1
     for each lang in m.stream.subtitleLanguages
         if lang.code = m.stream.subtitleLanguage then index = m.actions.count()
         addOption(lang.name, {kind:"searchSubs", language:lang.code})
     end for
-    showSubtitleChoices(index)
+    showPlaybackMenu(index)
 end sub
 
 sub searchTracks(action as object)
@@ -140,14 +150,14 @@ sub subtitleReply()
     m.subRequest = invalid
     if not m.player.visible or not m.settings.visible then return
     if not reply.ok
-        subtitleMenu("Subtitles unavailable")
+        beginPlaybackMenu("Subtitles unavailable", "languages")
     else if reply.route = "play/subtitles/select"
         m.subtitleId = reply.data.subtitleId
         if m.library.menus = true then rememberVideoChoice({language:m.stream.subtitleLanguage})
         restartAt(snapshot().time, {sid:invalid})
         return
     else
-        subtitleMenu("Select subtitles")
+        beginPlaybackMenu("Select subtitles", "languages")
         if reply.data.results.count() = 0 then m.optionsHeading.text = "No subtitles found"
         for each match in reply.data.results
             text = match.release
@@ -156,6 +166,5 @@ sub subtitleReply()
             addOption(text, {kind:"saveSub", fileId:match.fileId})
         end for
     end if
-    addOption("Change language", {kind:"languages"})
-    showSubtitleChoices(1)
+    showPlaybackMenu(1)
 end sub

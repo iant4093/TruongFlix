@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Maximize2, Pause, Play, RotateCcw, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import { contextActions } from '../../lib/contextActions';
+import { transportActions, MiniTransport, miniActions, nativeMiniButton } from './Transport';
 import type { PlaybackSession } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { closeBuiltin, dismissPrompt, exitMini, goLive, noteUserActivity, placeMini, playerCommand } from '../../services/player';
@@ -160,14 +162,26 @@ function Mini({ session }: { session: PlaybackSession }) {
   };
 
   const live = session.target.type === 'live';
-  const paused = state?.paused;
-  const togglePause = () => void playerCommand('cycle', 'pause');
+  const transport = {
+    paused: !!state?.paused,
+    toggle: () => void playerCommand('cycle', 'pause'),
+    seekBy: (seconds: number) => void playerCommand('seek', seconds, 'relative+exact'),
+  };
+  const mini = { expand: exitMini, stop: closeBuiltin };
   const progress = !live && state?.duration ? state.time / state.duration : 0;
-  const btn = 'flex h-9 w-9 items-center justify-center rounded-full text-white/90 transition hover:bg-white/15 hover:text-white';
 
   return (
     <motion.div
       data-mini-player=""
+      onContextMenu={event => {
+        if (live || prompt || !state?.loaded) return;
+        noteUserActivity();
+        contextActions(event, session.title, [
+          ...transportActions({ ...transport, muted: state.muted, mute: () => playerCommand('cycle', 'mute') }),
+          'divider',
+          ...miniActions(mini),
+        ]);
+      }}
       custom={top}
       variants={frameMotion}
       initial="hidden"
@@ -208,28 +222,18 @@ function Mini({ session }: { session: PlaybackSession }) {
               {prompt === 'still-watching' ? 'Continue' : 'Resume'}
             </button>
           )}
-          <button type="button" className={btn} aria-label="Stop" title="Stop" onClick={() => void closeBuiltin()}>
+          <button type="button" className={nativeMiniButton} aria-label="Stop" title="Stop" onClick={() => void closeBuiltin()}>
             <X className="h-5 w-5" />
           </button>
         </div>
       ) : (
         <div className="flex items-center gap-1 px-2" style={{ height: MINI.bar - 3 }} onClickCapture={noteUserActivity}>
-          <button type="button" className={btn} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'} onClick={togglePause}>
-            {paused ? <Play className="h-5 w-5 fill-white" strokeWidth={0} /> : <Pause className="h-5 w-5 fill-white" strokeWidth={0} />}
-          </button>
-          {<button type="button" className={btn} aria-label={live ? 'Go live' : 'Back 10 seconds'} title={live ? 'Go live' : 'Back 10 seconds'} onClick={() => void (live ? goLive() : playerCommand('seek', -10, 'relative+exact'))}>
-            <RotateCcw className="h-[18px] w-[18px]" />
-          </button>}
-          <div className="min-w-0 flex-1 px-2 leading-tight">
-            <div className="truncate text-sm font-semibold">{live && <span className="mr-2 text-[10px] text-red-400">LIVE</span>}{session.title}</div>
-            {session.subtitle && <div className="truncate text-xs text-nf-muted">{session.subtitle}</div>}
-          </div>
-          <button type="button" className={btn} aria-label="Expand" title="Expand" onClick={() => void exitMini()}>
-            <Maximize2 className="h-[18px] w-[18px]" />
-          </button>
-          <button type="button" className={btn} aria-label="Stop" title="Stop" onClick={() => void closeBuiltin()}>
-            <X className="h-5 w-5" />
-          </button>
+          <MiniTransport native {...transport} {...mini} goLive={live ? goLive : undefined}>
+            <div className="min-w-0 flex-1 px-2 leading-tight">
+              <div className="truncate text-sm font-semibold">{live && <span className="mr-2 text-[10px] text-red-400">LIVE</span>}{session.title}</div>
+              {session.subtitle && <div className="truncate text-xs text-nf-muted">{session.subtitle}</div>}
+            </div>
+          </MiniTransport>
         </div>
       )}
     </motion.div>

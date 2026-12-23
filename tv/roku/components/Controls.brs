@@ -87,9 +87,8 @@ function videoKey(key as string) as boolean
             return true
         end if
         if m.top.findNode("syncHint").visible and adjustTiming(key) then return true
-        if key = "back"
-            if m.optionsHeading.text = "Playback options" then closeOptions() else openOptions()
-        end if
+        if key = "back" then videoBack()
+        if key = "options" then closeOptions()
         return true
     end if
     if key = "back"
@@ -124,14 +123,41 @@ sub addOption(text as string, action as object, selected = false as boolean)
     node = m.menu.createChild("ContentNode")
     if selected then text += "    ·    Current"
     node.title = text
+    if action.kind = "chapters"
+        node.hdListItemIconUrl = "pkg:/images/bookmark.png"
+        node.hdListItemIconSelectedUrl = "pkg:/images/bookmark-focus.png"
+    end if
     m.actions.push(action)
+end sub
+
+' Back and the first row on a submenu take the same path. Keep the opener
+' focused so a second visit does not require scrolling through audio tracks.
+sub videoBack()
+    if m.optionParent = "settings"
+        playbackSettings(m.settingsCursor)
+    else if m.optionParent = "queue"
+        showVideoQueue(m.queueCursor)
+    else if m.optionParent = "markers"
+        editMarkers(m.markerCursor)
+    else if m.optionParent = "languages"
+        cancelSubtitleRequest()
+        chooseLanguage()
+    else if m.optionParent = "options"
+        openOptions()
+    else
+        closeOptions()
+    end if
 end sub
 
 sub openOptions()
     m.top.findNode("syncHint").visible = false
     clearPreview()
     cancelSubtitleRequest()
-    if not m.settings.visible then m.paused = m.holdPause or m.player.state = "paused"
+    if not m.settings.visible
+        m.paused = m.holdPause or m.player.state = "paused"
+        m.videoCursor = 0
+    end if
+    m.optionParent = ""
     m.loadingQueue = false
     m.optionsHeading.text = "Playback options"
     if not m.paused and m.room = invalid then m.player.control = "pause"
@@ -141,6 +167,10 @@ sub openOptions()
     m.menu = createObject("roSGNode", "ContentNode")
     m.actions = []
     addOption("Return to video", {kind: "close"})
+    if hasPlaybackSettings() then addOption("Settings", {kind:"settings"})
+    if m.library.menus = true and not m.roomGuest and m.active.alternate = invalid
+        addOption("Queue    ·    "+m.videoCount.toStr(),{kind:"videoQueue"})
+    end if
     if m.stream.next <> invalid and not m.roomGuest then addOption("Next    " + m.stream.next.label, {kind: "next"})
     for each segment in m.stream.segments
         if segment.start <= m.last and m.last < segment.end
@@ -162,17 +192,12 @@ sub openOptions()
         end for
     end if
     if m.stream.subtitleLanguages <> invalid then addOption("Find subtitles", {kind:"languages"})
-    if m.stream.quality <> invalid then addOption("Quality    " + qualityLabel(m.stream.quality),{kind:"quality"})
     if canRetryVideo() then addOption("Try compatible playback", {kind: "change", value: {forceConversion: true}})
     if m.stream.audioDelay <> invalid and m.stream.subDelay <> invalid then addOption("Audio and subtitle sync",{kind:"timing"})
-    for each chapter in m.stream.chapters
-        addOption(clockText(chapter.time) + "    " + chapter.title, {kind: "seek", time: chapter.time})
-    end for
     if not m.roomGuest
         if m.autoplay then label = "Autoplay    On" else label = "Autoplay    Off"
         addOption(label, {kind:"autoplay"})
     end if
-    if not m.roomGuest then addOption("Sleep timer", {kind:"timers"}, m.sleep <> invalid)
     if m.stream.skipIntro = true then label = "Skip intros automatically    On" else label = "Skip intros automatically    Off"
     if not m.roomGuest then addOption(label, {kind:"intro"})
     if m.active.type = "episode" or m.active.type = "movie"
@@ -187,19 +212,17 @@ sub openOptions()
         end if
     end if
     if m.library.menus = true
-        if not m.roomGuest and m.active.alternate = invalid then addOption("Queue    ·    "+m.videoCount.toStr(),{kind:"videoQueue"})
-        if m.stream.renderedSpeed <> invalid then addOption("Playback speed    ·    "+m.mediaRate.toStr()+"×",{kind:"speed"})
         if m.stream.subStyle <> invalid then addOption("Subtitle appearance",{kind:"styles"})
         if m.stream.keepEpisodes = true then addOption("Keep episodes",{kind:"keep"})
         addOption("Playback information",{kind:"information"})
     end if
-    m.options.content = m.menu
-    m.options.jumpToItem = 0
-    m.options.setFocus(true)
+    showPlaybackMenu(m.videoCursor)
 end sub
 
 sub closeOptions()
     cancelSubtitleRequest()
+    m.loadingQueue = false
+    m.top.findNode("syncHint").visible = false
     m.settings.visible = false
     m.top.setFocus(true)
     if not m.paused and m.room = invalid then m.player.control = "resume"
@@ -217,12 +240,21 @@ sub restartAt(seconds as float, change as object, profileQuality = false as bool
 end sub
 
 sub applyChoice()
+    if m.options.itemSelected < 0 or m.options.itemSelected >= m.actions.count() then return
     action = m.actions[m.options.itemSelected]
     if m.song.visible
         selectAudioOption(action)
         return
     end if
-    if left(action.kind,5) = "video"
+    if m.optionParent = ""
+        m.videoCursor = m.options.itemSelected
+        m.optionParent = "options"
+    end if
+    if action.kind = "settings"
+        playbackSettings()
+    else if action.kind = "chapters"
+        chapterOptions()
+    else if left(action.kind,5) = "video"
         videoQueueOption(action)
     else if left(action.kind,7) = "quality"
         qualityChoice(action)
@@ -237,11 +269,13 @@ sub applyChoice()
     else if action.kind = "information"
         showPlaybackInfo()
     else if action.kind = "speed"
-        subtitleMenu("Playback speed")
+        beginPlaybackMenu("Playback speed", "settings")
+        cursor = 1
         for each rate in [0.5,0.75,1.0,1.25,1.5,1.75,2.0]
+            if rate = m.mediaRate then cursor = m.actions.count()
             addOption(rate.toStr()+"×",{kind:"rate",rate:rate},rate=m.mediaRate)
         end for
-        showSubtitleChoices()
+        showPlaybackMenu(cursor)
     else if action.kind = "rate"
         if action.rate = m.mediaRate
             closeOptions()
@@ -262,7 +296,7 @@ sub applyChoice()
     else if action.kind = "languages"
         if m.subRequest = invalid then chooseLanguage()
     else if action.kind = "tracks"
-        openOptions()
+        videoBack()
     else if action.kind = "searchSubs" or action.kind = "saveSub"
         searchTracks(action)
     else if action.kind = "next"

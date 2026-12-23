@@ -23,7 +23,7 @@ sub remoteRows(page as string, heading as string, actions as object)
         for each option in actions
             addOption(option.label,{kind:"remote"})
         end for
-        showSubtitleChoices()
+        showPlaybackMenu()
     else
         labels = []
         for each option in actions

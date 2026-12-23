@@ -21,7 +21,8 @@ import {
   useMiniLayout,
 } from '../src/services/miniLayout';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import type { PlayerSession } from '../src/types/media';
+import type { BuiltinPlayerState, PlayerSession } from '../src/types/media';
+import { requestedActions } from '../src/lib/contextActions';
 
 const session: PlayerSession = {
   loadId: 'one',
@@ -144,6 +145,19 @@ describe('the mini player', () => {
     release(pause, 651, 700);
     await act(async () => fireEvent.click(pause));
     expect(invoke).toHaveBeenCalledWith('player_command', expect.objectContaining({ args: ['cycle', 'pause'] }));
+  });
+
+  it('offers the same seek and expand commands on the mini player context menu', async () => {
+    useLibraryStore.setState({ playerState: { loaded: true, paused: true, duration: 120, time: 35 } as BuiltinPlayerState });
+    render(<MiniPlayer />);
+    const menu = new MouseEvent('contextmenu', { bubbles: true });
+    fireEvent(frame(), menu);
+    const items = requestedActions(menu)!.items;
+    const action = items.find(item => item !== 'divider' && item.label === 'Back 10 seconds');
+    if (!action || action === 'divider') throw new Error('No mini player seek command');
+    await act(async () => { await action.onSelect(); });
+    expect(invoke).toHaveBeenCalledWith('player_command', expect.objectContaining({ args: ['seek', '-10', 'relative+exact'] }));
+    expect(items.some(item => item !== 'divider' && item.label === 'Expand')).toBe(true);
   });
 
   it('snaps a drag to the nearest corner, remembers it and moves the video there', async () => {
