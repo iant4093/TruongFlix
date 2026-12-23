@@ -7,12 +7,86 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { JSDOM } from 'jsdom';
 import { startServer } from '../../server/server.mjs';
+import { savedServers, serverInfo } from '../vega/src/servers.ts';
 
 const exec = promisify(execFile);
 const serial = process.env.ANDROID_SERIAL;
 const app = 'app.truongflix.tv';
 const adb = async (...args) => (await exec('adb', ['-s', serial, ...args], { timeout: 30000 })).stdout;
+
+// Exercise the packaged Vega chooser in the TV job, which also installs the
+// root test dependencies. The WebView bridge is the only native boundary here.
+async function vegaSetup(t, state = {}, legacy = '') {
+  const html = await readFile(new URL('../vega/assets/index.html', import.meta.url), 'utf8');
+  const sent = [];
+  const pad = { connected: true, buttons: [], axes: [0, 0] };
+  const { window } = new JSDOM(html, {
+    runScripts: 'dangerously', pretendToBeVisual: true,
+    url: 'https://setup.invalid/#' + encodeURIComponent(JSON.stringify(state)),
+    beforeParse(w) {
+      if (legacy) w.localStorage.setItem('server', legacy);
+      w.ReactNativeWebView = { postMessage: data => sent.push(data) };
+      w.navigator.getGamepads = () => [pad];
+    },
+  });
+  t.after(() => window.close());
+  await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+  const { document } = window;
+  return { window, sent, pad, document };
+}
+
+test('Vega setup uses the default port only for bare hosts and never persists an unverified address', async t => {
+  const { window, sent, document } = await vegaSetup(t);
+  assert.deepEqual(sent, ['discover']);
+  const submit = value => {
+    document.querySelector('input').value = value;
+    document.querySelector('button').click();
+  };
+  for (const [input, expected] of [
+    ['Media.local', 'http://media.local:8732'], ['[fd00::2]', 'http://[fd00::2]:8732'],
+    ['http://host/', 'http://host'], ['https://host', 'https://host'],
+    ['host:9100', 'http://host:9100'], ['https://host:9443', 'https://host:9443'],
+  ]) {
+    submit(input);
+    assert.equal(sent.pop(), expected);
+  }
+  for (const bad of ['https://user:secret@host', 'http://host/media', 'host:0', 'host:65536', 'host?token=abc', 'ftp://host'])
+    submit(bad);
+  assert.deepEqual(sent, ['discover']);
+  assert.equal(window.localStorage.getItem('server'), null);
+  const previous = await vegaSetup(t, {}, 'https://living-room:9123');
+  assert.deepEqual(previous.sent, ['legacy:https://living-room:9123']);
+});
+
+test('Vega shows sender addresses as text and supports controller selection and confirmed removal', async t => {
+  const saved = savedServers(JSON.stringify([
+    {url: 'https://home:1234', name: 'Home'}, {url: 'http://user@hidden', name:'Ignore'},
+  ]));
+  assert.deepEqual(saved, [{url: 'https://home:1234', name:'Home'}]);
+  const { window, document, sent, pad } = await vegaSetup(t, {saved, message:'back', attempt:saved[0].url});
+  window.showNearby([{url: 'http://10.0.0.2:8732', name:'<b>Office</b>'}]);
+  assert.equal(document.querySelector('#nearby b'), null);
+  const move = code => document.dispatchEvent(new window.KeyboardEvent('keydown', { keyCode: code }));
+  move(40); move(40); move(40);
+  assert.equal(document.activeElement.closest('section').id, 'nearby');
+  await delay(100);
+  pad.buttons[0] = { pressed:true };
+  await delay(100);
+  pad.buttons[0].pressed = false;
+  assert.equal(sent.pop(), 'http://10.0.0.2:8732');
+  move(38); move(39);
+  document.activeElement.click();
+  assert.equal(document.activeElement.textContent, 'Forget?');
+  assert.deepEqual(sent, ['discover']);
+  document.activeElement.click();
+  assert.equal(sent.pop(), 'forget:https://home:1234');
+  assert.equal(document.querySelector('#saved').hidden, true);
+  const offer = {type:'truongflix', version:1, id:'c'.repeat(32), port:8732, name:'Office'};
+  for (const invalid of [{port:0}, {port:'8732'}, {id:'fake'}, {version:2}, {type:'other'}, {name:'Office\nHome'}])
+    assert.equal(serverInfo(JSON.stringify({...offer,...invalid})), undefined);
+});
 
 // This observer runs only in the local fixture. Every button press and
 // playback action comes through the APK's real activity and input dispatcher.
@@ -32,6 +106,7 @@ setInterval(() => {
     ready: document.documentElement.dataset.tvReady,
     presses: presses.slice(-8),
     digits: document.querySelector('[data-tv-digits] output')?.getAttribute('aria-label'),
+    pairing: document.querySelector('dialog[open],[role=dialog]')?.innerText.match(/^[0-9]{6}$/m)?.[0],
     foreground: !document.hidden,
     focus: (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0, 50),
     profile: !!document.querySelector('[data-tv-entry=profiles]'),
@@ -46,7 +121,7 @@ setInterval(() => {
 }, 200);
 </script>`;
 
-test('signed Android TV app connects, plays, seeks, saves and reconnects after reinstalling', { timeout: 165_000 }, async t => {
+test('signed Android TV discovers, pairs, plays, seeks and reconnects after reinstalling', { timeout: 240_000 }, async t => {
   assert.match(serial ?? '', /^emulator-\d+$/);
   assert.equal((await adb('shell', 'getprop', 'ro.kernel.qemu')).trim(), '1');
   assert.ok(process.env.TV_PACKAGE);
@@ -69,10 +144,16 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   const html = (await readFile(new URL('../../dist/remote.html', import.meta.url), 'utf8'))
     .replace('<html ', '<html data-standalone="true" ').replace('<head>', '<head>' + observer);
   const calls = [];
-  let sample = {}, legacy = false;
+  let sample = {}, legacy = false, unsupported = false;
   const [handle] = server.listeners('request');
   server.removeListener('request', handle);
   server.on('request', (req,res) => {
+    if (req.url === '/api/server/info') {
+      assert.equal(req.headers['x-tf-token'], undefined);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'truongflix', version: 1, id: 'a'.repeat(32), name: 'Living room', port: server.address().port }));
+      return;
+    }
     if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       if (legacy) return res.end('<!DOCTYPE html><script>delete HTMLScriptElement.prototype.noModule;</script>');
@@ -85,6 +166,10 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
       return;
     }
     if (req.url.startsWith('/api/')) res.on('finish', () => calls.push([req.url.split('?')[0], res.statusCode]));
+    if (unsupported && req.url === '/api/pair/start') {
+      res.writeHead(404);
+      return res.end();
+    }
     handle(req, res);
   });
   const key = async (...codes) => {
@@ -102,8 +187,21 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
     assert.match(await adb('install', '--no-incremental', '-r', process.env.TV_PACKAGE), /Success/);
     await adb('shell', 'am', 'start', '-W', '-n', app + '/.TV');
   }
+  // Reply from inside the emulator. Its LAN interface is private and its
+  // advertised URL is deliberately wrong: only the packet sender is valid.
+  const offer = { type: 'truongflix', version: 1, id: 'b'.repeat(32), name: 'Nearby TV',
+    port: 9112, url: 'http://wrong.example:4444' };
+  const query = adb('shell', "printf '%s' '" + JSON.stringify(offer) + "' | toybox nc -4 -u -l -p 8733 -w 18 -q 1");
   await launch();
-  await delay(2000);
+  assert.equal(await query, 'TruongFlix/1 discover');
+  const [, sender] = await native(/Nearby TV\s+·\s+(10\.0\.2\.\d+):9112/);
+  await key(20, 20, 20, 96); // Controller A selects the nearby row.
+  await native(/Retry\nChange address/);
+  await key(20, 23);
+  await adb('shell', 'input', 'text', sender);
+  await key(66);
+  assert.equal((await native(/(http:\/\/10\.0\.2\.\d+:8732)\nRetry/))[1], 'http://' + sender + ':8732');
+  await key(20, 23);
   await adb('shell', 'input', 'text', '10.0.2.2:' + server.address().port);
   await key(66);
   await until('TV keypad', () => sample.ready && sample.focus === '1');
@@ -167,10 +265,49 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   const saved = db.prepare('SELECT seconds FROM progress WHERE profile=1 AND id=?').get(id);
   assert.ok(Math.abs(saved.seconds - paused - 10) < 1, JSON.stringify(saved));
   await key(82);
+  await native(/Saved servers\nLiving room\s+·\s+10\.0\.2\.2:\d+\nForget/);
+  await key(20, 23); // Change address without replacing the last successful host.
+  await adb('shell', 'input', 'text', sender + ':9112');
+  await key(66);
+  await native(/Retry\nChange address/);
   sample = {};
   await launch();
   await until('remembered address and access', () => sample.ready && (sample.profile || sample.library));
   assert.equal(calls.filter(([path]) => path === '/api/login').length, 1);
+
+  // Forget only this origin. Connecting again must not reuse its old token.
+  await key(82);
+  await native(/Saved servers\nLiving room/);
+  await key(20, 20, 20, 22, 23);
+  await native(/Forget server\?/);
+  await key(22, 23);
+  await native(/computer\.local or 192\.168\.1\.20/);
+  sample = {};
+  await adb('shell', 'input', 'text', 'http://10.0.2.2:' + server.address().port + '/');
+  await key(66);
+  await until('forgotten server needs a new sign-in', () => sample.ready && sample.focus === '1' && !sample.profile);
+
+  // The owner uses only the displayed digits. The polling secret is private to the TV.
+  const phone = async (path, payload, token, status = 200) => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'X-TF-Token': token } : {}) },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(response.status, status, path);
+    return response.json();
+  };
+  const { token } = await phone('login', { code: '385274' });
+  const approve = async code => {
+    const payload = { profile: 1, code };
+    assert.ok((await phone('pair/inspect', payload, token)).device);
+    assert.equal((await phone('pair/approve', payload, token)).ok, true);
+  };
+  for (let i = 0; i < 6 && sample.focus !== 'Sign in with your phone'; i++) await key(20);
+  await until('phone option below keypad', () => sample.focus === 'Sign in with your phone');
+  await key(96);
+  await until('web pairing code', () => sample.pairing);
+  await approve(sample.pairing);
+  await until('web pairing approved', () => sample.profile);
 
   // The native player is also selectable on TVs with a recent WebView.
   // A rewind before the first HLS segment must open a new playlist, still paused.
@@ -191,7 +328,7 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   }
   await key(82);
   await native(/Compatibility player/);
-  await key(20, 23);
+  await key(20, 20, 23);
   await native(/Six-digit access code/);
   await key(10, 15, 12, 9, 14, 11, 66);
   await native(/Who.s watching/);
@@ -242,4 +379,25 @@ test('signed Android TV app connects, plays, seeks, saves and reconnects after r
   await adb('shell', 'am', 'force-stop', app);
   await adb('shell', 'am', 'start', '-W', '-n', app + '/.TV');
   await native(/Six-digit access code/);
+
+  // Legacy WebViews can still link without browser support or typing a password.
+  const pairingCode = async () => {
+    await key(20, 20, 96);
+    return (await native(/\n([0-9]{6})\nOn your signed-in phone/))[1];
+  };
+  const cancelled = await pairingCode();
+  await key(97);
+  await native(/Six-digit access code/);
+  await until('controller Back cancels pairing', () => calls.some(([path, status]) => path === '/api/pair/cancel' && status === 200));
+  await phone('pair/inspect', { profile: 1, code: cancelled }, token, 410);
+  unsupported = true;
+  await key(20, 20, 23);
+  await native(/New code\nUse access code/);
+  await key(20, 23);
+  await native(/Six-digit access code/);
+  unsupported = false;
+  await approve(await pairingCode());
+  await native(/Who.s watching/);
+  await key(96);
+  await native(/Library\n(Colors|Moonrise)/);
 });

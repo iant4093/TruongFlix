@@ -22,6 +22,11 @@ public final class Compatibility extends Activity {
     private final ExecutorService work = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private String host = "", auth = "", key = "";
+    // Only the temporary code belongs on screen. Keep the polling secret
+    // in memory until approval, cancellation or expiry.
+    private String pairSecret;
+    private long pairUntil;
+    private final Runnable poll = this::pollPair;
     private int profile, position, epoch;
     private JSONArray profiles, titles;
     private JSONObject stream, playing;
@@ -71,6 +76,8 @@ public final class Compatibility extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         host = getIntent().getStringExtra("server");
         if (TV.normalize(host) == null) {
             finish();
@@ -94,6 +101,7 @@ public final class Compatibility extends Activity {
     }
 
     private void screen(String name, Runnable back) {
+        cancelPair();
         if (column != null)
             ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                     .hideSoftInputFromWindow(column.getWindowToken(), 0);
@@ -125,15 +133,16 @@ public final class Compatibility extends Activity {
         return field;
     }
 
-    private void button(String name, Runnable run) {
+    private Button button(String name, Runnable run) {
         Button b = new Button(this);
         b.setText(name);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(0xffe50914);
+        b.setBackgroundColor(0xff343434);
         b.setOnFocusChangeListener((v, f) -> v.setBackgroundColor(f ? 0xffe50914 : 0xff343434));
         b.setOnClickListener(v -> run.run());
         column.addView(b);
+        return b;
     }
 
     private void login() {
@@ -142,31 +151,91 @@ public final class Compatibility extends Activity {
         screen("Connect to your server", null);
         message.setText(host + "  ·  Use HTTPS or a trusted home network.");
         EditText code = input("Six-digit access code", true);
+        // Leave the D-pad free to reach the phone option until Select opens the keyboard.
+        code.setShowSoftInputOnFocus(false);
+        code.setOnClickListener(v -> {
+            code.requestFocus();
+            ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                    .showSoftInput(code, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        });
         Runnable connect =
                 () -> {
                     if (code.length() != 6) {
                         message.setText("Enter your six-digit access code.");
                         return;
                     }
-                    request(
-                            "/login",
-                            object("code", code.getText().toString()),
-                            v -> {
-                                auth = ((JSONObject) v).optString("token");
-                                getSharedPreferences("TV", 0)
-                                        .edit()
-                                        .putString("server", host)
-                                        .apply();
-                                request(
-                                        "/profiles",
-                                        null,
-                                        r -> {
-                                            profiles = (JSONArray) r;
-                                            viewers();
-                                        });
-                            });
+                    request("/login", object("code", code.getText().toString()), this::signedIn);
                 };
         submit(code, "Connect", connect);
+        button("Sign in with your phone", this::pairPhone);
+    }
+
+    private void signedIn(Object reply) {
+        auth = ((JSONObject) reply).optString("token", "");
+        if (auth.isEmpty()) {
+            message.setText("Sign-in failed. Check the server and access code.");
+            return;
+        }
+        request("/profiles", null, r -> {
+            profiles = (JSONArray) r;
+            Servers.remember(getSharedPreferences("TV", 0), host);
+            viewers();
+        });
+    }
+
+    private void pairPhone() {
+        screen("Sign in with your phone", this::login);
+        message.setText(host);
+        TextView digits = text("Getting a code…", 36);
+        text("On your signed-in phone, open the owner’s profile menu and choose Link a device."
+                + " Enter this code within two minutes.", 16);
+        button("Use access code", this::login).requestFocus();
+        pairSecret = "";
+        request("/pair/start", object(), value -> {
+            JSONObject ticket = (JSONObject) value;
+            String code = ticket.optString("code", "");
+            pairSecret = ticket.optString("secret", "");
+            int seconds = Math.min(ticket.optInt("expiresIn"), 120);
+            if (!code.matches("[0-9]{6}") || pairSecret.isEmpty() || seconds < 1) {
+                pairError(0);
+                return;
+            }
+            digits.setText(code);
+            pairUntil = SystemClock.elapsedRealtime() + seconds * 1000L;
+            main.postDelayed(poll, 1800);
+        });
+    }
+
+    private void pollPair() {
+        if (pairSecret == null) return;
+        if (SystemClock.elapsedRealtime() >= pairUntil) {
+            pairError(410);
+            return;
+        }
+        request("/pair/status", object("secret", pairSecret), value -> {
+            JSONObject state = (JSONObject) value;
+            if (!state.optString("token", "").isEmpty()) {
+                pairSecret = null; // A redeemed code is already invalid.
+                signedIn(state);
+            } else if (state.optBoolean("pending")) main.postDelayed(poll, 2000);
+            else pairError(0);
+        });
+    }
+
+    private void pairError(int status) {
+        screen("Sign in with your phone", this::login);
+        message.setText(status == 410 ? "This code has expired."
+                : status == 429 ? "Wait a minute before requesting another code."
+                : "Couldn’t link this TV. Try again or use your server access code.");
+        button("New code", this::pairPhone).requestFocus();
+        button("Use access code", this::login);
+    }
+
+    private void cancelPair() {
+        main.removeCallbacks(poll);
+        if (pairSecret != null && !pairSecret.isEmpty())
+            request("/pair/cancel", object("secret", pairSecret), null);
+        pairSecret = null;
     }
 
     private void submit(EditText field, String name, Runnable action) {
@@ -679,6 +748,7 @@ public final class Compatibility extends Activity {
     @Override
     protected void onPause() {
         foreground = false;
+        if (pairSecret != null) login();
         remote.reset();
         if (video != null && prepared) {
             paused = true;
@@ -703,6 +773,7 @@ public final class Compatibility extends Activity {
     @Override
     protected void onDestroy() {
         epoch++;
+        cancelPair();
         main.removeCallbacksAndMessages(null);
         if (posters != null) posters.close();
         if (stream != null) request("/stop", object("token", stream.optString("token")), null);
@@ -723,15 +794,21 @@ public final class Compatibility extends Activity {
     private void request(String route, JSONObject payload, Result result) {
         final int version = epoch;
         final String server = host, bearer = auth;
-        work.execute(
+        boolean pairing = route.startsWith("/pair/");
+        // A start reply can arrive even after Back destroyed this activity.
+        // Send its cancellation independently of any pending status request.
+        Executor executor = "/pair/cancel".equals(route)
+                ? task -> new Thread(task, "tv-pair-cancel").start() : work;
+        executor.execute(
                 () -> {
                     HttpURLConnection c = null;
+                    int status = 0;
                     try {
                         c = (HttpURLConnection) new URL(server + "/api" + route).openConnection();
                         c.setInstanceFollowRedirects(false);
                         c.setConnectTimeout(8000);
-                        c.setReadTimeout(35000);
-                        c.setRequestProperty("X-TF-Token", bearer);
+                        c.setReadTimeout(pairing ? 8000 : 35000);
+                        if (!pairing) c.setRequestProperty("X-TF-Token", bearer);
                         c.setRequestProperty("User-Agent", "TruongFlix " + TV.PLATFORM);
                         if (payload != null) {
                             c.setDoOutput(true);
@@ -740,10 +817,11 @@ public final class Compatibility extends Activity {
                                 out.write(payload.toString().getBytes("UTF-8"));
                             }
                         }
-                        if (c.getResponseCode() != 200)
+                        status = c.getResponseCode();
+                        if (status != 200)
                             throw new IOException(
                                     "Request failed ("
-                                            + c.getResponseCode()
+                                            + status
                                             + "). Check access or reconnect.");
                         StringBuilder body = new StringBuilder();
                         try (BufferedReader reader =
@@ -752,7 +830,7 @@ public final class Compatibility extends Activity {
                             char[] buf = new char[4096];
                             int len;
                             while ((len = reader.read(buf)) != -1) {
-                                if (body.length() + len > 16 * 1024 * 1024)
+                                if (body.length() + len > (pairing ? 4096 : 16 * 1024 * 1024))
                                     throw new IOException("Reply too large");
                                 body.append(buf, 0, len);
                             }
@@ -765,8 +843,13 @@ public final class Compatibility extends Activity {
                                             try {
                                                 result.accept(value);
                                             } catch (RuntimeException invalid) {
-                                                message.setText("Unexpected server response.");
+                                                if (pairing) pairError(0);
+                                                else message.setText("Unexpected server response.");
                                             }
+                                        } else if ("/pair/start".equals(route) && value instanceof JSONObject) {
+                                            String secret = ((JSONObject) value).optString("secret", "");
+                                            if (!secret.isEmpty())
+                                                request("/pair/cancel", object("secret", secret), null);
                                         } else if ("/play".equals(route)
                                                 && value instanceof JSONObject
                                                 && !work.isShutdown()) {
@@ -780,9 +863,14 @@ public final class Compatibility extends Activity {
                                         }
                                     });
                     } catch (Exception e) {
+                        final int failure = status;
                         main.post(
                                 () -> {
                                     if (version == epoch && result != null) {
+                                        if (pairing) {
+                                            pairError(failure);
+                                            return;
+                                        }
                                         if (video != null) finishVideo(false);
                                         message.setText(
                                                 "Could not reach the server or access this title."

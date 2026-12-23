@@ -5,8 +5,8 @@
 <title>TruongFlix</title>
 <style>
   * { box-sizing:border-box }
-  body { margin:0; display:grid; place-items:center; height:100vh; background:linear-gradient(135deg,#300e10,#141414,#101010); color:#fff; font:20px sans-serif }
-  form { width:520px; text-align:center }
+  body { margin:0; display:grid; place-items:center; min-height:100vh; background:linear-gradient(135deg,#300e10,#141414,#101010) fixed; color:#fff; font:20px sans-serif }
+  form { width:550px; text-align:center; padding:32px 8px 60px }
   strong { font-size:27px; color:#e50914; letter-spacing:-1px }
   h1 { margin:20px 0 12px; font-size:36px }
   p { color:#ccc; line-height:1.45; margin:10px 0 24px }
@@ -15,51 +15,184 @@
   :focus { outline:3px solid white; outline-offset:3px }
   small { color:#bbb }
   .error { color:#ff999f }
+  button[type=button] { background:#292929 }
+  h2 { color:#ccc; font-size:19px; margin:20px 0 8px }
+  .row { display:flex; gap:10px }
+  .row button { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:19px; margin:6px 0 }
+  .row button+button { width:120px; flex-shrink:0 }
+  .row span { display:block; font-size:16px; font-weight:normal; color:#bbb; margin-top:6px; overflow:hidden; text-overflow:ellipsis }
+  [hidden] { display:none }
 </style>
 <form>
   <strong>TRUONGFLIX</strong>
   <h1>Connect to your server</h1>
-  <p role="status">Enter your server address. Desktop hosts show it in Settings › Devices.</p>
-  <input aria-label="Server address" placeholder="http://computer.local:8732" spellcheck="false" autocapitalize="none" autocomplete="off">
+  <p role="status">Find your server address in Settings › Devices.</p>
+  <input aria-label="Server address" placeholder="computer.local or 192.168.1.20" spellcheck="false" autocapitalize="none" autocomplete="off">
   <button>Connect</button>
+  <button type="button" id="change" hidden>Change address</button>
+  <section id="saved" hidden><h2>Saved servers</h2></section>
+  <h2>Nearby servers</h2>
+  <section id="nearby" aria-live="polite"></section>
+  <button type="button" id="search">Search again</button>
   <small>Use HTTPS or a trusted home network.</small>
 </form>
 <script>
   const address = document.querySelector('input');
   const button = document.querySelector('button');
+  const change = document.querySelector('#change');
+  const search = document.querySelector('#search');
+  const nearby = document.querySelector('#nearby');
   const send = data => window.ReactNativeWebView.postMessage(data);
   function problem(message) {
     const status = document.querySelector('p');
     status.textContent = message;
     status.classList.add('error');
+    change.hidden = false;
+    button.textContent = 'Retry';
   }
-  function connect() {
+  change.onclick = () => {
+    const status = document.querySelector('p');
+    status.textContent = 'Find your server address in Settings › Devices.';
+    status.classList.remove('error');
+    button.textContent = 'Connect';
+    change.hidden = true;
+    address.value = '';
+    address.focus();
+  };
+  function connect(legacy = false) {
     try {
       const value = address.value.trim();
-      const url = new URL(value.includes('://') ? value : 'http://' + value);
-      if (!/^https?:$/.test(url.protocol) || url.pathname !== '/' || url.search || url.hash ||
-          url.username || url.password || url.port === '0' || url.origin.length >= 300) throw Error();
-      try { localStorage.setItem('server', url.origin); } catch {}
-      send(url.origin);
+      const parts = /^(?:(https?:\/\/))?([a-z0-9.-]+|\[[a-f0-9:]+\])(?::([0-9]{1,5}))?\/?$/i.exec(value);
+      if (!parts || value.length >= 300) throw Error();
+      const url = new URL((parts[1] || 'http://') + parts[2] + (parts[3] ? ':' + parts[3] : parts[1] ? '' : ':8732'));
+      const host = parts[2].toLowerCase();
+      if (url.port === '0' || url.origin.length >= 300 ||
+          (!host.startsWith('[') && (url.hostname !== host ||
+            host.replace(/\.$/, '').split('.').some(label => !label || label.startsWith('-') || label.endsWith('-'))))) throw Error();
+      send((legacy ? 'legacy:' : '') + url.origin);
     } catch {
-      problem('Enter an HTTP or HTTPS address including its port.');
+      problem('Enter a host name or IP address, without a path or sign-in details.');
       address.focus();
     }
   }
   document.querySelector('form').onsubmit = event => { event.preventDefault(); connect(); };
+  function serverRow(section, entry, saved) {
+    section.hidden = false;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const choose = document.createElement('button');
+    choose.type = 'button';
+    choose.textContent = entry.name || entry.url;
+    if (entry.name) {
+      const host = document.createElement('span');
+      host.textContent = entry.url;
+      choose.appendChild(host);
+    }
+    choose.onclick = () => send(entry.url);
+    row.appendChild(choose);
+    if (saved) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Forget';
+      remove.setAttribute('aria-label', 'Forget ' + entry.url);
+      remove.onblur = () => { remove.textContent = 'Forget'; };
+      remove.onclick = () => {
+        if (remove.textContent !== 'Forget?') {
+          remove.textContent = 'Forget?';
+          return;
+        }
+        send('forget:' + entry.url);
+        if (address.value === entry.url) change.onclick();
+        row.remove();
+        if (!section.querySelector('button')) section.hidden = true;
+        (section.querySelector('button') || address).focus();
+      };
+      row.appendChild(remove);
+    }
+    section.appendChild(row);
+  }
+  search.onclick = () => {
+    if (search.hasAttribute('aria-busy')) return;
+    search.setAttribute('aria-busy', 'true');
+    search.textContent = 'Looking on this network…';
+    send('discover');
+  };
+  window.showNearby = hosts => {
+    if (nearby.contains(document.activeElement)) search.focus();
+    nearby.textContent = '';
+    for (const entry of hosts) serverRow(nearby, entry, false);
+    search.removeAttribute('aria-busy');
+    search.textContent = hosts.length ? 'Search again' : 'No new servers found  ·  Search again';
+  };
+  function navigate(key) {
+    const selected = document.activeElement;
+    if (key === 27) {
+      if (selected.textContent === 'Forget?') selected.textContent = 'Forget';
+      else send('exit');
+    }
+    else if ((key === 37 || key === 39) && selected.closest('.row')) {
+      const next = key === 37 ? selected.previousElementSibling : selected.nextElementSibling;
+      if (next) next.focus();
+    }
+    else if (key === 40 || key === 38) {
+      const controls = [...document.querySelectorAll('input,form > button,.row button:first-child')].filter(el => !el.closest('[hidden]'));
+      const next = controls[controls.indexOf(selected.closest('.row')?.firstElementChild || selected) + (key === 40 ? 1 : -1)];
+      if (next) next.focus();
+    }
+    else return false;
+    return true;
+  }
+  // Some controllers produce both a native key and a browser gamepad press.
+  let last = 0, source = '', at = 0;
+  function duplicate(key, from) {
+    const now = performance.now();
+    if (key === last && source !== from && now - at < 110) return true;
+    last = key;
+    source = from;
+    at = now;
+    return false;
+  }
   document.addEventListener('keydown', event => {
-    if (event.keyCode === 27) send('exit');
-    else if (event.keyCode === 40) button.focus();
-    else if (event.keyCode === 38) address.focus();
-    else return;
-    event.preventDefault();
+    if (duplicate(event.keyCode, 'key') || navigate(event.keyCode)) event.preventDefault();
   });
-  try { address.value = localStorage.getItem('server') || ''; } catch {}
-  if (location.hash === '#timeout') problem('Server didn’t respond. Check the address and update TruongFlix.');
-  else if (location.hash === '#redirect') problem('This server tried to open another site.');
-  else if (/^#network--?\d+$/.test(location.hash)) problem('Network error ' + location.hash.slice(9) + '. Check the server and your network.');
-  else if (/^#http-\d+$/.test(location.hash)) problem('Server returned HTTP ' + location.hash.slice(6) + '. Check the address.');
+  if (navigator.getGamepads) {
+    let held = -1, nextRepeat = 0;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      let pad;
+      try { pad = [...navigator.getGamepads()].find(p => p && p.connected); }
+      catch { clearInterval(timer); return; }
+      const pressed = index => pad?.buttons[index]?.pressed;
+      const [x, y] = pad?.axes || [];
+      const key = pressed(0) ? 13 : pressed(1) ? 27 : pressed(12) || y < -.6 ? 38 :
+        pressed(13) || y > .6 ? 40 : pressed(14) || x < -.6 ? 37 : pressed(15) || x > .6 ? 39 : 0;
+      if (!key) { held = 0; return; }
+      if (held === -1) return; // Release the Back button that opened setup.
+      const now = performance.now();
+      if (key === held && (key < 37 || now < nextRepeat)) return;
+      nextRepeat = now + (key === held ? 130 : 370);
+      held = key;
+      if (duplicate(key, 'pad')) return;
+      if (key === 13) document.activeElement.click();
+      else navigate(key);
+    }, 60);
+  }
+  let state = {};
+  try { state = JSON.parse(decodeURIComponent(location.hash.slice(1))); } catch {}
+  address.value = state.attempt || '';
+  change.hidden = !address.value;
+  for (const entry of state.saved || []) serverRow(document.querySelector('#saved'), entry, true);
+  // Older versions saved the last address before login. Try it once without
+  // adding it to successful connections until the server accepts the login.
+  try {
+    if (!state.message) address.value = localStorage.getItem('server') || '';
+    localStorage.removeItem('server');
+  } catch {}
+  if (state.message === 'timeout') problem('Server didn’t respond. Check the address and update TruongFlix.');
+  else if (state.message === 'redirect') problem('This server tried to open another site.');
+  else if (/^network--?\d+$/.test(state.message)) problem('Couldn’t reach the server. Check your network and address.');
+  else if (/^http-\d+$/.test(state.message)) problem('Server returned HTTP ' + state.message.slice(5) + '. Check the address.');
   (address.value ? button : address).focus();
-  if (address.value && !location.hash) window.addEventListener('load', connect, { once:true });
+  window.addEventListener('load', address.value && !state.message ? () => connect(true) : search.onclick, { once:true });
 </script>
 </html>

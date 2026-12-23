@@ -11,6 +11,8 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "@amazon-devices/keplerscript-turbomodule-api": "1.2.5",
+    "@amazon-devices/react-native-async-storage__async-storage": "2.1.9000000001",
     "@amazon-devices/react-native-kepler": "~4.0.0",
     "@amazon-devices/webview": "~4.0.0",
     "react": "19.2.0",

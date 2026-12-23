@@ -1,6 +1,7 @@
 package app.truongflix.tv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.graphics.Color;
@@ -12,6 +13,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.*;
 import android.view.inputmethod.*;
 import android.webkit.*;
@@ -19,6 +21,7 @@ import android.widget.*;
 
 import java.net.URI;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Server chooser and remote host for the same React app as the browser. The selected server gets a
@@ -30,10 +33,11 @@ public final class TV extends Activity {
     private static final int RED = 0xffe50914;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Remote remote = new Remote(this::press);
+    private final Runnable checkLogin = this::checkLogin;
     private MediaSession media;
     private WebView web;
     private String server = "";
-    private boolean ready, foreground;
+    private boolean ready, foreground, remembered, returning;
     private EditText address;
     private TextView status;
     private int generation;
@@ -44,7 +48,8 @@ public final class TV extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         getWindow().getDecorView().setBackgroundColor(0xff141414);
         media = new MediaSession(this, "TruongFlix TV");
         media.setCallback(
@@ -103,8 +108,8 @@ public final class TV extends Activity {
                                         | PlaybackState.ACTION_FAST_FORWARD
                                         | PlaybackState.ACTION_REWIND)
                         .build());
-        server = getPreferences(0).getString("server", "");
-        if (normalize(server) != null) open(server);
+        server = normalize(getPreferences(0).getString("server", ""));
+        if (server != null) open(server);
         else chooser("");
         new Thread(
                         () -> {
@@ -201,12 +206,15 @@ public final class TV extends Activity {
     static String normalize(String value) {
         if (value == null || value.trim().isEmpty()) return null;
         String raw = value.trim();
-        if (!raw.contains("://")) raw = "http://" + raw;
+        if (raw.length() >= 300) return null;
+        boolean bare = !raw.contains("://");
+        if (bare) raw = "http://" + raw;
         try {
             URI uri = new URI(raw).parseServerAuthority();
             String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
             if ((!scheme.equals("http") && !scheme.equals("https"))
                     || uri.getHost() == null
+                    || uri.getRawAuthority().endsWith(":")
                     || uri.getRawUserInfo() != null
                     || uri.getRawQuery() != null
                     || uri.getRawFragment() != null
@@ -214,6 +222,7 @@ public final class TV extends Activity {
                     || uri.getPort() == 0
                     || uri.getPort() > 65535) return null;
             int port = uri.getPort();
+            if (bare && port == -1) port = 8732;
             return scheme
                     + "://"
                     + uri.getHost().toLowerCase(Locale.ROOT)
@@ -263,7 +272,7 @@ public final class TV extends Activity {
         b.setBackground(paint(color, false));
         b.setOnFocusChangeListener(
                 (v, on) -> v.setBackground(paint(on && color != RED ? 0xff464646 : color, on)));
-        b.setOnClickListener(v -> action.run());
+        if (action != null) b.setOnClickListener(v -> action.run());
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(43));
         p.topMargin = dp(10);
         box.addView(b, p);
@@ -272,15 +281,21 @@ public final class TV extends Activity {
 
     private void chooser(String problem) {
         closeWeb();
+        if (server == null) server = "";
         FrameLayout root = new FrameLayout(this);
         root.setBackground(
                 new GradientDrawable(
                         GradientDrawable.Orientation.TL_BR,
                         new int[] {0xff300e10, 0xff141414, 0xff101010}));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setPadding(dp(8), dp(18), dp(8), dp(18));
+        root.addView(scroll, new FrameLayout.LayoutParams(dp(420), -1, Gravity.CENTER));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(box, new FrameLayout.LayoutParams(dp(404), -2, Gravity.CENTER));
+        box.setGravity(Gravity.CENTER);
+        scroll.addView(box, new ScrollView.LayoutParams(-1, -2));
         label(box, "TRUONGFLIX", 23, RED)
                 .setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
         label(box, "Connect to your server", 26, Color.WHITE).setTypeface(Typeface.DEFAULT_BOLD);
@@ -288,7 +303,7 @@ public final class TV extends Activity {
                 label(
                         box,
                         problem.isEmpty()
-                                ? "Enter your server address. Desktop hosts show it in Settings › Devices."
+                                ? "Find your server address in Settings › Devices."
                                 : problem,
                         14,
                         problem.isEmpty() ? 0xffc7c7c7 : 0xffff8383);
@@ -297,11 +312,19 @@ public final class TV extends Activity {
         address.setTextSize(17);
         address.setTextColor(Color.WHITE);
         address.setHintTextColor(0xffaaaaaa);
-        address.setHint("http://computer.local:8732");
+        address.setHint("computer.local or 192.168.1.20");
         address.setContentDescription("Server address");
         address.setText(server);
         address.setSelectAllOnFocus(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        // Merely moving focus onto the field must not trap the D-pad in the
+        // system keyboard. Select it to type or move down to a saved server.
+        address.setShowSoftInputOnFocus(false);
+        address.setOnClickListener(v -> {
+            address.requestFocus();
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                    .showSoftInput(address, InputMethodManager.SHOW_IMPLICIT);
+        });
         address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         address.setPadding(dp(13), 0, dp(13), 0);
         address.setBackground(paint(0xff202020, false));
@@ -309,8 +332,31 @@ public final class TV extends Activity {
         address.setOnEditorActionListener(
                 (v, action, event) -> submit(action, event, () -> connect(false)));
         box.addView(address, new LinearLayout.LayoutParams(-1, dp(47)));
-        Button connect = button(box, "Connect", RED, () -> connect(false));
+        Button connect = button(box, problem.isEmpty() ? "Connect" : "Retry", RED, () -> connect(false));
+        if (!server.isEmpty()) {
+            Button change = button(box, "Change address", 0xff242424, null);
+            change.setOnClickListener(v -> {
+                address.setText("");
+                address.performClick();
+                change.setVisibility(View.GONE);
+                connect.setText("Connect");
+                status.setText("Find your server address in Settings › Devices.");
+                status.setTextColor(0xffc7c7c7);
+            });
+        }
         button(box, "Compatibility player", 0xff242424, () -> connect(true));
+        Map<String, String> saved = Servers.saved(getPreferences(0));
+        if (!saved.isEmpty()) {
+            section(box, "Saved servers");
+            for (Map.Entry<String, String> entry : saved.entrySet())
+                serverRow(box, entry.getKey(), entry.getValue(), true);
+        }
+        section(box, "Nearby servers");
+        LinearLayout nearby = new LinearLayout(this);
+        nearby.setOrientation(LinearLayout.VERTICAL);
+        box.addView(nearby, new LinearLayout.LayoutParams(-1, -2));
+        Button search = button(box, "Search again", 0xff242424, null);
+        search.setOnClickListener(v -> discover(nearby, search));
         install = button(box, "", 0xff242424, this::installUpdate);
         install.setVisibility(View.GONE);
         showUpdate();
@@ -318,6 +364,63 @@ public final class TV extends Activity {
         setContentView(root);
         if (server.isEmpty()) address.requestFocus();
         else connect.requestFocus();
+        root.post(() -> {
+            if (web == null && foreground && !returning && root.isAttachedToWindow())
+                discover(nearby, search);
+        });
+    }
+
+    private void discover(LinearLayout nearby, Button search) {
+        if (search.getTag() != null) return;
+        search.setTag(true);
+        search.setText("Looking on this network…");
+        int setup = generation;
+        new Thread(() -> {
+            Map<String, String> found = Servers.nearby();
+            runOnUiThread(() -> {
+                if (setup != generation || isDestroyed() || isFinishing()) return;
+                for (String url : Servers.saved(getPreferences(0)).keySet()) found.remove(url);
+                if (nearby.hasFocus()) search.requestFocus();
+                nearby.removeAllViews();
+                for (Map.Entry<String, String> entry : found.entrySet())
+                    serverRow(nearby, entry.getKey(), entry.getValue(), false);
+                search.setTag(null);
+                search.setText(found.isEmpty() ? "No new servers found  ·  Search again" : "Search again");
+            });
+        }, "tv-discovery").start();
+    }
+
+    private void section(LinearLayout box, String title) {
+        TextView heading = label(box, title, 14, 0xffc7c7c7);
+        heading.setPadding(0, dp(15), 0, 0);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+    }
+
+    private void serverRow(LinearLayout box, String url, String name, boolean saved) {
+        LinearLayout row = new LinearLayout(this);
+        box.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        Button choose = button(row, Servers.label(url, name), 0xff242424, () -> open(url));
+        choose.setSingleLine();
+        choose.setEllipsize(TextUtils.TruncateAt.START);
+        choose.setPadding(dp(10), 0, dp(10), 0);
+        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) choose.getLayoutParams();
+        params.width = 0;
+        params.weight = 1;
+        if (!saved) return;
+        Button forget = button(row, "Forget", 0xff242424, () ->
+                new AlertDialog.Builder(this)
+                        .setTitle("Forget server?")
+                        .setMessage("Remove " + url + " from this TV’s saved servers?")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Forget", (dialog, which) -> {
+                            Servers.forget(getPreferences(0), url);
+                            if (server.equals(url)) server = getPreferences(0).getString("server", "");
+                            chooser("");
+                        }).show());
+        forget.setContentDescription("Forget " + url);
+        LinearLayout.LayoutParams side = (LinearLayout.LayoutParams) forget.getLayoutParams();
+        side.width = dp(84);
+        side.leftMargin = dp(8);
     }
 
     // Older TV keyboards report Enter as IME_NULL, with separate key down/up events.
@@ -338,7 +441,8 @@ public final class TV extends Activity {
     private void connect(boolean compatibility) {
         String value = normalize(address.getText().toString());
         if (value == null) {
-            status.setText("Enter an HTTP or HTTPS server address, including its port.");
+            status.setText("Enter a host name or IP address, without a path or sign-in details.");
+            status.setTextColor(0xffff8383);
             address.requestFocus();
             return;
         }
@@ -352,6 +456,7 @@ public final class TV extends Activity {
     private void useCompatibility() {
         // Keep the address picker underneath the player so Back can change servers.
         chooser("");
+        returning = true;
         startActivity(new Intent(this, Compatibility.class).putExtra("server", server));
     }
 
@@ -428,6 +533,13 @@ public final class TV extends Activity {
                     }
 
                     @Override
+                    public void onReceivedHttpError(
+                            WebView v, WebResourceRequest req, WebResourceResponse response) {
+                        if (req.isForMainFrame())
+                            problem(v, "Server returned HTTP " + response.getStatusCode() + ". Check the address.");
+                    }
+
+                    @Override
                     public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
                         problem(
                                 v,
@@ -461,7 +573,9 @@ public final class TV extends Activity {
         root.addView(spinner, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
         setContentView(root);
         view.requestFocus();
-        view.loadUrl(server + "/");
+        boolean known = server.equals(getPreferences(0).getString("server", ""))
+                || Servers.saved(getPreferences(0)).containsKey(server);
+        view.loadUrl(server + (known ? "/" : "/#tf-tv-sign-in"));
         handler.postDelayed(
                 () -> {
                     if (web == view && !ready)
@@ -484,10 +598,19 @@ public final class TV extends Activity {
         // Older Fire OS and Android TV browsers cannot execute the module entry
         // point. Detect the features before waiting for a UI that will never mount.
         view.evaluateJavascript(
-                "('noModule' in document.createElement('script') &&"
+                // A legacy page leaves the sign-in fragment intact. Drop only this
+                // origin's previous browser session before showing its library.
+                "(function(){if(location.hash==='#tf-tv-sign-in' &&"
+                        + " document.documentElement.dataset.tvReady==='true'){"
+                        + "history.replaceState(history.state,'','/');"
+                        + "sessionStorage.removeItem('tf-remote-who');"
+                        + "if(localStorage.getItem('tf-remote-token')){"
+                        + "localStorage.removeItem('tf-remote-token');"
+                        + "document.documentElement.dataset.tvReady='false';location.reload();return false;}}"
+                        + "return ('noModule' in document.createElement('script') &&"
                         + " typeof AbortController==='function') ?"
                         + " (document.documentElement.dataset.tvReady==='true' &&"
-                        + " !!document.querySelector('#root > *')) : 'legacy'",
+                        + " !!document.querySelector('#root > *')) : 'legacy';})()",
                 value -> {
                     if (session != generation || web != view || ready) return;
                     if ("\"legacy\"".equals(value)) {
@@ -497,7 +620,7 @@ public final class TV extends Activity {
                         ready = true;
                         View spinner = getWindow().getDecorView().findViewWithTag("loading");
                         if (spinner != null) spinner.setVisibility(View.GONE);
-                        getPreferences(0).edit().putString("server", server).apply();
+                        checkLogin();
                         media.setActive(foreground);
                         showUpdate();
                     } else if (count < 50)
@@ -505,10 +628,29 @@ public final class TV extends Activity {
                 });
     }
 
+    // A reachable sign-in page isn't a successful connection yet. Support older
+    // servers by recognizing their signed-in screens without reading any secrets.
+    private void checkLogin() {
+        WebView view = web;
+        if (!ready || view == null || remembered || !foreground) return;
+        view.evaluateJavascript(
+                "document.documentElement.dataset.tfSignedIn==='true'||"
+                        + "!!document.querySelector('[data-tv-entry=profiles],[data-tv-card]')",
+                value -> {
+                    if (!ready || web != view || remembered) return;
+                    handler.removeCallbacks(checkLogin);
+                    if ("true".equals(value)) {
+                        remembered = true;
+                        Servers.remember(getPreferences(0), server);
+                    } else if (foreground) handler.postDelayed(checkLogin, 1000);
+                });
+    }
+
     private void closeWeb() {
         ++generation;
         remote.reset();
         ready = false;
+        remembered = false;
         media.setActive(false);
         handler.removeCallbacksAndMessages(null);
         if (web == null) return;
@@ -522,7 +664,22 @@ public final class TV extends Activity {
     // Back at the root and requests the system IME for a focused text field.
     private void press(String action, boolean release, boolean repeat, boolean controller) {
         final WebView view = web;
-        if (view == null || !foreground) return;
+        if (!foreground) return;
+        if (view == null) {
+            // Hat switches and analogue sticks arrive as joystick motion on some TVs.
+            if (!controller || release) return;
+            int code;
+            switch (action) {
+                case "up": code = KeyEvent.KEYCODE_DPAD_UP; break;
+                case "down": code = KeyEvent.KEYCODE_DPAD_DOWN; break;
+                case "left": code = KeyEvent.KEYCODE_DPAD_LEFT; break;
+                case "right": code = KeyEvent.KEYCODE_DPAD_RIGHT; break;
+                default: return;
+            }
+            super.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+            super.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            return;
+        }
         if (!ready) {
             if ("back".equals(action)) chooser("");
             return;
@@ -590,7 +747,7 @@ public final class TV extends Activity {
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        return (web != null && remote.motion(event)) || super.dispatchGenericMotionEvent(event);
+        return remote.motion(event) || super.dispatchGenericMotionEvent(event);
     }
 
     @Override
@@ -601,7 +758,9 @@ public final class TV extends Activity {
 
     @Override
     protected void onPause() {
+        checkLogin();
         foreground = false;
+        handler.removeCallbacks(checkLogin);
         remote.reset();
         media.setActive(false);
         if (web != null) {
@@ -615,7 +774,14 @@ public final class TV extends Activity {
     protected void onResume() {
         super.onResume();
         foreground = true;
-        if (web != null) web.onResume();
+        if (returning) {
+            returning = false;
+            chooser("");
+        }
+        if (web != null) {
+            web.onResume();
+            checkLogin();
+        }
         media.setActive(ready);
         showUpdate();
     }
