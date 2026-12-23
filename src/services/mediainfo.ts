@@ -130,14 +130,14 @@ export function describeStreams(info: MediaInfo): { video: string; audio: string
   const hdr = info.dv_profile != null ? `Dolby Vision (profile ${info.dv_profile})` : info.gamma === 'pq' ? 'HDR10' : info.gamma === 'hlg' ? 'HLG' : 'SDR';
   const codec = (info.video_codec && VIDEO_CODECS[info.video_codec]) ?? info.video_codec ?? 'Unknown';
   const video = [`${info.width}×${info.height}`, codec + (info.video_profile ? ` ${info.video_profile}` : ''), hdr].join(' · ');
-  const audio = info.audio.map((a) => {
+  const audio = (Array.isArray(info.audio) ? info.audio : []).map((a) => {
     const codecName = /atmos/i.test(`${a.profile} ${a.title}`)
       ? `${AUDIO_NAMES[a.codec ?? ''] ?? a.codec} Atmos`
       : (a.profile && /DTS-HD MA|DTS:X/i.test(a.profile) ? a.profile.match(/DTS-HD MA|DTS:X/i)![0] : (AUDIO_NAMES[a.codec ?? ''] ?? a.codec?.toUpperCase()));
     const ch = a.channels ? (a.channels >= 8 ? '7.1' : a.channels >= 6 ? '5.1' : a.channels === 2 ? 'Stereo' : a.channels === 1 ? 'Mono' : `${a.channels}ch`) : '';
     return [a.lang?.toUpperCase(), codecName, ch, a.title && !/atmos/i.test(a.title) ? a.title : ''].filter(Boolean).join(' · ');
   });
-  return { video, audio, subtitles: info.subs.length };
+  return { video, audio, subtitles: info.subs?.length ?? 0 };
 }
 
 /** Like formatBytes, but empty when the size is unknown. */

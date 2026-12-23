@@ -108,7 +108,7 @@ export async function probe(f, signal) {
   if (!(await currentFile(f.full, f.fingerprint)) || signal.aborted) return;
   const fields = [
     'format=duration,bit_rate',
-    'stream=codec_type,codec_name,width,height,color_transfer,channels,profile,sample_rate,bits_per_raw_sample,bit_rate',
+    'stream=codec_type,codec_name,width,height,avg_frame_rate,color_transfer,channels,profile,sample_rate,bits_per_raw_sample,bit_rate',
     'stream_disposition=attached_pic,default,forced,hearing_impaired',
     'stream_tags=language,title',
     'stream_side_data=dv_profile',
@@ -187,6 +187,7 @@ export async function probe(f, signal) {
   const tech = techFromInfo(info, {});
   return {
     duration,
+    fps: main.avg_frame_rate,
     info,
     tech,
     segments: segmentsFromChapters(info),
@@ -225,6 +226,9 @@ export function createIndex(store, root, signal, metadata, intros) {
     images: new Map(),
     fileId,
     scan,
+    get scanning() {
+      return !!task;
+    },
     loadInfo,
     get(id) {
       return index.files.get(id);

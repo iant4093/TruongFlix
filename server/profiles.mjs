@@ -1,4 +1,4 @@
-import { createHmac, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { profileInput } from '../src/lib/profileInput.ts';
 import { PROFILE_COLORS } from '../src/lib/profileColors.ts';
 import { PROFILE_LOCKED } from '../src/remote/types.ts';
@@ -16,7 +16,9 @@ function matches(pin, encoded) {
 }
 function deviceName(ua = '') {
   if (/roku/i.test(ua)) return 'Roku';
-  if (/fire tv|aft[a-z]/i.test(ua)) return 'Fire TV';
+  if (/VegaTV\//i.test(ua)) return 'Fire TV · Vega OS';
+  if (/fire tv|\baft[a-z]/i.test(ua)) return 'Fire TV';
+  if (/TruongFlixTV\/|Android TV/i.test(ua)) return 'Android TV';
   if (/android/i.test(ua)) return 'Android';
   if (/iphone|ipad/i.test(ua)) return 'iOS';
   if (/windows/i.test(ua)) return 'Windows';
@@ -80,6 +82,8 @@ export function createProfiles(store, config, code, onRevoke) {
 
   const clients = new Map();
   const attempts = new Map();
+  const pairings = new Map();
+  const starts = [];
   const pairing = sign('pairing/' + code);
   for (const [k, device] of store.rows('devices')) {
     if (device.pairing !== pairing || device.expires < Date.now()) store.put('devices', 0, k, null);
@@ -90,6 +94,7 @@ export function createProfiles(store, config, code, onRevoke) {
     if (!user) return;
     clients.delete(key);
     store.put('devices', 0, key, null);
+    for (const [secret, request] of pairings) if (request.approved?.user === user) pairings.delete(secret);
     onRevoke({ user });
   }
   function sweep() {
@@ -99,6 +104,15 @@ export function createProfiles(store, config, code, onRevoke) {
       else for (const [id, grant] of v.keys) if (grant.expires <= now) v.keys.delete(id);
     }
     for (const [k, v] of attempts) if (v.until <= now) attempts.delete(k);
+    while (starts.length && starts[0].until <= now) starts.shift();
+    for (const [secret, request] of pairings) {
+      const approval = request.approved;
+      const revoked = approval && (
+        profiles.get(approval.profile.id) !== approval.profile ||
+        (approval.key && !approval.user.keys.has(approval.key))
+      );
+      if (request.expires <= now || revoked) pairings.delete(secret);
+    }
   }
   function rateLimit(caller, kind, max, ms) {
     const now = Date.now();
@@ -106,25 +120,84 @@ export function createProfiles(store, config, code, onRevoke) {
     if (!limit || limit.until <= now) caller.limits.set(kind, { count: 1, until: now + ms });
     else requireValue(++limit.count <= max, 429, 'Please wait a moment and try again.');
   }
-  function login(ip, body, agent) {
+  function loginGate(ip) {
     const last = attempts.get(ip);
     const now = Date.now();
     const gate = last && last.until > now ? last : { count: 0, until: now + 60000 };
     requireValue(gate.count < 8, 429, 'Try again in a minute.');
+    return gate;
+  }
+  function login(ip, body, agent) {
+    const gate = loginGate(ip);
     if (body.code !== code) {
       gate.count++;
       attempts.set(ip, gate);
       requireValue(false, 401, 'Incorrect access code.');
     }
     attempts.delete(ip);
+    return issueDevice(deviceName(agent));
+  }
+  function issueDevice(name) {
     sweep();
     while (clients.size >= 32) revoke([...clients.entries()].sort((a, b) => a[1].expires - b[1].expires)[0][0]);
+    const now = Date.now();
     const token = random();
     const key = tokenKey(token);
-    const device = { session: random(), device: deviceName(agent), lastSeenMs: now, expires: now + 30 * day, pairing };
+    const device = { session: random(), device: name, lastSeenMs: now, expires: now + 30 * day, pairing };
     store.put('devices', 0, key, device, 32);
     clients.set(key, { ...device, keys: new Map(), limits: new Map() });
     return { token };
+  }
+  // The TV keeps the secret. Only the short code is displayed on screen and
+  // used by the administrator. Neither value grants access to a profile.
+  function pairDevice(path, ip, body, agent) {
+    loginGate(ip);
+    if (path === '/api/pair/start') {
+      sweep();
+      requireValue(
+        pairings.size < 32 && starts.length < 64 && starts.filter((s) => s.ip === ip).length < 6,
+        429,
+        'Please wait a minute before pairing another device.'
+      );
+      starts.push({ ip, until: Date.now() + 60000 });
+      const taken = new Set([...pairings.values()].map((r) => r.code));
+      taken.add(code);
+      let digits;
+      do {
+        digits = String(randomInt(100000, 1000000));
+      } while (taken.has(digits));
+      const secret = random().slice(0, 32);
+      pairings.set(secret, { code: digits, device: deviceName(agent), ip, expires: Date.now() + 120000 });
+      return { code: digits, secret, expiresIn: 120 };
+    }
+    const { secret } = body;
+    const expired = 'Pairing expired. Request a new code.';
+    requireValue(pairings.has(secret), 410, expired);
+    sweep();
+    const request = pairings.get(secret);
+    requireValue(request && request.ip === ip, 410, expired);
+    if (path === '/api/pair/cancel') {
+      pairings.delete(secret);
+      return { ok: true };
+    }
+    requireValue(path === '/api/pair/status', 404);
+    if (!request.approved) return { pending: true };
+    pairings.delete(secret);
+    return issueDevice(request.device);
+  }
+  function pairApproval(user, body, approve) {
+    const grant = user.keys.get(body.key);
+    const profile = authorize(user, body, !!grant?.manage);
+    requireValue(profile.role === 'admin' && profile.maturity === 'all', 403, 'Choose an administrator profile.');
+    rateLimit(user, 'pair-approval', 12, 60000);
+    requireValue(typeof body.code === 'string' && /^\d{6}$/.test(body.code));
+    sweep();
+    const request = [...pairings.values()].find((r) => r.code === body.code);
+    requireValue(request && !request.approved, 410, 'Pairing code not found or expired.');
+    loginGate(request.ip);
+    if (!approve) return { device: request.device };
+    request.approved = { user, profile, key: grant?.p === profile ? body.key : undefined };
+    return { ok: true };
   }
   function session(token) {
     const k = tokenKey(token);
@@ -154,6 +227,7 @@ export function createProfiles(store, config, code, onRevoke) {
       offlineAllowed: offlineAllowed(p),
       catalogConfigured,
       musicAvailable: true,
+      players: true,
       standalone: true,
       manageDevices: true,
     }));
@@ -256,6 +330,8 @@ export function createProfiles(store, config, code, onRevoke) {
     assertActive,
     offlineAllowed,
     login,
+    pairDevice,
+    pairApproval,
     session,
     rateLimit,
     logout: (token) => revoke(tokenKey(token)),

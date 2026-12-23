@@ -4,7 +4,7 @@ import type { MovieRow } from '../src/types/media';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 
-const { planDownload, planStream, qualityChoices, qualitySteps, resolveQuality } = await import('../src/services/streaming');
+const { remuxMode, planDownload, planStream, qualityChoices, qualitySteps, resolveQuality } = await import('../src/services/streaming');
 const { BITRATES, estimateBytes, isQualityLevel, isQualityRes, qualityLabel } = await import('../src/lib/quality');
 
 function file(path: string, width: number, height: number, patch: Record<string, unknown> = {}): MovieRow {
@@ -30,6 +30,27 @@ const web1080 = file('/Movies/Web.mp4', 1920, 1080);
 const scope4k = file('/Movies/Scope.mkv', 3840, 1600, { video_codec: 'hevc' });
 const tiny = file('/Movies/Old.avi', 640, 360, { video_codec: 'mpeg4' });
 const unknown = { ...movie, file_path: '/Movies/Mystery.mkv', media_info: null } as MovieRow;
+
+describe('copying compatible video', () => {
+  it('preserves stereo AAC, converts alternate surround audio, and prefers direct play', () => {
+    const formats = ['mp4:h264:aac'];
+    const mkv = file('/video.mkv', 1920, 1080);
+    expect(remuxMode(mkv, formats)).toBe('copy');
+    expect(remuxMode(web1080, formats)).toBeUndefined();
+    expect(remuxMode(mkv, [...formats, 'mkv:h264:aac'])).toBeUndefined();
+    const multi = { ...web1080, media_info: JSON.stringify({ ...JSON.parse(web1080.media_info!),
+      audio: [{ codec: 'aac', channels: 2, default: true }, { codec: 'dts', channels: 6 }] }) };
+    expect(remuxMode(multi, formats, 2)).toBe('audio');
+    expect(remuxMode(multi, formats, 3)).toBeUndefined();
+  });
+  it('keeps HDR, 10-bit and incomplete files on the compatibility path', () => {
+    for (const patch of [{gamma:'pq'}, {video_profile:'High 10'}, {dv_profile:5}, {tail_ok:false}]) {
+      expect(remuxMode(file('/test.mkv',1920,1080,patch), ['mp4:h264:aac'])).toBeUndefined();
+    }
+    expect(remuxMode(file('/test.mkv',1280,720), [])).toBeUndefined();
+    expect(remuxMode(unknown, ['mp4:h264:aac'])).toBeUndefined();
+  });
+});
 
 describe('quality choices', () => {
   it('offers only resolutions at or below the source', () => {

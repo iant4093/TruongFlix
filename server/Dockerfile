@@ -33,5 +33,5 @@ COPY --from=audio /app/audio.wasm ./server/
 ENV TF_HOST=0.0.0.0
 USER node
 VOLUME /data
-EXPOSE 8732
+EXPOSE 8732/tcp 8733/udp
 CMD ["node","server/server.mjs"]

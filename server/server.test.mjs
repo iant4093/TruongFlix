@@ -6,7 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, rm, mkdir, writeFile, symlink, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import os from 'node:os';
+import dgram from 'node:dgram';
+import { Server } from 'node:http';
+import { delimiter, join } from 'node:path';
 import { startServer } from './server.mjs';
 
 test('Server enforces folder grants on direct IDs and streams, supports ranges and saves progress', async (t) => {
@@ -260,6 +263,374 @@ async function libraryServer(t, files, options = {}) {
   return { media, data, login, restart, resource: (path, init) => fetch(origin + path, init) };
 }
 
+test('Public server info keeps an independent ID across restarts and a change of access code', async (t) => {
+  const server = await libraryServer(t, async () => {}, {
+    name: '  Living\n Room  🎞 ',
+    profiles: [{ name: 'Private profile', pin: '1542' }],
+  });
+  const response = await server.resource('/api/server/info');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const info = await response.json();
+  assert.match(info.id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(info, {
+    type: 'truongflix',
+    version: 1,
+    id: info.id,
+    name: 'Living Room 🎞',
+    port: Number(new URL(response.url).port),
+  });
+  assert.equal((await server.resource('/api/server/info', { method: 'POST' })).status, 405);
+  assert.equal((await server.resource('/api/profiles')).status, 401);
+  assert.equal((await server.resource('/api/server/info', { headers: { Origin: 'https://example.org' } })).status, 403);
+  await server.restart({ name: '🍿'.repeat(90), code: '456789' });
+  const next = await (await server.resource('/api/server/info')).json();
+  assert.equal(next.id, info.id);
+  assert.equal(next.name, '🍿'.repeat(64));
+  const other = await libraryServer(t, async () => {});
+  const fresh = await (await other.resource('/api/server/info')).json();
+  assert.notEqual(fresh.id, info.id);
+  assert.equal(fresh.name, 'TruongFlix Server');
+});
+
+test('LAN discovery answers exact probes only on private HTTP subnets, throttles and shuts down', async (t) => {
+  // Keep both real sockets on loopback. Simulate the LAN interfaces and
+  // inject datagrams without broadcasting test traffic on the host network.
+  const entry = (address, netmask = '255.255.255.0') => ({ address, netmask, internal: false });
+  const interfaces = {
+    home: [entry('192.168.5.1')],
+    wired: [entry('10.8.1.3', '255.255.0.0'), entry('172.18.1.2')],
+    public: [entry('203.0.113.42')],
+    local: [{ ...entry('192.168.9.1'), internal: true }],
+  };
+  t.mock.method(os, 'networkInterfaces', () => interfaces);
+  let binding = '127.0.0.1';
+  const original = Server.prototype.address;
+  t.mock.method(Server.prototype, 'address', function () {
+    const address = original.call(this);
+    return address && { ...address, address: binding };
+  });
+  const open = dgram.createSocket;
+  const replies = [];
+  const sockets = [];
+  const bindings = [];
+  t.mock.method(dgram, 'createSocket', (options) => {
+    const socket = open(options);
+    const bind = socket.bind.bind(socket);
+    socket.bind = (port, address, ready) => {
+      bindings.push([port, address]);
+      return bind(0, '127.0.0.1', ready);
+    };
+    socket.send = (data, port, address, done) => {
+      replies.push({ data: JSON.parse(data), port, address });
+      done();
+    };
+    sockets.push(socket);
+    return socket;
+  });
+  const server = await libraryServer(t, async () => {}, { name: 'Den' });
+  assert.equal(sockets.length, 0);
+  for (binding of ['::1', '203.0.113.42', '10.0.0.9']) await server.restart();
+  assert.equal(sockets.length, 0);
+  binding = '0.0.0.0';
+  await server.restart({ discovery: false });
+  assert.equal(sockets.length, 0);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await server.restart();
+  const info = await (await server.resource('/api/server/info')).json();
+  assert.deepEqual(bindings, [[8733, '0.0.0.0']]);
+  const probe = (address, data = 'TruongFlix/1 discover') =>
+    sockets.at(-1).emit('message', Buffer.from(data), { address, port: 23546 });
+  for (const ip of ['127.0.0.1', '192.168.5.0', '192.168.5.255', '192.168.9.5', '10.9.2.2', '203.0.113.43', '::1'])
+    probe(ip);
+  for (const text of ['TruongFlix/1 discover\n', 'TruongFlix/2 discover', '', 'TruongFlix/1 discover\0'])
+    probe('192.168.5.2', text);
+  assert.equal(replies.length, 0);
+  for (const address of ['192.168.5.2', '10.8.66.44', '172.18.1.18']) {
+    probe(address);
+    assert.deepEqual(replies.at(-1), { data: info, port: 23546, address });
+  }
+  for (let i = 0; i < 10; i++) probe('192.168.5.2');
+  assert.equal(replies.length, 5);
+  for (let i = 10; i <= 99; i++) probe('192.168.5.' + i);
+  assert.equal(replies.length, 64);
+  now += 5001;
+  probe('192.168.5.2');
+  assert.equal(replies.length, 65);
+  interfaces.home = [entry('192.168.6.1')];
+  now += 31000;
+  probe('192.168.5.2');
+  probe('192.168.6.2');
+  assert.equal(replies.length, 66);
+  assert.equal(replies.at(-1).address, '192.168.6.2');
+  binding = '10.8.1.3';
+  await server.restart();
+  assert.throws(() => sockets[0].address(), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' });
+  probe('192.168.6.2');
+  probe('172.18.1.3');
+  probe('10.8.3.17');
+  assert.equal(replies.length, 67);
+  assert.equal(replies.at(-1).address, '10.8.3.17');
+  await server.restart({ discovery: false });
+  assert.throws(() => sockets[1].address(), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' });
+});
+
+function pairingClient(server) {
+  return async (operation, body = {}, status = 200) => {
+    const response = await server.resource('/api/pair/' + operation, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Roku/DVP' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, status, operation);
+    return response.json();
+  };
+}
+
+test('TV pairing requires an unlocked administrator and issues one ordinary, revocable device session', async (t) => {
+  const server = await libraryServer(t, async () => {}, {
+    profiles: [{ name: 'Owner', pin: '1542' }, { name: 'Child', maturity: 'kids' }],
+  });
+  const pair = pairingClient(server);
+  const { code, secret, expiresIn } = await pair('start', { device: 'Spoofed name' });
+  assert.match(code, /^\d{6}$/);
+  assert.notEqual(code, '043743');
+  assert.match(secret, /^[0-9a-f]{32}$/);
+  assert.equal(expiresIn, 120);
+  await pair('inspect', { code, profile: 1 }, 401);
+  await pair('approve', { code, profile: 1 }, 401);
+  await pair('status', { code }, 410);
+  const holder = await server.login();
+  const { key } = await holder.request('unlock', { profile: 1, pin: '1542' });
+  const other = await server.login();
+  await other.as(1, key).post('pair/approve', { code }, 403);
+  await holder.as(2).post('pair/inspect', { code }, 403);
+  await holder.as(2).post('pair/approve', { code }, 403);
+  const owner = holder.as(1, key);
+  assert.deepEqual(await owner.post('pair/inspect', { code }), { device: 'Roku' });
+  assert.deepEqual(await pair('status', { secret }), { pending: true });
+  assert.deepEqual(await owner.post('pair/approve', { code }), { ok: true });
+  await owner.post('pair/approve', { code }, 410);
+  const { token } = await pair('status', { secret });
+  assert.match(token, /^[0-9a-f]{40}$/);
+  await pair('status', { secret }, 410);
+  const tv = (path) => server.resource('/api/' + path, { headers: { 'X-TF-Token': token } });
+  assert.equal((await tv('profiles')).status, 200);
+  assert.equal((await tv('library?profile=1')).status, 403);
+  assert.equal((await tv('library?profile=1&key=' + key)).status, 403);
+  assert.equal((await tv('library?profile=2')).status, 200);
+  await server.restart();
+  assert.equal((await tv('profiles')).status, 200);
+  const signedIn = await server.login();
+  const manage = await signedIn.request('unlock', { profile: 1, pin: '1542', manage: true });
+  const admin = signedIn.as(1, manage.key);
+  const devices = await admin.get('profiles/devices');
+  await admin.post('profiles/revoke', { device: devices.find((d) => d.device === 'Roku').id });
+  assert.equal((await tv('profiles')).status, 401);
+});
+
+test('TV pairing clears expired, cancelled and revoked approvals before issuing a token', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const server = await libraryServer(t, async () => {}, { profiles: [{ name: 'Owner', pin: '8384' }] });
+  const pair = pairingClient(server);
+  const holder = await server.login();
+  const { key } = await holder.request('unlock', { profile: 1, pin: '8384', manage: true });
+  const admin = holder.as(1, key);
+  const expired = await pair('start');
+  await admin.post('pair/approve', { code: expired.code });
+  now += 120000;
+  await pair('status', { secret: expired.secret }, 410);
+  await admin.post('pair/inspect', { code: expired.code }, 410);
+  const cancelled = await pair('start');
+  await admin.post('pair/approve', { code: cancelled.code });
+  assert.deepEqual(await pair('cancel', { secret: cancelled.secret }), { ok: true });
+  await pair('status', { secret: cancelled.secret }, 410);
+  const revoked = await pair('start');
+  await admin.post('pair/approve', { code: revoked.code });
+  await holder.request('logout', {});
+  await pair('status', { secret: revoked.secret }, 410);
+  const pending = await pair('start');
+  await server.restart();
+  await pair('status', { secret: pending.secret }, 410);
+});
+
+test('TV pairing limits starts and approval guesses, and honors the access-code lockout', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const server = await libraryServer(t, async () => {});
+  const pair = pairingClient(server);
+  const holder = await server.login();
+  const admin = holder.as(1);
+  const wrong = { code: '043743' }; // Never offered as a pairing code.
+  const pending = await Promise.all(Array.from({ length: 6 }, () => pair('start')));
+  assert.equal(new Set(pending.map((r) => r.code)).size, 6);
+  await pair('start', {}, 429);
+  const { code, secret } = pending[0];
+  for (let i = 0; i < 12; i++) await admin.post('pair/inspect', wrong, 410);
+  await admin.post('pair/approve', { code }, 429);
+  now += 60001;
+  for (let i = 0; i < 8; i++) await holder.request('login', { code: '111111' }, 401);
+  await pair('start', {}, 429);
+  await pair('status', { secret }, 429);
+  await admin.post('pair/approve', { code }, 429);
+  now += 60001;
+  await pair('status', { secret }, 410);
+  const fresh = await pair('start');
+  await admin.post('pair/approve', { code: fresh.code });
+  assert.ok((await pair('status', { secret: fresh.secret })).token);
+});
+
+test('Admin stream controls require an owner grant and stop exactly one stream without exposing credentials', async (t) => {
+  const server = await libraryServer(t, async (media) => {
+    await writeFile(join(media, 'Aurora.mp4'), 'video');
+    await writeFile(join(media, 'Song.mp3'), 'music');
+  }, { profiles: [{ name: 'Owner', pin: '2468' }, { name: 'Family' }] });
+  const holder = await server.login();
+  const device = await server.login();
+  const family = device.as(2);
+  const { key } = await holder.request('unlock', { profile: 1, pin: '2468' });
+  const owner = holder.as(1, key);
+  for (const endpoint of ['admin/status', 'admin/stop', 'admin/scan', 'admin/markers']) {
+    await holder.as(1).post(endpoint, {}, 403);
+    await device.as(1, key).post(endpoint, {}, 403);
+    await family.post(endpoint, {}, 403);
+    await owner.get(endpoint, {}, 404);
+  }
+  const { all } = await family.get('library');
+  const { play } = await family.get('title', { item: all[0].key });
+  const target = { type: 'movie', id: play.id };
+  const video = await family.post('play', target);
+  const download = await family.post('download', target);
+  await family.post('progress', { ...target, token: video.token, duration: 120, time: 30 });
+  const dashboard = await owner.post('admin/status');
+  assert.equal(dashboard.videoCount, 1);
+  assert.equal(dashboard.scanning, false);
+  assert.ok(dashboard.used <= dashboard.total && dashboard.total > 0);
+  assert.ok(dashboard.cpu == null || (dashboard.cpu >= 0 && dashboard.cpu <= 100));
+  assert.ok(dashboard.sent > 0);
+  const { streams } = dashboard;
+  assert.equal(streams.length, 2);
+  const current = streams.find((s) => s.kind === 'play');
+  assert.equal(current.profile, 'Family');
+  assert.equal(current.title, 'Aurora');
+  assert.equal(current.progress, 0.25);
+  assert.equal(current.converted, false);
+  assert.match(current.id, /^[0-9a-f]{32}$/);
+  for (const privateData of [key, video.token, download.token, server.media, server.data, '127.0.0.1'])
+    assert.equal(JSON.stringify(dashboard).includes(privateData), false);
+  assert.equal((await server.resource('/stream/' + current.id + '/file')).status, 404);
+  await owner.post('admin/stop', { id: video.token }, 404);
+  await family.post('admin/stop', { id: current.id }, 403);
+  assert.equal((await server.resource(video.url)).status, 200);
+  assert.deepEqual(await owner.post('admin/stop', { id: current.id }), { ok: true });
+  assert.equal((await server.resource(video.url)).status, 404);
+  await family.post('progress', { ...target, token: video.token, duration: 120, time: 45 }, 403);
+  assert.equal((await server.resource(download.url)).status, 200);
+  const updated = await owner.post('admin/status');
+  assert.ok(updated.sent > dashboard.sent);
+  assert.deepEqual(updated.streams, streams.filter((s) => s.kind === 'download'));
+  await device.request('logout', {});
+  assert.deepEqual((await owner.post('admin/status')).streams, []);
+  await writeFile(join(server.media, 'New.mp4'), 'video');
+  assert.deepEqual(await owner.post('admin/scan'), { ok: true });
+  await until(() => owner.post('admin/status'), (status) => status.videoCount === 2);
+  await owner.post('admin/markers', { ...target, segments: [] }, 400);
+});
+
+test('Admin markers validate the actual video duration and preserve edits and explicit deletions',
+  { skip: !ffmpegAvailable }, async (t) => {
+    const server = await libraryServer(t, async (media, dir) => {
+      const chapters = join(dir, 'chapters.txt');
+      await writeFile(chapters,
+        ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=6000\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=6000\nEND=20000\ntitle=Story\n');
+      fixture(
+        '-f', 'lavfi', '-i', 'color=black:size=160x96:rate=2:duration=20', '-i', chapters,
+        '-map', '0:v', '-map_chapters', '1', '-c:v', 'libx264', '-preset', 'ultrafast',
+        join(media, 'Story S01E01.mkv')
+      );
+    });
+    let admin = (await server.login()).as(1);
+    const { all } = await admin.get('library');
+    const { play } = await admin.get('title', { item: all[0].key });
+    const target = { type: 'episode', id: play.id };
+    const read = async () => (await admin.post('play', { ...target, native: true })).segments;
+    assert.equal((await read())[0].source, 'chapter');
+    const intro = { kind: 'intro', start: 2, end: 7 };
+    const credits = { kind: 'credits', start: 19, end: 20 };
+    const save = (segments, status) => admin.post('admin/markers', { ...target, segments }, status);
+    await admin.post('admin/markers', { ...target, type: 'movie', segments: [] }, 404);
+    await admin.post('admin/markers', { ...target, id: 99999, segments: [] }, 404);
+    for (const value of [
+      null, [null], [intro, intro], [{ ...intro, kind: 'other' }], [{ ...intro, start: '2' }],
+      [{ ...intro, start: -1 }], [{ ...intro, end: 2 }], [{ ...credits, end: 21 }],
+      [intro, { kind: 'recap', start: 1, end: 3 }],
+    ]) await save(value, 400);
+    const expected = [intro, credits].map((s) => ({ ...s, source: 'manual' }));
+    assert.deepEqual(await save([{ ...credits, end: 20.0001 }, intro]), { segments: expected });
+    await admin.post('admin/scan');
+    await until(() => admin.post('admin/status'), (status) => !status.scanning);
+    assert.deepEqual(await read(), expected);
+    await server.restart();
+    admin = (await server.login()).as(1);
+    assert.deepEqual(await read(), expected);
+    assert.deepEqual(await save([]), { segments: [] });
+    await server.restart();
+    admin = (await server.login()).as(1);
+    assert.deepEqual(await read(), []);
+  }
+);
+
+test('Playback handoff keeps normal grants, confirms a real start and withdraws busy or disconnected players', async (t) => {
+  const server = await libraryServer(t, (media) => writeFile(join(media, 'Moon.mp4'), 'video'), {
+    profiles: [{ name: 'Owner', pin: '2468' }, { name: 'Other' }],
+  });
+  const laptop = await server.login();
+  const tv = await server.login();
+  assert.equal((await tv.request('profiles'))[0].players, true);
+  const own = await laptop.request('unlock', { profile: 1, pin: '2468' });
+  const remote = await tv.request('unlock', { profile: 1, pin: '2468' });
+  const sender = laptop.as(1, own.key);
+  const receiver = tv.as(1, remote.key);
+  const list = async () => (await sender.post('players/list')).players;
+  const sync = (body = {}) => receiver.post('players/sync', { receive: true, name: 'Den', ...body });
+  await tv.as(1, own.key).post('players/sync', { receive: true }, 403);
+  await sender.get('players/list', {}, 404);
+  await sync();
+  const [{ id }] = await list();
+  assert.deepEqual(await laptop.as(2).post('players/list'), { players: [] });
+  await laptop.as(2).post('players/send', { id, action: 'play', type: 'movie', mediaId: 1 }, 404);
+  const { all } = await sender.get('library');
+  const { play } = await sender.get('title', { item: all[0].key });
+  const target = { type: 'movie', id: play.id };
+  const source = await sender.post('play', target);
+  const start = { action: 'play', type: 'movie', mediaId: play.id, position: 42 };
+  const { command } = await sender.post('players/send', { ...start, id });
+  await sender.post('players/send', { ...start, id }, 409);
+  assert.deepEqual(await sync(), { command: { ...start, id: command } });
+  const destination = await receiver.post('play', { ...target, start: 42 });
+  assert.equal(destination.start, 42);
+  await receiver.post('players/result', { command }, 404);
+  const state = { ...target, title: 'Moon', time: 42, duration: 120, paused: false };
+  assert.deepEqual(await sender.post('players/result', { command }), { status: 'pending' });
+  await sync({ state, ack: command });
+  assert.deepEqual(await sender.post('players/result', { command }), { status: 'ok' });
+  assert.equal((await server.resource(source.url)).status, 200);
+  await laptop.request('stop', { token: source.token });
+  assert.equal((await server.resource(destination.url)).status, 200);
+  const pause = await sender.post('players/send', { id, action: 'pause' });
+  const room = await receiver.post('together/create', target);
+  await sync({ state });
+  assert.deepEqual(await list(), []);
+  assert.deepEqual(await sender.post('players/result', pause), { status: 'expired' });
+  await receiver.post('together/leave', { code: room.code, membership: room.membership });
+  await sync({ state });
+  assert.equal((await list()).length, 1);
+  await tv.request('logout', {});
+  assert.deepEqual(await list(), []);
+});
+
 test('Shared collections, metadata, queue updates and parties respect each device and profile', async (t) => {
   const server = await libraryServer(
     t,
@@ -358,6 +729,216 @@ async function until(read, ok, limit = 15000) {
   } while (Date.now() < end);
   assert.fail('Timed out waiting for server state');
 }
+
+// A white 40×16 rectangle from 1.5 to 2.5 seconds in a Blu-ray PGS stream.
+// Generate it here so the test needs neither a downloaded clip nor subtitle tools.
+function bitmapCue() {
+  const bytes = [];
+  const packet = (time, type, data = []) => {
+    const stamp = Buffer.alloc(4);
+    stamp.writeUInt32BE(time * 90000);
+    bytes.push(80, 71, ...stamp, ...stamp, type, 0, data.length, ...data);
+  };
+  const frame = [0, 160, 0, 96, 0x10];
+  packet(1.5, 0x16, [...frame, 0, 0, 0x80, 0, 0, 1, 0, 0, 0, 0, 0, 50, 0, 40]);
+  packet(1.5, 0x17, [1, 0, 0, 50, 0, 40, 0, 40, 0, 16]);
+  packet(1.5, 0x14, [0, 0, 1, 235, 128, 128, 255, 0, 16, 128, 128, 0]);
+  const rows = Array(16).fill([0, 0x80 | 40, 1, 0, 0]).flat();
+  packet(1.5, 0x15, [0, 0, 0, 0xc0, 0, 0, 4 + rows.length, 0, 40, 0, 16, ...rows]);
+  packet(1.5, 0x80);
+  packet(2.5, 0x16, [...frame, 0, 1, 0, 0, 0, 0]);
+  packet(2.5, 0x80);
+  return Buffer.from(bytes);
+}
+
+test('Playback timing moves actual audio, bitmap and text cues on the media clock across seeks and speed changes',
+  { skip: !ffmpegAvailable }, async (t) => {
+    const server = await libraryServer(t, async (media, dir) => {
+      const sup = join(dir, 'cue.sup');
+      await writeFile(sup, bitmapCue());
+      fixture(
+        '-f', 'lavfi', '-i', 'color=black:size=160x96:rate=10:duration=8',
+        '-f', 'lavfi', '-i', "sine=frequency=670:sample_rate=48000:duration=8,volume=0:enable='lt(t,1.5)+gte(t,2.5)'",
+        '-copyts', '-i', sup, '-map', '0:v', '-map', '1:a', '-map', '2:s',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-c:s', 'copy', join(media, 'Sync.mkv')
+      );
+      await writeFile(join(media, 'Sync.en.srt'), '1\n00:00:01,500 --> 00:00:02,500\nSYNC\n');
+    });
+    const device = await server.login();
+    const owner = device.as(1);
+    const { all } = await owner.get('library');
+    const { play } = await owner.get('title', { item: all[0].key });
+    const target = { id: play.id, type: 'movie', formats: ['mkv:h264:aac', 'mp4:h264:aac'] };
+    const direct = await owner.post('play', { ...target, sid: 0, audioDelay: '2', subDelay: 1 });
+    assert.equal(direct.mode, 'direct');
+    assert.equal(direct.audioDelay, 0);
+    assert.equal(direct.subDelay, 0);
+    const audioOnly = await owner.post('play', { ...target, sid: 0, audioDelay: 0.5 });
+    assert.equal(audioOnly.mode, 'hls');
+    async function timing(url, expected) {
+      const manifest = await (await server.resource(url)).text();
+      const segment = new URL(manifest.match(/^\d+\.ts$/m)[0], 'http://localhost' + url).pathname;
+      const input = Buffer.from(await (await server.resource(segment)).arrayBuffer());
+      const decode = (...args) => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-i', 'pipe:0', ...args, 'pipe:1'],
+        { input, timeout: 15000, maxBuffer: 3000000 });
+      const pcm = decode('-vn', '-ac', '1', '-ar', '8000', '-f', 's16le');
+      const frames = decode('-an', '-vf', 'fps=10,scale=160:96,format=gray', '-f', 'rawvideo');
+      const sound = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2).findIndex((n) => Math.abs(n) > 300);
+      const caption = frames.findIndex((n) => n > 75);
+      assert.ok(sound >= 0 && Math.abs(sound / 8000 - expected) < 0.16, 'tone starts at ' + sound / 8000);
+      assert.ok(caption >= 0 && Math.abs(caption / 153600 - expected) < 0.25, 'caption starts at ' + caption / 153600);
+    }
+    const filters = execFileSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' });
+    for (const sid of /\s+subtitles\s/.test(filters) ? [1, 2] : [1]) {
+      const later = await owner.post('play', { ...target, sid, audioDelay: 1, subDelay: 1, serverSpeed: 2 });
+      assert.equal(later.mode, 'hls');
+      await timing(later.url, 1.25);
+      const moved = await device.request('seek', { token: later.token, time: 2.25 });
+      await timing(moved.url, 0.125);
+      const earlier = await owner.post('play', { ...target, sid, audioDelay: -0.75, subDelay: -0.75 });
+      await timing(earlier.url, 0.75);
+    }
+  }
+);
+
+test('Remux preserves video, selects the right audio and seeks on the original keyframe clock',
+  { skip: !ffmpegAvailable }, async (t) => {
+    let file;
+    const server = await libraryServer(t, async (media) => {
+      file = join(media, 'Bridge.mkv');
+      fixture(
+        '-f', 'lavfi', '-i', 'testsrc2=size=864x128:rate=24:duration=15',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=15',
+        '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000:duration=15',
+        '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'libx264', '-preset', 'veryfast',
+        '-g', '240', '-sc_threshold', '0', '-force_key_frames', '0,6,11',
+        '-c:a:0', 'aac', '-disposition:a:0', 'default', '-c:a:1', 'ac3', '-disposition:a:1', '0', file
+      );
+    });
+    const device = await server.login();
+    const owner = device.as(1);
+    const { all } = await owner.get('library');
+    const { play } = await owner.get('title', { item: all[0].key });
+    const target = { type: 'movie', id: play.id, sid: 0, formats: ['mp4:h264:aac'] };
+    const start = (extra = {}) => owner.post('play', { ...target, ...extra });
+    const original = await start({ formats: ['mkv:h264:aac', ...target.formats] });
+    assert.equal(original.mode, 'direct');
+    const stream = await start();
+    assert.equal(stream.mode, 'hls');
+    assert.equal(stream.remux, 'copy');
+    assert.equal(stream.quality.res, 'original');
+    assert.equal(stream.qualities[0].asIs, false);
+    assert.equal(stream.details.Playback, 'Remux · HLS');
+    assert.equal(stream.offset, 0);
+    assert.equal(stream.aid, 1);
+    assert.equal((await owner.post('admin/status')).streams[0].converted, false);
+    async function checkMedia(url, sourceTime, frequency) {
+      const manifest = await until(async () => (await server.resource(url)).text(), (m) => m.includes('#EXT-X-ENDLIST'));
+      const segment = new URL(manifest.match(/^\d+\.ts$/m)[0], 'http://localhost' + url).pathname;
+      // A decoder seeking only one frame can close stdin before the full TS
+      // segment is written. Read a temporary file just like a media player.
+      const sample = join(server.data, 'sample.ts');
+      await writeFile(sample, Buffer.from(await (await server.resource(segment)).arrayBuffer()));
+      const hash = ['-an', '-frames:v', '1', '-f', 'hash', '-hash', 'sha256', 'pipe:1'];
+      const decode = (...args) => fixture('-i', sample, ...args);
+      assert.deepEqual(decode(...hash), fixture('-ss', String(sourceTime), '-i', file, ...hash));
+      const pcm = decode('-vn', '-t', '1', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1');
+      const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
+      const cycles = samples.filter((v, i) => v > 0 && samples[i - 1] <= 0).length;
+      assert.ok(Math.abs(cycles - frequency) < 30, 'unexpected audio tone: ' + cycles + ' Hz');
+      assert.match(execFileSync('ffprobe', [
+        '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', sample,
+      ], { timeout: 15000, encoding: 'utf8' }), /aac/);
+      return manifest;
+    }
+    const manifest = await checkMedia(stream.url, 0, 440);
+    assert.match(manifest, /#EXTINF:6\.0+,/);
+    assert.match(manifest, /#EXTINF:5\.0+,/);
+    const moved = await device.request('seek', { token: stream.token, time: 13.25 });
+    assert.ok(Math.abs(moved.offset - 11) < 0.1, 'actual keyframe at ' + moved.offset);
+    assert.equal((await server.resource(stream.url)).status, 404);
+    await checkMedia(moved.url, 11, 440);
+    const alternate = await start({ aid: 2, start: 7.375 });
+    assert.equal(alternate.remux, 'audio');
+    assert.equal(alternate.aid, 2);
+    assert.equal(alternate.start, 7.375);
+    assert.ok(Math.abs(alternate.offset - 6) < 0.1, 'actual keyframe at ' + alternate.offset);
+    assert.equal((await owner.post('admin/status')).streams[0].method, 'Audio conversion · HLS');
+    await checkMedia(alternate.url, 6, 880);
+    for (const extra of [
+      { native: true, forceConversion: true }, { noBFrames: true }, { audioDelay: 1 }, { serverSpeed: 1.5 },
+      { quality: { res: '480', level: 'low' } },
+    ]) {
+      const converted = await start({ ...extra, start: 12.5 });
+      assert.equal(converted.mode, 'hls');
+      assert.equal(converted.native, undefined);
+      assert.equal(converted.remux, undefined);
+      assert.equal(converted.offset, 12.5);
+    }
+    // The scan cache may outlive ffprobe. A failed timestamp check must
+    // switch to conversion once and keep using it on subsequent seeks.
+    if (process.platform !== 'win32') {
+      const path = process.env.PATH;
+      const ffmpeg = path.split(delimiter).map((dir) => join(dir, 'ffmpeg')).find(existsSync);
+      const bin = join(server.data, 'bin');
+      await mkdir(bin);
+      await symlink(ffmpeg, join(bin, 'ffmpeg'));
+      let fallback;
+      try {
+        process.env.PATH = bin;
+        fallback = await start({ start: 12.5 });
+      } finally {
+        process.env.PATH = path;
+      }
+      assert.equal(fallback.remux, undefined);
+      assert.equal(fallback.details.Reason, 'Remux unavailable');
+      assert.equal((await device.request('seek', { token: fallback.token, time: 13 })).offset, 13);
+    }
+  }
+);
+
+test('Native playback keeps originals and their text sidecars scoped to the authorized title and stream', async (t) => {
+  const srt = '1\n00:00:03,000 --> 00:00:06,000\nFirst caption\n';
+  const server = await libraryServer(t, async (media) => {
+    await writeFile(join(media, 'Aurora.mkv'), 'unconverted video');
+    await writeFile(join(media, 'Aurora.en.srt'), srt);
+    await writeFile(join(media, 'Aurora.ja.sub'), Buffer.from([0, 255]));
+    await writeFile(join(media, 'Aurora.fr.ass'), Buffer.from([0, 255]));
+    await writeFile(join(media, 'Other.en.srt'), 'private');
+  }, { profiles: [{ name: 'Owner' }, { name: 'Restricted', folders: ['Kids'] }] });
+  const device = await server.login();
+  const owner = device.as(1);
+  const { all } = await owner.get('library');
+  const { play } = await owner.get('title', { item: all[0].key });
+  const target = { id: play.id, type: 'movie', native: true, formats: [] };
+  await device.as(2).post('play', target, 404);
+  const stream = await owner.post('play', target);
+  assert.equal(stream.native, true);
+  assert.equal(stream.mode, 'direct');
+  assert.equal(stream.quality.res, 'original');
+  assert.equal((await (await server.resource(stream.url)).text()), 'unconverted video');
+  assert.ok(!JSON.stringify(stream).includes(server.media));
+  const caption = stream.subTracks.find((s) => s.lang === 'en');
+  assert.equal(caption.url, '/stream/' + stream.token + '/sub-' + caption.id + '.srt');
+  assert.equal((await (await server.resource(caption.url)).text()), srt);
+  const bytes = await server.resource(caption.url, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(bytes.status, 206);
+  assert.equal(await bytes.text(), srt.slice(0, 4));
+  assert.equal(stream.subTracks.find((s) => s.lang === 'ja').url, undefined);
+  assert.equal((await server.resource(stream.subTracks.find((s) => s.lang === 'fr').url)).status, 404);
+  assert.equal((await server.resource('/stream/' + stream.token + '/sub-99.srt')).status, 404);
+  await owner.post('progress', { ...target, token: stream.token, duration: 200, time: 52 });
+  const next = await owner.post('play', { ...target, sid: caption.id, subDelay: 42 });
+  assert.equal(next.start, 52);
+  assert.equal(next.subDelay, 10);
+  assert.equal(next.sid, caption.id);
+  assert.equal((await server.resource(caption.url)).status, 404);
+  const url = next.subTracks.find((s) => s.selected).url;
+  await writeFile(join(server.media, 'Aurora.en.srt'), 'replaced');
+  assert.equal((await server.resource(url)).status, 404);
+  await device.request('stop', { token: next.token });
+  assert.equal((await server.resource(next.url)).status, 404);
+});
 
 test(
   'Real tracks, chapters, previews, HLS, offline copies, history and optimized versions use the same title',
@@ -480,15 +1061,27 @@ test(
     assert.equal(hits.results[0].fileId, 45);
     await owner.post('play/subtitles/select', { token, fileId: 46 }, 409);
     const { subtitleId } = await owner.post('play/subtitles/select', { token, fileId: 45 });
+    const original = await owner.post('play', { ...target, native: true, aid: 2, subtitleId, audioDelay: -42 });
+    assert.equal(original.native, true);
+    assert.equal(original.mode, 'direct');
+    assert.equal(original.aid, 2);
+    assert.equal(original.audioDelay, -10);
+    assert.equal(original.sid, 2);
+    const downloaded = original.subTracks.find((s) => s.selected).url;
+    assert.equal(await (await server.resource(downloaded)).text(), srt);
     const converted = await owner.post('play', {
       ...target,
       start: 2,
-      prevToken: token,
+      prevToken: original.token,
       aid: 2,
       ...(canRender && { subtitleId }),
       serverSpeed: 1.5,
     });
     assert.equal((await server.resource(stream.url)).status, 404);
+    assert.equal((await server.resource(downloaded)).status, 404);
+    assert.equal(converted.native, undefined);
+    assert.equal(converted.audioDelay, 0);
+    assert.equal(converted.subTracks.some((s) => s.url), false);
     assert.equal(converted.mode, 'hls');
     assert.equal(converted.offset, 2);
     assert.equal(converted.renderedSpeed, 1.5);

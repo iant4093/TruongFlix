@@ -1,6 +1,7 @@
 import { dirname, extname, join } from 'node:path';
-import { stat, mkdir, rename } from 'node:fs/promises';
+import { stat, lstat, mkdir, rename, readFile } from 'node:fs/promises';
 import { parseFormats, previewTime } from '../src/lib/clientVideo.ts';
+import { validateMarkers } from '../src/lib/markerEdits.ts';
 import { estimateBytes } from '../src/lib/quality.ts';
 import { playbackSpeeds, checkChanges } from '../src/lib/profileSync.ts';
 import { languageName, normalizeLang, SUBTITLE_LANGUAGES } from '../src/lib/subtitleLanguages.ts';
@@ -9,23 +10,30 @@ import {
   planStream,
   qualityChoices,
   qualityOptions,
+  remuxMode,
   resolveQuality,
   videoFormat,
 } from '../src/lib/streamPlan.ts';
 import { playbackDetails } from '../src/services/mediainfo.ts';
 import { createSubtitles } from './subtitles.mjs';
 import { digest, random, requireValue, checked } from './state.mjs';
-import { currentFile, runFile, probe } from './indexer.mjs';
+import { currentFile, fingerprint, runFile, probe } from './indexer.mjs';
 import { encode, stopEncoder, demand, toneMap } from './encoder.mjs';
 import { target, watchDetails } from './library.mjs';
 
 const hour = 3600000;
+const delay = (value) => (Number.isFinite(value) ? Math.min(10, Math.max(-10, value)) : 0);
 const mediaVersion = (f) => digest([f.id, f.relative, f.fingerprint].join('\0'));
 const sourceVersion = (f) => digest(f.fingerprint);
 const formatOf = (f, row) =>
   videoFormat(f.full, f.info?.info) ?? (!row.media_info && /\.(mp4|m4v)$/i.test(f.full) ? 'mp4:h264:aac' : null);
 const mimeFor = (f) =>
   /\.mkv$/i.test(f.full) ? 'video/x-matroska' : /\.webm$/i.test(f.full) ? 'video/webm' : 'video/mp4';
+function playMethod(s) {
+  const remux = s.conversion?.plan.remux;
+  if (remux) return remux === 'copy' ? 'Remux · HLS' : 'Audio conversion · HLS';
+  return s.encoder ? 'Converted · HLS' : 'Direct play';
+}
 const trackLabel = (t) => (t.lang && t.lang !== 'und' ? languageName(t.lang) : t.title || 'Track ' + t.id);
 const languages = (tracks, selected) =>
   tracks.map((t) => ({
@@ -70,7 +78,37 @@ export function createPlayback({ store, storage, work, index, state, activity, a
     if (!s) return;
     streams.delete(token);
     s.cancelled = true;
+    for (const response of s.responses ?? []) if (!response.writableEnded) response.destroy();
     if (s.encoder) stopEncoder(s.encoder);
+  }
+  // Dashboard IDs are independent of the bearer tokens that open media files.
+  function activeStreams() {
+    const result = [];
+    for (const s of streams.values()) {
+      if (!s.publicId || !available(s)) continue;
+      const download = s.kind === 'download';
+      const ready = download && (!s.encoder || s.encoder.status === 'ready');
+      const position = download ? s.encoder?.encoded : s.position;
+      const progress = ready ? 1 : s.duration > 0 ? Math.min(1, Math.max(0, (position || 0) / s.duration)) : 0;
+      result.push({
+        id: s.publicId,
+        profile: s.p.name,
+        device: s.user.device,
+        title: s.title,
+        kind: s.kind,
+        converted: !!s.encoder && s.conversion?.plan.remux !== 'copy',
+        progress,
+        method: download ? (s.encoder ? 'Converted MP4' : 'Original file') : playMethod(s),
+        reason: s.reason,
+      });
+    }
+    return result;
+  }
+  function stopStream(id) {
+    const session = [...streams.values()].find((s) => s.publicId && s.publicId === id);
+    requireValue(session, 404, 'Stream ended.');
+    stop(session.token);
+    return { ok: true };
   }
   function revoke({ user, profile }) {
     for (const [k, s] of streams) if (s.user === user || s.p.id === profile) stop(k);
@@ -108,12 +146,27 @@ export function createPlayback({ store, storage, work, index, state, activity, a
     return s;
   }
 
-  /** Tokens confer access only to one file or its own generated segments. */
-  async function resource(token, name, revision) {
+  /** A native player may also fetch this title's text tracks using its stream token. */
+  async function sidecars(s, subs, tracks) {
+    s.sidecars = new Map();
+    for (const [i, sub] of subs.entries()) {
+      if (!sub.file || !/\.(srt|vtt|ass|ssa)$/i.test(sub.file)) continue;
+      const info = await lstat(sub.file).catch(() => null);
+      if (!info?.isFile() || !info.size || info.size > 8 * 1024 * 1024) continue;
+      const name = 'sub-' + sub.id + extname(sub.file).toLowerCase();
+      s.sidecars.set(name, { file: sub.file, fingerprint: fingerprint(info) });
+      tracks[i].url = '/stream/' + s.token + '/' + name;
+    }
+  }
+
+  /** Tokens confer access only to a title or its own generated segments. */
+  async function resource(token, name, revision, response) {
     const s = streams.get(token);
     requireValue(available(s) && s.kind !== 'offline' && s.revision === revision, 404);
     const encoder = s.encoder;
     s.expires = Date.now() + hour;
+    s.responses.add(response);
+    response.once('close', () => s.responses.delete(response));
     if (name === 'file') {
       if (encoder) {
         requireValue(s.kind === 'download' && encoder.status === 'ready', 404);
@@ -121,6 +174,13 @@ export function createPlayback({ store, storage, work, index, state, activity, a
       }
       requireValue(await currentFile(s.source.full, s.source.fingerprint), 404);
       return s.source.full;
+    }
+    if (name.startsWith('sub-')) {
+      const track = s.sidecars?.get(name);
+      requireValue(track && (await currentFile(track.file, track.fingerprint)), 404);
+      const content = await readFile(track.file);
+      requireValue(available(s) && !content.includes(0), 404);
+      return content;
     }
     requireValue(encoder?.dir && s.kind === 'play' && /^(index\.m3u8|\d+\.ts)$/.test(name), 404);
     if (name.endsWith('.ts')) demand(encoder, Number.parseInt(name, 10));
@@ -243,6 +303,20 @@ export function createPlayback({ store, storage, work, index, state, activity, a
     return source;
   }
 
+  async function markers({ body, p, authorize, library }) {
+    store.assertGeneration(body.generation);
+    const f = library().file(body.id, body.type);
+    const source = await sourceFor(f, p);
+    const segments = validateMarkers(body.segments, source.info?.duration);
+    requireValue(segments, 400, 'Use non-overlapping markers within the video duration.');
+    authorize();
+    const current = index.get(f.id);
+    requireValue(current?.fingerprint === f.fingerprint && index.allowed(current, p), 409, 'The video changed.');
+    // An empty list explicitly suppresses detected chapters and audio matches.
+    store.put('markers', 0, f.id, { fingerprint: f.fingerprint, segments });
+    return { segments };
+  }
+
   function tracksFor(f, source, prefs, input, download) {
     const info = source.info?.info;
     const audio = info?.audio ?? [];
@@ -281,6 +355,31 @@ export function createPlayback({ store, storage, work, index, state, activity, a
       if (kind === 'download' && s.held) continue;
       stop(key);
     }
+  }
+
+  // If stream copy cannot produce a usable playlist or timestamp, retry once
+  // with ordinary conversion. Future seeks stay on the working path.
+  async function launch(s, start, assertCurrent) {
+    let encoder;
+    const check = () => {
+      assertCurrent();
+      requireValue(s.encoder === encoder, 409, 'Playback changed.');
+    };
+    const run = async () => {
+      encoder = s.encoder = { source: s.source };
+      await encode(encoder, work, { ...s.conversion, start }, check);
+      check();
+    };
+    try {
+      await run();
+    } catch (error) {
+      check();
+      if (!s.conversion.plan.remux || error.status !== 503) throw error;
+      delete s.conversion.plan.remux;
+      s.reason = 'Remux unavailable';
+      await run();
+    }
+    s.offset = encoder.offset ?? start;
   }
 
   async function prepare(ctx, kind) {
@@ -323,36 +422,57 @@ export function createPlayback({ store, storage, work, index, state, activity, a
       );
       const row = rowFor(source);
       const formats = parseFormats(input.formats);
-      const rate = download
+      const native = !download && body.native === true && source === f && !f.partial && !body.forceConversion;
+      const audioDelay = !download && chosenAudio ? delay(body.audioDelay) : 0;
+      const subDelay = !download && chosenSub ? delay(body.subDelay) : 0;
+      const rate = download || native
         ? 1
         : body.serverSpeed === 'profile'
           ? (prefs.speed ?? 1)
           : playbackSpeeds.includes(body.serverSpeed)
             ? body.serverSpeed
             : 1;
-      const force = rate !== 1 || !!input.forceConversion;
+      const force = rate !== 1 || !!audioDelay || !!subDelay || !!input.forceConversion;
       const choices = qualityChoices(row, force || !!chosenSub || chosenAudio !== def, formats);
+      const remux = !choices.asIs && !native && !download && !source.extra && !f.partial &&
+        !body.noBFrames && !force && !chosenSub ? remuxMode(row, formats, chosenAudio?.id) : undefined;
+      if (remux) choices.default = { res: 'original', level: 'high' };
       // Existing direct-only configurations may lack ffprobe. Preserve the original
       // MP4/WebM attempt with the client's normal conversion retry on decoder error.
       const fallback = !row.media_info && !force && !chosenSub && /\.(mp4|m4v|webm)$/i.test(source.full);
-      if (fallback) {
+      if (fallback || native) {
         choices.asIs = true;
         choices.default = { res: 'original', level: 'high' };
       }
       const qualities = qualityOptions(row, choices);
       if (kind === 'qualities') return { options: qualities, default: choices.default };
-      const quality = resolveQuality(body.quality ?? (download ? prefs.downloadQuality : prefs.playQuality), choices);
+      const quality = native
+        ? choices.default
+        : resolveQuality(body.quality ?? (download ? prefs.downloadQuality : prefs.playQuality), choices);
       const aid = chosenAudio?.id ?? null,
         sid = chosenSub?.id ?? 0;
       const plan =
-        fallback && quality.res === 'original'
+        native || (fallback && quality.res === 'original')
           ? { format: 'direct' }
           : download
             ? planDownload(row, quality, formats, { sid: sid || null, path: chosenSub?.file ?? null, style: [] })
                 .options
             : planStream(row, 'browser', { quality, formats, forceConvert: force, aid, defaultAid: def?.id, sid });
       if (body.noBFrames === true) plan.no_b_frames = true;
+      if (plan.format === 'hls' && quality.res === 'original' && remux) plan.remux = remux;
       const direct = plan.format === 'direct';
+      let reason;
+      if (!direct) {
+        if (plan.remux === 'copy') reason = 'Original video and audio';
+        else if (plan.remux === 'audio') reason = 'Original video, AAC audio';
+        else if (audioDelay || subDelay) reason = 'Playback timing';
+        else if (rate !== 1) reason = 'Playback speed';
+        else if (chosenSub) reason = 'Rendered subtitles';
+        else if (def !== chosenAudio) reason = 'Alternate audio';
+        else if (plan.tone_map) reason = 'HDR conversion';
+        else if (force) reason = 'Device requested conversion';
+        else reason = choices.asIs ? 'Selected quality' : 'Unsupported source format';
+      }
       const duration = source.info?.duration || f.duration;
       const raw = body.start ?? (source.extra ? 0 : target(f).resume);
       const start = download
@@ -368,6 +488,11 @@ export function createPlayback({ store, storage, work, index, state, activity, a
       const now = Date.now();
       const s = {
         token,
+        publicId: random().slice(0, 32),
+        responses: new Set(),
+        title: source.extra ? source.label : t.item.title,
+        position: start,
+        reason,
         user,
         p,
         kind,
@@ -388,21 +513,23 @@ export function createPlayback({ store, storage, work, index, state, activity, a
         requireValue(streams.get(token) === s, 409, 'Playback changed.');
       };
       if (!direct) {
-        s.conversion = { plan, audio: chosenAudio, sub: chosenSub, style, speed: rate, start };
-        s.encoder = { source };
-        await encode(s.encoder, work, s.conversion, checkStream);
+        s.conversion = {
+          plan, audio: chosenAudio, sub: chosenSub, style, speed: rate, start, audioDelay, subDelay, duration,
+        };
+        await launch(s, start, checkStream);
       }
       checkStream();
       s.lastProgress = Date.now();
+      const edited = !source.extra && store.read('markers', 0, f.id);
       const media = {
         token,
         mediaVersion: mediaVersion(f),
-        title: source.extra ? source.label : t.item.title,
+        title: s.title,
         subtitle: f.type === 'episode' && !source.extra ? f.label : null,
         duration,
         quality,
         chapters: source.info?.info?.chapters ?? [],
-        segments: source.info?.segments ?? [],
+        segments: edited?.fingerprint === f.fingerprint ? edited.segments : (source.info?.segments ?? []),
         stinger: t.item.stinger ?? null,
       };
       if (download)
@@ -416,24 +543,17 @@ export function createPlayback({ store, storage, work, index, state, activity, a
           mime: direct ? mimeFor(f) : 'video/mp4',
           estimate: direct ? f.bytes : duration > 0 ? estimateBytes(plan.bitrate ?? 0, duration) : null,
         };
-      const reason =
-        rate !== 1
-          ? 'Playback speed'
-          : chosenSub
-            ? 'Rendered subtitles'
-            : def !== chosenAudio
-              ? 'Alternate audio'
-              : plan.tone_map
-                ? 'HDR conversion'
-                : force
-                  ? 'Device requested conversion'
-                  : !choices.asIs
-                    ? 'Unsupported source format'
-                    : 'Selected quality';
       const audioTracks = languages(audio, chosenAudio),
         subTracks = languages(subs, chosenSub);
+      if (native) {
+        await sidecars(s, subs, subTracks);
+        checkStream();
+      }
       return {
         ...media,
+        ...(native && { native: true }),
+        audioDelay,
+        subDelay,
         previews: !s.extra && duration > 0,
         ...(!s.extra && subtitles.available(p, f) && { subtitleLanguages: SUBTITLE_LANGUAGES, subtitleLanguage: 'en' }),
         container: direct ? formatOf(source, row)?.split(':')[0] : undefined,
@@ -444,8 +564,9 @@ export function createPlayback({ store, storage, work, index, state, activity, a
         askAfter: options.askAfter ?? 3,
         url: '/stream/' + token + '/' + (direct ? 'file' : 'index.m3u8'),
         mode: direct ? 'direct' : 'hls',
+        remux: plan.remux,
         start,
-        offset: direct ? 0 : start,
+        offset: s.offset,
         growing: !direct,
         aid,
         sid,
@@ -456,7 +577,7 @@ export function createPlayback({ store, storage, work, index, state, activity, a
         next,
         keepEpisodes: !!(f.type === 'episode' && f.expires && imports.enabled && imports.allowed(p, 'tv')),
         details: {
-          ...playbackDetails(row, direct ? 'Direct play' : 'Converted · HLS', direct ? '' : reason),
+          ...playbackDetails(row, playMethod(s), s.reason),
           'Selected audio': audioTracks.find((a) => a.selected)?.label ?? 'Default',
           'Selected subtitles': subTracks.find((a) => a.selected)?.label ?? 'Off',
         },
@@ -480,16 +601,15 @@ export function createPlayback({ store, storage, work, index, state, activity, a
     requireValue(available(s), 409, 'Playback changed.');
     requireValue(slots(s) < 3, 429, 'All conversion slots are busy.');
     stopEncoder(s.encoder);
-    const encoder = (s.encoder = { source: s.source });
-    s.revision = random();
-    const check = () => requireValue(available(s) && s.encoder === encoder, 409, 'Playback changed.');
+    const revision = (s.revision = random());
+    const check = () => requireValue(available(s) && s.revision === revision, 409, 'Playback changed.');
     try {
-      await encode(encoder, work, { ...s.conversion, start }, check);
+      await launch(s, start, check);
       check();
-      s.offset = start;
-      return { url: '/stream/' + s.token + '/' + s.revision + '/index.m3u8', offset: start };
+      s.position = start;
+      return { url: '/stream/' + s.token + '/' + s.revision + '/index.m3u8', offset: s.offset };
     } catch (e) {
-      if (s.encoder === encoder) stop(s.token);
+      if (s.revision === revision) stop(s.token);
       throw e;
     }
   }
@@ -574,6 +694,8 @@ export function createPlayback({ store, storage, work, index, state, activity, a
       requireValue(s.f.id === body.id && s.f.type === body.type, 403, 'Playback changed.');
       if (renew) s.watched = Math.max(0, (Number(body.totalWatched) || 0) - (Number(body.watched) || 0));
       activity.record(p, s, body);
+      s.position = body.time;
+      s.duration ||= body.duration;
       const blocked = activity.blocked(p);
       if (blocked) revoke({ profile: p.id });
       return { ok: true, blocked, ...(renew && { token: s.token }) };
@@ -608,5 +730,5 @@ export function createPlayback({ store, storage, work, index, state, activity, a
     }
     requireValue(false, 404, 'Unknown playback action.');
   }
-  return { route, sessionAction, resource, revoke, sweep, close, companions };
+  return { route, sessionAction, resource, revoke, sweep, close, companions, activeStreams, stopStream, markers };
 }

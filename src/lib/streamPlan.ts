@@ -7,8 +7,12 @@ import { estimateBytes, QUALITY_LEVELS, resLabel, BITRATES, DEFAULT_CONVERTED, P
 export type StreamClient = 'browser' | 'chromecast' | 'dlna' | 'dlna-compat';
 
 export interface StreamOptions {
+  /** Preserve the H.264 bitstream and optionally convert just the audio to AAC. */
+  remux?: 'copy' | 'audio';
   /** Compatibility for TV decoders that stall on reordered frames. */
   no_b_frames?: boolean;
+  audio_delay?: number;
+  sub_delay?: number;
   /** Start segment zero at this timestamp on players without frame-accurate seeking. */
   hls_origin?: number;
   /** Retimed HLS only for clients with no local playback rate control. */
@@ -25,6 +29,7 @@ export interface StreamOptions {
   aid: number | null;
   sid: number | null;
   subtitle_file?: string;
+  native_subs?: Record<string, string>;
   sub_style: [string, string][];
   /** Video bitrate in kbit/s (omitted or 0: the encoder's default quality). */
   bitrate?: number;
@@ -96,6 +101,18 @@ export function videoFormat(path: string, info: MediaInfo | null): string | null
 function webCompatible(row: MovieRow | EpisodeRow, info: MediaInfo | null, formats?: string[]): boolean {
   if (!info || !Array.isArray(info.audio) || colorOptions(row, info).tone_map || info.dv_profile) return false;
   return playableFormat(videoFormat(row.file_path, info), formats);
+}
+
+/** HLS with the original SDR H.264 video. Track IDs are one-based in both media servers. */
+export function remuxMode(row: MovieRow | EpisodeRow, formats?: string[], aid?: number | null, force = false) {
+  if (force || !formats?.includes('mp4:h264:aac') || !['mkv', 'mp4', 'm4v'].includes(ext(row.file_path))) return;
+  const info = parseMediaInfo(row.media_info);
+  if (!info || info.error || info.tail_ok === false || info.video_codec !== 'h264' || !Array.isArray(info.audio) ||
+      info.dv_profile || colorOptions(row, info).tone_map || /high\s*(10|4:)|intra|predictive/i.test(info.video_profile ?? '')) return;
+  const normal = info.audio.find(t => t.default) ?? info.audio[0];
+  const track = aid == null ? normal : info.audio[aid - 1];
+  if ((aid != null && !track) || (track === normal && webCompatible(row, info, formats))) return;
+  return !track || (track.codec === 'aac' && (track.channels ?? 2) <= 2) ? 'copy' as const : 'audio' as const;
 }
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);

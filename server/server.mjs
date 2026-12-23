@@ -6,6 +6,8 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createStore, createActivity, profileState, requireValue, random } from './state.mjs';
 import { createProfiles } from './profiles.mjs';
+import { startDiscovery } from './discovery.mjs';
+import { createAdmin } from './admin.mjs';
 import { createMetadata, publicError } from './metadata.mjs';
 import { createIndex, currentFile } from './indexer.mjs';
 import { libraryFor } from './library.mjs';
@@ -16,6 +18,7 @@ import { createIntros } from './intros.mjs';
 import { openSource, createImports } from './source.mjs';
 import { createCatalog } from './catalog.mjs';
 import { ApiError } from '../src/lib/apiError.ts';
+import { createPlayers } from '../src/lib/players.ts';
 import { WatchParties, partyRoutes } from '../src/lib/watchParties.ts';
 import { tvMenu, stringParams } from '../src/lib/tv/index.ts';
 
@@ -42,21 +45,24 @@ const formats = {
   '.webm': 'video/webm',
   '.ts': 'video/mp2t',
   '.m3u8': 'application/vnd.apple.mpegurl',
+  '.srt': 'application/x-subrip',
+  '.vtt': 'text/vtt',
+  '.ass': 'text/plain',
+  '.ssa': 'text/plain',
 };
 function send(res, value, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(value));
 }
-async function file(req, res, path) {
+async function file(req, res, path, content) {
   // Each converted playlist already begins at the requested timestamp. While
   // FFmpeg is appending segments, players can otherwise jump to the live edge.
-  const playlist =
-    extname(path) === '.m3u8'
-      ? Buffer.from(
-          (await readFile(path, 'utf8')).replace('#EXTM3U', '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES')
-        )
-      : null;
-  const size = playlist?.length ?? (await stat(path)).size;
+  if (extname(path) === '.m3u8')
+    content = Buffer.from(
+      (await readFile(path, 'utf8')).replace('#EXTM3U', '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES')
+    );
+  const size = content?.length ?? (await stat(path)).size;
+  if (res.destroyed) return;
   const range = req.headers.range;
   let start = 0,
     end = size - 1;
@@ -79,7 +85,7 @@ async function file(req, res, path) {
     'Content-Type': formats[extname(path).toLowerCase()] ?? 'application/octet-stream',
   });
   if (req.method === 'HEAD' || !size) return res.end();
-  if (playlist) return res.end(playlist.subarray(start, end + 1));
+  if (content) return res.end(content.subarray(start, end + 1));
   const reader = createReadStream(path, { start, end });
   res.on('close', () => reader.destroy());
   reader.on('error', () => res.destroy()).pipe(res);
@@ -169,15 +175,33 @@ export async function startServer(options) {
   const stop = new AbortController();
   const signal = stop.signal;
   const store = createStore(db);
+  // A public identifier survives name, address and access-code changes. Never
+  // expose a device token, the signing key or the library generation here.
+  const id = store.transaction(() => {
+    const saved = store.read('serverId');
+    if (typeof saved === 'string' && /^[0-9a-f]{32}$/.test(saved)) return saved;
+    return store.put('serverId', 0, '', random().slice(0, 32));
+  });
+  const name = Array.from((options.name ?? '').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim())
+    .slice(0, 64)
+    .join('')
+    .trim() || 'TruongFlix Server';
+  const info = { type: 'truongflix', version: 1, id, name, port };
   const state = profileState(store);
   const activity = createActivity(store);
+  const players = createPlayers();
   const auth = createProfiles(store, profiles, code, (change) => {
     imports.revoke(change);
     playback.revoke(change);
     music.revoke(change);
     catalog.revoke(change);
-    if (change.user) party.endPartySession(change.user.session);
-    else party.revokePartyProfile(change.profile);
+    if (change.user) {
+      party.endPartySession(change.user.session);
+      players.drop(change.user.session);
+    } else {
+      party.revokePartyProfile(change.profile);
+      players.dropProfile(change.profile);
+    }
   });
   const metadata = createMetadata(store, options, signal, () => shelves.changed());
   const intros = createIntros(store, signal, options.detectIntros !== false);
@@ -199,6 +223,7 @@ export async function startServer(options) {
   };
   const imports = (shared.imports = createImports(shared));
   const playback = createPlayback(shared);
+  const admin = createAdmin({ index, auth, playback, scan });
   const music = createMusic(shared);
   const catalog = createCatalog(shared);
   const rooms = new WatchParties({
@@ -264,6 +289,7 @@ export async function startServer(options) {
     auth.rateLimit(user, 'all', 1800, 60000);
     if (path === '/profiles') return auth.list(metadata.enabled);
     if (path === '/unlock') return auth.unlock(user, body);
+    if (path === '/pair/inspect' || path === '/pair/approve') return auth.pairApproval(user, body, path === '/pair/approve');
     if (path.startsWith('/profiles/')) return auth.manage(user, path, method, input, scan);
     if (sessionOnly.has(path)) return playback.sessionAction(path, { user, query, body });
     let p;
@@ -275,17 +301,23 @@ export async function startServer(options) {
     if (path.startsWith('/together/')) {
       const result = await party.togetherRoute(user, method, path, query, body, authorize);
       requireValue(result !== undefined, 404);
+      if (path === '/together/create' || path === '/together/join') players.drop(user.session);
       return result;
     }
     p = authorize();
+    if (path.startsWith('/players/')) {
+      const busy = path === '/players/sync' && rooms.current('b:' + user.session);
+      return players.route(user.session, user.device, p.id, path, busy ? { receive: false } : body);
+    }
     if (path === '/profile/access') return { maturity: p.maturity, offlineAllowed: auth.offlineAllowed(p) };
-    if (path === '/remote/state') return { active: false, pc: 'TruongFlix Server' };
+    if (path === '/remote/state') return { active: false, pc: info.name };
     let snapshot;
     const library = (reload = false) => {
       if (reload || !snapshot) snapshot = libraryFor(store, index, metadata, p);
       return snapshot;
     };
     const ctx = { user, p, method, query, body, authorize, library, playback, music, catalog };
+    if (path.startsWith('/admin/')) return admin.route(path, ctx);
     if (path === '/sync') return state.sync(ctx);
     if (path === '/tv') {
       const access = { profile: p.id, key: input.key };
@@ -339,8 +371,12 @@ export async function startServer(options) {
         path === '/offline-worker.js'
       )
         return file(req, res, join(dist, path));
-      const mediaUrl = /^\/stream\/([a-f0-9]+)\/(?:([a-f0-9]+)\/)?(file|index\.m3u8|\d+\.ts)$/.exec(path);
-      if (mediaUrl) return file(req, res, await playback.resource(mediaUrl[1], mediaUrl[3], mediaUrl[2]));
+      const mediaUrl =
+        /^\/stream\/([a-f0-9]+)\/(?:([a-f0-9]+)\/)?(file|index\.m3u8|\d+\.ts|sub-\d+\.(?:srt|vtt|ass|ssa))$/.exec(path);
+      if (mediaUrl) {
+        const resource = await playback.resource(mediaUrl[1], mediaUrl[3], mediaUrl[2], res);
+        return Buffer.isBuffer(resource) ? file(req, res, mediaUrl[3], resource) : file(req, res, resource);
+      }
       if (path.startsWith('/art/')) {
         const source = index.images.get(path.slice(5));
         requireValue(source && (await currentFile(source)), 404);
@@ -352,9 +388,15 @@ export async function startServer(options) {
     }
     requireValue(!req.headers.origin || new URL(req.headers.origin).host === req.headers.host, 403);
     requireValue(req.method === 'GET' || req.method === 'POST', 405);
+    if (path === '/api/server/info') {
+      requireValue(req.method === 'GET', 405);
+      return send(res, info);
+    }
     const body = await bodyOf(req);
     if (path === '/api/login' && req.method === 'POST')
       return send(res, auth.login(req.socket.remoteAddress, body, req.headers['user-agent']));
+    if (req.method === 'POST' && ['/api/pair/start', '/api/pair/status', '/api/pair/cancel'].includes(path))
+      return send(res, auth.pairDevice(path, req.socket.remoteAddress, body, req.headers['user-agent']));
     const token = req.headers['x-tf-token'];
     const user = auth.session(token);
     if (path === '/api/logout' && req.method === 'POST') {
@@ -376,6 +418,7 @@ export async function startServer(options) {
     })
   );
   server.on('close', shutdown);
+  server.on('connection', admin.connected);
   try {
     await mkdir(work);
     await cleanTemporaryFiles();
@@ -399,6 +442,8 @@ export async function startServer(options) {
         scanMinutes * 60000
       );
     await new Promise((yes, no) => server.once('error', no).listen(port, host, yes));
+    info.port = server.address().port;
+    if (options.discovery !== false) await startDiscovery(server.address().address, info, signal);
     return server;
   } catch (e) {
     shutdown();
@@ -409,6 +454,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const env = process.env;
   const running = await startServer({
     code: env.TF_CODE,
+    name: env.TF_NAME,
+    discovery: !['false', '0', 'off', 'no'].includes(env.TF_DISCOVERY?.trim().toLowerCase()),
     host: env.TF_HOST,
     port: Number(env.TF_PORT || 8732),
     media: env.TF_MEDIA || '/media',
