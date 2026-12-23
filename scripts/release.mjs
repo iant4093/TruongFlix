@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One-command release build:
-//   1. bundles libmpv into the app (macOS)
+//   1. bundles libmpv and builds the offline remux helper
 //   2. builds with Tauri, signing the updater archive with your private key
 //   3. writes latest.json (the manifest the in-app updater reads)
 //
@@ -40,7 +40,8 @@ if (!env.TAURI_SIGNING_PRIVATE_KEY) {
   env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= '';
 }
 
-const build = spawnSync('npx', ['tauri', 'build', ...args], { cwd: root, env, stdio: 'inherit' });
+execFileSync(process.execPath, [join(root, 'scripts', 'bundle-remux.mjs')], { stdio: 'inherit' });
+const build = spawnSync('npx', ['tauri', 'build', '--config', 'src-tauri/bin/remux.conf.json', ...args], { cwd: root, env, stdio: 'inherit' });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
 // 3. latest.json — upload it plus the .tar.gz/.zip next to it to the GitHub release v<version>.

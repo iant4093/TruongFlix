@@ -34,6 +34,8 @@ export default function WatchTogether({
   seek,
   reportSeek,
   onGuest,
+  onRoom,
+  initiallyOpen = false,
   onSwitch,
 }: {
   who: Who;
@@ -43,10 +45,12 @@ export default function WatchTogether({
   offset: number;
   seek: (absolute: number) => void;
   reportSeek?: Ref<(absolute: number) => void>;
+  initiallyOpen?: boolean;
+  onRoom?: (active: boolean) => void;
   onGuest?: (guest:boolean) => void;
   onSwitch: (t: RemotePlayable) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   useBackToClose(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
@@ -62,6 +66,7 @@ export default function WatchTogether({
     return () => document.removeEventListener('keydown', back, true);
   }, [open]);
   const [state, setState] = useState<TogetherState | null>(null);
+  useEffect(() => { onRoom?.(!!state); },[!!state,onRoom]);
   useEffect(() => { onGuest?.(!!state?.members.some(m => m.you && !m.host)); },[state,onGuest]);
   const [rooms, setRooms] = useState<TogetherRoomSummary[] | null>(null);
   const [busy, setBusy] = useState(false);

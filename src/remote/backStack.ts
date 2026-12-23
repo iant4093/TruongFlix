@@ -21,14 +21,21 @@ export function consumeBack(): boolean {
 }
 
 /** While `shown`, Back calls `close` (and closing it another way removes its history entry). */
-export function useBackToClose(shown: boolean, close: () => void) {
+export function useBackToClose(shown: boolean, close: () => void, blocked?: () => boolean) {
   const current = useRef<{ close: () => void; after?: () => void }>();
-  const latest = useRef(close);
-  latest.current = close;
+  const latest = useRef({close, blocked});
+  latest.current = {close, blocked};
   useEffect(() => {
     if (!shown) return;
     const entry: NonNullable<typeof current.current> = { close: () => {
-      latest.current();
+      // A handoff keeps the source paused until the receiving player confirms.
+      // Restore the popped entry if closing would abandon that transaction.
+      if (latest.current.blocked?.()) {
+        open.push(entry);
+        history.pushState({ tf: 'overlay' }, '');
+        return;
+      }
+      latest.current.close();
       entry.after?.();
     } };
     current.current = entry;
@@ -60,7 +67,7 @@ export function useBackToClose(shown: boolean, close: () => void) {
       entry.after = after;
       history.back();
     } else {
-      latest.current();
+      latest.current.close();
       after();
     }
   };

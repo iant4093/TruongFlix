@@ -1,4 +1,5 @@
 import { chooseLanguage, playbackSpeeds as SPEEDS } from '../lib/profileSync';
+import SkipMarkers from '../components/player/SkipMarkers';
 import { SleepOptions, useCountdown } from '../components/player/SleepOptions';
 import { useVideoSleep } from './useVideoSleep';
 import { editChoices, currentChoices, useProfileChoices } from '../lib/profileStore';
@@ -44,12 +45,15 @@ import { isPlayerShortcut, playerControlTitles } from '../components/player/shor
 import { useIntroPrompt } from '../components/player/useIntroPrompt';
 import { AUDIO_KBPS, BITRATES, QUALITY_LEVELS, levelLabel, resLabel, type Quality } from '../lib/quality';
 import { nativeTv, vegaTv, NATIVE_PAUSE } from './nativeTv';
-import { savedQuality, saveQuality } from './qualityPref';
+import { savedQuality, saveQuality, deviceQuality, setDeviceQuality } from './qualityPref';
+import PlaybackTiming, {deviceTiming, rememberTiming} from './PlaybackTiming';
 import type { OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
 import TimelinePreview from './TimelinePreview';
 import SubtitleSearch from './SubtitleSearch';
 import { browserVideoFormats } from './videoFormats';
+import { PlayOn } from './PlayerPicker';
+import { useScreenPlayer } from './playerControl';
 import WatchTogether from './WatchTogether';
 import { setVideoOwnsMediaSession } from '../music/player';
 
@@ -117,7 +121,15 @@ export default function RemotePlayer({
   onPlay,
   onRecommendation,
   offline,
+  initialConversion = false,
+  initialParty = false,
+  initialPause = false,
+  expand,
 }: {
+  initialParty?: boolean;
+  initialPause?: boolean;
+  expand?: (target:RemotePlayable)=>void;
+  initialConversion?: boolean;
   who: Who;
   target: RemotePlayable;
   onExit: () => void;
@@ -216,12 +228,15 @@ export default function RemotePlayer({
   const leaving = useRef(false);
   const choiceRef = useRef<{ aid: number | null; sid: number; subStyle: RemoteSubStyle } | null>(null);
   /** The quality this browser picked (undefined: the PC's default for each file). */
-  const qualityRef = useRef<Quality | undefined>(savedQuality());
+  const [deviceOnly, setDeviceOnly] = useState(() => !!deviceQuality(who.id));
+  const qualityRef = useRef<Quality | undefined>(deviceQuality(who.id) ?? savedQuality());
+  const timing = useRef(deviceTiming());
   const blobUrl = useRef<string | null>(null);
 
   const base = { profile: who.id, key: who.key };
   const absolute = offset + time;
   const duration = stream?.duration || 0;
+  const canEditMarkers = !offline && !target.alternate && !target.extra && who.profile.admin && who.profile.maturity==='all' && duration>0;
 
   const attached = useRef<number | null>(null);
   const detach = useCallback(() => {
@@ -248,7 +263,8 @@ export default function RemotePlayer({
     if (!mounted.current || leaving.current || attached.current !== loadSeq.current) return;
     // canPlayType reports codec families, but actual profiles, bit depths and
     // resolutions can exceed the hardware decoder. Retry once for this file.
-    if (decodeFailure && !forceConversion.current && currentSource.current?.mode === 'direct' && !offline) {
+    if (!forceConversion.current && !offline &&
+        (currentSource.current?.remux || (decodeFailure && currentSource.current?.mode === 'direct'))) {
       restart.current(true);
       return;
     }
@@ -397,6 +413,8 @@ export default function RemotePlayer({
               subStyle: opts.subStyle,
               prevToken: opts.prevToken,
               quality: qualityRef.current,
+              ...(timing.current.audioDelay && {audioDelay:timing.current.audioDelay}),
+              ...(timing.current.subDelay && {subDelay:timing.current.subDelay}),
             },
           });
           if (!mounted.current || seq !== loadSeq.current) {
@@ -577,8 +595,9 @@ export default function RemotePlayer({
     choiceRef.current = null;
     subtitleId.current = undefined;
     hidePeek();
-    qualityRef.current = savedQuality();
-    forceConversion.current = false;
+    timing.current = deviceTiming();
+    qualityRef.current = deviceQuality(who.id) ?? savedQuality();
+    forceConversion.current = initialConversion;
     setDismissedSeg(null);
     setCreditsDismissed(false);
     setCountdown(null);
@@ -590,7 +609,7 @@ export default function RemotePlayer({
     watched.current = { last: 0, total: 0, acknowledged: 0 };
     const prev = streamToken.current ?? undefined;
     streamToken.current = null;
-    void loadStream({ start: target.resume >= 0 ? target.resume : undefined, prevToken: prev });
+    void loadStream({ start: target.resume >= 0 ? target.resume : undefined, prevToken: prev, paused: initialPause });
     return () => {
       loadSeq.current++;
     };
@@ -775,7 +794,8 @@ export default function RemotePlayer({
       // past what FFmpeg has produced. Reopen at that point instead of
       // silently clamping the playhead to the edge of the current window.
       const end = el.seekable.length ? el.seekable.end(el.seekable.length - 1) : el.duration;
-      if (clamped < offset || (stream.growing && (!Number.isFinite(end) || clamped > offset + end))) {
+      const beforeCache = stream.remux && clamped < offset + el.currentTime && !bufferedAt(el.buffered, clamped - offset);
+      if (clamped < offset || beforeCache || (stream.growing && (!Number.isFinite(end) || clamped > offset + end))) {
         const paused = el.paused;
         const prevToken = streamToken.current ?? undefined;
         streamToken.current = null;
@@ -837,6 +857,7 @@ export default function RemotePlayer({
     if (!stream || !baseChoice) return;
     const aid = next.aid !== undefined ? next.aid : baseChoice.aid;
     const sid = next.sid !== undefined ? next.sid : baseChoice.sid;
+    if (sid !== baseChoice.sid) timing.current.subDelay = 0;
     const subStyle: RemoteSubStyle = { ...baseChoice.subStyle, ...next.subStyle };
     const scope = stream.trackScope;
     if (scope && next.aid !== undefined)
@@ -874,7 +895,10 @@ export default function RemotePlayer({
   const changeQuality = async (q: Quality, remember = true) => {
     if (!stream || offline) return;
     qualityRef.current = q;
-    if (remember) saveQuality(q);
+    if (remember) {
+      if (deviceOnly) setDeviceQuality(who.id,q);
+      else saveQuality(q);
+    }
     if (!loadBusy.current && stream.quality.res === q.res && (q.res === 'original' || stream.quality.level === q.level)) return;
     const choice = choiceRef.current ?? { aid: stream.aid, sid: stream.sid, subStyle: stream.subStyle };
     const cur = switchPosition();
@@ -950,6 +974,35 @@ export default function RemotePlayer({
   };
 
   const [guest,setGuest] = useState(false);
+  const [room, setRoom] = useState(false);
+  const privatePlayback = !!offline || room || !!target.alternate || !!target.extra;
+  useScreenPlayer(who.profile.players ? {
+    busy: privatePlayback,
+    ready: () => {
+      const el = video.current;
+      return !!el && !el.seeking && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+    },
+    state: () => {
+      const el = video.current;
+      if (!stream || !el || !el.readyState || el.ended || error || leaving.current) return;
+      return { type: target.type, id: target.id, title: stream.title, time: offset + el.currentTime,
+        duration: Number.isFinite(duration) ? duration : 0, paused: el.paused };
+    },
+    replace: t => {
+      if (t.type === target.type && t.id === target.id && video.current && stream && !error) {
+        if (t.resume >= 0) seekTo(t.resume);
+        void video.current.play().catch(() => {});
+      } else onPlay(t);
+    },
+    control: async cmd => {
+      const el = video.current;
+      if (!el || leaving.current) throw Error('The player is closed.');
+      if (cmd.action === 'pause') el.pause();
+      else if (cmd.action === 'resume') await el.play();
+      else if (cmd.action === 'seek' && cmd.position != null) seekTo(cmd.position);
+      else if (cmd.action === 'stop') exitRef.current();
+    },
+  } : undefined);
   const sleep = useVideoSleep(video, target.type + '-' + target.id, guest);
   const remaining = useCountdown(sleep.timer?.mode === 'minutes' ? sleep.timer.endsAt : null);
   const skipIntro = useProfileChoices(s => s.choices.skipIntro) ?? stream?.skipIntro ?? false;
@@ -1024,6 +1077,7 @@ export default function RemotePlayer({
 
   // Keyboard shortcuts (desktop / iPad keyboard).
   useEffect(() => {
+    if (expand) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented && e.key.startsWith('Arrow')) { poke(); return; }
       if (!isPlayerShortcut(e)) return;
@@ -1067,7 +1121,7 @@ export default function RemotePlayer({
       } else if ((k === 'a' || k === 'A') && !offline) {
         setPanel((p) => (p === 'tracks' ? null : 'tracks'));
         poke();
-      } else if ((k === 'c' || k === 'C') && stream?.chapters.length) {
+      } else if ((k === 'c' || k === 'C') && (stream?.chapters.length || canEditMarkers)) {
         setPanel((p) => (p === 'chapters' ? null : 'chapters'));
         poke();
       } else if (k === '>' || k === '.') {
@@ -1088,7 +1142,7 @@ export default function RemotePlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [absolute, activeSkip, ended, error, exit, fullscreen, panel, playNext, poke, seekTo, skipActive, stream?.chapters.length, stream?.next, toggle]);
+  }, [absolute, activeSkip, ended, error, exit, fullscreen, panel, playNext, poke, seekTo, skipActive, stream?.chapters.length, canEditMarkers, stream?.next, toggle]);
 
   const currentChapterIdx = useMemo(() => {
     if (!stream?.chapters.length) return -1;
@@ -1140,8 +1194,15 @@ export default function RemotePlayer({
   );
   const chromePointer = controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto';
 
+  const expandPlayer = () => {
+    if (!expand || leaving.current) return;
+    const resume = switchPosition();
+    void retire();
+    expand({...target,resume});
+  };
   return (
-    <div ref={container} data-tv-player="" onContextMenu={event => contextActions(event, target.label, [
+    <div ref={container} data-tv-player={expand ? undefined : ''} role={expand ? 'region' : undefined}
+      aria-label={expand ? 'Mini player' : undefined} onContextMenu={event => contextActions(event, target.label, [
       { label: paused ? 'Play' : 'Pause', icon: paused ? Play : Pause, onSelect: toggle },
       { label: 'Back 10 seconds', icon: Rewind, onSelect: () => seekTo(absolute - 10) },
       { label: 'Forward 10 seconds', icon: FastForward, onSelect: () => seekTo(absolute + 10) },
@@ -1150,12 +1211,14 @@ export default function RemotePlayer({
       canPip && { label: 'Picture in picture', icon: PictureInPicture2, onSelect: togglePip },
       { label: isFullscreen ? 'Exit full screen' : 'Full screen', icon: isFullscreen ? Minimize : Maximize, onSelect: fullscreen },
       copyText(target.label),
-    ])} className="nf-fade fixed inset-0 select-none bg-black text-white" onPointerMove={(event) => { if (event.pointerType === 'mouse') poke(); }}>
+    ])} className={expand
+      ? 'nf-fade fixed bottom-6 right-6 z-[116] w-[min(24rem,45vw)] select-none overflow-hidden rounded-xl bg-nf-menu text-white shadow-modal ring-1 ring-white/20'
+      : 'nf-fade fixed inset-0 select-none bg-black text-white'} onPointerMove={(event) => { if (event.pointerType === 'mouse') poke(); }}>
       <video
         ref={video}
         playsInline
         controls={false}
-        className="tf-inline-video h-full w-full"
+        className={expand ? 'tf-inline-video aspect-video w-full bg-black object-contain' : 'tf-inline-video h-full w-full'}
         onError={(e) => {
           // hls.js owns recovery for its media element. Native HLS and direct files
           // report terminal failures through the video element itself.
@@ -1245,10 +1308,22 @@ export default function RemotePlayer({
         }}
         onClick={onVideoClick}
         onDoubleClick={() => {
+          if (expand) return expandPlayer();
           if (!window.matchMedia?.('(pointer: coarse)').matches) fullscreen();
         }}
       />
 
+      {expand ? <>
+        <div className="h-1 bg-white/20"><div className="h-full bg-nf-red" style={{width:duration>0?Math.min(100,100*absolute/duration)+'%':'0%'}}/></div>
+        <div className="flex items-center gap-1 p-2">
+          <button className="nf-circle-btn size-9" aria-label={paused?'Play':'Pause'} onClick={toggle}>{paused?<Play size={17}/>:<Pause size={17}/>}</button>
+          <button className="nf-circle-btn size-9" aria-label="Back 10 seconds" onClick={()=>seekTo(absolute-10)}><Rewind size={17}/></button>
+          <span className="flex-1 truncate px-1 text-xs">{error || stream?.title || target.label}</span>
+          {stream?.next && <button className="nf-circle-btn size-9" aria-label="Next" onClick={()=>playNext()}><SkipForward size={17}/></button>}
+          <button className="nf-circle-btn size-9" aria-label="Expand" onClick={expandPlayer}><Maximize size={17}/></button>
+          <button className="nf-circle-btn size-9" aria-label="Stop" onClick={exit}><X size={17}/></button>
+        </div>
+      </> : <>
       {ripple && (
         <div
           className={`pointer-events-none absolute inset-y-0 flex w-1/3 items-center justify-center bg-white/10 text-sm font-semibold ${
@@ -1438,6 +1513,14 @@ export default function RemotePlayer({
                 </div>
               </div>
 
+              {!offline && typeof stream.audioDelay === 'number' && <PlaybackTiming key={'timing-' + stream.token}
+                active={timing.current} subtitles={stream.sid > 0}
+                apply={value => {
+                  timing.current = value;
+                  rememberTiming(value);
+                  setPanel(null);
+                  void changeTracks({});
+                }} />}
               {!offline && !menu.closing && <SubtitleSearch key={stream.token} viewer={base} stream={stream} select={activateDownloadedSubtitle} />}
               {stream.subTracks.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3 text-xs">
@@ -1476,10 +1559,21 @@ export default function RemotePlayer({
 
           {menu.shown === 'quality' && (
             <div className="space-y-1">
+              <button type="button" role="switch" aria-checked={deviceOnly}
+                className="flex w-full items-center justify-between gap-3 rounded px-3 py-2 text-sm hover:bg-white/10"
+                onClick={() => {
+                  const on = !deviceOnly;
+                  setDeviceOnly(on);
+                  setDeviceQuality(who.id, on ? stream.quality : undefined);
+                  if (!on) void changeQuality(savedQuality() ?? { res:'original',level:'high' }, false);
+                }}>
+                <span>Quality for this device only</span><span className="text-nf-secondary">{deviceOnly ? 'On' : 'Off'}</span>
+              </button>
               {stream.qualities.map((o) => {
                 const active = stream.quality.res === o.res;
                 const detail =
-                  o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : 'Converted on the server at full resolution') : null;
+                  o.res === 'original' ? (o.asIs ? 'Plays the file as it is' : stream.remux === 'copy' ? 'Original video and audio' :
+                    stream.remux === 'audio' ? 'Original video with AAC audio' : 'Converted on the server at full resolution') : null;
                 return (
                   <div key={o.res} className={`flex items-center gap-2 rounded px-2.5 py-1.5 ${active ? 'bg-white/15' : ''}`}>
                     <button
@@ -1570,6 +1664,14 @@ export default function RemotePlayer({
                   <span className="shrink-0 font-mono text-xs text-nf-muted">{formatClock(c.time)}</span>
                 </button>
               ))}
+              {canEditMarkers && <SkipMarkers type={target.type} time={absolute} duration={duration}
+                divided={stream.chapters.length>0} segments={stream.segments.map(s=>({...s,source:'manual' as const}))}
+                onSave={async segments=>{
+                  const saved=await api<{segments:RemoteStream['segments']}>('/admin/markers',{
+                    body:{...base,type:target.type,id:target.id,segments}
+                  });
+                  setStream(prev=>prev?.token===stream.token?{...prev,segments:saved.segments}:prev);
+                }} />}
             </div>
           )}
         </div>
@@ -1592,7 +1694,15 @@ export default function RemotePlayer({
           {(sleep.timer || sleep.expired) && <button onClick={() => setPanel('speed')} className="flex shrink-0 items-center gap-2 rounded-full bg-black/50 px-3 py-1.5 text-xs font-semibold">
             <Timer size={16}/>{sleep.expired ? 'Sleep timer ended' : sleep.timer?.mode === 'minutes' ? 'Sleep in ' + formatClock(remaining) : 'Stop at end'}
           </button>}
-          {!offline && <WatchTogether onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={(t) => seekTo(t, true)} reportSeek={reportSeek} onSwitch={onPlay} />}
+          {who.profile.players && stream && !privatePlayback && !error && !ended && <PlayOn auth={base}
+            target={{ type: target.type, id: target.id, resume: absolute }} moved={exit} position={switchPosition}
+            hold={() => {
+              const el = video.current;
+              if (!el || el.paused) return;
+              el.pause();
+              return () => { if (!leaving.current && el === video.current) void el.play().catch(() => {}); };
+            }} />}
+          {!offline && <WatchTogether initiallyOpen={initialParty} onRoom={setRoom} onGuest={setGuest} who={who} target={target} video={video} offset={offset} seek={(t) => seekTo(t, true)} reportSeek={reportSeek} onSwitch={onPlay} />}
         </div>
 
         <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-10 max-[539px]:px-3 ${chromePointer}`}>
@@ -1715,7 +1825,7 @@ export default function RemotePlayer({
                 label="Playback speed" title={`Playback speed · ${speed}×${guest ? "" : " · Sleep timer"}`} active={panel === 'speed'}>
                 <Gauge className="size-5 lg:size-7" />
               </PlayerButton>
-              {!!stream?.chapters.length && (
+              {(!!stream?.chapters.length || canEditMarkers) && (
                 <PlayerButton responsive onClick={() => setPanel(p => p === 'chapters' ? null : 'chapters')}
                   label="Chapters" title={playerControlTitles.chapters} active={panel === 'chapters'}>
                   <ListVideo className="size-5 lg:size-7" />
@@ -1740,6 +1850,7 @@ export default function RemotePlayer({
           </div>
         </div>
       </div>
+      </>}
     </div>
   );
 }

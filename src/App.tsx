@@ -71,6 +71,7 @@ const Discover = lazy(loaders.discover);
 const LiveTV = lazy(loaders.live);
 const MusicView = lazy(loaders.music);
 const MusicFullPlayer = lazy(loaders.musicPlayer);
+const Reconnect = lazy(() => import('./components/settings/ServerConnection').then(m => ({default: m.Reconnect})));
 const SettingsDialog = lazy(loaders.settings);
 const DetailModal = lazy(loaders.detail);
 const FixMatchModal = lazy(loaders.fixMatch);
@@ -139,6 +140,14 @@ export default function App() {
   const onboardingOpen = useLibraryStore((s) => s.onboardingOpen);
   const addTorrentOpen = useLibraryStore((s) => !!s.addTorrentModal?.open);
   const [fatal, setFatal] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string>();
+  useEffect(() => {
+    const unlisten = listen('choose-server', () => {
+      const state = useLibraryStore.getState();
+      if (!state.profileGate && isAdmin(state.activeProfile)) setConnectionError('');
+    });
+    return () => { void unlisten.then(stop => stop()); };
+  }, []);
   const [introDone, setIntroDone] = useState(false);
   const launchIntro = useLibraryStore((s) => s.settings.launch_intro);
   const introSound = useLibraryStore((s) => s.settings.launch_intro_sound);
@@ -210,9 +219,9 @@ export default function App() {
   useEffect(() => {
     if (!ready || profileGateOpen) return;
     const state = useLibraryStore.getState();
-    void openSavedServer(isAdmin(state.activeProfile)).catch(error => state.toast(errorMessage(error), 'error'));
+    void openSavedServer(isAdmin(state.activeProfile)).catch(error => setConnectionError(errorMessage(error)));
   }, [ready, profileGateOpen]);
-  const overlay = downloadsOpen || !!detailKey || !!fixMatchKey || settingsOpen || onboardingOpen || addTorrentOpen || actorOpen || profileGateOpen || !!pageOverlay;
+  const overlay = connectionError !== undefined || downloadsOpen || !!detailKey || !!fixMatchKey || settingsOpen || onboardingOpen || addTorrentOpen || actorOpen || profileGateOpen || !!pageOverlay;
   useEffect(() => {
     document.documentElement.style.overflowY = overlay ? 'hidden' : '';
   }, [overlay]);
@@ -416,6 +425,9 @@ export default function App() {
         <CastBar />
         <CastPicker />
         <Suspense fallback={null}><PlayerScreen /></Suspense>
+        {connectionError !== undefined && !profileGateOpen && isAdmin(useLibraryStore.getState().activeProfile) && !videoOpen && (
+          <Suspense fallback={null}><Reconnect error={connectionError} close={() => setConnectionError(undefined)} /></Suspense>
+        )}
         <ProfileGate />
         <PinPrompt />
         <BackToTop />

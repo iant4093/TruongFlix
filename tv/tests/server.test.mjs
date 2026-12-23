@@ -481,3 +481,137 @@ test(
     assert.deepEqual(errors, []);
   }
 );
+
+test('Quick sign-in and playback handoff work between independent screens', { timeout: 100000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tf-handoff-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const media = join(root, 'media');
+  await mkdir(media);
+  execFileSync('ffmpeg', [
+    '-loglevel',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=size=320x180:rate=12',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=sample_rate=48000',
+    '-t',
+    '100',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'ultrafast',
+    '-g',
+    '48',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'pcm_s16le',
+    join(media, 'Departure.mkv'),
+  ]);
+  const problems = [];
+  const server = await startServer({
+    port: 0,
+    media,
+    data: join(root, 'data'),
+    scanMinutes: 0,
+    code: '123456',
+    profiles: [{ name: 'Home', role: 'admin' }],
+    onError: (e) => problems.push(e),
+  });
+  t.after(
+    () =>
+      new Promise((done) => {
+        server.close(done);
+        server.closeAllConnections();
+      })
+  );
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const browser = await chromium.launch({
+    channel: 'chrome',
+    headless: true,
+    args: ['--autoplay-policy=no-user-gesture-required'],
+  });
+  t.after(() => browser.close());
+  const newPage = async (options) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, ...options });
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (e) => problems.push(e.message));
+    await page.goto(origin);
+    return page;
+  };
+  const button = (page, name) => page.getByRole('button', { name, exact: true });
+  const panel = (page, name) => page.getByRole('dialog', { name, exact: true });
+  const owner = await newPage();
+  await owner.locator('input').fill('123456');
+  await owner.keyboard.press('Enter');
+  await button(owner, 'Home').first().click();
+  await button(owner, 'Switch profile').click();
+  await button(owner, 'Link a device').click();
+  const tv = await newPage({
+    userAgent: 'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36 TruongFlixTV/3.0',
+  });
+  await button(tv, 'Sign in with your phone').click();
+  const code = await tv.getByText(/^\d{6}$/).innerText();
+  assert.notEqual(code, '123456');
+  await owner.getByLabel('Link code').fill(code);
+  await button(owner, 'Check device').click();
+  await button(owner, 'Approve').waitFor();
+  await owner.getByText('Android TV', { exact: true }).waitFor();
+  assert.equal(await tv.locator('[data-browser-app]').count(), 0);
+  await button(owner, 'Approve').click();
+  await owner.getByText(/Approved. Choose a profile/).waitFor();
+  await button(owner, 'Done').click();
+  await button(owner, 'Home Watching now').click();
+  await button(tv, 'Home').first().click();
+  await tv.locator('[data-browser-app]').waitFor();
+  // PCM in Matroska requires AAC audio while preserving the H.264 video.
+  const opening = owner.waitForResponse(origin + '/api/play');
+  await button(owner, 'Play').first().click();
+  assert.equal((await (await opening).json()).remux, 'audio');
+  await owner.waitForFunction(() => document.querySelector('video')?.currentTime > 0.3);
+  await owner.mouse.move(540, 340);
+  await button(owner, 'Forward 10 seconds').click();
+  // A seek may reopen HLS at another keyframe, resetting the element's local clock.
+  const reached = (page, time) =>
+    page.waitForFunction(
+      (t) =>
+        document.querySelector('[data-tv-seek]')?.valueAsNumber >= t &&
+        !document.querySelector('video')?.seeking &&
+        document.querySelector('video')?.readyState >= 2,
+      time
+    );
+  await reached(owner, 10);
+  await owner.mouse.move(640, 360);
+  await button(owner, 'Move playback').click();
+  const transfer = tv.waitForResponse(origin + '/api/play');
+  await button(owner, 'Move here').click();
+  const playback = await (await transfer).json();
+  assert.equal(playback.remux, 'audio');
+  await tv.waitForFunction(
+    (offset) => document.querySelector('video')?.currentTime + offset > 10 && !document.querySelector('video').paused,
+    playback.offset
+  );
+  await owner.locator('[data-tv-player]').waitFor({ state: 'detached' });
+  await button(owner, 'Switch profile').click();
+  await button(owner, 'Playback devices').click();
+  const players = panel(owner, 'Playback devices');
+  await button(players, 'Pause').click();
+  await tv.waitForFunction(() => document.querySelector('video')?.paused);
+  const paused = await tv.locator('[data-tv-seek]').evaluate((el) => el.valueAsNumber);
+  await button(players, 'Forward 10 seconds').click();
+  await reached(tv, paused + 8);
+  await button(players, 'Resume').click();
+  await tv.waitForFunction(() => !document.querySelector('video')?.paused);
+  await button(players, 'Stop').click();
+  await tv.locator('[data-tv-player]').waitFor({ state: 'detached' });
+  await players.getByText('Ready', { exact: true }).waitFor();
+  await owner.keyboard.press('Escape');
+  await players.waitFor({ state: 'hidden' });
+  await button(owner, 'Server activity').click();
+  await button(owner, 'Scan library').waitFor();
+  assert.deepEqual(problems, []);
+});

@@ -4,6 +4,10 @@ import { Cast, Pause, Play, RefreshCw, RotateCcw, RotateCw, Tv, X } from 'lucide
 import type { PlayTarget } from '../../types/media';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { castControl, castSeek, castTo, discoverDevices, stopCasting, type CastDevice } from '../../services/cast';
+import { PlayOn } from '../../remote/PlayerPicker';
+import { localPlayers } from '../../services/screenPlayers';
+import { closeBuiltin,playerSet } from '../../services/player';
+import { useDesktopParty } from '../../services/watchpartyDesktop';
 import { formatClock } from '../../lib/format';
 import { IS_MAC } from '../../lib/platform';
 import Dialog from '../common/Dialog';
@@ -20,6 +24,11 @@ export function CastPicker() {
 
 function Picker({ picker }: { picker: { target: PlayTarget; start: number } }) {
   const setPicker = useLibraryStore((s) => s.setCastPicker);
+  const sharing = useLibraryStore(s=>s.settings.remote_access);
+  const inParty = useDesktopParty(s=>!!s.state);
+  const playing = useLibraryStore(s=>s.playerSession?.target);
+  const { target } = picker;
+  const moving = playing?.id===target.id && playing.type===target.type;
   const [devices, setDevices] = useState<CastDevice[] | null>(null);
   const search = () => {
     setDevices(null);
@@ -36,6 +45,15 @@ function Picker({ picker }: { picker: { target: PlayTarget; start: number } }) {
       title="Cast to a TV"
       description={picker.target.label}
     >
+        {sharing && !inParty && !target.alternate && !target.extra && target.id>0 &&
+          <div className="mb-4"><PlayOn prominent client={localPlayers} target={{type:target.type,id:target.id,resume:picker.start}}
+            position={moving ? () => useLibraryStore.getState().playerState?.time ?? picker.start : undefined}
+            moved={moving ? () => { setPicker(null); void closeBuiltin(); } : undefined}
+            hold={()=>{
+              if(useLibraryStore.getState().playerState?.paused)return;
+              void playerSet('pause','yes');
+              return ()=>{if(useLibraryStore.getState().playerSession?.target===playing)void playerSet('pause','no');};
+            }}/></div>}
         {devices == null ? (
           <LoadingState inline label="Looking for Chromecasts and TVs…" className="py-8" />
         ) : devices.length ? (

@@ -250,6 +250,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     remote_access: false,
     remote_code: '',
     remote_port: 8732,
+    server_name: '',
+    server_discovery: true,
     torrent_default_mode: 'download',
     always_confirm_downloads: false,
     torrent_delete_after_complete: false,

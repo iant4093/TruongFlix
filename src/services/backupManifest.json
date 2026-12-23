@@ -35,6 +35,8 @@
       "remote_access",
       "remote_downloads",
       "remote_port",
+      "server_name",
+      "server_discovery",
       "torrent_default_mode",
       "always_confirm_downloads",
       "torrent_delete_after_complete",

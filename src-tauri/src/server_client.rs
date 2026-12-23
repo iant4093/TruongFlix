@@ -1,9 +1,10 @@
 //! A server gets its own origin and web storage. It cannot invoke desktop commands,
 //! navigate to local content or open other windows. Closing it restores the library.
+pub(crate) mod native;
 use std::{path::PathBuf, time::Duration};
 use tauri::{
     webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder},
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WindowEvent,
 };
 
 #[cfg(feature = "source-browser-smoke")]
@@ -11,6 +12,7 @@ pub(crate) mod smoke;
 
 pub(crate) const LABEL: &str = "server-client";
 const RETURN_PATH: &str = "/_truongflix/return";
+const SWITCH_PATH: &str = "/_truongflix/switch";
 const ADDRESS_ERROR: &str = "Enter the server address, including its port if needed.";
 const UNREACHABLE: &str =
     "Can’t reach the server. Check the address and whether TruongFlix is running.";
@@ -80,6 +82,9 @@ async fn check_host(url: Url) -> Result<(), &'static str> {
 }
 
 pub(crate) fn focus(app: &AppHandle) -> bool {
+    if native::video_open() {
+        return false;
+    }
     let Some(client) = app.get_webview_window(LABEL) else {
         return false;
     };
@@ -93,11 +98,26 @@ fn navigate(app: &AppHandle, home: &Url, url: &Url) -> bool {
     if url.origin() != home.origin() || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
-    if url.path() == RETURN_PATH {
+    if matches!(
+        url.path(),
+        native::PLAY
+            | native::STOP
+            | native::MARKERS
+            | native::CONTROL
+            | native::PLAYERS
+            | native::QUEUE
+    ) {
+        native::navigate(app, home, url);
+        return false;
+    }
+    if matches!(url.path(), RETURN_PATH | SWITCH_PATH) {
+        let switch = url.path() == SWITCH_PATH;
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(viewer) = handle.get_webview_window(LABEL) {
-                let _ = viewer.close();
+                if viewer.close().is_ok() && switch {
+                    let _ = handle.emit_to("main", "choose-server", ());
+                }
             }
         });
         return false;
@@ -135,7 +155,15 @@ fn open(app: &AppHandle, home: Url, _storage: PathBuf) -> Result<(), String> {
         .background_color(tauri::window::Color(20, 20, 20, 255))
         .initialization_script(
             r#"
+            // Never offer the previous session to a forgotten or replaced server.
+            if (window === window.top && location.hash === '#tf-tv-sign-in') {
+                localStorage.removeItem('tf-remote-token');
+                localStorage.removeItem('tf-offline-profile');
+                sessionStorage.removeItem('tf-remote-who');
+                history.replaceState(history.state, '', location.pathname + location.search);
+            }
             window.__TRUONGFLIX_CLIENT__ = true;
+            window.__TRUONGFLIX_NATIVE__ = true;
             addEventListener('contextmenu', e => e.preventDefault());
             addEventListener('keydown', e => {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') e.preventDefault();
@@ -160,6 +188,8 @@ fn open(app: &AppHandle, home: Url, _storage: PathBuf) -> Result<(), String> {
     let handle = app.clone();
     client.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
+            native::destroyed(&handle);
+            let _ = handle.emit_to("main", "server-client-active", false);
             crate::background::restore_library(&handle);
         }
     });
@@ -178,9 +208,34 @@ fn open(app: &AppHandle, home: Url, _storage: PathBuf) -> Result<(), String> {
         let _ = client.destroy();
         return Err("Couldn’t show the server window.".into());
     }
+    let _ = app.emit_to("main", "server-client-active", true);
     crate::background::hide_main(app);
     let _ = client.set_focus();
     Ok(())
+}
+
+async fn server_details(home: &Url) -> Option<crate::nearby::Description> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let mut response = client
+        .get(home.join("/api/server/info").ok()?)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 1024 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    crate::nearby::Description::parse(&bytes)
 }
 
 /// Validate on the networking runtime, then build on the UI thread (WebView2 requires this).
@@ -189,16 +244,25 @@ pub async fn connect_server(
     window: WebviewWindow,
     address: String,
     startup: Option<bool>,
-) -> Result<String, String> {
+    expected_id: Option<String>,
+    fresh_sign_in: Option<bool>,
+) -> Result<serde_json::Value, String> {
     if window.label() != "main" {
         return Err("Open a server from the local library.".into());
     }
     if startup == Some(true) && crate::updater::starts_hidden(window.app_handle()) {
-        return Ok(String::new());
+        return Ok(serde_json::Value::Null);
     }
-    let home = server_url(&address)?;
-    check_host(home.clone()).await?;
+    let mut home = server_url(&address)?;
+    let (check, info) = tokio::join!(check_host(home.clone()), server_details(&home));
+    check?;
+    if expected_id.is_some() && expected_id.as_ref() != info.as_ref().map(|i| &i.id) {
+        return Err("The server at this address has changed. Verify the address and forget the old entry before connecting.".into());
+    }
     let origin = home.origin().ascii_serialization();
+    if fresh_sign_in == Some(true) {
+        home.set_fragment(Some("tf-tv-sign-in"));
+    }
     let app = window.app_handle().clone();
     let storage = crate::storage::paths(&app).data.join("server-client");
     let (done, ready) = tokio::sync::oneshot::channel();
@@ -210,7 +274,11 @@ pub async fn connect_server(
     ready
         .await
         .map_err(|_| "The window closed while connecting.")??;
-    Ok(origin)
+    Ok(serde_json::json!({
+        "address": origin,
+        "name": info.as_ref().map(|i| &i.name),
+        "id": info.as_ref().map(|i| &i.id)
+    }))
 }
 
 #[cfg(test)]

@@ -33,6 +33,11 @@ export function useTvHomeBack(home: boolean, leave: () => void) {
 // navigator.getGamepads as well would deliver some presses twice.
 export function prepareTvWindow() {
   if (!nativeTv) return;
+  if (location.hash === '#tf-tv-sign-in') {
+    localStorage.removeItem('tf-remote-token');
+    sessionStorage.removeItem('tf-remote-who');
+    history.replaceState(history.state, '', location.pathname + location.search);
+  }
   document.documentElement.classList.add('tf-native-tv');
   if (vegaTv) document.documentElement.classList.add('tf-vega-tv');
   document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1280, viewport-fit=cover');

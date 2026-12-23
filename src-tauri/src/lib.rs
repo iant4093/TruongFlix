@@ -6,6 +6,7 @@ mod storage;
 mod uninstall;
 mod server_tools;
 mod server_client;
+mod nearby;
 mod audio;
 mod background;
 mod backup;
@@ -353,6 +354,10 @@ pub fn run() {
             media::extract_frames,
             media::remote_preview,
             server_client::connect_server,
+            server_client::native::server_video_event,
+            nearby::nearby_servers,
+            stream::link_device,
+            stream::revoke_device_links,
             media::detect_intros,
             watcher::watch_folders,
             files::apply_moves,

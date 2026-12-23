@@ -9,6 +9,9 @@ import ProfileForm from '../components/profiles/ProfileForm';
 import ProfileDevices, {type Device} from './ProfileDevices';
 import { nativeTv } from './nativeTv';
 import ServerActions, { useNumberPad } from './ServerActions';
+import { PlayOn } from './PlayerPicker';
+import ServerActivity from './ServerActivity';
+import { LinkDevice } from './PairDevice';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import Dialog from '../components/common/Dialog';
@@ -16,11 +19,14 @@ import { useBackToClose } from './backStack';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
 
-export default function Profiles({ onPick, onAuthError, current, close, activity }: {
+export default function Profiles({ onPick, onAuthError, current, close, activity, viewer }: {
+  viewer?: Who;
   activity?: (kind:'history'|'wrapped')=>void;
   onPick: (w: Who) => void; onAuthError: (e: unknown) => void; current?: number; close?: () => void;
 }) {
   const keypad = useNumberPad();
+  const [activityOpen, showServer] = useState(false);
+  const [link, showLink] = useState(false);
   const [profiles, setProfiles] = useState<RemoteProfile[]>();
   const [retry, refresh] = useState(0);
   const [prompt, ask] = useState<{ viewer: RemoteProfile; manage: boolean }>();
@@ -135,6 +141,13 @@ export default function Profiles({ onPick, onAuthError, current, close, activity
         </button>)}
       </div>
       {profiles && activity && current != null && <div className="flex flex-wrap justify-center gap-3">
+        {viewer?.profile.players && <PlayOn auth={{profile: viewer.id, key: viewer.key}} />}
+        {viewer?.profile.admin && viewer.profile.maturity === 'all' && <>
+          <button className="nf-btn-ghost" onClick={() => showServer(true)}>Server activity</button>
+          {activityOpen && <ServerActivity profile={viewer.id} access={viewer.key} close={() => showServer(false)} />}
+          <button className="nf-btn-ghost" onClick={() => showLink(true)}>Link a device</button>
+          {link && <LinkDevice auth={{ profile:viewer.id, key:viewer.key }} close={() => showLink(false)} />}
+        </>}
         <button className="nf-btn-ghost" onClick={()=>dismiss(()=>activity('history'))}><History size={18}/> Viewing activity</button>
         <button className="nf-btn-ghost" onClick={()=>dismiss(()=>activity('wrapped'))}><BarChart3 size={18}/> TruongFlix Wrapped</button>
       </div>}

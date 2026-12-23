@@ -11,6 +11,8 @@
 //! Stream URLs carry random 128-bit tokens; the browser app needs the access code shown in Settings.
 //! Only home-network and Tailscale addresses may connect (see `remote_guard`).
 
+mod pairing;
+mod remux;
 use crate::media::Core;
 use crate::player::mpv;
 use crate::remote_guard::{self, LoginCheck, LoginGuard};
@@ -84,6 +86,9 @@ pub struct StreamOptions {
     /// Selected subtitle saved outside the video's directory.
     #[serde(default)]
     pub subtitle_file: Option<PathBuf>,
+    /// Only text tracks selected by the host for a desktop viewer.
+    #[serde(default)]
+    pub native_subs: HashMap<String,PathBuf>,
     /// mpv subtitle appearance options `[name, value]` applied when `sid` is set.
     #[serde(default)]
     pub sub_style: Vec<(String, String)>,
@@ -96,6 +101,14 @@ pub struct StreamOptions {
     /// Vega WebView decoders can stall indefinitely when frames are reordered.
     #[serde(default)]
     pub no_b_frames: bool,
+    /// Preserve the H.264 stream with original AAC ("copy") or AAC conversion ("audio").
+    #[serde(default)]
+    pub remux: Option<String>,
+    /// Source seconds. Positive values move the track later.
+    #[serde(default)]
+    pub audio_delay: f64,
+    #[serde(default)]
+    pub sub_delay: f64,
     /// Native TV players that can only seek to HLS boundaries need the first
     /// segment to start at the exact resume point. Browsers use the full VOD.
     #[serde(default)]
@@ -121,6 +134,13 @@ const MAX_BITRATE_KBPS: u32 = 80_000;
 const MAX_WIDTH: u32 = 7680;
 const MAX_HEIGHT: u32 = 4320;
 
+fn valid_sidecar(name:&str, path:&Path) -> bool {
+    if !path.is_absolute() || !crate::server_client::native::valid_track(name) {return false}
+    let Some(ext)=path.extension().and_then(|s|s.to_str()) else {return false};
+    if !name.ends_with(&format!(".{}",ext.to_lowercase())) {return false}
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && (1..=8*1024*1024).contains(&m.len()))
+}
+
 /// Keeps options from callers within what the encoder accepts.
 fn sanitize_options(mut o: StreamOptions) -> Result<StreamOptions, String> {
     if !FORMATS.contains(&o.format.as_str()) {
@@ -133,7 +153,11 @@ fn sanitize_options(mut o: StreamOptions) -> Result<StreamOptions, String> {
             return Err("The registered subtitle file is unavailable".into());
         }
     }
+    o.native_subs.retain(|name,path| o.format == "direct" && valid_sidecar(name, path));
     o.sub_style = sanitize_sub_style(std::mem::take(&mut o.sub_style));
+    for delay in [&mut o.audio_delay, &mut o.sub_delay] {
+        *delay = if delay.is_finite() {delay.clamp(-10., 10.)} else {0.};
+    }
     o.width = o.width.min(MAX_WIDTH);
     o.height = o.height.min(MAX_HEIGHT);
     o.bitrate = o.bitrate.min(MAX_BITRATE_KBPS);
@@ -437,6 +461,8 @@ impl WebSession {
 #[derive(Default)]
 struct Inner {
     advertisement: Option<BrowserAdvertisement>,
+    nearby: Option<tauri::async_runtime::JoinHandle<()>>,
+    description: Option<crate::nearby::Description>,
     port: u16,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     streams: HashMap<String, Stream>,
@@ -445,6 +471,7 @@ struct Inner {
     /// Signed-in browsers by secret token.
     web_sessions: HashMap<String, WebSession>,
     login: LoginGuard,
+    pairing: pairing::Pairing,
     pending: HashMap<u64, PendingReply>,
     next_request: u64,
     cover_grants: HashMap<String, CoverGrant>,
@@ -515,6 +542,7 @@ fn announce_ended(app: &AppHandle, ended: Vec<String>) {
     if let Ok(server) = shared() {
         let removed = {
             let mut inner = server.inner.lock().unwrap();
+            inner.pairing.invalidate(&ended);
             inner.pending.retain(|_, pending| !ended.contains(&pending.session));
             inner.trailer_grants.retain(|_, grant| !ended.contains(&grant.session));
             inner.cover_grants.retain(|_, grant| !ended.contains(&grant.session));
@@ -653,7 +681,7 @@ pub fn init(app: &AppHandle) {
     });
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).expect("OS random generator");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -691,7 +719,7 @@ fn lan_addresses() -> Vec<String> {
 /// closed the first, breaking the links already handed out for it.
 static SERVER_START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn ensure_server(port: u16) -> Result<u16, String> {
+pub(crate) async fn ensure_server(port: u16) -> Result<u16, String> {
     let _starting = SERVER_START.lock().await;
     let s = shared()?;
     {
@@ -929,18 +957,7 @@ async fn login(conn: &mut TcpStream, req: &Request, ip: IpAddr, key: &str) -> st
             LoginCheck::Allowed => {
                 if !code.trim().is_empty() && remote_guard::constant_time_eq(code.trim(), &inner.access_code) {
                     inner.login.succeeded(key);
-                    let mut evicted = Vec::new();
-                    if inner.web_sessions.len() >= MAX_SESSIONS {
-                        if let Some(oldest) = inner.web_sessions.iter().min_by_key(|(_, w)| w.last_used).map(|(t, _)| t.clone()) {
-                            if let Some(w) = inner.web_sessions.remove(&oldest) {
-                                evicted.push(w.id);
-                            }
-                        }
-                    }
-                    let token = random_token();
-                    let now = SystemTime::now();
-                    let id = random_token()[..12].to_string();
-                    inner.web_sessions.insert(token.clone(), WebSession { id, device: device.clone(), ip, created: now, last_used: now });
+                    let (token, evicted) = inner.issue(device.clone(), ip);
                     (Outcome::Token(token), evicted)
                 } else {
                     let left = inner.login.failed(key, now);
@@ -1000,6 +1017,13 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
             return respond(&mut conn, 403, "text/plain", "", b"Not available from the internet", false).await;
         }
     }
+    if let Some(rest) = req.path.strip_prefix("/_play/") {
+        if !peer.ip().is_loopback() || req.headers.contains_key("origin") || req.headers.contains_key("x-forwarded-for")
+            || !matches!(req.method.as_str(), "GET" | "HEAD") {
+            return respond(&mut conn, 404, "text/plain", "", b"Not available", false).await;
+        }
+        return crate::server_client::native::serve(&mut conn, rest, req.method == "HEAD", req.headers.get("range").map(String::as_str)).await;
+    }
     if let Some(rest) = req.path.strip_prefix("/stream/") {
         if req.method == "OPTIONS" {
             return MEDIA_RESPONSE
@@ -1051,6 +1075,16 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
     }
     let forwarded_for = req.headers.get("x-forwarded-for").map(String::as_str);
     let client_ip = remote_guard::forwarded_ip(peer.ip(), forwarded_for).unwrap_or(peer.ip());
+    if req.path == "/api/server/info" && req.method == "GET" {
+        return match public_info(false) {
+            Some(body) => respond_json(&mut conn, 200, &body).await,
+            None => respond_json(&mut conn, 403, r#"{"error":"Browser access is off"}"#).await,
+        };
+    }
+    if matches!(req.path.as_str(), "/api/pair/start" | "/api/pair/status" | "/api/pair/cancel") {
+        let key = remote_guard::client_key(peer.ip(), req.headers.get("tailscale-user-login").map(String::as_str), forwarded_for);
+        return pairing::public(&mut conn, &req, client_ip, &key).await;
+    }
     if req.path == "/api/login" {
         if req.method != "POST" {
             return respond_json(&mut conn, 405, r#"{"error":"Not allowed"}"#).await;
@@ -1073,6 +1107,11 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
     let (status, body) = forward_api(&req, &session_id, &device).await;
     if !s.inner.lock().unwrap().can_reply(&session_id) {
         return respond_json(&mut conn, 401, SIGN_IN_REQUIRED).await;
+    }
+    // The host UI checks the caller's current profile grant before we access the one-time code.
+    if status == 200 && req.method == "POST" && matches!(req.path.as_str(), "/api/pair/approve" | "/api/pair/inspect") {
+        let (status, body) = pairing::authorize(&req, &session_id, &body);
+        return respond_json(&mut conn, status, &body).await;
     }
     respond_json(&mut conn, status, &body).await
 }
@@ -1123,7 +1162,7 @@ async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String
 }
 
 /// This computer's name, shown in the browser app's "Playing on …" remote.
-fn pc_name() -> &'static str {
+pub(crate) fn pc_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         let clean = |n: String| Some(n.trim().to_string()).filter(|n| !n.is_empty());
@@ -1354,13 +1393,19 @@ async fn serve_stream(conn: &mut TcpStream, req: &Request, rest: &str) -> std::i
         let live_job = st.job.as_ref().filter(|j| j.id == second && matches!(third.as_str(), "live.ts" | "audio.m4a")).cloned();
         let download = (st.opts.format == "mp4").then(|| (st.dir.join(MP4_READY), st.job.as_ref().is_some_and(Job::finished_ok)));
         let broadcast = st.job.clone().filter(|_| st.opts.format == "broadcast");
-        Some((st.path.clone(), st.hls.clone(), live_job, download, st.open.subscribe(), broadcast))
+        let mux = st.job.clone().filter(|j| st.opts.remux.is_some() && j.id == second);
+        let sidecar = st.opts.native_subs.get(&second).filter(|_|third.is_empty()).cloned();
+        let original = st.opts.format == "direct" && third.is_empty();
+        Some((st.path.clone(), st.hls.clone(), live_job, download, st.open.subscribe(), broadcast, sidecar, mux, original))
     });
-    let Some((path, hls, live_job, download, mut open, broadcast)) = info else {
+    let Some((path, hls, live_job, download, mut open, broadcast, sidecar, mux, original)) = info else {
         return respond(conn, 404, "text/plain", "", b"Unknown stream", false).await;
     };
 
     let response = async {
+        if let Some(job) = mux {
+            return remux::serve(conn, &job, &third, head_only).await;
+        }
         if let Some(job) = broadcast {
             if third.is_empty() && second == "index.m3u8" {
                 let started = Instant::now();
@@ -1379,7 +1424,14 @@ async fn serve_stream(conn: &mut TcpStream, req: &Request, rest: &str) -> std::i
             }
             return respond(conn, 404, "text/plain", "", b"Not found", head_only).await;
         }
-        if second == "file" {
+        if let Some(sidecar) = sidecar {
+            let name = second.clone();
+            let Some(file) = tokio::task::spawn_blocking(move || valid_sidecar(&name, &sidecar).then_some(sidecar)).await.ok().flatten() else {
+                return respond(conn, 404, "text/plain", "", b"Subtitle unavailable", head_only).await;
+            };
+            return serve_file_range(conn, &file, req.headers.get("range").map(String::as_str), head_only).await;
+        }
+        if original && second == "file" {
             return serve_file_range(conn, &path, req.headers.get("range").map(String::as_str), head_only).await;
         }
         if second == MP4_READY {
@@ -2294,7 +2346,7 @@ fn run_encode(
         let speed = hls.as_ref().map_or(1.0, |(plan, ..)| plan.speed);
         let mut af = "lavfi=[aresample=48000:async=1:min_hard_comp=0.02]".to_owned();
         let sub_scale = format!("{:.9}", 1.0 / speed);
-        let sub_delay = format!("{:.6}", start * (1.0 - 1.0 / speed));
+        let sub_delay = format!("{:.6}", start * (1.0 - 1.0 / speed) + opts.sub_delay / speed);
         if speed != 1.0 {
             // Anchor at the requested source frame, not the preceding keyframe.
             // Retiming the whole input from zero makes mpv discard the first
@@ -2304,6 +2356,10 @@ fn run_encode(
             af.push_str(&format!(",atempo={speed},asetpts=(STARTPTS-{start_s}/TB)/{speed}+{start_s}/TB+N/SR/TB]"));
         }
 
+        if opts.audio_delay != 0.0 {
+            af.pop();
+            af.push_str(&format!(",asetpts=PTS+({:.6})/TB]", opts.audio_delay / speed));
+        }
         let aid = opts.aid.filter(|a| *a > 0).map(|a| a.to_string()).unwrap_or_else(|| "auto".into());
         let sid = opts.sid.filter(|s| *s > 0).map(|s| s.to_string()).unwrap_or_else(|| "no".into());
         let ofopts = hls.as_ref().map(|(plan, start_seg, ..)| {
@@ -2366,6 +2422,8 @@ fn run_encode(
                 options.push(("af", &af));
                 if speed != 1.0 {
                     options.push(("sub-speed", &sub_scale));
+                }
+                if speed != 1.0 || opts.sub_delay != 0.0 {
                     options.push(("sub-delay", &sub_delay));
                 }
             }
@@ -2639,7 +2697,12 @@ pub async fn stream_register(path: String, options: StreamOptions, owner: Option
         {
             return Err("Dolby Vision reshaping unavailable".into());
         }
-        if options.format == "hls" {
+        if options.remux.is_some() {
+            if owner.is_none() { return Err("A signed-in playback session is required".into()); }
+            probe?;
+            remux::validate(&options, &p)?;
+            None
+        } else if options.format == "hls" {
             let probe = probe?;
             Some(HlsPlan::at_speed(probe.duration, probe.fps, options.hls_origin, options.hls_speed))
         } else {
@@ -2692,12 +2755,25 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
         Some(f) => tokio::fs::try_exists(f).await.unwrap_or(false),
         None => false,
     };
+    let mut mux_ready = None;
     let (rel, offset) = {
         let mut inner = s.inner.lock().unwrap();
         let st = inner.streams.get_mut(&token).ok_or("Unknown stream")?;
         st.touched = Instant::now();
         match st.opts.format.as_str() {
             "direct" => (format!("/stream/{token}/file"), 0.0),
+            "hls" if st.opts.remux.is_some() => {
+                if let Some(old) = st.job.take() {
+                    old.stop();
+                    let dir = old.dir.clone();
+                    cleanup_stream_dir(Some(old), dir);
+                }
+                let (job, ready) = remux::start(&st.path, &st.opts, &st.dir, start.max(0.0));
+                let rel = format!("/stream/{token}/{}/index.m3u8", job.id);
+                st.job = Some(job);
+                mux_ready = Some(ready);
+                (rel, 0.0)
+            }
             "hls" => {
                 let plan = st.hls.clone().ok_or("Missing HLS plan")?;
                 let seg = plan.segment_at(start);
@@ -2752,6 +2828,11 @@ pub async fn stream_url(_app: AppHandle, token: String, start: f64, host: Option
                 (format!("/stream/{token}/{}/live.ts", job.id), start.max(0.0))
             }
         }
+    };
+    let offset = match mux_ready {
+        Some(ready) => tokio::time::timeout(Duration::from_secs(9), ready).await
+            .ok().and_then(Result::ok).ok_or("Direct streaming unavailable")?,
+        None => offset,
     };
     let ip = host
         .as_deref()
@@ -2877,9 +2958,26 @@ impl Drop for BrowserAdvertisement {
     }
 }
 
+pub(crate) fn public_info(nearby: bool) -> Option<String> {
+    let inner = shared().ok()?.inner.lock().ok()?;
+    if !inner.web_enabled || (nearby && inner.nearby.is_none()) { return None; }
+    serde_json::to_string(inner.description.as_ref()?).ok()
+}
+
+#[tauri::command]
+pub fn revoke_device_links(profile:u64) {
+    if let Ok(s) = shared() { s.inner.lock().unwrap().pairing.revoke_profile(profile); }
+}
+
+#[tauri::command]
+pub fn link_device(window: tauri::WebviewWindow, code: String, approve: bool) -> Result<Value,String> {
+    if window.label() != "main" { return Err("Use the server's Devices settings.".into()); }
+    pairing::local(&code, approve)
+}
+
 /// Turns the browser app on/off (with its access code and port).
 #[tauri::command]
-pub async fn remote_access_set(enabled: bool, code: String, port: u16) -> Result<ServerInfo, String> {
+pub async fn remote_access_set(enabled: bool, code: String, port: u16, name: Option<String>, discoverable: Option<bool>) -> Result<ServerInfo, String> {
     let _apply = BROWSER_ACCESS_APPLY.lock().await;
     let s = shared()?;
     let previous_port = {
@@ -2887,6 +2985,10 @@ pub async fn remote_access_set(enabled: bool, code: String, port: u16) -> Result
         (inner.web_enabled && inner.port != 0).then_some(inner.port)
     };
     let bound = if enabled { ensure_server(port).await? } else { s.inner.lock().unwrap().port };
+    let advertise = enabled && discoverable.unwrap_or(true);
+    let description = enabled.then(|| crate::nearby::Description::local(
+        &crate::storage::paths(&s.app).data, name.as_deref().unwrap_or_default(), bound,
+    ));
     let (ended, paused) = {
         let mut inner = s.inner.lock().unwrap();
         let mut ended = Vec::new();
@@ -2894,22 +2996,33 @@ pub async fn remote_access_set(enabled: bool, code: String, port: u16) -> Result
             // A new code (or turning access off) signs everyone out and clears wrong-code lockouts.
             ended = inner.end_sessions(|_| false);
             inner.login.reset();
+            inner.pairing = Default::default();
         }
+        inner.description = description;
         inner.web_enabled = enabled;
+        if !advertise {
+            if let Some(task) = inner.nearby.take() { task.abort(); }
+        }
         inner.access_code = code;
         (ended, inner.login.paused())
     };
     announce_ended(&s.app, ended);
-    if enabled {
+    if advertise {
+        if s.inner.lock().unwrap().nearby.is_none() {
+            let task = crate::nearby::advertise().await.ok();
+            s.inner.lock().unwrap().nearby = task;
+        }
         let needs_registration = previous_port != Some(bound) || s.inner.lock().unwrap().advertisement.is_none();
         if needs_registration {
             s.inner.lock().unwrap().advertisement.take();
             let advertisement = tauri::async_runtime::spawn_blocking(move || BrowserAdvertisement::start(bound)).await.ok().flatten();
             s.inner.lock().unwrap().advertisement = advertisement;
         }
-        crate::tailscale::reconcile_browser_port(s.app.clone(), previous_port, bound).await;
     } else {
         s.inner.lock().unwrap().advertisement.take();
+    }
+    if enabled {
+        crate::tailscale::reconcile_browser_port(s.app.clone(), previous_port, bound).await;
     }
     let local_name = s.inner.lock().unwrap().advertisement.as_ref().map(|entry| entry.host.clone());
     let encoder = ENCODER.lock().unwrap().map(str::to_owned);
@@ -3143,16 +3256,26 @@ mod tests {
     fn real_native_tv_resume_at_speed() {
         let video = PathBuf::from(std::env::var("TRUONGFLIX_STREAM_TEST").unwrap());
         let probe = probe_file(&video).unwrap();
-        for speed in [0.5, 1.5, 2.0] {
+        // Add short audible cues one second into the requested output segment at 1x and 2x.
+        let temp = tempfile::tempdir().unwrap();
+        let cues = temp.path().join("cues.mp4");
+        let generated = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"]).arg(&video)
+            .args(["-af", "volume=0:enable='not(between(t,12.375,12.875)+between(t,17.375,18.375))'",
+                   "-c:v", "copy", "-c:a", "aac"])
+            .arg(&cues).status().unwrap();
+        assert!(generated.success());
+        for (speed, audio_delay) in [(0.5, 0.), (1.5, 0.), (2., 0.), (1., 0.5), (2., 0.5), (1., -0.5)] {
+            let video = if audio_delay == 0. { &video } else { &cues };
             let origin = 7.375;
             let plan = HlsPlan::at_speed(probe.duration, probe.fps, origin, speed);
             let dir = tempfile::tempdir().unwrap();
             let opts = StreamOptions {
                 format: "hls".into(), width: 320, height: 180,
-                hls_origin: origin, hls_speed: speed, no_b_frames: true, ..Default::default()
+                hls_origin: origin, hls_speed: speed, no_b_frames: true, audio_delay, ..Default::default()
             };
             let segment = 2;
-            let job = spawn_hls_job(&video, &opts, &plan, segment, dir.path(), None).unwrap();
+            let job = spawn_hls_job(video, &opts, &plan, segment, dir.path(), None).unwrap();
             let first = dir.path().join("seg2.ts");
             let until = Instant::now() + Duration::from_secs(30);
             while !first.exists() && !job.done.load(Ordering::Acquire) && Instant::now() < until {
@@ -3165,7 +3288,7 @@ mod tests {
             assert!(first.exists(), "missing segment at {speed}x: {:?}", job.error.lock().unwrap());
             let output = std::process::Command::new("ffprobe")
                 .args(["-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "json"])
-                .arg(first).output().unwrap();
+                .arg(&first).output().unwrap();
             let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             let streams = metadata["streams"].as_array().unwrap();
             assert_eq!(streams.len(), 2, "{metadata}");
@@ -3174,6 +3297,19 @@ mod tests {
                 let length: f64 = stream["duration"].as_str().unwrap().parse().unwrap();
                 assert!((start - origin - 4.0).abs() < 0.15, "timestamp at {speed}x: {stream}");
                 assert!((length - 2.0).abs() < 0.15, "duration at {speed}x: {stream}");
+            }
+            if audio_delay != 0.0 {
+                let audio = std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"]).arg(&first)
+                    .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
+                    .output().unwrap();
+                assert!(audio.status.success());
+                let cue = audio.stdout.chunks_exact(2)
+                    .position(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 800)
+                    .expect("missing audible cue") as f64 / 8000.0;
+                let expected = 1.0 + audio_delay / speed;
+                assert!((cue - expected).abs() < 0.12,
+                    "expected cue at {expected}s for {audio_delay}s delay at {speed}x, heard {cue}s");
             }
             assert_eq!(plan.segment_at(origin + 4.0 * speed), segment);
             let total = plan.seg_len * (plan.seg_count - 1) as f64 + plan.last_len;

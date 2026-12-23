@@ -85,9 +85,9 @@ it('pairs from setup using the on-screen address keys, without adding a local fo
   await act(async () => fireEvent.click(screen.getByText('Connect')));
   expect(screen.getByRole('alert').textContent).toMatch(/unavailable/);
   expect(savedServer()).toEqual({address:'',launch:false});
-  vi.mocked(invoke).mockResolvedValueOnce('http://tv.local:8732');
+  vi.mocked(invoke).mockResolvedValueOnce({address:'http://tv.local:8732'});
   await act(async () => fireEvent.click(screen.getByText('Connect')));
-  expect(invoke).toHaveBeenCalledWith('connect_server',{address:'tv.local'});
+  expect(invoke).toHaveBeenCalledWith('connect_server',{address:'tv.local',freshSignIn:true});
   expect(savedServer()).toEqual({address:'http://tv.local:8732',launch:true});
   vi.mocked(invoke).mockClear();
   await openSavedServer(true);
@@ -99,4 +99,33 @@ it('pairs from setup using the on-screen address keys, without adding a local fo
   fireEvent.click(screen.getByText('Back to setup'));
   expect(screen.getByText('Get Started')).toBeTruthy();
   expect(updateSettings).not.toHaveBeenCalled();
+});
+
+it('finds nearby servers and keeps addresses, IDs and startup preference separate after switching',async()=>{
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { connectServer, forgetServer, savedServer, savedServers } = await import('../src/services/serverClient');
+  localStorage.clear();
+  const first = {name:'Living Room',id:'a'.repeat(32),address:'http://192.168.1.2:8732'};
+  const second = {name:'NAS',id:'b'.repeat(32),address:'https://nas.example'};
+  vi.mocked(invoke).mockResolvedValueOnce([first,second]).mockResolvedValueOnce(first);
+  render(<OnboardingModal/>);
+  fireEvent.click(screen.getByText('Connect to a server'));
+  const item = await screen.findByText('Living Room');
+  await act(async()=>fireEvent.click(item));
+  expect(invoke).toHaveBeenCalledWith('connect_server',{address:first.address,expectedId:first.id,freshSignIn:true});
+  vi.mocked(invoke).mockResolvedValueOnce(second);
+  await connectServer(second.address,true);
+  vi.mocked(invoke).mockRejectedValueOnce('unavailable');
+  await expect(connectServer('broken',false)).rejects.toBe('unavailable');
+  expect(savedServers()).toEqual([second,first]);
+  vi.mocked(invoke).mockRejectedValueOnce('Identity changed');
+  await expect(connectServer('192.168.1.2/',false)).rejects.toBe('Identity changed');
+  expect(invoke).toHaveBeenLastCalledWith('connect_server',{address:'192.168.1.2/',expectedId:first.id});
+  forgetServer(first.address);
+  expect(savedServer()).toEqual({address:second.address,launch:true});
+  expect(savedServers()).toEqual([second]);
+  vi.mocked(invoke).mockResolvedValueOnce(first);
+  await connectServer(first.address,false);
+  expect(invoke).toHaveBeenLastCalledWith('connect_server',{address:first.address,freshSignIn:true});
+  localStorage.clear();
 });

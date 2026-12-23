@@ -721,6 +721,8 @@ export async function getSettings(): Promise<Settings> {
     remote_access: map.remote_access === 'true',
     remote_code: map.remote_code ?? '',
     remote_port: Number(map.remote_port) || 8732,
+    server_name: map.server_name || '',
+    server_discovery: map.server_discovery !== 'false',
     torrent_default_mode: map.torrent_default_mode === 'stream' ? 'stream' : 'download',
     always_confirm_downloads: map.always_confirm_downloads === 'true',
     torrent_delete_after_complete: map.torrent_delete_after_complete === 'true',

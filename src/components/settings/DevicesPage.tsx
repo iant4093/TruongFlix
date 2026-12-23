@@ -1,3 +1,6 @@
+import { PlayOn } from '../../remote/PlayerPicker';
+import { localPlayers } from '../../services/screenPlayers';
+import { LinkDevice } from '../../remote/PairDevice';
 import ServerConnection from './ServerConnection';
 import {Dashboard} from './ServerTools';
 import { useCallback, useEffect, useState } from 'react';
@@ -19,6 +22,7 @@ import { errorMessage } from '../../lib/errors';
 import { Advanced, Block, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, Switch, ToggleRow } from './ui';
 
 export default function DevicesPage() {
+  const [link, showLink] = useState(false);
   const [login, setLogin] = useState<boolean>();
   useEffect(() => { void invoke<boolean>('login_start').then(setLogin).catch(() => {}); }, []);
   const settings = useLibraryStore((s) => s.settings);
@@ -28,6 +32,7 @@ export default function DevicesPage() {
   const [error, setError] = useState('');
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
   const [localHttp, setLocalHttp] = useState(false);
+  const [name, setName] = useState(settings.server_name || '');
   const [port, setPort] = useState(String(settings.remote_port || 8732));
   const [savingPort, setSavingPort] = useState(false);
   const [encoder, setEncoder] = useState<string | null>(null);
@@ -66,7 +71,7 @@ export default function DevicesPage() {
   };
   useEffect(() => {
     void apply();
-  }, [settings.remote_access, settings.remote_code, settings.remote_port]);
+  }, [settings.remote_access, settings.remote_code, settings.remote_port, settings.server_name, settings.server_discovery]);
   useEffect(() => {
     let alive = true;
     detectStreamEncoder()
@@ -140,9 +145,28 @@ export default function DevicesPage() {
                 </button>
               </div>
             </Block>
+            <Row label="Server name" description="Shown when another device finds this library.">
+              <input aria-label="Server name" value={name} maxLength={64} placeholder="Computer name"
+                className={INPUT + ' w-48'} onChange={e => setName(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                onBlur={() => {
+                  const value = name.trim().replace(/\s+/g, ' ');
+                  setName(value);
+                  if (value !== settings.server_name) void updateSettings({ server_name: value });
+                }} />
+            </Row>
+            <ToggleRow label="Show on nearby devices" description="Let TruongFlix find this server on your home network. Sign-in is still required."
+              checked={settings.server_discovery} onChange={v => void updateSettings({server_discovery: v})} />
             <ToggleRow label="Server downloads from browsers"
               description="Let eligible profiles add movies, TV episodes and music to this computer. Each profile’s download permissions still apply."
               checked={settings.remote_downloads} onChange={v => void updateSettings({ remote_downloads: v })} />
+            <Row label="Playback devices" description="Control players using this profile or choose a name for this computer.">
+              <PlayOn client={localPlayers}/>
+            </Row>
+            <Row label="Link a device" description="Approve a temporary code from another screen.">
+              <button className={BTN} onClick={() => showLink(true)}>Link a device</button>
+            </Row>
+            {link && <LinkDevice close={() => showLink(false)} confirm={(code,approve) => invoke('link_device',{code,approve})} />}
             <Row label="New access code" description="Signs out every browser that used the old code.">
               <button
                 onClick={() => void updateSettings({ remote_code: String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000)) })}

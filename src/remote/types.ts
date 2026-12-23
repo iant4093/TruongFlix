@@ -5,6 +5,7 @@ export interface RemoteProfile {
   /** A headless library has no desktop player or attached TV sources. */
   standalone?: boolean;
   manageDevices?: boolean;
+  players?: boolean;
   admin?: boolean;
   /** Missing on older servers. Their default start page is unchanged. */
   catalogConfigured?: boolean;
@@ -129,6 +130,7 @@ export interface RemoteAudioTrack {
 }
 
 export interface RemoteSubTrack {
+  url?: string;
   lang?: string | null;
   id: number;
   label: string;
@@ -202,6 +204,9 @@ export interface RemoteQualities {
 }
 
 export interface RemoteStream {
+  audioDelay?: number;
+  subDelay?: number;
+  native?: boolean;
   previews?: boolean;
   subtitleLanguage?: string;
   subtitleLanguages?: {code:string;name:string}[];
@@ -223,6 +228,7 @@ export interface RemoteStream {
   growing?: boolean;
   duration: number;
   mode: 'direct' | 'hls';
+  remux?: 'copy' | 'audio';
   title: string;
   subtitle: string | null;
   start: number;

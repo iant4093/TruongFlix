@@ -33,7 +33,15 @@ async function exercise() {
   await wait(() => document.querySelector('[data-browser-app]'));
   const control = (label) => wait(() => document.querySelector('[data-tv-player] button[aria-label="' + label + '"]'));
   (await wait(() => document.querySelector('[data-nav-hero] [data-nav-autofocus]'))).click();
+  // Seek in mpv, browse this server with its mini player, then expand and open Watch Together.
+  const mini = await wait(() => document.querySelector('[aria-label="Mini player"] video'));
+  await wait(() => mini.currentTime >= 2.75 && mini.videoWidth === 160);
+  await wait(() => document.querySelector('[data-browser-app]'));
+  document.querySelector('[aria-label="Mini player"] [aria-label="Expand"]').click();
+  await wait(() => button('Start a watch party'));
+  (await control('Watch together')).click();
   const video = await wait(() => document.querySelector('[data-tv-player] video'));
+  await wait(() => video.currentTime >= 2.75);
   await wait(() => video.currentTime > 0.25 && video.videoWidth === 160 && !video.paused);
   (await control('Pause')).click();
   await wait(() => video.paused);
@@ -124,6 +132,10 @@ try {
     requests.filter(([, status]) => status >= 400),
     [],
     'The desktop client called an unavailable API'
+  );
+  assert.ok(
+    requests.filter(([path, status]) => path === '/api/play' && status === 200).length >= 4,
+    'Native, mini, expanded and party playback'
   );
   for (const path of [
     '/api/login',

@@ -96,7 +96,7 @@ jobs:
     if: needs.find-build.outputs.run_id == ''
     name: Package standalone server and Roku channel
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -308,6 +308,15 @@ jobs:
         working-directory: .
         run: node scripts/bundle-trailers.mjs
 
+      - name: Install the native Windows FFmpeg build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed make diffutils mingw-w64-ucrt-x86_64-gcc'
+
+      - name: Build and exercise the offline H.264 remux helper
+        run: node scripts/bundle-remux.mjs
+
       - name: Rust tests
         working-directory: src-tauri
         shell: bash
@@ -315,14 +324,25 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then export TRUONGFLIX_LIBMPV="$GITHUB_WORKSPACE/src-tauri/libmpv/libmpv.2.dylib"; fi
           cargo test --locked
 
+      - name: Verify H.264 video is preserved when remuxing
+        if: runner.os != 'Windows'
+        working-directory: src-tauri
+        run: |
+          export TRUONGFLIX_STREAM_TEST="$RUNNER_TEMP/fixture.mp4"
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 \
+            -t 38 -c:v libx264 -preset ultrafast -c:a aac "$TRUONGFLIX_STREAM_TEST"
+          cargo test --locked --lib -- --ignored real_remux_preserves_video
+          # Reordered Matroska frames require probing even when copying the video.
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=160x144:rate=24000/1001 -f lavfi -i sine=sample_rate=48000 \
+            -t 15 -c:v libx264 -g 72 -bf 4 -c:a eac3 -ac 6 -b:a 448k "$RUNNER_TEMP/remux.mkv"
+          node ../scripts/bundle-remux.mjs --verify bin/remux-runtime "$RUNNER_TEMP/remux.mkv"
+
       - name: Verify Linux thumbnail extraction, downloads, HLS seeking and transcoding
         if: runner.os == 'Linux'
         working-directory: src-tauri
         run: |
           export TRUONGFLIX_STREAM_TEST="$RUNNER_TEMP/fixture.mp4"
           export TRUONGFLIX_PROBE_TEST="$TRUONGFLIX_STREAM_TEST"
-          ffmpeg -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 \
-            -t 38 -c:v libx264 -preset ultrafast -c:a aac "$TRUONGFLIX_STREAM_TEST"
           cargo test --locked --lib -- --ignored --test-threads=1 real_audio_transcode real_stream_jobs_and_ranges real_native_tv_resume real_download_mp4 real_probe_and_frames
           ffmpeg -loglevel error -stream_loop 4 -i "$TRUONGFLIX_STREAM_TEST" -c copy "$RUNNER_TEMP/long.mp4"
           TRUONGFLIX_STREAM_TEST="$RUNNER_TEMP/long.mp4" cargo test --locked --lib -- --ignored real_hls_waits_for_browser_demand
@@ -424,7 +444,7 @@ jobs:
         run: |
           # Signed updater archives need the private key (absent on fork PRs).
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then updater=true; else updater=false; fi
-          npx tauri build --bundles "$BUNDLES" \
+          npx tauri build --bundles "$BUNDLES" --config src-tauri/bin/remux.conf.json \
             --config "{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":$updater}}"
 
       - name: Pair the desktop client, play and seek a video, then return to the local library
@@ -448,6 +468,7 @@ jobs:
           app=src-tauri/target/release/bundle/macos/TruongFlix.app
           node scripts/bundle-libmpv.mjs --verify-app "$app"
           node scripts/bundle-trailers.mjs --verify "$app/Contents/Resources/trailer-runtime"
+          node scripts/bundle-remux.mjs --verify "$app/Contents/Resources/remux-runtime"
 
       - name: Exercise embedded browsing and playback in both Linux installers
         if: runner.os == 'Linux'
@@ -465,6 +486,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ./"$b"/deb/*.deb
           node scripts/bundle-trailers.mjs --verify /usr/libexec/TruongFlix/trailer-runtime
           node scripts/bundle-trailers.mjs --verify "$appdir/usr/libexec/TruongFlix/trailer-runtime"
+          node scripts/bundle-remux.mjs --verify /usr/libexec/TruongFlix/remux-runtime
+          node scripts/bundle-remux.mjs --verify "$appdir/usr/libexec/TruongFlix/remux-runtime"
           # $1 is the image passed to the inner desktop session.
           # shellcheck disable=SC2016
           xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash -eu -c '
@@ -499,6 +522,8 @@ jobs:
           mkdir -p release-assets
           b=src-tauri/target/release/bundle
           if [ "$RUNNER_OS" = "macOS" ]; then
+            # Host the exact FFmpeg sources alongside the installers, once per release.
+            cp src-tauri/bin/downloads/ffmpeg-*.tar.xz release-assets/
             cp "$b"/dmg/*.dmg release-assets/TruongFlix-macOS.dmg
             if [ -f "$b/macos/TruongFlix.app.tar.gz.sig" ]; then
               cp "$b/macos/TruongFlix.app.tar.gz" release-assets/TruongFlix-macOS.app.tar.gz
@@ -547,6 +572,8 @@ jobs:
           }
           node scripts/bundle-trailers.mjs --verify (Join-Path $installDir 'trailer-runtime')
           if ($LASTEXITCODE -ne 0) { throw 'The installed trailer helpers failed to start' }
+          node scripts/bundle-remux.mjs --verify (Join-Path $installDir 'remux-runtime')
+          if ($LASTEXITCODE -ne 0) { throw 'The installed FFmpeg helper failed to remux video' }
           $env:TRUONGFLIX_AUTOPLAY = $video
           $env:TRUONGFLIX_PLAYBACK_PROBE = $smoke
           $env:TRUONGFLIX_PLAYER_DEBUG = '1'
@@ -625,6 +652,7 @@ jobs:
           test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
           test "$latest" != "v$version"
           rm release-assets/version-*.txt
+          test -s release-assets/ffmpeg-*.tar.xz
           echo "VERSION=$version" >> "$GITHUB_ENV"
           node .github/scripts/verify-updater-sigs.mjs src-tauri/tauri.conf.json release-assets
 

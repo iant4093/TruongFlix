@@ -20,7 +20,7 @@ import {
   toggleFullscreen,
 } from './player';
 import { languageName } from './subtitles';
-import { allowedForMaturity } from '../store/selectors';
+import { receiverSettings } from '../lib/receiver';
 
 /**
  * "Playing on <PC>": lets a signed-in browser (phone) see and control what the desktop app's
@@ -43,20 +43,17 @@ export function rateLimit(caller: Caller, kind: string, max: number, windowMs: n
   hits.set(k, list);
 }
 
-/**
- * The browser's (unlocked) profile must be the one open on the PC, unless that one has no PIN; and
- * then only for what the browser's profile may watch itself (a kids profile used to see, and
- * control, whatever an unrestricted PC profile was playing).
- */
-function authorize(profile: Profile, itemKey?: string | null) {
-  const { activeProfile: pc, playerSession: session, items } = useLibraryStore.getState();
-  if (!pc || (pc.id !== profile.id && pc.pin)) throw new ApiError(403, OTHER_PROFILE);
-  if(pc.id!==profile.id&&profile.video_access&&session?.target.type!=='live')throw new ApiError(403,OTHER_PROFILE);
-  if (pc.id === profile.id || profile.maturity === 'all') return;
-  // Live TV and casts carry no rating this can check: only unrestricted profiles see those.
-  const key = itemKey ?? (session?.target.type !== 'live' ? session?.itemKey : null);
-  const item = key ? items.find((i) => i.key === key) : undefined;
-  if (!item || !allowedForMaturity(item, profile.maturity)) throw new ApiError(403, OTHER_PROFILE);
+// Library media and controls belong to the active unlocked profile. Live TV
+// retains its existing rules for an unrestricted profile on an unlocked PC.
+function authorize(profile: Profile) {
+  const { activeProfile: pc, playerSession: session, profileGate } = useLibraryStore.getState();
+  if (!pc) throw new ApiError(403, OTHER_PROFILE);
+  if (session?.target.type === 'live') {
+    if (pc.id !== profile.id && (pc.pin || profile.maturity !== 'all')) throw new ApiError(403, OTHER_PROFILE);
+    return;
+  }
+  if (profileGate || pc.id !== profile.id || session?.target.serverVideo || !receiverSettings().receive)
+    throw new ApiError(403, OTHER_PROFILE);
 }
 
 const announced = new Set<string>();
@@ -125,7 +122,7 @@ export async function nowPlaying(caller: Caller, profile: Profile): Promise<Remo
   if (!session && !cast) {
     const vlc = vlcTarget();
     if (!vlc) return { active: false, pc };
-    authorize(profile, vlc.item?.key);
+    authorize(profile);
     return {
       active: true, pc, source: 'vlc', type: vlc.playback.type!, id: vlc.playback.id!,
       title: vlc.item?.title ?? 'VLC playback', subtitle: vlc.episode?.title,
@@ -213,7 +210,7 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
   const { playerSession: session, playerState: state, playerTracks, playerPrompt, cast } = store;
   const vlc = !session && !cast ? vlcTarget() : null;
   if (!session && !cast && !vlc) throw new ApiError(404, `Nothing is playing on ${pcName(caller)}`);
-  authorize(profile, vlc?.item?.key);
+  authorize(profile);
   // The phone says which title it meant: a tap that crosses the PC moving on to the next episode
   // (or someone starting something else) isn't applied to the wrong title.
   const meant = expect && typeof expect === 'object' ? (expect as { type?: unknown; id?: unknown }) : null;
@@ -316,6 +313,8 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
 /** Starts a title in the desktop app's player for a browser whose profile is the one open on the PC. */
 export async function startOnPc(caller: Caller, profile: Profile, target: PlayTarget, check: () => void) {
   const store = useLibraryStore.getState();
+  const current = store.playerSession;
+  if (current && current.target.type !== 'live' && current.target.serverVideo) throw new ApiError(409, 'The desktop is connected to another server.');
   if (store.activeProfile?.id !== profile.id) {
     throw new ApiError(
       403,

@@ -321,6 +321,8 @@ export interface MediaItem {
 
 /** What actually gets handed to VLC. */
 export interface PlayTarget {
+  serverVideo?: import('../services/serverVideo').ServerVideo;
+  serverNext?: boolean;
   alternate?:string;
   extra?:boolean;
   queue?: import('../lib/library').QueueItem[];
@@ -436,6 +438,8 @@ export interface Settings {
   remote_access: boolean;
   remote_code: string;
   remote_port: number;
+  server_name: string;
+  server_discovery: boolean;
   /** Built-in BitTorrent client settings. */
   torrent_default_mode: TorrentMode;
   always_confirm_downloads: boolean;

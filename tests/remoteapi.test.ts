@@ -6,6 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
+  setSegments: vi.fn(async()=>{}),
   setWatched: vi.fn(),
   recommendationHistory: vi.fn(async () => []),
   recommendationFeedback: vi.fn(async () => []),
@@ -437,6 +438,28 @@ describe('phone as a remote for the PC', () => {
     useLibraryStore.setState({ activeProfile: adult, playerSession: session, playerState, playerTracks: tracks, playerPrompt: null, playerMini: false, cast: null, toast } as never);
   });
 
+  it('moves playback only after the desktop reports the requested title playing', async () => {
+    const { useLibraryStore: store } = await import('../src/store/useLibraryStore');
+    const { setConnected } = await import('../src/services/screenPlayers');
+    store.setState({settings:{...store.getState().settings,remote_access:true,server_name:'Den'},playerSession:null});
+    const ask = (path:string, args = {}, profile=1) => remote.route(A,'POST','/players/'+path,{}, {profile,...args}) as Promise<any>;
+    expect((await ask('list',{},2)).players).toEqual([]);
+    const {players} = await ask('list');
+    expect(players).toMatchObject([{name:'Den'}]);
+    const {command} = await ask('send',{id:players[0].id,action:'play',type:'movie',mediaId:2,position:51});
+    await vi.waitFor(()=>expect(player.play).toHaveBeenCalledWith(expect.objectContaining({id:2,startTime:51}),expect.any(Function)));
+    expect(await ask('result',{command})).toEqual({status:'pending'});
+    store.setState({playerSession:session,playerState:{...playerState,time:51,rendered:false}} as never);
+    await new Promise(resolve=>setTimeout(resolve,420));
+    expect(await ask('result',{command})).toEqual({status:'pending'});
+    store.setState({playerSession:session,playerState:{...playerState,time:51,rendered:true}} as never);
+    await vi.waitFor(async()=>expect(await ask('result',{command})).toEqual({status:'ok'}),{timeout:2000});
+    setConnected(true);
+    expect((await ask('list')).players).toEqual([]);
+    await expect(playOnPc(1,2)).rejects.toMatchObject({status:409});
+    setConnected(false);
+  });
+
   it('reports nothing playing without asking for a profile match', async () => {
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
     useLibraryStore.setState({ playerSession: null, activeProfile: locked } as never);
@@ -462,13 +485,26 @@ describe('phone as a remote for the PC', () => {
     await expect(state(A, { profile: '3', key })).resolves.toMatchObject({ active: true });
   });
 
-  it('shows another profile only what that profile may watch (PC profile without a PIN)', async () => {
+  it('limits playback controls to the selected profile even on a PC without a PIN', async () => {
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
     useLibraryStore.setState({ items: [{ key: 'movie-2', certification: 'R' }] } as never);
     await expect(state(A, { profile: '2' })).rejects.toMatchObject({ status: 403 });
     await expect(cmd('pause', undefined, 2)).rejects.toMatchObject({ status: 403 });
     useLibraryStore.setState({ items: [{ key: 'movie-2', certification: 'G' }] } as never);
-    await expect(state(A, { profile: '2' })).resolves.toMatchObject({ active: true, title: 'Family film' });
+    await expect(state(A, { profile: '2' })).rejects.toMatchObject({ status: 403 });
+    await expect(cmd('pause', undefined, 2)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('respects the desktop control opt-out for older clients too', async () => {
+    localStorage.setItem('tf-player-control','off');
+    try {
+      await expect(state()).rejects.toMatchObject({status:403});
+      await expect(cmd('pause')).rejects.toMatchObject({status:403});
+      await expect(playOnPc(1,2)).rejects.toMatchObject({status:409});
+      expect(player.playerSet).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem('tf-player-control');
+    }
   });
 
   it('ignores a command meant for a title that is no longer playing', async () => {
@@ -1244,4 +1280,90 @@ it('checks folder permissions for library reads, title URLs, playback and progre
  await expect(play(A,1,1)).resolves.toMatchObject({token:'tok1'});
  await expect(remote.route(A,'POST','/progress',{},{profile:1,id:2,type:'movie',time:100,duration:1000,token:'tok1'})).rejects.toThrow();
  expect(db.recordProgress).not.toHaveBeenCalled();
+});
+
+it('requires an unlocked owner before asking the host to inspect or approve a link',async()=>{
+  const {useLibraryStore}=await import('../src/store/useLibraryStore');
+  useLibraryStore.setState({profiles:[{...adult,role:'admin'},kid,{...locked,role:'admin'}] as never});
+  for(const path of ['/pair/inspect','/pair/approve']) {
+    for (const profile of [2,3]) await expect(remote.route(A,'POST',path,{},{profile,code:'123456'})).rejects.toMatchObject({status:403});
+    await expect(remote.route(A,'POST',path,{},{profile:1,code:'123456'})).resolves.toMatchObject({ok:true,profile:1,expires:expect.any(Number)});
+    await expect(remote.route(A,'POST',path,{},{profile:1,code:'12'})).rejects.toMatchObject({status:400});
+  }
+});
+
+it('shows active streams to the owner without leaking playback tokens or signing the viewer out',async()=>{
+  const {useLibraryStore}=await import('../src/store/useLibraryStore');
+  useLibraryStore.setState({profiles:[{...adult,role:'admin'},kid] as never});
+  const session=await play(A,2,2) as {token:string};
+  const admin=(path:string,profile:number,id?:string)=>remote.route(B,'POST','/admin/'+path,{},{profile,id});
+  await expect(admin('status',2)).rejects.toMatchObject({status:403});
+  const result=await admin('status',1) as {streams:Array<{id:string;title:string}>};
+  expect(result.streams).toHaveLength(1);
+  expect(result.streams[0].title).toBe(family.title);
+  expect(JSON.stringify(result)).not.toContain(session.token);
+  const id=result.streams[0].id;
+  await expect(admin('stop',2,id)).rejects.toMatchObject({status:403});
+  await expect(admin('stop',1,session.token)).rejects.toMatchObject({status:404});
+  await expect(admin('stop',1,id)).resolves.toEqual({ok:true});
+  expect(streaming.releaseStream).toHaveBeenCalledWith(session.token);
+  await expect(admin('status',1)).resolves.toMatchObject({streams:[]});
+});
+
+it('edits markers only within an authorized video, validating time and ownership before saving',async()=>{
+  const {useLibraryStore}=await import('../src/store/useLibraryStore');
+  useLibraryStore.setState({profiles:[{...adult,role:'admin'},kid] as never,reload:vi.fn(async()=>{})});
+  const submit=(profile:number,segments:unknown)=>remote.route(A,'POST','/admin/markers',{},{profile,id:2,type:'movie',segments});
+  const intro={kind:'intro',start:2,end:12};
+  await expect(submit(2,[intro])).rejects.toMatchObject({status:403});
+  await expect(submit(1,[intro,{kind:'credits',start:11,end:120}])).rejects.toMatchObject({status:400});
+  expect(db.setSegments).not.toHaveBeenCalled();
+  await expect(submit(1,[intro])).resolves.toEqual({segments:[{...intro,source:'manual'}]});
+  expect(db.setSegments).toHaveBeenCalledWith('movies',2,[{...intro,source:'manual'}]);
+  await submit(1,[]);
+  expect(db.setSegments).toHaveBeenLastCalledWith('movies',2,[]);
+});
+
+it('serves the original with token-scoped sidecars for the desktop player even for unsupported browser formats',async()=>{
+  vi.mocked(streaming.probeStream).mockResolvedValueOnce({subs:[{id:1,external_filename:'/test/en.srt',selected:true}],audio:[],colour:'hdr'} as never);
+  const stream=await remote.route(A,'POST','/play',{},{type:'movie',profile:1,id:2,native:true,formats:[]}) as any;
+  expect(stream.native).toBe(true);
+  expect(stream.mode).toBe('direct');
+  expect(stream.subTracks[0].url).toBe('/stream/'+stream.token+'/sub-1.srt');
+  expect(JSON.stringify(stream)).not.toContain('/test/');
+  await expect(remote.route(B,'POST','/play',{},{type:'movie',profile:2,id:1,native:true})).rejects.toMatchObject({status:404});
+});
+
+it('limits the player list to the signed-in profile and drops a receiver when signed out',async()=>{
+  const request = (caller:typeof A, profile:number, action:string, args={}) =>
+    remote.route(caller,'POST','/players/'+action,{}, {profile,...args}) as Promise<any>;
+  await request(A,1,'sync',{name:'Den',receive:true});
+  expect((await request(B,2,'list')).players).toEqual([]);
+  await expect(request(B,3,'list')).rejects.toMatchObject({status:403});
+  const {players}=await request(B,1,'list');
+  expect(players).toMatchObject([{name:'Den'}]);
+  expect(JSON.stringify(players)).not.toContain(A.session);
+  remote.endRemoteSession(A.session);
+  await expect(request(B,1,'send',{id:players[0].id,action:'play',type:'movie',mediaId:2})).rejects.toMatchObject({status:404});
+});
+
+it.each([false,true])('preserves compatible video and retries once if the remux helper fails (%s)',async failed=>{
+  const row={...family,file_path:'/Movies/Family.mkv',media_info:JSON.stringify({
+    video_codec:'h264',video_profile:'High',height:1080,width:1920,duration:1700,chapters:[],audio:[{codec:'aac',default:true,channels:2}]
+  })};
+  mediaRows=[row];
+  vi.mocked(db.loadLibrary).mockResolvedValue({movies:mediaRows,episodes:[],series:[]} as never);
+  const real=await vi.importActual<typeof streaming>('../src/services/streaming');
+  vi.mocked(streaming.planStream).mockImplementation(real.planStream);
+  if(failed)vi.mocked(streaming.streamUrl).mockRejectedValueOnce(new Error('Helper unavailable'));
+  const stream=await remote.route(A,'POST','/play',{},{
+    type:'movie',id:2,profile:1,start:65,formats:['mp4:h264:aac'],
+  }) as any;
+  expect(streaming.registerStream).toHaveBeenNthCalledWith(1,row.file_path,expect.objectContaining({format:'hls',remux:'copy'}),A.session);
+  if(failed){
+    expect(streaming.releaseStream).toHaveBeenCalledWith('tok1');
+    expect(streaming.registerStream).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(streaming.registerStream).mock.calls[1][1].remux).toBeUndefined();
+    expect(stream.remux).toBeUndefined();
+  }else expect(stream).toMatchObject({remux:'copy',mode:'hls',growing:true,start:65,quality:{res:'original'}});
 });

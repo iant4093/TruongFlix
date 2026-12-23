@@ -9,8 +9,9 @@ import RemoteCatalog from './RemoteCatalog';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
+import { LinkDevice, PairScreen, readPairCode } from './PairDevice';
 import { nativeTv, useTvHomeBack } from './nativeTv';
-import ServerActions, { useNumberPad } from './ServerActions';
+import ServerActions, { desktopPlayback, useNumberPad } from './ServerActions';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import { useLeaving } from '../lib/leaving';
@@ -25,6 +26,8 @@ import { Poster } from './RemoteBits';
 import TitlePage from './RemoteTitle';
 import { api, ApiStatusError, AuthError, getToken, login, qs, SIGNED_OUT } from './api';
 import RemotePlayer from './RemotePlayer';
+import { useScreenReceiver } from './playerControl';
+import DesktopViewer from './DesktopViewer';
 import { NowPlayingBar, RemoteSheet, useNowPlaying } from './RemoteControl';
 import { errorMessage } from '../lib/errors';
 import RemoteLiveSection from './RemoteLive';
@@ -51,7 +54,7 @@ type Screen =
   | { name: 'home' }
   | { name: 'title'; key: string; position?: { season: number | null; scrollTop: number } }
   | { name: 'downloads' }
-  | { name: 'play'; target: RemotePlayable; offline?: OfflineItem; from?: Screen };
+  | { name: 'play'; mode?:'web'|'party'|'failed'; target: RemotePlayable; offline?: OfflineItem; from?: Screen };
 
 /**
  * While the music bar is closed (music still playing or paused on a song), a small pill in the
@@ -90,11 +93,19 @@ function offlineProfile(): Who | null {
 
 /** The library in a phone/tablet/computer browser on the home network. */
 export default function RemoteApp() {
+  const [pairCode, link] = useState(readPairCode);
+  useEffect(() => {
+    if (readPairCode()) history.replaceState(history.state, '', location.pathname + location.search);
+  }, []);
   const [handoff, setHandoff] = useState(() => location.hash.match(/^#verify=([a-f0-9-]{36})$/i)?.[1]);
   useEffect(() => {
     if (handoff && location.hash.startsWith('#verify=')) history.replaceState(history.state, '', location.pathname + location.search);
   }, [handoff]);
   const [signedIn, setSignedIn] = useState(!!getToken());
+  useEffect(() => {
+    document.documentElement.dataset.tfSignedIn = String(signedIn);
+    return () => { delete document.documentElement.dataset.tfSignedIn; };
+  }, [signedIn]);
   const [who, setWho] = useState<Who | null>(() => {
     try {
       if (offlineEntry) return offlineProfile();
@@ -104,6 +115,7 @@ export default function RemoteApp() {
     }
   });
   useRemoteSync(signedIn && !offlineEntry ? who : null);
+  const [mini, dock] = useState<{target:RemotePlayable;paused:boolean}>();
   const [screen, setScreen] = useState<Screen>(offlineEntry ? { name: 'downloads' } : { name: 'home' });
   const [offlineReady, setOfflineReady] = useState(!offlineEntry);
   const [offlineProblem, setOfflineProblem] = useState('');
@@ -141,13 +153,14 @@ export default function RemoteApp() {
   }, [screen.name, away, detail]);
   // A video takes over from the music.
   useEffect(() => {
-    if (screen.name === 'play') pauseMusic();
+    if (screen.name === 'play') { pauseMusic(); dock(undefined); }
   }, [screen.name]);
   useEffect(() => {
     selectRemoteMusic(signedIn ? who : null);
   }, [signedIn, who]);
 
   const choose = (w: Who | null) => {
+    dock(undefined);
     setDetail(undefined);
     selectRemoteMusic(w);
     setWho(w);
@@ -166,6 +179,7 @@ export default function RemoteApp() {
     setDetail(undefined);
     selectRemoteMusic(null);
     selectOfflineLibrary();
+    dock(undefined);
     setWho(null);
     sessionStorage.removeItem('tf-remote-who');
     localStorage.removeItem(OFFLINE_PROFILE);
@@ -288,6 +302,22 @@ export default function RemoteApp() {
     } catch (e) { onAuthError(e); throw e; }
   }, [who, onAuthError]);
 
+  const listening = useMusicPlayer((s) => s.playing);
+  useEffect(() => {
+    if (!mini) return;
+    if (listening) { dock(undefined); return; }
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('dialog[data-tv-player],video.trailer-video')) dock(undefined);
+    });
+    observer.observe(document.body, {childList:true, subtree:true});
+    return () => observer.disconnect();
+  },[!!mini,listening]);
+  useScreenReceiver(
+    !offlineEntry && signedIn && who?.profile.players ? { profile: who.id, key: who.key } : undefined,
+    !!handoff || !!pairCode || listening || (screen.name === 'play' && !!screen.offline),
+    target => setScreen(current => ({ name: 'play', target, from: current.name === 'play' ? current.from : current })),
+  );
+
   if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 px-6 text-center">
       <Wordmark className="text-5xl" />
@@ -297,26 +327,41 @@ export default function RemoteApp() {
   );
   if (!signedIn) return <Login standalone={document.documentElement.hasAttribute('data-standalone')} onDone={() => { clearProfile(); setSignedIn(true); }} />;
   if (!who) return <Profiles onPick={choose} onAuthError={onAuthError} />;
+  if (pairCode) return <LinkDevice initial={pairCode} auth={{profile:who.id,key:who.key}}
+    chooseOwner={who.profile.admin && who.profile.maturity === 'all' ? undefined : clearProfile}
+    close={() => link(undefined)} />;
   if (handoff) return <RemoteVerification key={who.id} token={handoff} who={who} companion onAuthError={onAuthError}
     switchProfile={clearProfile} close={() => setHandoff(undefined)} />;
-  if (screen.name === 'play')
+  if (screen.name === 'play') {
+    const Viewer = desktopPlayback() && !screen.mode && !screen.offline && !screen.target.alternate ? DesktopViewer : RemotePlayer;
     return (
       <>
         <RemoteMenus />
-        <RemotePlayer
-          key={screen.offline ? `offline-${screen.offline.id}` : 'stream'}
+        <Viewer
+          key={Viewer === DesktopViewer ? screen.target.type + screen.target.id : screen.offline ? `offline-${screen.offline.id}` : 'stream'}
           who={who}
           onRecommendation={key => setScreen({ name:'title', key })}
           target={screen.target}
           offline={screen.offline}
+          initialConversion={screen.mode === 'failed'}
+          initialParty={screen.mode === 'party'}
+          dock={(target,paused) => {
+            setScreen(screen.from ?? {name:'home'});
+            dock({target,paused});
+          }}
+          compatibility={(target,mode)=>setScreen({...screen,target,mode})}
           onExit={() => setScreen(screen.from ?? { name: 'home' })}
-          onPlay={(t) => setScreen({ name: 'play', target: t, from: screen.from })}
+          onPlay={(t) => setScreen({ name: 'play', target: t, from: screen.from, mode:screen.mode && 'web' })}
         />
       </>
     );
+  }
   return <AutoChecks key={who.id} web profile={!offlineEntry && who.profile.maturity === 'all' ? who.id : undefined}
     client={check} panel={({ status, close }) => <RemoteVerification parentHandlesBack who={who} token={status.token!} close={close} onAuthError={onAuthError} />}>
     <RemoteMenus />
+    {mini && <RemotePlayer who={who} target={mini.target} initialPause={mini.paused}
+      expand={target=>{dock(undefined);setScreen({name:'play',target,from:screen});}}
+      onExit={()=>dock(undefined)} onPlay={target=>dock({target,paused:false})}/>}
     {screen.name === 'downloads' ?
       <DownloadsPage
         who={who}
@@ -351,6 +396,7 @@ export default function RemoteApp() {
 export function Login({ onDone,standalone=false }: { onDone: () => void;standalone?:boolean }) {
   const keypad = useNumberPad();
   const [code, setCode] = useState('');
+  const [pair, requestPair] = useState(false);
   const proceed = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (keypad && code.length === 6) proceed.current?.focus({ preventScroll: true });
@@ -370,6 +416,7 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
       setBusy(false);
     }
   };
+  if (pair) return <PairScreen done={onDone} close={() => requestPair(false)} />;
   return (
     <div data-tv-entry={nativeTv ? 'login' : undefined} className="nf-fade flex min-h-[100dvh] flex-col items-center justify-center px-6 text-center">
       <Wordmark className="text-5xl" />
@@ -389,6 +436,7 @@ export function Login({ onDone,standalone=false }: { onDone: () => void;standalo
       <button ref={proceed} onClick={() => void submit()} disabled={code.length !== 6 || busy} className="nf-btn-red mt-6 w-56 py-3 text-lg disabled:opacity-50">
         Continue
       </button>
+      <button className="nf-btn-ghost mt-3" disabled={busy} onClick={() => requestPair(true)}>Sign in with your phone</button>
       <ServerActions root/>
       <TvControls />
     </div>
@@ -621,7 +669,7 @@ function Browse({
         </button>
       </Navigation>
       {activity && <Suspense fallback={null}><RemoteActivity who={who} kind={activity} onAuthError={onAuthError} close={()=>showActivity(undefined)} open={open} /></Suspense>}
-      {switching && <Profiles activity={showActivity} current={who.id} onAuthError={onAuthError} onPick={w => { switcher(false); switchProfile(w); }} close={() => switcher(false)} />}
+      {switching && <Profiles activity={showActivity} viewer={who} current={who.id} onAuthError={onAuthError} onPick={w => { switcher(false); switchProfile(w); }} close={() => switcher(false)} />}
       <main className="tf-browser-main">
       <div key={page + homeRevision} className="tf-section">
       {query != null && tab !== 'listen' && (

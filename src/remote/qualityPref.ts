@@ -4,6 +4,25 @@ import { isQualityLevel, isQualityRes, type Quality } from '../lib/quality';
 const KEYS = { play: 'tf-remote-quality', download: 'tf-remote-download-quality' } as const;
 type Use = keyof typeof KEYS;
 
+function deviceKey(profile: number) {
+  return 'tf-screen-quality:' + profile;
+}
+
+export function deviceQuality(profile: number): Quality | undefined {
+  try {
+    const q = JSON.parse(localStorage.getItem(deviceKey(profile)) || 'null');
+    if (q && isQualityRes(q.res) && isQualityLevel(q.level)) return { res: q.res, level: q.level };
+  } catch { /* Invalid or unavailable */ }
+  return undefined;
+}
+
+export function setDeviceQuality(profile: number, q?: Quality) {
+  try {
+    if (q) localStorage.setItem(deviceKey(profile), JSON.stringify(q));
+    else localStorage.removeItem(deviceKey(profile));
+  } catch { /* Current player only */ }
+}
+
 export function savedQuality(use: Use = 'play'): Quality | undefined {
   const shared = currentChoices()[use === 'play' ? 'playQuality' : 'downloadQuality'];
   if (shared) return shared;

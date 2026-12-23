@@ -181,9 +181,10 @@ export function Dashboard() {
             r.profile,
             r.device,
             r.kind === 'download' ? 'Download' : 'Playing',
-            r.converted ? 'Converted' : 'Direct',
+            r.method || (r.converted ? 'Converted' : 'Direct'),
+            r.reason,
             Math.round(100 * r.progress) + '%',
-          ].join(' · ')}
+          ].filter(Boolean).join(' · ')}
         >
           <button
             className={BTN}

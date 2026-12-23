@@ -67,6 +67,52 @@ describe('the page over the video at playback start', () => {
     }
   });
 
+  it('plays a connected server grant with the desktop engine and returns progress only to that server',async()=>{
+    vi.mocked(invoke).mockImplementation(async command => command==='player_status' ? {available:true} : undefined);
+    vi.mocked(recordProgress).mockClear();
+    vi.mocked(logWatchTime).mockClear();
+    const request='b'.repeat(32);
+    const payload={
+      request, path:'http://127.0.0.1:50000/_play/secret/file',title:'Library on the NAS',
+      start:45,speed:1.25,aid:2,sid:9,sidecars:['sub-9.srt'],segments:[],skip:true,next:'The next episode',
+    };
+    useLibraryStore.setState({activeProfile:{id:9,role:'user'} as never});
+    await handlers.get('server-video')!({payload});
+    expect(invoke).toHaveBeenCalledWith('server_video_event',expect.objectContaining({request,event:'failed'}));
+    expect(invoke).not.toHaveBeenCalledWith('player_open',expect.anything());
+    useLibraryStore.setState({activeProfile:{id:9,role:'admin',maturity:'all'} as never});
+    await handlers.get('server-video')!({payload});
+    const current=useLibraryStore.getState().playerSession!;
+    expect(current.target.id).toBe(-2);
+    expect(current.title).toBe(payload.title);
+    expect(invoke).toHaveBeenCalledWith('player_open',expect.objectContaining({
+      filePath:payload.path,startTime:45,subtitlePath:'http://127.0.0.1:50000/_play/secret/sub-9.srt',
+      options:expect.arrayContaining([['aid','2'],['speed','1.25']]),
+    }));
+    handlers.get('player-state')!({payload:state({load_id:current.loadId,loaded:true,rendered:true,time:47,duration:300})});
+    expect(invoke).toHaveBeenCalledWith('server_video_event',expect.objectContaining({
+      request,event:'state',value:expect.objectContaining({time:47,duration:300}),
+    }));
+    const queue = (revision:number, next:string, session=request) =>
+      handlers.get('server-video-queue')!({payload:{request:session,revision,next,tracks:[],details:{},total:0,offset:0}});
+    queue(2,'Nightfall');
+    expect(useLibraryStore.getState().playerSession?.nextLabel).toBe('Nightfall');
+    queue(1,'Outdated');
+    queue(3,'Other screen','old');
+    expect(useLibraryStore.getState().playerSession?.nextLabel).toBe('Nightfall');
+    expect(useLibraryStore.getState().playerSession?.next?.filePath).toBe(payload.path);
+    handlers.get('server-video-control')!({payload:{request:'old',action:'seek',position:60}});
+    expect(invoke).not.toHaveBeenCalledWith('player_command',expect.objectContaining({args:['seek','60','absolute+exact']}));
+    handlers.get('server-video-control')!({payload:{request,action:'seek',position:60}});
+    expect(invoke).toHaveBeenCalledWith('player_command',{args:['seek','60','absolute+exact']});
+    handlers.get('server-video-stop')!({payload:'old'});
+    expect(useLibraryStore.getState().playerSession).not.toBeNull();
+    await closeBuiltin();
+    expect(invoke).toHaveBeenCalledWith('server_video_event', expect.objectContaining({request,event:'closed'}));
+    expect(recordProgress).not.toHaveBeenCalled();
+    expect(logWatchTime).not.toHaveBeenCalled();
+  });
+
   it('stays opaque until the video’s first frame is on screen', async () => {
     await playBuiltin(target);
     expect(invoke).toHaveBeenCalledWith('player_open', expect.anything());

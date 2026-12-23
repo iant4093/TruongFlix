@@ -1,3 +1,4 @@
+import { PlayOn } from './PlayerPicker';
 import {requestQueue} from '../lib/videoQueue';
 import {ListEnd,ListStart} from 'lucide-react';
 import {TitleActions} from '../components/library/Actions';
@@ -147,7 +148,8 @@ export default function TitlePage({
                 {resume ? 'Resume' : 'Play'}
                 {item.kind === 'tv' && <span className="text-base font-medium text-black/60">{data.play.label.match(/S\d+:E\d+/)?.[0]}</span>}
               </button>
-              {!who.profile.standalone && <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info min-h-12 min-w-0 flex-1 justify-center px-3 py-3 disabled:opacity-60 sm:flex-none sm:px-6">
+              {who.profile.players && <PlayOn auth={{profile:who.id,key:who.key}} target={data.play} prominent />}
+              {!who.profile.players && !who.profile.standalone && <button onClick={() => void playOnPc(data.play!)} disabled={pcBusy} className="nf-press nf-btn-info min-h-12 min-w-0 flex-1 justify-center px-3 py-3 disabled:opacity-60 sm:flex-none sm:px-6">
                 <Monitor className="h-5 w-5 shrink-0" />
                 <span className="hidden truncate sm:block">{pcBusy ? 'Starting…' : `Play on ${now.pc ?? 'PC'}`}</span>
                 <span className="sm:hidden" title={now.pc ?? undefined}>{pcBusy ? 'Starting…' : 'Play on PC'}</span>
@@ -303,7 +305,8 @@ function EpisodeRow({
         </div>
       </button>
       <DownloadButton key={e.id} compact who={who} target={{ type: 'episode', id: e.id, title: itemTitle, subtitle: target.label, artwork: e.still, itemKey }} onOpenDownloads={openDownloads} />
-      {!who.profile.standalone && <button
+      {who.profile.players && <PlayOn auth={{profile:who.id,key:who.key}} target={target}/>}
+      {!who.profile.players && !who.profile.standalone && <button
         onClick={() => void playOnPc(target)}
         disabled={busy}
         aria-label={`Play episode ${e.episode} on ${pc}`}

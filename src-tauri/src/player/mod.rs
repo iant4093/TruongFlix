@@ -389,7 +389,12 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 }
                 state.loaded = true;
                 state.eof = false;
-                let pending = SESSION.lock().unwrap().as_mut().and_then(|s| s.pending_subtitle.take());
+                let (pending, path) = SESSION.lock().unwrap().as_mut().map(|s| (s.pending_subtitle.take(), s.expected_path.clone())).unwrap_or_default();
+                for track in crate::server_client::native::tracks(&path) {
+                    if pending.as_ref() != Some(&track) {
+                        let _ = api.command(h, &["sub-add", &track, "auto"]);
+                    }
+                }
                 if let Some(sub) = pending {
                     if let Err(e) = api.command(h, &["sub-add", &sub, "select"]) {
                         eprintln!("[player] {e}");
@@ -552,7 +557,8 @@ fn open_blocking(
     if live_source.is_none() && !is_local_stream && !std::path::Path::new(&file_path).is_file() {
         return Err(format!("File not found: {file_path}"));
     }
-    let subtitle = subtitle_path.filter(|p| std::path::Path::new(p).is_file());
+    let native_tracks = crate::server_client::native::tracks(&file_path);
+    let subtitle = subtitle_path.filter(|p| std::path::Path::new(p).is_file() || native_tracks.contains(p));
     // Hold back the automatically selected track until FILE_LOADED attaches
     // the explicitly selected sidecar, so its first cue cannot flash onscreen.
     let sid = if subtitle.is_some() { "no" } else { "auto" };
@@ -885,8 +891,13 @@ pub async fn player_close(app: AppHandle) -> Result<(), String> {
         }
     };
     multiview::stop(&app, None);
+    // A running decoder can try to paint again after its render context is removed.
+    // End the load first so closing a video does not signal a spurious playback error.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    detach_on_main(&app, addr)?;
+    {
+        let _ = api.command(addr as *mut mpv::Handle, &["stop"]);
+        detach_on_main(&app, addr)?;
+    }
     // Windows: give the UI back immediately; the window itself is destroyed after mpv quits.
     #[cfg(windows)]
     on_main(&app, win32::release)?;
