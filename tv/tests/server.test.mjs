@@ -639,11 +639,28 @@ test('Quick sign-in and playback handoff work between independent screens', { ti
   await button(owner, 'Switch profile').click();
   await button(owner, 'Playback devices').click();
   const players = panel(owner, 'Playback devices');
-  await button(players, 'Pause').click();
+  const waiting = players.getByText(/^Waiting for /);
+  const focused = control => control.evaluate(el => document.activeElement === el);
+  await button(players, 'Pause').press('Enter');
   await tv.waitForFunction(() => document.querySelector('video')?.paused);
+  await waiting.waitFor({ state: 'hidden' });
+  assert.ok(await focused(button(players, 'Resume')), 'Pause keeps focus as it changes to Resume');
   const paused = await tv.locator('[data-tv-seek]').evaluate((el) => el.valueAsNumber);
-  await button(players, 'Forward 10 seconds').click();
+  const forward = button(players, 'Forward 10 seconds');
+  let commands = 0;
+  owner.on('request', request => {
+    if (request.url() === origin + '/api/players/send') commands++;
+  });
+  await forward.press('Enter');
+  await owner.keyboard.press('Enter'); // A held select key must not send twice or close the dialog.
   await reached(tv, paused + 8);
+  await waiting.waitFor({ state: 'hidden' });
+  assert.ok(await focused(forward), 'The next press stays on Forward');
+  assert.equal(commands, 1);
+  await owner.keyboard.press('Enter');
+  await reached(tv, paused + 18);
+  await waiting.waitFor({ state: 'hidden' });
+  assert.equal(commands, 2);
   await button(players, 'Resume').click();
   await tv.waitForFunction(() => !document.querySelector('video')?.paused);
   await button(players, 'Stop').click();

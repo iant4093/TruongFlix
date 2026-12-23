@@ -103,6 +103,8 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
     };
   }, [retry, auth?.profile, auth?.key]);
   const send = async (p: Player, action: string, position?: number) => {
+    // Keep seek and pause focusable during the round trip. Disabling the
+    // focused button sends the next remote press to the dialog's close button.
     if (busy || moving.current) return;
     moving.current = !!moved && action === 'play';
     const resume = moving.current && hold?.();
@@ -188,24 +190,24 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
               {p.state && (
                 <div className="flex items-center gap-2">
                   <button
-                    className="nf-btn-ghost"
-                    disabled={busy}
+                    className="nf-btn-ghost aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                    aria-disabled={busy || undefined}
                     aria-label="Back 10 seconds"
                     onClick={() => void send(p, 'seek', Math.max(0, p.state!.time - 10))}
                   >
                     −10
                   </button>
                   <button
-                    className="nf-btn-info"
-                    disabled={busy}
+                    className="nf-btn-info aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                    aria-disabled={busy || undefined}
                     aria-label={p.state.paused ? 'Resume' : 'Pause'}
                     onClick={() => void send(p, p.state!.paused ? 'resume' : 'pause')}
                   >
                     {p.state.paused ? <Play size={17} /> : <Pause size={17} />}
                   </button>
                   <button
-                    className="nf-btn-ghost"
-                    disabled={busy}
+                    className="nf-btn-ghost aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                    aria-disabled={busy || undefined}
                     aria-label="Forward 10 seconds"
                     onClick={() => void send(p, 'seek', Math.min(p.state!.duration, p.state!.time + 10))}
                   >
