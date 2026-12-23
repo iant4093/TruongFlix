@@ -9,20 +9,70 @@ sub runRequest()
         return
     end if
     if route = "server"
-        section = createObject("roRegistrySection", "TruongFlix")
-        m.top.reply = { route: route, ok: true, data: {host:section.read("host"), token:section.read("session")} }
+        m.top.reply = {route:route,ok:true,data:readServer(m.top.host)}
+        return
+    end if
+    if route = "nearby"
+        m.top.reply = {route:route,ok:true,data:nearbyServers()}
+        return
+    end if
+    if route = "device"
+        saveDevicePreferences(parseJson(m.top.body))
+        return
+    end if
+    if route = "receive"
+        saveReceiver(parseJson(m.top.body).receive)
+        m.top.reply = {route:route,ok:true}
         return
     end if
     if route = "logout" then forgetSession()
+    ' The poster cache keys by URI. Always use a new name, keeping one file.
+    if route = "pair/start" and m.top.previewSlot > 1
+        old = "tmp:/pair-"+(m.top.previewSlot-1).toStr()+".png"
+        files = createObject("roFileSystem")
+        if files.exists(old) then files.delete(old)
+    end if
+    host = m.top.host
+    token = m.top.token
+    if route = "forget"
+        ' Delete locally even when the server is down. Revoke remotely
+        ' only with the credential belonging to the forgotten origin.
+        removed = readServer(m.top.query,true)
+        if removed.token = ""
+            m.top.reply = {route:"forget",ok:true}
+            return
+        end if
+        host = removed.host
+        token = removed.token
+        route = "logout"
+    end if
     http = createObject("roUrlTransfer")
     port = createObject("roMessagePort")
     http.setMessagePort(port)
     http.setCertificatesFile("common:/certs/ca-bundle.crt")
     http.initClientCertificates()
-    http.setUrl(m.top.host + "/api/" + route + m.top.query)
-    if m.top.token <> "" then http.addHeader("X-TF-Token", m.top.token)
     http.addHeader("User-Agent", "TruongFlix Roku")
     http.addHeader("Content-Type", "application/json")
+    query = m.top.query
+    if m.top.route = "forget"
+        query = ""
+        if removed.id <> ""
+            ' A host may have changed owners since this session was saved.
+            http.setUrl(host + "/api/server/info")
+            info = invalid
+            if http.asyncGetToString()
+                event = wait(3000,port)
+                if type(event) = "roUrlEvent" and event.getResponseCode() = 200 then info = parseJson(event.getString())
+            end if
+            if not validServerInfo(info) or info.id <> removed.id
+                http.asyncCancel()
+                m.top.reply = {route:"forget",ok:true}
+                return
+            end if
+        end if
+    end if
+    http.setUrl(host + "/api/" + route + query)
+    if token <> "" then http.addHeader("X-TF-Token", token)
     http.retainBodyOnError(true)
     if m.top.body <> ""
         started = http.asyncPostFromString(m.top.body)
@@ -33,6 +83,10 @@ sub runRequest()
     message = ""
     if started
         timeout = 35000
+        if route = "profiles" or route = "login" then timeout = 8000
+        if route = "server/info" then timeout = 3000
+        if left(route,5) = "pair/" then timeout = 4000
+        if left(route,8) = "players/" then timeout = 4000
         if route = "progress" or route = "stop" then timeout = 8000
         if left(route,9) = "together/" then timeout = 6000
         if route = "logout" then timeout = 3000
@@ -47,15 +101,12 @@ sub runRequest()
             end if
             if status = 200
                 data = parseJson(event.getString())
+                if route = "server/info" and not validServerInfo(data) then data = invalid
+                if route = "login" and (type(data) <> "roAssociativeArray" or getInterface(data.token,"ifString") = invalid or data.token = "") then data = invalid
+                if route = "profiles" and type(data) <> "roArray" then data = invalid
                 if data <> invalid
                     ' Keep the device session bound to the server that issued it.
                     ' Profile unlocks, PINs and pairing codes are never persisted.
-                    if route = "login" and getInterface(data.token,"ifString") <> invalid and data.token <> ""
-                        section = createObject("roRegistrySection", "TruongFlix")
-                        section.write("host", m.top.host)
-                        section.write("session", data.token)
-                        section.flush()
-                    end if
                     if route = "tv" and data.state = "verify" and data.image <> invalid
                         bytes = createObject("roByteArray")
                         if len(data.image) < 160000
@@ -73,23 +124,21 @@ sub runRequest()
                         end if
                         if data.uri <> uri then data = {}
                     end if
-                    m.top.reply = {ok: true, data: data, route: route}
+                    reply = {ok:true,data:data,route:m.top.route}
+                    if route = "pair/start" and type(data) = "roAssociativeArray" and getInterface(data.code,"ifString") <> invalid
+                        reply.qr = pairImage(data.code)
+                    end if
+                    if route = "profiles" and m.top.token <> "" then reply.servers = rememberServer()
+                    if route = "library" then reply.device = devicePreferences()
+                    m.top.reply = reply
                     return
                 end if
             end if
         end if
     end if
     http.asyncCancel()
-    if status = 401 then forgetSession()
-    m.top.reply = {ok: false, route: route, status: status,message:message}
-end sub
-
-sub forgetSession()
-    section = createObject("roRegistrySection", "TruongFlix")
-    if section.read("host") = m.top.host and section.read("session") = m.top.token
-        section.delete("session")
-        section.flush()
-    end if
+    if status = 401 and m.top.route <> "forget" then forgetSession()
+    m.top.reply = {ok:false,route:m.top.route,status:status,message:message}
 end sub
 
 ' Use a separate request with no server details or session headers.

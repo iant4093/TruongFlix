@@ -18,10 +18,19 @@ sub playItem(target as object, startAt = invalid as dynamic, convert = false as 
         startAtFrame: true
         forceConversion: convert
     }
+    if m.deviceQuality <> invalid then body.quality = m.deviceQuality
+    if m.audioDelay <> 0 then body["audioDelay"] = m.audioDelay
+    if m.subDelay <> 0 then body["subDelay"] = m.subDelay
     if choice <> invalid then body.append(choice)
     if startAt <> invalid and startAt >= 0 then body.start = startAt
+    m.forcedConversion = body.forceConversion = true
     request("play", body)
 end sub
+
+function canRetryVideo() as boolean
+    if m.forcedConversion then return false
+    return m.stream.mode = "direct" or m.stream.remux = "copy" or m.stream.remux = "audio"
+end function
 
 sub beginVideo(data as object)
     m.stream = data
@@ -125,7 +134,7 @@ sub playerState()
     if state = "playing" and (m.holdPause or (m.settings.visible and m.room = invalid)) and m.resumeAt <= 0 then m.player.control = "pause"
     showControls()
     if state = "error"
-        if m.stream.mode = "direct" then finishVideo("retry") else finishVideo("error")
+        if canRetryVideo() then finishVideo("retry") else finishVideo("error")
     else if state = "finished"
         if m.roomGuest
             m.waitingNext = createObject("roTimespan")
@@ -146,6 +155,8 @@ end sub
 
 sub finishVideo(action as string)
     if not m.player.visible then return
+    clearRemotes()
+    if m.incoming <> invalid and m.incoming.action <> "stop" and action <> "retry" and action <> "restart" and action <> "handoff" then finishCommand(false)
     if action = "return" or action = "blocked" or action = "error" or action = "ask" then leaveRoom()
     closeQueue()
     if m.nextTask <> invalid
@@ -158,6 +169,7 @@ sub finishVideo(action as string)
     m.timer.control = "stop"
     m.hide.control = "stop"
     m.settings.visible = false
+    m.top.findNode("syncHint").visible = false
     m.playbar.visible = false
     sampleTime()
     m.closing = action
@@ -203,6 +215,8 @@ sub playerReply(r as object)
     if action = "" then return
     if action = "queued"
         playItem(m.chosenNext,m.chosenNext.resume)
+    else if action = "handoff"
+        playReceivedTitle()
     else if action = "room"
         playRoomTitle()
     else if action = "blocked"

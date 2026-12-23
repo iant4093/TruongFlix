@@ -79,6 +79,7 @@ sub showTitle(cursor = 0 as integer)
     end if
     if m.discovery and item.tmdbId <> invalid and item.tmdbId > 0 then addAction("Discover, rate and follow", {kind:"catalog"})
     if m.library.menus = true then addAction("Library options",{kind:"manage"})
+    if play <> invalid and m.playersAvailable = true then addAction("Play on another device",{kind:"devices",target:play})
     if m.labels.count() = 0 then addAction("Back to library",{kind:"close"})
     detailMenu("main",cursor)
 end sub
@@ -147,6 +148,10 @@ sub showEpisode()
         addAction(label,{kind:"watched",target:target,watched:ep.watched})
     end if
     if m.library.menus = true then addAction("Library options",{kind:"manage",episode:ep.id})
+    if m.playersAvailable = true
+        target.resume = ep.resume
+        addAction("Play on another device",{kind:"devices",target:target})
+    end if
     detailMenu("episode")
 end sub
 
@@ -163,6 +168,10 @@ sub showVersions(action as object)
 end sub
 
 sub titleHighlight()
+    if m.stage = "activity" and m.task = invalid
+        activityHighlight()
+        return
+    end if
     if m.stage = "panel"
         menuHighlight()
         return
@@ -260,7 +269,9 @@ sub titleChoice(i as integer)
     if i < 0 or i >= m.actions.count() then return
     action = m.actions[i]
     if m.detailPage = "main" then m.titleCursor = i
-    if action.kind = "catalog"
+    if action.kind = "devices"
+        openRemotes(action.target)
+    else if action.kind = "catalog"
         openMenus({view:"catalog.title",id:m.detail.item.tmdbId,kind:m.detail.item.kind},"title")
     else if action.kind = "manage"
         source = "title"

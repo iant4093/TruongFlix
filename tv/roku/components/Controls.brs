@@ -22,6 +22,7 @@ end function
 sub positionChanged()
     if not m.player.visible or m.trailer then return
     checkResume()
+    checkCommand()
     ready = m.player.state = "playing" or m.player.state = "paused"
     if m.pauseAt <> invalid and ready and abs(m.player.position - m.pauseAt) < 2
         m.pauseAt = invalid
@@ -62,7 +63,8 @@ sub seekTo(seconds as float, remote = false as boolean)
     if m.stream.duration > 0 and seconds > m.stream.duration then seconds = m.stream.duration
     if not remote then reportRoom({action:"seek",position:seconds})
     if seconds < m.stream.offset or (m.stream.growing = true and seconds > m.stream.offset + m.player.duration * m.mediaRate)
-        restartAt(seconds, {forceConversion: m.stream.mode = "hls"})
+        ' A seek outside a remuxed playlist can still copy from a new keyframe.
+        restartAt(seconds, {forceConversion: m.stream.mode = "hls" and not canRetryVideo()})
         return
     end if
     if not remote then previewAt(seconds)
@@ -80,6 +82,11 @@ function videoKey(key as string) as boolean
     m.streak = 0
     if promptAction(key) then return true
     if m.settings.visible
+        if m.remotePage <> invalid
+            if key = "back" then remoteBack()
+            return true
+        end if
+        if m.top.findNode("syncHint").visible and adjustTiming(key) then return true
         if key = "back"
             if m.optionsHeading.text = "Playback options" then closeOptions() else openOptions()
         end if
@@ -121,6 +128,7 @@ sub addOption(text as string, action as object, selected = false as boolean)
 end sub
 
 sub openOptions()
+    m.top.findNode("syncHint").visible = false
     clearPreview()
     cancelSubtitleRequest()
     if not m.settings.visible then m.paused = m.holdPause or m.player.state = "paused"
@@ -154,10 +162,9 @@ sub openOptions()
         end for
     end if
     if m.stream.subtitleLanguages <> invalid then addOption("Find subtitles", {kind:"languages"})
-    for each quality in m.stream.qualities
-        addOption("Quality    " + quality.label, {kind: "change", value: {quality: {res: quality.res,level:"high"}}}, m.stream.quality.res = quality.res)
-    end for
-    if m.stream.mode = "direct" then addOption("Try compatible playback", {kind: "change", value: {forceConversion: true}})
+    if m.stream.quality <> invalid then addOption("Quality    " + qualityLabel(m.stream.quality),{kind:"quality"})
+    if canRetryVideo() then addOption("Try compatible playback", {kind: "change", value: {forceConversion: true}})
+    if m.stream.audioDelay <> invalid and m.stream.subDelay <> invalid then addOption("Audio and subtitle sync",{kind:"timing"})
     for each chapter in m.stream.chapters
         addOption(clockText(chapter.time) + "    " + chapter.title, {kind: "seek", time: chapter.time})
     end for
@@ -172,6 +179,12 @@ sub openOptions()
         label = "Watch Together"
         if m.room <> invalid then label += "    ·    " + m.room.code
         addOption(label, {kind:"room"})
+        if isOwner() and m.stream.duration > 0 and m.active.alternate = invalid and m.active.extra <> true
+            addOption("Skip markers",{kind:"markers"})
+        end if
+        if m.playersAvailable = true and m.room = invalid and m.active.alternate = invalid and m.active.extra <> true
+            addOption("Move playback or control",{kind:"devices"})
+        end if
     end if
     if m.library.menus = true
         if not m.roomGuest and m.active.alternate = invalid then addOption("Queue    ·    "+m.videoCount.toStr(),{kind:"videoQueue"})
@@ -193,12 +206,13 @@ sub closeOptions()
     showControls()
 end sub
 
-sub restartAt(seconds as float, change as object)
+sub restartAt(seconds as float, change as object, profileQuality = false as boolean)
     m.destination = seconds
     m.restartPaused = m.holdPause or m.player.state = "paused" or m.pauseAt <> invalid
     if m.settings.visible then m.restartPaused = m.paused
     m.choice = {aid: m.stream.aid, sid: m.stream.sid, quality: m.stream.quality, subStyle: m.stream.subStyle, serverSpeed:m.mediaRate}
     m.choice.append(change)
+    if profileQuality then m.choice.delete("quality")
     finishVideo("restart")
 end sub
 
@@ -210,6 +224,16 @@ sub applyChoice()
     end if
     if left(action.kind,5) = "video"
         videoQueueOption(action)
+    else if left(action.kind,7) = "quality"
+        qualityChoice(action)
+    else if left(action.kind,6) = "timing"
+        timingChoice(action)
+    else if left(action.kind,6) = "marker"
+        markerChoice(action)
+    else if action.kind = "devices"
+        openRemotes(m.active)
+    else if action.kind = "remote"
+        remoteChoice(m.options.itemSelected)
     else if action.kind = "information"
         showPlaybackInfo()
     else if action.kind = "speed"

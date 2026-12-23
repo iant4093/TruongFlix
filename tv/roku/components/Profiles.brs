@@ -16,6 +16,9 @@ sub profileChoices(names as object)
     end for
     if m.admin <> invalid then names.push("Manage profiles")
     names.push("Test remote or controller")
+    names.push("Switch server")
+    if m.receive then state = "On" else state = "Off"
+    names.push("Receive playback from other devices    ·    "+state)
     names.push("Sign out of this server")
     rows("Who’s watching?", names, "profiles")
 end sub
@@ -32,6 +35,12 @@ sub profileAction(i as integer)
         rows("Test remote or controller",["Press a button to see what the TV sends.","Back    ·    Return to profiles"],"buttonTest")
         m.top.setFocus(true)
         m.status.text = "Waiting for a button…"
+    else if i = 1
+        serverPicker()
+    else if i = 2
+        m.receiveCursor = m.list.itemFocused
+        m.receive = not m.receive
+        request("receive",{receive:m.receive})
     else
         request("logout", {})
     end if

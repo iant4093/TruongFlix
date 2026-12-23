@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component name="LibraryScene" extends="Scene">
   <script type="text/brightscript" uri="pkg:/components/LibraryScene.brs" />
+  <script type="text/brightscript" uri="pkg:/components/ServerAddress.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Servers.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Pairing.brs" />
   <script type="text/brightscript" uri="pkg:/components/Profiles.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Admin.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Receiver.brs" />
+  <script type="text/brightscript" uri="pkg:/components/OtherPlayers.brs" />
   <script type="text/brightscript" uri="pkg:/components/Catalog.brs" />
   <script type="text/brightscript" uri="pkg:/components/Menus.brs" />
   <script type="text/brightscript" uri="pkg:/components/Home.brs" />
@@ -9,6 +15,7 @@
   <script type="text/brightscript" uri="pkg:/components/Filters.brs" />
   <script type="text/brightscript" uri="pkg:/components/Playback.brs" />
   <script type="text/brightscript" uri="pkg:/components/Controls.brs" />
+  <script type="text/brightscript" uri="pkg:/components/VideoSettings.brs" />
   <script type="text/brightscript" uri="pkg:/components/PlaybackTools.brs" />
   <script type="text/brightscript" uri="pkg:/components/UpNext.brs" />
   <script type="text/brightscript" uri="pkg:/components/Music.brs" />
@@ -69,6 +76,16 @@
     <Label id="heading" translation="[72,132]" width="1100" height="56" font="font:LargeBoldSystemFont" />
     <LabelList id="choices" vertFocusAnimationStyle="floatingFocus" translation="[72,210]" itemSize="[1100,61]" numRows="6" />
     <Label id="status" translation="[71,650]" width="1136" height="47" color="0xd5d5d5ff" font="font:SmallSystemFont" />
+    <Group id="pairPanel" visible="false" translation="[72,218]">
+      <Label width="790" height="44" text="Open the owner profile menu in a signed-in browser."/>
+      <Label translation="[0,49]" width="790" height="44" text="Choose Link a device and enter this code."/>
+      <Label id="pairCode" translation="[0,119]" width="660" height="65" font="font:LargeBoldSystemFont"/>
+      <Label id="pairHost" translation="[0,195]" width="790" height="44" color="0xd5d5d5ff" font="font:SmallSystemFont"/>
+      <Poster id="pairQr" translation="[834,0]" width="270" height="270" loadWidth="270" loadHeight="270"/>
+    </Group>
+    <Timer id="pairTimer" duration="2" repeat="false"/>
+    <Timer id="syncTimer" duration="3" repeat="true"/>
+    <Timer id="resultTimer" duration="1" repeat="false"/>
     <Audio id="audio" notificationInterval="0.5" />
     <Group id="song" visible="false">
       <Rectangle translation="[72,156]" width="344" height="344" color="0x262626ff"/>
@@ -118,6 +135,7 @@
       <Rectangle width="610" height="590" color="0x141414fa"/>
       <Label id="optionsHeading" translation="[40,26]" width="520" height="48" text="Playback options" font="font:LargeBoldSystemFont" />
       <LabelList id="options" translation="[42,104]" numRows="8" itemSize="[520,56]" vertFocusAnimationStyle="floatingFocus" />
+      <Label id="syncHint" translation="[42,418]" width="520" height="115" visible="false" wrap="true" maxLines="3" color="0xd5d5d5ff" font="font:SmallSystemFont" text="Left or Right adjusts by 100 ms. Rewind or Fast Forward adjusts by 1 second. Positive values play later."/>
     </Group>
     <Timer id="sourceTimer" duration="2" repeat="true" />
     <Group id="sourceCheck" visible="false">

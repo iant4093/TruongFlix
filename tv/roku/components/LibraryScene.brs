@@ -17,6 +17,7 @@ sub init()
     initHome()
     initTogether()
     initControls()
+    initPlayers()
     initMusic()
     m.list.observeField("itemSelected", "choose")
     m.list.observeField("itemFocused", "titleHighlight")
@@ -26,6 +27,16 @@ sub init()
     m.player.observeField("position", "positionChanged")
     m.timer.observeField("fire", "heartbeat")
     m.host = ""
+    m.saved = []
+    m.nearby = []
+    m.serverName = ""
+    m.serverId = ""
+    m.retryToken = ""
+    m.retry = false
+    m.pairSecret = ""
+    m.pairSlot = 0
+    m.pairTimer = m.top.findNode("pairTimer")
+    m.pairTimer.observeField("fire","pollPairing")
     m.tab = 0
     m.closing = ""
     m.cancelled = false
@@ -45,18 +56,11 @@ sub showUpdate()
     m.update = invalid
 end sub
 
-sub home()
-    m.token = ""
-    m.profiles = []
-    m.status.text = "Use HTTPS or a trusted home network."
-    address = "Server address"
-    if m.host <> "" then address = m.host
-    rows("Connect to your server", [address, "Enter access code"], "home")
-    if m.host <> "" then m.list.jumpToItem = 1
-end sub
-
 sub viewers()
+    stopReceiver()
     leaveRoom()
+    m.activity = invalid
+    m.markerDraft = invalid
     clearMenus()
     m.key = ""
     m.query = ""
@@ -127,6 +131,8 @@ sub keyboard(title as string, action as string)
     m.input = action
     dialog.title = title
     dialog.buttons = ["Continue", "Cancel"]
+    ' A long DNS name must not be silently truncated to a different host.
+    if action = "host" or action = "newHost" then dialog.keyboard.textEditBox.maxTextLength = 300
     if action = "host" then dialog.text = m.host
     if action = "search" then dialog.text = m.search
     dialog.keyboard.textEditBox.secureMode = action = "code" or action = "pin" or action = "adminPin" or action = "viewerPin"
@@ -134,29 +140,14 @@ sub keyboard(title as string, action as string)
     m.top.dialog = dialog
 end sub
 
-function addressFor(text as string) as string
-    value = lcase(text.trim())
-    if instr(1, value, "://") = 0 then value = "http://" + value
-    pattern = createObject("roRegex", "^https?://([a-z0-9.-]+|\[[a-f0-9:]+\])(:[0-9]{1,5})?/?$", "i")
-    if not pattern.isMatch(value) or len(value) > 300 then return ""
-    if right(value, 1) = "/" then value = left(value, len(value)-1)
-    return value
-end function
-
 sub entered()
     dialog = m.top.dialog
     value = dialog.text.trim()
     selected = dialog.buttonSelected
     dialog.close = true
     if selected <> 0 then return
-    if m.input = "host"
-        url = addressFor(value)
-        if url = ""
-            m.status.text = "Enter a server address including its port, such as http://computer.local:8732."
-            return
-        end if
-        m.host = url
-        home()
+    if m.input = "host" or m.input = "newHost"
+        connectAddress(value)
     else if m.input = "adminPin" or m.input = "viewerPin" or m.input = "profileName"
         editorInput(value)
     else if m.input = "room"
@@ -193,11 +184,20 @@ sub request(route as string, body = invalid as dynamic, query = "" as string)
     if m.task <> invalid then return
     task = createObject("roSGNode", "Request")
     task.route = route
-    task.token = m.token
+    if route <> "server/info" and route <> "login" and route <> "forget" and left(route,5) <> "pair/" then task.token = m.token
     task.host = m.host
+    if route = "pair/start"
+        m.pairSlot += 1
+        task.previewSlot = m.pairSlot
+    end if
+    if route = "profiles"
+        task.serverName = m.serverName
+        task.serverId = m.serverId
+    end if
+    if route = "library" then task.profileId = m.profile.id
     task.query = query
     if body <> invalid then task.body = formatJson(body)
-    if not m.song.visible and route <> "progress" and route <> "stop" and route <> "server" then m.status.text = "Loading…"
+    if not m.song.visible and route <> "progress" and route <> "stop" and route <> "server" and route <> "pair/status" then m.status.text = "Loading…"
     m.task = task
     task.observeField("reply", "received")
     task.control = "RUN"
@@ -220,14 +220,18 @@ sub choose()
         end if
     else if m.stage = "manage" or m.stage = "editViewer" or m.stage = "devices" or m.stage = "revoke"
         manageChoice(i)
+    else if m.stage = "activity" or m.stage = "stopStream"
+        activityChoice(i)
+    else if m.stage = "otherPlayers"
+        remoteChoice(i)
     else if browseChoice(i)
         return
     else if m.stage = "home"
-        if i = 0 or m.host = ""
-            keyboard("Server address including port", "host")
-        else
-            keyboard("Access code", "code")
-        end if
+        connectChoice(i)
+    else if m.stage = "pair"
+        endPairing()
+    else if m.stage = "servers" or m.stage = "savedServer" or m.stage = "forgetServer"
+        serverChoice(i)
     else if m.stage = "profiles"
         if i >= m.profiles.count()
             profileAction(i-m.profiles.count())
@@ -273,17 +277,38 @@ sub received()
     route = r.route
     data = r.data
     if route = "tv" then stopMonitor()
+    if left(route,5) = "pair/"
+        pairingReply(r)
+        return
+    end if
     if route = "server"
-        if data.host <> "" then m.host = addressFor(data.host)
-        home()
-        if m.host <> "" and data.token <> ""
-            m.token = data.token
-            request("profiles")
+        m.host = addressFor(data.host)
+        m.receive = data.receive <> false
+        m.saved = data.servers
+        m.serverName = data.name
+        m.serverId = data.id
+        if m.host = ""
+            home()
+            findServers()
+        else
+            checkServer(data.token)
         end if
+        return
+    end if
+    if route = "receive"
+        m.cancelled = false
+        viewers()
+        m.list.jumpToItem = m.receiveCursor
+        return
+    end if
+    if route = "forget"
+        forgotten()
         return
     end if
     if route = "logout"
         m.cancelled = false
+        m.retry = false
+        m.retryToken = ""
         home()
         return
     end if
@@ -300,8 +325,11 @@ sub received()
             m.token = data.token
             request("logout", {})
         end if
+        if route = "profiles" and m.stage = "home" then retryServer()
+        if route = "server/info" then home()
         if route = "together/join" and r.ok then sendLeave(data)
         if route = "play"
+            finishCommand(false)
             if m.room <> invalid then leaveRoom()
             ' A replacement stream has already closed its player. The scene
             ' now owns focus and the underlying detail actions are stale.
@@ -311,6 +339,10 @@ sub received()
             if r.ok then request("stop", {token: data.token})
         end if
         if m.stage = "library" then highlight()
+        return
+    end if
+    if route = "server/info"
+        serverChecked(r)
         return
     end if
     if route <> "music/library" and m.music <> invalid and left(route, 6) = "music/"
@@ -325,16 +357,21 @@ sub received()
     end if
     if not r.ok
         if route = "play"
+            finishCommand(false)
             if m.room <> invalid then leaveRoom()
             if m.top.hasFocus() and r.status <> 401 then returnToLibrary(false)
         end if
         m.quickPlay = false
         if r.status = 401 and route <> "login"
             viewers()
+            m.retry = false
+            m.retryToken = ""
             home()
             m.status.text = "Sign in again to reconnect."
         else if r.status = 429
             m.status.text = "Please wait a moment and try again."
+        else if left(route,6) = "admin/"
+            m.status.text = "Server activity unavailable. Check the server and your profile permissions."
         else if left(route,9) = "profiles/"
             if r.status = 403 then viewers()
             m.status.text = "Could not update profiles. Check the details or enter the admin PIN again."
@@ -349,8 +386,7 @@ sub received()
             m.managing = false
             m.status.text = "Could not unlock this profile. Check the PIN."
         else if route = "profiles"
-            home()
-            m.status.text = "Server unavailable. Check the address, reconnect or try again later."
+            retryServer()
         else if route = "login"
             m.status.text = "Could not sign in. Check the server address and access code."
         else
@@ -363,17 +399,30 @@ sub received()
         m.token = data.token
         request("profiles")
     else if route = "profiles"
+        m.retry = false
+        m.retryToken = ""
+        m.saved = r.servers
+        m.receive = m.saved[0].receive
         m.profiles = data
         viewers()
+    else if route = "admin/status"
+        m.activity = data
+        showActivity()
+    else if route = "admin/stop" or route = "admin/scan"
+        m.activityCursor = 0
+        activityRequest("status")
     else if left(route,9) = "profiles/" or (route = "unlock" and m.managing)
         manageReply(route,data)
     else if route = "unlock"
         m.key = data.key
         loadLibrary()
     else if route = "library"
+        m.deviceQuality = r.device.quality
+        m.audioDelay = r.device.audioDelay
         setLibrary(data)
         m.viewer.text = m.profile.name
         showLibrary()
+        startReceiver()
     else if route = "together/rooms"
         browseRooms(data)
     else if route = "together/join"
@@ -446,7 +495,23 @@ function onKeyEvent(key as string, press as boolean) as boolean
         return true
     end if
     if key <> "back" then return false
-    if m.stage = "continue"
+    if m.stage = "pair"
+        endPairing()
+    else if m.stage = "otherPlayers"
+        remoteBack()
+    else if m.stage = "stopStream"
+        showActivity()
+    else if m.stage = "activity"
+        m.activity = invalid
+        libraryTools()
+        m.list.jumpToItem = m.toolsCursor
+    else if m.stage = "servers"
+        if m.token <> "" then viewers() else home()
+    else if m.stage = "savedServer"
+        serverList("servers")
+    else if m.stage = "forgetServer"
+        serverActions()
+    else if m.stage = "continue"
         loadLibrary()
     else if m.stage = "rooms"
         libraryTools()

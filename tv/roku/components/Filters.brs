@@ -14,6 +14,8 @@ end sub
 sub libraryTools()
     options = ["Filters and sorting", "Surprise me", "Shelves", "Clear filters", "Watch Together", "Queue", "History", "Wrapped", "Manage library"]
     if m.discovery then options.push("Discover")
+    m.activityIndex = options.count()
+    if isOwner() then options.push("Server activity")
     rows("Library options", options, "tools")
     m.status.text = ""
 end sub
@@ -101,6 +103,10 @@ function browseChoice(i as integer) as boolean
         else if i = 4
             m.toolsCursor = i
             request("together/rooms",invalid,m.query)
+        else if i = m.activityIndex
+            m.toolsCursor = i
+            m.activityCursor = 0
+            activityRequest("status")
         else if i >= 5
             m.toolsCursor = i
             views = ["queue.home", "activity.history", "activity.wrapped", "library.manage", "catalog.home"]

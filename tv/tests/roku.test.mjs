@@ -27,6 +27,24 @@ const screens = {
   button: 'Button received    ·    right',
   subtitles: 'Select subtitles',
   recent: 'Recently Added',
+  bareAddress: 'Change address    ·    http://127.0.0.1:8732',
+  offline: 'Retry connection',
+  office: 'Office',
+  nearby: 'Nearby    ·    Study    ·    http://192.168.45.9:9931',
+  changed: 'Server identity changed. Check the address before signing in again.',
+  pairing: 'Choose Link a device and enter this code.',
+  expired: 'Code expired. Choose Sign in with phone for another code.',
+  unavailable: 'Phone sign-in is unavailable. Enter your server access code instead.',
+  quality: 'Playback quality',
+  sync: 'Audio and subtitle sync',
+  activity: 'Server activity    ·    1 active',
+  markers: 'Skip markers',
+  otherPlayers: 'Other devices',
+  playElsewhere: 'Play on this device',
+  moving: 'Move playback here',
+  moved: 'Playing on Study',
+  unreachable: 'Device unavailable',
+  receiveOff: 'Receive playback from other devices    ·    Off',
 };
 const watchPaint = `
 {
@@ -40,6 +58,72 @@ const watchPaint = `
   };
 }
 `;
+
+// Read just the byte-mode payload from a rendered pairing image. Our links
+// fit in the right-hand strips of this fixed 37-module, mask-zero layout.
+const watchPairImage = `
+{
+  const context = OffscreenCanvasRenderingContext2D.prototype;
+  const draw = context.drawImage;
+  const seen = new WeakSet();
+  context.drawImage = function(image, ...args) {
+    const result = draw.call(this, image, ...args);
+    if (image.width !== 270 || image.height !== 270 || seen.has(image)) return result;
+    seen.add(image);
+    const copy = new OffscreenCanvas(270, 270).getContext('2d');
+    draw.call(copy, image, 0, 0);
+    const pixels = copy.getImageData(0, 0, 270, 270).data;
+    let bits = '';
+    for (let col = 36; col >= 22; col -= 2) {
+      for (let row = 0; row < 37; row++) {
+        const y = col % 4 ? row : 36 - row;
+        for (const x of [col, col - 1]) {
+          if (y === 6 || (x >= 29 && y <= 8) || (x >= 28 && x <= 32 && y >= 28 && y <= 32)) continue;
+          const dark = pixels[4 * ((27 + y * 6) * 270 + 27 + x * 6)] < 128;
+          bits += Number(dark !== ((x + y) % 2 === 0));
+        }
+      }
+    }
+    const size = parseInt(bits.slice(4, 12), 2);
+    let target = '';
+    for (let i = 0; i < size; i++) target += String.fromCharCode(parseInt(bits.slice(12 + i*8, 20 + i*8), 2));
+    if (bits.startsWith('0100')) console.debug('Roku pairing target ' + target);
+    return result;
+  };
+}
+`;
+
+// The browser build has no native UDP. Substitute just the simulator's
+// transport, leaving its socket events and the packaged channel intact.
+const study = { type: 'truongflix', version: 1, id: '7'.repeat(32), name: 'Study', port: 9931 };
+function withDiscovery(worker) {
+  const replies = [
+    ['203.0.113.8', study],
+    ['10.0.0.8', { ...study, id: 'bad' }],
+    ['192.168.45.10', { ...study, port: 65536 }],
+    ['172.20.2.10', { ...study, version: 2 }],
+    ['192.168.45.9', { ...study, host: 'http://203.0.113.20' }],
+    ['192.168.45.9', study],
+  ];
+  const socket = /(super\("roDataGramSocket"\).{1,700}?this\.bridge=)[^;]+;/;
+  const source = worker.toString();
+  assert.ok(socket.test(source), 'Missing browser datagram transport');
+  return Buffer.from(source.replace(socket, `$1{
+    setBroadcast(enabled) { this.enabled = enabled; return {ok:true, errorCode:0}; },
+    send(data, host, port) {
+      if (!this.enabled || host !== '255.255.255.255' || port !== 8733 || data.toString() !== 'TruongFlix/1 discover')
+        throw new Error('Incorrect discovery request');
+      this.replies = ${JSON.stringify(replies)};
+      return {bytesSent:data.length, errorCode:0};
+    },
+    poll() {
+      return (this.replies || []).splice(0).map(([fromHost, message]) => ({
+        fromHost, fromPort:8733, data:new TextEncoder().encode(JSON.stringify(message))
+      }));
+    },
+    close() {}
+  };`));
+}
 
 // Run the exact channel ZIP through the SceneGraph simulator. Relative URLs
 // keep the player, the server and the worker on one isolated test origin.
@@ -114,13 +198,19 @@ async function featureFixture(page, origin, id) {
   }
   return { menuRequests, createRoom, roomCalls };
 }
-for (const extended of [false, true, 'menus'])
+for (const [extended, scenario] of [
+  [false, 'Roku remote signs in, filters shows, resumes an episode and saves before releasing playback'],
+  [true, 'Roku filters and shuffles titles, autoplays, restores the device session and signs out'],
+  ['menus', 'Roku searches the catalog, rates a title, follows lyrics and synchronizes a Watch Together room'],
+  ['servers', 'Roku connects to and switches between servers without sharing credentials'],
+  ['pair', 'Roku signs in by phone, cancels on Back and recovers from expired pairing codes'],
+  ['quality', 'Roku remembers quality for this TV and keeps subtitle offsets with the active title'],
+  ['players', 'Roku receives same-profile commands and hands playback off only after confirmation'],
+  ['admin', 'Roku owners inspect and stop a stream, rescan and save or remove skip markers'],
+  ['remux', 'Roku resumes and seeks an H.264 MKV remux, then falls back to conversion exactly once'],
+])
   test(
-    extended === 'menus'
-      ? 'Roku searches the catalog, rates a title, follows lyrics and synchronizes a Watch Together room'
-      : extended
-        ? 'Roku filters and shuffles titles, autoplays, restores the device session and signs out'
-        : 'Roku remote signs in, filters shows, resumes an episode and saves before releasing playback',
+    scenario,
     { timeout: 200_000 },
     async (t) => {
       const tmp = await mkdtemp(join(tmpdir(), 'tf-roku-'));
@@ -139,7 +229,9 @@ for (const extended of [false, true, 'menus'])
           '-f',
           'lavfi',
           '-i',
-          'testsrc=size=320x180:rate=12',
+          ...(extended === 'quality'
+            ? ['testsrc=size=854x480:rate=12', '-f', 'lavfi', '-i', 'sine=frequency=440', '-c:a', 'aac']
+            : ['testsrc=size=320x180:rate=12']),
           '-t',
           '90',
           '-c:v',
@@ -156,7 +248,15 @@ for (const extended of [false, true, 'menus'])
         ],
         { timeout: 20000 }
       );
-      await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Aurora.mp4'));
+      if (extended === 'remux') {
+        execFileSync('ffmpeg', [
+          '-v', 'error', '-i', join(media, 'Orbit S01E01.mp4'), '-f', 'lavfi', '-i', 'sine=frequency=440',
+          '-c:v', 'copy', '-c:a', 'aac', '-shortest', join(media, 'Aurora.mkv'),
+        ], { timeout: 20000 });
+      } else await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Aurora.mp4'));
+      const renderText = extended === 'quality' && execFileSync('ffmpeg', ['-hide_banner', '-filters']).includes(' subtitles ');
+      if (renderText)
+        await writeFile(join(media, 'Aurora.en.forced.srt'), '1\n00:00:00,500 --> 00:00:09,000\nHello.\n');
       if (extended) await copyFile(join(media, 'Orbit S01E01.mp4'), join(media, 'Orbit S01E02.mp4'));
       execFileSync(
         'ffmpeg',
@@ -189,6 +289,7 @@ for (const extended of [false, true, 'menus'])
         code,
         profiles,
         port: 0,
+        discovery: false,
         media,
         data,
         tmdbKey: extended === 'menus' ? 'fixture' : '',
@@ -203,6 +304,10 @@ for (const extended of [false, true, 'menus'])
       const { id: trackId } = db.prepare("SELECT id FROM files WHERE path='One.mp3'").get();
       const { id } = db.prepare("SELECT id FROM files WHERE path='Orbit S01E01.mp4'").get();
       db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, id, 43.5, 90, Date.now());
+      if (extended === 'remux') {
+        const movie = db.prepare("SELECT id FROM files WHERE path='Aurora.mkv'").get();
+        db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, movie.id, 43.5, 90, Date.now());
+      }
       const prefs = {
         revision: '1',
         settings: { hidden: [], order: [], pins: [] },
@@ -218,12 +323,14 @@ for (const extended of [false, true, 'menus'])
           JSON.stringify({ revision: '1', queueRevision: '0', data: { tvMode: 'Shelves' } })
         );
       const origin = 'http://127.0.0.1:' + server.address().port;
-      const worker = await readFile('node_modules/brs-engine/lib/brs.worker.js');
+      const engine = await readFile('node_modules/brs-engine/lib/brs.worker.js');
+      const worker = extended === 'servers' ? withDiscovery(engine) : engine;
+      const observers = Buffer.from(watchPaint + (extended === 'pair' ? watchPairImage : ''));
       const files = new Map([
         ['/', ['text/html', Buffer.from(harness)]],
         ['/app.zip', ['application/zip', await readFile(zip)]],
         ['/brs.api.js', ['text/javascript', await readFile('node_modules/brs-engine/lib/brs.api.js')]],
-        ['/brs.worker.js', ['text/javascript', Buffer.concat([Buffer.from(watchPaint), worker])]],
+        ['/brs.worker.js', ['text/javascript', Buffer.concat([observers, worker])]],
         ['/brs-sg.js', ['text/javascript', await readFile('node_modules/brs-scenegraph/lib/brs-sg.js')]],
         ['/assets/common.zip', ['application/zip', await readFile('node_modules/brs-scenegraph/assets/common.zip')]],
       ]);
@@ -260,6 +367,13 @@ for (const extended of [false, true, 'menus'])
         if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text());
       });
       const features = extended === 'menus' ? await featureFixture(page, origin, id) : null;
+      let unsupportedSyncs = 0;
+      if (extended === true) {
+        await page.route(origin + '/api/players/sync', (route) => {
+          unsupportedSyncs++;
+          return route.fulfill({ status: 404 });
+        });
+      }
       const music = [];
       await page.route(origin + '/api/music/**', async (route) => {
         const request = route.request();
@@ -320,7 +434,7 @@ for (const extended of [false, true, 'menus'])
       async function screen(label, ...keys) {
         await Promise.all([
           page.waitForEvent('console', (msg) => msg.text() === 'Roku painted: ' + label)
-            .catch((error) => assert.fail('Waiting for ' + label + ': ' + error.message)),
+            .catch((error) => assert.fail('Waiting for ' + label + ': ' + error.message + ' ' + JSON.stringify(errors))),
           press(...keys),
         ]);
       }
@@ -335,8 +449,138 @@ for (const extended of [false, true, 'menus'])
         await delay(450);
         return found;
       }
+      const post = async (path, body, token = '') => {
+        const result = await fetch(origin + '/api/' + path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-TF-Token': token },
+          body: JSON.stringify(body),
+        });
+        assert.equal(result.status, 200);
+        return result.json();
+      };
+      async function savedServers() {
+        return page.evaluate(() =>
+          JSON.parse(Object.entries(localStorage).find(([k]) => k.endsWith('.TruongFlix.servers'))?.[1] || '[]')
+        );
+      }
 
+      if (extended === 'servers') {
+        const second = 'http://192.168.45.9:9931';
+        await page.route('http://127.0.0.1:8732/**', (route) => route.fulfill({ status: 404 }));
+        const secondSession = 'session-only-for-the-second-server';
+        const secondCalls = [];
+        await page.route(second + '/**', (route) => {
+          const req = route.request();
+          const headers = {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': '*',
+            'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+            'Cross-Origin-Resource-Policy': 'cross-origin',
+          };
+          if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+          const path = new URL(req.url()).pathname;
+          secondCalls.push(path);
+          const protectedRoute = path === '/api/profiles' || path === '/api/logout';
+          assert.equal(req.headers()['x-tf-token'], protectedRoute ? secondSession : undefined);
+          if (path === '/api/server/info') return route.fulfill({ headers, json: study });
+          if (path === '/api/login') return route.fulfill({ headers, json: { token: secondSession } });
+          if (path === '/api/profiles') return route.fulfill({ headers, json: [{ id: 1, name: 'Office' }] });
+          if (path === '/api/logout') return route.fulfill({ headers, json: { ok: true } });
+          return route.fulfill({ status: 404, headers });
+        });
+        // Bad ports must leave the editor usable. A bare host gets the app port.
+        await screen(screens.nearby);
+        await type('bad:70000');
+        await Promise.all([screen(screens.bareAddress), type('127.0.0.1')]);
+        await page.reload();
+        await page.waitForFunction(() => window.started, undefined, { timeout: 25000 });
+        await screen(screens.nearby);
+        await page.route(origin + '/api/profiles', (route) => route.fulfill({ status: 503 }), { times: 1 });
+        await type(origin);
+        await Promise.all([screen(screens.offline), type(code)]);
+        await response('/api/login');
+        assert.deepEqual(await savedServers(), []);
+        await press('select');
+        await response('/api/profiles');
+        assert.equal(calls.filter((call) => call.path === '/api/login').length, 1);
+        const first = (await savedServers())[0];
+        assert.equal(first.host, origin);
+        assert.ok(first.token);
+        assert.match(first.id, /^[a-f0-9]{32}$/);
+        await screen(screens.nearby, 'down', 'down', 'down', 'down', 'select');
+        assert.deepEqual(secondCalls, []);
+        await press('down', 'down', 'down', 'select');
+        await delay(500);
+        assert.deepEqual(secondCalls, ['/api/server/info']);
+        await Promise.all([screen(screens.office), type('867530')]);
+        assert.deepEqual((await savedServers()).map((entry) => entry.host), [second, origin]);
+        calls.length = 0;
+        await press('down', 'down', 'select', 'down', 'select', 'select');
+        await response('/api/profiles');
+        assert.deepEqual((await savedServers())[0], first);
+        assert.ok(!calls.some((call) => call.path === '/api/login'));
+        await press('down', 'down', 'down', 'down', 'select', 'down', 'select', 'down', 'select', 'down', 'select');
+        await delay(600);
+        assert.ok(secondCalls.includes('/api/logout'));
+        assert.deepEqual(await savedServers(), [first]);
+        // A different server has taken over the saved address.
+        calls.length = 0;
+        await page.route(origin + '/api/server/info', (route) => {
+          assert.equal(route.request().headers()['x-tf-token'], undefined);
+          return route.fulfill({ json: study });
+        });
+        await Promise.all([screen(screens.changed), page.reload()]);
+        assert.ok(!calls.some((call) => call.path === '/api/profiles'));
+        assert.deepEqual(await savedServers(), [first]);
+        await page.waitForFunction(() => window.started);
+        await delay(500);
+        await screen(screens.nearby, 'down', 'down', 'select');
+        await press('select', 'down', 'select', 'down', 'select');
+        await delay(500);
+        assert.equal((await savedServers()).length, 0);
+        assert.ok(!calls.some((call) => call.path === '/api/logout'));
+        assert.deepEqual(errors, []);
+        return;
+      }
       await type(origin.slice(7));
+      if (extended === 'pair') {
+        const { token } = await post('login', { code });
+        const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, token);
+        await page.route(origin + '/api/pair/**', (route) => {
+          assert.equal(route.request().headers()['x-tf-token'], undefined);
+          return route.continue();
+        });
+        async function startPair() {
+          calls.length = 0;
+          const [response, qr] = await Promise.all([
+            page.waitForResponse(origin + '/api/pair/start'),
+            page.waitForEvent('console', (msg) => msg.text().startsWith('Roku pairing target ')),
+            screen(screens.pairing, 'down', 'select'),
+          ]);
+          const pair = await response.json();
+          assert.equal(qr.text(), 'Roku pairing target ' + origin + '/#pair=' + pair.code);
+          return pair;
+        }
+        await page.route(origin + '/api/pair/start', (route) => route.fulfill({ status: 404 }), { times: 1 });
+        await screen(screens.unavailable, 'down', 'select');
+        await startPair();
+        await response('/api/pair/status');
+        await press('back');
+        await response('/api/pair/cancel');
+        assert.deepEqual(await savedServers(), []);
+        await page.route(origin + '/api/pair/status', (route) => route.fulfill({ status: 410 }), { times: 1 });
+        await Promise.all([screen(screens.expired), startPair()]);
+        const pair = await startPair();
+        await post('pair/approve', { profile: 2, key, code: pair.code }, token);
+        await response('/api/profiles');
+        assert.ok(!calls.some((call) => call.path === '/api/library' || call.path === '/api/login'));
+        const [device] = await savedServers();
+        assert.ok(device.token && device.token !== token);
+        const stored = await page.evaluate(() => JSON.stringify(localStorage));
+        assert.ok(!stored.includes(pair.secret) && !stored.includes(pair.code));
+        assert.deepEqual(errors, []);
+        return;
+      }
       await type(code);
       await response('/api/profiles');
       await press('down');
@@ -348,6 +592,226 @@ for (const extended of [false, true, 'menus'])
       );
       await type(profiles[1].pin);
       await response('/api/library');
+      if (extended === 'remux') {
+        const requests = [];
+        await page.route(origin + '/api/play', (route) => {
+          const body = route.request().postDataJSON();
+          requests.push(body);
+          // Model a Roku that can decode H.264/AAC but cannot open MKV.
+          body.formats = body.formats.filter((format) => !format.startsWith('mkv:'));
+          return route.continue({ postData: JSON.stringify(body) });
+        });
+        async function start(action) {
+          const [reply] = await Promise.all([page.waitForResponse(origin + '/api/play'), action()]);
+          assert.equal(reply.status(), 200);
+          const stream = await reply.json();
+          await page.waitForFunction((offset) => {
+            const v = document.querySelector('video');
+            return v.videoWidth > 0 && !v.paused && v.currentTime >= offset - 0.6;
+          }, stream.start - stream.offset, { timeout: 16000 });
+          return stream;
+        }
+        const initial = await start(() => press('up', 'right', 'select', 'play'));
+        assert.equal(initial.remux, 'copy');
+        assert.equal(initial.start, 43.5);
+        assert.ok(initial.offset > 39 && initial.offset < 41);
+        const seek = await start(() => press('left'));
+        assert.equal(seek.remux, 'copy');
+        assert.ok(seek.start > 32 && seek.start < 37);
+        assert.ok(seek.offset < seek.start);
+        const fail = () => page.locator('video').evaluate((v) => v.dispatchEvent(new Event('error')));
+        const retry = await start(fail);
+        assert.equal(retry.remux, undefined);
+        assert.equal(retry.mode, 'hls');
+        assert.ok(Math.abs(retry.start - seek.start) < 3);
+        calls.length = 0;
+        await fail();
+        await response('/api/stop');
+        await delay(600);
+        assert.deepEqual(requests.map((request) => request.forceConversion), [false, false, true]);
+        assert.deepEqual(errors, []);
+        return;
+      }
+      if (extended === 'players') {
+        const { token } = await post('login', { code });
+        const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, token);
+        const other = (path, body = {}) => post('players/' + path, { profile: 2, key, ...body }, token);
+        await response('/api/players/sync');
+        assert.deepEqual((await post('players/list', { profile: 1 }, token)).players, []);
+        const [receiver] = (await other('list')).players;
+        assert.ok(receiver?.id);
+        async function command(action, extra = {}) {
+          const [ack, sent] = await Promise.all([
+            page.waitForResponse((res) => res.url() === origin + '/api/players/sync' && !!res.request().postDataJSON().ack),
+            other('send', { id: receiver.id, action, ...extra }),
+          ]);
+          const body = ack.request().postDataJSON();
+          assert.equal(body.ack, sent.command);
+          assert.equal((await other('result', sent)).status, 'ok');
+          return body.state;
+        }
+        const playing = await command('play', { type: 'episode', mediaId: id, position: 15 });
+        assert.equal(playing.id, id);
+        assert.equal(playing.paused, false);
+        await page.waitForFunction(() => {
+          const v = document.querySelector('video');
+          return !v.paused && v.videoWidth > 0 && v.currentTime > 13;
+        });
+        assert.equal((await command('pause')).paused, true);
+        assert.ok(Math.abs((await command('seek', { position: 32 })).time - 32) < 1.5);
+        assert.equal((await command('resume')).paused, false);
+        calls.length = 0;
+        assert.equal(await command('stop'), undefined);
+        await response('/api/stop');
+        await response('/api/library');
+
+        let state;
+        const sync = (body = {}) => other('sync', { name: 'Study', receive: true, state, ...body });
+        await sync();
+        await press('up', 'right', 'select', 'select');
+        await response('/api/title');
+        await screen(screens.otherPlayers, 'down', 'down', 'down', 'down', 'select');
+        await screen(screens.playElsewhere, 'select');
+        await press('select');
+        await response('/api/players/send');
+        const { command: out } = await sync();
+        assert.equal(out.type, 'movie');
+        state = { type: out.type, id: out.mediaId, title: 'Aurora', time: out.position, duration: 90, paused: false };
+        await Promise.all([screen(screens.moved), sync({ ack: out.id })]);
+        calls.length = 0;
+        await screen(screens.otherPlayers, 'select');
+        await press('select', 'down', 'select');
+        await response('/api/players/send');
+        const { command: pause } = await sync();
+        assert.equal(pause.action, 'pause');
+        state.paused = true;
+        await Promise.all([screen(screens.otherPlayers), sync({ ack: pause.id })]);
+        await press('back');
+
+        calls.length = 0;
+        await press('play');
+        await response('/api/play');
+        await page.waitForFunction(() => document.querySelector('video').currentTime > 1);
+        await sync();
+        async function move(...keys) {
+          calls.length = 0;
+          await screen(screens.otherPlayers, ...keys, 'select');
+          await screen(screens.moving, 'select');
+          await press('select');
+          await response('/api/players/send');
+          const { command } = await sync();
+          assert.equal(command.action, 'play');
+          assert.ok(command.position > 0);
+          assert.ok(!calls.some((c) => c.path === '/api/stop'));
+          return command;
+        }
+        const failed = await move(...Array(11).fill('down'));
+        await Promise.all([screen(screens.unreachable), sync({ ack: failed.id, failed: true })]);
+        assert.ok(!calls.some((c) => c.path === '/api/stop'));
+        const moved = await move();
+        await sync({ ack: moved.id, state: { ...state, time: moved.position, paused: false } });
+        await response('/api/stop');
+        await response('/api/library');
+        await press('back');
+        await screen(screens.receiveOff, ...Array(5).fill('down'), 'select');
+        assert.equal((await savedServers())[0].receive, false);
+        calls.length = 0;
+        await press(...Array(4).fill('up'));
+        await type(profiles[1].pin);
+        await response('/api/library');
+        await delay(3400);
+        assert.deepEqual((await other('list')).players, []);
+        assert.ok(!calls.some((call) => call.path === '/api/players/sync'));
+        assert.deepEqual(errors, []);
+        return;
+      }
+      if (extended === 'admin') {
+        const guest = await post('login', { code });
+        const other = await post('play', { profile: 1, type: 'episode', id }, guest.token);
+        const down = Array(9).fill('down');
+        await screen(screens.activity, 'info', ...down, 'select');
+        await press('down', 'down', 'select', 'back');
+        assert.ok(!calls.some((call) => call.path === '/api/admin/stop'));
+        await press('select', 'down', 'select');
+        await response('/api/admin/stop');
+        assert.ok(!(await fetch(origin + other.url)).ok);
+        await press('down', 'select');
+        await response('/api/admin/scan');
+        calls.length = 0;
+        await press('back', 'back', 'up', 'right', 'select', 'play');
+        await response('/api/play');
+        await page.waitForFunction(() => document.querySelector('video').currentTime > 1);
+        async function markers(...keys) {
+          await screen(screens.markers, 'down', ...down, 'select');
+          const [saved] = await Promise.all([page.waitForResponse(origin + '/api/admin/markers'), press(...keys)]);
+          assert.equal(saved.status(), 200);
+          await delay(500);
+          return (await saved.json()).segments;
+        }
+        const [intro] = await markers('select', 'down', 'select', 'select');
+        assert.equal(intro.kind, 'intro');
+        assert.equal(intro.start, 0);
+        assert.ok(intro.end > 0);
+        assert.deepEqual(await markers('select', 'down', 'down', 'select', 'select'), []);
+        const [credits] = await markers('down', 'select', 'select', 'select');
+        assert.equal(credits.kind, 'credits');
+        assert.equal(credits.end, 90);
+        await press('back');
+        await response('/api/stop');
+        assert.deepEqual(errors, []);
+        return;
+      }
+      if (extended === 'quality') {
+        let stream;
+        async function play(...keys) {
+          const [reply] = await Promise.all([page.waitForResponse(origin + '/api/play'), press(...keys)]);
+          assert.equal(reply.status(), 200);
+          stream = await reply.json();
+          await page.waitForFunction(() => {
+            const v = document.querySelector('video');
+            return v.videoWidth > 0 && v.readyState >= 2 && !v.paused;
+          }, undefined, { timeout: 16000 });
+          return reply.request().postDataJSON();
+        }
+        async function openSettings(label) {
+          let index = 2 + Number(!!stream.next) + stream.audioTracks.length;
+          if (stream.subTracks.length) index += 1 + stream.subTracks.length;
+          if (stream.subtitleLanguages) index++;
+          if (label === screens.sync) index += 1 + Number(stream.mode === 'direct');
+          await screen(label, 'down', ...Array(index).fill('down'), 'select');
+        }
+        const movie = await play('up', 'right', 'select', 'play');
+        assert.equal(movie.type, 'movie');
+        if (renderText) assert.ok(stream.sid > 0);
+        await openSettings(screens.quality);
+        const medium = { res: '480', level: 'medium' };
+        assert.deepEqual((await play('down', 'down', 'down', 'down', 'select')).quality, medium);
+        assert.deepEqual(stream.quality, medium);
+        await openSettings(screens.sync);
+        const adjusted = await play('right', 'down', 'left', 'down', 'select');
+        assert.equal(stream.audioDelay, 0.1);
+        assert.equal(adjusted.subDelay, -0.1);
+        assert.equal(stream.subDelay, renderText ? -0.1 : 0);
+        calls.length = 0;
+        await press('back');
+        await response('/api/library');
+        const episode = await play('up', 'right', 'select', 'play');
+        assert.equal(episode.type, 'episode');
+        assert.deepEqual(episode.quality, medium);
+        assert.equal(stream.audioDelay, 0.1);
+        assert.equal(episode.subDelay, undefined);
+        await openSettings(screens.quality);
+        assert.equal((await play('down', 'select')).quality, undefined);
+        await openSettings(screens.sync);
+        await play('down', 'down', 'down', 'select', 'select');
+        assert.equal(stream.audioDelay, 0);
+        assert.equal((await savedServers())[0].quality?.['2'], undefined);
+        calls.length = 0;
+        await press('back');
+        await response('/api/stop');
+        assert.deepEqual(errors, []);
+        return;
+      }
       if (extended === 'menus') {
         const { menuRequests, createRoom, roomCalls } = features;
         // The real focus path goes through the tabs, grid, title, rating and back.
@@ -481,16 +945,26 @@ for (const extended of [false, true, 'menus'])
         });
         await press('back');
         await delay(1500);
+        assert.equal(unsupportedSyncs, 1, 'An older server should be probed only once.');
         const stored = await page.evaluate(() =>
           Object.entries(localStorage).filter(([k]) => k.includes('.TruongFlix.'))
         );
-        const credential = stored.find(([k]) => k.endsWith('.TruongFlix.session'))?.[1];
+        const credential = (await savedServers())[0]?.token;
         assert.ok(credential);
         assert.ok(stored.every(([, v]) => v !== code && v !== profiles[1].pin));
         calls.length = 0;
+        // Upgrade a previous channel's single origin and device session.
+        await page.evaluate(() => {
+          const key = Object.keys(localStorage).find((k) => k.endsWith('.TruongFlix.servers'));
+          const [entry] = JSON.parse(localStorage[key]);
+          localStorage.setItem(key.replace(/servers$/, 'host'), entry.host);
+          localStorage.setItem(key.replace(/servers$/, 'session'), entry.token);
+          localStorage.removeItem(key);
+        });
         await page.reload();
         await page.waitForFunction(() => window.started, undefined, { timeout: 25000 });
         await response('/api/profiles');
+        assert.equal((await savedServers())[0].token, credential);
         assert.equal(
           calls.some((c) => c.path === '/api/login' || c.path === '/api/library'),
           false
@@ -536,8 +1010,9 @@ for (const extended of [false, true, 'menus'])
         await screen(screens.button, 'down', 'down', 'down', 'select', 'right');
         await press('back');
         await delay(400);
-        await press('down', 'down', 'down', 'down', 'select');
+        await press('down', 'down', 'down', 'down', 'down', 'down', 'select');
         await response('/api/logout');
+        assert.equal((await savedServers())[0].token, '');
         assert.equal((await fetch(origin + '/api/profiles', { headers: { 'X-TF-Token': credential } })).status, 401);
         assert.equal(
           await page.evaluate(() => Object.keys(localStorage).some((k) => k.endsWith('.TruongFlix.session'))),

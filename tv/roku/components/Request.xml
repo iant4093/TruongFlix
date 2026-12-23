@@ -2,6 +2,9 @@
   <interface>
     <field id="host" type="string" />
     <field id="token" type="string" />
+    <field id="serverName" type="string" />
+    <field id="serverId" type="string" />
+    <field id="profileId" type="integer" />
     <field id="body" type="string" />
     <field id="previewSlot" type="integer" />
     <field id="route" type="string" />
@@ -9,4 +12,8 @@
     <field id="reply" type="assocarray" alwaysNotify="true" />
   </interface>
   <script type="text/brightscript" uri="pkg:/components/Request.brs" />
+  <script type="text/brightscript" uri="pkg:/components/ServerAddress.brs" />
+  <script type="text/brightscript" uri="pkg:/components/ServerStore.brs" />
+  <script type="text/brightscript" uri="pkg:/components/Discovery.brs" />
+  <script type="text/brightscript" uri="pkg:/components/PairCode.brs" />
 </component>
