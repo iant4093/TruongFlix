@@ -775,7 +775,7 @@ test('Playback timing moves actual audio, bitmap and text cues on the media cloc
     assert.equal(direct.subDelay, 0);
     const audioOnly = await owner.post('play', { ...target, sid: 0, audioDelay: 0.5 });
     assert.equal(audioOnly.mode, 'hls');
-    async function timing(url, expected) {
+    async function timing(url, expected, captions = true) {
       const manifest = await (await server.resource(url)).text();
       const segment = new URL(manifest.match(/^\d+\.ts$/m)[0], 'http://localhost' + url).pathname;
       const input = Buffer.from(await (await server.resource(segment)).arrayBuffer());
@@ -786,8 +786,10 @@ test('Playback timing moves actual audio, bitmap and text cues on the media cloc
       const sound = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2).findIndex((n) => Math.abs(n) > 300);
       const caption = frames.findIndex((n) => n > 75);
       assert.ok(sound >= 0 && Math.abs(sound / 8000 - expected) < 0.16, 'tone starts at ' + sound / 8000);
-      assert.ok(caption >= 0 && Math.abs(caption / 153600 - expected) < 0.25, 'caption starts at ' + caption / 153600);
+      if (captions) assert.ok(caption >= 0 && Math.abs(caption / 153600 - expected) < 0.25, 'caption starts at ' + caption / 153600);
+      else assert.equal(caption, -1);
     }
+    await timing(audioOnly.url, 2, false);
     const filters = execFileSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' });
     for (const sid of /\s+subtitles\s/.test(filters) ? [1, 2] : [1]) {
       const later = await owner.post('play', { ...target, sid, audioDelay: 1, subDelay: 1, serverSpeed: 2 });

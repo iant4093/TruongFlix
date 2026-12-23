@@ -157,7 +157,10 @@ async function argumentsFor(source, dir, options) {
     // the last video frame so the HLS timeline stays the same length.
     if (audioDelay && duration > start) {
       const remaining = duration - start;
-      sound.push('apad=whole_dur=' + remaining, 'atrim=duration=' + remaining);
+      // Delayed audio already extends past the end. Combining adelay with
+      // apad can stall FFmpeg 8 before the first HLS segment is written.
+      if (audioDelay < 0) sound.push('apad=whole_dur=' + remaining);
+      sound.push('atrim=duration=' + remaining);
     }
   }
   if (speed !== 1) {

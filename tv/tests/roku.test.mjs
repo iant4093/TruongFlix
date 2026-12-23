@@ -35,6 +35,8 @@ const screens = {
   pairing: 'Choose Link a device and enter this code.',
   expired: 'Code expired. Choose Sign in with phone for another code.',
   unavailable: 'Phone sign-in is unavailable. Enter your server access code instead.',
+  options: 'Playback options',
+  skipHint: 'OK to skip    ·    Back to dismiss',
   quality: 'Playback quality',
   sync: 'Audio and subtitle sync',
   activity: 'Server activity    ·    1 active',
@@ -773,12 +775,20 @@ for (const [extended, scenario] of [
           }, undefined, { timeout: 16000 });
           return reply.request().postDataJSON();
         }
+        async function activeMarkers() {
+          const elapsed = await page.locator('video').evaluate((v) => v.currentTime);
+          const position = stream.offset + elapsed * (stream.renderedSpeed ?? 1);
+          return stream.segments.filter(({ start, end }) => start <= position && position < end);
+        }
         async function openSettings(label) {
+          await screen(screens.options, 'down');
+          // Each active marker adds a Skip row before the tracks.
           let index = 2 + Number(!!stream.next) + stream.audioTracks.length;
+          index += (await activeMarkers()).length;
           if (stream.subTracks.length) index += 1 + stream.subTracks.length;
           if (stream.subtitleLanguages) index++;
-          if (label === screens.sync) index += 1 + Number(stream.mode === 'direct');
-          await screen(label, 'down', ...Array(index).fill('down'), 'select');
+          if (label === screens.sync) index += 1 + Number(stream.mode === 'direct' || !!stream.remux);
+          await screen(label, ...Array(index).fill('down'), 'select');
         }
         const movie = await play('up', 'right', 'select', 'play');
         assert.equal(movie.type, 'movie');
@@ -800,6 +810,12 @@ for (const [extended, scenario] of [
         assert.deepEqual(episode.quality, medium);
         assert.equal(stream.audioDelay, 0.1);
         assert.equal(episode.subDelay, undefined);
+        // The packaged server can detect the identical episode audio as an
+        // intro. Dismiss its prompt so the final Back exits playback.
+        if ((await activeMarkers()).some(({ kind }) => kind === 'intro')) {
+          await screen(screens.skipHint);
+          await press('back');
+        }
         await openSettings(screens.quality);
         assert.equal((await play('down', 'select')).quality, undefined);
         await openSettings(screens.sync);
