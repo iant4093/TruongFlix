@@ -1,15 +1,11 @@
 import {
-  inSection,
   showResume,
   identity,
   results,
   ultra,
-  groupsFor,
-  empty,
   type Entry,
   type Preferences,
   type Section,
-  type LibraryIndex,
   type Group,
 } from './library.ts';
 
@@ -185,100 +181,4 @@ export function shelfPlan(
     } else include(row);
   }
   return { rows, visible };
-}
-
-export function tvHome(
-  items: Entry[],
-  continuing: Entry[],
-  index: LibraryIndex,
-  prefs: Preferences | null,
-  featured?: Entry | null,
-  choices: import('./profileSync').ProfileChoices = {}
-) {
-  const preferences = prefs ?? empty;
-  const { settings, art, lists, clips } = preferences;
-  const watching = new Map(continuing.map((i) => [i.key, i]));
-  const all = items.map((i) => {
-    const resume = watching.get(i.key);
-    return {
-      ...i,
-      ...art[identity(i)],
-      ...(resume && showResume(resume, settings) ? { progress: resume.progress, hint: resume.hint } : {}),
-    };
-  });
-  const entries = all.map((i) => ({ ...i, facts: index.facts[identity(i)] }));
-  const groups = groupsFor(entries, lists, index.franchises, clips);
-  const plan = shelfPlan('home', entries, continuing, groups, preferences);
-  // References instead of full titles keep the TV payload small, especially for
-  // custom shelves with the same movie on several rows.
-  const rows = plan.visible
-    .filter((row) => row.items.length)
-    .map((row) => ({
-      id: row.id,
-      title: row.title,
-      keys: row.items.map((item) => item.key),
-    }));
-  const pool = settings.hideWatched ? all.filter((i) => !i.watched) : all;
-  const hero =
-    pool.find((i) => i.key === featured?.key) ?? pool.find((i) => i.backdrop) ?? pool.find((i) => i.poster) ?? pool[0];
-  const sections = {} as Partial<
-    Record<
-      Section,
-      {
-        keys?: string[];
-        featured?: string;
-        rows?: typeof rows;
-        mode: string;
-      }
-    >
-  >;
-  for (const section of ['home', 'movies', 'tv'] as const) {
-    const mode = choices[`${section}Mode`];
-    if (!mode || (section === 'home' && mode === 'Shelves')) continue;
-    const list = entries.filter((i) => inSection(i, section));
-    const rule = choices[`${section}Rule`];
-    if (mode === 'All titles') {
-      sections[section] = { mode, keys: rule ? results(list, rule).map((i) => i.key) : undefined };
-      continue;
-    }
-    const sectionGroups = groupsFor(
-      list,
-      lists,
-      index.franchises,
-      clips?.filter((i) => inSection(i, section))
-    );
-    const strips =
-      mode === 'Collections'
-        ? sectionGroups.map((g) => ({ id: g.key, title: g.name, items: g.items }))
-        : shelfPlan(
-            section,
-            list,
-            continuing.filter((i) => inSection(i, section)),
-            sectionGroups,
-            preferences
-          ).visible;
-    const first =
-      settings.noHero || mode === 'Collections'
-        ? undefined
-        : list.find((i) => i.backdrop && (!settings.hideWatched || !i.watched));
-    sections[section] = {
-      mode,
-      featured: first?.key,
-      rows: strips
-        .filter((r) => r.items.length)
-        .map((r) => ({ id: r.id, title: r.title, keys: r.items.map((i) => i.key) })),
-    };
-  }
-  return {
-    all,
-    rows,
-    clips,
-    sections,
-    menus: true,
-    layout: choices.layout,
-    density: choices.density,
-    featured: settings.noHero ? null : (hero ?? null),
-    shelves: plan.rows.map(({ id, title }) => ({ id, title })),
-    portrait: !!settings.portrait,
-  };
 }

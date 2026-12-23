@@ -1,22 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { movie } from './fixtures';
+import { desktopHost, type TestApp, type TestDesktop } from './desktopHost';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../src/services/db', () => ({
   loadLibrary: vi.fn(),
   setSegments: vi.fn(async()=>{}),
-  setWatched: vi.fn(),
   recommendationHistory: vi.fn(async () => []),
   recommendationFeedback: vi.fn(async () => []),
   listSavedBrowseTitles: vi.fn(async () => []),
   setSavedBrowseTitle: vi.fn(),
   setRecommendationFeedback: vi.fn(),
-  recordProgress: vi.fn(async () => {}),
   logLiveViewing: vi.fn(async () => {}),
-  logWatchTime: vi.fn(async () => {}),
-  setMyList: vi.fn(async () => {}),
   listSubtitles: vi.fn(async () => []),
   addSubtitle: vi.fn(async () => 19),
   selectSubtitle: vi.fn(),
@@ -28,11 +25,10 @@ vi.mock('../src/services/db', () => ({
 }));
 let streamCount = 0;
 vi.mock('../src/services/streaming', async (importOriginal) => {
-  // Quality planning is real; everything that talks to the media server is faked.
+  // Real host and Rust planner, mocked playback hardware.
   const real = await importOriginal<typeof import('../src/services/streaming')>();
   return {
     ...real,
-    planStream: vi.fn(() => ({ format: 'direct' })),
     probeStream: vi.fn(async () => null),
     registerStream: vi.fn(async () => `tok${++streamCount}`),
     streamUrl: vi.fn(async (token: string) => ({ url: '', path: `/stream/${token}/file`, offset: 0 })),
@@ -64,8 +60,8 @@ vi.mock('../src/services/subtitles', async (original) => ({
   ...await original<typeof import('../src/services/subtitles')>(), languageName: (s: string) => s,
 }));
 
-type Remote = typeof import('../src/services/remoteapi');
-let remote: Remote;
+let remote: TestApp;
+let host: TestDesktop;
 let db: typeof import('../src/services/db');
 let streaming: typeof import('../src/services/streaming');
 let limits: typeof import('../src/services/limits');
@@ -75,12 +71,22 @@ const adult = { id: 1, name: 'Ian', color: '#E50914', maturity: 'all', pin: '', 
 const kid = { id: 2, name: 'Kids', color: '#F5B70A', maturity: 'kids', pin: '', daily_limit: 0, bedtime: '', wake_time: '07:00' };
 const locked = { id: 3, name: 'Locked', color: '#2E86DE', maturity: 'all', pin: '4321', daily_limit: 0, bedtime: '', wake_time: '07:00' };
 const rated = { ...movie, id: 1, title: 'Grown-up film', certification: 'R' };
-const family = { ...movie, id: 2, title: 'Family film', file_path: '/Movies/Family.mp4', certification: 'G' };
+const family = { ...movie, id: 2, title: 'Family film', file_path: '/Movies/Family.mp4', certification: 'G',
+  media_info: JSON.stringify({width:1920,height:1080,video_codec:'h264',audio:[{codec:'aac',default:true}],subs:[],chapters:[]}) };
 let mediaRows: (typeof family)[];
 
 const A = { session: 'sessA', device: 'iPhone · Safari' };
 const B = { session: 'sessB', device: 'Windows PC · Edge' };
 const generation = 'library-current';
+const watchRow = (id = 2, profile = 1) => host.db.raw.prepare(
+  "SELECT * FROM profile_state WHERE profile_id=? AND media_id=? AND media_type='movie'"
+).get(profile, id);
+const viewingSeconds = (id = 2) => host.db.raw.prepare(
+  "SELECT SUM(seconds) AS n FROM watch_log WHERE profile_id=1 AND media_id=? AND media_type='movie'"
+).get(id)?.n;
+const savedPositions = () => host.db.raw.prepare(
+  "SELECT COUNT(*) AS n FROM profile_state WHERE watch_changed_at IS NOT NULL"
+).get()?.n;
 const play = (caller = A, profile = 1, id = 2) => remote.route(caller, 'POST', '/play', {}, { profile, type: 'movie', id });
 
 beforeEach(async () => {
@@ -106,9 +112,15 @@ beforeEach(async () => {
     }),
   } as never);
   vi.mocked(limits.limitStatus).mockResolvedValue({ blocked: null, remaining: null });
-  remote = await import('../src/services/remoteapi');
+  host = await desktopHost();
+  remote = await host.connect();
+  host.videos([rated, family]);
+  vi.mocked(core.invoke).mockImplementation(host.invoke as never);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await host?.close();
+});
 
 describe('TV menus', () => {
   const menu = (profile: number, intent: unknown, caller = A, key?: string) =>
@@ -157,7 +169,7 @@ describe('playback tools', () => {
     const { token } = await play() as {token:string};
     const request = (fileId?:number, caller=A) => remote.route(caller, 'POST',
       '/play/subtitles' + (fileId ? '/select' : ''), {}, {profile:1, token, language:'es', fileId});
-    vi.mocked(core.invoke).mockImplementation(async cmd => ({
+    vi.mocked(core.invoke).mockImplementation(async (cmd, args) => cmd === 'stream_video_plan' || cmd === 'library_request' ? host.invoke(cmd, args) : ({
       subtitle_hash:'hash', opensubtitles_search:{data:[{attributes:{release:'Film',files:[{file_id:32}]}}]},
       opensubtitles_download:{path:'/Movies/Test.es.srt'}, check_paths:[true],
     }[cmd]));
@@ -187,18 +199,22 @@ describe('browser API rules', () => {
     await expect(mark(3, 2)).rejects.toMatchObject({ status: 403 });
     await expect(mark(2, 1)).rejects.toMatchObject({ status: 404 });
     await expect(mark(1, 2, 'old')).rejects.toMatchObject({ status: 403 });
-    expect(db.setWatched).not.toHaveBeenCalled();
+    expect(savedPositions()).toBe(0);
     await mark(2, 2);
-    expect(db.setWatched).toHaveBeenCalledWith('movie', 2, true, 2);
+    expect(watchRow(2, 2)).toMatchObject({ watched: 1 });
+    expect(watchRow(2, 1)?.watched).toBe(0);
   });
 
-  it('shares simultaneous Home reads within one profile and refreshes after they finish', async () => {
+  it('serves concurrent Home reads in Rust, isolates profiles and refreshes after a library change', async () => {
     vi.mocked(db.loadLibrary).mockClear();
     const home = (caller: typeof A, profile: string) => remote.route(caller, 'GET', '/library', { profile }, {});
-    await Promise.all([home(A, '1'), home(B, '1'), home(B, '2')]);
-    expect(db.loadLibrary).toHaveBeenCalledTimes(2);
-    await home(A, '1');
-    expect(db.loadLibrary).toHaveBeenCalledTimes(3);
+    const [one, two, child] = await Promise.all([home(A, '1'), home(B, '1'), home(B, '2')]);
+    expect(one).toMatchObject({ all: expect.arrayContaining([expect.objectContaining({ title: rated.title })]) });
+    expect(two).toMatchObject({ all: (one as { all: unknown[] }).all });
+    expect(child).toMatchObject({ all: [{ title: family.title }] });
+    host.videos([family]);
+    expect(await home(A, '1')).toMatchObject({ all: [{ title: family.title }] });
+    expect(db.loadLibrary).not.toHaveBeenCalled();
   });
 
   it('opens the complete movie even when a higher quality version is still arriving', async () => {
@@ -207,6 +223,7 @@ describe('browser API rules', () => {
     vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [incoming, ready], series: [], episodes: [] } as never);
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
     useLibraryStore.setState({ incompleteFiles: new Set([incoming.file_path]) });
+    host.videos([incoming, ready]);
     const title = await remote.route(A, 'GET', '/title', { profile: '1', item: 'movie-3' }, {});
     expect(title).toMatchObject({ play: { type: 'movie', id: ready.id } });
     await expect(play(A, 1, incoming.id)).rejects.toMatchObject({ status: 409 });
@@ -221,8 +238,6 @@ describe('browser API rules', () => {
     const { torrentForFile } = await import('../src/services/torrents');
     useLibraryStore.setState({incompleteFiles:new Set([family.file_path])});
     vi.mocked(torrentForFile).mockReturnValueOnce({files:[{included:true,full_path:family.file_path}]} as never);
-    const actual = await vi.importActual<typeof streaming>('../src/services/streaming');
-    vi.mocked(streaming.planStream).mockImplementationOnce(actual.planStream);
     const result = await remote.route(A,'POST','/play',{}, {profile:1,type:'movie',id:family.id,formats:['mp4:h264:aac']});
     expect(result).toMatchObject({token:'tok1',mode:'hls'});
     expect(JSON.stringify(result)).not.toContain('127.0.0.1');
@@ -237,6 +252,7 @@ describe('browser API rules', () => {
     const first = { ...family, series_id: series.id, season_number: 3, episode_number: 7, watched: 1, last_watched_at: '2026-01-01' };
     const second = { ...first, id: 3, file_path: '/other.mkv', watched: 0, duration_seconds: 300, last_watched_at: '2026-01-02' };
     vi.mocked(db.loadLibrary).mockResolvedValue({ movies: [], series: [series], episodes: [first, second] } as never);
+    host.videos([], [series], [first, second]);
     const title = await remote.route(A, 'GET', '/title', { profile: '1', item: 'tv-2' }, {});
     expect(title).toMatchObject({
       play: { id: 3, type: 'episode', resume: 60 },
@@ -268,37 +284,37 @@ describe('browser API rules', () => {
   it('credits watch time from the real time between reports, not what the browser claims', async () => {
     const { token } = (await play(A)) as { token: string };
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 600, token });
-    const credited = vi.mocked(db.logWatchTime).mock.calls[0][2];
+    const credited = viewingSeconds();
     expect(credited).toBeGreaterThan(0);
     expect(credited).toBeLessThanOrEqual(6);
 
-    vi.mocked(db.logWatchTime).mockClear();
     await expect(remote.route(B, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 30, token })).rejects.toMatchObject({ status: 403 });
-    expect(db.logWatchTime).not.toHaveBeenCalled();
+    expect(viewingSeconds()).toBe(credited);
   });
 
   it('doesn’t save a paused browser’s unchanged position over newer progress', async () => {
     const { token } = (await play(A)) as { token: string };
     const report = (time: number) => remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time, duration: 100, watched: 0, token });
-    await report(20);
-    expect(db.recordProgress).toHaveBeenCalledTimes(1);
-    // Paused: the same place again (the film may have been finished on the PC meanwhile).
-    await report(20);
-    await report(20.4);
-    expect(db.recordProgress).toHaveBeenCalledTimes(1);
-    // Playing or seeking again is saved.
-    await report(35);
-    expect(db.recordProgress).toHaveBeenCalledTimes(2);
+    await report(40);
+    expect(watchRow()?.progress_seconds).toBe(40);
+    // The PC finishes the movie while the browser is paused.
+    host.db.raw.exec("UPDATE profile_state SET watched=1,progress_seconds=0 WHERE media_id=2");
+    await report(40);
+    await report(40.4);
+    expect(watchRow()).toMatchObject({ watched: 1, progress_seconds: 0 });
+    await report(55);
+    expect(watchRow()).toMatchObject({ watched: 0, progress_seconds: 55 });
   });
 
   it('acknowledges cumulative viewing time only after the host saves it', async () => {
     const { token } = (await play(A)) as { token: string };
     const report = () => remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 3, duration: 100, totalWatched: 3, token });
-    vi.mocked(db.logWatchTime).mockRejectedValueOnce(new Error('database busy'));
-    await expect(report()).rejects.toThrow('database busy');
+    host.db.raw.exec("CREATE TRIGGER interrupt BEFORE INSERT ON watch_log BEGIN SELECT RAISE(ABORT, 'database busy'); END");
+    await expect(report()).rejects.toMatchObject({ status: 500 });
+    expect(viewingSeconds()).toBeNull();
+    host.db.raw.exec('DROP TRIGGER interrupt');
     await Promise.all([report(), report()]);
-    expect(db.logWatchTime).toHaveBeenCalledTimes(2);
-    expect(db.logWatchTime).toHaveBeenLastCalledWith('movie', 2, 3, expect.anything(), 1);
+    expect(viewingSeconds()).toBe(3);
   });
 
   it('checks the rating of just the reported title and patches the desktop rows in place', async () => {
@@ -310,15 +326,14 @@ describe('browser API rules', () => {
     vi.mocked(db.loadLibrary).mockClear();
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 2, type: 'movie', id: 1, time: 10, duration: 100, generation })).rejects.toMatchObject({ status: 404 });
     await expect(remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'episode', id: 99, time: 10, duration: 100, generation })).rejects.toMatchObject({ status: 404 });
-    expect(db.recordProgress).not.toHaveBeenCalled();
-    vi.mocked(db.recordProgress).mockResolvedValueOnce('ignored');
+    expect(savedPositions()).toBe(0);
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 20, duration: 100, at: 1000, generation, mediaVersion });
-    expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 20, 100, 1, 1000);
+    expect(savedPositions()).toBe(0);
     expect(patchProgress).not.toHaveBeenCalled();
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 1, time: 40, duration: 100, token });
-    const savedAt = vi.mocked(db.recordProgress).mock.lastCall?.[5];
+    const savedAt = Date.parse(String(watchRow(1)?.watch_changed_at).replace(' ', 'T') + 'Z');
     expect(savedAt).toEqual(expect.any(Number));
-    expect(db.recordProgress).toHaveBeenCalledWith('movie', 1, 40, 100, 1, savedAt);
+    expect(watchRow(1)).toMatchObject({ progress_seconds: 40, duration_seconds: 100 });
     expect(patchProgress).toHaveBeenCalledWith('movie', 1, 40, 100, undefined, savedAt);
     expect(db.loadLibrary).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
@@ -398,12 +413,12 @@ describe('browser API rules', () => {
   it('never sends internal error details to the browser', async () => {
     const event = await import('@tauri-apps/api/event');
     await remote.initRemoteApi();
-    const handler = vi.mocked(event.listen).mock.calls.find(([name]) => name === 'remote-api')![1] as (e: { payload: unknown }) => Promise<void>;
+    const handler = vi.mocked(event.listen).mock.calls.find(([name]) => name === 'desktop-action')![1] as (e: { payload: unknown }) => Promise<void>;
     vi.mocked(db.loadLibrary).mockRejectedValue(new Error('File not found: C:\\Users\\me\\secret.mkv'));
-    await handler({ payload: { id: 7, method: 'GET', path: '/library', query: { profile: '1' }, body: null, session: 'sessA', device: 'x' } });
-    const reply = vi.mocked(core.invoke).mock.calls.find(([cmd]) => cmd === 'remote_api_reply')![1] as { status: number; body: string };
+    await handler({ payload: { id: 7, method: 'POST', operation: 'Play', input: { type: 'movie', id: 2 }, viewer: 1, session: 'sessA', device: 'x' } });
+    const reply = vi.mocked(core.invoke).mock.calls.find(([cmd]) => cmd === 'desktop_action_complete')![1] as { status: number; body: string };
     expect(reply.status).toBe(500);
-    expect(reply.body).not.toContain('secret');
+    expect(JSON.stringify(reply.body)).not.toContain('secret');
   });
 });
 
@@ -671,6 +686,7 @@ describe('browser Live TV', () => {
 });
 
 describe('browser quality and downloads', () => {
+  const direct = (caller:typeof A) => remote.route(caller, 'POST', '/play', {}, {profile:1,type:'movie',id:2,formats:['mkv:hevc']});
   const info1080 = JSON.stringify({ duration: 100, width: 1920, height: 1080, video_codec: 'hevc', gamma: null, audio: [], subs: [], chapters: [] });
   const download = (caller = A, profile = 1, id = 2, quality?: unknown) => remote.route(caller, 'POST', '/download', {}, { profile, type: 'movie', id, quality, generation });
   const status = (caller: typeof A, token: string) => remote.route(caller, 'GET', '/download/status', { token }, {});
@@ -681,28 +697,25 @@ describe('browser quality and downloads', () => {
   });
 
   it('forces a server conversion on a decoder retry and when the first frame reveals HDR', async () => {
-    await remote.route(A, 'POST', '/play', {}, { profile: 1, type: 'movie', id: 2, forceConversion: true });
-    expect(vi.mocked(streaming.planStream).mock.calls.at(-1)?.[2]?.forceConvert).toBe(true);
+    const opts = { profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac', 'mkv:hevc'] };
+    await expect(remote.route(A, 'POST', '/play', {}, opts)).resolves.toMatchObject({ mode: 'direct' });
+    await remote.route(A, 'POST', '/play', {}, { ...opts, forceConversion: true });
+    expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1]).toMatchObject({ format: 'hls' });
     vi.mocked(streaming.probeStream).mockResolvedValueOnce({ duration: 100, fps: 24, colour: 'hdr', audio: [], subs: [], chapters: [] });
-    await play(B);
-    expect(vi.mocked(streaming.planStream).mock.calls.at(-1)?.[2]?.forceConvert).toBe(true);
+    await remote.route(B, 'POST', '/play', {}, opts);
+    expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1]).toMatchObject({ format: 'hls', tone_map: true });
   });
 
   it('requests HLS without B-frames only for players that require it', async () => {
     const opts = { profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac'] };
     for (const noBFrames of [false, true]) {
-      vi.mocked(streaming.planStream).mockReturnValueOnce({
-        format: 'hls', width: 1280, height: 720, tone_map: false, aid: null, sid: null, sub_style: [],
-      });
       await remote.route(A, 'POST', '/play', {}, { ...opts, noBFrames });
       expect(vi.mocked(streaming.registerStream).mock.calls.at(-1)?.[1].no_b_frames).toBe(noBFrames || undefined);
     }
   });
 
   it('only retimes a stream when a native client requests a supported speed', async () => {
-    const actual = await vi.importActual<typeof streaming>('../src/services/streaming');
     for (const serverSpeed of [1.5, -1, '9', undefined]) {
-      vi.mocked(streaming.planStream).mockImplementationOnce(actual.planStream);
       const result = await remote.route(A, 'POST', '/play', {}, {
         profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac'], start: 23, startAtFrame: true, serverSpeed,
       });
@@ -716,9 +729,6 @@ describe('browser quality and downloads', () => {
 
   it('only shifts the HLS timeline for a TV that requests a precise first frame', async () => {
     for (const startAtFrame of [false, true]) {
-      vi.mocked(streaming.planStream).mockReturnValueOnce({
-        format: 'hls', width: 1280, height: 720, tone_map: false, aid: null, sid: null, sub_style: [],
-      });
       await remote.route(A, 'POST', '/play', {}, {
         profile: 1, type: 'movie', id: 2, formats: ['mp4:h264:aac'], start: 75.375, startAtFrame,
       });
@@ -729,7 +739,7 @@ describe('browser quality and downloads', () => {
   it('reports missing Dolby Vision conversion without leaving an occupied slot', async () => {
     vi.mocked(streaming.registerStream).mockRejectedValueOnce('Dolby Vision reshaping unavailable');
     await expect(play()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('Profile 5') });
-    await expect(play()).resolves.toMatchObject({ mode: 'direct' });
+    await expect(remote.route(A, 'POST', '/play', {}, {profile:1,type:'movie',id:2,formats:['mkv:hevc']})).resolves.toMatchObject({ mode: 'direct' });
   });
 
   it('only accepts known quality values', async () => {
@@ -745,7 +755,7 @@ describe('browser quality and downloads', () => {
   it('plays the asked quality, stepped down to the source, and lists only what the source has', async () => {
     const s = (await remote.route(A, 'POST', '/play', {}, { profile: 1, type: 'movie', id: 2, quality: { res: '2160', level: 'low' } })) as import('../src/remote/types').RemoteStream;
     expect(s.quality).toEqual({ res: '1080', level: 'low' });
-    expect(vi.mocked(streaming.planStream).mock.calls[0][2]).toMatchObject({ quality: { res: '1080', level: 'low' } });
+    expect(vi.mocked(streaming.registerStream).mock.calls[0][1]).toMatchObject({ height: 1080, bitrate: 4000 });
     expect(s.qualities.map((q) => q.label)).toEqual(['Original', '1080p', '720p', '480p']);
     expect(s.qualities[0]).toMatchObject({ res: 'original', asIs: false });
     expect(s.qualities[1].sizes).toEqual({ low: expect.any(Number), medium: expect.any(Number), high: expect.any(Number) });
@@ -820,19 +830,18 @@ describe('browser quality and downloads', () => {
   });
 
   it('shares conversion slots across downloads and HLS while allowing direct playback', async () => {
-    const playing = (await play(A)) as { token: string };
+    const playing = (await direct(A)) as { token: string };
     const first = (await download(A)) as { token: string };
     const second = (await download(A)) as { token: string };
     expect(streaming.releaseStream).toHaveBeenCalledWith(first.token);
     expect(streaming.releaseStream).not.toHaveBeenCalledWith(playing.token);
     await remote.route(A, 'POST', '/stop', {}, { token: second.token });
     expect(streaming.releaseStream).toHaveBeenCalledWith(second.token);
-    vi.mocked(streaming.planStream).mockReturnValueOnce({ format: 'hls' } as never);
     await play(B);
     const starts = await Promise.allSettled(Array.from({ length: remote.MAX_REMOTE_CONVERSIONS },
       (_, i) => download({ session: `d${i}`, device: 'x' })));
     expect(starts.filter((r) => r.status === 'rejected')).toEqual([expect.objectContaining({ reason: expect.objectContaining({ status: 429 }) })]);
-    await expect(play({ session: 'late', device: 'x' })).resolves.toMatchObject({ mode: 'direct' });
+    await expect(direct({ session: 'late', device: 'x' })).resolves.toMatchObject({ mode: 'direct' });
     remote.endRemoteSession(B.session);
     await expect(download({ session: 'retry', device: 'x' })).resolves.toBeTruthy();
   });
@@ -845,10 +854,10 @@ describe('browser quality and downloads', () => {
     await expect(remote.route(A, 'POST', '/offline/start', {}, { profile: 2, type: 'episode', id: 99, generation })).rejects.toMatchObject({ status: 404 });
     const { token } = (await remote.route(A, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation, mediaVersion })) as { token: string };
     await remote.route(A, 'POST', '/progress', {}, { profile: 1, type: 'movie', id: 2, time: 10, duration: 100, watched: 5, token });
-    expect(db.logWatchTime).toHaveBeenCalled();
+    expect(viewingSeconds()).toBeGreaterThan(0);
     // Saved copies don't use the PC, so they don't take a device slot.
     remote.endRemoteSession(A.session);
-    for (let i = 0; i < remote.MAX_REMOTE_STREAMS; i++) await play({ session: `p${i}`, device: 'x' });
+    for (let i = 0; i < remote.MAX_REMOTE_STREAMS; i++) await direct({ session: `p${i}`, device: 'x' });
     await expect(remote.route(B, 'POST', '/offline/start', {}, { profile: 1, type: 'movie', id: 2, generation, mediaVersion })).resolves.toMatchObject({ token: expect.any(String) });
   });
 
@@ -860,7 +869,7 @@ describe('browser quality and downloads', () => {
     await expect(remote.route(A, 'POST', '/offline/start', {}, { ...stale, generation: undefined })).rejects.toMatchObject({ status: 403 });
     await expect(remote.route(A, 'POST', '/progress', {}, { ...stale, time: 70, duration: 100, at: 1000 })).rejects.toMatchObject({ status: 403 });
     await expect(remote.route(A, 'POST', '/progress', {}, { ...stale, generation: undefined, time: 70, duration: 100 })).rejects.toMatchObject({ status: 403 });
-    expect(db.recordProgress).not.toHaveBeenCalled();
+    expect(savedPositions()).toBe(0);
   });
 
   it('renews an idle saved-video session without reloading it', async () => {
@@ -871,11 +880,11 @@ describe('browser quality and downloads', () => {
     const response = await remote.route(A, 'POST', '/progress', {}, { ...saved, token, offline: true, time: 40, duration: 100 });
     expect(response).toMatchObject({ ok: true, blocked: null, token: expect.any(String) });
     expect(response).not.toMatchObject({ token });
-    expect(db.recordProgress).toHaveBeenCalledWith('movie', 2, 40, 100, 1, expect.any(Number));
-    vi.mocked(db.recordProgress).mockClear();
+    expect(watchRow()).toMatchObject({ progress_seconds: 40, duration_seconds: 100 });
+    const previous = watchRow();
     remote.sweepIdleStreams(Date.now() + remote.STREAM_IDLE_MS + 1);
     await expect(remote.route(A, 'POST', '/progress', {}, { ...saved, token, offline: true, unchanged: true, time: 40, duration: 100 })).resolves.toMatchObject({ token: expect.any(String) });
-    expect(db.recordProgress).not.toHaveBeenCalled();
+    expect(watchRow()).toEqual(previous);
     const { useLibraryStore } = await import('../src/store/useLibraryStore');
     useLibraryStore.setState({ profiles: [kid, locked] as never });
     await expect(remote.route(A, 'POST', '/offline/start', {}, saved)).rejects.toMatchObject({ status: 403 });
@@ -888,7 +897,7 @@ describe('browser quality and downloads', () => {
     mediaRows = mediaRows.map((row) => row.id === 2 ? { ...row, tmdb_id: 12345 } : row);
     await expect(remote.route(A, 'POST', '/offline/start', {}, saved)).rejects.toMatchObject({ status: 403 });
     await expect(remote.route(A, 'POST', '/progress', {}, { ...saved, time: 75, duration: 100, at: 1000 })).rejects.toMatchObject({ status: 403 });
-    expect(db.recordProgress).not.toHaveBeenCalled();
+    expect(savedPositions()).toBe(0);
   });
 
   it('rejects replaced source bytes even before the library scan changes its row', async () => {
@@ -1245,10 +1254,10 @@ describe('catalog verification and queuing', () => {
     const play = remote.route(A, 'POST', '/catalog/stream', {}, body);
     const poll = (caller: typeof A) => remote.route(caller, 'POST', '/catalog/stream/status', {}, body);
     await vi.waitFor(async () => expect(await poll(A)).toMatchObject({ verification: expect.any(String) }));
-    expect(await poll(B)).toMatchObject({ verification: undefined });
+    expect(await poll(B)).not.toHaveProperty('verification');
     complete();
     await expect(play).resolves.toMatchObject({ id: 5, type: 'movie' });
-    expect(await poll(A)).toMatchObject({ verification: undefined });
+    expect(await poll(A)).not.toHaveProperty('verification');
   });
 
   it('refuses an unaired pack and derives full-season expectations from server metadata', async () => {
@@ -1279,14 +1288,15 @@ it('checks folder permissions for library reads, title URLs, playback and progre
  await expect(play(A,1,2)).rejects.toMatchObject({status:404});
  await expect(play(A,1,1)).resolves.toMatchObject({token:'tok1'});
  await expect(remote.route(A,'POST','/progress',{},{profile:1,id:2,type:'movie',time:100,duration:1000,token:'tok1'})).rejects.toThrow();
- expect(db.recordProgress).not.toHaveBeenCalled();
+ expect(savedPositions()).toBe(0);
 });
 
 it('requires an unlocked owner before asking the host to inspect or approve a link',async()=>{
   const {useLibraryStore}=await import('../src/store/useLibraryStore');
-  useLibraryStore.setState({profiles:[{...adult,role:'admin'},kid,{...locked,role:'admin'}] as never});
   for(const path of ['/pair/inspect','/pair/approve']) {
+    useLibraryStore.setState({profiles:[adult,kid,{...locked,role:'admin'}] as never});
     for (const profile of [2,3]) await expect(remote.route(A,'POST',path,{},{profile,code:'123456'})).rejects.toMatchObject({status:403});
+    useLibraryStore.setState({profiles:[{...adult,role:'admin'},kid,locked] as never});
     await expect(remote.route(A,'POST',path,{},{profile:1,code:'123456'})).resolves.toMatchObject({ok:true,profile:1,expires:expect.any(Number)});
     await expect(remote.route(A,'POST',path,{},{profile:1,code:'12'})).rejects.toMatchObject({status:400});
   }
@@ -1334,6 +1344,40 @@ it('serves the original with token-scoped sidecars for the desktop player even f
   await expect(remote.route(B,'POST','/play',{},{type:'movie',profile:2,id:1,native:true})).rejects.toMatchObject({status:404});
 });
 
+it('prioritizes the chosen text sidecar on both sides of the bounded desktop grant', async () => {
+  const { playRequest } = await import('../src/remote/DesktopViewer');
+  const subs = Array.from({ length: 24 }, (_, i) => ({
+    id: i+1, external: true, external_filename: '/private/' + (i+1) + '.srt',
+  }));
+  vi.mocked(streaming.probeStream).mockResolvedValueOnce({subs, audio:[]} as never);
+  const subStyle = { size:'large', background:'translucent' };
+  const stream = await remote.route(A, 'POST', '/play', {}, {
+    type:'movie',profile:1,id:2,native:true,sid:23,subStyle,
+  }) as import('../src/remote/types').RemoteStream;
+  expect(stream.subTracks.filter(t => t.url)).toHaveLength(16);
+  expect(stream.subTracks[22]).toMatchObject({ id:23, selected:true, url:'/stream/'+stream.token+'/sub-23.srt' });
+  expect(JSON.stringify(stream)).not.toContain('/private/');
+  // An older server can expose all links. The client still has to prioritize.
+  const all = stream.subTracks.map(t => ({...t, url: '/stream/' + stream.token + '/sub-' + t.id + '.srt'}));
+  const request = playRequest({...stream, subTracks:all}, 'client');
+  expect(request.subStyle).toEqual(subStyle);
+  expect(request.sidecars).toHaveLength(16);
+  expect(request.sidecars[0]).toBe('sub-23.srt');
+  expect(stream.subTracks[0].id).toBe(1);
+});
+
+it('uses the decoder for unsupported sidecars and rejects invalid style and track IDs before opening', async () => {
+  vi.mocked(streaming.probeStream).mockResolvedValueOnce({
+    subs:[{id:1,external:true,external_filename:'/private/video.sub',forced:true}],audio:[],
+  } as never);
+  const open = (opts: object) => remote.route(A, 'POST', '/play', {}, {type:'movie',profile:1,id:2,native:true,...opts});
+  await expect(open({})).resolves.toMatchObject({sid:1,mode:'hls'});
+  await expect(open({sid:7})).rejects.toMatchObject({status:404});
+  await expect(open({aid:7})).rejects.toMatchObject({status:404});
+  await expect(open({subStyle:{size:'huge',background:'none'}})).rejects.toMatchObject({status:400});
+  expect(streaming.registerStream).toHaveBeenCalledTimes(1);
+});
+
 it('limits the player list to the signed-in profile and drops a receiver when signed out',async()=>{
   const request = (caller:typeof A, profile:number, action:string, args={}) =>
     remote.route(caller,'POST','/players/'+action,{}, {profile,...args}) as Promise<any>;
@@ -1353,8 +1397,6 @@ it.each([false,true])('preserves compatible video and retries once if the remux 
   })};
   mediaRows=[row];
   vi.mocked(db.loadLibrary).mockResolvedValue({movies:mediaRows,episodes:[],series:[]} as never);
-  const real=await vi.importActual<typeof streaming>('../src/services/streaming');
-  vi.mocked(streaming.planStream).mockImplementation(real.planStream);
   if(failed)vi.mocked(streaming.streamUrl).mockRejectedValueOnce(new Error('Helper unavailable'));
   const stream=await remote.route(A,'POST','/play',{},{
     type:'movie',id:2,profile:1,start:65,formats:['mp4:h264:aac'],

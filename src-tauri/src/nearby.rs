@@ -1,15 +1,13 @@
 //! Discovery is a hint. Never use an address supplied in a packet, or a server ID as a credential.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     path::Path,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::net::UdpSocket;
 
-const PORT: u16 = 8733;
-const QUERY: &[u8] = b"TruongFlix/1 discover";
+use truongflix_server::discovery::{self, PORT, QUERY};
 const LIMIT: usize = 32;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -86,60 +84,17 @@ pub(crate) struct Found {
 }
 
 fn interfaces() -> Vec<if_addrs::Ifv4Addr> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|iface| match iface.addr {
-            if_addrs::IfAddr::V4(v) if v.ip.is_private() || v.ip.is_link_local() => Some(v),
-            _ => None,
-        })
-        .collect()
+    discovery::interfaces(Ipv4Addr::UNSPECIFIED.into(), true)
 }
 
 fn local_peer(peer: IpAddr, nets: &[if_addrs::Ifv4Addr]) -> bool {
-    let IpAddr::V4(ip) = peer else {
-        return false;
-    };
-    (ip.is_private() || ip.is_link_local())
-        && nets.iter().any(|n| {
-            let mask = u32::from(n.netmask);
-            let hosts = !mask;
-            let host = u32::from(ip) & hosts;
-            mask != 0
-                && u32::from(ip) & mask == u32::from(n.ip) & mask
-                && (hosts <= 1 || (host != 0 && host != hosts))
-        })
+    discovery::local_peer(peer, nets, true)
 }
 
-pub(crate) async fn advertise() -> std::io::Result<tauri::async_runtime::JoinHandle<()>> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).await?;
-    Ok(tauri::async_runtime::spawn(async move {
-        let mut peers = HashMap::new();
-        let mut buf = [0; 64];
-        let mut nets = Vec::new();
-        let mut refresh = Instant::now();
-        while let Ok((len, from)) = socket.recv_from(&mut buf).await {
-            if &buf[..len] != QUERY || from.port() == 0 {
-                continue;
-            }
-            // Refresh on demand after a network change, including startup before Wi-Fi.
-            if Instant::now() >= refresh {
-                nets = interfaces();
-                refresh = Instant::now() + Duration::from_secs(2);
-            }
-            if !local_peer(from.ip(), &nets) {
-                continue;
-            }
-            peers.retain(|_, t: &mut Instant| t.elapsed() < Duration::from_secs(1));
-            if peers.len() >= LIMIT || peers.contains_key(&from.ip()) {
-                continue;
-            }
-            peers.insert(from.ip(), Instant::now());
-            if let Some(info) = crate::stream::public_info(true) {
-                let _ = socket.send_to(info.as_bytes(), from).await;
-            }
-        }
-    }))
+pub(crate) async fn advertise() -> std::io::Result<tokio::task::JoinHandle<()>> {
+    discovery::advertise(Ipv4Addr::UNSPECIFIED.into(), true, || {
+        crate::stream::public_info(true).map(String::into_bytes)
+    }).await
 }
 
 /// Run only while selecting a server. Broadcast once on each LAN, never enumerate IPs.

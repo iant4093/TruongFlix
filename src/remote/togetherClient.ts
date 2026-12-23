@@ -14,7 +14,7 @@ import {
 /**
  * One participant of a watch party: polls the room, makes the local player follow it, and turns
  * the local user's play / pause / seek / speed / title changes into room events. Used by the
- * browser player (over `/api/together/…`) and the desktop player (calling the rooms directly).
+ * browser and desktop players through the shared profile client.
  */
 
 export interface TogetherTransport {

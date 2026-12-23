@@ -1,6 +1,31 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { StreamOptions, StreamProbe, StreamUrl } from '../lib/streamPlan';
+import {
+  videoInput,
+  type StreamChoice,
+  type StreamClient,
+  type StreamOptions,
+  type StreamProbe,
+  type StreamUrl,
+  type VideoPlan,
+} from '../lib/streamPlan';
+import { ApiError } from '../lib/apiError';
+import type { EpisodeRow, MovieRow } from '../types/media';
 export * from '../lib/streamPlan';
+
+export async function videoPlan(
+  row: MovieRow | EpisodeRow,
+  client: StreamClient | 'download',
+  choice: StreamChoice = {},
+) {
+  try {
+    return await invoke<VideoPlan>('stream_video_plan', { input: videoInput(row, client, choice) });
+  } catch (error) {
+    if (error instanceof Error) throw error;
+    const e = error as { status?: number; message?: string };
+    if (e?.status && e.message) throw new ApiError(e.status, e.message);
+    throw error;
+  }
+}
 
 export async function probeStream(path: string): Promise<StreamProbe> {
   return invoke<StreamProbe>('stream_probe', { path });

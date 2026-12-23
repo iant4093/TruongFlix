@@ -4,57 +4,9 @@
  * Only timing is shared; every participant keeps its own stream and quality.
  */
 
-export type TogetherTitle = { type: 'movie' | 'episode'; id: number };
+import type { TogetherMember, TogetherState } from '../lib/serverTypes';
+export type { TogetherTitle, TogetherAction, TogetherEventKind, TogetherMember, TogetherEvent, TogetherState, TogetherRoomSummary } from '../lib/serverTypes';
 export const PARTY_MEMBERSHIP_ENDED = 'You’re not in this watch party any more';
-export type TogetherAction = 'play' | 'pause' | 'seek' | 'rate' | 'title' | 'wait';
-export type TogetherEventKind = 'join' | 'leave' | 'play' | 'pause' | 'seek' | 'rate' | 'title' | 'wait' | 'buffering';
-
-export interface TogetherMember {
-  id: string;
-  /** Profile name. */
-  name: string;
-  /** e.g. "iPhone · Safari" or "TruongFlix on Den PC". */
-  device: string;
-  kind: 'browser' | 'desktop';
-  buffering: boolean;
-  host: boolean;
-  you: boolean;
-}
-
-export interface TogetherEvent {
-  seq: number;
-  kind: TogetherEventKind;
-  member: string;
-  text: string;
-  at: number;
-}
-
-/** A room as one participant sees it. `position` is where playback is at `serverTime`. */
-export interface TogetherState {
-  code: string;
-  /** Identifies this join, even when the same browser joins the room again. */
-  membership?: number;
-  title: TogetherTitle;
-  label: string;
-  playing: boolean;
-  /** Paused for everyone while a participant buffers ("wait for everyone"). */
-  held: boolean;
-  position: number;
-  rate: number;
-  serverTime: number;
-  waitForAll: boolean;
-  members: TogetherMember[];
-  /** Events after the `since` the participant asked for. */
-  events: TogetherEvent[];
-  seq: number;
-}
-
-export interface TogetherRoomSummary {
-  code: string;
-  label: string;
-  title: TogetherTitle;
-  members: string[];
-}
 
 /** Off by more than this many seconds: seek to the room. */
 export const HARD_DRIFT_S = 1.5;

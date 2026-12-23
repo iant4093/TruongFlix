@@ -2,8 +2,8 @@
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
 /** A real in-memory SQLite database behind the `@tauri-apps/plugin-sql` interface (`$1` params). */
-export function memoryDb(profiles: number[] = []) {
-  const db = new DatabaseSync(':memory:');
+export function memoryDb(profiles: number[] = [], filename = ':memory:') {
+  const db = new DatabaseSync(filename);
   if (profiles.length) {
     db.exec("CREATE TABLE profiles (id INTEGER PRIMARY KEY, name TEXT, color TEXT, maturity TEXT DEFAULT 'all')");
     const insert = db.prepare('INSERT INTO profiles (id) VALUES (?)');

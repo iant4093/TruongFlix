@@ -1,8 +1,8 @@
-import { playableFormat } from './clientVideo.ts';
-import type { EpisodeRow, MediaInfo, MovieRow } from '../types/media';
-import { parseMediaInfo } from '../services/mediainfo.ts';
-import type { RemoteQualityOption } from '../remote/types';
-import { estimateBytes, QUALITY_LEVELS, resLabel, BITRATES, DEFAULT_CONVERTED, PEAK_FACTOR, QUALITY_STEPS, type Quality, type QualityStep } from './quality.ts';
+import type { EpisodeRow, MovieRow } from '../types/media';
+import { parseMediaInfo } from '../services/mediainfo';
+import type { RemoteStream, RemoteSubStyle } from '../remote/types';
+import type { LanguageChoice } from './profileSync';
+import type { Quality } from './quality';
 
 export type StreamClient = 'browser' | 'chromecast' | 'dlna' | 'dlna-compat';
 
@@ -76,173 +76,41 @@ export interface StreamProbe {
 }
 
 export interface StreamChoice {
-  forceConvert?: boolean;
-  aid?: number | null;
-  defaultAid?: number | null;
-  sid?: number | null;
-  subStyle?: [string, string][];
-  /** Browser only: the picked quality (checked against the source with `resolveQuality`). */
+  probe?: StreamProbe | null;
+  saved?: { id: number; lang?: string | null; canAttach?: boolean };
+  language?: LanguageChoice;
+  native?: boolean;
+  partial?: boolean;
+  extra?: boolean;
+  alternate?: boolean;
+  forceConversion?: boolean;
+  audioDelay?: number;
+  subDelay?: number;
+  serverSpeed?: number;
+  noBFrames?: boolean;
+  aid?: number;
+  sid?: number;
+  subStyle?: RemoteSubStyle;
   quality?: Partial<Quality>;
   formats?: string[];
 }
 
-const ext = (path: string) => path.split('.').pop()?.toLowerCase() ?? '';
-
-export function videoFormat(path: string, info: MediaInfo | null): string | null {
-  if (!info?.video_codec || !Array.isArray(info.audio)) return null;
-  const container = ext(path) === 'm4v' ? 'mp4' : ext(path);
-  const audio = info.audio.find((track) => track.default) ?? info.audio[0];
-  if (info.video_codec === 'h264' && /high\s*(10|4:)/i.test(info.video_profile ?? '')) return null;
-  if (audio && !audio.codec) return null;
-  return [container, info.video_codec, audio?.codec].filter(Boolean).join(':');
-}
-
-/** Direct play only for a supported container, video and default audio combination. */
-function webCompatible(row: MovieRow | EpisodeRow, info: MediaInfo | null, formats?: string[]): boolean {
-  if (!info || !Array.isArray(info.audio) || colorOptions(row, info).tone_map || info.dv_profile) return false;
-  return playableFormat(videoFormat(row.file_path, info), formats);
-}
-
-/** HLS with the original SDR H.264 video. Track IDs are one-based in both media servers. */
-export function remuxMode(row: MovieRow | EpisodeRow, formats?: string[], aid?: number | null, force = false) {
-  if (force || !formats?.includes('mp4:h264:aac') || !['mkv', 'mp4', 'm4v'].includes(ext(row.file_path))) return;
-  const info = parseMediaInfo(row.media_info);
-  if (!info || info.error || info.tail_ok === false || info.video_codec !== 'h264' || !Array.isArray(info.audio) ||
-      info.dv_profile || colorOptions(row, info).tone_map || /high\s*(10|4:)|intra|predictive/i.test(info.video_profile ?? '')) return;
-  const normal = info.audio.find(t => t.default) ?? info.audio[0];
-  const track = aid == null ? normal : info.audio[aid - 1];
-  if ((aid != null && !track) || (track === normal && webCompatible(row, info, formats))) return;
-  return !track || (track.codec === 'aac' && (track.channels ?? 2) <= 2) ? 'copy' as const : 'audio' as const;
-}
-
-const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
-const DIRECT: StreamOptions = { format: 'direct', width: 0, height: 0, tone_map: false, aid: null, sid: null, sub_style: [] };
-/** Files without measured size are treated as 1080p, as before. */
-const ASSUMED_LINES = 1080;
-
-/** The source's height as if it were 16:9, so a 3840×1600 film counts as 4K. Null when unknown. */
-function sourceLines(info: MediaInfo | null): number | null {
-  return info?.width && info?.height ? Math.max(info.height, (info.width * 9) / 16) : null;
-}
-
-/** Size for a picture `lines` tall at 16:9, keeping the aspect ratio and never enlarging (even numbers). */
-function sizeFor(info: MediaInfo | null, lines: number): { width: number; height: number } {
-  const w = info?.width || 1920;
-  const h = info?.height || 1080;
-  const scale = Math.min(1, lines / (sourceLines(info) ?? ASSUMED_LINES));
-  return { width: even(w * scale), height: even(h * scale) };
-}
-
-/** Resolution steps at or below the source, highest first (with slack for slightly cropped encodes). */
-export function qualitySteps(info: MediaInfo | null): QualityStep[] {
-  const lines = sourceLines(info) ?? ASSUMED_LINES;
-  return QUALITY_STEPS.filter((s) => Number(s) * 0.95 <= lines);
-}
-
-export interface QualityChoices {
-  /** "Original" sends the file as it is; false means it is converted at its own resolution. */
-  asIs: boolean;
-  steps: QualityStep[];
+export type VideoPlan = Pick<RemoteStream, 'aid' | 'sid' | 'audioTracks' | 'subTracks' | 'quality' | 'subStyle'> & {
+  options: StreamOptions;
+  choices: RemoteStream['qualities'];
   default: Quality;
-}
+  native: boolean;
+  audioDelay: number;
+  subDelay: number;
+  renderedSpeed: number;
+  method: string;
+  reason: string;
+  videoFormat: string | null;
+  estimate: number | null;
+};
 
-/** What the browser may pick for this file. `needsConversion`: burned-in subtitles or another audio track. */
-export function qualityChoices(row: MovieRow | EpisodeRow, needsConversion = false, formats?: string[]): QualityChoices {
-  const info = parseMediaInfo(row.media_info);
-  const asIs = !needsConversion && webCompatible(row, info, formats);
-  const steps = qualitySteps(info);
-  const original: Quality = { res: 'original', level: 'high' };
-  const fallback: Quality = steps.includes('1080') ? DEFAULT_CONVERTED : steps.length ? { res: steps[0], level: 'high' } : original;
-  return { asIs, steps, default: asIs ? original : fallback };
-}
-
-/** The quality to use: the request if the source has it, else the next step down, else the default. */
-export function resolveQuality(requested: Partial<Quality> | undefined, choices: QualityChoices): Quality {
-  const res = requested?.res;
-  if (!res || !(res === 'original' || QUALITY_STEPS.includes(res))) return choices.default;
-  if (res === 'original') return { res, level: 'high' };
-  const level = requested?.level && ['low', 'medium', 'high'].includes(requested.level) ? requested.level : 'high';
-  const step = choices.steps.find((s) => Number(s) <= Number(res));
-  return step ? { res: step, level } : { res: 'original', level: 'high' };
-}
-
-const peak = (kbps: number) => Math.round(kbps * PEAK_FACTOR);
-
-/** Conversion size and bitrate for a quality. "Original" keeps the source size (up to 4K) at the highest bitrate. */
-function conversionFor(info: MediaInfo | null, q: Quality): { width: number; height: number; bitrate: number; maxrate: number } {
-  if (q.res === 'original') {
-    const tier = qualitySteps(info)[0] ?? '480';
-    const bitrate = BITRATES[tier].high;
-    const size = sourceLines(info) ? sizeFor(info, 2160) : { width: 0, height: 0 };
-    return { ...size, bitrate, maxrate: peak(bitrate) };
-  }
-  const bitrate = BITRATES[q.res][q.level];
-  return { ...sizeFor(info, Number(q.res)), bitrate, maxrate: peak(bitrate) };
-}
-
-// Older scans may have only a Dolby Vision profile, or just a filename HDR badge.
-function colorOptions(row: MovieRow | EpisodeRow, info: MediaInfo | null) {
-  const profile = info?.dv_profile;
-  const gamma = info?.gamma?.toLowerCase();
-  const hdr = /^(pq|hlg|st2084|smpte2084|arib-std-b67)$/.test(gamma ?? '');
-  const inferred = !gamma && /^(hdr|hlg|dolby vision|dv)/i.test(row.hdr_format ?? '');
-  return {
-    tone_map: hdr || inferred || profile === 5 || profile === 7 || (profile === 8 && !gamma),
-    ...(profile === 5 && { reshape_dv: true }),
-  };
-}
-
-/**
- * How a device should get this file: as-is when it can play it, otherwise converted on the fly.
- * Burning in subtitles or switching to a non-default audio track also uses HLS conversion.
- * Browsers pass a `quality`: never above the source, and "Original" only plays as-is when it can.
- */
-export function planStream(row: MovieRow | EpisodeRow, client: StreamClient, choice: StreamChoice = {}): StreamOptions {
-  const info = parseMediaInfo(row.media_info);
-  const aid = choice.aid && choice.aid > 0 ? choice.aid : null;
-  const sid = choice.sid && choice.sid > 0 ? choice.sid : null;
-  const sub_style = sid ? (choice.subStyle ?? []) : [];
-  const convert = (format: 'hls' | 'ts'): StreamOptions => ({
-    format,
-    ...sizeFor(info, 1080),
-    ...colorOptions(row, info),
-    aid,
-    sid,
-    sub_style,
-  });
-  if (client === 'dlna') return { ...DIRECT };
-  if (client === 'dlna-compat') return convert('ts');
-  const needsBurnOrTrack = !!choice.forceConvert || sid !== null || (aid !== null && choice.defaultAid != null && aid !== choice.defaultAid);
-  if (client === 'browser' && choice.quality) {
-    const choices = qualityChoices(row, needsBurnOrTrack, choice.formats);
-    const q = resolveQuality(choice.quality, choices);
-    if (q.res === 'original' && choices.asIs) return { ...DIRECT };
-    return { format: 'hls', ...conversionFor(info, q), ...colorOptions(row, info), aid, sid, sub_style };
-  }
-  return !needsBurnOrTrack && webCompatible(row, info, choice.formats) ? { ...DIRECT } : convert('hls');
-}
-
-/** Saving offline: the file itself when browsers play it as it is, otherwise one MP4 converted on the PC. */
-export function planDownload(row: MovieRow | EpisodeRow, requested?: Partial<Quality>, formats?: string[], subtitles?: { sid: number | null; path: string | null; style: [string, string][] }): { options: StreamOptions; quality: Quality } {
-  const info = parseMediaInfo(row.media_info);
-  const needsSubtitles = Boolean(subtitles?.sid || subtitles?.path);
-  const choices = qualityChoices(row, needsSubtitles, formats);
-  const quality = resolveQuality(requested, choices);
-  if (quality.res === 'original' && choices.asIs) return { options: { ...DIRECT }, quality };
-  return {
-    options: {
-      format: 'mp4', ...conversionFor(info, quality), ...colorOptions(row, info), aid: null,
-      sid: subtitles?.sid ?? null, ...(subtitles?.path && { subtitle_file: subtitles.path }),
-      sub_style: needsSubtitles ? subtitles?.style ?? [] : [],
-    },
-    quality,
-  };
-}
-
-/** Video bitrate (kbit/s) a conversion at `q` aims for. */
-export function conversionKbps(row: MovieRow | EpisodeRow, q: Quality): number {
-  return conversionFor(parseMediaInfo(row.media_info), q).bitrate;
-}
+export const registeredId = 2147483647;
+export const canAttach = (path?: string | null) => !!path && /\.(srt|ass|ssa|vtt)$/i.test(path);
 
 export interface StreamUrl {
   url: string;
@@ -254,22 +122,41 @@ export function durationOf(row: MovieRow | EpisodeRow): number {
   return parseMediaInfo(row.media_info)?.duration || row.duration_seconds || (row.runtime ?? 0) * 60;
 }
 
-/** The picker's entries for one file, with estimated download sizes. */
-export function qualityOptions(row: MovieRow | EpisodeRow, choices: QualityChoices): RemoteQualityOption[] {
-  const duration = durationOf(row);
-  const size = (q: Quality) => (duration > 0 ? estimateBytes(conversionKbps(row, q), duration) : null);
-  const original: RemoteQualityOption = {
-    res: 'original',
-    label: resLabel('original'),
-    asIs: choices.asIs,
-    sizes: { high: choices.asIs ? row.file_size || null : size({ res: 'original', level: 'high' }) },
+/** A bounded metadata request. Playback grants, local paths, profile keys and
+ * application settings are never required to decide how to stream a file. */
+export function videoInput(
+  row: MovieRow | EpisodeRow,
+  client: StreamClient | 'download',
+  { probe, ...choice }: StreamChoice,
+) {
+  const info = parseMediaInfo(row.media_info);
+  return {
+    ...choice,
+    client,
+    movie: !('series_id' in row),
+    extension: row.file_path.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase(),
+    hdr: row.hdr_format,
+    duration: durationOf(row),
+    bytes: row.file_size,
+    media: info && {
+      width: info.width,
+      height: info.height,
+      video_codec: info.video_codec,
+      video_profile: info.video_profile,
+      gamma: info.gamma,
+      dv_profile: info.dv_profile,
+      error: !!info.error || undefined,
+      tail_ok: info.tail_ok,
+      audio: info.audio,
+      subs: info.subs,
+    },
+    probe: probe && {
+      colour: probe.colour,
+      audio: probe.audio,
+      subs: probe.subs.map(({ external_filename, ...sub }) => ({
+        ...sub,
+        canAttach: !(sub.external || external_filename) || canAttach(external_filename),
+      })),
+    },
   };
-  return [
-    original,
-    ...choices.steps.map((res) => ({
-      res,
-      label: resLabel(res),
-      sizes: Object.fromEntries(QUALITY_LEVELS.map((level) => [level, size({ res, level })])),
-    })),
-  ];
 }

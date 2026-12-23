@@ -1,39 +1,14 @@
-import { sortNames, type Layout, type Mode, type Rule, type QueueItem, type Section } from './library.ts';
-import { isQualityLevel, isQualityRes, type Quality } from './quality.ts';
-import type { RemoteSubStyle } from '../remote/types';
-import type { CatalogAlbum } from '../services/musicCatalog';
+import { sortNames, type Rule } from './library.ts';
+import { isQualityLevel, isQualityRes } from './quality.ts';
+import {
+  playbackSpeeds, LibraryLayoutValues, LibraryDensityValues, LibraryModeValues, ShelfStatusValues,
+  type RemoteSubStyle, type Quality, type CatalogAlbum, type LanguageChoice, type ProfilePatch, type SyncRequest, type SyncReply,
+} from './serverTypes';
 
-// Only portable choices belong here. Device volume, screen size overrides, PINs and
-// install-specific paths never travel in a preferences payload.
-export type LanguageChoice = { audio?: string; sub?: string };
-export const playbackSpeeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-export type ProfileChoices = Partial<
-  Record<`${Section}Mode`, Mode> &
-    Record<`${Section}Rule`, Rule> & {
-      speed: number;
-      skipIntro: boolean;
-      playQuality: Quality;
-      downloadQuality: Quality;
-      subStyle: RemoteSubStyle;
-      languages: Record<string, LanguageChoice>;
-      layout: Layout;
-      density: 'Small' | 'Normal' | 'Large';
-      albums: CatalogAlbum[];
-    }
->;
-export type ProfilePatch = ProfileChoices & { queue?: string[] };
-export type SyncRequest = {
-  since?: string;
-  queueRevision?: string;
-  expectedQueueRevision?: string;
-  changes?: ProfilePatch;
-};
-export type SyncReply = {
-  revision: string;
-  choices: ProfileChoices;
-  queueRevision: string;
-  queue?: QueueItem[];
-};
+export { playbackSpeeds };
+export type { ProfileChoices } from './serverTypes';
+export type { LanguageChoice, ProfilePatch, SyncRequest, SyncReply };
+
 export type SyncClient = (request: SyncRequest) => Promise<SyncReply | null>;
 
 const check = (ok: unknown) => {
@@ -54,7 +29,7 @@ export function checkRule(rule: Rule, allowLocations: boolean) {
     if (key === 'genres') check(strings(value, 100));
     else if (key === 'kind') check(value === 'tv' || value === 'movie');
     else if (key === 'status')
-      check(['Watched', 'Unwatched', 'In progress', 'My List', '4K & HDR'].includes(String(value)));
+      check(ShelfStatusValues.some(status => status === value));
     else if (['from', 'to', 'min', 'max', 'size', 'rating'].includes(key))
       check(typeof value === 'number' && value >= 0 && value < 1e7);
     else if (['copies', 'missingSubs', 'unmatched'].includes(key)) check(typeof value === 'boolean');
@@ -120,15 +95,15 @@ export function checkChanges(input: unknown, admin: boolean): ProfilePatch {
         break;
       }
       case 'layout':
-        check(['Posters', 'Landscape', 'List'].includes(value as string));
+        check(LibraryLayoutValues.some(option => option === value));
         break;
       case 'density':
-        check(['Small', 'Normal', 'Large'].includes(value as string));
+        check(LibraryDensityValues.some(option => option === value));
         break;
       case 'homeMode':
       case 'moviesMode':
       case 'tvMode':
-        check(['Shelves', 'All titles', 'Collections'].includes(value as string));
+        check(LibraryModeValues.some(option => option === value));
         break;
       case 'homeRule':
       case 'moviesRule':

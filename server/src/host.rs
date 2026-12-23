@@ -1,0 +1,284 @@
+use crate::*;
+use parking_lot::Mutex;
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
+use std::time::Duration;
+
+pub enum Resource {
+    File(PathBuf),
+    Bytes(Vec<u8>, String),
+    Remote(reqwest::blocking::Response),
+}
+
+#[derive(Clone)]
+pub struct Host(Arc<Inner>);
+impl std::ops::Deref for Host {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+pub struct Inner {
+    pub db: Store,
+    pub root: PathBuf,
+    pub storage: PathBuf,
+    pub work: PathBuf,
+    pub options: Value,
+    pub info: Value,
+    pub index: index::Index,
+    pub playback: playback::Playback,
+    pub music: music::Music,
+    pub catalog: catalog::Catalog,
+    pub source: source::Source,
+    pub(crate) auth: Mutex<auth::Authority>,
+    pub(crate) sessions: service::Sessions,
+    pub(crate) traffic: AtomicU64,
+    pub(crate) stats: Mutex<sysinfo::System>,
+    pub(crate) scanning: AtomicBool,
+    scans: Mutex<()>,
+    stopping: AtomicBool,
+    instance: String,
+    revision: AtomicU64,
+    client: reqwest::blocking::Client,
+    async_client: reqwest::Client,
+}
+#[derive(Clone)]
+pub struct Context {
+    pub h: Host,
+    pub p: Value,
+    pub session: String,
+    pub device: String,
+    pub method: String,
+    pub path: String,
+    pub input: Value,
+    pub query: Value,
+    pub body: Value,
+}
+impl Context {
+    pub fn profile(&self) -> i64 {
+        id(&self.p["id"])
+    }
+    pub fn rate(&self, kind: &str, max: usize, ms: i64) -> Result<()> {
+        self.h.rate(&self.session, kind, max, ms)
+    }
+    pub fn authorize(&self) -> Result<()> {
+        let latest = self
+            .h
+            .auth
+            .lock()
+            .authorize(&self.session, &self.input, false)?;
+        require(latest["epoch"] == self.p["epoch"], 403, auth::LOCKED)
+    }
+    pub fn library(&self) -> Result<library::Library> {
+        library::build(&self.h, &self.p)
+    }
+}
+
+impl Host {
+    pub fn open(mut options: Value, port: u16) -> Result<Self> {
+        let root = std::fs::canonicalize(options["media"].as_str().unwrap_or("/media"))
+            .map_err(|_| Error::bad("Choose an accessible TF_MEDIA folder."))?;
+        require(root.is_dir(), 400, "Choose an accessible TF_MEDIA folder.")?;
+        let data = options["data"].as_str().unwrap_or("/data");
+        std::fs::create_dir_all(data)
+            .map_err(|_| Error::bad("Choose a writable TF_DATA folder."))?;
+        let storage = std::fs::canonicalize(data)?;
+        require(
+            !storage.starts_with(&root),
+            400,
+            "Keep the data directory outside media.",
+        )?;
+        let db = Store::open(&storage.join("server.sqlite"))?;
+        let server_id = db.identifier("serverId", 32)?;
+        let name = regex::Regex::new(r"[\p{Cc}\p{Cf}\s]+")
+            .unwrap()
+            .replace_all(options["name"].as_str().unwrap_or_default(), " ");
+        let name = name
+            .trim()
+            .chars()
+            .take(64)
+            .collect::<String>()
+            .trim()
+            .to_owned();
+        let info = json!({"name":if name.is_empty(){"TruongFlix Server"}else{&name},"type":"truongflix","version":1,"id":server_id,"port":port});
+        let auth = auth::Authority::init(&db, &options)?;
+        // Media workers do not need access to unhashed profile PINs or the sign-in code.
+        options["profiles"] = Value::Null;
+        options["code"] = Value::Null;
+        let instance = random();
+        let work = storage.join(format!("playback-{instance}"));
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let async_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(12))
+            .build()?;
+        let host = Self(Arc::new(Inner {
+            db,
+            root,
+            storage,
+            work,
+            options,
+            info,
+            instance,
+            client,
+            async_client,
+            auth: Mutex::new(auth),
+            index: Default::default(),
+            playback: Default::default(),
+            music: Default::default(),
+            catalog: Default::default(),
+            source: Default::default(),
+            sessions: Default::default(),
+            traffic: Default::default(),
+            stats: Mutex::new(sysinfo::System::new()),
+            scans: Default::default(),
+            scanning: Default::default(),
+            stopping: Default::default(),
+            revision: Default::default(),
+        }));
+        std::fs::create_dir(&host.work)?;
+        let ready = || -> Result<()> {
+            host.clean_scratch()?;
+            source::init(&host)?;
+            host.scan()
+        };
+        if let Err(e) = ready() {
+            host.close();
+            return Err(e);
+        }
+        Ok(host)
+    }
+    pub fn stopped(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+    pub fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+    pub fn revision(&self) -> String {
+        format!(
+            "{}-{}",
+            self.instance,
+            self.revision.load(Ordering::Acquire)
+        )
+    }
+    pub fn profile(&self, p: i64) -> Option<Value> {
+        self.auth.lock().profiles.get(&p).cloned()
+    }
+    pub fn profiles(&self) -> Vec<Value> {
+        self.auth.lock().profiles.values().cloned().collect()
+    }
+    pub fn active(&self, session: &str) -> bool {
+        !self.stopped() && self.auth.lock().active(session)
+    }
+    pub fn rate(&self, session: &str, kind: &str, max: usize, ms: i64) -> Result<()> {
+        self.auth.lock().rate(session, kind, max, ms)
+    }
+    pub fn request(&self, method: &str, url: &str) -> reqwest::blocking::RequestBuilder {
+        let method = http::Method::from_bytes(method.as_bytes()).expect("HTTP verb");
+        #[cfg(feature = "test-fixture")]
+        if let Some(provider) = self.options["provider"].as_str() {
+            return self
+                .client
+                .request(method, provider)
+                .header("x-fixture-url", url);
+        }
+        self.client.request(method, url)
+    }
+    pub fn async_request(&self, method: &str, url: &str) -> reqwest::RequestBuilder {
+        let method = http::Method::from_bytes(method.as_bytes()).expect("HTTP verb");
+        #[cfg(feature = "test-fixture")]
+        if let Some(provider) = self.options["provider"].as_str() {
+            return self
+                .async_client
+                .request(method, provider)
+                .header("x-fixture-url", url);
+        }
+        self.async_client.request(method, url)
+    }
+    pub fn resolve_trailer(&self, _key: &str, _progressive: bool) -> Result<Option<Value>> {
+        #[cfg(feature = "test-fixture")]
+        if let Some(endpoint) = self.options["resolver"].as_str() {
+            return Ok(Some(
+                self.client
+                    .post(endpoint)
+                    .json(&json!([_key, _progressive]))
+                    .send()?
+                    .error_for_status()?
+                    .json()?,
+            ));
+        }
+        Ok(None)
+    }
+    pub(crate) fn revoke(&self, session: Option<&str>, profile: Option<i64>) {
+        source::revoke(self, session, profile);
+        playback::revoke(self, session, profile);
+        music::revoke(self, session, profile);
+        catalog::revoke(self, session, profile);
+        self.sessions.revoke(session, profile);
+    }
+    pub fn scan(&self) -> Result<()> {
+        let _guard = self.scans.lock();
+        if self.stopped() {
+            return Err(Error::status(503));
+        }
+        self.scanning.store(true, Ordering::Release);
+        let scan = index::scan(self);
+        self.scanning.store(false, Ordering::Release);
+        scan?;
+        if !self.stopped() {
+            source::supplement(self);
+            self.changed();
+            source::sweep(self);
+            music::refresh(self);
+            catalog::refresh(self);
+        }
+        Ok(())
+    }
+    pub(crate) fn sweep(&self) {
+        let expired = self.auth.lock().sweep(&self.db);
+        for session in expired {
+            self.revoke(Some(&session), None);
+        }
+        self.sessions.sweep();
+        playback::sweep(self);
+        music::sweep(self);
+        catalog::sweep(self);
+    }
+    pub(crate) fn clean_scratch(&self) -> Result<()> {
+        self.db.put("workspace", 0, &self.instance, &json!(now()))?;
+        for (key, seen) in self.db.rows("workspace", 0) {
+            if key != self.instance
+                && key.len() == 40
+                && key.bytes().all(|c| c.is_ascii_hexdigit())
+                && seen.as_i64().is_some_and(|t| t < now() - 48 * 3_600_000)
+            {
+                let path = self.storage.join(format!("playback-{key}"));
+                match std::fs::remove_dir_all(path) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => continue,
+                }
+                self.db.put("workspace", 0, key, &Value::Null)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn close(&self) {
+        if self.stopping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        playback::close(self);
+        music::close(self);
+        catalog::close(self);
+        if std::fs::remove_dir_all(&self.work).is_ok() {
+            let _ = self.db.put("workspace", 0, &self.instance, &Value::Null);
+        }
+    }
+}

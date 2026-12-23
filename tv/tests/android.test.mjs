@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { JSDOM } from 'jsdom';
-import { startServer } from '../../server/server.mjs';
+import { startServer } from '../../server/test-host.mjs';
 import { savedServers, serverInfo } from '../vega/src/servers.ts';
 
 const exec = promisify(execFile);
@@ -135,7 +135,7 @@ test('signed Android TV discovers, pairs, plays, seeks and reconnects after rein
     '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '130', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-preset', 'ultrafast', '-g', '150', '-movflags', '+faststart', join(media, 'Colors.mp4')]);
   await exec('ffmpeg', ['-v', 'error', '-i', join(media, 'Colors.mp4'), '-c', 'copy', join(media, 'Moonrise.mkv')]);
-  const server = await startServer({ media, data, code: '385274', port: 0 });
+  const server = await startServer({ intercept: true, media, data, code: '385274', port: 0 });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const db = new DatabaseSync(join(data, 'server.sqlite'));
   t.after(() => db.close());

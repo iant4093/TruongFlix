@@ -8,19 +8,21 @@ import { emit } from '@tauri-apps/api/event';
 import { handleGamesSql } from './mockGames';
 import { mockMusicPlayRows } from '../music/mock';
 import { gameTorrentFiles, handleGamesCommand } from './mockGamesCommands';
+import { previewLibrary, previewPlan, type PreviewState, type PreviewWatch } from './mockLibrary';
+import { previewShelves } from './mockShelves';
 import type {
   CollectionPart,
   EpisodeRow,
   InspectTorrentRes,
   MediaInfo,
   MovieRow,
+  Profile,
   SeasonEpisodeInfo,
   SeriesRow,
   SubtitleRow,
   TorrentRecord,
   TorrentStatus,
   TrashRow,
-  WatchLogRow,
 } from '../types/media';
 
 const IMG = 'https://image.tmdb.org/t/p';
@@ -371,12 +373,12 @@ const keychain = new Map<string, string>();
 
 // --- Profiles & per-profile state -------------------------------------------------------------
 
-const profiles = [
+const profiles: Profile[] = [
   { id: 1, name: 'Ian', role: 'admin', download_mask: 7, color: '#E50914', maturity: 'all', created_at: ts(30), daily_limit: 0, bedtime: '', wake_time: '07:00', pin: '1234' },
   { id: 2, name: 'Kids', role: 'user', download_mask: 7, color: '#F5B70A', maturity: 'kids', created_at: ts(20), daily_limit: 60, bedtime: '20:00', wake_time: '07:00', pin: '' },
 ];
-type StateRow = { progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null };
-const state = new Map<string, StateRow>();
+let nextProfile = Math.max(...profiles.map((x) => x.id)) + 1;
+const state = new Map<string, PreviewState>();
 const stateKey = (p: unknown, t: unknown, id: unknown) => `${p}|${t}|${id}`;
 for (const m of movies) state.set(stateKey(1, 'movie', m.id), { ...m });
 for (const e of episodes) state.set(stateKey(1, 'episode', e.id), { ...e, my_list: 0 });
@@ -385,7 +387,7 @@ for (const x of series) state.set(stateKey(1, 'tv', x.id), { progress_seconds: 0
 function withPs(rows: object[], type: string, profile: unknown) {
   return rows.map((r) => {
     const st = state.get(stateKey(profile, type, (r as { id: number }).id));
-    return { ...r, ps_progress: st?.progress_seconds ?? null, ps_duration: st?.duration_seconds ?? null, ps_watched: st?.watched ?? null, ps_my_list: savedBrowseTitles.get(Number(profile))?.some(x => x.kind === type && x.id === (r as { tmdb_id?: number }).tmdb_id) ? 1 : st?.my_list ?? null, ps_last: st?.last_watched_at ?? null };
+    return { ...r, ps_progress: st?.progress_seconds ?? null, ps_duration: st?.duration_seconds ?? null, ps_watched: st?.watched ?? null, ps_my_list: savedBrowseTitles.get(Number(profile))?.some(x => x.kind === type && x.id === (r as { tmdb_id?: number }).tmdb_id) ? 1 : st?.my_list ?? null, ps_last: st?.last_watched_at ?? null, ps_changed_at: st?.watch_changed_at ?? null };
   });
 }
 
@@ -402,7 +404,7 @@ function upsertProfileState(q: string, values: unknown[]) {
 }
 
 // Viewing history for the Wrapped / Viewing Activity screens.
-const watchLog: WatchLogRow[] = [];
+const watchLog: PreviewWatch[] = [];
 {
   const year = now.getFullYear();
   let seed = 7;
@@ -471,46 +473,10 @@ const savedBrowseTitles = new Map<number, (import('../services/tmdb').SearchResu
 
 const feedback = new Map<string, { item: string; value: string }>();
 const catalogCache = new Map<string, { time: number; items: string }>();
-const syncRows = new Map<unknown, {revision: unknown; queue_revision: unknown; data: unknown}>();
-const shelves = new Map<unknown, unknown>();
-const favoritePeople = new Map<string, { profile: unknown; data: unknown }>();
-const libraryArtwork = new Map<unknown, unknown>();
-let listSequence = 0;
-const userLists = new Map<
-  unknown,
-  { id: number; profile_id: unknown; data: unknown; shared: unknown; version: number }
->();
+const shelves = previewShelves();
 function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
-  if (q.includes('profile_sync') && !q.startsWith('CREATE')) {
-    const [id, revision, queue_revision, data] = values;
-    if (q.startsWith('SELECT')) return syncRows.has(id) ? [syncRows.get(id)] : [];
-    if (q.startsWith('DELETE')) syncRows.delete(id);
-    else syncRows.set(id, { revision, queue_revision, data });
-    return { rowsAffected: 1 };
-  }
-  if (/library_preferences|favorite_people|artwork_overrides|user_collections/.test(q) && !q.startsWith('CREATE')) {
-    const [id, key, data, owner] = values;
-    if (q.startsWith('SELECT')) {
-      if (q.includes('library_preferences')) return shelves.has(id) ? [{ settings: shelves.get(id) }] : [];
-      if (q.includes('favorite_people')) return [...favoritePeople.values()].filter((p) => p.profile === id);
-      if (q.includes('artwork_overrides')) return [...libraryArtwork].map(([item, data]) => ({ item, data }));
-      return [...userLists.values()]
-        .reverse()
-        .filter((l) => (q.includes('WHERE id=') ? l.id === id : l.profile_id === id || l.shared));
-    }
-    const remove = q.startsWith('DELETE');
-    if (q.includes('library_preferences')) remove ? shelves.delete(id) : shelves.set(id, key);
-    else if (q.includes('favorite_people'))
-      remove ? favoritePeople.delete(id + '-' + key) : favoritePeople.set(id + '-' + key, { profile: id, data });
-    else if (q.includes('artwork_overrides')) remove ? libraryArtwork.delete(id) : libraryArtwork.set(id, key);
-    else if (remove) userLists.delete(key);
-    else if (q.startsWith('UPDATE')) {
-      const list = userLists.get(data);
-      if (!list || list.profile_id !== owner || list.version !== values[4]) return [0, 0];
-      Object.assign(list, { data: id, shared: key, version: list.version + 1 });
-    } else userLists.set(++listSequence, { id: listSequence, profile_id: id, data: key, shared: data, version: 1 });
-    return [1, listSequence];
-  }
+  const shelfResult = shelves.sql(q, values);
+  if (shelfResult !== undefined) return shelfResult;
   if (q.includes('browse_feedback')) {
     const [profile, kind, id, item, value] = values;
     const key = [profile, kind, id].join(':');
@@ -554,14 +520,19 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
   if (q.startsWith('SELECT * FROM profiles')) return profiles;
   if (q.includes("SELECT 'Admin'") || q.startsWith("UPDATE profiles SET role=")) return [0, 0];
   if (q.startsWith('INSERT INTO profiles')) {
-    const id = Math.max(0, ...profiles.map((x) => x.id)) + 1;
-    const [name, color, maturity, daily_limit, bedtime, wake_time, pin] = values as [string, string, string, number, string, string, string];
-    profiles.push({ id, name, color, maturity, role: String(values[7] ?? "user"), download_mask: Number(values[8] ?? 7), created_at: ts(0), daily_limit: daily_limit ?? 0, bedtime: bedtime ?? '', wake_time: wake_time ?? '07:00', pin: pin ?? '' });
+    const id = nextProfile++;
+    const [name, color, maturity, daily_limit, bedtime, wake_time, pin] = values as [string, string, Profile['maturity'], number, string, string, string];
+    profiles.push({ id, name, color, maturity, role: values[7] === 'admin' ? 'admin' : 'user', download_mask: Number(values[8] ?? 7), created_at: ts(0), daily_limit: daily_limit ?? 0, bedtime: bedtime ?? '', wake_time: wake_time ?? '07:00', pin: pin ?? '' });
     return [1, id];
   }
   if (q.startsWith('UPDATE profiles SET pin = $2')) {
     const pr = profiles.find((x) => x.id === values[0] && x.pin === values[2]);
     if (pr) pr.pin = values[1] as string;
+    return [pr ? 1 : 0, 0];
+  }
+  if (q.startsWith('UPDATE profiles SET video_access')) {
+    const pr = profiles.find((x) => x.id === values[1] && x.role !== 'admin');
+    if (pr) pr.video_access = values[0] as string | null;
     return [pr ? 1 : 0, 0];
   }
   if (q.startsWith('UPDATE profiles')) {
@@ -575,7 +546,10 @@ function handleProfileSql(q: string, values: unknown[]): unknown | undefined {
   }
   if (q.startsWith('DELETE FROM profiles')) {
     const i = profiles.findIndex((x) => x.id === values[0]);
-    if (i >= 0) profiles.splice(i, 1);
+    if (i >= 0) {
+      shelves.remove(profiles[i].id);
+      profiles.splice(i, 1);
+    }
     return [1, 0];
   }
   if (q.startsWith('SELECT m.*')) return withPs(movies, 'movie', values[0]);
@@ -1264,6 +1238,20 @@ function inspectMockSource(source: string): InspectTorrentRes {
 
 export function installMocks() {
   let automaticUpdates = false;
+  const library = previewLibrary({
+    profiles, watchLog, collections, shelves,
+    state: (profile, kind, id) => {
+      const key = stateKey(profile, kind, id);
+      if (!state.has(key)) state.set(key, { progress_seconds: 0, duration_seconds: 0, watched: 0, my_list: 0, last_watched_at: null });
+      return state.get(key)!;
+    },
+    save: (profile, item, value) => {
+      if (!item.tmdbId) return;
+      if (value) handleProfileSql('INSERT INTO browse_saved', [profile, item.kind, item.tmdbId, item.title, item.year,
+        item.overview, item.poster, item.backdrop, item.voteAverage, null, Date.now(), null, null]);
+      else handleProfileSql('DELETE FROM browse_saved', [profile, item.kind, item.tmdbId]);
+    },
+  });
   mockWindows('main');
   mockOmdb();
   // Music uses its own in-memory library in previews (src/music/mock.ts).
@@ -1278,6 +1266,15 @@ export function installMocks() {
           return false;
         case 'library_db_url':
           return 'sqlite:truongflix.db';
+        case 'configure_library_host':
+          return library.configure(a.settings);
+        case 'library_request':
+          return library.request(String(a.path), a.input as Record<string, unknown>);
+        case 'disconnect_local_player':
+          if (!a.receiverOnly) library.leave();
+          return null;
+        case 'stream_video_plan':
+          return previewPlan(a.input as Record<string, unknown>);
         case 'torrent_stream_cache':
           return '/app/stream-cache';
         case 'secret_get':
@@ -1456,7 +1453,7 @@ export function installMocks() {
         case 'apply_moves':
           return { applied: a.moves, errors: [] };
         case 'plugin:app|version':
-          return '3.0.0';
+          return '4.0.0';
         case 'get_auto_update':
         case 'set_auto_update':
           if (cmd === 'set_auto_update') automaticUpdates = a.enabled === true;
@@ -1465,7 +1462,7 @@ export function installMocks() {
           throw new Error('Install updates from the desktop app.');
         case 'check_update_feed':
           return (window as unknown as { __mockUpdate?: boolean }).__mockUpdate
-            ? { currentVersion: '3.0.0', version: '3.0.1', date: new Date().toISOString(), notes: 'Built-in player improvements' }
+            ? { currentVersion: '4.0.0', version: '4.0.1', date: new Date().toISOString(), notes: 'Built-in player improvements' }
             : null;
         case 'plugin:window|is_fullscreen':
           return false;

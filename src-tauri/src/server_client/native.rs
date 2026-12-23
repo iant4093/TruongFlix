@@ -30,6 +30,8 @@ pub(crate) struct Movie {
     next: Option<String>,
     start: f64,
     speed: f64,
+    #[serde(rename = "subStyle", skip_serializing_if = "Option::is_none")]
+    sub_style: Option<truongflix_server::models::RemoteSubStyle>,
     aid: Option<u32>,
     sid: u32,
     skip: bool,
@@ -429,6 +431,17 @@ mod tests {
         let movie = decode(&data.to_string()).unwrap();
         assert_eq!(movie.path, "");
         assert!(serde_json::to_value(movie).unwrap().get("token").is_none());
+        let style = serde_json::json!({"size":"large","background":"solid"});
+        data["subStyle"] = style.clone();
+        data["subStyle"]["font"] = serde_json::json!("/private/font");
+        let movie = decode(&data.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(movie).unwrap()["subStyle"], style);
+        for field in ["size", "background"] {
+            data["subStyle"] = style.clone();
+            data["subStyle"][field] = serde_json::json!("invalid");
+            assert!(decode(&data.to_string()).is_none());
+        }
+        data["subStyle"] = style;
         for name in [
             "../../host",
             "sub-1.exe",

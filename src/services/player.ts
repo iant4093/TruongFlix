@@ -200,11 +200,21 @@ export function syncAudioFilters() {
   void playerSet('af', af);
 }
 
+/** The viewing profile controls size and background. Fonts and layout
+ * remain device settings, including while connected to a remote library. */
+function playbackSubtitleStyle(style: SubtitleStyle, movie?: ServerVideo): SubtitleStyle {
+  const selected = movie ? movie.subStyle : currentChoices().subStyle;
+  return selected ? { ...style, size: selected.size, background: selected.background } : style;
+}
+
 /** Live-updates subtitle appearance while playing. */
 export function syncSubtitleStyle() {
   const { settings, playerSession } = useLibraryStore.getState();
   if (!playerSession) return;
-  for (const [k, v] of subtitleOptions(playerSession.target.type === 'live' ? settings.subtitle_style : {...settings.subtitle_style,...currentChoices().subStyle}, true)) void playerSet(k, v);
+  const style = playerSession.target.type === 'live'
+    ? settings.subtitle_style
+    : playbackSubtitleStyle(settings.subtitle_style, playerSession.target.serverVideo);
+  for (const [k, v] of subtitleOptions(style, true)) void playerSet(k, v);
 }
 
 // ---------------------------------------------------------------------------
@@ -646,7 +656,7 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
       options: [
         ...langs.extra,
         ['speed',String(remote?.speed ?? currentChoices().speed ?? 1)],
-        ...subtitleOptions({...settings.subtitle_style,...currentChoices().subStyle}, true),
+        ...subtitleOptions(playbackSubtitleStyle(settings.subtitle_style, remote), true),
         ['af', appliedAf],
         ['audio-device', settings.audio_device || 'auto'],
         ...passthroughOptions(settings.audio_passthrough),
@@ -1422,8 +1432,16 @@ export function chooseTrack(kind: 'aid' | 'sid', value: number | 'no') {
   if (!live || live.target.type === 'live') return;
   const playerSession = live as PlayerSession;
   const track = value === 'no' ? null : playerTracks.find((t) => t.id === value && t.type === (kind === 'aid' ? 'audio' : 'sub'));
-  if (playerSession.target.serverVideo) {
-    void nativeReply(playerSession.target.serverVideo,'tracks',{kind,lang:value==='no'?'off':track?.lang});
+  const remote = playerSession.target.serverVideo;
+  if (remote) {
+    // mpv assigns new IDs to attached files and cannot infer language from
+    // the opaque grant. Return only the server's own track ID to its viewer.
+    const external = kind === 'sid' && track?.['external-filename'];
+    const sidecar = external && remote.sidecars.find(name => new URL(name, remote.path).href === external);
+    void nativeReply(remote, 'tracks', {
+      kind, lang: value === 'no' ? 'off' : track?.lang,
+      sidecar: sidecar ? Number(sidecar.slice(4).split('.')[0]) : undefined,
+    });
     return;
   }
   const scope = trackScope(playerSession);

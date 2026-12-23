@@ -31,6 +31,7 @@ type Reply = {
     QueueEdit & {
       kind?: string;
       lang?: string;
+      sidecar?: number;
       segments?: RemoteStream['segments'];
       id?: string;
       path?: string;
@@ -39,12 +40,15 @@ type Reply = {
 };
 
 export function playRequest(s: RemoteStream, request: string, next?: string) {
-  const sidecars = s.subTracks
-    .flatMap((t) => {
-      const name = t.url?.split('/').at(-1);
-      return name && /^sub-\d{1,10}\.(srt|ass|ssa|vtt)$/.test(name) ? [name] : [];
-    })
-    .slice(0, 16);
+  // Keep the selected track inside the shell's bounded grant, even on an
+  // older server that returns a URL for every subtitle in the directory.
+  const sidecars: string[] = [];
+  for (const track of s.subTracks) {
+    const name = track.url?.split('/').at(-1);
+    if (!name || !/^sub-\d{1,10}\.(srt|ass|ssa|vtt)$/.test(name) || !name.startsWith('sub-' + track.id + '.')) continue;
+    if (track.id === s.sid) sidecars.unshift(name);
+    else if (sidecars.length < 16) sidecars.push(name);
+  }
   return {
     request,
     token: s.token,
@@ -55,7 +59,8 @@ export function playRequest(s: RemoteStream, request: string, next?: string) {
     speed: s.speed ?? 1,
     aid: s.aid,
     sid: s.sid,
-    sidecars,
+    sidecars: sidecars.slice(0, 16),
+    subStyle: s.subStyle && { size: s.subStyle.size, background: s.subStyle.background },
     skip: !!s.skipIntro,
     segments: s.segments.slice(0, 16).map(({ kind, start, end }) => ({ kind, start, end })),
   };
@@ -241,12 +246,13 @@ export default function DesktopViewer(props: Options) {
         );
       } else if (event === 'tracks' && value && movie.trackScope) {
         const scope = movie.trackScope;
+        const lang = value.sidecar ? movie.subTracks.find(t => t.id === value.sidecar)?.lang : undefined;
         editChoices(
           chooseLanguage(
             scope,
             currentChoices().languages?.[scope],
             value.kind === 'aid' ? 'audio' : 'sub',
-            value.lang,
+            lang ?? value.lang,
           ),
         );
       } else if (['closed', 'next', 'failed', 'web', 'mini', 'party'].includes(event)) void finish(event);

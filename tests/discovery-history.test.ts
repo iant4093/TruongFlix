@@ -1,11 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import { memoryDb } from './sqlite';
+import { desktopHost } from './desktopHost';
 
 vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: vi.fn() } }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 
 it('keeps recommendations through file deletion, respects history removal and separates profiles', async () => {
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const { default: Database } = await import('@tauri-apps/plugin-sql');
     vi.mocked(Database.load).mockResolvedValue(sqlite as never);
@@ -48,12 +51,15 @@ it('keeps recommendations through file deletion, respects history removal and se
     expect((await db.readDiscoveryCache('popular'))?.items).toEqual([item]);
     await db.deleteProfile(2);
     expect(await db.recommendationFeedback(2)).toEqual([]);
-  } finally { sqlite.raw.close(); }
+  } finally { await host.close(); }
 });
 
 it('backfills matching old titles without borrowing a replacement movie’s identity', async () => {
   vi.resetModules();
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const open = async () => {
       const { default: Database } = await import('@tauri-apps/plugin-sql');
@@ -78,12 +84,15 @@ it('backfills matching old titles without borrowing a replacement movie’s iden
       { title: 'Old title', tmdbId: null, genres: ['Fantasy'] },
       { title: 'Original', tmdbId: 10, duration: 5400, keywords: ['explorer'], language: 'fr' },
     ]);
-  } finally { sqlite.raw.close(); }
+  } finally { await host.close(); }
 });
 
 it('sends one metadata snapshot per identified series while preserving individual viewing times', async () => {
   vi.resetModules();
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const { default: Database } = await import('@tauri-apps/plugin-sql');
     vi.mocked(Database.load).mockResolvedValue(sqlite as never);
@@ -107,5 +116,5 @@ it('sends one metadata snapshot per identified series while preserving individua
       { title: 'Show', day: '2026-05-02', episode: 2, seconds: 2000, duration: 2400 },
     ]);
     expect(await read.mock.results[0].value).toHaveLength(3);
-  } finally { sqlite.raw.close(); }
+  } finally { await host.close(); }
 });

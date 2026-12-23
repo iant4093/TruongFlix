@@ -1,6 +1,6 @@
 [package]
 name = "truongflix"
-version = "3.0.0"
+version = "4.0.0"
 description = "TruongFlix — a lightweight local media center"
 authors = ["Ian Truong"]
 edition = "2021"
@@ -17,6 +17,8 @@ playlist-reader-smoke = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+truongflix-server = { path = "../server" }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
 base64 = "0.22"
 # tray-icon: the notification area / menu bar icon when TruongFlix keeps running in the background.
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }

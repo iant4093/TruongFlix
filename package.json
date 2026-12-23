@@ -1,10 +1,13 @@
 {
   "name": "truongflix",
   "private": true,
-  "version": "3.0.0",
+  "version": "4.0.0",
   "type": "module",
   "scripts": {
+    "pretest": "cargo build --locked --manifest-path server/Cargo.toml --bin desktop-fixture --features test-fixture",
     "test": "vitest run",
+    "generate:api": "cargo test --manifest-path server/Cargo.toml --lib models::generate::write_client -- --ignored",
+    "test:server": "cargo test --manifest-path server/Cargo.toml --locked && cargo build --manifest-path server/Cargo.toml --locked --features test-fixture && node --test server/server.test.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",

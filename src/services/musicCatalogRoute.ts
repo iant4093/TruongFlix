@@ -22,34 +22,11 @@ function storeId(input: unknown) {
   if (typeof input !== 'string' || !/^[1-9]\d{0,15}$/.test(input)) throw new ApiError(400, 'Invalid music selection');
   return input;
 }
-function term(input: unknown) {
-  if (typeof input !== 'string' || !input.trim() || input.length > 150) throw new ApiError(400, 'Invalid search');
-  return input.trim();
-}
 
+// Catalog reads are handled by the same Rust store as the standalone host.
 export async function musicCatalogRoute(caller: Caller, authorize: () => Profile, method: string, path: string, input: Record<string, unknown>) {
   const profile = authorize();
   if (profile.maturity !== 'all') throw new ApiError(403, 'Music discovery is unavailable for this profile.');
-  if (path === '/music/catalog' && method === 'GET') {
-    rateLimit(caller, 'music-catalog', 80, 60000);
-    switch (input.view) {
-      case 'songs': return catalog.topSongs();
-      case 'albums': return catalog.topAlbums();
-      case 'pool': return catalog.chartPool();
-      case 'more': {
-        const source = term(input.q);
-        if (!catalog.validMusicSource(source)) throw new ApiError(400, 'Invalid music source');
-        return catalog.moreMusic(source);
-      }
-      case 'search-more': return catalog.searchMusic(term(input.q), true);
-      case 'search': return catalog.searchMusic(term(input.q));
-      case 'artist': return catalog.artistDetail({ id: storeId(input.id), name: term(input.q) });
-      case 'photo': return catalog.artistPhoto(storeId(input.id));
-      case 'artist-albums': return catalog.albumsByName(term(input.q));
-      case 'album': return catalog.albumDetail(storeId(input.id));
-      default: throw new ApiError(400, 'Unknown music page');
-    }
-  }
   const settings = useLibraryStore.getState().settings;
   const jobs = Object.values(useMusicDownloads.getState().jobs).filter(j => j.requestedBy === profile.id && !j.group && j.kind !== 'folder');
   if (path === '/music/downloads' && method === 'GET') {

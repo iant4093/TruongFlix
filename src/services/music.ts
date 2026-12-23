@@ -4,8 +4,9 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { httpMusicApi, playableCodecs, type MusicApi } from '../music/api';
-import { loadMusicLibrary, resetMusicLibrary } from '../music/actions';
-import { initMusicPlayer, pause, stopMusic, useMusicPlayer } from '../music/player';
+import { loadMusicLibrary } from '../music/actions';
+import { resetMusicSession } from '../music/session';
+import { initMusicPlayer, pause, useMusicPlayer } from '../music/player';
 import type { MusicLyrics, MusicStream } from '../music/types';
 import { registerStream, releaseStream, streamUrl } from './streaming';
 import * as mdb from './musicdb';
@@ -217,9 +218,8 @@ export async function initDesktopMusic() {
   // A different profile has its own favourites, plays and playlists.
   useLibraryStore.subscribe((s, prev) => {
     if (s.activeProfile?.id !== prev.activeProfile?.id || isAdmin(s.activeProfile) !== isAdmin(prev.activeProfile)) {
-      stopMusic();
+      const wasOpen = resetMusicSession();
       desktopStreams.clear();
-      const wasOpen = resetMusicLibrary();
       if (artDir !== null) {
         useMusicPlayer.setState({ api: null });
         if (s.activeProfile) initMusicPlayer(localApi(artDir, s.activeProfile.id), { visualizer: true });

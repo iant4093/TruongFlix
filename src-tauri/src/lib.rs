@@ -17,7 +17,7 @@ mod games;
 mod imdb;
 mod ratings;
 mod live;
-mod intro;
+use truongflix_server::intro;
 mod media;
 mod music;
 mod music_catalog;
@@ -61,6 +61,8 @@ pub use source_browser::smoke::run as source_browser_smoke;
 #[cfg(feature = "source-browser-smoke")]
 #[doc(hidden)]
 pub use server_client::smoke::run as server_client_smoke;
+#[cfg(feature = "source-browser-smoke")]
+pub use stream::desktop::smoke::run as desktop_host_smoke;
 
 use tauri::Manager;
 
@@ -252,6 +254,7 @@ pub fn run() {
             cast::cast_start,
             cast::cast_control,
             stream::stream_probe,
+            stream::stream_video_plan,
             stream::stream_encoder,
             stream::stream_register,
             stream::stream_live,
@@ -264,7 +267,10 @@ pub fn run() {
             stream::music_private_cover_grant,
             stream::music_revoke_private_cover_grants,
             stream::server_info,
-            stream::remote_api_reply,
+            stream::desktop::desktop_action_complete,
+            stream::desktop::configure_library_host,
+            stream::desktop::library_request,
+            stream::desktop::disconnect_local_player,
             stream::remote_sessions,
             stream::remote_session_revoke,
             tailscale::tailscale_status,
@@ -419,7 +425,7 @@ pub fn run() {
                     invoke.resolver.reject("Desktop commands are restricted to the local library.");
                     return true;
                 }
-                if updater::stopping() && !matches!(invoke.message.command(), "remote_api_reply" | "set_auto_update" | "stream_release" | "player_close" | "stop_vlc") {
+                if updater::stopping() && !matches!(invoke.message.command(), "desktop_action_complete" | "set_auto_update" | "stream_release" | "player_close" | "stop_vlc") {
                     invoke.resolver.reject("An update is finishing. Please try again shortly.");
                     return true;
                 }

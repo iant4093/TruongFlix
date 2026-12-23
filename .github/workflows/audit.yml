@@ -31,6 +31,7 @@ jobs:
         run: |
           command -v cargo-audit >/dev/null || cargo install cargo-audit --locked --version 0.23.0
           cargo audit
+          cargo audit --file ../server/Cargo.lock
       - name: npm advisories (shipped packages)
         if: ${{ !cancelled() }}
         working-directory: .

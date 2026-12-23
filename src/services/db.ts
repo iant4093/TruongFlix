@@ -1,3 +1,4 @@
+import { localMedia } from './libraryHost';
 import { inside } from '../lib/videoAccess';
 import { INTRO_CHECK_VERSION } from './mediainfo';
 import { invoke } from '@tauri-apps/api/core';
@@ -392,13 +393,13 @@ import { PROFILE_COLORS } from '../lib/profileColors';
 // Snapshot the original film or series alongside its day's watch time in the same
 // SQL write, regardless of whether it came from the desktop, casting or a browser.
 // During upgrades only trust the original local row with matching title and episode.
-function watchSnapshot(backfill: boolean) {
-  const profile = backfill ? 'watch_log.profile_id' : '$1';
-  const type = backfill ? 'watch_log.media_type' : '$2';
-  const id = backfill ? 'watch_log.media_id' : '$3';
-  const movieMatch = backfill ? 'AND m.title = watch_log.title' : '';
-  const episodeMatch = backfill ? `AND s.id = watch_log.series_id AND s.title = watch_log.series_title
-      AND e.season_number = watch_log.season_number AND e.episode_number = watch_log.episode_number` : '';
+function legacyWatchSnapshot() {
+  const profile = 'watch_log.profile_id';
+  const type = 'watch_log.media_type';
+  const id = 'watch_log.media_id';
+  const movieMatch = 'AND m.title = watch_log.title';
+  const episodeMatch = `AND s.id = watch_log.series_id AND s.title = watch_log.series_title
+      AND e.season_number = watch_log.season_number AND e.episode_number = watch_log.episode_number`;
   const details = (title: 'm' | 's', file: 'm' | 'e') => `json_object(
     'tmdbId', CASE WHEN ${title}.tmdb_id > 0 THEN ${title}.tmdb_id END,
     'year', ${title}.year, 'overview', ${title}.overview, 'genres', ${title}.genres,
@@ -426,7 +427,7 @@ async function migrate(db: Database) {
   }
   // Rows from older backups also arrive without snapshots. Leave deleted titles
   // with their recorded genres instead of guessing an ID from a title search.
-  await db.execute(`UPDATE watch_log SET recommendation = ${watchSnapshot(true)},
+  await db.execute(`UPDATE watch_log SET recommendation = ${legacyWatchSnapshot()},
       excluded_seconds = CASE WHEN hidden = 1 THEN seconds ELSE 0 END WHERE recommendation IS NULL`);
   await migrateRecoveryCheckpoints(db, 'missing_media');
   await db.execute('CREATE INDEX IF NOT EXISTS idx_movies_imdb ON movies(imdb_id)');
@@ -1591,49 +1592,8 @@ export async function clearLibrary() {
 // User state
 // ---------------------------------------------------------------------------
 
-/** Upserts a profile's state for one item (the active profile by default). Only the given fields change. */
-async function upsertState(
-  mediaType: 'movie' | 'episode' | 'tv',
-  id: number,
-  fields: Partial<{ progress_seconds: number; duration_seconds: number; watched: number; my_list: number; last_watched_at: string | null; watch_changed_at: string }>,
-  profileId = activeProfile,
-  ordering?: 'viewing' | 'manual',
-) {
-  const cols = Object.keys(fields);
-  const values = cols.map((c) => (fields as Record<string, unknown>)[c]);
-  const valueSql = cols.map((_, i) => `$${i + 4}`);
-  const params = [profileId, mediaType, id, ...values];
-  const result = await exec(
-    `INSERT INTO profile_state (profile_id, media_type, media_id, ${cols.join(', ')})
-     VALUES ($1, $2, $3, ${valueSql.join(', ')})
-     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}
-     ${ordering ? `WHERE COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '') ${ordering === 'manual' ? '<=' : '<'} excluded.watch_changed_at` : ''}`,
-    params,
-  );
-  return result.rowsAffected > 0;
-}
-
-async function seriesOf(episodeId: number): Promise<number | null> {
-  const rows = await select<{ series_id: number }[]>('SELECT series_id FROM episodes WHERE id = $1', [episodeId]);
-  return rows[0]?.series_id ?? null;
-}
-
 export async function setMyList(kind: 'movie' | 'tv', id: number, value: boolean, profileId = activeProfile) {
-  const table = kind === 'movie' ? 'movies' : 'tv_series';
-  const [match] = await select<SavedBrowseTitle[]>(`SELECT tmdb_id AS id, '${kind}' AS kind, title, year, COALESCE(overview,'') AS overview,
-    poster_path AS poster, backdrop_path AS backdrop, COALESCE(vote_average,0) AS voteAverage FROM ${table} WHERE id=$1 AND tmdb_id>0`, [id]);
-  if (match) return setSavedBrowseTitle(profileId, match, value);
-  if (kind === 'tv') {
-    await upsertState(kind, id, { my_list: value ? 1 : 0 }, profileId);
-    return;
-  }
-  await exec(
-    `INSERT INTO profile_state (profile_id, media_type, media_id, my_list)
-     SELECT $1, 'movie', id, $3 FROM movies
-     WHERE id = $2 OR tmdb_id = (SELECT tmdb_id FROM movies WHERE id = $2)
-     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET my_list = excluded.my_list`,
-    [profileId, id, value ? 1 : 0],
-  );
+  await localMedia(() => profileId).post('/mylist', { kind, id, value });
 }
 
 export const CONTINUE_MIN_SECONDS = 30;
@@ -1641,13 +1601,6 @@ export const COMPLETED_RATIO = 0.9;
 
 export type ProgressOutcome = 'ignored' | 'progress' | 'completed';
 
-export async function resetResume(profile:number,type:'movie'|'episode',ids:number[]) {
-  const stamp=watchTimestamp(Date.now());
-  for(const part of chunks(ids,400)) await exec(
-    'UPDATE profile_state SET progress_seconds=0,last_watched_at=NULL,watch_changed_at=$1 WHERE profile_id=$2 AND media_type=$3 AND watched=0 AND media_id IN ('+part.map((_,j)=>'$'+(j+4)).join(',')+')',
-    [stamp,profile,type,...part]
-  );
-}
 function watchTimestamp(at: number): string {
   return new Date(at).toISOString().replace('T', ' ').slice(0, -1);
 }
@@ -1662,57 +1615,16 @@ export async function recordProgress(
   at = Date.now(),
 ): Promise<ProgressOutcome> {
   if (!length || length <= 0) return 'ignored';
-  const completed = time / length >= COMPLETED_RATIO;
-  if (!completed && time <= CONTINUE_MIN_SECONDS) return 'ignored';
-  const stamp = watchTimestamp(at);
-  const applied = await upsertState(type, id, {
-    watched: completed ? 1 : 0,
-    progress_seconds: completed ? 0 : Math.floor(time),
-    duration_seconds: Math.round(length),
-    last_watched_at: stamp,
-    watch_changed_at: stamp,
-  }, profileId, 'viewing');
-  if (!applied) return 'ignored';
-  if (type === 'episode') {
-    const series = await seriesOf(id);
-    if (series != null) await upsertState('tv', series, { last_watched_at: stamp, watch_changed_at: stamp }, profileId, 'viewing');
-  }
-  return completed ? 'completed' : 'progress';
+  const report = await localMedia(() => profileId).post<{ outcome: ProgressOutcome }>('/progress', {
+    type, id, time, duration: length, at,
+  });
+  return report.outcome;
 }
 
-/**
- * Manually marks a movie/episode watched or unwatched. Watching bumps the series so "Next Up"
- * advances past it; unwatching clears its timestamp so "Next Up" falls back to the prior episode.
- */
 export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean, profile = activeProfile) {
-  const changedAt = watchTimestamp(Date.now());
-  const applied = type === 'episode'
-    ? (await setEpisodeVersionsWatched(id, watched, profile, changedAt)) > 0
-    : await upsertState(type, id, { watched: watched ? 1 : 0, progress_seconds: 0, last_watched_at: watched ? changedAt : null, watch_changed_at: changedAt }, profile, 'manual');
-  if (applied && watched && type === 'episode') {
-    const series = await seriesOf(id);
-    if (series != null) await upsertState('tv', series, { last_watched_at: changedAt, watch_changed_at: changedAt }, profile, 'manual');
-  }
+  await localMedia(() => profile).post('/watched', { type, id, watched, at: Date.now() });
 }
 
-async function setEpisodeVersionsWatched(id: number, watched: boolean, profile: number, changedAt: string) {
-  const result = await exec(
-    `INSERT INTO profile_state (profile_id, media_type, media_id, watched, progress_seconds, last_watched_at, watch_changed_at)
-     SELECT $1, 'episode', copy.id, $3, 0, CASE WHEN $3 = 1 THEN $4 END, $4
-     FROM episodes original JOIN episodes copy ON copy.series_id = original.series_id
-       AND copy.season_number = original.season_number AND copy.episode_number = original.episode_number
-     WHERE original.id = $2
-     ON CONFLICT(profile_id, media_type, media_id) DO UPDATE SET
-       watched = excluded.watched,
-       progress_seconds = CASE WHEN excluded.media_id <> $2 AND profile_state.watched = 0 THEN profile_state.progress_seconds ELSE 0 END,
-       last_watched_at = CASE WHEN excluded.watched = 1 THEN excluded.last_watched_at
-         WHEN excluded.media_id <> $2 AND profile_state.watched = 0 AND profile_state.progress_seconds > 0 THEN profile_state.last_watched_at END,
-       watch_changed_at = excluded.watch_changed_at
-     WHERE COALESCE(profile_state.watch_changed_at, profile_state.last_watched_at, '') <= excluded.watch_changed_at`,
-    [profile, id, watched ? 1 : 0, changedAt],
-  );
-  return result.rowsAffected;
-}
 /** Adds naturally-watched seconds to today's Viewing Activity / Wrapped log. */
 export async function logWatchTime(
   type: 'movie' | 'episode',
@@ -1721,26 +1633,7 @@ export async function logWatchTime(
   meta: { title: string; series_id: number | null; series_title: string | null; genres: string[]; season: number | null; episode: number | null; poster: string | null },
   profileId = activeProfile,
 ) {
-  if (!(seconds > 0)) return;
-  const d = new Date();
-  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  await exec(
-    `INSERT INTO watch_log (profile_id, media_type, media_id, day, seconds, title, series_id, series_title, genres,
-       season_number, episode_number, poster, recommendation)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,${watchSnapshot(false)})
-     ON CONFLICT(profile_id, media_type, media_id, day) DO UPDATE SET seconds = watch_log.seconds + excluded.seconds, hidden = 0,
-       title = excluded.title,
-       discovery_tags = CASE WHEN excluded.recommendation = '{}' OR
-         json_extract(excluded.recommendation, '$.tmdbId') = json_extract(watch_log.recommendation, '$.tmdbId')
-         THEN watch_log.discovery_tags END,
-       recommendation = CASE WHEN excluded.recommendation = '{}' THEN watch_log.recommendation ELSE excluded.recommendation END,
-       -- Details missing from one report never erase what another already gave.
-       series_id = COALESCE(excluded.series_id, watch_log.series_id),
-       series_title = COALESCE(excluded.series_title, watch_log.series_title),
-       genres = CASE WHEN excluded.genres IS NULL OR excluded.genres IN ('[]', 'null') THEN watch_log.genres ELSE excluded.genres END,
-       poster = COALESCE(excluded.poster, watch_log.poster)`,
-    [profileId, type, id, day, seconds, meta.title, meta.series_id, meta.series_title, json(meta.genres), meta.season, meta.episode, meta.poster],
-  );
+  if (seconds > 0) await localMedia(() => profileId).post('/progress', { type, id, seconds, meta });
 }
 
 // Aggregate repeated days before copying snapshots into the webview. The newest

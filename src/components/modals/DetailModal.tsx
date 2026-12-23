@@ -1,6 +1,7 @@
 import { FollowButton } from '../common/Following';
 import { localFollowing } from '../../services/automation';
-import { TitleSummary, TitleFacts } from '../common/TitleSummary';
+import { TitleSummary, TitleFacts, stingerNote } from '../common/TitleSummary';
+import { seasonName } from '../browse/CatalogEpisodes';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
@@ -208,7 +209,6 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
 
   const cast = item.cast.filter((c) => !c.job);
   const crew = item.cast.filter((c) => c.job);
-  const genres = item.genres;
 
   const toast = useLibraryStore((s) => s.toast);
   const torrent = useLibraryStore((s) => torrentForItem(item, s.torrents));
@@ -469,7 +469,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             {item.stinger && (
               <span className="flex items-center gap-1 text-sm text-nf-gold" title="TMDB lists a scene during or after the credits">
                 <Sparkles className="h-4 w-4" />
-                {item.stinger === 'during' ? 'Scene during the credits' : item.stinger === 'after' ? 'Scene after the credits' : 'Scenes during & after the credits'}
+                {stingerNote(item.stinger)}
               </span>
             )}
             {item.year && <span className="text-nf-secondary">{item.year}</span>}
@@ -535,11 +535,8 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
           )}
         </div>
 
-        <TitleFacts rows={[
-          ['Genres', genres.join(', ')],
-          ['Cast', cast.length > 0 && <CastLinks people={cast} limit={3} />],
-          [crew[0]?.job === 'Creator' ? 'Creator' : 'Director', crew.length > 0 && <CastLinks people={crew} />],
-        ]} />
+        <TitleFacts genres={item.genres} cast={cast} crew={crew}
+          castLinks={<CastLinks people={cast} limit={3} />} crewLinks={<CastLinks people={crew} />} />
       </div>
 
       {item.kind === 'tv' && (
@@ -642,7 +639,6 @@ function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange 
     ...list.map((ep) => ({ kind: 'owned' as const, ep })),
     ...missing.map((info) => ({ kind: 'missing' as const, info })),
   ].sort((a, b) => (a.kind === 'owned' ? a.ep.episode_number : a.info.episode_number) - (b.kind === 'owned' ? b.ep.episode_number : b.info.episode_number));
-  const seasonName = (s: number) => (s === 0 ? 'Specials' : `Season ${s}`);
   const seasonOptions = seasons.map((s) => {
     const n = choices.filter((e) => e.season_number === s).length;
     const avg = item.imdbSeasons[s]?.rating;

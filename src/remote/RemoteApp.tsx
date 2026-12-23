@@ -6,7 +6,8 @@ import RemoteVerification from './RemoteVerification';
 import { useRemoteFollowing } from './following';
 import { ListSections } from '../components/common/Following';
 import RemoteCatalog from './RemoteCatalog';
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLibraryResults } from '../hooks/useCatalogSearch';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
 import { LinkDevice, PairScreen, readPairCode } from './PairDevice';
@@ -607,23 +608,9 @@ function Browse({
       });
   }, [who, screen.name, onAuthError, retry]);
 
-  // Every word must match the title, year or a genre; accents and case don't matter ("amelie 2001").
-  // Typed ahead of the results (deferred), title matches first, and shown 60 at a time: one letter
-  // used to draw thousands of posters on every keystroke.
-  const searching = useDeferredValue(query);
+  const { results, query: searching } = useLibraryResults(query, lib?.all, 'compact');
   const [shownResults, setShownResults] = useState(60);
   useEffect(() => setShownResults(60), [searching]);
-  const results = useMemo(() => {
-    const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-    const words = fold(searching ?? '').split(/\s+/).filter(Boolean);
-    if (!words.length || !lib) return [];
-    const hits = lib.all.filter((i) => {
-      const hay = fold(`${i.title} ${i.year ?? ''} ${(i.genres ?? []).join(' ')}`);
-      return words.every((w) => hay.includes(w));
-    });
-    const inTitle = (i: RemoteItem) => words.every((w) => fold(i.title).includes(w));
-    return [...hits.filter(inTitle), ...hits.filter((i) => !inTitle(i))];
-  }, [searching, lib]);
 
   const current = tab === 'catalog' || tab === 'listen' ? 'browse' : tab;
   return (

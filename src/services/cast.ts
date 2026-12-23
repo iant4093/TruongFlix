@@ -5,7 +5,7 @@ import type { CastDevice, CastState, EpisodeRow, MovieRow, PlayTarget } from '..
 import { epLabel, episodeTarget, followingEpisode } from '../store/selectors';
 import { logWatchTime, recordProgress } from './db';
 import { closeBuiltin, currentPlaybackIntent, startLimitWatch, stopPlayback } from './player';
-import { durationOf, planStream, registerStream, releaseStream, streamUrl, type StreamClient } from './streaming';
+import { durationOf, videoPlan, registerStream, releaseStream, streamUrl, type StreamClient } from './streaming';
 import { resize } from './tmdb';
 import { ensureReachable } from './nas';
 import { blockedMessage, limitStatus } from './limits';
@@ -116,11 +116,13 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
   if (!client) triedCompat = false;
 
   const kind: StreamClient = client ?? (device.kind === 'chromecast' ? 'chromecast' : 'dlna');
-  const plan = planStream(row, kind);
   const info = describe(target);
   const duration = durationOf(row);
-  store.setCast({ device, target, ...info, state: 'connecting', time: start, duration, offset: 0, message: null, converting: plan.format !== 'direct' });
+  store.setCast({ device, target, ...info, state: 'connecting', time: start, duration, offset: 0, message: null, converting: kind === 'dlna-compat' });
   try {
+    const { options: plan } = await videoPlan(row, kind);
+    if (castId !== activeCastId) return;
+    useLibraryStore.getState().patchCast({ converting: plan.format !== 'direct' });
     const prepared = await registerStream(row.file_path, plan);
     if (castId !== activeCastId) {
       releaseStream(prepared);

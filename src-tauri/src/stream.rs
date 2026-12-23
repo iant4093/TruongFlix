@@ -5,12 +5,13 @@
 //!   MPEG-TS, tone-mapped from HDR and with burned-in subtitles when requested), encoded on demand
 //!   by a headless mpv core. Seeking jumps to the target segment and reuses already-encoded ones.
 //! - `/stream/<token>/<job>/live.ts`: a single MPEG-TS stream for TVs that reject the original.
-//! - `/` and `/assets/…`: the browser app; `/api/…`: forwarded to the desktop app's frontend,
-//!   which answers with the same library/progress code it uses itself.
+//! - `/` and `/assets/…`: the shared browser app. Signed-in requests use
+//!   the same API, permissions and playback sessions as the other hosts.
 //!
 //! Stream URLs carry random 128-bit tokens; the browser app needs the access code shown in Settings.
 //! Only home-network and Tailscale addresses may connect (see `remote_guard`).
 
+pub(crate) mod desktop;
 mod pairing;
 mod remux;
 use crate::media::Core;
@@ -44,7 +45,6 @@ impl Drop for DoneOnDrop {
         self.0.store(true, Ordering::Release);
     }
 }
-const API_TIMEOUT: Duration = Duration::from_secs(20);
 /// Whole request (headers and body) must arrive within this time.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 96;
@@ -461,7 +461,7 @@ impl WebSession {
 #[derive(Default)]
 struct Inner {
     advertisement: Option<BrowserAdvertisement>,
-    nearby: Option<tauri::async_runtime::JoinHandle<()>>,
+    nearby: Option<tokio::task::JoinHandle<()>>,
     description: Option<crate::nearby::Description>,
     port: u16,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
@@ -494,7 +494,7 @@ struct CoverGrant {
 
 struct PendingReply {
     session: String,
-    reply: tokio::sync::oneshot::Sender<(u16, String)>,
+    reply: std::sync::mpsc::SyncSender<(u16, Value)>,
 }
 
 const SIGN_IN_REQUIRED: &str = r#"{"error":"Sign in with the access code"}"#;
@@ -556,6 +556,7 @@ fn announce_ended(app: &AppHandle, ended: Vec<String>) {
         }
     }
     for id in ended {
+        desktop::revoke(Some(&id), None);
         let _ = app.emit("remote-session-ended", id);
     }
 }
@@ -657,6 +658,7 @@ pub fn init(app: &AppHandle) {
     tauri::async_runtime::spawn(async {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
+            desktop::sweep();
             if let Ok(s) = shared() {
                 let mut expired = Vec::new();
                 {
@@ -1104,7 +1106,7 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
         announce_ended(&s.app, ended);
         return respond_json(&mut conn, 200, r#"{"ok":true}"#).await;
     }
-    let (status, body) = forward_api(&req, &session_id, &device).await;
+    let (status, body) = desktop::handle(&req, &session_id, &device).await;
     if !s.inner.lock().unwrap().can_reply(&session_id) {
         return respond_json(&mut conn, 401, SIGN_IN_REQUIRED).await;
     }
@@ -1117,49 +1119,6 @@ async fn handle(mut conn: TcpStream, peer: SocketAddr) -> std::io::Result<()> {
 }
 
 const OFF_PAGE: &str = "<!doctype html><meta name=viewport content='width=device-width'><body style='background:#141414;color:#eee;font-family:system-ui;display:grid;place-items:center;height:90vh;text-align:center'><div><h1 style='color:#e50914'>TruongFlix</h1><p>Browser access is turned off.<br>Turn it on in TruongFlix › Settings › Devices.</p></div>";
-
-/// Hands an `/api/…` request to the desktop app's frontend and waits for its answer.
-async fn forward_api(req: &Request, session: &str, device: &str) -> (u16, String) {
-    let Ok(s) = shared() else { return (503, r#"{"error":"Starting"}"#.into()) };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let id = {
-        let mut inner = s.inner.lock().unwrap();
-        if !inner.can_reply(session) {
-            return (401, SIGN_IN_REQUIRED.into());
-        }
-        inner.next_request += 1;
-        let id = inner.next_request;
-        inner.pending.insert(id, PendingReply { session: session.into(), reply: tx });
-        id
-    };
-    let payload = serde_json::json!({
-        "id": id,
-        "method": req.method,
-        "path": req.path.trim_start_matches("/api"),
-        "query": req.query,
-        "body": serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null),
-        // Which signed-in browser asked, so playback can only be controlled by its owner.
-        "session": session,
-        "device": device,
-        "pc": pc_name(),
-    });
-    if s.app.emit("remote-api", payload).is_err() {
-        s.inner.lock().unwrap().pending.remove(&id);
-        return (503, r#"{"error":"TruongFlix isn't ready"}"#.into());
-    }
-    let timeout = match req.path.as_str() {
-        "/api/play" | "/api/play/next" | "/api/catalog/trailer" | "/api/music/download" | "/api/download" | "/api/remote/play" | "/api/live/pc" => Duration::from_secs(180),
-        "/api/catalog/stream" | "/api/tv" => Duration::from_secs(330),
-        _ => API_TIMEOUT,
-    };
-    match tokio::time::timeout(timeout, rx).await {
-        Ok(Ok(reply)) => reply,
-        _ => {
-            s.inner.lock().unwrap().pending.remove(&id);
-            (504, r#"{"error":"TruongFlix didn't answer"}"#.into())
-        }
-    }
-}
 
 /// This computer's name, shown in the browser app's "Playing on …" remote.
 pub(crate) fn pc_name() -> &'static str {
@@ -1182,19 +1141,6 @@ pub(crate) fn pc_name() -> &'static str {
             .or_else(|| std::fs::read_to_string("/etc/hostname").ok().and_then(clean))
             .unwrap_or_else(|| "your computer".into())
     })
-}
-
-/// The frontend's answer to a forwarded request.
-#[tauri::command]
-pub fn remote_api_reply(id: u64, status: u16, body: String) {
-    if let Ok(s) = shared() {
-        let mut inner = s.inner.lock().unwrap();
-        if let Some(pending) = inner.pending.remove(&id) {
-            if inner.can_reply(&pending.session) {
-                let _ = pending.reply.send((status, body));
-            }
-        }
-    }
 }
 
 /// Files the browser app may load: its page, the bundled `assets/`, and icons at the root.
@@ -1282,7 +1228,7 @@ async fn serve_music_art(conn: &mut TcpStream, route: &str, ip: IpAddr, request:
         if let Some(key) = grant.key { query.insert("key".into(), key); }
         let permission = Request { method: "GET".into(), path: "/api/music/private-cover-check".into(),
             query, raw_query: String::new(), headers: HashMap::new(), body: Vec::new() };
-        let (status, _) = forward_api(&permission, &grant.session, "").await;
+        let (status, _) = desktop::handle(&permission, &grant.session, "").await;
         if status != 200 || !server.inner.lock().unwrap().can_reply(&grant.session) {
             return respond(conn, 404, "text/plain", "", b"Not found", false).await;
         }
@@ -2632,6 +2578,13 @@ pub async fn stream_probe(path: String) -> Result<StreamProbe, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Use the same track and delivery decisions as the standalone host.
+#[tauri::command]
+pub fn stream_video_plan(input: Value) -> Result<Value, Value> {
+    truongflix_server::playback::video_plan(&input)
+        .map_err(|e| serde_json::json!({"status":e.status, "message":e.message}))
+}
+
 /// Probes and returns the name of the H.264 encoder used for on-the-fly conversions.
 #[tauri::command]
 pub async fn stream_encoder() -> Result<String, String> {
@@ -2966,6 +2919,7 @@ pub(crate) fn public_info(nearby: bool) -> Option<String> {
 
 #[tauri::command]
 pub fn revoke_device_links(profile:u64) {
+    desktop::revoke(None, Some(profile as i64));
     if let Ok(s) = shared() { s.inner.lock().unwrap().pairing.revoke_profile(profile); }
 }
 

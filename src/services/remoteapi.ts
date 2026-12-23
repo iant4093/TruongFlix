@@ -1,9 +1,9 @@
 import {playbackDetails} from './mediainfo';
 import { permitsVideo,filterVideoLibrary } from '../lib/videoAccess';
-import { collectionRows, tvBrowse } from '../lib/library';
-import { libraryChoices, playbackChoices, profileSync } from './profileSync';
-import { playbackSpeeds, type ProfilePatch } from '../lib/profileSync';
-import { libraryClient } from './library';
+import { operations } from '../lib/serverTypes';
+import { playbackChoices } from './profileSync';
+import { playbackSpeeds } from '../lib/profileSync';
+import { libraryClient, refreshMetadata } from './library';
 import { revokeCatalogRequest, serverCatalog } from './serverCatalog';
 import { ensureReachable } from './nas';
 import { invoke } from '@tauri-apps/api/core';
@@ -11,25 +11,18 @@ import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaItem, MovieRow, PlayTarget, Profile } from '../types/media';
 import type {
-  RemoteAudioTrack,
-  RemoteEpisode,
   RemoteItem,
-  RemoteLibrary,
   RemoteLive,
   RemoteLiveChannel,
   RemotePlayable,
-  RemoteProfile,
   RemoteStream,
   RemoteSubStyle,
-  RemoteSubTrack,
-  RemoteTitle,
 } from '../remote/types';
 import * as db from './db';
-import { allowedForMaturity, buildItems, continueWatching, epLabel, episodeChoices, episodeTarget, followingEpisode, formatRemaining, genreBuckets, groupEpisodes, playTargetFor, versionLabel } from '../store/selectors';
+import { allowedForMaturity, buildItems, epLabel, episodeTarget, followingEpisode, groupEpisodes } from '../store/selectors';
 import { daysUntil } from './airdates';
 import { validateMarkers } from '../lib/markerEdits';
 import { blockedMessage, limitStatus } from './limits';
-import { verifyPin } from './pin';
 import { parseMediaInfo, parseSegments } from './mediainfo';
 import { playLive, subtitleOptions } from './player';
 import { holdMediaSource } from './mediaUse';
@@ -41,90 +34,37 @@ import { ApiError, command as remoteCommand, noteController, nowPlaying, rateLim
 import { channelKey, setLivePreferences, eventMatches, findLiveChannel, initLive, LEAGUES, loadLivePlaylists, localDate, sportsSchedule, useLiveStore } from './live';
 import type { LiveChannel, LivePlaylist, LivePreferences } from '../types/live';
 import {
-  qualityOptions,
+  canAttach,
+  videoPlan,
+  registeredId,
   downloadStatus,
   durationOf,
-  planDownload,
-  planStream,
   probeStream,
-  qualityChoices,
   registerStream,
   releaseStream,
-  remuxMode,
-  resolveQuality,
   streamUrl,
-  videoFormat,
 } from './streaming';
-import { estimateBytes, isQualityLevel, isQualityRes, type Quality } from '../lib/quality';
+import { isQualityLevel, isQualityRes, type Quality } from '../lib/quality';
 import type { RemoteDownload, RemoteDownloadStatus, RemoteQualities } from '../remote/types';
-import { downloadSubtitle, languageName, searchSubtitles, subtitlesEnabled, type SubtitleResult, type SubtitleTarget } from './subtitles';
+import { downloadSubtitle, searchSubtitles, subtitlesEnabled, type SubtitleResult, type SubtitleTarget } from './subtitles';
 import { SUBTITLE_LANGUAGES } from '../lib/subtitleLanguages';
 import { parseFormats, previewTime } from '../lib/clientVideo';
 import { canDownload } from '../lib/downloadAccess';
 import { techBadgeList } from '../components/common/TechBadges';
 import { downloadBlockingPlayback, stillDownloadingMessage, resolvePlayablePathOrStream, canStreamTorrent, torrentForFile } from './torrents';
 import { manageProfiles } from './profileManagement';
+import { chartCountry } from './musicCatalog';
 import { musicCatalogRoute, revokeMusicStarts } from './musicCatalogRoute';
 import { endMusicSession, musicRoute, revokeMusicProfile } from './musicroute';
-import { players, syncDesktop, setConnected, acceptsPlayback } from './screenPlayers';
-import { endPartySession, revokePartyProfile, togetherRoute, parties } from './watchparty';
-import { watchMeta } from './watchMeta';
+import { disconnectPlayer, syncDesktop, setConnected, acceptsPlayback } from './screenPlayers';
+import { localMedia } from './libraryHost';
 
-/**
- * Answers the browser app's `/api/…` requests (forwarded by the Rust media server) with the same
- * library, profile and progress logic the desktop app uses.
- */
-
-const UNLOCK_TTL = 12 * 3600_000;
-const PIN_TRIES = 5;
-const PIN_LOCKOUT = 15 * 60_000;
 /** Match the server’s 32 signed-in browsers. Conversions also need an encoder slot. */
 export const MAX_REMOTE_STREAMS = 32;
 export const MAX_REMOTE_CONVERSIONS = 4;
 /** Playback whose browser stopped reporting (closed tab, lost connection) is released after this. */
 export const STREAM_IDLE_MS = 2 * 60_000;
 
-/** Unlock keys for PIN-protected profiles: valid for 12 hours and only while the PIN is unchanged. */
-type ProfileUnlock = { manage?: boolean; profile: number; pin: string; expires: number };
-const unlocked = new Map<string, Map<string, ProfileUnlock>>();
-/**
- * Wrong-PIN lockouts per profile, kept across restarts. Each lockout lasts four times longer than
- * the last (15 min, 1 h, 4 h, 16 h, then a day), so guessing a 4-digit PIN from a paired device
- * would take years instead of days.
- */
-interface PinLock {
-  fails: number[];
-  strikes: number;
-  until: number;
-}
-const PIN_LOCKS = 'tf-pin-lockouts';
-const PIN_MAX_LOCK = 24 * 3600_000;
-function readPinLocks(): Record<string, PinLock> {
-  try {
-    return JSON.parse(localStorage.getItem(PIN_LOCKS) ?? '{}') as Record<string, PinLock>;
-  } catch {
-    return {};
-  }
-}
-function pinLock(profile: number): PinLock {
-  return readPinLocks()[profile] ?? { fails: [], strikes: 0, until: 0 };
-}
-function savePinLock(profile: number, lock: PinLock | null) {
-  const all = readPinLocks();
-  if (lock) all[profile] = lock;
-  else delete all[profile];
-  try {
-    localStorage.setItem(PIN_LOCKS, JSON.stringify(all));
-  } catch {
-    /* kept in memory only this session */
-  }
-}
-const waitLabel = (ms: number) => {
-  const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'}`;
-  const hours = Math.ceil(minutes / 60);
-  return `${hours} hour${hours === 1 ? '' : 's'}`;
-};
 /**
  * Browser playbacks, downloads and offline viewings by token. Only the signed-in browser that
  * started one may control it. Offline viewings play a saved copy, so only they don't count
@@ -311,10 +251,6 @@ function samePermissions(before: Profile, after: Profile | undefined) {
 }
 
 function revokeProfile(profile: number) {
-  players.dropProfile(profile);
-  for (const grants of unlocked.values()) {
-    for (const [id,grant] of grants) if (grant.profile === profile) grants.delete(id);
-  }
   void invoke('revoke_device_links', { profile }).catch(() => {});
   revokeCatalogRequest({ profile });
   void invoke('music_revoke_private_cover_grants', { profile }).catch(() => {});
@@ -328,7 +264,6 @@ function revokeProfile(profile: number) {
   }
   revokeMusicStarts({ profile });
   revokeMusicProfile(profile);
-  revokePartyProfile(profile);
 }
 
 async function assertLibrary(generation: unknown) {
@@ -338,13 +273,9 @@ async function assertLibrary(generation: unknown) {
   }
 }
 
-function profileFor(caller: Caller, id: unknown, unlock: unknown, missingStatus = 404, management = false): Profile {
-  const profile = useLibraryStore.getState().profiles.find((p) => p.id === Number(id));
+function currentViewer(viewer: number, missingStatus = 404) {
+  const profile = useLibraryStore.getState().profiles.find(p => p.id === viewer);
   if (!profile) throw new ApiError(missingStatus, 'Unknown profile');
-  if (profile.pin) {
-    const entry = unlocked.get(caller.session)?.get(String(unlock ?? ''));
-    if (!entry || !!entry.manage !== management || entry.profile !== profile.id || entry.expires < Date.now() || entry.pin !== profile.pin) throw new ApiError(403, PROFILE_LOCKED);
-  }
   return profile;
 }
 
@@ -528,9 +459,7 @@ export function sweepIdleStreams(now = Date.now()) {
 
 /** Ends playback that belonged to a browser that was signed out. */
 export function endRemoteSession(session: string) {
-  players.drop(session);
   revokeCatalogRequest({ session });
-  unlocked.delete(session);
   for (const grant of preparingStreams.get(session)?.values() ?? []) grant.releaseSource?.();
   preparingStreams.delete(session);
   cancelledOperations.delete(session);
@@ -538,7 +467,6 @@ export function endRemoteSession(session: string) {
   for (const [token, s] of [...sessions]) if (s.session === session) stopStream(token);
   revokeMusicStarts({ session });
   endMusicSession(session);
-  endPartySession(session);
 }
 
 /** "S3:E2 · Mar 4" for the next episode to air (today or later). */
@@ -580,139 +508,6 @@ function lite(i: MediaItem, extra: Partial<RemoteItem> = {}): RemoteItem {
     nextAir: i.kind === 'tv' ? nextAirLabel(i) : null,
     ...extra,
   };
-}
-
-/** Up to nine titles from the library that share this one's genres (the desktop's More Like This). */
-function similarTo(item: MediaItem, items: MediaItem[]): MediaItem[] {
-  const mine = new Set(genreBuckets(item.genres));
-  if (!mine.size) return [];
-  return items
-    .filter((i) => i.key !== item.key && i.matched)
-    .map((i) => ({ i, score: genreBuckets(i.genres).filter((g) => mine.has(g)).length * 10 + (i.kind === item.kind ? 3 : 0) + i.voteAverage / 2 }))
-    .filter((x) => x.score >= 10)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 9)
-    .map((x) => x.i);
-}
-
-// Paired devices often reconnect together. Share only overlapping Home reads
-// for the same profile object, after each caller has passed its own PIN check.
-const homeReads = new WeakMap<Profile, Promise<RemoteLibrary>>();
-function library(profile: Profile): Promise<RemoteLibrary> {
-  const current = homeReads.get(profile);
-  if (current) return current;
-  const read = buildLibrary(profile).finally(() => homeReads.delete(profile));
-  homeReads.set(profile, read);
-  return read;
-}
-
-async function buildLibrary(profile: Profile, catalog?: Awaited<ReturnType<typeof libraryFor>>): Promise<RemoteLibrary> {
-  const { items, bySeries } = catalog ?? await libraryFor(profile);
-  const newest = [...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const cw = continueWatching(items, bySeries, useLibraryStore.getState().incompleteFiles).map((e) =>
-    lite(e.item, {
-      progress: e.progress,
-      hint: [e.episode ? epLabel(e.episode) : '', e.target.startTime > 0 ? formatRemaining(e.remainingSeconds) : 'Next Up'].filter(Boolean).join(' · '),
-    }),
-  );
-  // Home rows hold a screenful or two each: the TV, Movies and genre rows used to repeat the whole
-  // library (several MB for a big one, re-sent on every return to Home), which phones choked on.
-  // The full list is `all`, used by the TV and Movies tabs and search.
-  const ROW = 40;
-  const rows = [
-    { title: 'Continue Watching', items: cw },
-    { title: 'My List', items: items.filter((i) => i.myList).map((i) => lite(i)) },
-    { title: 'Recently Added', items: newest.slice(0, 24).map((i) => lite(i)) },
-    { title: 'TV Shows', items: newest.filter((i) => i.kind === 'tv').slice(0, ROW).map((i) => lite(i)) },
-    { title: 'Movies', items: newest.filter((i) => i.kind === 'movie').slice(0, ROW).map((i) => lite(i)) },
-  ];
-  const genres = new Map<string, MediaItem[]>();
-  for (const i of items) {
-    for (const g of genreBuckets(i.genres)) {
-      const list = genres.get(g);
-      if (list) list.push(i);
-      else genres.set(g, [i]);
-    }
-  }
-  for (const [g, list] of [...genres.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 6)) {
-    rows.push({ title: g, items: [...list].sort((a, b) => b.voteAverage - a.voteAverage).slice(0, ROW).map((i) => lite(i)) });
-  }
-  const withArt = items.filter((i) => i.backdrop && i.overview);
-  return {
-    featured: withArt.length ? lite(withArt[Math.floor(Math.random() * withArt.length)]) : null,
-    rows: rows.filter((r) => r.items.length),
-    all: items.map((i) => lite(i)),
-  };
-}
-
-function playable(target: { type: 'movie' | 'episode'; id: number; startTime: number; label: string } | null): RemotePlayable | null {
-  return target ? { type: target.type, id: target.id, label: target.label, resume: target.startTime } : null;
-}
-
-function episodeProgress(episode: EpisodeRow) {
-  const duration = episode.duration_seconds || (episode.runtime ?? 0) * 60;
-  return {
-    id: episode.id,
-    progress: episode.watched ? 1 : duration && episode.progress_seconds ? episode.progress_seconds / duration : 0,
-    watched: !!episode.watched,
-  };
-}
-
-async function title(profile: Profile, itemKey: string): Promise<RemoteTitle> {
-  const match = /^(movie|tv)-(\d+)$/.exec(itemKey);
-  if (!match) throw new ApiError(404, 'Not found');
-  const type = match[1] === 'tv' ? 'tv' : 'movie';
-  const id = Number(match[2]);
-  const { items, bySeries, movies } = await libraryFor(profile, { type, id });
-  const item = items.find((i) => i.key === itemKey || (type === 'movie' && i.versions.some((v) => v.id === id)));
-  if (!item) throw new ApiError(404, 'Not found');
-  const blocked = useLibraryStore.getState().incompleteFiles;
-  const { episodes: choices, versions } = episodeChoices(item.kind === 'tv' ? (bySeries.get(item.id) ?? []) : [], blocked);
-  const episodes: RemoteEpisode[] = choices.map((e) => ({
-    ...episodeProgress(e),
-    season: e.season_number,
-    episode: e.episode_number,
-    title: e.title,
-    overview: e.overview,
-    still: e.still_path,
-    runtime: e.runtime,
-    versions: versions.get(e.id)?.map((copy) => ({ ...episodeProgress(copy), label: versionLabel(copy) })),
-  }));
-  const cast = item.cast.filter((c) => !c.job);
-  const crew = item.cast.filter((c) => c.job === 'Director' || c.job === 'Creator');
-  const candidates = profile.video_access || useLibraryStore.getState().activeProfile?.video_access
-    ? (await libraryFor(profile)).items
-    : useLibraryStore.getState().allItems.filter((candidate) => allowedForMaturity(candidate, profile.maturity));
-  const related = (candidate: MediaItem) => lite(candidate, { myList: false, watched: false });
-  const parts = item.kind === 'movie' && item.collectionId ? candidates.filter((i) => i.kind === 'movie' && i.collectionId === item.collectionId) : [];
-  const ratings: Record<number, number> = {};
-  for (const [season, r] of Object.entries(item.imdbSeasons ?? {})) if (r?.rating) ratings[Number(season)] = r.rating;
-  return {
-    item: lite(item),
-    versions: item.kind === 'movie' && item.versions.length > 1 ? item.versions.flatMap(v => {
-      const row = movies.find(m=>m.id===v.id);
-      if (!row || blocked.has(v.filePath)) return [];
-      const length = durationOf(row);
-      return [{id:v.id,label:v.label,watched:!!row.watched,progress:row.watched ? 1 : length ? row.progress_seconds/length : 0}];
-    }) : undefined,
-    cast: cast.slice(0, 6).map((c) => c.name),
-    play: playable(playTargetFor(item, bySeries, blocked)),
-    episodes,
-    people: cast.slice(0, 16).map((c) => ({ id: c.id, name: c.name, role: c.character || null, photo: c.profile_path ?? null })),
-    crew: crew.map((c) => ({ name: c.name, role: c.job ?? null, photo: c.profile_path ?? null })),
-    seasonRatings: ratings,
-    similar: similarTo(item, candidates).map(related),
-    collection: parts.length > 1 ? { name: item.collectionName ?? 'Collection', items: parts.sort((a, b) => (a.year ?? 0) - (b.year ?? 0)).slice(0, 24).map(related) } : null,
-  };
-}
-
-function channelTag(channels: number | null): string | null {
-  if (!channels) return null;
-  if (channels >= 8) return '7.1';
-  if (channels >= 6) return '5.1';
-  if (channels === 2) return 'Stereo';
-  if (channels === 1) return 'Mono';
-  return `${channels}ch`;
 }
 
 interface PlayOptions {
@@ -781,15 +576,9 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   if(extra&&profile.maturity!=='all')throw new ApiError(403,'Extra unavailable');
   const source = alternate?alternate.path:partial ? await resolvePlayablePathOrStream(row.file_path) : row.file_path;
   const probe = await probeStream(source).catch(() => null);
-  const defaultAudio = probe?.audio.find((a) => a.selected) ?? probe?.audio.find((a) => a.default) ?? probe?.audio[0] ?? null;
   const prefs = await playbackChoices(profile);
   const trackScope = 'series_id' in row ? 'tv-' + row.series_id : 'movies';
   const pref = extra ? undefined : prefs.languages?.[trackScope];
-  const preferredAudio = pref?.audio && probe?.audio.find(a => a.lang?.toLowerCase() === pref.audio?.toLowerCase());
-  const preferredSub = pref?.sub && probe?.subs.find(s => s.lang?.toLowerCase() === pref.sub?.toLowerCase());
-  const chosenAid = opts.aid != null && opts.aid > 0 ? opts.aid : ((preferredAudio || defaultAudio)?.id ?? null);
-
-  const registeredId = 2147483647;
   const requested = opts.subtitleId && !extra && !partial
     ? (await db.listSubtitles(type, id)).find((s) => s.id === opts.subtitleId) : undefined;
   if (opts.subtitleId && !requested) throw new ApiError(404, 'Subtitle unavailable');
@@ -797,79 +586,49 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
   const matching = savedPath ? probe?.subs.find((sub) => sub.external_filename === savedPath) : undefined;
   const registered = savedPath && !matching
     && (await invoke<boolean[]>('check_paths', { paths: [savedPath] }).catch(() => []))?.[0] ? savedPath : null;
-  let chosenSid = 0;
-  if (opts.sid != null) {
-    chosenSid = opts.sid === registeredId ? (matching?.id ?? (registered ? registeredId : 0)) : Math.max(0, opts.sid);
-  } else if (requested) {
-    if (!matching && !registered) throw new ApiError(404, 'Subtitle unavailable');
-    chosenSid = matching?.id ?? registeredId;
-  } else if (pref?.sub === 'off' && trackScope !== 'movies') {
-    chosenSid = 0;
-  } else if (preferredSub) {
-    chosenSid = preferredSub.id;
-  } else if (matching) {
-    chosenSid = matching.id;
-  } else if (registered) {
-    chosenSid = registeredId;
-  } else {
-    const def = probe?.subs.find((s) => s.selected) ?? probe?.subs.find((s) => s.forced && s.default);
-    chosenSid = def?.id ?? 0;
-  }
-
+  if (requested && !registered && !matching) throw new ApiError(404, 'Subtitle unavailable');
+  const saved = matching || registered ? {
+    id: matching?.id ?? registeredId,
+    lang: requested?.language,
+    canAttach: canAttach(savedPath),
+  } : undefined;
+  const sid = opts.sid === registeredId && matching ? matching.id : opts.sid ?? (requested ? saved?.id : undefined);
   const subStyle: RemoteSubStyle = {
     size: opts.subStyle?.size ?? prefs.subStyle?.size ?? settings.subtitle_style.size,
     background: opts.subStyle?.background ?? prefs.subStyle?.background ?? settings.subtitle_style.background,
   };
-  const mpvSubStyle = subtitleOptions({ ...settings.subtitle_style, ...subStyle });
-
-  const defaultAid = defaultAudio?.id ?? null;
-  // Direct-play metadata may be stale or omit the transfer function entirely.
-  const renderedSpeed = opts.serverSpeed === 'profile' ? (prefs.speed ?? 1) : (opts.serverSpeed ?? 1);
-  const delay = (value?: number) => typeof value === 'number' && Number.isFinite(value) ? Math.min(10,Math.max(-10,value)) : 0;
-  const audioDelay = delay(opts.audioDelay);
-  const subDelay = chosenSid > 0 ? delay(opts.subDelay) : 0;
-  const forceConvert = !!audioDelay || !!subDelay || renderedSpeed !== 1 || extra||partial || opts.forceConversion || probe?.colour === 'hdr' || probe?.colour === 'dolbyvision';
-  const needsConversion = forceConvert || chosenSid > 0 || (chosenAid != null && defaultAid != null && chosenAid !== defaultAid);
   const playbackRow=alternate?{...row,file_path:source,file_size:null,hdr_format:null,segments:null,media_info:extra?null:JSON.stringify({duration:probe?.duration,width:probe?.width,height:probe?.height,video_codec:'h264',audio:[{codec:'aac',default:true}],subs:[]})}:row;
-  const choices = qualityChoices(playbackRow, needsConversion, opts.formats);
-  const native = !!opts.native && !alternate && !partial && !opts.forceConversion;
-  const remux = !native && !alternate && !opts.noBFrames && !forceConvert && !chosenSid && !choices.asIs
-    ? remuxMode(row, opts.formats, chosenAid) : undefined;
-  if (remux || native) choices.default = { res: 'original', level: 'high' };
-  const quality = native ? choices.default : resolveQuality(opts.quality ?? prefs.playQuality, choices);
-  const plan: import('../lib/streamPlan').StreamOptions = native
-    ? {format:'direct', width:0,height:0,tone_map:false,aid:null,sid:null,sub_style:[]}
-    : planStream(playbackRow, 'browser', {
-    formats: opts.formats,
-    forceConvert,
-    aid: chosenAid,
-    defaultAid,
-    sid: chosenSid,
-    subStyle: mpvSubStyle,
-    quality,
+  const selected = await videoPlan(playbackRow, 'browser', {
+    probe, saved, language: pref, aid: opts.aid, sid, subStyle,
+    serverSpeed: opts.serverSpeed === 'profile' ? prefs.speed : opts.serverSpeed,
+    audioDelay: opts.audioDelay, subDelay: opts.subDelay,
+    native: opts.native, extra, partial, alternate: !!alternate,
+    forceConversion: !!(extra || partial || opts.forceConversion),
+    noBFrames: opts.noBFrames, formats: opts.formats, quality: opts.quality ?? prefs.playQuality,
   });
-  if (plan.format === 'hls' && quality.res === 'original' && remux) plan.remux = remux;
+  const { quality, native, audioDelay, subDelay, renderedSpeed,
+    aid: chosenAid, sid: chosenSid, audioTracks, subTracks } = selected;
+  const plan = { ...selected.options };
   requireConversionSupport(opts.formats, plan);
   if (native) {
     const subtitles: Record<string, string> = {};
     const add = (id: number, file?: string | null) => {
-      const ext = file?.match(/\.(srt|ass|ssa|vtt)$/i)?.[1];
-      if (file && ext && Object.keys(subtitles).length < 16) subtitles['sub-' + id + '.' + ext.toLowerCase()] = file;
+      if (!file || !canAttach(file) || Object.keys(subtitles).length >= 16) return;
+      const ext = file.slice(file.lastIndexOf('.')).toLowerCase();
+      subtitles['sub-' + id + ext] = file;
     };
+    // Reserve a grant for an explicit selection before filling spare slots.
+    const tracks = probe?.subs ?? [];
+    add(chosenSid, chosenSid === registeredId ? registered : tracks.find(t => t.id === chosenSid)?.external_filename);
     add(registeredId, registered);
-    for (const sub of probe?.subs ?? []) add(sub.id, sub.external_filename);
+    for (const sub of tracks) add(sub.id, sub.external_filename);
     plan.native_subs = subtitles;
-  }
-  if (audioDelay) plan.audio_delay = audioDelay;
-  if (subDelay) plan.sub_delay = subDelay;
-  if (opts.noBFrames && plan.format === 'hls') plan.no_b_frames = true;
-  if (renderedSpeed !== 1 && plan.format === 'hls') {
-    plan.hls_speed = renderedSpeed;
-    plan.no_b_frames = true;
-  }
-  if (!native && chosenSid === registeredId && registered) {
-    plan.sid = null;
-    plan.subtitle_file = registered;
+  } else if (chosenSid) {
+    plan.sub_style = subtitleOptions({ ...settings.subtitle_style, ...selected.subStyle });
+    if (chosenSid === registeredId && registered) {
+      plan.sid = null;
+      plan.subtitle_file = registered;
+    }
   }
   const media = await mediaIdentity(type, id);
   if (!media || !allowsMedia(profile, media) || media.file_path !== row.file_path) throw new ApiError(404, 'Not found');
@@ -909,37 +668,13 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
         : { tmdbId: row.tmdb_id }),
     },
   };
-  const method = plan.remux === 'copy' ? 'Remux · HLS' : plan.remux === 'audio' ? 'Audio conversion · HLS' :
-    convert ? 'Converted · HLS' : 'Direct play';
-  const reason = plan.remux === 'copy' ? 'Original video and audio' :
-    plan.remux === 'audio' ? 'Original video, AAC audio' :
-    !convert ? '' : extra ? 'Bonus video compatibility' :
-    audioDelay || subDelay ? 'Timing adjustment' : renderedSpeed !== 1 ? 'Playback speed' :
-    partial ? 'Download in progress' : chosenSid ? 'Rendered subtitles' : chosenAid !== defaultAid ? 'Alternate audio' :
-    plan.tone_map ? 'HDR conversion' : opts.forceConversion ? 'Device requested conversion' :
-    !choices.asIs ? 'Unsupported source format' : 'Selected quality';
+  const retried = !!selected.options.remux && !plan.remux;
+  const method = retried ? 'Converted · HLS' : selected.method;
+  const reason = retried ? 'Remux unavailable' : extra ? 'Bonus video compatibility' :
+    partial ? 'Download in progress' : selected.reason;
   sessions.set(token, { tools, session: caller.session, profile: profile.id, type, id, lastProgress: Date.now(), lastSeen: Date.now(), kind: 'play',summary:{method,reason,extra,device:caller.device,title:alternate?.label??row.title,duration:probe?.duration||durationOf(row)}, convert, mediaVersion: version, releaseSource, operation: opts.operation });
 
   const { title: titleText, subtitle, next, stinger } = describe(row, type, items, bySeries);
-
-  const audioTracks: RemoteAudioTrack[] = (probe?.audio ?? []).map((a) => ({
-    id: a.id, lang: a.lang,
-    label: a.lang ? languageName(a.lang) : a.title || `Track ${a.id}`,
-    detail: [a.lang ? a.title : null, channelTag(a.channels)].filter(Boolean).join(' · ') || null,
-    selected: a.id === chosenAid,
-  }));
-
-  const subTracks: RemoteSubTrack[] = (probe?.subs ?? []).map((s) => ({
-    id: s.id, lang: s.lang,
-    label: s.lang ? languageName(s.lang) : s.title || `Subtitles ${s.id}`,
-    detail: [s.lang ? s.title : null, s.forced ? 'Forced' : null, s.external ? 'Downloaded' : null].filter(Boolean).join(' · ') || null,
-    selected: s.id === chosenSid,
-  }));
-
-  if (registered) subTracks.push({
-    id: registeredId, lang: requested?.language, label: requested?.language ? languageName(requested.language) : 'Downloaded subtitle',
-    detail: 'Downloaded', selected: chosenSid === registeredId,
-  });
 
   if (native) {
     for (const name of Object.keys(plan.native_subs ?? {})) {
@@ -963,7 +698,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     ...(tools && canSearchSubtitles(profile, type) && {
       subtitleLanguage: settings.subtitle_language || 'en', subtitleLanguages: SUBTITLE_LANGUAGES,
     }),
-    container: !convert ? videoFormat(source, parseMediaInfo(playbackRow.media_info))?.split(':')[0] : undefined,
+    container: !convert ? selected.videoFormat?.split(':')[0] : undefined,
     mediaVersion: version,
     ...(plan.remux && { remux: plan.remux, growing: true }),
     details:{...playbackDetails(playbackRow,method,reason),
@@ -990,7 +725,7 @@ async function play(caller: Caller, profile: Profile, type: 'movie' | 'episode',
     stinger:extra?null:stinger,
     subStyle,
     quality,
-    qualities: qualityOptions(row, choices),
+    qualities: selected.choices,
   };
 }
 
@@ -999,9 +734,9 @@ async function qualities(profile: Profile, type: 'movie' | 'episode', id: number
   const { movies, episodes, items } = await libraryFor(profile, { type, id });
   const row: MovieRow | EpisodeRow | undefined = type === 'movie' ? movies.find((m) => m.id === id) : episodes.find((e) => e.id === id);
   if (!row || !allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
-  const hasSubtitles = Boolean(await db.getSelectedSubtitlePath(type, id)) || Boolean(parseMediaInfo(row.media_info)?.subs?.some((track) => track.forced));
-  const choices = qualityChoices(row, hasSubtitles, formats);
-  return { options: qualityOptions(row, choices), default: choices.default };
+  const saved = (await db.getSelectedSubtitlePath(type, id)) ? { id: registeredId } : undefined;
+  const selected = await videoPlan(row, 'download', { formats, saved });
+  return { options: selected.choices, default: selected.default };
 }
 
 /**
@@ -1029,23 +764,36 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
   }
   check();
 
-  const style = subtitleOptions(useLibraryStore.getState().settings.subtitle_style);
   const subtitlePath = await db.getSelectedSubtitlePath(type, id);
-  let subtitleId: number | null = null;
   if (subtitlePath) {
     const [exists] = await invoke<boolean[]>('check_paths', { paths: [subtitlePath] }).catch(() => []);
     if (!exists) throw new ApiError(409, 'The selected subtitles are unavailable. Choose them again on the PC before downloading.');
-  } else if (parseMediaInfo(row.media_info)?.subs?.some((track) => track.forced)) {
-    const tracks = (await probeStream(row.file_path).catch(() => null))?.subs ?? [];
-    subtitleId = tracks.find((track) => track.forced && (track.selected || track.default))?.id ?? tracks.find((track) => track.forced)?.id ?? null;
-    if (subtitleId == null) throw new ApiError(409, 'The PC couldn’t read the forced subtitles for this video.');
+  }
+  const saved = subtitlePath ? { id: registeredId } : undefined;
+  const prepare = (probe?: import('../lib/streamPlan').StreamProbe | null) =>
+    videoPlan(row, 'download', { formats, saved, quality: requested, probe });
+  let selected = await prepare();
+  check();
+  // Probe potential direct plays for HDR, and map forced subtitle IDs to the
+  // current mpv probe. A missing forced subtitle must not silently disappear.
+  if (selected.options.format === 'direct' || (!saved && selected.sid)) {
+    const probe = await probeStream(row.file_path).catch(() => null);
+    if (selected.sid && !probe?.subs.some(t => t.forced)) {
+      throw new ApiError(409, 'The PC couldn’t read the forced subtitles for this video.');
+    }
+    if (probe) selected = await prepare(probe);
   }
   check();
-  const colour = qualityChoices(row, false, formats).asIs
-    ? (await probeStream(row.file_path).catch(() => null))?.colour : null;
-  check();
-  const compatible = colour === 'hdr' || colour === 'dolbyvision' ? [] : formats;
-  const { options, quality } = planDownload(row, requested, compatible, { sid: subtitleId, path: subtitlePath, style });
+  const { options, quality } = selected;
+  if (selected.sid) {
+    const style = useLibraryStore.getState().settings.subtitle_style;
+    const prefs = await playbackChoices(profile);
+    options.sub_style = subtitleOptions({ ...style, ...prefs.subStyle });
+    if (subtitlePath) {
+      options.sid = null;
+      options.subtitle_file = subtitlePath;
+    }
+  }
   requireConversionSupport(formats, options);
   if (options.format !== 'direct') await refreshConversions();
   check(options.format !== 'direct' ? 'conversion' : undefined);
@@ -1070,13 +818,13 @@ async function download(caller: Caller, profile: Profile, type: 'movie' | 'episo
     url: path,
     mode: convert ? 'convert' : 'file',
     mime: convert ? 'video/mp4' : mimeFor(row.file_path),
-    videoFormat: convert ? 'mp4:h264:aac' : videoFormat(row.file_path, parseMediaInfo(row.media_info)) ?? undefined,
+    videoFormat: convert ? 'mp4:h264:aac' : selected.videoFormat ?? undefined,
     quality,
     itemKey,
     title: titleText,
     subtitle,
     duration,
-    estimate: convert ? (duration > 0 ? estimateBytes(options.bitrate ?? 0, duration) : null) : row.file_size || null,
+    estimate: selected.estimate,
     chapters: parseMediaInfo(row.media_info)?.chapters ?? [],
     segments: parseSegments(row.segments).map(({ kind, start, end }) => ({ kind, start, end })),
     stinger,
@@ -1159,46 +907,40 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   if (stream && sessions.get(renewed ?? String(body.token)) !== stream) throw new ApiError(403, 'This playback session ended. Open the title again.');
   const time = Math.max(0, Number(body.time) || 0);
   const duration = Math.max(0, Number(body.duration) || 0);
-  // Progress saved offline arrives later, stamped with when it happened: it never replaces anything
-  // watched since (finishing a film on the PC, then reconnecting the phone, used to un-finish it).
-  const reportedAt = Number(body.at ?? (localPlayback ? body.positionAt : undefined));
   const receivedAt = Date.now();
-  const at = Number.isFinite(reportedAt) && reportedAt > 0 ? Math.min(reportedAt, receivedAt) : receivedAt;
-  // A paused browser keeps reporting the same place every few seconds: that isn't new progress, and
-  // saving it undid whatever happened since (finishing the film on the PC un-finished it).
-  const sameTitle = !!stream && stream.profile === profile.id && stream.type === type && stream.id === id;
-  const still = sameTitle && stream!.lastTime != null && Math.abs(time - stream!.lastTime) < 1;
-  if (!stream?.summary?.extra&&!still && !(localPlayback && body.unchanged === true)) {
-    const outcome = await db.recordProgress(type, id, time, duration, profile.id, at);
-    if (outcome !== 'ignored' && useLibraryStore.getState().activeProfile?.id === profile.id) {
-      useLibraryStore.getState().patchProgress(type, id, time, duration, undefined, at);
-    }
-  }
-  // Watch time counts toward daily limits; credit no more than the real time since the last report.
-  if (stream && sameTitle) {
-    const active = stream;
+  const active = stream;
+  if (active) {
     active.lastSeen = receivedAt;
-    // A paused browser fetches nothing: its reports keep the PC from expiring the stream.
     if (active.kind === 'play') void invoke('stream_touch', { token: body.token }).catch(() => {});
-    const save = async () => {
-      if (sessions.get(renewed ?? String(body.token)) !== active) return;
-      const cap = Math.min(Math.max(0, (receivedAt - active.lastProgress) / 1000) + 5, 120);
-      const reported = Math.max(0, Number(body.watched) || 0);
-      const moved = active.lastTime != null ? Math.abs(time - active.lastTime) : 0;
-      const total = Number(body.totalWatched);
-      const cumulative = Number.isFinite(total) && total >= 0;
-      const previous = active.totalWatched ?? (renewed ? Math.max(0, total - reported) : 0);
-      const elapsed = cumulative ? Math.max(0, total - previous) : body.watched == null ? moved : reported;
-      if (elapsed > 0) {
-        const meta = watchMeta(type, id) ?? { title: '', series_id: null, series_title: null, genres: [], season: null, episode: null, poster: null };
-        await db.logWatchTime(type, id, Math.min(elapsed, cap), meta, profile.id);
-      }
-      if (cumulative) active.totalWatched = Math.max(total, previous);
+  }
+  const save = async () => {
+    if (active && sessions.get(renewed ?? String(body.token)) !== active) return;
+    // The browser can report elapsed time, but it cannot supply the counters
+    // used to cap it. Keep the last committed values with the owning player.
+    const previous = active ? {
+      lastTime: active.lastTime,
+      lastProgress: active.lastProgress,
+      watched: active.totalWatched ?? (renewed ? Math.max(0, (body.totalWatched ?? 0) - (body.watched ?? 0)) : 0),
+      extra: !!active.summary?.extra,
+    } : { disconnected: true };
+    const result = await localMedia(() => profile.id).post<{
+      outcome: db.ProgressOutcome; at: number; lastProgress: number; totalWatched?: number | null;
+    }>('/progress', {
+      type, id, time, duration, previous, receivedAt, watched: body.watched, totalWatched: body.totalWatched,
+      at: body.at, positionAt: body.positionAt, offline: localPlayback, unchanged: body.unchanged,
+    });
+    if (active) {
+      if (result.totalWatched != null) active.totalWatched = result.totalWatched;
       active.lastTime = time;
-      active.lastProgress = Math.max(receivedAt, active.lastProgress);
-    };
-    // Update the acknowledgement only after the viewing log commits. Concurrent reports must
-    // see the same acknowledgement so a retry cannot double-count an interval.
+      active.lastProgress = result.lastProgress;
+    }
+    const state = useLibraryStore.getState();
+    if (result.outcome !== 'ignored' && state.activeProfile?.id === profile.id)
+      state.patchProgress(type, id, time, duration, undefined, result.at);
+  };
+  // Serialize reports from one player through the transaction. Failed writes
+  // leave the previous acknowledgement in place for the next retry.
+  if (active) {
     const write = (active.watchWrite ?? Promise.resolve()).catch(() => {}).then(save);
     active.watchWrite = write;
     try {
@@ -1206,6 +948,8 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
     } finally {
       if (active.watchWrite === write) active.watchWrite = undefined;
     }
+  } else {
+    await save();
   }
   const st = await limitStatus(profile);
   // A limit reached during playback stops the stream here too, not just in the browser.
@@ -1213,42 +957,6 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   return { ok: true, blocked: st.blocked ? blockedMessage(profile, st.blocked) : null, ...(renewed && { token: renewed }) };
 }
 
-async function unlock(caller: Caller, body: Record<string, unknown>) {
-  const profile = useLibraryStore.getState().profiles.find((x) => x.id === Number(body.profile));
-  if (!profile) throw new ApiError(404, 'Unknown profile');
-  const manage = body.manage === true;
-  if (manage && (profile.role !== 'admin' || !profile.pin || profile.maturity !== 'all')) throw new ApiError(403, 'Admin PIN required.');
-  const now = Date.now();
-  const lock = pinLock(profile.id);
-  if (lock.until > now) throw new ApiError(429, `Too many wrong PINs. Try again in ${waitLabel(lock.until - now)}.`);
-  if (profile.pin) {
-    // Counted before the (slow, async) check so parallel guesses can't slip past the lockout.
-    lock.fails = lock.fails.filter((t) => now - t < PIN_LOCKOUT).concat(now);
-    if (lock.fails.length >= PIN_TRIES) {
-      lock.strikes += 1;
-      lock.until = now + Math.min(PIN_MAX_LOCK, PIN_LOCKOUT * 4 ** (lock.strikes - 1));
-      lock.fails = [];
-    }
-    savePinLock(profile.id, lock);
-    if (!(await verifyPin(profile.pin, String(body.pin ?? '')))) {
-      await new Promise((r) => setTimeout(r, 600));
-      // The PC owner hears about it: a child guessing a parent's PIN shouldn't go unnoticed.
-      useLibraryStore.getState().toast(`A wrong PIN was entered for ${profile.name} on a connected device`, 'info');
-      if (lock.until > now) throw new ApiError(403, `Too many wrong PINs. Try again in ${waitLabel(lock.until - now)}.`);
-      const left = PIN_TRIES - lock.fails.length;
-      throw new ApiError(403, `Wrong PIN. ${left} ${left === 1 ? 'try' : 'tries'} left.`);
-    }
-  }
-  savePinLock(profile.id, null);
-  const keys = unlocked.get(caller.session) ?? new Map<string, ProfileUnlock>();
-  for (const [id, grant] of keys) if (grant.expires < now) keys.delete(id);
-  const k = key();
-  keys.set(k, { profile: profile.id, pin: profile.pin, manage, expires: now + (manage ? 300000 : UNLOCK_TTL) });
-  unlocked.set(caller.session, keys);
-  return { key: k };
-}
-
-/** "Play on PC": the same rating, limit and download checks as browser playback, then the desktop player. */
 async function playOnPc(caller: Caller, authorize: () => Profile, type: 'movie' | 'episode', id: number, position?: number) {
   if (!acceptsPlayback()) throw new ApiError(409, 'This computer is unavailable for playback.');
   rateLimit(caller, 'play', 6, 60_000);
@@ -1517,41 +1225,28 @@ async function playbackTool(caller: Caller, path: string, body: Record<string, u
   return { subtitleId: rowId };
 }
 
-export async function route(caller: Caller, method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Promise<unknown> {
-  const p = (missingStatus = 404) => profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, missingStatus);
-  if (method === 'POST' && path.startsWith('/players/')) {
-    const profile = p(403);
-    const busy = path === '/players/sync' && !!parties.current('b:' + caller.session);
-    if (path === '/players/list' || path === '/players/send') syncDesktop(caller, profile);
-    const result = players.route(caller.session, caller.device, profile.id, path, busy ? { receive: false } : body);
-    if (path === '/players/send') syncDesktop(caller, profile, cmd => playOnPc(caller, () => p(403), cmd.type!, cmd.mediaId!, cmd.position));
-    return result;
+/** Only Rust can select an operation and its authenticated viewer. The
+ * desktop adapter supplies app-managed playback, sources and local devices. */
+export interface DesktopAction extends Caller {
+  operation: keyof typeof operations;
+  viewer: number;
+  method: 'GET' | 'POST';
+  input: Record<string, unknown>;
+}
+export async function desktopAction(action: DesktopAction): Promise<unknown> {
+  const { operation, viewer, input, method, session, device, pc } = action;
+  const caller: Caller = { session, device, pc };
+  const path = operations[operation];
+  const query = (method === 'GET' ? input : {}) as Record<string, string>;
+  const body = method === 'POST' ? input : {};
+  const p = (missingStatus = 404) => currentViewer(viewer, missingStatus);
+  if (operation === 'SyncPlayer') {
+    await syncDesktop(caller, p(403), body.send === true
+      ? cmd => playOnPc(caller, () => p(403), cmd.type!, cmd.mediaId!, cmd.position)
+      : undefined);
+    return { ok: true };
   }
   if (method==='POST' && path.startsWith('/admin/')) return remoteAdmin(caller,path,body,()=>p(403));
-  if (method === 'POST' && (path === '/pair/approve' || path === '/pair/inspect')) {
-    const owner = p(403);
-    if (owner.role !== 'admin' || owner.maturity !== 'all') throw new ApiError(403, 'Choose the owner profile to link a device.');
-    rateLimit(caller, 'link-device', 12, 60000);
-    if (typeof body.code !== 'string' || !/^\d{6}$/.test(body.code)) throw new ApiError(400, 'Use the six digits shown on the other device.');
-    // The host keeps this grant private and rechecks it when the other screen redeems the code.
-    const grant = unlocked.get(caller.session)?.get(String(query.key ?? body.key ?? ''));
-    const expires = Math.min(Date.now() + 120_000, owner.pin ? grant?.expires ?? 0 : Infinity);
-    return { ok: true, profile: owner.id, expires };
-  }
-  if (method === 'POST' && path === '/tv') {
-    const viewer=p(403);
-    rateLimit(caller, 'tv-menu', 90, 60_000);
-    const auth = {profile: String(viewer.id), key: String(query.key ?? body.key ?? '')};
-    const {tvMenu,stringParams}=await import('../lib/tv/index');
-    const result=await tvMenu({
-      profile:viewer.id, adult:viewer.maturity==='all',admin:viewer.role==='admin'&&viewer.maturity==='all',
-      get: <T>(target:string, params={}) => route(caller,'GET',target,{...stringParams(params),...auth},{}) as Promise<T>,
-      post: <T>(target:string, params:Record<string,unknown>) => route(caller,'POST',target,{},{...params,...auth,profile:viewer.id}) as Promise<T>,
-      fail: (message,status=400) => {throw new ApiError(status,message);},
-    },body.intent);
-    if(!samePermissions(viewer,p(403))) throw new ApiError(403, PROFILE_LOCKED);
-    return result;
-  }
   if (method === 'POST' && ['/play/preview', '/play/subtitles', '/play/subtitles/select'].includes(path)) {
     return playbackTool(caller, path, body, () => p(403));
   }
@@ -1618,25 +1313,10 @@ export async function route(caller: Caller, method: string, path: string, query:
     }
   }
   if (path.startsWith('/profiles/')) {
-    const admin = profileFor(caller, query.profile ?? body.profile, query.key ?? body.key, 403, true);
+    const admin = p(403);
     if (!admin.pin || admin.role !== 'admin' || admin.maturity !== 'all')
       throw new ApiError(403, 'Enter the admin PIN to manage profiles.');
     return manageProfiles(caller, method, path, body);
-  }
-  if (method === 'GET' && path === '/profiles') {
-    const generation = await db.recoveryGeneration();
-    const { profiles, settings } = useLibraryStore.getState();
-    const catalogConfigured = !!settings.tmdb_api_key?.trim();
-    return profiles.map<RemoteProfile>(x => ({
-      id: x.id, admin: x.role === 'admin', name: x.name, color: x.color, maturity: x.maturity,
-      locked: !!x.pin, offlineAllowed: !x.video_access && !x.pin && !x.daily_limit && !x.bedtime,
-      generation, catalogConfigured, musicAvailable: true, manageDevices: true, players: true,
-    }));
-  }
-  if (method === 'POST' && path === '/unlock') return unlock(caller, body);
-  if (method === 'GET' && path === '/profile/access') {
-    const profile = p(403);
-    return { maturity: profile.maturity, offlineAllowed: !profile.video_access&&!profile.pin && !profile.daily_limit && !profile.bedtime };
   }
   if (method === 'GET' && path === '/scores') {
     const profile = p(403);
@@ -1661,71 +1341,16 @@ export async function route(caller: Caller, method: string, path: string, query:
     ]);
     return { ...scores, imdb: imdb?.score?.rating ?? null, imdbId: imdb?.id };
   }
-  if (method === 'GET' && (path === '/activity' || path === '/wrapped')) {
-    const viewer = p(403);
-    rateLimit(caller, 'activity', 60, 60000);
-    const { activity } = await import('./activity');
-    const result = await activity(viewer,query,path === '/wrapped',()=>libraryFor(viewer),()=>db.listWatchLog(viewer.id));
-    if (!samePermissions(viewer,p(403))) throw new ApiError(403, PROFILE_LOCKED);
-    return result;
-  }
-  if (method === 'POST' && path === '/activity/hide') {
-    const viewer = p(403);
-    rateLimit(caller,'activity-hide',60,60000);
-    const {type,id,day} = body;
-    if ((type !== 'episode' && type !== 'movie') || !Number.isSafeInteger(id) || Number(id) <= 0 ||
-      typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new ApiError(400,'Invalid viewing activity');
-    await db.deleteWatchLogEntry(type, Number(id), day, viewer.id);
-    (await import('../hooks/useDiscovery')).invalidateDiscovery(viewer);
-    return {ok:true};
-  }
-  if (path === '/sync' && (method === 'GET' || method === 'POST')) {
-    const auth = () => p(403);
-    auth();
-    rateLimit(caller, 'profile-sync', 120, 60000);
-    const exchange = profileSync(auth, libraryClient(auth, () => libraryFor(auth())));
-    return exchange(method === 'GET' ? { since: query.since, queueRevision: query.queueRevision } : {
-      changes: body.changes as ProfilePatch, queueRevision: String(body.queueRevision ?? ''),
-      expectedQueueRevision: typeof body.expectedQueueRevision==='string'?body.expectedQueueRevision:undefined
-    });
-  }
-  if (path === '/shelves' || path.startsWith('/shelves/')) {
+  if (path.startsWith('/shelves/')) {
     const auth = () => p(403);
     auth();
     rateLimit(caller, 'library-tools', 120, 60000);
     const client = libraryClient(auth, () => libraryFor(auth()));
     if(method==='POST'&&path==='/shelves/files')return client.files!(String(body.item),body.height as 480|720|undefined);
-    if (method === 'GET' && path === '/shelves') return client.read(query.since ?? '');
-    if (method === 'GET' && path === '/shelves/index') return client.index();
-    if (method === 'POST' && path === '/shelves/browse') {
-      const [catalog,index] = await Promise.all([library(auth()),client.index()]);
-      const response = await tvBrowse(catalog.all,index,body,client.queue);
-      auth();
-      return response;
-    }
-    if (method === 'GET' && path === '/shelves/collections') {
-      const [catalog, prefs, index] = await Promise.all([library(auth()), client.read(''), client.index()]);
-      auth();
-      return collectionRows(catalog.all, prefs, index);
-    }
     if (method === 'GET' && path === '/shelves/artwork') return client.artwork(query.item);
     if (method === 'POST' && path === '/shelves/change')
-      return client.save(body.change as import('../lib/library').Mutation);
-    if (method === 'POST' && path === '/shelves/queue')
-      return client.queue(body.query as import('../lib/library').QueueRequest);
+      return refreshMetadata(auth, () => libraryFor(auth()), body.change as import('../lib/library').Mutation);
   }
-  if (method === 'GET' && path === '/library') {
-    const viewer = p();
-    if (query.tv !== '1') return library(viewer);
-    const auth = () => p(403);
-    const current = libraryFor(viewer);
-    const client = libraryClient(auth, () => current);
-    const { tvHome } = await import('../lib/shelfPlan');
-    const [home, index, prefs, choices] = await Promise.all([buildLibrary(viewer,await current),client.index(),client.read(''),libraryChoices(viewer)]);
-    if (!samePermissions(viewer,auth())) throw new ApiError(403,PROFILE_LOCKED);
-    return tvHome(home.all,home.rows.find(r=>r.title==='Continue Watching')?.items??[],index,prefs,home.featured,choices);
-  }
-  if (method === 'GET' && path === '/title') return title(p(), query.item);
   if (method === 'POST' && path === '/play') {
     const profile = p();
     const operation = typeof body.operation === 'string' && /^[a-f0-9]{32}$/.test(body.operation) ? body.operation : undefined;
@@ -1781,33 +1406,6 @@ export async function route(caller: Caller, method: string, path: string, query:
     return { url: url.path, offset: url.offset };
   }
   if (method === 'POST' && path === '/progress') return progress(caller, p(403), body as never);
-  if (method === 'POST' && path === '/watched') {
-    const profile = p();
-    await assertLibrary(body.generation);
-    const { type, id, watched } = body;
-    if ((type !== 'movie' && type !== 'episode') || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || typeof watched !== 'boolean')
-      throw new ApiError(400, 'Invalid watch status');
-    const { items, episodes } = await libraryFor(profile, { type, id });
-    if (!allowedTitle(items, episodes, type, id)) throw new ApiError(404, 'Not found');
-    await db.setWatched(type, id, watched, profile.id);
-    const state = useLibraryStore.getState();
-    if (state.activeProfile?.id === profile.id) void state.reload().catch(() => state.toast('Could not refresh watch status.', 'error'));
-    return { ok: true };
-  }
-  if (method === 'POST' && path === '/mylist') {
-    const profile = p();
-    const kind = body.kind === 'tv' ? 'tv' : 'movie';
-    const id = Number(body.id);
-    const { items } = await libraryFor(profile, { type: kind, id });
-    if (!items.some((i) => i.id === id || i.versions.some((v) => v.id === id))) throw new ApiError(404, 'Not found');
-    await db.setMyList(kind, id, !!body.value, profile.id);
-    const state = useLibraryStore.getState();
-    if (state.activeProfile?.id === profile.id && typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('truongflix:list'));
-      void state.reload().catch(() => state.toast('Could not refresh My List.', 'error'));
-    }
-    return { ok: true };
-  }
   if (method === 'POST' && path === '/stop') {
     if (ownedStream(body.token, caller)) stopStream(String(body.token));
     return { ok: true };
@@ -1838,14 +1436,9 @@ export async function route(caller: Caller, method: string, path: string, query:
     return liveOnPc(caller, p, String(body.playlistId ?? ''), String(body.id ?? ''), body.eventId ? String(body.eventId) : undefined, scheduleDay(body.day));
   }
   if (method === 'POST' && path === '/remote/play') return playOnPc(caller, p, body.type === 'episode' ? 'episode' : 'movie', Number(body.id));
-  if (['/music/catalog', '/music/download', '/music/downloads', '/music/cancel'].includes(path))
+  if (['/music/download', '/music/downloads', '/music/cancel'].includes(path))
     return musicCatalogRoute(caller, () => p(403), method, path, method === 'GET' ? query : body);
   if (path.startsWith('/music/')) return musicRoute(caller, p(), method, path, query, body);
-  if (path.startsWith('/together/')) {
-    const res = await togetherRoute(caller, method, path, query, body, p);
-    if (path === '/together/create' || path === '/together/join') players.drop(caller.session);
-    if (res !== undefined) return res;
-  }
   throw new ApiError(404, 'Unknown endpoint');
 }
 
@@ -1864,21 +1457,25 @@ export async function initRemoteApi() {
     if (state.settings.remote_downloads !== previous.settings.remote_downloads ||
         state.settings.browse_source_url !== previous.settings.browse_source_url) revokeCatalogRequest({});
     if (state.activeProfile?.id !== previous.activeProfile?.id || !!state.profileGate !== !!previous.profileGate ||
-        state.settings.remote_access !== previous.settings.remote_access) players.drop('desktop');
+        state.settings.remote_access !== previous.settings.remote_access) void disconnectPlayer();
+    if (hostStarted && (previous.incompleteFiles !== state.incompleteFiles ||
+        previous.settings.media_directories !== state.settings.media_directories ||
+        previous.settings.imdb_enabled !== state.settings.imdb_enabled ||
+        previous.settings.tmdb_api_key !== state.settings.tmdb_api_key)) {
+      void configureHost().catch(e => console.warn('[library]', e));
+    }
     if (state.profiles === previous.profiles) return;
     const current = new Map(state.profiles.map((profile) => [profile.id, profile]));
     for (const profile of previous.profiles) if (!samePermissions(profile, current.get(profile.id))) revokeProfile(profile.id);
   });
   setInterval(() => sweepIdleStreams(), 30_000);
-  await listen<{ id: number; method: string; path: string; query: Record<string, string>; body: Record<string, unknown> | null; session: string; device: string; pc?: string }>('remote-api', async ({ payload }) => {
+  await listen<DesktopAction & { id: number }>('desktop-action', async ({ payload }) => {
     let status = 200;
     let body: unknown;
     try {
-      const caller: Caller = { session: payload.session, device: payload.device, pc: payload.pc };
-      const profileId = Number(payload.query?.profile ?? payload.body?.profile);
-      const owner = useLibraryStore.getState().profiles.find((profile) => profile.id === profileId);
-      body = await route(caller, payload.method, payload.path, payload.query ?? {}, payload.body ?? {});
-      if (owner && !samePermissions(owner, useLibraryStore.getState().profiles.find((profile) => profile.id === owner.id))) {
+      const owner = useLibraryStore.getState().profiles.find(profile => profile.id === payload.viewer);
+      body = await desktopAction(payload);
+      if (owner && !samePermissions(owner, useLibraryStore.getState().profiles.find(profile => profile.id === owner.id))) {
         throw new ApiError(403, PROFILE_LOCKED);
       }
     } catch (e) {
@@ -1887,7 +1484,20 @@ export async function initRemoteApi() {
       body = { error: e instanceof ApiError ? e.message : 'Something went wrong. Try again.' };
       if (!(e instanceof ApiError)) console.warn('[remote]', e);
     }
-    await invoke('remote_api_reply', { id: payload.id, status, body: JSON.stringify(body ?? null) }).catch(() => {});
+    await invoke('desktop_action_complete', { id: payload.id, status, body: body ?? null }).catch(() => {});
+  });
+  await listen<string>('remote-wrong-pin', ({ payload }) => {
+    useLibraryStore.getState().toast(`A wrong PIN was entered for ${payload} on a connected device`, 'info');
+  });
+  await listen<{ profile: number; myList: boolean }>('remote-library-changed', ({ payload }) => {
+    const state = useLibraryStore.getState();
+    if (payload.profile && state.activeProfile?.id !== payload.profile) return;
+    if (payload.myList) window.dispatchEvent(new Event('truongflix:list'));
+    void state.reload().catch(() => state.toast(payload.myList ? 'Could not refresh My List.' : 'Could not refresh watch status.', 'error'));
+  });
+  await listen<number>('remote-activity-changed', async ({ payload }) => {
+    const viewer = useLibraryStore.getState().profiles.find(p => p.id === payload);
+    if (viewer) (await import('../hooks/useDiscovery')).invalidateDiscovery(viewer);
   });
   await listen<boolean>('server-client-active', ({ payload }) => setConnected(payload));
   await listen<string>('remote-session-ended', ({ payload }) => endRemoteSession(payload));
@@ -1897,10 +1507,47 @@ export async function initRemoteApi() {
   });
 }
 
+/** Pass only the local inputs needed to project the desktop library. */
+export function libraryHostSettings() {
+  const { settings, incompleteFiles } = useLibraryStore.getState();
+  return {
+    incompleteFiles: [...incompleteFiles],
+    mediaDirectories: settings.media_directories ?? [],
+    imdbEnabled: !!settings.imdb_enabled,
+    musicCountry: chartCountry(),
+    catalogConfigured: !!settings.tmdb_api_key?.trim(),
+  };
+}
+
+let hostStarted = false;
+let hostConfigured = false;
+let configuring = Promise.resolve();
+function configureHost() {
+  hostStarted = true;
+  // Serialize settings pushes. A slow startup migration must not overwrite a
+  // newer set of unavailable downloads or a change to the catalog settings.
+  configuring = configuring.catch(() => {}).then(async () => {
+    let previous: unknown;
+    if (!hostConfigured) {
+      try { previous = JSON.parse(localStorage.getItem('tf-pin-lockouts') ?? '{}'); } catch { /* no legacy storage */ }
+    }
+    await invoke('configure_library_host', {
+      settings: libraryHostSettings(),
+      previous,
+    });
+    hostConfigured = true;
+    if (previous) {
+      try { localStorage.removeItem('tf-pin-lockouts'); } catch { /* migration is idempotent */ }
+    }
+  });
+  return configuring;
+}
+
 let markedPrivateCovers: Promise<void> | null = null;
 
 /** Applies the browser-access setting to the media server (at launch and when it changes). */
 export async function applyRemoteAccess(requestedPort?: number) {
+  await configureHost();
   if (useLibraryStore.getState().settings.remote_access) {
     markedPrivateCovers ??= import('./musicdb').then((music) => music.privateCoverNames())
       .then((names) => names.length ? invoke<void>('music_mark_private_covers', { names }) : undefined)

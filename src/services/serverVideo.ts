@@ -3,7 +3,7 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import { invoke } from '@tauri-apps/api/core';
 import type { BuiltinPlayerState, PlaybackSession, PlayTarget } from '../types/media';
 import type { QueuePage } from '../remote/desktopQueue';
-import type { RemoteSegment } from '../remote/types';
+import type { RemoteSegment, RemoteSubStyle } from '../remote/types';
 
 /** Only validated, per-play data from the native bridge. No server credentials or local row IDs. */
 export interface ServerVideo {
@@ -19,6 +19,7 @@ export interface ServerVideo {
   aid?: number;
   sid: number;
   speed: number;
+  subStyle?: RemoteSubStyle;
   segments: RemoteSegment[];
   queue?: QueuePage;
   sidecars: string[];

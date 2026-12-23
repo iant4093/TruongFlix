@@ -32,7 +32,7 @@ export default function DesktopLibrary({ children }: { children: ReactNode }) {
     const {activeProfile,profileGate} = useLibraryStore.getState();
     if (profileGate || !activeProfile || activeProfile.id !== id) throw Error('Profile changed');
     return activeProfile;
-  }, client), [id, client]);
+  }), [id]);
   useProfileSync(id, sync);
   if (!profile) return <>{children}</>;
   return (

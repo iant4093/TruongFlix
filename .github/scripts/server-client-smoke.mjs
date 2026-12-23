@@ -1,12 +1,13 @@
 // Launch a real OS webview, use the production frontend to pair and select a protected
 // profile, play a silent H.264 test pattern, then return through the library switcher.
-import { startServer } from '../../server/server.mjs';
+import { startServer } from '../../server/test-host.mjs';
 import { join, resolve, extname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { copyFile, mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
+import { createServer as createViteServer } from 'vite';
 
 async function exercise() {
   function button(text) {
@@ -61,7 +62,7 @@ const media = join(testRoot, 'media');
 await mkdir(media);
 // The same tiny video-only test pattern is used with or without FFmpeg on the host.
 await copyFile(new URL('./fixtures/client.mp4', import.meta.url), join(media, 'Waves.mp4'));
-const server = await startServer({
+const server = await startServer({ intercept: true,
   code: '241590',
   profiles: [{ name: 'Test viewer', pin: '7204' }],
   media,
@@ -119,6 +120,29 @@ try {
   const exe = resolve(
     'src-tauri/target/debug/examples/server_client_smoke' + (process.platform === 'win32' ? '.exe' : '')
   );
+  // Exercise the desktop host separately. Its SQL plugin, access code, media,
+  // webview storage and listener are all isolated from installed applications.
+  const ui = await createViteServer({
+    server: { host: '127.0.0.1', port: 0, strictPort: true, hmr: false, watch: null },
+    logLevel: 'warn',
+  });
+  try {
+    await ui.listen();
+    const { port } = ui.httpServer.address();
+    const host = spawn(exe, [], {
+      env: {
+        ...process.env, TF_TEST_STORAGE: join(testRoot, 'host'), TF_TEST_VIDEO: join(media, 'Waves.mp4'),
+        TF_HOST_SMOKE_URL: 'http://127.0.0.1:' + port,
+      },
+      stdio: 'inherit',
+      timeout: 75000,
+      killSignal: 'SIGKILL',
+    });
+    const [hostCode, hostSignal] = await once(host, 'exit');
+    assert.equal(hostCode, 0, 'Desktop host did not exit cleanly (' + hostSignal + ')');
+  } finally {
+    await ui.close();
+  }
   const proc = spawn(exe, {
     env: { ...process.env, TF_TEST_ORIGIN: origin, TF_TEST_STORAGE: join(testRoot, 'client') },
     stdio: 'inherit',
@@ -154,6 +178,6 @@ try {
   }
 } finally {
   server.closeAllConnections();
-  server.close();
+  await server.close();
   await rm(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 }

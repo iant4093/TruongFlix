@@ -3,7 +3,7 @@ import { api, ApiStatusError } from './api';
 import type { PlayerState, PlayerCommand, PlayerSync } from '../lib/players';
 import type { RemotePlayable } from './types';
 import { desktopClient } from './ServerActions';
-import { receiverSettings, tookEffect } from '../lib/receiver';
+import { RECEIVER_TIMEOUT, receiverSettings, tookEffect } from '../lib/receiver';
 
 export type PlayerAuth = { profile: number; key?: string };
 export type ScreenPlayer = {
@@ -75,11 +75,8 @@ export function useScreenReceiver(
         const receive = canReceive();
         if (!receive && !advertised && !pending) return;
         const state = player?.state();
-        const ready =
-          pending &&
-          tookEffect(pending, state) &&
-          (pending.action === 'stop' || pending.action === 'pause' || player?.ready?.() !== false);
-        const reject = failed || (!!pending && Date.now() - receivedAt > 15000) || !receive;
+        const ready = pending && tookEffect(pending, state, player?.ready?.());
+        const reject = failed || (!!pending && Date.now() - receivedAt > RECEIVER_TIMEOUT) || !receive;
         const ack = pending && (ready || reject) ? pending.id : undefined;
         const body = {
           ...auth,

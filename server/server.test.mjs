@@ -6,11 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, rm, mkdir, writeFile, symlink, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import os from 'node:os';
-import dgram from 'node:dgram';
-import { Server } from 'node:http';
 import { delimiter, join } from 'node:path';
-import { startServer } from './server.mjs';
+import { startServer } from './test-host.mjs';
 
 test('Server enforces folder grants on direct IDs and streams, supports ranges and saves progress', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tf-test-'));
@@ -260,7 +257,7 @@ async function libraryServer(t, files, options = {}) {
       },
     };
   }
-  return { media, data, login, restart, resource: (path, init) => fetch(origin + path, init) };
+  return { media, data, login, restart, setClock: (ms) => server.setClock(ms), resource: (path, init) => fetch(origin + path, init) };
 }
 
 test('Public server info keeps an independent ID across restarts and a change of access code', async (t) => {
@@ -293,105 +290,7 @@ test('Public server info keeps an independent ID across restarts and a change of
   assert.equal(fresh.name, 'TruongFlix Server');
 });
 
-test('LAN discovery answers exact probes only on private HTTP subnets, throttles and shuts down', async (t) => {
-  // Keep both real sockets on loopback. Simulate the LAN interfaces and
-  // inject datagrams without broadcasting test traffic on the host network.
-  const entry = (address, netmask = '255.255.255.0') => ({ address, netmask, internal: false });
-  const interfaces = {
-    home: [entry('192.168.5.1')],
-    wired: [entry('10.8.1.3', '255.255.0.0'), entry('172.18.1.2')],
-    public: [entry('203.0.113.42')],
-    local: [{ ...entry('192.168.9.1'), internal: true }],
-  };
-  let connected = true;
-  t.mock.method(os, 'networkInterfaces', () => (connected ? interfaces : {}));
-  let binding = '127.0.0.1';
-  const original = Server.prototype.address;
-  t.mock.method(Server.prototype, 'address', function () {
-    const address = original.call(this);
-    return address && { ...address, address: binding };
-  });
-  const open = dgram.createSocket;
-  const replies = [];
-  const sockets = [];
-  const bindings = [];
-  t.mock.method(dgram, 'createSocket', (options) => {
-    const socket = open(options);
-    const bind = socket.bind.bind(socket);
-    socket.bind = (port, address, ready) => {
-      bindings.push([port, address]);
-      return bind(0, '127.0.0.1', ready);
-    };
-    socket.send = (data, port, address, done) => {
-      replies.push({ data: JSON.parse(data), port, address });
-      done();
-    };
-    sockets.push(socket);
-    return socket;
-  });
-  const server = await libraryServer(t, async () => {}, { name: 'Den' });
-  assert.equal(sockets.length, 0);
-  for (binding of ['::1', '203.0.113.42', '10.0.0.9']) await server.restart();
-  assert.equal(sockets.length, 0);
-  binding = '0.0.0.0';
-  await server.restart({ discovery: false });
-  assert.equal(sockets.length, 0);
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
-  await server.restart();
-  const info = await (await server.resource('/api/server/info')).json();
-  assert.deepEqual(bindings, [[8733, '0.0.0.0']]);
-  const probe = (address, data = 'TruongFlix/1 discover') =>
-    sockets.at(-1).emit('message', Buffer.from(data), { address, port: 23546 });
-  for (const ip of ['127.0.0.1', '192.168.5.0', '192.168.5.255', '192.168.9.5', '10.9.2.2', '203.0.113.43', '::1'])
-    probe(ip);
-  for (const text of ['TruongFlix/1 discover\n', 'TruongFlix/2 discover', '', 'TruongFlix/1 discover\0'])
-    probe('192.168.5.2', text);
-  assert.equal(replies.length, 0);
-  for (const address of ['192.168.5.2', '10.8.66.44', '172.18.1.18']) {
-    probe(address);
-    assert.deepEqual(replies.at(-1), { data: info, port: 23546, address });
-  }
-  for (let i = 0; i < 10; i++) probe('192.168.5.2');
-  assert.equal(replies.length, 5);
-  for (let i = 10; i <= 99; i++) probe('192.168.5.' + i);
-  assert.equal(replies.length, 64);
-  now += 5001;
-  probe('192.168.5.2');
-  assert.equal(replies.length, 65);
-  interfaces.home = [entry('192.168.6.1')];
-  now += 31000;
-  probe('192.168.5.2');
-  probe('192.168.6.2');
-  assert.equal(replies.length, 66);
-  assert.equal(replies.at(-1).address, '192.168.6.2');
-  binding = '10.8.1.3';
-  await server.restart();
-  assert.throws(() => sockets[0].address(), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' });
-  probe('192.168.6.2');
-  probe('172.18.1.3');
-  probe('10.8.3.17');
-  assert.equal(replies.length, 67);
-  assert.equal(replies.at(-1).address, '10.8.3.17');
-  await server.restart({ discovery: false });
-  assert.throws(() => sockets[1].address(), { code: 'ERR_SOCKET_DGRAM_NOT_RUNNING' });
-
-  // A headless host may start before its network is available. Joining
-  // Wi-Fi should make it discoverable without restarting the server.
-  binding = '0.0.0.0';
-  connected = false;
-  await server.restart();
-  assert.equal(sockets.length, 3);
-  probe('192.168.6.2');
-  assert.equal(replies.length, 67);
-  connected = true;
-  now += 3000;
-  probe('10.9.1.3');
-  probe('192.168.6.2');
-  assert.equal(replies.length, 68);
-  assert.equal(replies.at(-1).address, '192.168.6.2');
-});
-
+// Datagram and interface tests run against the native listener in src/discovery.rs.
 function pairingClient(server) {
   return async (operation, body = {}, status = 200) => {
     const response = await server.resource('/api/pair/' + operation, {
@@ -447,16 +346,16 @@ test('TV pairing requires an unlocked administrator and issues one ordinary, rev
 });
 
 test('TV pairing clears expired, cancelled and revoked approvals before issuing a token', async (t) => {
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
   const server = await libraryServer(t, async () => {}, { profiles: [{ name: 'Owner', pin: '8384' }] });
   const pair = pairingClient(server);
   const holder = await server.login();
   const { key } = await holder.request('unlock', { profile: 1, pin: '8384', manage: true });
   const admin = holder.as(1, key);
+  let now = Date.now();
+  await server.setClock(now);
   const expired = await pair('start');
   await admin.post('pair/approve', { code: expired.code });
-  now += 120000;
+  await server.setClock(now + 120000);
   await pair('status', { secret: expired.secret }, 410);
   await admin.post('pair/inspect', { code: expired.code }, 410);
   const cancelled = await pair('start');
@@ -473,13 +372,13 @@ test('TV pairing clears expired, cancelled and revoked approvals before issuing 
 });
 
 test('TV pairing limits starts and approval guesses, and honors the access-code lockout', async (t) => {
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
   const server = await libraryServer(t, async () => {});
   const pair = pairingClient(server);
   const holder = await server.login();
   const admin = holder.as(1);
   const wrong = { code: '043743' }; // Never offered as a pairing code.
+  let now = Date.now();
+  await server.setClock(now);
   const pending = await Promise.all(Array.from({ length: 6 }, () => pair('start')));
   assert.equal(new Set(pending.map((r) => r.code)).size, 6);
   await pair('start', {}, 429);
@@ -487,11 +386,13 @@ test('TV pairing limits starts and approval guesses, and honors the access-code 
   for (let i = 0; i < 12; i++) await admin.post('pair/inspect', wrong, 410);
   await admin.post('pair/approve', { code }, 429);
   now += 60001;
+  await server.setClock(now);
   for (let i = 0; i < 8; i++) await holder.request('login', { code: '111111' }, 401);
   await pair('start', {}, 429);
   await pair('status', { secret }, 429);
   await admin.post('pair/approve', { code }, 429);
   now += 60001;
+  await server.setClock(now);
   await pair('status', { secret }, 410);
   const fresh = await pair('start');
   await admin.post('pair/approve', { code: fresh.code });
@@ -904,6 +805,7 @@ test('Remux preserves video, selects the right audio and seeks on the original k
       let fallback;
       try {
         process.env.PATH = bin;
+        await server.restart();
         fallback = await start({ start: 12.5 });
       } finally {
         process.env.PATH = path;
@@ -1132,6 +1034,19 @@ test(
     await owner.post('progress', { ...saved, at: Date.now() - 60000, time: 6, duration: 38 });
     await owner.post('offline/start', { ...saved, sourceVersion: 'old' }, 409);
     assert.equal((await owner.get('title', { item })).play.resume, 24);
+    const delayed = { ...saved, at: Date.now() - 60000, time: 19, duration: 38 };
+    await owner.post('shelves/change', { change: { action: 'reset', key: item } });
+    await owner.post('progress', delayed);
+    assert.equal((await owner.get('title', { item })).play.resume, 0);
+    await owner.post('watched', { ...target, watched: true });
+    await owner.post('shelves/change', { change: { action: 'reset', key: item } });
+    assert.equal((await owner.get('title', { item })).item.watched, true);
+    await owner.post('watched', { ...target, watched: false });
+    await owner.post('progress', delayed);
+    const cleared = await owner.get('title', { item });
+    assert.equal(cleared.item.watched, false);
+    assert.equal(cleared.play.resume, 0);
+    assert.equal(cleared.item.lastWatchedAt, null);
     await guest.post('shelves/files', { item, height: 480 }, 403);
     const extra = (await owner.post('shelves/files', { item, height: 480 }))[0];
     assert.equal(extra.extra, true);
@@ -1281,7 +1196,7 @@ test('Music reports finish only the current device’s play, even after a restar
 
   await phone.post('music/played', { id });
   const later = Date.now() + 6 * 3600000;
-  t.mock.method(Date, 'now', () => later);
+  await server.setClock(later);
   await phone.post('music/listened', { id, seconds: 25 });
   assert.equal(await seconds(), 260);
 });
@@ -1978,7 +1893,7 @@ test('Daily broadcasts use the host season and episode numbers and a new air dat
 test(
   'The packaged audio worker finds the same opening after different recaps and reuses it on restart',
   {
-    skip: !ffmpegAvailable || !existsSync(new URL('./audio.wasm', import.meta.url)),
+    skip: !ffmpegAvailable,
   },
   async (t) => {
     const rate = 22050;

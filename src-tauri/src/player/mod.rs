@@ -343,6 +343,30 @@ fn read_string(p: &mpv::EventProperty) -> Option<String> {
     (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
 }
 
+/// Load the selected subtitle before optional server files. A broken optional
+/// file should never interrupt playback. A missing selected server subtitle
+/// should open the compatibility player instead of silently playing without it.
+fn attach_subtitles(
+    selected: Option<&str>,
+    tracks: &[String],
+    mut add: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(sub) = selected {
+        if let Err(error) = add(sub, "select") {
+            if tracks.iter().any(|track| track == sub) {
+                return Err("The selected server subtitle could not be opened.".into());
+            }
+            eprintln!("[player] {error}");
+        }
+    }
+    for track in tracks {
+        if selected != Some(track.as_str()) {
+            let _ = add(track, "auto");
+        }
+    }
+    Ok(())
+}
+
 /// Event loop for one mpv core. Emits throttled `player-state`, `player-tracks`, `player-error`
 /// and finally `player-closed` once the core has shut down.
 fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
@@ -393,15 +417,11 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 state.loaded = true;
                 state.eof = false;
                 let (pending, path) = SESSION.lock().unwrap().as_mut().map(|s| (s.pending_subtitle.take(), s.expected_path.clone())).unwrap_or_default();
-                for track in crate::server_client::native::tracks(&path) {
-                    if pending.as_ref() != Some(&track) {
-                        let _ = api.command(h, &["sub-add", &track, "auto"]);
-                    }
-                }
-                if let Some(sub) = pending {
-                    if let Err(e) = api.command(h, &["sub-add", &sub, "select"]) {
-                        eprintln!("[player] {e}");
-                    }
+                let tracks = crate::server_client::native::tracks(&path);
+                if let Err(message) = attach_subtitles(pending.as_deref(), &tracks, |path, mode| {
+                    api.command(h, &["sub-add", path, mode])
+                }) {
+                    let _ = app.emit("player-error", ErrorPayload { message, load_id: state.load_id.clone() });
                 }
                 dirty = true;
             }
@@ -913,6 +933,22 @@ pub async fn player_close(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_failed_selected_server_track_requests_compatibility() {
+        let tracks = ["optional.srt".to_owned(), "chosen.ass".to_owned()];
+        let mut calls = Vec::new();
+        attach_subtitles(Some(&tracks[1]), &tracks, |path, mode| {
+            calls.push(format!("{path} {mode}"));
+            if mode == "auto" { Err("Missing".into()) } else { Ok(()) }
+        }).unwrap();
+        assert_eq!(calls, ["chosen.ass select", "optional.srt auto"]);
+        let failed = |_: &str, _: &str| Err("private path".into());
+        let error = attach_subtitles(Some(&tracks[1]), &tracks, failed).unwrap_err();
+        assert!(!error.contains("private"));
+        assert!(attach_subtitles(Some("local.srt"), &[], failed).is_ok());
+        assert!(attach_subtitles(None, &tracks, failed).is_ok());
+    }
 
     #[test]
     fn only_ui_commands_and_properties_reach_mpv() {

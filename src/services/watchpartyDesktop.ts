@@ -4,15 +4,15 @@ import { allowedForMaturity, episodeTarget } from '../store/selectors';
 import type { BuiltinPlayerState, PlayTarget } from '../types/media';
 import type { TogetherRoomSummary, TogetherState, TogetherTitle } from '../remote/together';
 import { TogetherClient, type TogetherPlayer } from '../remote/togetherClient';
-import { parties, type MemberInfo } from './watchparty';
+import { localMedia } from './libraryHost';
 import { currentPlaybackIntent, playBuiltin, playerCommand, playerSet } from './player';
 
-/**
- * The desktop's built-in player as a watch-party participant. It talks to the rooms in-process
- * (the rooms live in this app) and follows them like any browser does.
- */
-
-export const DESKTOP_MEMBER = 'desktop';
+/** mpv participates in the same server rooms as browser and TV players. */
+const party = localMedia(() => {
+  const { activeProfile, profileGate } = useLibraryStore.getState();
+  if (!activeProfile || profileGate) throw Error('Pick a profile first');
+  return activeProfile.id;
+});
 
 interface DesktopParty {
   state: TogetherState | null;
@@ -22,12 +22,6 @@ interface DesktopParty {
 }
 
 export const useDesktopParty = create<DesktopParty>(() => ({ state: null, rooms: null, busy: false, error: '' }));
-
-function member(): MemberInfo {
-  const profile = useLibraryStore.getState().activeProfile;
-  if (!profile) throw new Error('Pick a profile first');
-  return { id: DESKTOP_MEMBER, name: profile.name, device: 'PC app', kind: 'desktop', profile: { id: profile.id, maturity: profile.maturity } };
-}
 
 function currentTitle(): TogetherTitle | null {
   const t = useLibraryStore.getState().playerSession?.target;
@@ -87,11 +81,7 @@ const player: TogetherPlayer = {
 };
 
 const client = new TogetherClient(
-  {
-    poll: async (code, report) => parties.poll(DESKTOP_MEMBER, code, report),
-    act: (code, action, value, since) => parties.act(DESKTOP_MEMBER, code, action, value, since),
-    leave: async () => parties.leave(DESKTOP_MEMBER),
-  },
+  party.together,
   player,
   {
     onState: (state) => useDesktopParty.setState({ state }),
@@ -150,7 +140,7 @@ async function begin(fn: () => Promise<TogetherState>) {
     const current = useLibraryStore.getState();
     if (profile?.id !== current.activeProfile?.id || profile?.maturity !== current.activeProfile?.maturity
       || currentPlaybackIntent() !== intent || current.playerSession?.loadId !== loadId) {
-      parties.leave(DESKTOP_MEMBER, state.code, state.membership);
+      await party.together.leave(state.code, state.membership).catch(() => {});
       return;
     }
     watch();
@@ -168,12 +158,12 @@ export function createParty() {
     const title = currentTitle();
     if (!title) throw new Error('Play a movie or episode first');
     const s = useLibraryStore.getState().playerState;
-    return parties.create(member(), title, { position: position(), playing: !!s && !s.paused, rate: s?.speed ?? 1 });
+    return party.createRoom(title, position(), !!s && !s.paused, s?.speed ?? 1);
   });
 }
 
 export function joinParty(code: string) {
-  return begin(() => parties.join(code, member()));
+  return begin(() => party.joinRoom(code));
 }
 
 export async function leaveParty() {
@@ -188,8 +178,9 @@ export function setPartyWait(on: boolean) {
 export async function refreshParties() {
   useDesktopParty.setState({ rooms: null });
   try {
-    const p = member();
-    useDesktopParty.setState({ rooms: await parties.list(p.profile) });
+    const profile = useLibraryStore.getState().activeProfile;
+    const rooms = await party.rooms();
+    if (useLibraryStore.getState().activeProfile === profile) useDesktopParty.setState({ rooms });
   } catch (e) {
     useDesktopParty.setState({ rooms: [], error: e instanceof Error ? e.message : String(e) });
   }

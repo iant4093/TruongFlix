@@ -1,4 +1,8 @@
+import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useProfileChoices } from '../src/lib/profileStore';
+import CatalogPage, { useCatalogAlbums } from '../src/components/browse/music/CatalogPage';
+import { AlbumView } from '../src/components/browse/music/AlbumView';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MusicCatalogClient, type CatalogClient } from '../src/components/browse/music/CatalogClient';
 import { MusicStream } from '../src/components/browse/music/MusicStream';
@@ -156,4 +160,52 @@ it('keeps chart positions, track links and album state when a top artist is hidd
   expect(screen.queryByText('Record 2')).toBeNull();
   expect(screen.getByText('Record 3').closest('button')?.textContent).toContain('3Record 3');
   expect(screen.getAllByText('Record 4')).toHaveLength(1);
+});
+
+function SavedReleases({ profile, browser }: { profile: number; browser: boolean }) {
+  const [selected, select] = useState<CatalogAlbum>();
+  const { owned, activeMusic, saved, toggleAlbum } = useCatalogAlbums(profile, [], () => { throw Error('Save failed'); });
+  return <>
+    <CatalogPage browser={browser} page="saved" query="" saved={saved} onChart={vi.fn()} SongRow={() => null}
+      onAlbum={select} onArtist={vi.fn()} onMore={vi.fn()} owned={owned} activeMusic={activeMusic}
+      blocked={new Set()} tileState={() => ({ owned: false })} />
+    {selected && <AlbumView album={selected} onClose={() => select(undefined)} onArtist={vi.fn()}
+      saved={saved.some(a => a.id === selected.id)} onSave={toggleAlbum} actions={() => null} tracks={() => null} />}
+  </>;
+}
+
+it.each([false, true])('preserves legacy saved albums and only edits the current viewer’s list (browser %s)', async browser => {
+  const key = (id: number) => 'music:saved-albums:' + id;
+  const edit = vi.fn();
+  const client = { albumDetail: async (id: string) => ({ ...album(id), tracks: [] }) } as CatalogClient;
+  const page = (profile: number) => <MusicCatalogClient.Provider value={client}>
+    <SavedReleases profile={profile} browser={browser} />
+  </MusicCatalogClient.Provider>;
+  localStorage.setItem(key(31), JSON.stringify([null, {}, album('811')]));
+  localStorage.setItem(key(32), JSON.stringify([album('812')]));
+  try {
+    const view = render(page(31));
+    expect(screen.getByText('Record 811')).toBeTruthy();
+    act(() => useProfileChoices.setState({ owner: 31, choices: { albums: [album('813')] }, edit }));
+    expect(screen.getByText('Record 813')).toBeTruthy();
+    expect(screen.queryByText('Record 811')).toBeNull();
+    view.rerender(page(32));
+    expect(screen.queryByText('Record 813')).toBeNull();
+    fireEvent.click(screen.getByText('Record 812'));
+    const toggle = await screen.findByRole('button', { name: 'Saved' });
+    fireEvent.click(toggle);
+    expect(edit).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem(key(32))!)).toEqual([album('812')]);
+    act(() => useProfileChoices.setState({ owner: 32, choices: {} }));
+    fireEvent.click(toggle);
+    expect(edit).toHaveBeenCalledExactlyOnceWith({ albums: [] });
+    expect(localStorage.getItem(key(32))).toBe('[]');
+    expect(screen.getByRole('button', { name: 'Save album' })).toBeTruthy();
+    expect(localStorage.getItem(key(31))).toContain('Record 811');
+  } finally {
+    cleanup();
+    useProfileChoices.setState({ owner: undefined, choices: {}, edit: undefined });
+    localStorage.removeItem(key(31));
+    localStorage.removeItem(key(32));
+  }
 });

@@ -1,12 +1,23 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import { useVideoSleep } from '../src/remote/useVideoSleep';
-import { visibleActivity, summary } from '../src/services/activity';
-import { historyPage } from '../src/lib/activity';
-import HistoryView from '../src/components/common/HistoryView';
+import { localMedia } from '../src/services/libraryHost';
+import { useLibraryStore } from '../src/store/useLibraryStore';
+import HistoryModal from '../src/components/modals/HistoryModal';
+import { invalidateDiscovery } from '../src/hooks/useDiscovery';
+import { desktopHost, type TestDesktop } from './desktopHost';
 import type { Profile, WatchLogRow, MediaItem } from '../src/types/media';
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), convertFileSrc: (s: string) => s }));
+vi.mock('../src/hooks/useDiscovery', () => ({ invalidateDiscovery: vi.fn() }));
+let host: TestDesktop;
 const profile = { id: 2, name: 'Dad', maturity: 'all', role: 'user', color: 'red' } as Profile;
+const viewer = localMedia(() => profile.id);
+const movie = (id: number, title: string, folder = '/family') => ({
+  id, title, tmdb_id: title === 'Moon' ? 7 : id, file_path: folder + '/' + id + '.mp4',
+  file_mtime: 1, raw_filename: title + '.mp4', resolution: id === 9 ? '4K' : 'HD',
+});
 const row = {
   profile_id: 2,
   day: '2026-01-04',
@@ -17,49 +28,83 @@ const row = {
   poster: '/media/movie.jpg',
 } as WatchLogRow;
 
+beforeAll(async () => {
+  host = await desktopHost();
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
+});
+beforeEach(() => {
+  host.setProfiles([profile]);
+  host.db.raw.exec('DELETE FROM watch_log');
+  useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+});
+afterAll(() => host.close());
+function log(entries: WatchLogRow[]) {
+  const insert=host.db.raw.prepare('INSERT INTO watch_log(profile_id,media_type,media_id,day,seconds,title,poster) VALUES(?,?,?,?,?,?,?)');
+  for (const entry of entries)
+    insert.run(entry.profile_id, entry.media_type, entry.media_id, entry.day, entry.seconds, entry.title, entry.poster);
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-it('scopes history and Wrapped to the viewer and allowed versions and hides paths', () => {
-  const log = [row, { ...row, profile_id: 3 }, { ...row, media_id: 2, title: 'Private' }];
-  const titles = [{ key: 'movie-9', kind: 'movie', versions: [{ id: 1 }] } as MediaItem];
-  const filtered = visibleActivity({ ...profile, video_access: '[]' }, log, titles, new Set());
-  expect(filtered).toHaveLength(1);
-  expect(filtered[0]).toMatchObject({ poster: null, key: 'movie-9' });
-  expect(historyPage(filtered, 'MOON').total).toBe(200);
-  expect(historyPage(filtered, 'Private').count).toBe(0);
-  expect(summary(2026, filtered, []).stats.seconds).toBe(200);
-  expect(visibleActivity(profile, log, [], new Set())).toHaveLength(2);
+it('scopes history and Wrapped to the viewer and allowed versions and hides paths', async () => {
+  host.setProfiles([{ ...profile, video_access: '["/family"]' }]);
+  host.videos([movie(1,'Moon'),movie(9,'Moon'),movie(2,'Private','/private')],[],[],profile.id);
+  log([row, { ...row, profile_id: 3 }, { ...row, media_id: 2, title: 'Private' }]);
+  const read=(q: string) => viewer.history.read(q,0,100,new AbortController().signal);
+  const filtered=await read('MOON');
+  expect(filtered.rows).toHaveLength(1);
+  expect(filtered.rows[0]).toMatchObject({ key: 'movie-9', available: true });
+  expect(filtered.rows[0]).not.toHaveProperty('poster');
+  expect(filtered.total).toBe(200);
+  expect((await read('Private')).count).toBe(0);
+  const result=await viewer.wrapped(2026);
+  expect(result.stats.seconds).toBe(200);
+  expect(result.musicStats).toBeNull();
+  expect(result.gameStats).toBeNull();
+  host.setProfiles([profile]);
+  host.videos([],[],[],profile.id);
+  const removed=await read('');
+  expect(removed.count).toBe(2);
+  expect(removed.rows.every((item) => !item.available)).toBe(true);
+  expect((await viewer.wrapped(2026)).stats.seconds).toBe(400);
 });
 
 it('opens, pages, searches, hides and closes the shared activity overlay', async () => {
-  const opened = vi.fn(),
-    close = vi.fn(),
-    remove = vi.fn();
-  const entries = [
-    ...Array.from({ length: 100 }, (_, i) => ({ ...row, media_id: i })),
+  const opened = vi.fn(), close = vi.fn();
+  host.videos([movie(101,'Mars')],[],[],profile.id);
+  log([
+    ...Array.from({ length: 100 }, (_, i) => ({ ...row, media_id: i+1 })),
     { ...row, media_id: 101, title: 'Mars' },
-  ];
-  render(
-    <HistoryView
-      profile={profile}
-      source={{ read: async (q, offset) => historyPage(entries, q, offset), remove }}
-      open={opened}
-      close={close}
-    />
-  );
+  ]);
+  useLibraryStore.setState({ activeProfile: profile, items: [{ key:'movie-101' } as MediaItem], openDetail: opened, setOverlay: close });
+  render(<HistoryModal />);
   fireEvent.click(await screen.findByText('Show more'));
   fireEvent.click(await screen.findByText('Mars'));
-  expect(opened).toHaveBeenCalledWith(expect.objectContaining({ media_id: 101 }));
+  expect(opened).toHaveBeenCalledWith('movie-101');
+  close.mockClear();
   fireEvent.change(screen.getByLabelText('Search your history'), { target: { value: 'mars' } });
   fireEvent.click(await screen.findByLabelText('Hide Mars from viewing history'));
-  expect(remove).toHaveBeenCalledTimes(1);
   await screen.findByText('No matches.');
+  expect(invalidateDiscovery).toHaveBeenCalledWith(profile);
+  expect(host.db.raw.prepare('SELECT * FROM watch_log WHERE media_id=101 AND hidden=0').get()).toBeUndefined();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('hides today without changing daily limits, past progress or another profile', async () => {
+  const now = new Date();
+  const day = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
+  const entry = { ...row, day };
+  host.videos([{ ...movie(1,'Moon'), progress_seconds: 80 }],[],[],profile.id);
+  log([entry, { ...entry, profile_id: 3 }]);
+  await viewer.history.remove(entry);
+  const rows = host.db.raw.prepare('SELECT seconds,hidden,excluded_seconds FROM watch_log ORDER BY profile_id').all();
+  expect(rows).toEqual([{ seconds: 200, hidden: 1, excluded_seconds: 200 }, { seconds: 200, hidden: 0, excluded_seconds: 0 }]);
+  expect(host.db.raw.prepare('SELECT progress_seconds FROM profile_state WHERE profile_id=2 AND media_id=1').get()?.progress_seconds).toBe(80);
 });
 
 it('fades for the final ten seconds across a title change, pauses and restores the device volume', () => {

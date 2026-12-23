@@ -1,4 +1,8 @@
 import type { PlayerState, PlayerCommand } from './players';
+import { PLAYER_LIFETIME, SEEK_TOLERANCE } from './serverTypes';
+
+// Leave room for a poll on either side of the receiver's work.
+export const RECEIVER_TIMEOUT = PLAYER_LIFETIME - 5000;
 
 const ENABLED = 'tf-player-control';
 const NAME = 'tf-player-name';
@@ -13,9 +17,10 @@ export function saveReceiver(name: string, receive: boolean) {
 }
 
 /** Require the player to confirm a command. Sending a play request alone never stops the source. */
-export function tookEffect(command: PlayerCommand, state?: PlayerState) {
+export function tookEffect(command: PlayerCommand, state?: PlayerState, ready = true) {
   if (command.action === 'stop') return !state;
   if (!state || state.id !== command.mediaId || state.type !== command.type) return false;
+  if (command.action !== 'pause' && !ready) return false;
   switch (command.action) {
     case 'play':
     case 'resume':
@@ -23,6 +28,6 @@ export function tookEffect(command: PlayerCommand, state?: PlayerState) {
     case 'pause':
       return state.paused;
     case 'seek':
-      return Math.abs(state.time - (command.position ?? 0)) < 3;
+      return Math.abs(state.time - (command.position ?? 0)) < SEEK_TOLERANCE;
   }
 }

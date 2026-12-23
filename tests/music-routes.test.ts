@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { desktopHost, type TestApp, type TestDesktop } from './desktopHost';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memoryDb } from './sqlite';
 
 let conn = memoryDb();
@@ -31,7 +32,9 @@ vi.mock('../src/services/cast', () => ({ castControl: vi.fn(), castSeek: vi.fn()
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false }) }));
 vi.mock('../src/services/subtitles', () => ({ languageName: (s: string) => s }));
 
-let remote: typeof import('../src/services/remoteapi');
+let remote: TestApp;
+let host: TestDesktop;
+afterEach(async () => { await host?.close(); });
 let mdb: typeof import('../src/services/musicdb');
 let streaming: typeof import('../src/services/streaming');
 let core: typeof import('@tauri-apps/api/core');
@@ -58,7 +61,8 @@ beforeEach(async () => {
   const { useLibraryStore } = await import('../src/store/useLibraryStore');
   useLibraryStore.setState({ profiles: [adult, other, locked] as never, torrents: [] });
   useLibraryStore.setState((s) => ({ settings: { ...s.settings, music_lyrics_online: true } }));
-  remote = await import('../src/services/remoteapi');
+  host = await desktopHost();
+  remote = await host.connect();
   await mdb.upsertMusicFiles([
     { ...base, file_path: '/m/a.mp3', title: 'Plain MP3', artist: 'Luma', album: 'Neon', codec: 'mp3', lyrics: '[00:01.00]Hi' },
     { ...base, file_path: '/m/b.m4a', title: 'Lossless', artist: 'Luma', album: 'Neon', codec: 'alac', lyrics: null },

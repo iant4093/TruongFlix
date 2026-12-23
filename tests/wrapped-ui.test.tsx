@@ -1,19 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import type { Profile, WatchLogRow } from '../src/types/media';
-import type { MusicPlayRow } from '../src/services/musicdb';
-import type { PlaySession } from '../src/games/library';
-import { listWatchLog } from '../src/services/db';
-import { listMusicPlays } from '../src/services/musicdb';
-import { listPlaySessions } from '../src/games/library';
+import { MUSIC_SCHEMA, type MusicPlayRow } from '../src/services/musicdb';
+import { migrateGamesDb, type PlaySession } from '../src/games/library';
+import { localMedia } from '../src/services/libraryHost';
+import { desktopHost, type TestDesktop } from './desktopHost';
 import { useLibraryStore } from '../src/store/useLibraryStore';
-import { computeWrapped } from '../src/services/wrapped';
 import WrappedModal from '../src/components/modals/WrappedModal';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => { throw new Error('no backend'); }), convertFileSrc: (p: string) => p }));
-vi.mock('../src/services/db');
-vi.mock('../src/services/musicdb', () => ({ listMusicPlays: vi.fn() }));
-vi.mock('../src/games/library', () => ({ listPlaySessions: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), convertFileSrc: (p: string) => p }));
+let host: TestDesktop;
+const viewer = localMedia(() => 1);
+beforeAll(async () => {
+  host = await desktopHost();
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
+  for (const sql of MUSIC_SCHEMA) await host.db.execute(sql);
+  await host.db.execute('ALTER TABLE music_plays ADD COLUMN seconds REAL');
+  await migrateGamesDb(host.db);
+});
+afterAll(() => host.close());
 
 const Y = new Date().getFullYear();
 const day = (m: number, d: number) => `${Y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -33,10 +39,25 @@ const session = (slug: string, m: number, d: number, seconds: number, profileId:
 });
 
 function setup({ log = [], plays = [], sessions = [], maturity = 'all' }: { log?: WatchLogRow[]; plays?: MusicPlayRow[]; sessions?: PlaySession[]; maturity?: Profile['maturity'] }) {
-  vi.mocked(listWatchLog).mockResolvedValue(log);
-  vi.mocked(listMusicPlays).mockResolvedValue(plays);
-  vi.mocked(listPlaySessions).mockResolvedValue(sessions);
-  useLibraryStore.setState({ activeProfile: { id: 1, name: 'Ian', color: '#E50914', maturity } as Profile });
+  const profile = { id: 1, name: 'Ian', color: '#E50914', maturity } as Profile;
+  host.setProfiles([profile]);
+  const db = host.db.raw;
+  db.exec('DELETE FROM watch_log; DELETE FROM games_play_sessions; DELETE FROM music_plays; DELETE FROM music_tracks; DELETE FROM music_albums; DELETE FROM music_artists');
+  const video = db.prepare(`INSERT INTO watch_log(profile_id,media_type,media_id,day,seconds,title,series_id,series_title,
+    genres,season_number,episode_number,poster,recommendation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  for (const r of log) video.run(r.profile_id, r.media_type, r.media_id, r.day, r.seconds, r.title, r.series_id, r.series_title,
+    r.genres, r.season_number, r.episode_number, r.poster, JSON.stringify({ tmdbId: r.tmdb_id, year: r.release_year }));
+  for (const p of plays) {
+    db.prepare('INSERT OR IGNORE INTO music_artists(id,name,name_key) VALUES(?,?,?)').run(p.artistId, p.artist, p.artist.toLowerCase());
+    db.prepare('INSERT OR IGNORE INTO music_albums(id,title,title_key,artist_id,created_at) VALUES(?,?,?,?,0)')
+      .run(p.albumId,p.album,p.album.toLowerCase(),p.artistId);
+    db.prepare(`INSERT OR IGNORE INTO music_tracks(id,file_path,file_mtime,title,artist_id,album_id,genre,duration,art,created_at)
+      VALUES(?,?,0,?,?,?,?,?,?,0)`).run(p.trackId,p.title,p.title,p.artistId,p.albumId,p.genre,p.duration,p.art);
+    db.prepare('INSERT INTO music_plays(profile_id,track_id,played_at,seconds) VALUES(1,?,?,?)').run(p.trackId,p.playedAt,p.seconds);
+  }
+  for (const g of sessions) db.prepare(`INSERT INTO games_play_sessions(slug,title,cover,started_at,seconds,estimated,profile_id)
+    VALUES(?,?,?,?,?,?,?)`).run(g.slug,g.title,g.cover,g.startedAt,g.seconds,Number(g.estimated),g.profileId??null);
+  useLibraryStore.setState({ activeProfile: profile });
   render(<WrappedModal />);
 }
 
@@ -48,6 +69,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Wrapped sections', () => {
+  it('loads the chosen year from the native host and can return to a quiet current year', async () => {
+    setup({ log: [episode(`${Y - 1}-03-14`)] });
+    await screen.findByText(`Nothing to wrap up for ${Y} yet.`);
+    const choose = async (year: number) => {
+      fireEvent.click(screen.getByRole('button', { name: 'Year' }));
+      fireEvent.click(await screen.findByRole('option', { name: String(year) }));
+    };
+    await choose(Y - 1);
+    await screen.findByText(new RegExp(`In ${Y - 1} you watched`));
+    await choose(Y);
+    await screen.findByText(`Nothing to wrap up for ${Y} yet.`);
+  });
+
   it('shows the empty card, and no sections, with nothing watched, played or listened to', async () => {
     setup({});
     expect(await screen.findByText(`Nothing to wrap up for ${Y} yet.`)).toBeTruthy();
@@ -103,20 +137,21 @@ describe('Wrapped sections', () => {
     setup({ plays: [play('Glass Tides', 3, 1)], sessions: [session('a', 4, 1, 3600)], maturity: 'kids' });
     await screen.findByRole('heading', { level: 2, name: 'Music' });
     expect(heading('Games')).toBeNull();
-    expect(listPlaySessions).not.toHaveBeenCalled();
+    expect((await viewer.wrapped(Y)).gameStats).toBeNull();
     cleanup();
 
     setup({ log: [episode(day(2, 1))], sessions: [session('a', 4, 1, 3600, 2)] });
     await screen.findByText(new RegExp(`In ${Y} you watched`));
-    await waitFor(() => expect(listPlaySessions).toHaveBeenCalled());
+    expect((await viewer.wrapped(Y)).gameStats).toBeNull();
     expect(heading('Games')).toBeNull();
     expect(heading('Movies & TV')).toBeNull();
   });
 
   it('marks games time from before sessions noted who played', async () => {
-    setup({ sessions: [session('a', 4, 1, 3600, null)] });
+    setup({ sessions: [{ ...session('a', 4, 1, 3600, null), cover: 'local-cover.jpg' }] });
     expect(await screen.findByRole('heading', { level: 2, name: 'Games' })).toBeTruthy();
     expect(screen.getByText('On this PC')).toBeTruthy();
+    expect((await viewer.wrapped(Y)).gameStats?.topGames[0].cover).toBe('local-cover.jpg');
   });
 });
 
@@ -128,23 +163,24 @@ it('combines reimports before ranking while keeping time and distinct episode an
     { ...base, media_id: 4, series_id: 13, tmdb_id: 71, episode_number: 2, seconds: 320, poster: 'cover' },
     { ...base, media_id: 5, series_id: 15, series_title: 'Another show', seconds: 600 },
   ];
-  const stats = computeWrapped(log, Y);
+  setup({ log });
+  const { stats } = await viewer.wrapped(Y);
   expect(stats).toMatchObject({ shows: 2, episodes: 3, seconds: 1320, binge: { episodes: 2 } });
   expect(stats.topShows[0]).toMatchObject({ title: 'Harbour Watch', seconds: 720, episodes: 2, poster: 'cover' });
-  setup({ log });
   expect((await screen.findByRole('list', { name: 'More top shows' })).textContent).toContain('Another show');
   expect(screen.getByText('1 episode · 10m')).toBeTruthy();
 });
 
-it('separates remakes, seasons and movie versions with distinct catalog identities', () => {
+it('separates remakes, seasons and movie versions with distinct catalog identities', async () => {
   const base = episode(day(3, 6));
-  const stats = computeWrapped([
+  setup({ log: [
     { ...base, tmdb_id: 1, release_year: 1992 },
-    { ...base, series_id: 8, tmdb_id: 2, release_year: 2024 },
-    { ...base, series_id: 9, season_number: 2, release_year: 2024 },
+    { ...base, media_id: 4, series_id: 8, tmdb_id: 2, release_year: 2024 },
+    { ...base, media_id: 5, series_id: 9, season_number: 2, release_year: 2024 },
     { ...base, media_type: 'movie', tmdb_id: 1 },
     { ...base, media_type: 'movie', tmdb_id: 1, media_id: 2 },
-  ], Y);
+  ]});
+  const { stats } = await viewer.wrapped(Y);
   expect(stats).toMatchObject({ shows: 2, episodes: 3, movies: 1 });
   expect(stats.topShows[0].episodes).toBe(2);
   expect(stats.topMovies[0].seconds).toBe(4800);

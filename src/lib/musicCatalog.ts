@@ -7,26 +7,8 @@
  * searches and caches answers.
  */
 
-export interface CatalogAlbum {
-  chartRank?: number;
-  selectedTrackId?: string;
-  /** iTunes collection id. */
-  id: string;
-  title: string;
-  artist: string;
-  /** iTunes artist id. */
-  artistId: string | null;
-  /** Cover URL (resized with `sizedCover`). */
-  cover: string | null;
-  year: number | null;
-  /** "Album" | "EP" | "Single" */
-  type: string | null;
-  /** YYYY-MM-DD, when known. */
-  released?: string | null;
-  explicit?: boolean;
-  /** Genre names, as the store gives them. */
-  genres?: string[];
-}
+import type { CatalogAlbum } from './serverTypes';
+export type { CatalogAlbum };
 
 export interface CatalogArtist {
   /** iTunes artist id. */

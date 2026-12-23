@@ -32,11 +32,11 @@ env:
 
 jobs:
   checks:
-    name: Type-check & frontend build
+    name: Shared server, desktop and web tests
     outputs:
       version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,13 +48,35 @@ jobs:
       - name: Version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0,2).join('.')")
-          echo "version=${base}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          # An intentional major or minor bump starts a new line at patch zero.
+          # CI retries, feature branches and test-only runs don't consume a version.
+          last=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$base." \
+            --jq '[.[].ref | split(".")[-1] | select(test("^[0-9]+$")) | tonumber] | max // -1')
+          echo "version=$base.$((last + 1))" >> "$GITHUB_OUTPUT"
 
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server -> target
       - run: npm ci
+      - name: Install FFmpeg for the media integration tests
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
       - run: npm test
-      - run: node --test server/server.test.mjs
+      - run: npm run test:server
+      - name: Verify the shared Rust and TypeScript API
+        run: |
+          npm run generate:api
+          git diff --exit-code -- src/lib/serverTypes.ts
       - name: Check TV focus in Chrome
         run: |
           node_modules/.bin/vite --host 127.0.0.1 --port 14588 &
@@ -91,8 +113,35 @@ jobs:
             echo "run_id=$run" >> "$GITHUB_OUTPUT"
           fi
 
-  companion:
+  server-linux:
     needs: [checks, find-build]
+    if: needs.find-build.outputs.run_id == ''
+    name: Build and exercise Linux server (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/package-server.sh build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-runtime-${{ matrix.arch }}
+          path: runtimes/linux-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  companion:
+    needs: [checks, find-build, server-linux]
     if: needs.find-build.outputs.run_id == ''
     name: Package standalone server and Roku channel
     runs-on: ubuntu-latest
@@ -106,7 +155,18 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/tests/package-lock.json
-      - name: Build and exercise the Linux image
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-runtime-*
+          merge-multiple: true
+          path: runtimes
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server -> target
+      - name: Assemble both Linux architectures and the Roku channel
         env:
           TV_VERSION: ${{ needs.checks.outputs.version }}
         run: |
@@ -114,36 +174,26 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
-          docker build -f server/Dockerfile -t truongflix:ci .
-          server=$(docker run -d -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media truongflix:ci)
-          trap 'docker logs "$server"; docker rm -fv "$server"' EXIT
-          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 http://127.0.0.1:18732/ -o "$RUNNER_TEMP/server.html"
-          grep -q data-standalone "$RUNNER_TEMP/server.html"
-          curl -fsS -H 'Content-Type: application/json' -d '{"code":"174216"}' http://127.0.0.1:18732/api/login | grep -q token
-          docker exec "$server" ffmpeg -version
-          mkdir -p packages standalone
-          docker cp "$server:/app/dist" standalone/
-          docker cp "$server:/app/server" standalone/
-          cp server/README.md standalone/
-          tar -czf packages/TruongFlix-Server.tar.gz -C standalone .
-          test -s standalone/server/audio.wasm
-          test -s standalone/server/audio-worker.mjs
-          cp server/server.test.mjs standalone/server/
-          node --no-experimental-strip-types --test standalone/server/server.test.mjs
+          scripts/package-server.sh bundle
+          mkdir standalone
+          tar -xzf packages/TruongFlix-Server.tar.gz -C standalone
           echo "$TV_VERSION" > packages/version-server.txt
           IFS=. read -r major minor patch <<< "$TV_VERSION"
           sed -i -e "s/^major_version=.*/major_version=$major/" -e "s/^minor_version=.*/minor_version=$minor/" \
             -e "s/^build_version=.*/build_version=$patch/" tv/roku/manifest
           (cd tv/roku && zip -q -r ../../packages/TruongFlix-Roku.zip manifest components source images)
           unzip -t packages/TruongFlix-Roku.zip
+      # Only the Roku tests need mock metadata providers. The release build
+      # excludes fixture hooks and is exercised by Chrome from the extracted archive.
+      - run: cargo build --manifest-path server/Cargo.toml --locked --features test-fixture
       - name: Check browser playback, TV controllers and the packaged Roku channel
         working-directory: tv/tests
         env:
           ROKU_PACKAGE: ../../packages/TruongFlix-Roku.zip
-          ROKU_SERVER: ../../standalone/server/server.mjs
+          TF_TEST_DIST: ${{ github.workspace }}/standalone/dist
         run: |
           npm ci --ignore-scripts
-          node --test server.test.mjs
+          TF_SERVER_EXE="$GITHUB_WORKSPACE/standalone/start.sh" node --test server.test.mjs
           npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -181,6 +231,14 @@ jobs:
       - name: Build the Vega OS package for physical Fire TV devices
         if: matrix.name == 'Vega'
         run: bash .github/scripts/build-vega.sh
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        if: matrix.name == 'Android-TV'
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.name == 'Android-TV'
+        with:
+          workspaces: server -> target
       - name: Install Android build and playback tools
         if: matrix.name == 'Android-TV'
         run: |
@@ -189,6 +247,7 @@ jobs:
           "$tools/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg acl
+          cargo build --locked --manifest-path server/Cargo.toml --bin truongflix-server
           npm ci
           npm run build
       - name: Sign Android TV, Google TV and Fire OS
@@ -462,6 +521,9 @@ jobs:
       - name: Pair the desktop client, play and seek a video, then return to the local library
         shell: bash
         run: |
+          cargo build --manifest-path server/Cargo.toml --target-dir src-tauri/target --locked --bin truongflix-server
+          export TF_SERVER_EXE="$GITHUB_WORKSPACE/src-tauri/target/debug/truongflix-server"
+          if [ "$RUNNER_OS" = "Windows" ]; then export TF_SERVER_EXE="$TF_SERVER_EXE.exe"; fi
           cargo build --manifest-path src-tauri/Cargo.toml --locked --example server_client_smoke --features source-browser-smoke
           if [ "$RUNNER_OS" = "Linux" ]; then
             export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 NO_AT_BRIDGE=1

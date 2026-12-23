@@ -1,20 +1,23 @@
 import { useLibraryStore } from '../store/useLibraryStore';
 import { ApiError, type Caller } from '../lib/apiError';
-import { createPlayers, type PlayerState, type PlayerSync, type PlayerCommand } from '../lib/players';
+import type { PlayerState, PlayerSync, PlayerCommand } from '../lib/players';
+import { invoke } from '@tauri-apps/api/core';
+import { localMedia } from './libraryHost';
 import type { Profile } from '../types/media';
-import { receiverSettings, tookEffect } from '../lib/receiver';
+import { RECEIVER_TIMEOUT, receiverSettings, tookEffect } from '../lib/receiver';
 import { useMusicPlayer } from '../music/player';
 import { command } from './remotecontrol';
-import { parties } from './watchparty';
+import { useDesktopParty } from './watchpartyDesktop';
 
-export const players = createPlayers();
-const local = 'desktop';
+export function disconnectPlayer(receiverOnly = false) {
+  return invoke<void>('disconnect_local_player', { receiverOnly }).catch(() => {});
+}
 let connected = false;
 let handling = false;
 
 export function setConnected(value: boolean) {
   connected = value;
-  if (value) players.drop(local);
+  if (value) void disconnectPlayer();
 }
 
 export function acceptsPlayback() {
@@ -22,7 +25,7 @@ export function acceptsPlayback() {
   return (
     !connected &&
     !profileGate &&
-    !parties.current('desktop') &&
+    !useDesktopParty.getState().state &&
     receiverSettings().receive &&
     playerSession?.target.type !== 'live' &&
     !playerSession?.target.serverVideo
@@ -73,22 +76,23 @@ function position(): PlayerState | undefined {
 type Start = (cmd: PlayerCommand) => Promise<unknown>;
 
 /** The host is in-process. Only refresh it when someone asks for a player, with no idle polling. */
-export function syncDesktop(caller: Caller, profile: Profile, start?: Start) {
+export async function syncDesktop(caller: Caller, profile: Profile, start?: Start) {
   const active = available();
   if (!active) {
-    players.disable(local);
-    return;
+    return disconnectPlayer(true);
   }
   if (active.id !== profile.id || handling) return;
   const name =
     receiverSettings().name || useLibraryStore.getState().settings.server_name || caller.pc || 'This computer';
+  const client = localMedia(() => profile.id);
   const sync = (state: PlayerState | undefined, ack?: string, failed?: boolean) =>
-    players.route(local, name, profile.id, '/players/sync', { receive: true, state, ack, failed }) as PlayerSync;
-  const cmd = sync(position()).command;
-  if (!cmd || !start) return;
+    client.post<PlayerSync>('/players/sync', { receive: true, name, state, ack, failed });
+  const cmd = (await sync(position())).command;
+  if (available()?.id !== profile.id) return disconnectPlayer(true);
+  if (!cmd || !start || handling) return;
   handling = true;
   const run = async () => {
-    const end = Date.now() + 16000;
+    const end = Date.now() + RECEIVER_TIMEOUT;
     if (cmd.action === 'play') await start(cmd);
     else
       await command(caller, profile, cmd.action === 'resume' ? 'play' : cmd.action, cmd.position, {
@@ -98,13 +102,9 @@ export function syncDesktop(caller: Caller, profile: Profile, start?: Start) {
     while (Date.now() < end && available()?.id === profile.id) {
       const state = position();
       const native = useLibraryStore.getState().playerSession && useLibraryStore.getState().playerState;
-      const ready =
-        cmd.action === 'stop' ||
-        cmd.action === 'pause' ||
-        !native ||
-        (native.rendered !== false && !native.buffering && !native.seeking);
-      if (ready && tookEffect(cmd, state)) {
-        sync(state, cmd.id);
+      const ready = !native || (native.rendered !== false && !native.buffering && !native.seeking);
+      if (tookEffect(cmd, state, ready)) {
+        await sync(state, cmd.id);
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 350));
@@ -113,20 +113,17 @@ export function syncDesktop(caller: Caller, profile: Profile, start?: Start) {
   };
   void run()
     .catch(() => {
-      if (available()?.id === profile.id) sync(position(), cmd.id, true);
-      else players.disable(local);
+      if (available()?.id === profile.id) return sync(position(), cmd.id, true).catch(() => {});
+      return disconnectPlayer(true);
     })
     .finally(() => {
       handling = false;
     });
 }
 
-export const localPlayers: import('../remote/PlayerPicker').ControlClient = async <T>(
-  path: string,
-  body: Record<string, unknown>,
-) => {
+export const localPlayers: import('../lib/mediaClient').ControlClient = async (path, body) => {
   const { activeProfile, profileGate, settings } = useLibraryStore.getState();
-  if (connected || !settings.remote_access || !activeProfile || profileGate || path === '/players/sync')
+  if (connected || !settings.remote_access || !activeProfile || profileGate)
     throw new ApiError(403, 'Open a profile and enable browser access to use playback devices.');
-  return players.route(local, 'This computer', activeProfile.id, path, body) as T;
+  return localMedia(() => activeProfile.id).control(path, body);
 };

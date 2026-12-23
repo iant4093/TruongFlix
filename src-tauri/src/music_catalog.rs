@@ -7,6 +7,7 @@
 
 use reqwest::{Client, Url};
 use serde_json::Value;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -110,10 +111,11 @@ fn write_cache(path: &PathBuf, body: &Value) {
         return;
     }
     let entry = serde_json::json!({ "at": now_ms(), "body": body });
-    // Written whole, then put in place, so a crash never leaves half an answer cached.
-    let partial = path.with_extension("part");
-    if std::fs::write(&partial, entry.to_string()).is_ok() && std::fs::rename(&partial, path).is_err() {
-        let _ = std::fs::remove_file(&partial);
+    // Local playlist matching and paired browsers can finish the same lookup
+    // concurrently. Publish only a complete response, with a unique staging file.
+    let Ok(mut partial) = tempfile::NamedTempFile::new_in(dir) else { return };
+    if partial.write_all(entry.to_string().as_bytes()).is_ok() {
+        let _ = partial.persist(path);
     }
 }
 
@@ -169,16 +171,32 @@ async fn fetch(url: &Url, service: Service, background: bool) -> Result<Value, S
 /// an expired one is used when the store can't be reached.
 #[tauri::command]
 pub async fn music_catalog(app: AppHandle, url: String, background: Option<bool>) -> Result<Value, String> {
-    let parsed = Url::parse(&url).map_err(|_| "Not a music catalogue address".to_string())?;
+    cached_request(app, &url, background.unwrap_or(false), None).await
+}
+
+async fn cached_request(app: AppHandle, url: &str, background: bool, budget: Option<Duration>) -> Result<Value, String> {
+    let parsed = Url::parse(url).map_err(|_| "Not a music catalogue address".to_string())?;
     let (service, ttl) = classify(&parsed)?;
     let path = cache_path(&app, parsed.as_str());
+    with_cache(path, ttl, budget, fetch(&parsed, service, background)).await
+}
+
+async fn with_cache(
+    path: Option<PathBuf>, ttl: Duration, budget: Option<Duration>,
+    request: impl std::future::Future<Output = Result<Value, String>>,
+) -> Result<Value, String> {
     let cached = path.as_ref().and_then(read_cache);
     if let Some((age, body)) = &cached {
         if *age < ttl {
             return Ok(body.clone());
         }
     }
-    match fetch(&parsed, service, background.unwrap_or(false)).await {
+    let answer = match budget {
+        Some(limit) => tokio::time::timeout(limit, request).await
+            .unwrap_or_else(|_| Err("The music catalogue timed out".into())),
+        None => request.await,
+    };
+    match answer {
         Ok(body) => {
             if let Some(path) = &path {
                 write_cache(path, &body);
@@ -187,6 +205,26 @@ pub async fn music_catalog(app: AppHandle, url: String, background: Option<bool>
         }
         Err(e) => cached.map(|(_, body)| body).ok_or(e),
     }
+}
+
+/// Called on blocking host worker threads, including the per-market chart workers.
+/// Use the same disk cache and provider pacing as the main desktop window.
+pub(crate) fn desktop_request(app: AppHandle, url: &str, seconds: u64) -> truongflix_server::Result {
+    use truongflix_server::Error;
+    let unavailable = || Error::new(503, "Could not reach the music catalog.");
+    let budget = Duration::from_secs(seconds);
+    if let Some((market, artist)) = url.strip_prefix("https://music.apple.com/")
+        .and_then(|path| path.split_once("/artist/"))
+    {
+        return tauri::async_runtime::block_on(async {
+            let request = music_artist_photo(app, artist.into(), market.into());
+            tokio::time::timeout(budget, request).await.map_err(|_| unavailable())?
+                .map(|value| value.map(Value::String).unwrap_or(Value::Null))
+                .map_err(|_| unavailable())
+        });
+    }
+    tauri::async_runtime::block_on(cached_request(app, url, false, Some(budget)))
+        .map_err(|_| unavailable())
 }
 
 /// The photo an Apple Music artist page shares (its `og:image`), when it's an artist photo.
@@ -291,6 +329,24 @@ mod tests {
         let chart = class("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json").unwrap().1;
         let lookup = class("https://itunes.apple.com/lookup?id=1").unwrap().1;
         assert!(chart < lookup);
+    }
+
+    #[tokio::test]
+    async fn the_desktop_cache_survives_a_paired_timeout_or_an_offline_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Some(dir.path().join("music-catalog").join("album.json"));
+        let album = serde_json::json!({"results":[{"collectionId":42}]});
+        let fresh = Duration::from_secs(86400);
+        let expired = Duration::ZERO;
+        let timeout = Some(Duration::from_millis(1));
+        with_cache(path.clone(), fresh, None, async { Ok(album.clone()) }).await.unwrap();
+        let hit = with_cache(path.clone(), fresh, timeout, async { panic!("fresh cache hit a provider") }).await;
+        assert_eq!(hit.unwrap(), album);
+        let stale = with_cache(path.clone(), expired, timeout, std::future::pending()).await;
+        assert_eq!(stale.unwrap(), album);
+        let offline = with_cache(path, expired, None, async { Err("offline".into()) }).await;
+        assert_eq!(offline.unwrap(), album);
+        assert!(with_cache(None, fresh, timeout, std::future::pending()).await.is_err());
     }
 
     #[test]

@@ -1,10 +1,9 @@
-import { catalogGenres } from '../lib/catalogGenres';
 import { cachedLogo, rememberLogo } from './catalogArtwork';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { canDownload } from '../lib/downloadAccess';
 import { localDateKey } from './airdates';
 import { ApiError, rateLimit, type Caller } from './remotecontrol';
-import { getCatalog, getCatalogLogo, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
+import { type CatalogFilters, type CatalogList, getCatalog, getCatalogLogo, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
 import type { Profile } from '../types/media';
 import type { BrowseTarget } from '../types/browse';
 import { downloads, revokeQueued, runQueued, streamStatus, verificationAction, type RequestState } from './catalogQueue';
@@ -179,20 +178,12 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   const allowed = canDownload(profile, kind);
   const enabled = state.settings.remote_downloads;
   if (method === 'GET' && path === '/catalog') {
-    const page = positive(input.page ?? 1);
-    const query = String(input.q ?? '').trim();
-    if (page > 500 || query.length > 120) throw new ApiError(400, 'Invalid search');
-    const list = input.list === 'top' || input.list === 'new' || input.list === 'upcoming'
-      || input.list === 'popular' || input.list === 'discover' ? input.list : 'trending';
-    const genre = input.genre ? String(input.genre) : undefined;
-    const language = input.language ? String(input.language) : undefined;
-    const year = input.year ? positive(input.year) : undefined;
-    const rating = input.rating ? positive(input.rating) : undefined;
-    if ((genre && !catalogGenres(kind).includes(genre)) || (language && !/^[a-z]{2}$/.test(language))
-      || (year && (year < 1880 || year > 2100)) || (rating && rating > 10)) throw new ApiError(400, 'Invalid filters');
-    const result = input.similar && !query ? await getRecommendations(kind, positive(input.similar), page)
-      : await getCatalog(kind, list, page, query, { genre, language, year, rating, limited: kind === 'tv' && input.limited === '1' });
-    return { ...result, items: result.items.filter(i => i.title && (i.poster || i.backdrop)).map(i => ({
+    // The Rust host only passes its validated BrowseQuery to this adapter.
+    const { list, page, q, filters, similar } = input as {
+      list: CatalogList; page: number; q: string; filters: CatalogFilters; similar: number | null;
+    };
+    const result = similar ? await getRecommendations(kind, similar, page) : await getCatalog(kind, list, page, q, filters);
+    return { ...result, items: result.items.map(i => ({
       ...i, logo: cachedLogo(i.kind + ':' + i.id)?.logo ?? null,
     })) };
   }
@@ -207,11 +198,13 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
   const detail = await getCatalogDetail({ kind, id, title: '', year: null, overview: '', poster: null, backdrop: null, voteAverage: 0 });
   const season = kind === 'tv' ? positive(input.season ?? detail.seasons[0]?.number ?? 1) : 0;
   const data = season && detail.seasons.some(s => s.number === season) ? await getCatalogSeason(detail, season) : null;
+  // The host applies the same air-time and completeness rules on both servers.
+  if (method === 'GET') return { detail, season, episodes: data?.episodes ?? [], complete: !!data?.complete,
+    allowed, enabled, configured: !!sourceUrl };
+  // Check again when actually creating a desktop download or stream.
   const today = localDateKey();
   const episodes = data?.episodes.filter(e => e.air_date && (e.airTime != null ? e.airTime <= Date.now() : e.air_date <= today)) ?? [];
   const complete = !!data?.complete && !!episodes.length && episodes.length === data.episodes.length;
-  if (method === 'GET') return { detail, season, episodes, complete, allowed, enabled, configured: !!sourceUrl,
-    upcoming: kind === 'movie' && !!detail.releaseDate && detail.releaseDate > today };
   if (!detail.imdbId || (kind === 'movie' && (!detail.releaseDate || detail.releaseDate > today))) throw new ApiError(409, 'This title is unavailable');
   const quality = input.quality;
   if (quality !== '1080p' && quality !== '4K') throw new ApiError(400, 'Choose a quality');

@@ -1,11 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import { memoryDb } from './sqlite';
+import { desktopHost } from './desktopHost';
 
 vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: vi.fn() } }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
 
 it('keeps queued progress in viewing order across devices and episodes', async () => {
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const { default: Database } = await import('@tauri-apps/plugin-sql');
     vi.mocked(Database.load).mockResolvedValue(sqlite as never);
@@ -43,13 +46,16 @@ it('keeps queued progress in viewing order across devices and episodes', async (
     expect(await db.recordProgress('episode', 1, 80, 100, 1, later + 150)).toBe('progress');
   } finally {
     vi.useRealTimers();
-    sqlite.raw.close();
+    await host.close();
   }
 });
 
 it('keeps each profile’s latest watch state when a duplicate movie or episode disappears', async () => {
   vi.resetModules();
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const { default: Database } = await import('@tauri-apps/plugin-sql');
     vi.mocked(Database.load).mockResolvedValue(sqlite as never);
@@ -60,6 +66,7 @@ it('keeps each profile’s latest watch state when a duplicate movie or episode 
       VALUES (1,1,'/cache','a',1,1,1,'One'), (2,1,'/ready','b',1,1,1,'One'), (3,1,'/next','c',1,1,2,'Two')`);
     await conn.execute(`INSERT INTO movies (id, tmdb_id, file_path, raw_filename, file_mtime, title)
       VALUES (1,42,'/hd','hd',1,'Movie'), (2,42,'/4k','4k',1,'Movie')`);
+    await conn.execute("INSERT INTO profiles(id,name,color) VALUES(2,'Two','blue')");
     await db.recordProgress('episode', 1, 99, 100, 1, 1000);
     await db.recordProgress('episode', 1, 99, 100, 2, 1000);
     await db.recordProgress('episode', 2, 45, 100, 2, 2000);
@@ -77,13 +84,16 @@ it('keeps each profile’s latest watch state when a duplicate movie or episode 
     ]);
     expect((await db.loadLibrary(2)).movies[0].my_list).toBe(1);
   } finally {
-    sqlite.raw.close();
+    await host.close();
   }
 });
 
 it('updates a long show together and rolls back a failed season change', async () => {
   vi.resetModules();
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const { default: Database } = await import('@tauri-apps/plugin-sql');
     vi.mocked(Database.load).mockResolvedValue(sqlite as never);
@@ -106,13 +116,16 @@ it('updates a long show together and rolls back a failed season change', async (
     await db.setEpisodesWatched(ids, false);
     expect(await count()).toEqual([{ n: 0 }]);
   } finally {
-    sqlite.raw.close();
+    await host.close();
   }
 });
 
 it('upgrades shared profiles and keeps one list across library copies and saved episodes', async () => {
   vi.resetModules();
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const open = async () => {
       const { default: Database } = await import('@tauri-apps/plugin-sql');
@@ -150,13 +163,16 @@ it('upgrades shared profiles and keeps one list across library copies and saved 
     await db.removeLibraryRows([1, 2], []);
     expect(await db.listSavedBrowseTitles(1)).toHaveLength(2);
   } finally {
-    sqlite.raw.close();
+    await host.close();
   }
 });
 
 it('keeps only the first protected admin on upgrade and remembers independent download permissions', async () => {
   vi.resetModules();
-  const sqlite = memoryDb();
+  const host = await desktopHost();
+  const sqlite = host.db;
+  const { invoke } = await import('@tauri-apps/api/core');
+  vi.mocked(invoke).mockImplementation(host.invoke as never);
   try {
     const open = async () => {
       const { default: Database } = await import('@tauri-apps/plugin-sql');
@@ -183,5 +199,5 @@ it('keeps only the first protected admin on upgrade and remembers independent do
     for (const maturity of ['kids', 'teen'] as const) {
       for (const kind of ['movie','tv','music'] as const) expect(canDownload({ ...family, maturity }, kind)).toBe(false);
     }
-  } finally { sqlite.raw.close(); }
+  } finally { await host.close(); }
 });

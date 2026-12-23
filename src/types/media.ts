@@ -214,15 +214,7 @@ export interface AudioDevice {
   description: string;
 }
 
-export interface CollectionPart {
-  tmdb_id: number;
-  title: string;
-  year: number | null;
-  release_date: string | null;
-  poster: string | null;
-  backdrop: string | null;
-  overview: string;
-}
+export type { CollectionPart } from '../lib/serverTypes';
 export interface CollectionRow {
   id: number;
   name: string;

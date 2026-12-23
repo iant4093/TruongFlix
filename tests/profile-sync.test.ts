@@ -1,43 +1,47 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import Database from '@tauri-apps/plugin-sql';
+import { invoke } from '@tauri-apps/api/core';
 import { ApiError } from '../src/lib/apiError';
 import { queueKey } from '../src/lib/library';
-import { getDb } from '../src/services/db';
 import { playbackChoices, profileSync } from '../src/services/profileSync';
 import { useRemoteSync } from '../src/remote/profileSync';
 import { connectProfile, currentChoices, editChoices } from '../src/lib/profileStore';
 import { checkChanges, chooseLanguage, type SyncClient, type SyncReply } from '../src/lib/profileSync';
 import { appendQueue, replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import type { Profile } from '../src/types/media';
-import { memoryDb } from './sqlite';
+import { desktopHost, type TestDesktop } from './desktopHost';
 
-vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: vi.fn() } }));
-const db = memoryDb();
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const me = { id: 1, role: 'admin', maturity: 'all' } as Profile;
 const kid = { id: 2, role: 'user', maturity: 'kids' } as Profile;
-const track = { id: 6, type: 'movie' as const, label: 'Moon', resume: 0 };
-const episode = { ...track, type: 'episode' as const };
-const film = { ...track, id: 7 };
-const device = () =>
-  profileSync(() => me, {
-    queue: async ({ keys }) => keys.map((k) => [track, episode, film].find((t) => queueKey(t) === k)!),
-  });
+const track = { id: 6, key: 'movie-6', type: 'movie' as const, label: 'Moon', resume: 0 };
+const episode = { ...track, key: 'episode-6', type: 'episode' as const, label: 'Sky · S1:E1 “Stars”' };
+const film = { ...track, key: 'movie-7', id: 7 };
+const device = () => profileSync(() => me);
+const probe = vi.fn((paths: string[]) => paths.map(() => true));
+let host: TestDesktop;
 beforeAll(async () => {
-  vi.mocked(Database.load).mockResolvedValue(db as never);
-  await (
-    await getDb()
-  ).execute("INSERT OR IGNORE INTO profiles(id,name,color) VALUES(1,'Adult','red'),(2,'Kids','green')");
+  host = await desktopHost();
+  host.setProfiles([me, kid]);
+  host.videos([6, 7].map(id => ({
+    id, tmdb_id: 36 + id, title: 'Moon', raw_filename: id + '.mp4',
+    file_path: '/media/' + id + '.mp4', file_mtime: 1, certification: 'G',
+  })), [{ id: 2, tmdb_id: 7, title: 'Sky', certification: 'TV-G' }], [{
+    id: 6, series_id: 2, title: 'Stars', episode_number: 1, season_number: 1,
+    raw_filename: 'Stars.mp4', file_path: '/media/Stars.mp4', file_mtime: 1,
+  }]);
+  vi.mocked(invoke).mockImplementation((async (cmd: string, args: Record<string, unknown>) =>
+    cmd === 'check_paths' ? probe(args.paths as string[]) : host.invoke(cmd, args)) as never);
 });
-afterAll(() => db.raw.close());
+afterAll(() => host.close());
 
 it('merges simultaneous device edits, remembers languages by series and only resolves the queue on changes', async () => {
-  const queue = vi.fn(async () => [track]);
-  const web = profileSync(() => me, { queue });
-  const desktop = profileSync(() => me, { queue });
+  const web = device();
+  const desktop = device();
+  probe.mockClear();
   const first = await web({ changes: { queue: ['movie:42'], ...chooseLanguage('tv-2', {}, 'sub', 'off') } });
-  expect(first?.queue).toEqual([track]);
-  expect(queue).toHaveBeenCalledWith({ keys: ['movie:42'] });
+  expect(first?.queue).toEqual([{ ...track, key: 'movie:42' }]);
+  expect(probe).toHaveBeenCalledWith(['/media/6.mp4']);
   await Promise.all([
     desktop({ queueRevision: first?.queueRevision, changes: { layout: 'List', density: 'Small', speed: 1.25 } }),
     web({
@@ -53,14 +57,17 @@ it('merges simultaneous device edits, remembers languages by series and only res
   });
   expect(chooseLanguage('movies', { audio: 'fra' }, 'sub', 'off')).toEqual({ languages: { movies: { audio: 'fra' } } });
   expect(await web({ since: next?.revision })).toBeNull();
-  expect(queue).toHaveBeenCalledTimes(1);
-  expect(await profileSync(() => kid, { queue })({})).toMatchObject({ queue: [], choices: {} });
-  const limited = profileSync(() => ({ ...me, role: 'user', video_access: '[]' }), { queue: async () => [] });
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(await profileSync(() => kid)({})).toMatchObject({ queue: [], choices: {} });
+  const restricted = { ...me, role: 'user', video_access: '[]' } as Profile;
+  host.setProfiles([restricted, kid]);
+  const limited = profileSync(() => restricted);
   expect(await limited({ since: next?.revision, queueRevision: first?.queueRevision })).toMatchObject({ queue: [] });
+  host.setProfiles([me, kid]);
 });
 
 it('rejects a stale queue edit while allowing unrelated changes from another client', async () => {
-  const sync = profileSync(() => me, { queue: async () => [track] });
+  const sync = device();
   const first = await sync({});
   await sync({ changes: { layout: 'Posters' } });
   const current = await sync({ expectedQueueRevision: first?.queueRevision, changes: { queue: ['movie-6'] } });
@@ -209,13 +216,13 @@ it('validates preferences and discards unauthorized late reads', async () => {
     { subStyle: { size: 'small', background: 'color' } },
   ]) {
     expect(() => checkChanges(value, false)).toThrow();
+    await expect(profileSync(() => kid)({ changes: value as never })).rejects.toBeInstanceOf(ApiError);
   }
   let current = me;
-  const exchange = profileSync(() => current, {
-    queue: async () => {
-      current = kid;
-      return [track];
-    },
+  const exchange = profileSync(() => current);
+  probe.mockImplementationOnce(() => {
+    current = kid;
+    return [true];
   });
   await expect(exchange({ changes: { queue: ['movie-6'] } })).rejects.toThrow('Profile changed');
 });

@@ -5,13 +5,15 @@ import Dialog from '../components/common/Dialog';
 import { formatClock } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import type { Player, PlayerList, PlayerResult, PlayerSent } from '../lib/players';
+import { PLAYER_LIFETIME } from '../lib/serverTypes';
 import { useBackToClose } from './backStack';
-import { api } from './api';
+import { remoteMedia } from './libraryClient';
+import type { ControlClient } from '../lib/mediaClient';
 import type { PlayerAuth } from './playerControl';
 import { receiverSettings, saveReceiver } from '../lib/receiver';
 import type { RemotePlayable } from './types';
 
-export type ControlClient = <T>(path: string, body: Record<string, unknown>) => Promise<T>;
+export type { ControlClient } from '../lib/mediaClient';
 type Target = Pick<RemotePlayable, 'type' | 'id' | 'resume'>;
 type Props = {
   prominent?: boolean;
@@ -64,7 +66,10 @@ export function PlayOn({ prominent, auth, target, moved, client, hold, position 
 }
 
 export function PlayerPicker({ auth, client, target, moved, close, hold, position: currentTime }: Props) {
-  const call: ControlClient = client ?? ((path, body) => api(path, { body: { ...auth, ...body } }));
+  const call: ControlClient = client ?? remoteMedia(() => {
+    if (!auth) throw Error('Pick a profile first');
+    return auth;
+  }).control;
   const [players, show] = useState<Player[]>();
   const [message, tell] = useState('');
   const [busy, wait] = useState(false);
@@ -111,7 +116,7 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
         ...(action === 'play' && target && { type: target.type, mediaId: target.id }),
         ...(action !== 'play' && p.state && { type: p.state.type, mediaId: p.state.id }),
       });
-      const end = Date.now() + 21000;
+      const end = Date.now() + PLAYER_LIFETIME + 1000;
       while (Date.now() < end) {
         await new Promise((resolve) => window.setTimeout(resolve, 650));
         if (!mounted.current) return;

@@ -1,0 +1,600 @@
+//! Filesystem discovery and local metadata. Build snapshots away from the
+//! request path, then publish them together. Probing and online matches never
+//! hold an index or SQLite lock while waiting on an external process.
+use crate::{digest, id, intros, json, metadata, Host, Result, Value};
+use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
+use parking_lot::{Mutex, RwLock};
+use rusqlite::{params, OptionalExtension};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, Metadata},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
+};
+
+macro_rules! re {
+    ($pattern:literal) => {{
+        static RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($pattern).expect("valid media pattern"));
+        &*RE
+    }};
+}
+mod nfo;
+mod parser;
+mod probe;
+pub use probe::probe;
+
+#[derive(Default)]
+pub struct Index {
+    pub files: RwLock<BTreeMap<i64, Value>>,
+    pub images: RwLock<HashMap<String, PathBuf>>,
+    pub extras: RwLock<HashMap<PathBuf, Vec<Value>>>,
+    pub legacy_keys: RwLock<HashMap<String, Vec<String>>>,
+    pub(crate) generation: AtomicU64,
+    pub(crate) metadata: metadata::Cache,
+    pub(crate) shelf_lock: Mutex<()>,
+    pub(crate) shelf_version: AtomicU64,
+    scan_lock: Mutex<()>,
+    probing: [Mutex<()>; 16],
+}
+impl Index {
+    pub fn get(&self, file_id: i64) -> Option<Value> {
+        self.files.read().get(&file_id).cloned()
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
+pub fn file_id(h: &Host, path: &str) -> Result<i64> {
+    let db = h.db.conn();
+    if let Some(id) = db
+        .query_row("SELECT id FROM files WHERE path=?1", [path], |row| {
+            row.get(0)
+        })
+        .optional()?
+    {
+        return Ok(id);
+    }
+    db.execute("INSERT OR IGNORE INTO files(path) VALUES(?1)", [path])?;
+    Ok(
+        db.query_row("SELECT id FROM files WHERE path=?1", [path], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+// Preserve the original Stats.size:mtimeMs:ctimeMs key including fractional
+// milliseconds. Rounding to whole milliseconds invalidates every old probe.
+pub fn fingerprint(meta: &Metadata) -> String {
+    #[cfg(unix)]
+    let (modified, changed) = {
+        use std::os::unix::fs::MetadataExt;
+        let ms = |s: i64, ns: i64| s as f64 * 1000. + ns as f64 / 1_000_000.;
+        (
+            ms(meta.mtime(), meta.mtime_nsec()),
+            ms(meta.ctime(), meta.ctime_nsec()),
+        )
+    };
+    #[cfg(not(unix))]
+    let (modified, changed) = {
+        let ms = |t: std::io::Result<SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as f64 * 1000. + d.subsec_nanos() as f64 / 1_000_000.)
+                .unwrap_or(0.)
+        };
+        (ms(meta.modified()), ms(meta.created()))
+    };
+    format!("{}:{modified}:{changed}", meta.len())
+}
+
+pub fn current_file(path: impl AsRef<Path>, expected: Option<&str>) -> bool {
+    let path = path.as_ref();
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    if real != path {
+        return false;
+    }
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    meta.is_file() && expected.is_none_or(|s| s.is_empty() || s == fingerprint(&meta))
+}
+
+pub fn local_text(path: impl AsRef<Path>, max: u64) -> Option<String> {
+    let path = path.as_ref();
+    if !current_file(path, None) {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > max {
+        return None;
+    }
+    let mut data = Vec::new();
+    file.take(max.saturating_add(1))
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() as u64 <= max).then(|| String::from_utf8_lossy(&data).into_owned())
+}
+
+pub fn allowed(f: &Value, p: &Value) -> bool {
+    if f.is_null() {
+        return false;
+    }
+    if let Some(folders) = p["folders"].as_array() {
+        let Some((dir, _)) = f["relative"]
+            .as_str()
+            .and_then(|s| s.split_once(std::path::MAIN_SEPARATOR))
+        else {
+            return false;
+        };
+        if !folders.iter().any(|s| s == dir) {
+            return false;
+        }
+    }
+    if f["type"] == "track" || p["maturity"] == "all" {
+        return true;
+    }
+    match f["local"]["certification"]
+        .as_str()
+        .or_else(|| f["certification"].as_str())
+    {
+        Some("G" | "TV-Y" | "TV-Y7" | "TV-Y7-FV" | "TV-G" | "PG" | "TV-PG") => true,
+        Some("PG-13" | "TV-14") => p["maturity"] == "teen",
+        _ => false,
+    }
+}
+
+pub fn load_info(h: &Host, f: &mut Value) -> Result<()> {
+    if !f["info"].is_null() || h.stopped() {
+        return Ok(());
+    }
+    let file_id = id(&f["id"]);
+    let _guard = h.index.probing[file_id as usize % h.index.probing.len()].lock();
+    let generation = h.index.generation();
+    if let Some(current) = h.index.get(file_id) {
+        if current["fingerprint"] != f["fingerprint"] {
+            return Ok(());
+        }
+        if !current["info"].is_null() {
+            f["info"] = current["info"].clone();
+            return Ok(());
+        }
+    }
+    let stopped = || h.stopped() || h.index.generation() != generation;
+    let Ok(info) = probe::probe_until(f, stopped) else {
+        return Ok(());
+    };
+    if info.is_null() || stopped() {
+        return Ok(());
+    }
+    let Some(stamp) = f["fingerprint"].as_str() else {
+        f["info"] = info;
+        return Ok(());
+    };
+    if !current_file(f["full"].as_str().unwrap_or(""), Some(stamp)) {
+        return Ok(());
+    }
+    let key = format!("v2:{stamp}");
+    if h.index
+        .get(file_id)
+        .is_some_and(|file| file["fingerprint"] == f["fingerprint"])
+    {
+        h.db.conn().execute(
+            "INSERT OR REPLACE INTO media_info(id,fingerprint,value) VALUES(?1,?2,?3)",
+            params![file_id, key, info.to_string()],
+        )?;
+        if let Some(file) = h
+            .index
+            .files
+            .write()
+            .get_mut(&file_id)
+            .filter(|file| file["fingerprint"] == f["fingerprint"])
+        {
+            file["info"] = info.clone();
+        }
+    }
+    f["info"] = info;
+    Ok(())
+}
+
+fn video(name: &str) -> bool {
+    re!(r"(?i)\.(mp4|m4v|mkv|avi|mov|webm|ts|mpg|mpeg|m2ts|wmv|flv|ogv)$").is_match(name)
+}
+fn music(name: &str) -> bool {
+    re!(r"(?i)\.(mp3|flac|aac|m4a|m4b|alac|wav|ogg|opus|aiff?|wma|oga)$").is_match(name)
+}
+fn bonus(name: &str) -> bool {
+    re!(r"(?i)^(extras|featurettes|deleted scenes|bonus|trailers|shorts|behind the scenes|interviews)$").is_match(name)
+}
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or("")
+}
+fn files_in(dir: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
+    let mut files = vec![];
+    for entry in fs::read_dir(dir)? {
+        let e = entry?;
+        let ty = e.file_type()?;
+        let Ok(name) = e.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || !(ty.is_file() || ty.is_dir()) {
+            continue;
+        }
+        files.push((name, e.path(), ty.is_dir()))
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+type Names = BTreeMap<String, PathBuf>;
+fn find<'a>(names: &'a Names, stem: &str, ext: &str) -> Option<&'a PathBuf> {
+    names.get(&format!("{stem}{ext}").to_lowercase())
+}
+
+#[derive(Default)]
+struct Snapshot {
+    files: BTreeMap<i64, Value>,
+    extras: HashMap<PathBuf, Vec<Value>>,
+    images: HashMap<String, PathBuf>,
+    legacy: HashMap<String, Vec<String>>,
+    parsed: HashMap<PathBuf, Value>,
+    legacy_max: i64,
+    art_key: String,
+}
+
+impl Snapshot {
+    fn art(&mut self, names: &Names, stems: &[&str]) -> Option<Value> {
+        for s in stems {
+            for ext in [".jpg", ".jpeg", ".png", ".webp"] {
+                if let Some(path) = find(names, s, ext) {
+                    let name = digest(format!("{}{}", self.art_key, path.display())) + ext;
+                    self.images.insert(name.clone(), path.clone());
+                    return Some(json!(format!("/art/{name}")));
+                }
+            }
+        }
+        None
+    }
+    fn parse(&mut self, path: Option<&PathBuf>) -> Value {
+        let Some(path) = path else { return json!({}) };
+        self.parsed
+            .entry(path.clone())
+            .or_insert_with(|| {
+                local_text(path, 1024 * 1024)
+                    .and_then(|s| nfo::parse(&s))
+                    .unwrap_or_else(|| json!({}))
+            })
+            .clone()
+    }
+
+    fn grouped_key(
+        &mut self,
+        h: &Host,
+        file: i64,
+        relative: &Path,
+        stem: &str,
+        parsed: &parser::Parsed,
+    ) -> Result<String> {
+        let root = relative
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .and_then(|_| relative.iter().next())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let ep = parsed.season.is_some();
+        let group = if ep {
+            format!(
+                "tv:{root}:{}{}",
+                parsed.title.to_lowercase(),
+                parsed.year.map(|n| format!(":{n}")).unwrap_or_default()
+            )
+        } else {
+            format!("movie:{file}")
+        };
+        let group_id = file_id(h, &format!("/{group}"))?;
+        if !ep {
+            return Ok(format!("movie-{file}"));
+        }
+        let key = format!("tv-{group_id}");
+        if file <= self.legacy_max {
+            let parent = relative
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            let title = parser::legacy_title(stem, parent);
+            let old = title.as_ref().map_or_else(
+                || format!("movie:{file}"),
+                |name| format!("tv:{root}:{name}"),
+            );
+            if old != group {
+                let prior: Option<i64> =
+                    h.db.conn()
+                        .query_row(
+                            "SELECT id FROM files WHERE path=?1",
+                            [format!("/{old}")],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                if let Some(previous) = prior.filter(|id| *id <= self.legacy_max) {
+                    let (before, after) = if title.is_some() {
+                        (format!("tv-{previous}"), key.clone())
+                    } else {
+                        (format!("movie-{file}"), format!("episode-{file}"))
+                    };
+                    let aliases = self.legacy.entry(before).or_default();
+                    if !aliases.contains(&after) {
+                        aliases.push(after)
+                    }
+                }
+            }
+        }
+        Ok(key)
+    }
+
+    fn walk(&mut self, h: &Host, dir: &Path, inherited: Option<&Value>) -> Result<()> {
+        if h.stopped() || dir.canonicalize().as_deref().ok() != Some(dir) {
+            return Ok(());
+        }
+        let listing = files_in(dir)?;
+        let names: Names = listing
+            .iter()
+            .filter(|(_, _, is_dir)| !*is_dir)
+            .map(|(n, p, _)| (n.to_lowercase(), p.clone()))
+            .collect();
+        let mut series = inherited.cloned().unwrap_or_else(|| json!({}));
+        let show = self.parse(find(&names, "tvshow", ".nfo"));
+        if let Some(fields) = show.as_object() {
+            series.as_object_mut().unwrap().extend(fields.clone());
+        }
+        let mut defaults = json!({});
+        for (field, keys) in [
+            ("poster", ["poster", "folder"]),
+            ("backdrop", ["fanart", "backdrop"]),
+            ("logo", ["clearlogo", "logo"]),
+        ] {
+            if let Some(url) = self.art(&names, &keys) {
+                series[field] = url.clone();
+                defaults[field] = url;
+            }
+        }
+        for (name, path, is_dir) in listing {
+            if h.stopped() {
+                return Ok(());
+            }
+            if is_dir {
+                if bonus(&name) {
+                    if path.canonicalize().as_deref().ok() != Some(path.as_path()) {
+                        continue;
+                    }
+                    let extras = self.extras.entry(dir.into()).or_default();
+                    for (n, p, is_dir) in files_in(&path)? {
+                        if !is_dir && video(&n) {
+                            let label = p
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .replace(['.', '_'], " ");
+                            extras.push(json!({"full":p,"id":digest(p.to_string_lossy().as_bytes()),"label":label,"optimized":false}));
+                        }
+                    }
+                } else {
+                    let season = re!(r"(?i)^(?:season[ ._-]*\d+|s\d+|specials)$").is_match(&name);
+                    self.walk(h, &path, season.then_some(&series))?;
+                }
+                continue;
+            }
+            if !(music(&name) || video(&name)) {
+                continue;
+            }
+            let Ok(stats) = path.symlink_metadata() else {
+                continue;
+            };
+            if !stats.is_file() || stats.len() == 0 {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(&h.root) else {
+                continue;
+            };
+            let id = file_id(h, &relative.to_string_lossy())?;
+            let stamp = fingerprint(&stats);
+            let cached: Option<String> =
+                h.db.conn()
+                    .query_row(
+                        "SELECT value FROM media_info WHERE id=?1 AND fingerprint=?2",
+                        params![id, format!("v2:{stamp}")],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+            let info = cached.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            // Node's fs.Stats.mtime rounds sub-millisecond values to the nearest millisecond.
+            let added = DateTime::<Utc>::from(stats.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+                .round_subsecs(3)
+                .to_rfc3339_opts(SecondsFormat::Millis, true);
+            let mut f = json!({"id":id,"full":path,"relative":relative,"fingerprint":stamp,"info":info,"bytes":stats.len(),"added":added});
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            if music(&name) {
+                f["type"] = json!("track");
+                if let Some(cover) = self.art(&names, &[&stem, "cover", "folder", "front", "album"])
+                {
+                    f["cover"] = cover
+                }
+                if let Some(lyrics) =
+                    find(&names, &stem, ".lrc").or_else(|| find(&names, &stem, ".txt"))
+                {
+                    f["lyrics"] = json!(lyrics)
+                }
+                self.files.insert(id, f);
+                continue;
+            }
+            let mut parsed = parser::parse(relative);
+            let ep = parsed.season.is_some();
+            if parsed.title.is_empty() {
+                parsed.title = series["title"].as_str().unwrap_or(&stem).to_owned()
+            }
+            let key = self.grouped_key(h, id, relative, &stem, &parsed)?;
+            let nfo = self.parse(find(&names, &stem, ".nfo").or_else(|| {
+                if ep {
+                    None
+                } else {
+                    find(&names, "movie", ".nfo")
+                }
+            }));
+            let mut local = if ep { series.clone() } else { nfo.clone() };
+            let prefix = if ep { &parsed.title } else { &*stem };
+            let mut posters = vec![format!("{prefix}-poster")];
+            if !ep {
+                posters.push(stem.to_string())
+            }
+            for (field, keys) in [
+                ("poster", posters),
+                (
+                    "backdrop",
+                    vec![format!("{prefix}-fanart"), format!("{prefix}-backdrop")],
+                ),
+                (
+                    "logo",
+                    vec![format!("{prefix}-clearlogo"), format!("{prefix}-logo")],
+                ),
+            ] {
+                if let Some(url) =
+                    self.art(&names, &keys.iter().map(String::as_str).collect::<Vec<_>>())
+                {
+                    local[field] = url
+                } else if !ep && !defaults[field].is_null() {
+                    local[field] = defaults[field].clone()
+                }
+            }
+            let mut label = parsed.title.clone();
+            f["key"] = json!(key);
+            f["title"] = json!(parsed.title);
+            f["year"] = json!(parsed.year);
+            f["season"] = json!(parsed.season);
+            f["episode"] = json!(parsed.episodes.first());
+            f["type"] = json!(if ep { "episode" } else { "movie" });
+            if let Some(n) = parsed.season {
+                let name = nfo["title"].as_str().unwrap_or(&parsed.suffix);
+                let mut data = nfo.clone();
+                if let Some(still) = self.art(
+                    &names,
+                    &[&format!("{stem}-thumb"), &format!("{stem}-still"), &stem],
+                ) {
+                    data["still"] = still
+                }
+                label += &format!(" · S{n} E{}", parsed.episodes[0]);
+                if !name.is_empty() {
+                    label += " · ";
+                    label += name
+                }
+                f["episodeName"] = json!(name);
+                f["episodeData"] = data;
+                if parsed.episodes.len() > 1 {
+                    f["combined"] = json!(parsed.episodes)
+                }
+                if let Some(date) = parsed.date {
+                    f["airDate"] = json!(date)
+                }
+            }
+            f["local"] = local;
+            f["label"] = json!(label);
+            f["subs"] = Value::Array(sidecars(&names, &stem));
+            if let Some(cert) = metadata::snapshot(h).get(&f).get("certification") {
+                f["certification"] = cert.clone()
+            }
+            self.files.insert(id, f);
+        }
+        Ok(())
+    }
+}
+
+fn sidecars(names: &Names, stem: &str) -> Vec<Value> {
+    let prefix = stem.to_lowercase() + ".";
+    let mut subs = Vec::new();
+    for (key, path) in names
+        .range(prefix.clone()..)
+        .take_while(|(k, _)| k.starts_with(&prefix))
+    {
+        if !re!(r"\.(srt|ass|ssa|vtt|sub)$").is_match(key) {
+            continue;
+        }
+        let parts = key[prefix.len()..].rsplit_once('.').map_or("", |(p, _)| p);
+        let lang = parts
+            .split('.')
+            .find(|s| *s != "sdh" && re!(r"^[a-z]{2,3}(-[a-z]{2})?$").is_match(s))
+            .unwrap_or("und");
+        subs.push(
+            json!({"file":path,"lang":lang,"forced":parts.split('.').any(|p|p=="forced"),
+            "codec":path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()}),
+        );
+    }
+    subs
+}
+
+pub fn scan(h: &Host) -> Result<()> {
+    let _scan = h.index.scan_lock.lock();
+    let mut legacy_max = h.db.read("oldFileIds", 0, "").as_i64();
+    if legacy_max.is_none() {
+        let last: i64 =
+            h.db.conn()
+                .query_row("SELECT COALESCE(MAX(id),0) FROM files", [], |r| r.get(0))?;
+        h.db.put("oldFileIds", 0, "", &json!(last))?;
+        legacy_max = Some(last);
+    }
+    let mut snap = Snapshot {
+        legacy_max: legacy_max.unwrap_or_default(),
+        art_key: text(&h.db.read("key", 0, "")).to_string(),
+        ..Snapshot::default()
+    };
+    snap.walk(h, &h.root, None)?;
+    if h.stopped() {
+        return Ok(());
+    }
+    let generation = h.index.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    intros::reset(h, &mut snap.files)?;
+    {
+        let db = h.db.conn();
+        let mut query = db.prepare("SELECT id FROM media_info")?;
+        let missing = query
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .filter_map(|r| r.ok())
+            .filter(|id| !snap.files.contains_key(id))
+            .collect::<Vec<_>>();
+        for id in missing {
+            db.execute("DELETE FROM media_info WHERE id=?1", [id])?;
+        }
+    }
+    let todo: Vec<i64> = snap
+        .files
+        .iter()
+        .filter_map(|(&id, f)| f["info"].is_null().then_some(id))
+        .collect();
+    {
+        let mut files = h.index.files.write();
+        *h.index.extras.write() = snap.extras;
+        *h.index.images.write() = snap.images;
+        *h.index.legacy_keys.write() = snap.legacy;
+        *files = snap.files;
+    }
+    let host = h.clone();
+    std::thread::Builder::new()
+        .name("media-analysis".into())
+        .spawn(move || {
+            for id in todo {
+                if host.stopped() || generation != host.index.generation() {
+                    return;
+                }
+                if let Some(mut f) = host.index.get(id) {
+                    let _ = load_info(&host, &mut f);
+                }
+            }
+            if !host.stopped() && generation == host.index.generation() {
+                let _ = intros::analyze(&host, generation);
+            }
+        })?;
+    metadata::scan(h, generation);
+    Ok(())
+}

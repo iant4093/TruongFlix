@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { api } from './api';
+import { remoteMedia } from './libraryClient';
 import { useBackToClose } from './backStack';
 import { errorMessage } from '../lib/errors';
 import type { RemotePlayable, RemoteProfile } from './types';
 import { PARTY_MEMBERSHIP_ENDED, type TogetherRoomSummary, type TogetherState, type TogetherTitle } from './together';
-import { TogetherClient, type TogetherTransport } from './togetherClient';
+import { TogetherClient } from './togetherClient';
 import { TogetherButton, TogetherPanel, TogetherToasts } from './TogetherPanel';
 
 type Who = { id: number; key?: string; profile: RemoteProfile };
@@ -75,21 +75,13 @@ export default function WatchTogether({
 
   const live = useRef({ target, offset, seek, onSwitch, who });
   live.current = { target, offset, seek, onSwitch, who };
-  const base = () => ({ profile: live.current.who.id, key: live.current.who.key });
+  const party = remoteMedia(() => ({ profile: live.current.who.id, key: live.current.who.key }));
   const resumeRoom = useRef<() => boolean>(() => false);
 
   const client = useRef<TogetherClient | null>(null);
   if (!client.current) {
-    const transport: TogetherTransport = {
-      poll: (code, r) => api<TogetherState>('/together/poll', { body: { code, ...r } }),
-      act: (code, action, value, since, membership) =>
-        api<TogetherState>('/together/report', {
-          body: { ...base(), code, action, since, membership, position: value.position, rate: value.rate, on: value.on, type: value.title?.type, id: value.title?.id },
-        }),
-      leave: (code, membership) => api('/together/leave', { body: { code, membership }, keepalive: true }),
-    };
     client.current = new TogetherClient(
-      transport,
+      party.together,
       {
         title: () => ({ type: live.current.target.type, id: live.current.target.id }),
         position: () => live.current.offset + (video.current?.currentTime ?? 0),
@@ -174,7 +166,7 @@ export default function WatchTogether({
       const next = await fn();
       if (intent === joinIntent.current) client.current!.start(next);
       else if (next.membership != null) {
-        void api('/together/leave', { body: { code: next.code, membership: next.membership }, keepalive: true }).catch(() => {});
+        void party.together.leave(next.code, next.membership).catch(() => {});
       }
     } catch (e) {
       if (intent === joinIntent.current && !quiet) setError(errorMessage(e));
@@ -202,7 +194,7 @@ export default function WatchTogether({
     const code = lastCode.current;
     if (document.hidden || manualJoin.current || !rejoinable.current || !code) return false;
     rejoinable.current = false;
-    void run(() => api<TogetherState>('/together/join', { body: { ...base(), code, resume: true } }), true);
+    void run(() => party.joinRoom(code, true), true);
     return true;
   };
   useEffect(() => {
@@ -226,7 +218,7 @@ export default function WatchTogether({
 
   const refresh = useCallback(() => {
     setRooms(null);
-    api<TogetherRoomSummary[]>(`/together/rooms?profile=${who.id}${who.key ? `&key=${encodeURIComponent(who.key)}` : ''}`)
+    party.rooms()
       .then(setRooms)
       .catch((e) => {
         setRooms([]);
@@ -237,18 +229,12 @@ export default function WatchTogether({
   const create = () =>
     run(() => {
       const el = video.current;
-      return api<TogetherState>('/together/create', {
-        body: {
-          ...base(),
-          type: target.type,
-          id: target.id,
-          position: offset + (el?.currentTime ?? 0),
-          playing: !!el && !el.paused,
-          rate: el?.playbackRate ?? 1,
-        },
-      });
+      return party.createRoom(
+        { type: target.type, id: target.id }, offset + (el?.currentTime ?? 0),
+        !!el && !el.paused, el?.playbackRate ?? 1,
+      );
     });
-  const join = (code: string) => run(() => api<TogetherState>('/together/join', { body: { ...base(), code } }));
+  const join = (code: string) => run(() => party.joinRoom(code));
 
   return (
     <div className="relative" onClick={(e) => e.stopPropagation()}>

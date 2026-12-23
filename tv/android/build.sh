@@ -5,7 +5,7 @@ sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 tools="$sdk/build-tools/${BUILD_TOOLS:-35.0.0}"
 api="$sdk/platforms/android-36/android.jar"
 out="${1:-../../dist/TruongFlix-TV.apk}"
-version="${TV_VERSION:-3.0.0}"
+version="${TV_VERSION:-4.0.0}"
 if ! [[ "$version" =~ ^([1-9][0-9]?)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]{0,4})$ ]]; then
   echo "Invalid TV_VERSION" >&2
   exit 1
