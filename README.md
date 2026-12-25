@@ -7,13 +7,19 @@
 A personal media server and player for your movies, shows and music.
 
 <p>
+  <strong>Full desktop app</strong> · Player and built-in server<br>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-macOS.dmg"><img src="docs/downloads/macos.svg" alt="Download for macOS on Apple silicon"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Windows-Setup.exe"><img src="docs/downloads/windows.svg" alt="Download for Windows x64"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.AppImage"><img src="docs/downloads/linux-x64.svg" alt="Download the Linux x64 AppImage"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.AppImage"><img src="docs/downloads/linux-arm64.svg" alt="Download the Linux ARM64 AppImage"></a>
-  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz"><img src="docs/downloads/server.svg" alt="Download the standalone media server for Linux or a NAS"></a>
 </p>
 <p>
+  <strong>Server only</strong> · Includes the web player<br>
+  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server-Windows-x64.zip"><img src="docs/downloads/windows-server.svg" alt="Download the standalone Windows x64 server ZIP"></a>
+  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz"><img src="docs/downloads/server.svg" alt="Download the Linux and NAS server archive for x64 and ARM64"></a>
+</p>
+<p>
+  <strong>TV apps</strong> · Connect to a running server<br>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-TV.apk"><img src="docs/downloads/android-tv.svg" alt="Download the Android TV APK"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-TV.apk"><img src="docs/downloads/google-tv.svg" alt="Download the Google TV APK"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-TV.apk"><img src="docs/downloads/fire-os.svg" alt="Download the Fire TV APK for Fire OS"></a>
@@ -21,13 +27,15 @@ A personal media server and player for your movies, shows and music.
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Roku.zip"><img src="docs/downloads/roku.svg" alt="Download the Roku channel ZIP"></a>
 </p>
 
+<p><strong>Web player</strong> · Open your server address in a browser. No download needed.</p>
+
 [![CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/iant4093/TruongFlix?label=latest&color=555555)](https://github.com/iant4093/TruongFlix/releases/latest)
 
 </div>
 
 Point TruongFlix at your media folders. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Start an episode on your computer and pick up where you left off on the TV.
 
-Host your library in the desktop app or run the [standalone server](server/README.md) on Linux or a NAS. Connect from another computer, a browser or a [TV](tv/README.md). Profiles, watch history, playlists and queues stay with the server.
+Host your library in the desktop app or run the [standalone server](server/README.md) on Windows, Linux or a compatible NAS. Connect from another computer, a browser or a [TV](tv/README.md). Profiles, watch history, playlists and queues stay with the server.
 
 ## Screenshots
 
@@ -61,15 +69,24 @@ Host your library in the desktop app or run the [standalone server](server/READM
 
 ## Install
 
-### Host your library
+### Full desktop app
 
-Install TruongFlix on the computer that has access to your media, then add your folders during setup. For a Linux server or NAS without a desktop, use the [native x64 or ARM64 server or Docker](server/README.md). If you used only the desktop app in v3, update it normally, even if you enabled browser access. The [v3 server migration](server/README.md#back-up-or-upgrade) applies only to a separate server or Docker installation.
+Choose the desktop app to watch on this computer, host your library, or connect to another server. Add your media folders during setup. If you used the v3 desktop app, update normally, even if you enabled browser access.
 
 - **On macOS** (Apple silicon, macOS 15+), open the DMG and drag TruongFlix to Applications. The app uses an ad hoc signature without Apple notarization. If macOS blocks the first launch, verify the download before choosing **System Settings → Privacy & Security → Open Anyway**.
 - **On Windows** (x64, Windows 10 or 11), run the setup EXE. If SmartScreen appears, compare the file’s hash with [SHA256SUMS](https://github.com/iant4093/TruongFlix/releases/latest/download/SHA256SUMS) before continuing.
 - **On Linux**, allow the AppImage to run as a program in its file properties, then open it. On Debian 13 or Ubuntu 24.04 you can also install the [x64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.deb) or [ARM64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.deb) with `sudo apt install ./TruongFlix-Linux-x64.deb`, using the matching filename.
 
 For automatic desktop updates, enable **Settings → About → Install updates automatically**. On Linux, automatic installation requires a writable AppImage. DEB upgrades need administrator approval.
+
+### Server only
+
+Use the standalone server to host a library without keeping a desktop app open. It serves the web player and shares the same library with desktop and TV clients.
+
+- **[Windows x64](server/README.md#windows-x64)** — Extract the ZIP and open `Start.cmd`, or install it as a Windows service for automatic startup.
+- **[Linux or NAS](server/README.md#linux-or-nas)** — The archive includes both x64 and ARM64 builds. Install FFmpeg and run `start.sh`, or use [Docker](server/README.md#docker).
+
+The [v3 migration guide](server/README.md#back-up-or-upgrade) applies only to standalone servers and Docker installations.
 
 ### Connect another screen
 
@@ -97,7 +114,7 @@ From the profile picker on a connected desktop, web browser or TV, choose **Mana
 
 | Area | Stack |
 |---|---|
-| Shared server | Rust, SQLite and FFmpeg, embedded in the desktop app or run as a standalone Linux process |
+| Shared server | Rust, SQLite and FFmpeg, embedded in the desktop app or run separately on Windows or Linux |
 | Desktop | Tauri 2, libmpv, native file and device access |
 | Shared frontend | React 18, TypeScript, Vite, Zustand and Tailwind CSS for desktop, web, Android TV, Google TV and Fire TV |
 | TV clients | Android WebView, React Native for Vega, native Roku SceneGraph with server-provided menus |

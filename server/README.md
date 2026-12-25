@@ -1,12 +1,33 @@
 # TruongFlix Server
 
-Host your movies, series and music on a Linux computer or NAS. One running server keeps your library, profiles, watch history, playlists and queues available to the [desktop app](https://github.com/iant4093/TruongFlix#install), browsers and [TV apps](https://github.com/iant4093/TruongFlix/blob/main/tv/README.md). You can also watch together from different devices.
+Host your movies, series and music on Windows, Linux or a compatible NAS. One running server keeps your library, profiles, watch history, playlists and queues available to the [desktop app](https://github.com/iant4093/TruongFlix#install), browsers and [TV apps](https://github.com/iant4093/TruongFlix/blob/main/tv/README.md). You can also watch together from different devices.
 
 ## Start the server
 
-[TruongFlix-Server.tar.gz](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz) contains native Linux builds for x86-64 and ARM64, the web player and the trailer tools. The server runs without Node.js. Use a system with glibc 2.36 and OpenSSL 3 or compatible versions, such as Debian 12. Install FFmpeg with `ffmpeg` and `ffprobe` on your path. The [Docker image](#docker) includes these dependencies.
+Choose [Windows x64](#windows-x64), [Linux or NAS](#linux-or-nas) or [Docker](#docker). All three use the same server and web player. You can run them without installing Node.js or the desktop app. For an existing installation, [back up your server first](#back-up-or-upgrade).
 
-If you already run a v3 server, [back up your data first](#back-up-or-upgrade). For a new installation, extract the archive into an empty directory. Run these commands in Bash from that directory, replacing `/mnt/media` with your media folder.
+### Windows x64
+
+Download the [Windows server ZIP](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server-Windows-x64.zip) and extract the entire archive into a new folder. It includes FFmpeg, FFprobe, yt-dlp and Deno. Choose **one** way to run it.
+
+| How you want to run it | What to open | Settings and data folder |
+|---|---|---|
+| While you’re signed in | Double-click `Start.cmd`. Keep the window open, then press Ctrl+C to stop. | `%LOCALAPPDATA%\TruongFlix Server` |
+| Whenever Windows starts | Right-click `Install Service.cmd` and choose **Run as administrator**. Manage **TruongFlix Server** in Windows Services. | `%ProgramData%\TruongFlix Server` |
+
+On first launch, enter the full path to your media folder. At the network prompt, press Enter to use this computer only or enter this computer’s private IPv4 address for other screens. Choose a six-digit server code and a four-digit owner PIN. Open the web address shown in the window. Sign in with the server code and choose **Home**.
+
+Each mode keeps its own `settings.json` and `data` folder. Keep the settings file private. It contains the access code, PIN and any service credentials you add. To change a setting, stop the server, edit the corresponding `TF_` value in the JSON file and start it again. Keep codes and PINs in quotes. For multiple profiles, use a JSON array for `TF_PROFILES`.
+
+The service runs as LocalService. Give `NT SERVICE\TruongFlixServer` read access to the media and archive folders if needed. The installer leaves their permissions unchanged. For a network share that requires your user credentials, use `Start.cmd` while signed in. If Windows Firewall blocks connections, allow TCP on the server port and UDP on the discovery port only on your trusted private network.
+
+To remove the service, right-click `Remove Service.cmd` and choose **Run as administrator**. This keeps your settings, library data and media. For scripted launches, `runtime\truongflix-server.exe` also accepts the same environment variables as Linux, or an explicit `--config "C:\path\to\settings.json"`.
+
+### Linux or NAS
+
+[TruongFlix-Server.tar.gz](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz) contains native Linux builds for x86-64 and ARM64, the web player and the trailer tools. Use a system with glibc 2.36 and OpenSSL 3 or compatible versions, such as Debian 12. Install FFmpeg with `ffmpeg` and `ffprobe` on your path. The [Docker image](#docker) includes these dependencies.
+
+For a new installation, extract the archive into an empty directory. Run these commands in Bash from that directory, replacing `/mnt/media` with your media folder.
 
 ```bash
 export TF_MEDIA=/mnt/media TF_DATA="$HOME/.local/share/truongflix-server"
@@ -61,7 +82,7 @@ Music/Artist/Album/01 Song.lrc
 Music/Artist/Album/cover.jpg
 ```
 
-Compatible files play directly. When the player supports the H.264 picture but needs a different container or audio format, the server can repackage the original video and convert only the audio. The server uses FFmpeg for conversions, additional audio tracks, rendered subtitles and timeline previews. Install a build with libass for text subtitles and zscale and tonemap for HDR conversion. Opening credits are detected in the background. Set `TF_DETECT_INTROS=false` to use chapter markers alone.
+Compatible files play directly. When the player supports the H.264 picture but needs a different container or audio format, the server can repackage the original video and convert only the audio. The server uses FFmpeg for conversions, additional audio tracks, rendered subtitles and timeline previews. For a native Linux installation, choose an FFmpeg build with libass for text subtitles and zscale and tonemap for HDR conversion. The Windows ZIP and Docker image include these filters. Opening credits are detected in the background. Set `TF_DETECT_INTROS=false` to use chapter markers alone.
 
 ## Manage viewers
 
@@ -86,7 +107,7 @@ Folder names are relative to the media root. Omitting `folders` allows the whole
 | Online matches, cast, recommendations and discovery | `TF_TMDB_KEY` for [TMDB](https://developer.themoviedb.org/docs/getting-started) |
 | Additional ratings | `TF_OMDB_KEY` for [OMDb](https://www.omdbapi.com/) |
 | Subtitle search | `TF_OPENSUBTITLES_KEY` and, for account downloads, `TF_OPENSUBTITLES_USER` and `TF_OPENSUBTITLES_PASSWORD` |
-| Catalog trailers | Both packages include `yt-dlp` and Deno. Local MP4 trailers work offline. |
+| Catalog trailers | All packages include `yt-dlp` and Deno. Local MP4 trailers work offline. |
 | Server downloads and following releases | `TF_SOURCE` points to your own archive. Set `TF_APPROVALS=true` for owner review of eligible requests. |
 
 ### Import from an archive
@@ -109,6 +130,9 @@ These steps apply to the standalone server and Docker. If you hosted your librar
 
 Keep `TF_DATA` outside the media tree. It holds the SQLite database, edits, downloaded subtitles, imported files, optimized copies and temporary conversion files.
 
-1. Stop the server and back up the entire `TF_DATA` directory or Docker data volume. Keep your existing environment settings.
-2. Extract the new release into a separate directory. If you’re upgrading from v3, replace `node server/server.mjs` with `start.sh` in your startup command. For a v4 update, use the new copy of `start.sh`. For Docker, rebuild the image and reuse the existing mounts.
+1. Stop the server and back up the entire `TF_DATA` directory or Docker data volume. Keep your environment settings or a private backup of `settings.json`.
+2. Extract the new release into a separate directory.
+   - **Windows** — Use the same launch mode as before. Open the new `Start.cmd` or run the new `Install Service.cmd` as administrator to update the service in place. Both reuse their existing settings and data.
+   - **Linux** — Run the new `start.sh`. If you’re upgrading from v3, replace `node server/server.mjs` with `./start.sh` in your startup command.
+   - **Docker** — Rebuild the image and reuse the existing mounts.
 3. Start one server with the same `TF_MEDIA`, `TF_DATA`, access code and profile order. Open a profile and check its Continue Watching row and collections before removing the old installation.
