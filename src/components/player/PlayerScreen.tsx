@@ -379,6 +379,7 @@ function Scrubber({
         setDrag(ratioAt(e.clientX));
       }}
       onPointerCancel={() => setDrag(null)}
+      onLostPointerCapture={() => setDrag(null)}
       onPointerUp={(e) => {
         if (drag == null) return;
         const r = ratioAt(e.clientX);
@@ -476,6 +477,8 @@ function VolumeControl({ volume, muted }: { volume: number; muted: boolean }) {
               }}
               onPointerMove={(e) => dragging.current && setFrom(e.clientY)}
               onPointerUp={() => (dragging.current = false)}
+              onPointerCancel={() => (dragging.current = false)}
+              onLostPointerCapture={() => (dragging.current = false)}
               className="relative h-full w-2 cursor-pointer rounded-full bg-white/30"
             >
               <div className="absolute inset-x-0 bottom-0 rounded-full bg-nf-red" style={{ height: `${level * 100}%` }} />
@@ -958,6 +961,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
   const hideTimer = useRef<number | null>(null);
   const overControls = useRef(false);
+  const draggingControl = useRef(false);
   const autoSkipped = useRef(new Set<string>());
   // A connected title retains its request while a quality change reloads mpv.
   const visit = remote?.request ?? session.loadId ?? `${session.target.type}:${session.target.id}`;
@@ -1024,21 +1028,39 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
     setPanel(null);
   }, [visit]);
 
-  // Auto-hide the controls while playing.
+  // Leaving for another display may be the last event this window sees.
+  // Re-arm the timer even if it expired over the controls, without waking them.
+  const scheduleHide = useCallback(() => {
+    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      hideTimer.current = null;
+      if (!overControls.current && !draggingControl.current) setVisible(false);
+    }, HIDE_AFTER_MS);
+  }, []);
+  const leaveControls = useCallback(() => {
+    if (!overControls.current) return;
+    overControls.current = false;
+    scheduleHide();
+  }, [scheduleHide]);
+  const endDrag = () => {
+    draggingControl.current = false;
+    scheduleHide();
+  };
   const poke = useCallback(() => {
     setVisible(true);
     setPausedIdle(false);
-    if (hideTimer.current) window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => {
-      if (!overControls.current) setVisible(false);
-    }, HIDE_AFTER_MS);
-  }, []);
+    scheduleHide();
+  }, [scheduleHide]);
   useEffect(() => {
     poke();
+    window.addEventListener('blur', leaveControls);
+    document.addEventListener('mouseleave', leaveControls);
     return () => {
-      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+      window.removeEventListener('blur', leaveControls);
+      document.removeEventListener('mouseleave', leaveControls);
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
     };
-  }, [poke]);
+  }, [poke, leaveControls]);
   const position = useLibraryStore(s => s.settings.subtitle_style.position);
   const controlsShown = visible || !!panel || !state?.loaded;
   useEffect(() => {
@@ -1220,6 +1242,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
         ]);
       }}
       onMouseMove={poke}
+      onPointerLeave={leaveControls}
       onClick={() => {
         noteUserActivity();
         if (panel) setPanel(null);
@@ -1361,7 +1384,10 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
           }}
           className={`absolute inset-x-0 bottom-0 px-6 pb-5 ${controlsShown ? 'pointer-events-auto' : 'group-has-[:focus-visible]/player-chrome:pointer-events-auto'}`}
           onMouseEnter={() => (overControls.current = true)}
-          onMouseLeave={() => (overControls.current = false)}
+          onMouseLeave={leaveControls}
+          onGotPointerCapture={() => (draggingControl.current = true)}
+          onPointerCancel={() => { leaveControls(); endDrag(); }}
+          onLostPointerCapture={endDrag}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mb-2 flex items-center gap-4">

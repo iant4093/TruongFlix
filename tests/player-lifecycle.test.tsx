@@ -43,10 +43,69 @@ beforeEach(() => {
     playerState: { loaded: true, eof: true, time: 100, duration: 100 } as BuiltinPlayerState,
   });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Let the shared animation scheduler finish its last frame before discarding this clock.
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50);
   useTvMode.setState(useTvMode.getInitialState());
   vi.useRealTimers();
+});
+
+function playingControls() {
+  useLibraryStore.setState({
+    playerMini: false,
+    playerState: { loaded: true, paused: false, time: 5, duration: 100 } as BuiltinPlayerState,
+  });
+  render(<PlayerScreen />);
+  const bar = screen.getByRole('slider', { name: 'Seek' }).closest<HTMLElement>('[data-controls]')!;
+  const player = bar.closest<HTMLElement>('[data-tv-player]')!;
+  const shown = () => bar.classList.contains('pointer-events-auto');
+  const tick = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  return { bar, player, shown, tick };
+}
+
+it.each(['bar leave', 'window blur', 'document exit', 'player exit'])('hides after %s without another mouse move', reason => {
+  const { bar, player, shown, tick } = playingControls();
+  fireEvent.mouseEnter(bar);
+  fireEvent.mouseMove(bar);
+  tick(3500);
+  expect(shown()).toBe(true);
+  if (reason === 'bar leave') fireEvent.mouseLeave(bar);
+  if (reason === 'window blur') fireEvent.blur(window);
+  if (reason === 'document exit') fireEvent.mouseLeave(document);
+  if (reason === 'player exit') fireEvent.pointerLeave(player, { pointerType: 'mouse' });
+  tick(2900);
+  expect(shown()).toBe(true);
+  tick(200);
+  expect(shown()).toBe(false);
+  fireEvent.blur(window);
+  expect(shown()).toBe(false);
+  fireEvent.mouseMove(player);
+  expect(shown()).toBe(true);
+  tick(3100);
+  expect(shown()).toBe(false);
+});
+
+it.each(['cancel', 'release'])('waits for captured drags (%s) and preserves open menus through window changes', reason => {
+  const { bar, shown, tick } = playingControls();
+  const slider = screen.getByRole('slider', { name: 'Seek' });
+  fireEvent.mouseEnter(bar);
+  fireEvent.gotPointerCapture(slider);
+  fireEvent.mouseLeave(bar);
+  tick(4000);
+  expect(shown()).toBe(true);
+  if (reason === 'cancel') fireEvent.pointerCancel(slider);
+  else fireEvent.lostPointerCapture(slider);
+  tick(3100);
+  expect(shown()).toBe(false);
+  fireEvent.mouseMove(bar);
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.blur(window);
+  tick(4000);
+  expect(shown()).toBe(true);
+  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+  tick(3100);
+  expect(shown()).toBe(false);
 });
 
 it('hides an ignored intro prompt and brings it back with the player controls', async () => {
