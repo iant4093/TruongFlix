@@ -3,6 +3,9 @@ import {
   airDayLabel,
   buildSchedule,
   clearAirScheduleCache,
+  cachedAirSchedule,
+  type GuideStorage,
+  type TvmazeEpisode,
   daysUntil,
   earliestAirDate,
   getAirSchedule,
@@ -13,6 +16,9 @@ import {
   seasonNeedsSchedule,
   tvmazeLocalDate,
 } from '../src/services/airdates';
+import { act, renderHook } from '@testing-library/react';
+import { useNextAiring } from '../src/hooks/useNextAiring';
+import type { MediaItem } from '../src/types/media';
 import { newEpisodeSoon } from '../src/store/selectors';
 
 // Dexter: Resurrection season 2. TMDB lists the Sunday broadcast; the streaming release is the Friday before.
@@ -111,6 +117,52 @@ describe('merging TMDB and TVmaze', () => {
 });
 
 describe('TVmaze client', () => {
+  it('shares streaming corrections with cards, persists them for scans and retries outages without extending stale dates', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ now });
+    const saved = new Map<number, { time: number; items: TvmazeEpisode[] }>();
+    const storage: GuideStorage = {
+      read: async id => saved.get(id) ?? null,
+      write: async (id, items) => { saved.set(id, { time: Date.now(), items }); },
+    };
+    let release: string | null = '2026-11-13';
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/lookup/shows')) return Response.json({ id: 78665 });
+      return Response.json(release ? [{ season: 2, number: 3, airdate: release }] : []);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    async function date(id = 259909) {
+      const result = getAirSchedule(id, () => ({ imdb: 'tt33043892' }), storage);
+      await vi.advanceTimersByTimeAsync(1200);
+      return (await result)?.byKey.get('2:3')?.date;
+    }
+    const item = { kind: 'tv', tmdbId: 259909, nextEpisode: { season: 2, episode: 3, air_date: '2026-11-15', name: 'Live Free and Die' } } as MediaItem;
+    const hook = renderHook(() => useNextAiring(item));
+    expect(hook.result.current?.air_date).toBe('2026-11-15');
+    await act(async () => { expect(await date()).toBe('2026-11-13'); });
+    expect(hook.result.current?.air_date).toBe('2026-11-13');
+    hook.unmount();
+    clearAirScheduleCache();
+    expect((await cachedAirSchedule(259909, storage))?.byKey.get('2:3')?.date).toBe('2026-11-13');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(7 * 3600_000);
+    release = null;
+    expect(await date()).toBe('2026-11-13');
+    release = '2026-11-14';
+    expect(await date()).toBe('2026-11-13');
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(await date(456)).toBe('2026-11-14');
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await date()).toBe('2026-11-14');
+
+    release = null;
+    await vi.advanceTimersByTimeAsync(6 * 86400_000);
+    expect(await date()).toBe('2026-11-14');
+    await vi.advanceTimersByTimeAsync(2 * 86400_000);
+    expect(await date()).toBeUndefined();
+  });
+
   it('looks the show up by IMDb id, caches it and falls back to TMDB when unreachable', async () => {
     vi.useRealTimers();
     const fetcher = vi.fn(async (url: string) => {

@@ -2,6 +2,7 @@ import { FollowButton } from '../common/Following';
 import { localFollowing } from '../../services/automation';
 import { TitleSummary, TitleFacts, stingerNote } from '../common/TitleSummary';
 import { seasonName } from '../browse/CatalogEpisodes';
+import { useNextAiring } from '../../hooks/useNextAiring';
 import { usePublicScores } from '../../hooks/usePublicScores';
 import { canDownload } from '../../lib/downloadAccess';
 import { isAdmin } from '../../services/profilelock';
@@ -66,7 +67,7 @@ import type { CollectionPart, EpisodeRow, MediaItem, PlayTarget, SeasonEpisodeIn
 import * as db from '../../services/db';
 import { setEpisodesWatched } from '../../services/db';
 import { getSeasonEpisodes } from '../../services/tmdb';
-import { localDateKey, seasonNeedsSchedule } from '../../services/airdates';
+import { currentGuide, FAILURE_RETRY_MS, localDateKey, mergeSeasonAirDates, seasonNeedsSchedule } from '../../services/airdates';
 import { parseMediaInfo } from '../../services/mediainfo';
 import { selectItem, useLibraryStore } from '../../store/useLibraryStore';
 import {
@@ -183,6 +184,7 @@ interface ContentProps {
 
 function DetailContent({ item, season, onSeasonChange }: ContentProps) {
   const publicScores = usePublicScores(item.kind, item.tmdbId);
+  const nextEpisode = useNextAiring(item);
   const viewer = useLibraryStore(s => s.activeProfile);
   const adultTools = useLibraryStore((s) => isAdmin(s.activeProfile));
   const openDetail = useLibraryStore((s) => s.openDetail);
@@ -496,13 +498,13 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             </div>
           )}
 
-          {item.kind === 'tv' && item.nextEpisode && (
-            <p className={`text-sm font-semibold ${newEpisodeSoon(item.nextEpisode) ? 'text-nf-red' : 'text-nf-secondary'}`}>
-              {newEpisodeSoon(item.nextEpisode) ? 'New episode' : 'Next episode'} {airDayLabel(item.nextEpisode.air_date)}
+          {item.kind === 'tv' && nextEpisode && (
+            <p className={`text-sm font-semibold ${newEpisodeSoon(nextEpisode) ? 'text-nf-red' : 'text-nf-secondary'}`}>
+              {newEpisodeSoon(nextEpisode) ? 'New episode' : 'Next episode'} {airDayLabel(nextEpisode.air_date)}
               <span className="font-normal text-nf-secondary">
                 {' '}
-                · S{item.nextEpisode.season}:E{item.nextEpisode.episode}
-                {item.nextEpisode.name && !/^Episode \d+$/.test(item.nextEpisode.name) ? ` “${item.nextEpisode.name}”` : ''}
+                · S{nextEpisode.season}:E{nextEpisode.episode}
+                {nextEpisode.name && !/^Episode \d+$/.test(nextEpisode.name) ? ` “${nextEpisode.name}”` : ''}
               </span>
             </p>
           )}
@@ -568,40 +570,46 @@ interface SelectorProps {
   onSeasonChange: (season: number) => void;
 }
 
-/** Seasons with recent or upcoming episodes re-fetched this session, so release dates stay current. */
-const refreshedSeasons = new Set<string>();
-
-/** TMDB's episode list per season (cached in SQLite), fetched on demand for missing/upcoming episodes. */
+/** Keep the last list visible while refreshing a recent season. An unsuccessful
+ * refresh must not suppress the next lookup for the rest of the session. */
 function useSeasonList(tmdbId: number | null, season: number) {
-  const [cache, setCache] = useState<Map<number, SeasonEpisodeInfo[]>>(new Map());
-  const [loadedFor, setLoadedFor] = useState<number | null>(null);
-  const fetched = useRef(new Set<number>());
+  const [result, setResult] = useState<{ key: string; episodes: SeasonEpisodeInfo[] }>();
+  const key = tmdbId + ':' + season;
   useEffect(() => {
     if (!tmdbId) return;
     let alive = true;
-    void Promise.resolve().then(() => db.getSeasonCache(tmdbId)).then((rows) => {
-      if (!alive || !rows) return;
-      setCache(new Map(rows.map((r) => [r.season_number, JSON.parse(r.episodes) as SeasonEpisodeInfo[]])));
-    }).catch(() => {}).finally(() => {
-      if (alive) setLoadedFor(tmdbId);
-    });
+    let busy = false;
+    let retry = 0;
+    const load = async () => {
+      if (busy || Date.now() < retry) return;
+      busy = true;
+      retry = Date.now() + FAILURE_RETRY_MS;
+      try {
+        const saved = (await db.getSeasonCache(tmdbId))?.find(r => r.season_number === season);
+        if (!alive) return;
+        if (saved) {
+          const episodes: SeasonEpisodeInfo[] = JSON.parse(saved.episodes);
+          const guide = currentGuide(tmdbId);
+          setResult({ key, episodes: mergeSeasonAirDates(season, episodes, guide) });
+          if (episodes.length && !seasonNeedsSchedule(episodes.map(e => e.air_date))) return;
+          const fetched = Date.parse(saved.fetched_at.replace(' ', 'T') + 'Z');
+          if (guide && fetched <= Date.now() && Date.now() - fetched < FAILURE_RETRY_MS) return;
+        }
+        const rows = await getSeasonEpisodes(tmdbId, season);
+        if (alive && rows.size) setResult({ key, episodes: [...rows.values()].map(e => ({ ...e, name: e.title })) });
+      } catch { /* Existing local episodes and the last good list remain usable offline. */ }
+      finally { busy = false; }
+    };
+    void load();
+    window.addEventListener('focus', load);
+    window.addEventListener('online', load);
     return () => {
       alive = false;
+      window.removeEventListener('focus', load);
+      window.removeEventListener('online', load);
     };
-  }, [tmdbId]);
-  useEffect(() => {
-    if (!tmdbId || loadedFor !== tmdbId || fetched.current.has(season)) return;
-    const cached = cache.get(season);
-    const sessionKey = `${tmdbId}:${season}`;
-    if (cached && (refreshedSeasons.has(sessionKey) || !seasonNeedsSchedule(cached.map((e) => e.air_date)))) return;
-    fetched.current.add(season);
-    refreshedSeasons.add(sessionKey);
-    void getSeasonEpisodes(tmdbId, season)
-      .then(() => db.getSeasonCache(tmdbId))
-      .then((rows) => setCache(new Map(rows.map((r) => [r.season_number, JSON.parse(r.episodes) as SeasonEpisodeInfo[]]))))
-      .catch(() => {});
-  }, [tmdbId, season, cache, loadedFor]);
-  return cache.get(season) ?? [];
+  }, [tmdbId, season, key]);
+  return result?.key === key ? result.episodes : [];
 }
 
 function EpisodeSelector({ item, episodes, season: chosenSeason, onSeasonChange }: SelectorProps) {

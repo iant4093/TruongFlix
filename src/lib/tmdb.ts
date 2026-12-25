@@ -3,7 +3,7 @@ export { catalogGenres } from './catalogGenres.ts';
 import type { CastMember, CollectionPart } from '../types/media';
 import type { EpisodeMetadata, MovieExtras, MovieMetadata, SeriesExtras, SeriesMetadata } from '../services/db';
 import type { CatalogDetail, CatalogSeason } from '../types/browse';
-import { getAirSchedule, localDateKey, mergeNextEpisode, mergeSeasonAirDates, seasonNeedsSchedule, type ShowIds } from '../services/airdates.ts';
+import { cachedAirSchedule, getAirSchedule, type GuideStorage, localDateKey, mergeNextEpisode, mergeSeasonAirDates, seasonNeedsSchedule, type ShowIds } from '../services/airdates.ts';
 import { timeoutSignal } from './timeout.ts';
 
 const API = 'https://api.themoviedb.org/3';
@@ -213,6 +213,7 @@ export interface CatalogPage { items: SearchResult[]; pages: number }
 export function createTmdb(cache: {
   fetch?: typeof fetch;
   saveSeasonCache?: typeof import('../services/db').saveSeasonCache;
+  guides?: GuideStorage;
   studios?: (key: string, studios: string[]) => Promise<void>;
   rememberLogo?: (key:string,logo:string|null) => void;
 } = {}) {
@@ -506,19 +507,20 @@ export function createTmdb(cache: {
   const externalIds = new Map<number, ShowIds>();
 
   async function showIds(tvId: number, known?: TmdbTv['external_ids']): Promise<ShowIds> {
-    if (known) externalIds.set(tvId, { imdb: known.imdb_id, tvdb: known.tvdb_id });
+    if (known?.imdb_id || known?.tvdb_id) externalIds.set(tvId, { imdb: known.imdb_id, tvdb: known.tvdb_id });
     const saved = externalIds.get(tvId);
     if (saved) return saved;
     const d = await request<NonNullable<TmdbTv['external_ids']>>(`/tv/${tvId}/external_ids`);
     const ids = { imdb: d.imdb_id, tvdb: d.tvdb_id };
-    externalIds.set(tvId, ids);
+    if (ids.imdb || ids.tvdb) externalIds.set(tvId, ids);
+    if (externalIds.size > 512) externalIds.delete(externalIds.keys().next().value!);
     return ids;
   }
 
   /** Moves the next episode onto its earliest release (streaming often precedes TMDB's broadcast date). */
   async function withEarliestNext(extras: SeriesExtras, d: TmdbTv): Promise<SeriesExtras> {
     if (d.status === 'Ended' || d.status === 'Canceled') return extras;
-    const schedule = await getAirSchedule(d.id, () => showIds(d.id, d.external_ids)).catch(() => null);
+    const schedule = await getAirSchedule(d.id, () => showIds(d.id, d.external_ids), cache.guides);
     return { ...extras, next_episode: mergeNextEpisode(extras.next_episode, schedule) };
   }
 
@@ -682,8 +684,10 @@ export function createTmdb(cache: {
     try {
       const data = await request<{ episodes?: TmdbEpisode[] }>(`/tv/${tvId}/season/${season}`);
       let episodes = (data.episodes ?? []).map(toEpisodeMeta);
-      if (includeSchedule && season > 0 && seasonNeedsSchedule(episodes.map((e) => e.air_date))) {
-        const schedule = await getAirSchedule(tvId, () => showIds(tvId)).catch(() => null);
+      if (season > 0 && seasonNeedsSchedule(episodes.map((e) => e.air_date))) {
+        const schedule = includeSchedule
+          ? await getAirSchedule(tvId, () => showIds(tvId), cache.guides)
+          : await cachedAirSchedule(tvId, cache.guides);
         episodes = mergeSeasonAirDates(season, episodes, schedule);
       }
       for (const e of episodes) map.set(e.episode_number, e);
@@ -699,6 +703,7 @@ export function createTmdb(cache: {
           air_date: e.air_date,
           runtime: e.runtime,
         })),
+        !includeSchedule,
       ).catch(() => {});
     } catch (e) {
       if (!(e instanceof TmdbError && e.status === 404)) throw e;

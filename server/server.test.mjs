@@ -1783,6 +1783,54 @@ test('Autoplay respects gaps, specials, combined episodes and disappearing local
   assert.equal((await me.post('play/next', { token: last.token })).ready, undefined);
 });
 
+test('Streaming dates survive a restart and an outage, then refresh independently for each show', async t => {
+  let release = '2099-12-25';
+  let lookups = 0;
+  const server = await libraryServer(t, async () => {}, {
+    tmdbKey: 'test',
+    fetcher: async url => {
+      const path = new URL(url).pathname;
+      const show = /\/tv\/(\d+)$/.exec(path);
+      if (show) return Response.json({
+        id: Number(show[1]), name: 'Harbor', status: 'Returning Series', genres: [],
+        seasons: [{ season_number: 2, name: 'Two', episode_count: 1 }],
+      });
+      if (path.endsWith('/season/2')) return Response.json({
+        episodes: [{ id: 201, episode_number: 1, season_number: 2, air_date: '2099-12-27', name: 'Wave' }],
+      });
+      if (path.endsWith('/external_ids')) return Response.json({ imdb_id: 'tt33043892' });
+      if (path.endsWith('/lookup/shows')) return Response.json({ id: 78665 });
+      if (path.endsWith('/shows/78665/episodes')) {
+        lookups++;
+        return release ? Response.json([{ season: 2, number: 1, airdate: release }]) : new Response('', { status: 503 });
+      }
+      return Response.json({});
+    },
+  });
+  const base = Date.now();
+  await server.setClock(base);
+  let me = (await server.login()).as(1);
+  const date = async (id = 77) => (await me.get('catalog/title', { kind: 'tv', id, season: 2 })).episodes[0].air_date;
+  assert.equal(await date(), '2099-12-25');
+  await server.restart();
+  me = (await server.login()).as(1);
+  assert.equal(await date(), '2099-12-25');
+  assert.equal(lookups, 1);
+  await server.setClock(base + 7 * 3600_000);
+  release = null;
+  assert.equal(await date(), '2099-12-25');
+  release = '2099-12-26';
+  assert.equal(await date(), '2099-12-25');
+  assert.equal(lookups, 2);
+  assert.equal(await date(78), '2099-12-26');
+  await server.setClock(base + 8 * 3600_000);
+  assert.equal(await date(), '2099-12-26');
+  release = null;
+  await server.setClock(base + 8 * 86400_000);
+  me = (await server.login()).as(1);
+  assert.equal(await date(), '2099-12-27');
+});
+
 test('Viewers can explicitly stream and save listed episodes before a broadcast date without enabling early packs', async (t) => {
   const options = {
     tmdbKey: 'test',

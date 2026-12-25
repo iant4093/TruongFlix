@@ -8,8 +8,9 @@ import { timeoutSignal } from '../lib/timeout.ts';
  */
 
 const API = 'https://api.tvmaze.com';
-const REFRESH_MS = 12 * 3600_000;
-const FAILURE_RETRY_MS = 3600_000;
+const REFRESH_MS = 6 * 3600_000;
+export const FAILURE_RETRY_MS = 5 * 60_000;
+const MAX_STALE_MS = 7 * 86400_000;
 /** A TVmaze date this much earlier than TMDB's most likely belongs to a differently numbered episode. */
 const MAX_EARLIER_DAYS = 14;
 /** Seasons with nothing newer than this are settled history; TVmaze isn't consulted for them. */
@@ -43,7 +44,7 @@ export function airDayLabel(date: string, now: Date = new Date()): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-interface TvmazeEpisode {
+export interface TvmazeEpisode {
   season: number;
   number: number | null;
   name?: string;
@@ -91,9 +92,10 @@ const key = (season: number, episode: number) => `${season}:${episode}`;
 export function buildSchedule(raw: TvmazeEpisode[]): AirSchedule {
   const episodes: ScheduleEpisode[] = [];
   for (const e of raw) {
+    if (!e || e.number == null || !Number.isSafeInteger(e.number) || e.number < 1 || !Number.isSafeInteger(e.season) || e.season < 1) continue;
     const date = tvmazeLocalDate(e);
-    if (e.number == null || !date || !(e.season > 0)) continue;
-    episodes.push({ season: e.season, episode: e.number, name: e.name ?? '', date, ...(e.airstamp && Number.isFinite(Date.parse(e.airstamp)) ? { instant: Date.parse(e.airstamp) } : {}) });
+    if (!date || localDateKey(parseLocalDate(date)) !== date) continue;
+    episodes.push({ season: e.season, episode: e.number, name: typeof e.name === 'string' ? e.name : '', date, ...(e.airstamp && Number.isFinite(Date.parse(e.airstamp)) ? { instant: Date.parse(e.airstamp) } : {}) });
   }
   return { episodes, byKey: new Map(episodes.map((e) => [key(e.season, e.episode), e])) };
 }
@@ -144,7 +146,7 @@ export function seasonNeedsSchedule(dates: (string | null)[], today = localDateK
 }
 
 // ---------------------------------------------------------------------------
-// TVmaze client (in-memory cache per show, ~20 requests / 10 s allowed)
+// TVmaze client (paced requests and bounded, per-show schedule storage)
 // ---------------------------------------------------------------------------
 
 export interface ShowIds {
@@ -152,25 +154,80 @@ export interface ShowIds {
   tvdb?: number | null;
 }
 
-const cache = new Map<number, { schedule: AirSchedule | null; at: number; ttl: number }>();
+/** The scanner can reuse a guide without making network requests. The cache
+ * contains only public episode metadata, never credentials or playback state. */
+export interface GuideStorage {
+  read(id: number): Promise<{ time: number; items: TvmazeEpisode[] } | null>;
+  write(id: number, episodes: TvmazeEpisode[]): Promise<void>;
+}
+
+interface CachedGuide {
+  schedule: AirSchedule | null;
+  verified: number;
+  retry: number;
+}
+
+const cache = new Map<number, CachedGuide>();
+const listeners = new Map<number, Set<() => void>>();
+
+export function currentGuide(id: number) {
+  const hit = cache.get(id);
+  return hit && hit.verified <= Date.now() && Date.now() - hit.verified <= MAX_STALE_MS ? hit.schedule : null;
+}
+
+export function subscribeGuide(id: number, update: () => void) {
+  const list = listeners.get(id) ?? new Set();
+  list.add(update);
+  listeners.set(id, list);
+  return () => {
+    list.delete(update);
+    if (!list.size) listeners.delete(id);
+  };
+}
 const pending = new Map<number, Promise<AirSchedule | null>>();
 let queue: Promise<unknown> = Promise.resolve();
 let retryProviderAt = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Requests run one after another with a short gap, staying inside TVmaze's rate limit. */
+function remember(id: number, guide: CachedGuide) {
+  const changed = cache.get(id)?.schedule !== guide.schedule;
+  cache.delete(id);
+  cache.set(id, guide);
+  if (cache.size > 150) cache.delete(cache.keys().next().value!);
+  if (changed) listeners.get(id)?.forEach(update => update());
+}
+
+async function previous(id: number, storage?: GuideStorage) {
+  const saved = cache.get(id);
+  if (saved && saved.verified <= Date.now() && Date.now() - saved.verified <= MAX_STALE_MS) return saved;
+  try {
+    const row = await storage?.read(id);
+    if (row && row.time <= Date.now() && Date.now() - row.time <= MAX_STALE_MS) {
+      const schedule = buildSchedule(row.items);
+      if (schedule.episodes.length) return { schedule, verified: row.time, retry: row.time + REFRESH_MS };
+    }
+  } catch { /* A corrupt or missing cache must not block a fresh lookup. */ }
+  return null;
+}
+
+export async function cachedAirSchedule(id: number, storage?: GuideStorage) {
+  const saved = await previous(id, storage);
+  if (saved && !cache.has(id)) remember(id, saved);
+  return saved?.schedule ?? null;
+}
+
+/** Only a provider rate limit should delay lookups for other shows. */
 function tvmaze<T>(path: string): Promise<T | null> {
   const run = queue.then(async () => {
     if (Date.now() < retryProviderAt) throw new Error('TVmaze is temporarily unavailable');
     try {
       const res = await fetch(API + path, { headers: { Accept: 'application/json' }, signal: timeoutSignal(5000) });
-      await sleep(550);
       if (res.status === 404) return null;
+      if (res.status === 429) retryProviderAt = Date.now() + 60_000;
       if (!res.ok) throw new Error(`TVmaze ${res.status}`);
       return (await res.json()) as T;
-    } catch (error) {
-      retryProviderAt = Date.now() + FAILURE_RETRY_MS;
-      throw error;
+    } finally {
+      await sleep(550);
     }
   });
   queue = run.catch(() => {});
@@ -180,29 +237,43 @@ function tvmaze<T>(path: string): Promise<T | null> {
 async function loadSchedule(ids: ShowIds): Promise<AirSchedule | null> {
   let show: { id: number } | null = null;
   if (ids.imdb) show = await tvmaze<{ id: number }>(`/lookup/shows?imdb=${encodeURIComponent(ids.imdb)}`);
-  if (!show && ids.tvdb) show = await tvmaze<{ id: number }>(`/lookup/shows?thetvdb=${ids.tvdb}`);
-  if (!show?.id) return null;
+  if (!show?.id && ids.tvdb) show = await tvmaze<{ id: number }>(`/lookup/shows?thetvdb=${ids.tvdb}`);
+  if (!show?.id || !Number.isSafeInteger(show.id) || show.id < 1) return null;
   const episodes = await tvmaze<TvmazeEpisode[]>(`/shows/${show.id}/episodes`);
   return episodes ? buildSchedule(episodes) : null;
 }
 
-/** TVmaze's schedule for a TMDB show, or null when it isn't listed or TVmaze can't be reached. */
-export function getAirSchedule(tmdbId: number, resolveIds: () => Promise<ShowIds> | ShowIds): Promise<AirSchedule | null> {
-  const saved = cache.get(tmdbId);
-  if (saved && Date.now() - saved.at < saved.ttl) return Promise.resolve(saved.schedule);
-  if (Date.now() < retryProviderAt) return Promise.resolve(saved?.schedule ?? null);
+export function getAirSchedule(tmdbId: number, resolveIds: () => Promise<ShowIds> | ShowIds, storage?: GuideStorage): Promise<AirSchedule | null> {
   const inFlight = pending.get(tmdbId);
   if (inFlight) return inFlight;
   const result = (async () => {
-    try {
-      const schedule = await loadSchedule(await resolveIds());
-      cache.set(tmdbId, { schedule, at: Date.now(), ttl: REFRESH_MS });
-      return schedule;
-    } catch {
-      // Keep using an older schedule if there is one; TMDB alone otherwise.
-      cache.set(tmdbId, { schedule: saved?.schedule ?? null, at: Date.now(), ttl: FAILURE_RETRY_MS });
+    const saved = await previous(tmdbId, storage);
+    if (saved && Date.now() < saved.retry) {
+      remember(tmdbId, saved);
+      return saved.schedule;
+    }
+    if (Date.now() < retryProviderAt) {
+      if (saved) remember(tmdbId, saved);
       return saved?.schedule ?? null;
     }
+    const schedule = await Promise.resolve().then(resolveIds).then(loadSchedule).catch(() => null);
+    if (schedule?.episodes.length) {
+      const verified = Date.now();
+      remember(tmdbId, { schedule, verified, retry: verified + REFRESH_MS });
+      if (storage) {
+        const items = schedule.episodes.slice(-512).map(({ season, episode, date, name, instant }) => ({
+          season, number: episode, name: name.slice(0, 200), airdate: date,
+          airstamp: instant == null ? null : new Date(instant).toISOString(),
+        }));
+        try { await storage.write(tmdbId, items); } catch { /* Keep the fresh in-memory result. */ }
+      }
+      return schedule;
+    }
+    // A timeout or an empty response is not a new schedule. Don't extend
+    // the lifetime of old release dates on repeated failures.
+    const fallback = saved?.schedule ?? null;
+    remember(tmdbId, { schedule: fallback, verified: saved?.verified ?? Date.now(), retry: Date.now() + FAILURE_RETRY_MS });
+    return fallback;
   })().finally(() => pending.delete(tmdbId));
   pending.set(tmdbId, result);
   return result;
@@ -210,4 +281,5 @@ export function getAirSchedule(tmdbId: number, resolveIds: () => Promise<ShowIds
 
 export function clearAirScheduleCache() {
   cache.clear();
+  retryProviderAt = 0;
 }

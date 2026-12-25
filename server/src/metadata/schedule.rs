@@ -9,11 +9,63 @@ struct Airing {
     instant: Option<i64>,
 }
 type Guide = HashMap<(i64, i64), Airing>;
+
+// Same policy as the desktop guide. Empty or failed lookups never extend
+// the age of a previously verified streaming release.
+const REFRESH: i64 = 6 * 3_600_000;
+const RETRY: i64 = 5 * 60_000;
+const MAX_STALE: i64 = 7 * 86_400_000;
+const AREA: &str = "episode-guides";
+struct Saved {
+    tv: i64,
+    verified: i64,
+    retry: i64,
+    guide: Guide,
+}
+impl Saved {
+    fn read(h: &Host, tv: i64, stamp: i64) -> Self {
+        let row = h.db.read(AREA, 0, tv);
+        let verified = id(&row["time"]);
+        if (0..=MAX_STALE).contains(&stamp.saturating_sub(verified)) {
+            let guide = parse(&row["episodes"]);
+            if !guide.is_empty() {
+                return Self {
+                    tv,
+                    verified,
+                    retry: verified.saturating_add(REFRESH),
+                    guide,
+                };
+            }
+        }
+        Self {
+            tv,
+            verified: stamp,
+            retry: 0,
+            guide: Guide::new(),
+        }
+    }
+    fn persist(&self, h: &Host) -> Result<()> {
+        // Only the schedule is needed after a restart, not artwork or descriptions.
+        let mut slots = self.guide.iter().collect::<Vec<_>>();
+        slots.sort_unstable_by_key(|(key, _)| **key);
+        let episodes = slots.into_iter().rev().take(512).map(|((season, number), airing)| {
+            let instant = airing.instant.and_then(DateTime::from_timestamp_millis).map(|t| t.to_rfc3339());
+            json!({"season":season,"number":number,"airdate":airing.date.to_string(),"airstamp":instant})
+        }).collect::<Vec<_>>();
+        h.db.put(
+            AREA,
+            0,
+            self.tv,
+            &json!({"time":self.verified,"episodes":episodes}),
+        )?;
+        h.db.trim(AREA, 0, 192)
+    }
+}
 #[derive(Default)]
 pub(super) struct Cache {
-    guides: VecDeque<(i64, i64, Guide)>,
+    guides: VecDeque<Saved>,
     next: Option<Instant>,
-    retry: i64,
+    rate_limited_until: i64,
 }
 fn date(v: &Value) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(string(v), "%Y-%m-%d").ok()
@@ -57,6 +109,9 @@ impl Cache {
             .timeout(Duration::from_secs(5))
             .send()?;
         self.next = Some(Instant::now() + Duration::from_millis(550));
+        if response.status().as_u16() == 429 {
+            self.rate_limited_until = now() + 60_000;
+        }
         if response.status().as_u16() == 404 {
             return Ok(Value::Null);
         }
@@ -136,26 +191,31 @@ pub(super) fn merge(h: &Host, tv: i64, season: i64, episodes: &mut [Value]) {
     }
     let mut cache = h.index.metadata.schedule.lock();
     let stamp = now();
-    let saved = cache.guides.iter().position(|(id, _, _)| *id == tv);
-    let fresh = saved.is_some_and(|n| cache.guides[n].1 > stamp);
-    if !fresh && stamp >= cache.retry {
+    let mut saved = cache
+        .guides
+        .iter()
+        .position(|item| item.tv == tv)
+        .and_then(|n| cache.guides.remove(n))
+        .filter(|item| (0..=MAX_STALE).contains(&stamp.saturating_sub(item.verified)))
+        .unwrap_or_else(|| Saved::read(h, tv, stamp));
+    if stamp >= saved.retry && stamp >= cache.rate_limited_until {
         match cache.load(h, tv) {
-            Ok(guide) => {
-                if let Some(n) = saved {
-                    cache.guides.remove(n);
-                }
-                apply(&guide, season, episodes);
-                cache.guides.push_back((tv, stamp + 12 * 3_600_000, guide));
-                while cache.guides.len() > 150 {
-                    cache.guides.pop_front();
-                }
-                return;
+            Ok(guide) if !guide.is_empty() => {
+                saved = Saved {
+                    tv,
+                    verified: stamp,
+                    retry: stamp + REFRESH,
+                    guide,
+                };
+                let _ = saved.persist(h);
             }
-            Err(_) => cache.retry = stamp + 3_600_000,
+            _ => saved.retry = stamp + RETRY,
         }
     }
-    if let Some(n) = saved {
-        apply(&cache.guides[n].2, season, episodes)
+    apply(&saved.guide, season, episodes);
+    cache.guides.push_back(saved);
+    if cache.guides.len() > 150 {
+        cache.guides.pop_front();
     }
 }
 

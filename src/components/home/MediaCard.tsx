@@ -1,3 +1,4 @@
+import { useNextAiring } from '../../hooks/useNextAiring';
 import { warmScores } from '../../hooks/usePublicScores';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Clock, Download } from 'lucide-react';
@@ -98,6 +99,7 @@ export default memo(MediaCard);
 function MediaCard({ item, entry }: Props) {
   const openDetail = useLibraryStore((s) => s.openDetail);
   const torrent = useItemTorrent(item);
+  const nextEpisode = useNextAiring(item);
   const [, setClockTick] = useState(0);
 
   useEffect(() => {
@@ -179,8 +181,8 @@ function MediaCard({ item, entry }: Props) {
           <ProgressBar value={pct / 100} size="regular" tone="download" track="overlay" animated className="pointer-events-none absolute inset-x-0 bottom-0" />
         )}
 
-        {!isDownloading && item.kind === 'tv' && newEpisodeSoon(item.nextEpisode) && (
-          <NewEpisodeBadge date={item.nextEpisode!.air_date} />
+        {!isDownloading && item.kind === 'tv' && newEpisodeSoon(nextEpisode) && (
+          <NewEpisodeBadge date={nextEpisode!.air_date} />
         )}
       </div>
 

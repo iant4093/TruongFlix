@@ -1,6 +1,6 @@
 import { createTmdb } from '../lib/tmdb';
 import { rememberLogo } from './catalogArtwork';
-import { getDb, saveSeasonCache } from './db';
+import { episodeGuides, getDb, saveSeasonCache } from './db';
 
 export * from '../lib/tmdb';
 
@@ -30,6 +30,10 @@ export const {
   artworkOptions,
 } = createTmdb({
   saveSeasonCache: (...args) => saveSeasonCache(...args),
+  guides: {
+    read: async id => episodeGuides.read(id),
+    write: async (id, rows) => episodeGuides.write(id, rows),
+  },
   rememberLogo: (key, logo) => rememberLogo(key, logo),
   async studios(key, studios) {
     await (await getDb()).execute('INSERT OR REPLACE INTO library_studios (item, studios) VALUES ($1,$2)', [

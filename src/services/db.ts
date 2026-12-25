@@ -1720,17 +1720,27 @@ export async function setRecommendationFeedback(profileId: number, item: SearchR
     item = excluded.item, value = excluded.value, updated_at = excluded.updated_at`, [...key, json(snapshot), value, Date.now()]);
 }
 
-export async function readDiscoveryCache(key: string) {
+async function readCachedList<T>(key: string) {
   const [row] = await select<{ time: number; items: string }[]>('SELECT time, items FROM local_discovery_cache WHERE key = $1', [key]);
   if (!row) return null;
-  const items: SearchResult[] = JSON.parse(row.items);
+  const items: T[] = JSON.parse(row.items);
   return Array.isArray(items) ? { time: row.time, items } : null;
 }
 
-export async function writeDiscoveryCache(key: string, items: SearchResult[]) {
+async function writeCachedList(key: string, items: unknown[]) {
   await exec('INSERT OR REPLACE INTO local_discovery_cache(key, time, items) VALUES ($1,$2,$3)', [key, Date.now(), json(items)]);
-  await exec('DELETE FROM local_discovery_cache WHERE rowid IN (SELECT rowid FROM local_discovery_cache ORDER BY time DESC, rowid DESC LIMIT -1 OFFSET 192)');
+  // Guide refreshes should not evict the browsing shelves or vice versa.
+  await exec(`DELETE FROM local_discovery_cache WHERE rowid IN (
+    SELECT rowid FROM local_discovery_cache WHERE (key GLOB 'air:*') = $1
+    ORDER BY time DESC, rowid DESC LIMIT -1 OFFSET 192)`, [key.startsWith('air:') ? 1 : 0]);
 }
+
+export const readDiscoveryCache = (key: string) => readCachedList<SearchResult>(key);
+export const writeDiscoveryCache = (key: string, items: SearchResult[]) => writeCachedList(key, items);
+export const episodeGuides: import('./airdates').GuideStorage = {
+  read: id => readCachedList<import('./airdates').TvmazeEpisode>('air:' + id),
+  write: (id, episodes) => writeCachedList('air:' + id, episodes),
+};
 
 export async function listWatchLog(profileId = activeProfile) {
   return select<WatchLogRow[]>(`SELECT profile_id, media_type, media_id, day, seconds - excluded_seconds AS seconds, title, series_id, series_title, genres,
@@ -1878,11 +1888,15 @@ export async function getSeasonCache(seriesTmdbId: number) {
   );
 }
 
-export async function saveSeasonCache(seriesTmdbId: number, season: number, episodes: SeasonEpisodeInfo[]) {
+export async function saveSeasonCache(seriesTmdbId: number, season: number, episodes: SeasonEpisodeInfo[], scan = false) {
+  // A scan has no network schedule. It may seed a missing guide but must never
+  // overwrite corrected release dates with an unverified season.
+  if (!episodes.length) return;
   await exec(
     `INSERT INTO season_cache (series_tmdb_id, season_number, episodes, fetched_at) VALUES ($1,$2,$3,CURRENT_TIMESTAMP)
-     ON CONFLICT(series_tmdb_id, season_number) DO UPDATE SET episodes = excluded.episodes, fetched_at = excluded.fetched_at`,
-    [seriesTmdbId, season, JSON.stringify(episodes)],
+     ON CONFLICT(series_tmdb_id, season_number) DO UPDATE SET episodes = excluded.episodes, fetched_at = excluded.fetched_at
+     WHERE $4 = 0`,
+    [seriesTmdbId, season, JSON.stringify(episodes), scan ? 1 : 0],
   );
 }
 

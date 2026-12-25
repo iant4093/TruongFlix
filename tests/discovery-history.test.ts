@@ -54,6 +54,30 @@ it('keeps recommendations through file deletion, respects history removal and se
   } finally { await host.close(); }
 });
 
+it('keeps verified streaming dates through library scans and bounds guide storage separately from browsing', async () => {
+  vi.resetModules();
+  const host = await desktopHost();
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    vi.mocked(invoke).mockImplementation(host.invoke as never);
+    const { default: Database } = await import('@tauri-apps/plugin-sql');
+    vi.mocked(Database.load).mockResolvedValue(host.db as never);
+    const db = await import('../src/services/db');
+    await db.getDb();
+    const episode = { episode_number: 1, name: 'Wave', overview: null, still_path: null, air_date: '2026-11-13', runtime: 45 };
+    await db.saveSeasonCache(77, 2, [episode]);
+    await db.saveSeasonCache(77, 2, [{ ...episode, air_date: '2026-11-15' }], true);
+    await db.saveSeasonCache(77, 2, []);
+    expect(JSON.parse((await db.getSeasonCache(77))[0].episodes)).toEqual([episode]);
+    await db.writeDiscoveryCache('popular', []);
+    const rows = [{ season: 2, number: 1, airdate: episode.air_date }];
+    for (let id = 1; id <= 193; id++) await db.episodeGuides.write(id, rows);
+    expect(await db.episodeGuides.read(1)).toBeNull();
+    expect((await db.episodeGuides.read(193))?.items).toEqual(rows);
+    expect(await db.readDiscoveryCache('popular')).toBeTruthy();
+  } finally { await host.close(); }
+});
+
 it('backfills matching old titles without borrowing a replacement movie’s identity', async () => {
   vi.resetModules();
   const host = await desktopHost();
