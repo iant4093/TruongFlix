@@ -18,12 +18,50 @@ use tokio::{
     sync::{mpsc, Semaphore},
 };
 
-fn env_options() -> Result {
-    #[cfg(feature = "test-fixture")]
-    if let Ok(value) = std::env::var("TF_TEST_OPTIONS") {
-        return Ok(serde_json::from_str(&value)?);
-    }
-    let env = |key: &str| std::env::var(key).ok();
+fn env_options(config: Option<&Path>) -> Result {
+    // Read an explicit settings file independently of the launching user's
+    // environment. The same allowlist and validation apply to both modes.
+    let mut settings = match config {
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|_| Error::bad("Cannot read server settings."))?;
+            let value: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+                .map_err(|_| Error::bad("Invalid server settings JSON."))?;
+            let Value::Object(settings) = value else {
+                return Err(Error::bad("Expected a JSON object of server settings."));
+            };
+            for (key, value) in &settings {
+                let valid = match key.as_str() {
+                    "TF_PROFILES" => value.is_array() || value.is_string(),
+                    "TF_PORT" => value.is_u64() || value.is_string(),
+                    "TF_APPROVALS" | "TF_DISCOVERY" | "TF_DETECT_INTROS" => {
+                        value.is_boolean() || value.is_string()
+                    }
+                    _ => value.is_string(),
+                };
+                if !valid {
+                    return Err(Error::bad(
+                        "Invalid server setting. Use strings for codes, PINs and paths.",
+                    ));
+                }
+            }
+            Some(settings)
+        }
+        None => {
+            #[cfg(feature = "test-fixture")]
+            if let Ok(value) = std::env::var("TF_TEST_OPTIONS") {
+                return Ok(serde_json::from_str(&value)?);
+            }
+            None
+        }
+    };
+    let mut env = |key: &str| match settings.as_mut() {
+        Some(entries) => entries.remove(key).map(|value| match value {
+            Value::String(s) => s,
+            _ => value.to_string(),
+        }),
+        None => std::env::var(key).ok(),
+    };
     let mut options = json!({});
     for (option, key) in [
         ("media", "TF_MEDIA"),
@@ -70,6 +108,11 @@ fn env_options() -> Result {
             "false" | "0" | "off"
         ));
     }
+    if settings.is_some_and(|remaining| !remaining.is_empty()) {
+        return Err(Error::bad(
+            "Unknown server setting. Use the documented TF_ names.",
+        ));
+    }
     Ok(options)
 }
 
@@ -93,17 +136,18 @@ fn dist_dir() -> PathBuf {
     dir.join("dist")
 }
 
-pub fn run() {
+pub fn run(
+    config: Option<&Path>,
+    ready: impl FnOnce(),
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<()> {
+    let options = env_options(config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-        .expect("Server runtime");
-    let result = env_options().and_then(|options| runtime.block_on(serve(options)));
+        .build()?;
+    let result = runtime.block_on(serve(options, ready, shutdown));
     runtime.shutdown_timeout(Duration::from_secs(3));
-    if let Err(e) = result {
-        eprintln!("Cannot start TruongFlix: {e}");
-        std::process::exit(1);
-    }
+    result
 }
 
 #[derive(Clone)]
@@ -113,17 +157,11 @@ struct Server {
     permits: Arc<Semaphore>,
 }
 
-async fn signal() {
-    #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("signal handler");
-        tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
-    }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
-}
-async fn serve(options: Value) -> Result<()> {
+async fn serve(
+    options: Value,
+    ready: impl FnOnce(),
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<()> {
     let binding = options["host"].as_str().unwrap_or("127.0.0.1");
     let port = u16::try_from(options["port"].as_u64().unwrap_or(8732))
         .map_err(|_| Error::bad("Invalid port"))?;
@@ -201,7 +239,7 @@ async fn serve(options: Value) -> Result<()> {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     );
     let run = async { service.await };
-    let shutdown = signal();
+    ready();
     tokio::pin!(run, shutdown);
     loop {
         tokio::select! {

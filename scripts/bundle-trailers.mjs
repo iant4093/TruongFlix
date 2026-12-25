@@ -7,9 +7,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-// Server builds run on the target Linux architecture and use the same Deno runtime as desktop.
+// Native server packages use the same pinned helpers as their desktop counterparts.
 const server = process.argv[2] === '--server';
-const host = server ? ({arm64: 'aarch64-unknown-linux-gnu', x64: 'x86_64-unknown-linux-gnu'})[process.arch] : execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)?.[1];
+const host = server && process.platform === 'linux'
+  ? ({arm64: 'aarch64-unknown-linux-gnu', x64: 'x86_64-unknown-linux-gnu'})[process.arch]
+  : execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)?.[1];
 const target = server ? host : process.env.TAURI_ENV_TARGET_TRIPLE || host;
 if (!target || !['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'].includes(target)) {
   throw new Error(`Trailer helpers are not configured for ${target}`);

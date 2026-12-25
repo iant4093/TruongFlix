@@ -75,7 +75,7 @@ fn appearance(style: &Value) -> String {
     format!("Fontsize={size},{look}")
 }
 
-fn caption_alias(file: &Path, dir: &Path) -> Result<String> {
+fn caption_alias(file: &Path, dir: &Path, track: Option<u64>) -> Result<String> {
     // User-controlled paths must never be interpolated in a filter expression.
     require(
         index::current_file(file, None),
@@ -97,6 +97,31 @@ fn caption_alias(file: &Path, dir: &Path) -> Result<String> {
         if std::os::windows::fs::symlink_file(file, &path).is_err()
             && fs::hard_link(file, &path).is_err()
         {
+            // The service normally cannot create symbolic links, and a library
+            // on another drive cannot be hard-linked into the playback folder.
+            // Extract just the selected text track instead of copying a movie.
+            if let Some(index) = track {
+                let subtitles = process::capture(
+                    Command::new("ffmpeg")
+                        .args([
+                            "-nostdin",
+                            "-v",
+                            "error",
+                            "-protocol_whitelist",
+                            "file,crypto,data",
+                            "-i",
+                        ])
+                        .arg(file)
+                        .arg("-map")
+                        .arg(format!("0:s:{index}"))
+                        .args(["-c:s", "ass", "-f", "ass", "pipe:1"]),
+                    Duration::from_secs(40),
+                    super::subtitles::MAX_BYTES as usize,
+                )
+                .map_err(|_| Error::new(503, "Could not extract the selected text subtitles."))?;
+                fs::write(dir.join("caption.ass"), subtitles)?;
+                return Ok("caption.ass".into());
+            }
             require(
                 file.metadata()?.len() <= super::subtitles::MAX_BYTES,
                 503,
@@ -105,7 +130,10 @@ fn caption_alias(file: &Path, dir: &Path) -> Result<String> {
             fs::copy(file, path)?;
         }
     }
-    Ok(alias)
+    Ok(match track {
+        Some(index) => format!("{alias}:si={index}"),
+        None => alias,
+    })
 }
 
 fn valid_fps(fps: &str) -> bool {
@@ -255,16 +283,12 @@ fn command(
         let alias = caption_alias(
             Path::new(external.unwrap_or_else(|| text(&source["full"]))),
             dir,
+            external.is_none().then_some(sid),
         )?;
-        let stream = if external.is_some() {
-            String::new()
-        } else {
-            format!(":si={sid}")
-        };
         let offset = start - plan.sub_delay;
         video.push(format!("setpts=PTS+({offset})/TB"));
         video.push(format!(
-            "subtitles=filename={alias}{stream}:force_style='{}'",
+            "subtitles=filename={alias}:force_style='{}'",
             appearance(&plan.style)
         ));
         video.push(format!("setpts=PTS-({offset})/TB"));

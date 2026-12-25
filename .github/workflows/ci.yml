@@ -109,7 +109,7 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
           if [ -n "$run" ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' > assets
-            for name in macOS Windows Linux-x64 Linux-arm64 server Android-TV Vega; do grep -Fxq "installers-$name" assets || exit 0; done
+            for name in macOS Windows Linux-x64 Linux-arm64 server server-Windows Android-TV Vega; do grep -Fxq "installers-$name" assets || exit 0; done
             echo "run_id=$run" >> "$GITHUB_OUTPUT"
           fi
 
@@ -138,6 +138,63 @@ jobs:
           path: runtimes/linux-${{ matrix.arch }}.tar.gz
           compression-level: 0
           retention-days: 1
+          if-no-files-found: error
+
+  server-windows:
+    name: Build and exercise Windows server (x64)
+    needs: [checks, find-build]
+    if: needs.find-build.outputs.run_id == ''
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server -> target
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/bundle-trailers.mjs --server
+      - run: cargo test --manifest-path server/Cargo.toml --locked --lib
+      - run: cargo build --manifest-path server/Cargo.toml --locked --release --bin truongflix-server
+      - name: Package the Windows server and verify the extracted tools
+        env:
+          SERVER_VERSION: ${{ needs.checks.outputs.version }}
+        run: |
+          node scripts/package-server-windows.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $folder = Join-Path $env:RUNNER_TEMP 'Standalone Server'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          & "$env:ProgramFiles\7-Zip\7z.exe" x packages\TruongFlix-Server-Windows-x64.zip "-o$folder" -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $runtime = Join-Path $folder 'runtime'
+          node scripts/bundle-trailers.mjs --verify "$runtime\trailers"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$runtime\ffmpeg" >> $env:GITHUB_PATH
+          "TF_SERVER_EXE=$runtime\truongflix-server.exe" >> $env:GITHUB_ENV
+          "TF_TEST_DIST=$runtime\dist" >> $env:GITHUB_ENV
+      - name: Test playback, service installation, restart, upgrade and removal
+        run: node .github/scripts/standalone-smoke.mjs
+      - name: Check controllers and TV playback against the extracted server
+        working-directory: tv/tests
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test server.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-server-Windows
+          path: packages/
+          compression-level: 0
+          retention-days: 7
           if-no-files-found: error
 
   companion:
@@ -193,7 +250,9 @@ jobs:
           TF_TEST_DIST: ${{ github.workspace }}/standalone/dist
         run: |
           npm ci --ignore-scripts
-          TF_SERVER_EXE="$GITHUB_WORKSPACE/standalone/start.sh" node --test server.test.mjs
+          export TF_SERVER_EXE="$GITHUB_WORKSPACE/standalone/start.sh"
+          node ../../.github/scripts/standalone-smoke.mjs
+          node --test server.test.mjs
           npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -693,11 +752,11 @@ jobs:
 
   release:
     name: Publish release
-    needs: [checks, find-build, build, companion, tv]
+    needs: [checks, find-build, build, companion, server-windows, tv]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
       && needs.checks.result == 'success' && needs.find-build.result == 'success'
-      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.companion.result == 'success' && needs.tv.result == 'success')) }}
+      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.companion.result == 'success' && needs.server-windows.result == 'success' && needs.tv.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -721,7 +780,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cat release-assets/version-macOS.txt)
-          for platform in Windows Linux-x64 Linux-arm64 server Android-TV Vega; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
+          for platform in Windows Linux-x64 Linux-arm64 server server-Windows Android-TV Vega; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           latest=$(gh release view --json tagName --jq .tagName)
           test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
@@ -780,6 +839,7 @@ jobs:
             }
             for (const arch of ["x86_64", "aarch64"]) platforms[`linux-${arch}`] = platforms[`linux-${arch}-appimage`];
             required("TruongFlix-Server.tar.gz");
+            required("TruongFlix-Server-Windows-x64.zip");
             required("TruongFlix-Roku.zip");
             required("TruongFlix-TV.apk");
             required("TruongFlix-Vega.vpkg");
@@ -808,11 +868,11 @@ jobs:
 
   automerge:
     name: Merge passing grouped Dependabot update
-    needs: [checks, build, companion, tv]
+    needs: [checks, build, companion, server-windows, tv]
     # !cancelled() and explicit results: find-build is always skipped on pull requests, and a
     # skipped job earlier in the chain would otherwise skip this one too.
     if: >-
-      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.companion.result == 'success' && needs.tv.result == 'success'
+      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.companion.result == 'success' && needs.server-windows.result == 'success' && needs.tv.result == 'success'
       && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
