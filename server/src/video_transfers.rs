@@ -350,7 +350,7 @@ pub fn acquire(
     require(
         !tv || (1..=200).contains(&episodes.len()),
         409,
-        "Choose an aired episode.",
+        "Choose an episode from this season.",
     )?;
     let first = episodes.first().unwrap_or(&Value::Null);
     let selection = json!({"kind":kind,"tmdbId":d["id"],"title":d["title"],"quality":quality,

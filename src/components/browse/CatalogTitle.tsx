@@ -18,7 +18,7 @@ import { ArrowLeft, Check, Clapperboard, Plus, Download, Play, SlidersHorizontal
 import { keepStreamPermanently, pickDestinationFolder, torrentForFile } from '../../services/torrents';
 import { formatBytes } from '../../lib/format';
 import { play } from '../../services/player';
-import { localDateKey } from '../../services/airdates';
+import { allEpisodesAired, localDateKey } from '../../services/airdates';
 import { advertisedQuality } from '../../services/browseSelection';
 import useReleaseSearch from '../../hooks/useReleaseSearch';
 import useBrowseLibrary from '../../hooks/useBrowseLibrary';
@@ -134,10 +134,12 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
   useEffect(() => { active.current = true; return () => { active.current = false; controller.current?.abort(); cancelSourceBrowser(); }; }, []);
   const scope: BrowseScope = tv ? { kind: 'episode', season, episode } : { kind: 'movie' };
   const today = localDateKey();
-  const releaseDate = tv ? entry?.air_date ?? detail?.seasons.find(s => s.number === season)?.airDate ?? detail?.releaseDate ?? item.releaseDate : detail?.releaseDate || item.releaseDate;
-  const upcoming = !!releaseDate && releaseDate > today && !local.target && !local.download;
+  // A stream can be available before the broadcast date. Keep the date as a hint for individual episodes.
+  const releaseDate = tv ? entry?.air_date : detail?.releaseDate || item.releaseDate;
+  const scheduled = !!releaseDate && releaseDate > today && !local.target && !local.download;
+  const upcoming = !tv && scheduled;
   const ready = !!detail?.imdbId && (!tv || !!entry) && !upcoming;
-  const complete = !!seasonData?.complete && !!entries.length && !entries.some(e => e.air_date && e.air_date > today);
+  const complete = !!seasonData?.complete && allEpisodesAired(entries);
   const pack: BrowseScope = { kind: 'season', season, expected: entries.map(e => e.episode_number), complete };
   const comparingPack = whole && complete;
   const compare = comparingPack ? pack : scope;
@@ -371,7 +373,7 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
             </button>}
           </div>
           <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/70 empty:hidden">
-            {upcoming ? <span>Coming {date(releaseDate)}</span> : local.download ? <span>{local.download.canPlay ? 'Ready to play' : 'Available when the download finishes'}</span>
+            {scheduled ? <span>{tv ? 'Scheduled' : 'Coming'} {date(releaseDate)}</span> : local.download ? <span>{local.download.canPlay ? 'Ready to play' : 'Available when the download finishes'}</span>
               : library.checking ? 'Checking your library…' : inLibrary ? <span>In your library{resume && local.progress > 0 ? ' · ' + Math.floor(100 * local.progress) + '% watched' : ''}</span>
               : local.cached ? 'Temporary copy on this device' : null}
             {owned && <button className="text-white/85 underline-offset-4 hover:underline" onClick={() => { onClose(); useLibraryStore.getState().openDetail(owned.key); }}>Open {tv ? 'series' : 'movie'} in Library</button>}
@@ -472,7 +474,6 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
           {entries.map(e => {
             const n = e.episode_number;
             const copy = library.episode(season, n);
-            const future = !!e.air_date && e.air_date > today && !copy.target;
             const startEpisode = (mode: TorrentMode) => {
               setEpisodeOpen(false);
               setPickedSeason(season);
@@ -484,11 +485,11 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
               : copy.watched ? 'Watched' : copy.target ? copy.cached ? 'Cached' : 'In library' : '';
             const facts = [date(e.air_date), e.runtime ? e.runtime + ' min' : '', status].filter(Boolean).join(' · ');
             return <li key={n} data-context-card="" onContextMenu={event => contextActions(event, 'S' + season + ' E' + n + ' · ' + e.title, [
-              !future && (!copy.download || copy.target) && { label: copy.progress ? 'Resume episode' : 'Play episode', icon: Play,
+              (!copy.download || copy.target) && { label: copy.progress ? 'Resume episode' : 'Play episode', icon: Play,
                 disabled: busy || library.checking || (!copy.target && !detail.imdbId), onSelect: () => startEpisode('stream') },
-              !future && (copy.download ? { label: 'View progress', icon: Download, onSelect: transfers }
+              copy.download ? { label: 'View progress', icon: Download, onSelect: transfers }
                 : allowed && (!copy.target || copy.cached) && { label: copy.cached ? 'Keep in Library' : 'Download episode', icon: Download,
-                  disabled: busy || !detail.imdbId || library.checking, onSelect: () => startEpisode('download') }),
+                  disabled: busy || !detail.imdbId || library.checking, onSelect: () => startEpisode('download') },
               copyText(e.title, 'Copy episode title'),
             ])} className={`flex items-center gap-3 rounded-md py-4 pl-3 pr-2 ${episode === n ? 'bg-white/[0.065] shadow-[inset_3px_0_0_#e50914]' : 'hover:bg-white/[0.035]'}`}>
               <button type="button" disabled={busy} aria-label={'Select episode ' + n} aria-pressed={episode === n}
@@ -499,16 +500,16 @@ export default function CatalogTitle({ item, reason, initialAction, initialEpiso
                 </span>
                 <CatalogEpisodeText episode={e} facts={facts} />
               </button>
-              {!future && (!copy.download || copy.target) && <button type="button" disabled={busy || library.checking || (!copy.target && !detail.imdbId)}
+              {(!copy.download || copy.target) && <button type="button" disabled={busy || library.checking || (!copy.target && !detail.imdbId)}
                 title={copy.progress ? 'Resume' : 'Play'} aria-label={(copy.progress ? 'Resume' : 'Play') + ' episode ' + n}
                 className="nf-circle-btn h-10 w-10 disabled:opacity-40"
                 onClick={() => startEpisode('stream')}>
                 <Play className="h-4 w-4 fill-current" />
               </button>}
-              {!future && (copy.download ? <button type="button" className="nf-btn-ghost text-xs" onClick={transfers}>View progress</button>
+              {copy.download ? <button type="button" className="nf-btn-ghost text-xs" onClick={transfers}>View progress</button>
                 : allowed && (!copy.target || copy.cached) && <button type="button" disabled={busy || !detail.imdbId || library.checking} title={'Download episode ' + n}
                   aria-label={'Download episode ' + n} className="nf-circle-btn h-10 w-10 disabled:opacity-40"
-                  onClick={() => startEpisode('download')}><Download className="h-5 w-5" /></button>)}
+                  onClick={() => startEpisode('download')}><Download className="h-5 w-5" /></button>}
             </li>;
           })}
         </ul>

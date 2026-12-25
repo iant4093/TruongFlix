@@ -63,8 +63,7 @@ pub(super) fn handle(h: &Running<'_>, r: &Request, p: &Value) -> Result {
             }
             let mut data = invoke(query)?;
             check(data.is_object())?;
-            let available = video::availability(kind, &data["detail"], &data, false);
-            data["episodes"] = Value::Array(available.episodes);
+            let available = video::availability(kind, &data["detail"], &data);
             data["complete"] = json!(available.complete);
             data["upcoming"] = json!(available.upcoming);
             Ok(data)
@@ -285,7 +284,9 @@ mod tests {
             app.actions.lock()[1],
             json!({"kind":"tv","id":60,"season":2})
         );
-        assert_eq!(title["episodes"].as_array().unwrap().len(), 1);
+        assert_eq!(title["episodes"].as_array().unwrap().len(), 3);
+        assert_eq!(title["episodes"][1]["airTime"], 4102444800000_i64);
+        assert!(title["episodes"][2]["air_date"].is_null());
         assert_eq!(title["complete"], false);
         assert_eq!(title["upcoming"], false);
         assert_eq!(

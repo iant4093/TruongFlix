@@ -623,6 +623,29 @@ it('defaults to the missing episode after a watched one and does not play an unr
     target: expect.objectContaining({ episode: 2, season: 1 }) }));
 });
 
+it.each(['2099-12-01', null])('lets the viewer browse, play and download an episode with date %s', async air_date => {
+  vi.mocked(tmdb.getCatalogSeason).mockResolvedValue({ complete: false, episodes: [{
+    tmdb_episode_id: 407, season_number: 1, episode_number: 7, title: 'Early access',
+    overview: '', air_date, runtime: 40, still_path: null,
+  }] });
+  render(<CatalogTitle item={item} onClose={vi.fn()} onSource={vi.fn()} />);
+  const download = await screen.findByRole('button', { name: 'Download episode 7' });
+  if (air_date) expect(screen.getByText(/Scheduled .*2099/)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Download season' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(quickTorrent).not.toHaveBeenCalled();
+  fireEvent.click(download);
+  await waitFor(() => expect(quickTorrent).toHaveBeenCalledWith(expect.objectContaining({
+    mode: 'download', target: expect.objectContaining({ kind: 'episode', season: 1, episode: 7 }),
+  })));
+  fireEvent.click(screen.getByRole('button', { name: 'Select episode 7' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Play E7' }));
+  await waitFor(() => expect(quickTorrent).toHaveBeenLastCalledWith(expect.objectContaining({
+    mode: 'stream', target: expect.objectContaining({ kind: 'episode', season: 1, episode: 7 }),
+  })));
+  fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+  expect((await screen.findByRole('button', { name: 'Browse torrents manually' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 it('keeps upcoming movies on the My List without starting a source lookup', async () => {
   const upcoming = { ...detail, kind: 'movie' as const, seasons: [], releaseDate: '2099-12-01' };
   vi.mocked(tmdb.getCatalogDetail).mockResolvedValue(upcoming);

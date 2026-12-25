@@ -466,12 +466,12 @@ fn title_menu(api: &dyn TvApi, input: &Value, target: &Value) -> Result {
     {
         rows.push(json!({"label":"Open in your library","local":owned["key"]}))
     }
-    if present(&d["imdbId"])
+    let can_request = present(&d["imdbId"])
         && data["upcoming"] != true
         && ["allowed", "enabled", "configured"]
             .iter()
-            .all(|k| data[*k] == true)
-    {
+            .all(|k| data[*k] == true);
+    if can_request || target["kind"] == "tv" {
         let quality = |season: Option<&Value>, episode: Option<&Value>, pack: bool| {
             let mut picks = vec![];
             for res in ["1080p", "4K"] {
@@ -516,14 +516,23 @@ fn title_menu(api: &dyn TvApi, input: &Value, target: &Value) -> Result {
                 ));
             }
             let mut episodes = vec![];
-            if data["complete"] == true {
+            if can_request && data["complete"] == true {
                 episodes.push(folder("Download season", quality(Some(season), None, true)))
             }
             for ep in array(&data["episodes"]) {
-                episodes.push(folder(
-                    line!(format!("E{}", ep["episode_number"]), ep["title"]),
-                    quality(Some(season), Some(&ep["episode_number"]), false),
-                ))
+                let label = line!(
+                    format!("E{}", ep["episode_number"]),
+                    ep["title"],
+                    ep["air_date"]
+                );
+                episodes.push(if can_request {
+                    folder(
+                        label,
+                        quality(Some(season), Some(&ep["episode_number"]), false),
+                    )
+                } else {
+                    json!({"label":label,"info":line!(ep["title"],ep["air_date"],ep["overview"])})
+                })
             }
             if !episodes.is_empty() {
                 rows.push(folder(format!("Season {season}"), episodes))

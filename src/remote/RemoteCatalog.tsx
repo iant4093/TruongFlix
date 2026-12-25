@@ -508,12 +508,12 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
           ['Release', detail?.releaseDate],
         ]} />
       </div>
-      {allowed && item.kind === 'tv' && info && !locked && <>
+      {item.kind === 'tv' && info && !locked && <>
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="mr-auto text-lg font-semibold">Episodes</h3>
           <Dropdown<number> className="max-w-[58%]" align="right" ariaLabel="Season" value={season ?? info.season ?? 1}
             onChange={setSeason} options={catalogSeasons(info.detail.seasons)} />
-          {info.complete && (season == null || info.season === season) &&
+          {allowed && info.complete && (season == null || info.season === season) &&
             <button className="nf-btn-info min-h-11 text-sm" onClick={() => void request(undefined, true)}>
               <Download size={17} />Download season {info.season}
             </button>}
@@ -521,18 +521,18 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
         {season != null && info.season !== season ? !error && <div className="h-12 animate-pulse rounded bg-white/5" /> :
           info.episodes.length ? info.episodes.map(e =>
           <div key={e.episode_number} data-context-card="" onContextMenu={event => contextActions(event, e.episode_number + '. ' + e.title, [
-            !!actions.startStream && { label: 'Stream episode', icon: Play, onSelect: () => stream(e.episode_number) },
-            { label: 'Download episode · ' + quality, icon: Download, onSelect: () => request(e.episode_number) },
+            allowed && !!actions.startStream && { label: 'Stream episode', icon: Play, onSelect: () => stream(e.episode_number) },
+            allowed && { label: 'Download episode · ' + quality, icon: Download, onSelect: () => request(e.episode_number) },
             'divider', copyText(e.title),
           ])} className="flex items-center gap-3 border-t border-white/10 pt-4">
           <div className="flex min-w-0 flex-1 items-center gap-3 p-1 text-sm">
             {e.still_path && <img alt="" loading="lazy" className="aspect-video w-1/4 rounded object-cover" src={e.still_path} />}
             <CatalogEpisodeText episode={e} />
           </div>
-          {actions.startStream && <button className="nf-glass size-10" title="Stream on this device" aria-label={'Stream episode ' + e.episode_number} onClick={() => void stream(e.episode_number)}><Play size={17} className="fill-white" /></button>}
-          <button className="nf-glass size-11" title="Download to Library" aria-label={'Download episode ' + e.episode_number + ': ' + e.title}
-            onClick={() => void request(e.episode_number)}><Download size={17} /></button>
-          </div>) : <p>No aired episodes available.</p>}
+          {allowed && actions.startStream && <button className="nf-glass size-10" title="Stream on this device" aria-label={'Stream episode ' + e.episode_number} onClick={() => void stream(e.episode_number)}><Play size={17} className="fill-white" /></button>}
+          {allowed && <button className="nf-glass size-11" title="Download to Library" aria-label={'Download episode ' + e.episode_number + ': ' + e.title}
+            onClick={() => void request(e.episode_number)}><Download size={17} /></button>}
+          </div>) : <p>No episodes listed for this season.</p>}
       </>}
       {!!detail?.cast?.length && <People who={who} open={key => { close(); open(key); }} select={select}
         cast={detail.cast.flatMap(p => p.id ? [{ id: p.id, name: p.name, profile: p.profile_path, character: p.character }] : [])} />}

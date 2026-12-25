@@ -1,7 +1,7 @@
 import { cachedLogo, rememberLogo } from './catalogArtwork';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { canDownload } from '../lib/downloadAccess';
-import { localDateKey } from './airdates';
+import { allEpisodesAired, localDateKey } from './airdates';
 import { ApiError, rateLimit, type Caller } from './remotecontrol';
 import { type CatalogFilters, type CatalogList, getCatalog, getCatalogLogo, getCatalogDetail, getCatalogSeason, getRecommendations, searchPeople, getPersonTitles } from './tmdb';
 import type { Profile } from '../types/media';
@@ -203,15 +203,15 @@ async function catalogAction(caller: Caller, profileFor: () => Profile, method: 
     allowed, enabled, configured: !!sourceUrl };
   // Check again when actually creating a desktop download or stream.
   const today = localDateKey();
-  const episodes = data?.episodes.filter(e => e.air_date && (e.airTime != null ? e.airTime <= Date.now() : e.air_date <= today)) ?? [];
-  const complete = !!data?.complete && !!episodes.length && episodes.length === data.episodes.length;
+  const episodes = data?.episodes ?? [];
+  const complete = !!data?.complete && allEpisodesAired(episodes);
   if (!detail.imdbId || (kind === 'movie' && (!detail.releaseDate || detail.releaseDate > today))) throw new ApiError(409, 'This title is unavailable');
   const quality = input.quality;
   if (quality !== '1080p' && quality !== '4K') throw new ApiError(400, 'Choose a quality');
   const pack = input.fullSeason === true;
-  if (pack && (!season || !complete || path !== '/catalog/request')) throw new ApiError(409, 'Choose an aired episode instead.');
+  if (pack && (!season || !complete || path !== '/catalog/request')) throw new ApiError(409, 'Choose an individual episode instead.');
   const episode = season && !pack ? positive(input.episode) : 0;
-  if (episode && !episodes.some(e => e.episode_number === episode)) throw new ApiError(409, 'Choose an aired episode');
+  if (episode && !episodes.some(e => e.episode_number === episode)) throw new ApiError(409, 'Choose an episode from this season.');
   const target: BrowseTarget = { title: detail.title, year: detail.year, imdbId: detail.imdbId, quality,
     ...(pack ? { kind: 'season', season, expected: episodes.map(e => e.episode_number), complete } : season ? { kind: 'episode', season, episode } : { kind: 'movie' }) };
   const abort = new AbortController();

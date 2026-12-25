@@ -62,6 +62,36 @@ it('keeps a server download in the same title through quality selection, confirm
   expect(stage).toBe('started');
 });
 
+it.each([true, false])('shows a future episode and respects server download access (allowed=%s)', async allowed => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const item = { id: 9, kind: 'tv' as const, title: 'Harbor', year: 2024, overview: '', poster: null, backdrop: null, voteAverage: 7 };
+  const requests: unknown[] = [];
+  vi.mocked(api).mockImplementation(async (path, opts) => {
+    switch (path.split('?')[0]) {
+      case '/catalog/title': return { detail: { ...item, seasons: [{ number: 2 }] }, allowed, enabled: true, configured: true,
+        season: 2, complete: false, episodes: [{ episode_number: 9, title: 'Dusk', air_date: '2099-12-27' }] };
+      case '/catalog/request': requests.push(opts?.body); return { job: { id: 'pending' } };
+      case '/catalog/status': return { job: null, transfers: [] };
+    }
+  });
+  render(<RemoteCatalog initial={item} who={{ id: 1 }} library={[]} open={vi.fn()} play={vi.fn()} onAuthError={vi.fn()} />);
+  await screen.findByText('9. Dusk');
+  expect(screen.getByText(/2099/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Download season 2' })).toBeNull();
+  const download = screen.queryByRole('button', { name: 'Download episode 9: Dusk' });
+  expect(requests).toHaveLength(0);
+  if (allowed) {
+    download!.focus();
+    expect(document.activeElement).toBe(download);
+    fireEvent.click(download!);
+    expect(requests).toMatchObject([{ fullSeason: false, season: 2, episode: 9 }]);
+  } else {
+    expect(download).toBeNull();
+  }
+});
+
 it.each([true, false])('offers season review only for complete seasons and keeps episode downloads explicit (complete=%s)', async complete => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };

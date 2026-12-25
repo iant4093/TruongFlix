@@ -1307,6 +1307,26 @@ describe('catalog verification and queuing', () => {
     expect(await poll(A)).not.toHaveProperty('verification');
   });
 
+  it.each(['2099-12-01', null])('accepts only an explicit listed episode with date %s', async air_date => {
+    const tmdb = await import('../src/services/tmdb');
+    vi.mocked(tmdb.getCatalogDetail).mockResolvedValue({ id: 123, title: 'Show', kind: 'tv', imdbId: 'tt1234567', seasons: [{ number: 2 }] } as never);
+    vi.spyOn(tmdb, 'getCatalogSeason').mockResolvedValue({ complete: true, episodes: [
+      { episode_number: 9, season_number: 2, title: 'Early', air_date },
+    ] } as never);
+    const begin = vi.spyOn(await import('../src/services/browse'), 'quickTorrent').mockResolvedValue(undefined);
+    const query = { profile: 1, id: 123, kind: 'tv', season: 2 };
+    const get = await remote.route(A, 'GET', '/catalog/title', query, {});
+    expect(get).toMatchObject({ complete: false, episodes: [{ episode_number: 9, air_date }] });
+    const request = (extra: object) => remote.route(A, 'POST', '/catalog/request', {}, { ...query, quality: '1080p', ...extra });
+    await expect(request({ fullSeason: true })).rejects.toMatchObject({ status: 409 });
+    await expect(request({ episode: 10 })).rejects.toMatchObject({ status: 409 });
+    expect(begin).not.toHaveBeenCalled();
+    await request({ episode: 9 });
+    await vi.waitFor(() => expect(begin).toHaveBeenCalledWith(expect.objectContaining({
+      target: expect.objectContaining({ kind: 'episode', episode: 9, season: 2 }),
+    })));
+  });
+
   it('refuses an unaired pack and derives full-season expectations from server metadata', async () => {
     const tmdb = await import('../src/services/tmdb');
     vi.mocked(tmdb.getCatalogDetail).mockResolvedValue({ id: 123, title: 'Show', kind: 'tv', imdbId: 'tt1234567', seasons: [{ number: 2 }] } as never);

@@ -65,7 +65,7 @@ export default memo(function CatalogCard({ item, selection, owned, inLibrary, me
     <CardTitleOverlay preview={preview} key={item.title} item={{ title: item.title, logo }} />
   </>;
   const allowed = useLibraryStore(s => canDownload(s.activeProfile, item.kind));
-  const quick = !inLibrary && actions.onQuick && !selection && (!item.releaseDate || item.releaseDate <= localDateKey());
+  const quick = !inLibrary && actions.onQuick && !selection && (item.kind === 'tv' || !item.releaseDate || item.releaseDate <= localDateKey());
   const start = (mode: TorrentMode) => { close(); actions.onQuick?.(item, mode); };
   const playable = owned && inLibrary && !selection;
   const menu = (event: React.MouseEvent) => {

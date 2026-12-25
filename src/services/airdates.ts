@@ -67,6 +67,12 @@ export function earliestAirDate(tmdb: string | null | undefined, other: string |
   return daysUntil(tmdb, parseLocalDate(other)) <= MAX_EARLIER_DAYS ? other : tmdb;
 }
 
+/** Automatic season packs still require a confirmed release for every episode. */
+export function allEpisodesAired(episodes: { air_date: string | null; airTime?: number }[], now = Date.now()): boolean {
+  const today = localDateKey(new Date(now));
+  return episodes.length > 0 && episodes.every(e => e.air_date && (e.airTime != null ? e.airTime <= now : e.air_date <= today));
+}
+
 export interface ScheduleEpisode {
   season: number;
   episode: number;

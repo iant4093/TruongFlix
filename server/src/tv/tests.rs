@@ -328,11 +328,19 @@ fn discovery_targets_one_episode_and_respects_viewer_permissions() {
         )
     );
     api.replies["/catalog/title"]["complete"] = json!(false);
+    api.replies["/catalog/title"]["episodes"][0]["air_date"] = json!("2099-12-27");
     let partial = menu(&api, &req).unwrap();
     let episode = &find(&partial, "Season 1")["group"]["rows"][0];
+    assert!(text(&episode["label"]).contains("2099-12-27"));
+    assert_eq!(episode["group"]["rows"][0]["run"]["episode"], 1);
     assert!(!array(&episode["group"]["rows"])
         .iter()
         .any(|r| r["run"]["pack"] == true));
+    api.replies["/catalog/title"]["allowed"] = json!(false);
+    let read_only = menu(&api, &req).unwrap();
+    let episode = &find(&read_only, "Season 1")["group"]["rows"][0];
+    assert!(text(&episode["info"]).contains("Sunrise"));
+    assert!(episode["group"].is_null() && episode["run"].is_null());
     api.adult = false;
     assert_eq!(menu(&api, &req).unwrap_err().status, 403);
     assert_eq!(

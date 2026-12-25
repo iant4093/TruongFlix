@@ -388,25 +388,17 @@ fn person(c: &Context) -> Result {
 }
 
 pub(crate) struct Availability {
-    pub episodes: Vec<Value>,
     pub complete: bool,
     pub upcoming: bool,
 }
 
-pub(crate) fn availability(kind: &str, detail: &Value, data: &Value, local: bool) -> Availability {
+// A dated or undated episode in the host's guide may already be available.
+// Only a whole-season request needs every release time to have passed.
+pub(crate) fn availability(kind: &str, detail: &Value, data: &Value) -> Availability {
     let all = list(&data["episodes"]);
-    let episodes = all
-        .iter()
-        .filter(|e| local || aired(e))
-        .cloned()
-        .collect::<Vec<_>>();
-    let complete = data["complete"] == true && !episodes.is_empty() && episodes.len() == all.len();
+    let complete = data["complete"] == true && !all.is_empty() && all.iter().all(aired);
     let upcoming = kind == "movie" && text(&detail["releaseDate"]) > day().as_str();
-    Availability {
-        episodes,
-        complete,
-        upcoming,
-    }
+    Availability { complete, upcoming }
 }
 
 fn title(c: &Context, kind: &str, tmdb: i64) -> Result {
@@ -424,11 +416,8 @@ fn title(c: &Context, kind: &str, tmdb: i64) -> Result {
     };
     let data = season_data(&owner, &d, season)?;
     c.authorize()?;
-    let Availability {
-        mut episodes,
-        complete,
-        upcoming,
-    } = availability(kind, &d, &data, !metadata::enabled(&c.h));
+    let Availability { complete, upcoming } = availability(kind, &d, &data);
+    let episodes = list(&data["episodes"]);
     if c.method == "GET" {
         return Ok(
             json!({"detail":d,"season":season,"episodes":episodes,"complete":complete,"upcoming":upcoming,
@@ -446,12 +435,17 @@ fn title(c: &Context, kind: &str, tmdb: i64) -> Result {
     if stream {
         check((1..120).contains(&text(&q["request"]).encode_utf16().count()))?;
     }
-    if season != 0 && !pack && !episodes.is_empty() {
+    let selected = if season != 0 && !pack {
         let number = id_of(&q["episode"])?;
-        episodes.retain(|e| e["episode_number"] == number);
-    }
-    let result =
-        video_transfers::acquire(&owner, &d, &episodes, text(&q["quality"]), stream, pack)?;
+        let episode = episodes
+            .iter()
+            .find(|e| e["episode_number"] == number)
+            .ok_or_else(|| Error::new(409, "Choose an episode from this season."))?;
+        std::slice::from_ref(episode)
+    } else {
+        episodes
+    };
+    let result = video_transfers::acquire(&owner, &d, selected, text(&q["quality"]), stream, pack)?;
     if !stream {
         return Ok(result);
     }

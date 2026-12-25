@@ -1783,6 +1783,48 @@ test('Autoplay respects gaps, specials, combined episodes and disappearing local
   assert.equal((await me.post('play/next', { token: last.token })).ready, undefined);
 });
 
+test('Viewers can explicitly stream and save listed episodes before a broadcast date without enabling early packs', async (t) => {
+  const options = {
+    tmdbKey: 'test',
+    fetcher: async (url) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/tv/77')) return Response.json({
+        id: 77, name: 'Harbor', status: 'Ended', genres: [], first_air_date: '2020-01-01',
+        seasons: [{ season_number: 2, name: 'Two', episode_count: 2 }],
+      });
+      if (path.endsWith('/season/2')) return Response.json({
+        episodes: ['2099-12-27', null].map((air_date, i) => ({
+          id: 201 + i, episode_number: i + 1, season_number: 2, air_date, name: 'Wave ' + (i + 1),
+        })),
+      });
+      return Response.json({});
+    },
+  };
+  const server = await libraryServer(t, async (_, dir) => {
+    options.source = join(dir, 'Source');
+    for (const episode of ['1', '2']) {
+      const folder = join(options.source, 'tv', '77', '2', episode);
+      await mkdir(folder, { recursive: true });
+      await copyFile(new URL('../.github/scripts/fixtures/client.mp4', import.meta.url), join(folder, '1080p.mp4'));
+    }
+  }, options);
+  const me = (await server.login()).as(1);
+  const pick = { kind: 'tv', id: 77, season: 2, quality: '1080p' };
+  const listing = await me.get('catalog/title', pick);
+  assert.deepEqual(listing.episodes.map(e => e.air_date), ['2099-12-27', null]);
+  assert.equal(listing.complete, false);
+  await me.post('catalog/request', { ...pick, fullSeason: true }, 409);
+  await me.post('catalog/request', { ...pick, episode: 3 }, 409);
+  const selected = await me.post('catalog/stream', { ...pick, episode: 1, request: 'early-episode' });
+  const playing = await me.post('play', selected);
+  assert.equal((await me.post('play/next', { token: playing.token })).ready, undefined);
+  const { job } = await me.post('catalog/request', { ...pick, episode: 2 });
+  assert.ok(job.confirm);
+  await me.post('catalog/decision', { request: job.id, accept: true });
+  const status = await until(() => me.get('catalog/status'), result => result.job?.done);
+  assert.equal(status.job.message, 'Added to Library');
+});
+
 test('A guide confirms local season boundaries and reports unaired episodes without a download provider', async (t) => {
   const server = await libraryServer(t, async (media) => {
     const folder = join(media, 'Orion');
