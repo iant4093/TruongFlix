@@ -126,6 +126,8 @@ async function windowsService() {
   await assert.rejects(readFile(join(state, 'settings.json')), { code: 'ENOENT' });
   // Only this generated media folder is shared with LocalService.
   execFileSync('icacls.exe', [media, '/grant', '*S-1-5-19:(OI)(CI)RX', '/T']);
+  const mediaPermissions = () => execFileSync('icacls.exe', [media, '/T']);
+  const originalPermissions = mediaPermissions();
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const { port } = listener.address();
@@ -138,6 +140,23 @@ async function windowsService() {
     invoke('Install', '-FromSettings', config);
     await exercise(port);
     initial = await readFile(installed);
+    // The access code must remain private even when installed from a different PowerShell runtime.
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+      $ErrorActionPreference = 'Stop'
+      $sid = [Security.Principal.NTAccount]::new('NT SERVICE\TruongFlixServer').Translate([Security.Principal.SecurityIdentifier]).Value
+      $file = Join-Path $env:ProgramData 'TruongFlix Server\settings.json'
+      $security = [Security.AccessControl.FileSecurity]::new($file, 'Access')
+      $serviceRead = $false
+      foreach ($rule in $security.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        $id = $rule.IdentityReference.Value
+        if ($id -in @('S-1-5-18','S-1-5-32-544')) { continue }
+        if ($id -ne $sid -or ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::WriteData)) {
+          throw 'Unexpected permissions on server settings.'
+        }
+        $serviceRead = $true
+      }
+      if (!$serviceRead) { throw 'Service cannot read server settings.' }
+    `], { stdio: 'inherit' });
     const service = execFileSync('sc.exe', ['qc', 'TruongFlixServer'], { encoding: 'utf8' });
     assert.match(service, /LocalService/i);
     assert.match(service, /AUTO_START/);
@@ -160,6 +179,7 @@ async function windowsService() {
   }
   assert.notEqual(spawnSync('sc.exe', ['query', 'TruongFlixServer']).status, 0);
   assert.deepEqual(await readFile(installed), initial);
+  assert.deepEqual(mediaPermissions(), originalPermissions);
   assert.ok((await readFile(join(state, 'data', 'server.sqlite'))).length);
   assert.ok((await readFile(file)).length);
   console.log('Service start, restart, update, failure recovery and removal passed.');

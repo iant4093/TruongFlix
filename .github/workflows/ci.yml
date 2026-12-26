@@ -250,9 +250,8 @@ jobs:
           TF_TEST_DIST: ${{ github.workspace }}/standalone/dist
         run: |
           npm ci --ignore-scripts
-          export TF_SERVER_EXE="$GITHUB_WORKSPACE/standalone/start.sh"
-          node ../../.github/scripts/standalone-smoke.mjs
-          node --test server.test.mjs
+          TF_SERVER_EXE="$GITHUB_WORKSPACE/standalone/start.sh" node ../../.github/scripts/standalone-smoke.mjs
+          TF_SERVER_EXE="$GITHUB_WORKSPACE/standalone/start.sh" node --test server.test.mjs
           npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

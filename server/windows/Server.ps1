@@ -128,10 +128,21 @@ function Start-ServerService {
     }
 }
 
+# Windows PowerShell launched from a newer shell can inherit incompatible
+# versions of the Security module. Use the filesystem APIs in each runtime.
+function Set-DirectoryPermissions([string]$Path, [Security.AccessControl.DirectorySecurity]$Rules) {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        [IO.Directory]::SetAccessControl($Path, $Rules)
+    } else {
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($Path), $Rules)
+    }
+}
+
 function Assert-ManagedDirectory([string]$Path) {
     if (!(Test-Path -LiteralPath $Path)) { return }
     $directory = Get-Item -LiteralPath $Path -Force
-    $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $ownership = [Security.AccessControl.DirectorySecurity]::new($Path, 'Owner')
+    $owner = $ownership.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if (!$directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         $owner -notin @('S-1-5-18','S-1-5-32-544',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) {
         throw "Choose a clean installation. Unexpected owner or link at $Path."
@@ -163,12 +174,12 @@ function Initialize-ServiceState {
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($admin, 'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
     }
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
-    Set-Acl -LiteralPath $state -AclObject $acl
+    Set-DirectoryPermissions $state $acl
     Assert-ManagedDirectory $data
     [void][IO.Directory]::CreateDirectory($data)
-    $access = Get-Acl -LiteralPath $data
+    $access = [Security.AccessControl.DirectorySecurity]::new($data, 'Access')
     $access.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify','ContainerInherit,ObjectInherit','None','Allow'))
-    Set-Acl -LiteralPath $data -AclObject $access
+    Set-DirectoryPermissions $data $access
     Initialize-Settings
 }
 
