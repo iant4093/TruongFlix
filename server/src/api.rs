@@ -33,7 +33,7 @@ pub(crate) fn env_options(config: Option<&Path>) -> Result {
             for (key, value) in &settings {
                 let valid = match key.as_str() {
                     "TF_PROFILES" => value.is_array() || value.is_string(),
-                    "TF_PORT" => value.is_u64() || value.is_string(),
+                    "TF_PORT" | "TF_RESERVE_BYTES" => value.is_u64() || value.is_string(),
                     "TF_APPROVALS" | "TF_DISCOVERY" | "TF_DETECT_INTROS" => {
                         value.is_boolean() || value.is_string()
                     }
@@ -85,6 +85,11 @@ pub(crate) fn env_options(config: Option<&Path>) -> Result {
         options["port"] = json!(port
             .parse::<u16>()
             .map_err(|_| Error::bad("Invalid TF_PORT"))?);
+    }
+    if let Some(bytes) = env("TF_RESERVE_BYTES") {
+        options["reserveBytes"] = json!(bytes
+            .parse::<u64>()
+            .map_err(|_| Error::bad("TF_RESERVE_BYTES must be a nonnegative number of bytes."))?);
     }
     let mut owner = json!({"name":"Home"});
     if let Some(pin) = env("TF_ADMIN_PIN") {

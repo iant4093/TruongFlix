@@ -11,7 +11,7 @@ pub use store::Store;
 /// protocol has its own independent version and stays compatible across builds.
 pub const BUILD_VERSION: &str = match option_env!("TF_SERVER_VERSION") {
     Some(version) if !version.is_empty() => version,
-    _ => env!("CARGO_PKG_VERSION"),
+    _ => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
 };
 
 mod admin;

@@ -11,7 +11,7 @@ import { createServer } from 'node:net';
 
 const exe = resolve(process.env.TF_SERVER_EXE);
 const build = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 10000 }).trim();
-assert.match(build, /^TruongFlix Server \d+\.\d+\.\d+$/);
+assert.match(build, /^TruongFlix Server \d+\.\d+\.\d+(-dev)?$/);
 if (process.env.TF_SERVER_VERSION) assert.equal(build, 'TruongFlix Server ' + process.env.TF_SERVER_VERSION);
 const root = await mkdtemp(join(tmpdir(), 'TruongFlix Server '));
 const media = join(root, "Léa's films [1080p]");
@@ -22,6 +22,7 @@ delete env.TF_DIST;
 const settings = {
   TF_HOST: '127.0.0.1', TF_PORT: 0, TF_CODE: '001234', TF_MEDIA: media, TF_NAME: 'Theatre',
   TF_DISCOVERY: false, TF_DETECT_INTROS: false, TF_PROFILES: [{ name: 'Owner', pin: '0123' }],
+  TF_RESERVE_BYTES: Number.MAX_SAFE_INTEGER,
 };
 let serverId;
 
@@ -60,6 +61,8 @@ async function exercise(port, resume = 0) {
   assert.equal(all.length, 1);
   const { play } = await get('title', { item: all[0].key });
   assert.equal(play.resume || 0, resume);
+  const denied = await api('shelves/files', { ...access, item: all[0].key, height: 480 }, 409);
+  assert.match(denied.error, /free space/);
   if (resume) {
     assert.equal(all[0].myList, true);
     const stream = await api('play', { ...access, id: play.id, type: 'movie', native: true });
@@ -385,6 +388,10 @@ try {
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /Unknown server setting/);
   assert.ok(!invalid.stderr.includes(settings.TF_CODE));
+  await writeFile(config, JSON.stringify({ ...options, TF_RESERVE_BYTES: '-1' }));
+  const reserve = spawnSync(exe, ['--config', config], { env, encoding: 'utf8', timeout: 5000 });
+  assert.equal(reserve.status, 1);
+  assert.match(reserve.stderr, /TF_RESERVE_BYTES/);
   await writeFile(config, '\ufeff' + JSON.stringify(options));
   await foreground(0);
   // The disposable Windows build exports a real stopped SQLite library.

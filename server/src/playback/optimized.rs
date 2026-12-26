@@ -59,7 +59,7 @@ pub(crate) fn clean(h: &Host) -> Result<()> {
     for (key, row) in h.db.try_rows(AREA, 0)? {
         if key.len() != 64
             || !key.bytes().all(|b| b.is_ascii_hexdigit())
-            || !row["used"].as_i64().is_some_and(|t| t < cutoff)
+            || row["used"].as_i64().is_none_or(|t| t >= cutoff)
         {
             continue;
         }
