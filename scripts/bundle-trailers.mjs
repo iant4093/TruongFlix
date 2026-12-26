@@ -1,8 +1,8 @@
 // Pinned, checksum-verified helpers for HD trailer resolution. The installer includes
 // the runtime and its dependencies so users do not need Python, yt-dlp, Deno, or FFmpeg installed on their computer.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { download } from './download-tool.mjs';
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -55,15 +55,6 @@ if (process.argv[2] === '--verify') {
 }
 mkdirSync(downloads, { recursive: true });
 
-const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
-async function download(url, path, expected) {
-  if (existsSync(path) && (!expected || hash(readFileSync(path)) === expected)) return;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Trailer helper download failed: HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (expected && hash(bytes) !== expected) throw new Error(`Checksum mismatch: ${path}`);
-  writeFileSync(path, bytes);
-}
 const yt = join(downloads, `${ytVersion}-${ytAsset}`);
 const deno = join(downloads, `${denoVersion}-${denoAsset}`);
 await Promise.all([

@@ -1,7 +1,7 @@
 // Assemble a portable x64 server. Its FFmpeg needs codecs and filters that
 // the small desktop remux helper does not include.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { download } from './download-tool.mjs';
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -17,14 +17,6 @@ const stage = join(root, 'package');
 const runtime = join(stage, 'runtime');
 const ffmpeg = join(runtime, 'ffmpeg');
 const licenses = join(runtime, 'licenses');
-
-async function download(url, file, expected) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(180000) });
-  if (!response.ok) throw new Error('Download failed: ' + response.status + ' ' + url);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error('Checksum mismatch for ' + url);
-  writeFileSync(file, bytes);
-}
 
 try {
   mkdirSync(ffmpeg, { recursive: true });

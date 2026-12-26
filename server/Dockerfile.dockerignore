@@ -10,6 +10,7 @@
 !tsconfig.json
 !vite.config.ts
 !scripts/bundle-trailers.mjs
+!scripts/download-tool.mjs
 !server/Cargo.toml
 !server/Cargo.lock
 !server/src/
