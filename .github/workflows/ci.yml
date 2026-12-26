@@ -184,9 +184,10 @@ jobs:
       - name: Test playback, service installation, restart, upgrade and removal
         run: node .github/scripts/standalone-smoke.mjs
       - name: Check controllers and TV playback against the extracted server
+        timeout-minutes: 12
         working-directory: tv/tests
         run: |
-          npm ci --ignore-scripts
+          npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test server.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

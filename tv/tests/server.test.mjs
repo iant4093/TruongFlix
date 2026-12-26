@@ -7,6 +7,37 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { startServer } from '../../server/test-host.mjs';
+
+// Windows keeps SQLite and media files locked until the processes exit.
+// Node runs after-hooks in registration order and stops on the first error.
+async function clientFixture(t, prefix) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  const media = join(root, 'media');
+  let server, browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      try {
+        await server?.close();
+      } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
+  });
+  await mkdir(media);
+  async function start(options) {
+    server = await startServer({ port: 0, media, data: join(root, 'data'), ...options });
+    browser = await chromium.launch({
+      channel: 'chrome',
+      headless: true,
+      args: ['--autoplay-policy=no-user-gesture-required'],
+    });
+    return { browser, origin: 'http://127.0.0.1:' + server.address().port };
+  }
+  return { media, start };
+}
+
 const padSupport = async (page) => {
   await page.evaluate(() => {
     const pad = {
@@ -39,10 +70,7 @@ test(
   'Web and TV clients share a library, resume video and music and honor device sign-out',
   { timeout: 120000 },
   async (t) => {
-    const root = await mkdtemp(join(tmpdir(), 'tf-clients-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const media = join(root, 'media');
-    await mkdir(media);
+    const { media, start } = await clientFixture(t, 'tf-clients-');
     const make = (...a) => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', ...a], { timeout: 20000 });
     make(
       '-i',
@@ -84,29 +112,12 @@ test(
     const errors = [],
       unauthorized = [];
     let revoked;
-    const server = await startServer({
-      port: 0,
-      media,
-      data: join(root, 'data'),
+    const { browser, origin } = await start({
       scanMinutes: 0,
       code: '111111',
       profiles: [{ name: 'Family' }, { name: 'Owner', pin: '2222' }],
       onError: (e) => errors.push(e),
     });
-    t.after(
-      () =>
-        new Promise((done) => {
-          server.close(done);
-          server.closeAllConnections();
-        })
-    );
-    const origin = 'http://127.0.0.1:' + server.address().port;
-    const browser = await chromium.launch({
-      channel: 'chrome',
-      headless: true,
-      args: ['--autoplay-policy=no-user-gesture-required'],
-    });
-    t.after(() => browser.close());
     const requests = [];
     async function connect(opts = {}) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, ...opts });
@@ -523,10 +534,7 @@ test(
 );
 
 test('Quick sign-in and playback handoff work between independent screens', { timeout: 100000 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'tf-handoff-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const media = join(root, 'media');
-  await mkdir(media);
+  const { media, start } = await clientFixture(t, 'tf-handoff-');
   execFileSync('ffmpeg', [
     '-loglevel',
     'error',
@@ -553,29 +561,12 @@ test('Quick sign-in and playback handoff work between independent screens', { ti
     join(media, 'Departure.mkv'),
   ]);
   const problems = [];
-  const server = await startServer({
-    port: 0,
-    media,
-    data: join(root, 'data'),
+  const { browser, origin } = await start({
     scanMinutes: 0,
     code: '123456',
     profiles: [{ name: 'Home', role: 'admin' }],
     onError: (e) => problems.push(e),
   });
-  t.after(
-    () =>
-      new Promise((done) => {
-        server.close(done);
-        server.closeAllConnections();
-      })
-  );
-  const origin = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch({
-    channel: 'chrome',
-    headless: true,
-    args: ['--autoplay-policy=no-user-gesture-required'],
-  });
-  t.after(() => browser.close());
   const newPage = async (options) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, ...options });
     page.setDefaultTimeout(15000);
@@ -674,18 +665,11 @@ test('Quick sign-in and playback handoff work between independent screens', { ti
 });
 
 test('Owner settings round-trip across web, TV remote and gamepad through the released web client', { timeout: 90000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tf-management-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const media = join(root, 'media');
-  await mkdir(media);
-  const server = await startServer({
-    media, data: join(root, 'data'), code: '111111', port: 0,
+  const { start } = await clientFixture(t, 'tf-management-');
+  const { browser, origin } = await start({
+    code: '111111',
     profiles: [{ name: 'Owner', pin: '1111' }], discovery: false,
   });
-  t.after(() => server.close());
-  const origin = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  t.after(() => browser.close());
   const errors = [];
   async function open(kind) {
     const tv = kind !== 'web';

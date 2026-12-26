@@ -9,7 +9,13 @@ mkdir -p "$ANDROID_AVD_HOME"
 test -e /dev/kvm
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-34;android-tv;x86"
-sdkmanager "$image" emulator platform-tools
+# The SDK mirror occasionally returns a partial emulator archive. Only retry
+# the download and installation, never a failed device or playback check.
+for attempt in 1 2 3; do
+  if sdkmanager "$image" emulator platform-tools; then break; fi
+  if [[ "$attempt" == 3 ]]; then exit 1; fi
+  sleep "$((attempt * 5))"
+done
 echo no | avdmanager create avd --name truongflix --package "$image" --device tv_720p
 # The emulator imports the host public key on first boot. Initialize adb
 # before starting it so a clean runner never races that import.
