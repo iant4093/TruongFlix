@@ -5,11 +5,12 @@ import { MyListButton } from '../src/remote/RemoteBits';
 import { useSaved } from '../src/remote/RemoteSaved';
 import { Ratings, useRatings } from '../src/remote/RemoteRatings';
 import type { RemoteItem } from '../src/remote/types';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import RemoteCatalog from '../src/remote/RemoteCatalog';
 import RemoteFeatured from '../src/remote/RemoteFeatured';
 import { api } from '../src/remote/api';
+import { useBackToClose } from '../src/remote/backStack';
 
 vi.mock('../src/remote/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/remote/api')>(),
@@ -23,6 +24,48 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it.each([false, true])('closes the episode dialog before pushing playback history (saved title=%s)', async initial => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const stack = await vi.importActual<typeof import('../src/remote/backStack')>('../src/remote/backStack');
+  vi.mocked(useBackToClose).mockImplementation(stack.useBackToClose);
+  const pop = () => stack.consumeBack();
+  window.addEventListener('popstate', pop);
+  history.replaceState({ library: true }, '');
+  const item = { id: 9, kind: 'tv' as const, title: 'Harbor', year: 2024, overview: '', poster: '/art.jpg', backdrop: null, voteAverage: 7 };
+  vi.mocked(api).mockImplementation(async path => {
+    switch (path.split('?')[0]) {
+      case '/catalog': return { items: [item], pages: 1 };
+      case '/catalog/title': return { detail: { ...item, seasons: [{ number: 2 }] }, allowed: true, enabled: true, configured: true,
+        season: 2, episodes: [{ episode_number: 9, title: 'Dusk', air_date: '2099-12-27' }] };
+      case '/catalog/stream': return { type: 'episode', id: 99, label: 'Dusk', resume: 0 };
+      case '/catalog/status': return { job: null, transfers: [] };
+    }
+  });
+  const play = vi.fn(() => {
+    const previous = history.state;
+    history.pushState({ tf: true }, '');
+    return previous;
+  });
+  try {
+    render(<RemoteCatalog media="tv" initial={initial ? item : undefined} who={{ id: 1 }} library={[]}
+      open={vi.fn()} play={vi.fn()} startStream={play} onAuthError={vi.fn()} />);
+    if (!initial) fireEvent.click(await screen.findByRole('button', { name: item.title }));
+    const stream = await screen.findByRole('button', { name: 'Stream episode 9' });
+    expect(history.state?.tf).toBe('overlay');
+    fireEvent.click(stream);
+    await waitFor(() => expect(play).toHaveBeenCalledOnce());
+    expect(play).toHaveReturnedWith({ library: true });
+    expect(history.state).toEqual({ tf: true });
+    history.back();
+    await waitFor(() => expect(history.state).toEqual({ library: true }));
+  } finally {
+    window.removeEventListener('popstate', pop);
+    vi.mocked(useBackToClose).mockReset();
+  }
 });
 
 it('keeps a server download in the same title through quality selection, confirmation and transfer progress', async () => {

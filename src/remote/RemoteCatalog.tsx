@@ -37,7 +37,7 @@ import RemoteCast from './RemoteCast';
 import Dialog from '../components/common/Dialog';
 import Dropdown from '../components/common/Dropdown';
 import { CardInfo, MyListButton, Row, Shelf } from './RemoteBits';
-import type { RemoteItem, RemoteRow } from './types';
+import type { RemoteItem, RemotePlayable, RemoteRow } from './types';
 import { RemoteScores } from './RemoteScores';
 import { api, qs } from './api';
 import { useBackToClose } from './backStack';
@@ -59,7 +59,7 @@ const chip = (active: boolean) => 'shrink-0 rounded-full px-4 py-2 text-sm font-
 const access = (who: Who) => ({ profile: who.id, key: who.key });
 
 export default function RemoteCatalog({ saved, startStream, initial, dismiss, who, library, open, play, search = '', onAuthError, media, resume, onListChange }: {
-  saved?: Saved; startStream?: (target: import('./types').RemotePlayable) => void; initial?: Card; dismiss?: () => void;
+  saved?: Saved; startStream?: (target: RemotePlayable) => void; initial?: Card; dismiss?: () => void;
   media?: 'movie' | 'tv'; resume?: RemoteRow;
   onListChange?: (item: RemoteItem, added: boolean) => void;
   who: Who; library: RemoteItem[]; play: (key: string) => void; open: (key: string) => void; search?: string; onAuthError: (e: unknown) => void;
@@ -76,7 +76,9 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
   const quick = useRef<{ item: SearchResult; mode: 'stream' | 'download' }>();
   const [selected, select] = useState<SearchResult | undefined>(initial);
   const close = () => { quick.current = undefined; select(undefined); dismiss?.(); };
-  useBackToClose(!!selected && !initial, close);
+  // Both browse and saved titles own one history entry. Pop it before the
+  // player or library pushes its screen, so Back returns to the catalog.
+  const dismissThen = useBackToClose(!!selected, close);
   const byId = useCatalogLibrary(library);
   const seed = library.find(i => i.kind === kind && i.watched && i.tmdbId);
   const second = library.find(i => i.kind === kind && i.myList && i.tmdbId && i.tmdbId !== seed?.tmdbId);
@@ -183,9 +185,13 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     if (request) setStatus(previous => ({ job: request, transfers: previous?.transfers ?? [] }));
     poll(n => n + 1);
   };
-  const decisions = { saved, onListChange, startStream, who, refreshJobs, onAuthError };
+  const decisions = {
+    saved, onListChange, who, refreshJobs, onAuthError,
+    open: (key: string) => dismissThen(() => open(key)),
+    startStream: startStream && ((target: RemotePlayable) => dismissThen(() => startStream(target))),
+  };
   if (initial) return selected ? <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close}
-    open={open} library={byId} status={status} statusError={statusError} {...decisions} /> : null;
+    library={byId} status={status} statusError={statusError} {...decisions} /> : null;
   const loadMoreRows = async () => {
     const batch = await api<{ rows: RankedShelf[]; more: boolean }>('/catalog/discover/more' +
       qs({ ...access(who), kind, ...continuation }), { timeout: 20000 }).catch(error => {
@@ -289,13 +295,13 @@ export default function RemoteCatalog({ saved, startStream, initial, dismiss, wh
     </div>
     </SuggestionVisibility.Provider>
     </CatalogActions.Provider>
-    {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close} quick={quick} open={open} library={byId}
+    {selected && <CatalogSheet key={selected.kind + ':' + selected.id} select={select} item={selected} close={close} quick={quick} library={byId}
       status={status} statusError={statusError} {...decisions} />}
   </section>;
 }
 
 type Job = NonNullable<Status['job']>;
-type Actions = { startStream?: (target: import('./types').RemotePlayable) => void; who: Who; refreshJobs: (request?: Job) => void; onAuthError: (e: unknown) => void };
+type Actions = { startStream?: (target: RemotePlayable) => void; who: Who; refreshJobs: (request?: Job) => void; onAuthError: (e: unknown) => void };
 
 function matches(job: Job, item: SearchResult) {
   return job.selection?.kind === item.kind && job.selection.tmdbId === item.id;
@@ -398,11 +404,11 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
     setBusy(true);
     fail('');
     try {
-      const target = await api<import('./types').RemotePlayable>('/catalog/stream', {
+      const target = await api<RemotePlayable>('/catalog/stream', {
         body: { ...access(who), request, kind:item.kind, id:item.id, season:info?.season, episode, quality },
         signal:ctrl.signal, timeout:335000,
       });
-      if (!ctrl.signal.aborted) { close(); actions.startStream(target); }
+      if (!ctrl.signal.aborted) actions.startStream(target);
     } catch (e) {
       if (!ctrl.signal.aborted) { fail(errorMessage(e)); onAuthError(e); }
     } finally { if (opening.current === ctrl) { opening.current = undefined; setStreamStatus(undefined); setBusy(false); } }
@@ -440,7 +446,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
   const canRequest = allowed && !locked && !movieActive && !upcoming && item.kind === 'movie';
   return <Dialog label={item.title} onClose={close} priority={50} size="xl" align="top" chrome="floating" className="overflow-hidden">
     <div data-context-card="" onContextMenu={event => menu(event, local ?? item, undefined, [
-      local && { label: 'Open in Library', icon: Film, onSelect: () => { close(); open(local.key); } },
+      local && { label: 'Open in Library', icon: Film, onSelect: () => open(local.key) },
       canRequest && !local && !!actions.startStream && { label: 'Stream on this device', icon: Play, onSelect: () => stream() },
       canRequest && { label: 'Download to Library · ' + quality, icon: Download, onSelect: () => request() },
     ])} className="relative aspect-video max-h-[56vh] w-full overflow-hidden">
@@ -452,7 +458,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
     </div>
     <div className="relative space-y-4 px-5 pb-8 pt-2 md:-mt-4 md:px-12">
       <div className="tf-title-actions flex flex-wrap items-center gap-1.5 sm:gap-2">
-        {local && <button data-nav-autofocus="" aria-label="Open in Library" className="nf-btn-play" onClick={() => { close(); open(local.key); }}><span className="max-sm:hidden">Open in Library</span><span className="sm:hidden">In Library</span></button>}
+        {local && <button data-nav-autofocus="" aria-label="Open in Library" className="nf-btn-play" onClick={() => open(local.key)}><span className="max-sm:hidden">Open in Library</span><span className="sm:hidden">In Library</span></button>}
         {allowed && !locked && !movieActive && !upcoming && <>
           {item.kind === 'movie' && !local && actions.startStream &&
             <button data-nav-autofocus="" className="nf-btn-play min-h-11 max-sm:flex-1" aria-label="Stream on this device" onClick={() => void stream()}>
@@ -495,7 +501,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
             {!current && <p className="text-sm text-white/60">Finish this previous request first</p>}
             <JobPanel key={job.id} job={job} {...actions} />
           </>}
-        {rows.length > 0 && <TransferList rows={rows} library={library} fallback={item} open={key => { close(); open(key); }} />}
+        {rows.length > 0 && <TransferList rows={rows} library={library} fallback={item} open={open} />}
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <RemoteScores who={who} title={item.title} kind={item.kind} id={item.id} />
@@ -534,7 +540,7 @@ function CatalogSheet({ quick, saved, onListChange, select, item, close, open, l
             onClick={() => void request(e.episode_number)}><Download size={17} /></button>}
           </div>) : <p>No episodes listed for this season.</p>}
       </>}
-      {!!detail?.cast?.length && <People who={who} open={key => { close(); open(key); }} select={select}
+      {!!detail?.cast?.length && <People who={who} open={open} select={select}
         cast={detail.cast.flatMap(p => p.id ? [{ id: p.id, name: p.name, profile: p.profile_path, character: p.character }] : [])} />}
     </div>
   </Dialog>;

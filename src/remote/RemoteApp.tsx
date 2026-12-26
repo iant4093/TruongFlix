@@ -476,7 +476,6 @@ function Browse({
   const [query, setQuery] = useState<string | null>(null);
   const follow = useRemoteFollowing(who);
   const [followed, showFollowed] = useState<import('../services/tmdb').SearchResult>();
-  useBackToClose(!!followed, () => showFollowed(undefined));
   const catalog = who.profile.maturity === 'all';
   const onlineCatalog = catalog && who.profile.catalogConfigured !== false;
   const [tab, setTabState] = useState<Tab>(() => {
