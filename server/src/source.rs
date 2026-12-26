@@ -2,6 +2,7 @@
 //! Finished files live outside the media tree and keep their existing SQLite IDs.
 use crate::*;
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
@@ -259,6 +260,93 @@ fn registered(folder: &Path, record: &Value) -> Option<Value> {
     Some(f)
 }
 
+// Filesystem timestamps are a cheap change detector while serving a file, but
+// copying TF_DATA changes ctime even when every byte and mtime were preserved.
+// Only rebind the fingerprint after checking the contents of the registered file.
+fn checksum(h: &Host, path: &Path, stamp: &str) -> Option<String> {
+    if !index::current_file(path, Some(stamp)) {
+        return None;
+    }
+    let mut reader = File::open(path).ok()?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    while !h.stopped() {
+        let n = reader.read(&mut buffer).ok()?;
+        if n == 0 {
+            return index::current_file(path, Some(stamp)).then(|| hex::encode(digest.finalize()));
+        }
+        digest.update(&buffer[..n]);
+    }
+    None
+}
+
+fn verify_restore(h: &Host, row: &Value, path: &Path) -> Option<(String, String)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || row["file"]["bytes"].as_u64()? != meta.len() {
+        return None;
+    }
+    let stamp = index::fingerprint(&meta);
+    let expected = match row.get("sha256") {
+        Some(hash) => hash.as_str()?.to_owned(),
+        None => {
+            // A backup made before checksums were introduced still has an
+            // independent reference when the original disk archive is mounted.
+            let Archive::Disk(base) = h.source.archive.get()? else {
+                return None;
+            };
+            let source = base.join(format!(
+                "{}.{}",
+                row["key"].as_str()?,
+                path.extension()?.to_str()?
+            ));
+            let original = fs::symlink_metadata(&source).ok()?;
+            if original.len() != meta.len() {
+                return None;
+            }
+            checksum(h, &source, &index::fingerprint(&original))?
+        }
+    };
+    (checksum(h, path, &stamp)? == expected).then_some((stamp, expected))
+}
+
+// Upgrade existing libraries once, serially, without delaying startup or
+// holding the database while reading videos. Never resurrect an expired copy.
+fn backfill(h: &Host, files: Vec<(String, PathBuf, String)>) {
+    if files.is_empty() {
+        return;
+    }
+    let h = h.clone();
+    if let Err(err) = std::thread::Builder::new()
+        .name("import-checksums".into())
+        .spawn(move || {
+            for (key, path, stamp) in files {
+                if h.stopped() {
+                    break;
+                }
+                let Some(hash) = checksum(&h, &path, &stamp) else {
+                    continue;
+                };
+                let saved = h.db.transaction(|db| {
+                    let mut row = Store::read_at(db, "imports", 0, &key)?;
+                    if row["file"]["fingerprint"] == stamp
+                        && row.get("sha256").is_none()
+                        && row["name"].as_str() == path.file_name().and_then(|s| s.to_str())
+                    {
+                        row["sha256"] = json!(hash);
+                        save_record(db, &row)?;
+                    }
+                    Ok(())
+                });
+                if let Err(e) = saved {
+                    eprintln!("Could not upgrade download {key}: {e}");
+                }
+            }
+        })
+    {
+        eprintln!("Could not start download verification: {err}");
+    }
+}
+
 pub fn init(h: &Host) -> Result<()> {
     if let Some(value) = h.options["source"].as_str().filter(|v| !v.is_empty()) {
         let origin = archive(value, &h.root, &h.storage, token(h).is_some())?;
@@ -267,22 +355,38 @@ pub fn init(h: &Host) -> Result<()> {
     // Existing downloads remain available even if the archive is disconnected.
     let folder = h.storage.join("downloads");
     let mut restored = HashMap::new();
-    for (key, row) in h.db.rows("imports", 0) {
+    let mut legacy = Vec::new();
+    for (key, mut row) in h.db.try_rows("imports", 0)? {
         if h.stopped() {
             break;
         }
-        if let Some(f) = registered(&folder, &row) {
-            if f["importKey"] == key
-                && f["fingerprint"].as_str().is_some_and(|fp| {
-                    index::current_file(f["full"].as_str().unwrap_or_default(), Some(fp))
-                })
-            {
-                restored.insert(key, f);
-            }
+        let Some(mut f) = registered(&folder, &row) else {
+            continue;
+        };
+        let Some(fp) = f["fingerprint"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if f["importKey"] != key {
+            continue;
         }
+        let path = folder.join(catalog::text(&row["name"]));
+        if !index::current_file(&path, Some(fp)) {
+            let Some((stamp, hash)) = verify_restore(h, &row, &path) else {
+                eprintln!("Skipping missing or unverified download {key}");
+                continue;
+            };
+            f["fingerprint"] = json!(stamp);
+            row["file"]["fingerprint"] = json!(stamp);
+            row["sha256"] = json!(hash);
+            h.db.transaction(|db| save_record(db, &row))?;
+        } else if row.get("sha256").is_none() {
+            legacy.push((key.clone(), path, fp.to_owned()));
+        }
+        restored.insert(key, f);
     }
     h.source.state.lock().entries = restored;
     supplement(h);
+    backfill(h, legacy);
     Ok(())
 }
 
@@ -419,7 +523,8 @@ fn save_record(db: &rusqlite::Connection, record: &Value) -> Result<()> {
     require(
         saved["name"] == record["name"]
             && saved["file"]["fingerprint"] == record["file"]["fingerprint"]
-            && saved["file"].get("expires") == record["file"].get("expires"),
+            && saved["file"].get("expires") == record["file"].get("expires")
+            && saved.get("sha256") == record.get("sha256"),
         500,
         "Could not save this download.",
     )
@@ -554,7 +659,7 @@ fn remote(
     job: &Transfer,
     method: &str,
     url: &Url,
-    output: Option<(&mut File, u64)>,
+    output: Option<(&mut Download, u64)>,
 ) -> Result<Option<u64>> {
     let timeout = if method == "HEAD" { 10 } else { 7200 };
     let mut request = h
@@ -658,16 +763,22 @@ pub fn lookup(h: &Host, job: &Transfer, paths: impl IntoIterator<Item = String>)
     ))
 }
 
+struct Download {
+    file: File,
+    hash: Sha256,
+}
+
 fn append(
     job: &Transfer,
-    out: &mut File,
+    out: &mut Download,
     received: &mut u64,
     expected: u64,
     bytes: &[u8],
 ) -> Result<()> {
     *received += bytes.len() as u64;
     require(*received <= expected, 409, CHANGED)?;
-    out.write_all(bytes)?;
+    out.file.write_all(bytes)?;
+    out.hash.update(bytes);
     job.progress.lock().bytes += bytes.len() as u64;
     Ok(())
 }
@@ -680,7 +791,7 @@ fn complete(received: u64, expected: u64) -> Result<()> {
     )
 }
 
-fn copy(h: &Host, job: &Transfer, asset: &Asset, out: &mut File) -> Result<()> {
+fn copy(h: &Host, job: &Transfer, asset: &Asset, out: &mut Download) -> Result<()> {
     match &asset.location {
         Location::Local(path, fp) => {
             require(index::current_file(path, Some(fp)), 409, CHANGED)?;
@@ -743,13 +854,18 @@ fn prepare(
 ) -> Result<Value> {
     let Selection { asset, fields } = selection;
     let temp = h.work.join(format!("{}.{}", random(), asset.ext));
-    let mut out = OpenOptions::new()
+    let output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)?;
     staged.0.push(temp.clone());
+    let mut out = Download {
+        file: output,
+        hash: Sha256::new(),
+    };
     copy(h, job, asset, &mut out)?;
-    drop(out);
+    drop(out.file);
+    let hash = hex::encode(out.hash.finalize());
     job.check(h)?;
     let mut info = index::probe(&json!({"full":temp, "type":fields["type"], "importing":true}))
         .unwrap_or_default();
@@ -796,7 +912,7 @@ fn prepare(
     *staged.0.last_mut().unwrap() = dest.clone();
     file["fingerprint"] = json!(index::fingerprint(&fs::metadata(&dest)?));
     job.progress.lock().files += 1;
-    Ok(json!({"key":asset.key, "name":name, "file":file}))
+    Ok(json!({"key":asset.key, "name":name, "file":file, "sha256":hash}))
 }
 
 pub fn start(
@@ -906,7 +1022,7 @@ mod tests {
             let path = folder.join(&name);
             fs::write(&path, [n])?;
             let fingerprint = index::fingerprint(&fs::metadata(path)?);
-            let record = json!({"name":name, "key":key, "file":{
+            let record = json!({"name":name, "key":key, "sha256":digest([n]), "file":{
                 "id":n, "type":"episode", "key":"tv-42", "fingerprint":fingerprint,
                 "expires": now() + HOUR
             }});
@@ -952,6 +1068,45 @@ mod tests {
         let key = catalog::text(&first["importKey"]);
         assert!(id(&c.h.db.read("imports", 0, key)["file"]["expires"]) > now() + 47 * HOUR);
         c.h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_existing_downloads_and_verifies_older_backups_against_the_archive() -> Result<()> {
+        let (_dir, c, title) = episode_fixture()?;
+        let h = &c.h;
+        let archive = h.storage.parent().unwrap().join("archive");
+        let key = "tv/55/1/1/1080p";
+        let source = archive.join(format!("{key}.mp4"));
+        fs::create_dir_all(source.parent().unwrap())?;
+        fs::write(&source, [1])?;
+        assert!(h.source.archive.set(Archive::Disk(archive)).is_ok());
+        let mut row = h.db.read("imports", 0, key);
+        row.as_object_mut().unwrap().remove("sha256");
+        row["file"]["bytes"] = json!(1);
+        h.db.put("imports", 0, key, &row)?;
+        init(h)?;
+        for _ in 0..100 {
+            if !h.db.read("imports", 0, key)["sha256"].is_null() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(h.db.read("imports", 0, key)["sha256"], digest([1]));
+        row["file"]["fingerprint"] = json!("1:0:0");
+        h.db.put("imports", 0, key, &row)?;
+        fs::write(&source, [2])?;
+        init(h)?;
+        assert!(!stored(h, key));
+        fs::write(&source, [1])?;
+        init(h)?;
+        assert!(stored(h, key));
+        assert_eq!(
+            h.db.read("imports", 0, key)["file"]["fingerprint"],
+            title["files"][0]["fingerprint"]
+        );
+        assert_eq!(h.db.read("imports", 0, key)["sha256"], digest([1]));
+        h.close();
         Ok(())
     }
 

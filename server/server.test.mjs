@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, rm, mkdir, writeFile, symlink, readdir, readFile } from 'node:fs/promises';
+import { cp, copyFile, mkdtemp, rename, rm, mkdir, writeFile, symlink, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { startServer } from './test-host.mjs';
@@ -258,7 +258,7 @@ async function libraryServer(t, files, options = {}) {
       },
     };
   }
-  return { media, data, login, restart, setClock: (ms) => server.setClock(ms), resource: (path, init) => fetch(origin + path, init) };
+  return { media, data, login, close, restart, setClock: (ms) => server.setClock(ms), resource: (path, init) => fetch(origin + path, init) };
 }
 
 test('Public server info keeps an independent ID across restarts and a change of access code', async (t) => {
@@ -1586,6 +1586,26 @@ test(
     await copyFile(join(path, '672', '1080p.mp4'), join(path, '673', '1080p.mp4'));
     await owner.post('catalog/stream', { ...selection, id: 673, request: 'second' }, 409);
     assert.equal((await owner.get('library')).all.length, 1);
+
+    // Restore the whole stopped data volume at its original path, without the archive.
+    await server.close();
+    const original = server.data + '-original';
+    await rename(server.data, original);
+    await cp(original, server.data, { recursive: true, preserveTimestamps: true });
+    await server.restart({ source: null });
+    assert.equal((await owner.get('library')).all[0].key, imported.key);
+    const restored = await owner.post('play', playback);
+    assert.equal((await server.resource(restored.url, { method: 'HEAD' })).status, 200);
+    await owner.post('stop', { token: restored.token });
+    await server.close();
+    const downloads = join(server.data, 'downloads');
+    const [name] = await readdir(downloads);
+    const file = join(downloads, name);
+    const replacement = Buffer.alloc((await readFile(file)).length, 33);
+    await writeFile(file, replacement);
+    await server.restart({ source: null });
+    assert.deepEqual((await owner.get('library')).all, [], 'an unrelated same-size file must stay unlisted');
+    assert.deepEqual(await readFile(file), replacement);
   }
 );
 
