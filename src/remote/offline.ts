@@ -485,7 +485,13 @@ export async function initOffline() {
         else void refreshQueue();
       };
     }
-    window.setInterval(() => void refreshQueue(), 5000);
+    window.setInterval(() => {
+      void refreshQueue();
+      // An external drive can return without the browser ever going offline.
+      if (retryProgressAt && Date.now() >= retryProgressAt && !document.hidden && navigator.onLine) {
+        void flushProgress();
+      }
+    }, 5000);
   } catch (e) {
     console.warn('[offline]', e);
   }
@@ -568,11 +574,16 @@ export async function savePosition(item: OfflineItem, position: number) {
 }
 
 let pendingQueue: PendingProgress[] = [];
+let retryProgressAt = 0;
+function retryProgress() {
+  if (!retryProgressAt) retryProgressAt = Date.now() + 30_000;
+}
 
 /** Remembers progress to send when the PC can be reached again. */
 export async function queueProgress(p: Omit<PendingProgress, 'key' | 'at'>, at = Date.now()) {
   const entry: PendingProgress = { ...p, key: progressKey(p), at, revision: owner() };
   pendingQueue = mergeProgress(pendingQueue, entry);
+  retryProgress();
   await getStore().putPending(entry).catch(() => {});
 }
 
@@ -617,6 +628,7 @@ export async function rekeyProgress(profile: number, profileKey: string | undefi
 export async function flushProgress() {
   if (flushing) return;
   flushing = true;
+  retryProgressAt = 0;
   let newer = false;
   try {
     const stored = await getStore().pending().catch(() => [] as PendingProgress[]);
@@ -625,7 +637,11 @@ export async function flushProgress() {
       try {
         await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at, generation: p.generation, mediaVersion: p.mediaVersion, sourceVersion: p.sourceVersion } });
       } catch (e) {
-        if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) break; // still offline, or busy
+        if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) {
+          retryProgress();
+          if (e instanceof ApiStatusError && e.status === 503 && e.message === 'Waiting for the media folder.') continue;
+          break;
+        }
         if (e.status === 403 && e.message === PROFILE_LOCKED) continue; // kept: sent once unlocked again
       }
       pendingQueue = pendingQueue.filter((x) => !sameProgress(x, p));
@@ -651,4 +667,5 @@ export function _resetOffline(s: OfflineStore | null) {
   started = false;
   libraryGeneration = undefined;
   pendingQueue = [];
+  retryProgressAt = 0;
 }

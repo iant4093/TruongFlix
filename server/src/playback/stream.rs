@@ -604,7 +604,16 @@ fn offline(c: &Context, disconnected: bool) -> Result<Arc<Session>> {
     c.h.db.assert_generation(&body["generation"])?;
     check_limits(c, true)?;
     let lib = c.library()?;
-    let f = lib.file(id(&body["id"]), text(&body["type"]))?;
+    let file_id = id(&body["id"]);
+    let f = lib.file(file_id, text(&body["type"])).map_err(|e| {
+        if e.status == 404
+            && (c.h.index.unavailable(file_id) || c.h.scanning.load(Ordering::Acquire))
+        {
+            Error::new(503, "Waiting for the media folder.")
+        } else {
+            e
+        }
+    })?;
     require(
         body["mediaVersion"] == media_version(f)
             && (text(&body["sourceVersion"]).is_empty()

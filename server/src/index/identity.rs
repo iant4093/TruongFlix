@@ -288,10 +288,17 @@ pub(super) fn assign(
         current.push(result);
     }
     // A missing mount is not evidence that a file moved somewhere else.
-    if !unavailable.0.is_empty() {
+    if !unavailable.paths.is_empty() {
         for (j, r) in old.iter().enumerate() {
             if !occupied.contains(&j) && unavailable.contains(&h.root.join(&r.path)) {
                 used.insert(j);
+                if !r.retired
+                    && r.identity
+                        .as_ref()
+                        .is_none_or(|f| !f.sample.starts_with("track:"))
+                {
+                    unavailable.videos.insert(r.id);
+                }
             }
         }
     }

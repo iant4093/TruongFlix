@@ -332,6 +332,33 @@ describe('offline helpers', () => {
 });
 
 describe('progress saved offline', () => {
+  it('retains only the unavailable drive’s progress and sends it when the server recovers', async () => {
+    const store = memoryStore();
+    _resetOffline(store);
+    const synced: number[] = [];
+    let mounted = false;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const { id } = JSON.parse(init.body);
+      if (id === 1 && !mounted) return Response.json({ error: 'Waiting for the media folder.' }, { status: 503 });
+      if (id === 2) return Response.json({ error: 'File unavailable.' }, { status: 404 });
+      synced.push(id);
+      return Response.json({});
+    }));
+    try {
+      for (const id of [1, 2, 3]) await queueProgress({ profile: 1, id, type: 'movie', time: 41, duration: 120 }, id);
+      await flushProgress();
+      expect(synced).toEqual([3]);
+      expect((await store.pending()).map((p) => p.id)).toEqual([1]);
+      mounted = true;
+      await flushProgress();
+      expect(synced).toEqual([3, 1]);
+      expect(await store.pending()).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+      _resetOffline(null);
+    }
+  });
+
   it('keeps a locked profile’s progress until its PIN is entered again', async () => {
     const { _resetOffline, flushProgress, queueProgress, rekeyProgress } = await import('../src/remote/offline');
     const store = memoryStore();

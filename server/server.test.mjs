@@ -225,6 +225,50 @@ test('Verified moves keep playback edits, downloaded captions, optimized files a
   assert.deepEqual(await owner.post('shelves/files', { item }), []);
 });
 
+test('Temporary outages retain offline progress and defer automatic copies until a complete scan', {
+  skip: !ffmpegAvailable,
+}, async (t) => {
+  const options = { fetcher: movieProvider(), tmdbKey: 'fixture' };
+  const server = await libraryServer(t, async (media, dir) => {
+    options.source = join(dir, 'Archive');
+    const folder = join(options.source, 'movie', '672');
+    await mkdir(folder, { recursive: true });
+    fixture('-f', 'lavfi', '-i', 'color=size=320x180:rate=3', '-t', '120', '-c:v', 'libx264', join(media, 'Original.mp4'));
+    await writeFile(join(media, 'Original.nfo'), '<movie><tmdbid>672</tmdbid></movie>');
+    await copyFile(join(media, 'Original.mp4'), join(folder, '1080p.mp4'));
+  }, options);
+  const owner = (await server.login()).as(1);
+  const item = (await owner.get('library')).all[0].key;
+  const target = (await owner.get('title', { item })).play;
+  const { mediaVersion, sourceVersion } = await owner.post('download', target);
+  const report = { ...target, mediaVersion, sourceVersion, at: Date.now(), time: 41, duration: 120 };
+  const follow = { id: 672, kind: 'movie', action: 'follow', download: true, quality: '1080p' };
+  await owner.post('catalog/following', { change: follow });
+  const rule = async () => (await owner.get('catalog/following')).rules[0];
+  const { nextCheck } = await until(rule, r => r.status === 'In Library');
+  await server.close();
+  await rename(server.media, server.media + '-unplugged');
+  // Docker and Unix mounts may leave an empty directory behind.
+  if (process.platform !== 'win32') await mkdir(server.media);
+  await server.setClock(nextCheck + 1000);
+  await server.restart();
+  await until(rule, r => r.status === 'Waiting for media folders');
+  assert.equal((await owner.post('admin/status')).scanWarnings, 1);
+  const blocked = await owner.post('progress', report, 503);
+  assert.equal(blocked.error, 'Waiting for the media folder.');
+  await owner.post('offline/start', report, 503);
+  assert.deepEqual((await owner.get('library')).all, []);
+  if (process.platform !== 'win32') await rm(server.media, { recursive: true });
+  await rename(server.media + '-unplugged', server.media);
+  await server.setClock(nextCheck + 61_000);
+  await owner.post('admin/scan');
+  await until(rule, r => r.status === 'In Library');
+  await owner.post('progress', report);
+  assert.equal((await owner.get('title', { item })).play.resume, 41);
+  assert.equal((await owner.post('admin/status')).videoCount, 1);
+  assert.deepEqual(await readdir(join(server.data, 'downloads')).catch(() => []), []);
+});
+
 test('An offline media root or archive can return without replacing the library or restarting again', async (t) => {
   const options = {};
   const server = await libraryServer(

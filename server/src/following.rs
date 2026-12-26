@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use std::collections::{BTreeMap, VecDeque};
 
 const HOUR: i64 = 3_600_000;
+const WAITING: &str = "Waiting for media folders";
 
 #[derive(Default)]
 pub struct Following {
@@ -115,6 +116,20 @@ fn schedule(detail: &Value, seasons: &[Value], r: &Value) -> Vec<Value> {
     unique.into_values().collect()
 }
 
+fn deferred(h: &Host, rule: &Value) -> bool {
+    if rule["mode"] != "download" || !h.index.incomplete() {
+        return false;
+    }
+    // A partial scan cannot establish that an episode is missing. This only
+    // affects unattended acquisition. Explicit viewer requests still work.
+    update(
+        h,
+        rule,
+        json!({"status":WAITING,"check":now(),"nextCheck":now()+HOUR}),
+    );
+    true
+}
+
 fn run(h: &Host, rule: &Value) -> Result<()> {
     let Some(profile) = h.profile(id(&rule["owner"])) else {
         return Ok(());
@@ -124,6 +139,9 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
     }
     let owner = Owner::following(h, &profile, rule);
     owner.check()?;
+    if deferred(h, rule) {
+        return Ok(());
+    }
     let kind = text(&rule["kind"]);
     let d = catalog::detail(&owner, kind, id(&rule["id"]))?;
     owner.check()?;
@@ -197,6 +215,9 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
     let mut missed = 0;
     for slot in missing.iter().take(2) {
         owner.check()?;
+        if deferred(h, rule) {
+            return Ok(());
+        }
         let episode = seasons
             .iter()
             .flat_map(|s| list(&s["episodes"]))
@@ -272,7 +293,10 @@ pub fn refresh(h: &Host) {
     drop(q);
     for p in h.profiles().iter().filter(|p| p["maturity"] == "all") {
         for r in rules(h, id(&p["id"])) {
-            if r["mode"] != "request" && id(&r["nextCheck"]) <= now() {
+            if r["mode"] != "request"
+                && (id(&r["nextCheck"]) <= now()
+                    || (r["status"] == WAITING && !h.index.incomplete()))
+            {
                 enqueue(h, r);
             }
         }

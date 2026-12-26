@@ -38,6 +38,7 @@ pub struct Index {
     pub legacy_keys: RwLock<HashMap<String, Vec<String>>>,
     pub(crate) generation: AtomicU64,
     pub(crate) scan_warnings: AtomicU64,
+    missing_videos: RwLock<HashSet<i64>>,
     pub(crate) metadata: metadata::Cache,
     pub(crate) views: crate::library::Cache,
     pub(crate) shelf_lock: Mutex<()>,
@@ -60,6 +61,12 @@ struct Analysis {
 }
 
 impl Index {
+    pub(crate) fn unavailable(&self, id: i64) -> bool {
+        self.missing_videos.read().contains(&id)
+    }
+    pub(crate) fn incomplete(&self) -> bool {
+        !self.missing_videos.read().is_empty()
+    }
     pub fn get(&self, file_id: i64) -> Option<Value> {
         self.files.read().get(&file_id).cloned()
     }
@@ -247,16 +254,19 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
 #[derive(Default)]
-struct Unavailable(HashSet<PathBuf>);
+struct Unavailable {
+    paths: HashSet<PathBuf>,
+    videos: HashSet<i64>,
+}
 
 impl Unavailable {
     fn skip(&mut self, path: &Path) {
-        if self.0.insert(path.to_path_buf()) && self.0.len() <= 10 {
+        if self.paths.insert(path.to_path_buf()) && self.paths.len() <= 10 {
             eprintln!("Skipping inaccessible media path: {}", path.display());
         }
     }
     fn contains(&self, path: &Path) -> bool {
-        !self.0.is_empty() && path.ancestors().any(|p| self.0.contains(p))
+        !self.paths.is_empty() && path.ancestors().any(|p| self.paths.contains(p))
     }
 }
 
@@ -579,6 +589,22 @@ pub fn scan(h: &Host) -> Result<()> {
     if h.stopped() {
         return Ok(());
     }
+    // On Unix an unmounted share can leave an accessible but empty mount
+    // point behind. Distinguish it from deleting the contents of the same
+    // directory. Never create a marker on someone's media drive.
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(&h.root) {
+        use std::os::unix::fs::MetadataExt;
+        let root = json!([h.root, meta.dev(), meta.ino()]);
+        let previous = h.db.read("mountedRoot", 0, "");
+        if previous != root {
+            if !snap.pending.is_empty() {
+                h.db.put("mountedRoot", 0, "", &root)?;
+            } else if previous[0] == json!(h.root) {
+                snap.unavailable.skip(&h.root);
+            }
+        }
+    }
     identity::assign(h, &mut snap.pending, &mut snap.unavailable)?;
     for mut f in std::mem::take(&mut snap.pending) {
         let file = id(&f["id"]);
@@ -600,8 +626,7 @@ pub fn scan(h: &Host) -> Result<()> {
     intros::reset(h, &mut snap.files)?;
     // Do not invalidate cached probes when part of a mount disappeared. A
     // later complete scan can safely prune genuinely deleted files.
-    let warnings = snap.unavailable.0.len() as u64;
-    h.index.scan_warnings.store(warnings, Ordering::Release);
+    let warnings = snap.unavailable.paths.len() as u64;
     if warnings == 0 {
         let db = h.db.conn();
         let mut query = db.prepare("SELECT id FROM media_info")?;
@@ -624,6 +649,8 @@ pub fn scan(h: &Host) -> Result<()> {
         *h.index.extras.write() = snap.extras;
         *h.index.images.write() = snap.images;
         *h.index.legacy_keys.write() = snap.legacy;
+        *h.index.missing_videos.write() = snap.unavailable.videos;
+        h.index.scan_warnings.store(warnings, Ordering::Release);
         *files = snap.files;
         h.index.views.invalidate();
     }
