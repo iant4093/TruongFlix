@@ -394,6 +394,11 @@ pub fn init(h: &Host) -> Result<()> {
                 eprintln!("Skipping missing or unverified download {key}");
                 continue;
             };
+            // A verified backup is still the same cut. Keep its original
+            // stamp for saved copies and edits across subsequent restores.
+            let edition = json!(index::edition(&f));
+            f["edition"] = edition.clone();
+            row["file"]["edition"] = edition;
             f["fingerprint"] = json!(stamp);
             row["file"]["fingerprint"] = json!(stamp);
             row["sha256"] = json!(hash);

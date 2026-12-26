@@ -45,12 +45,15 @@ fn destination(h: &Host, s: &Value) -> Option<PathBuf> {
     (!stem.is_empty() && stem.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| h.storage.join("subtitles").join(name))
 }
+pub(crate) fn caption_present(h: &Host, s: &Value) -> bool {
+    destination(h, s).is_some_and(|file| index::current_file(file, None))
+}
 fn saved(h: &Host, f: &Value) -> Vec<Value> {
     h.db.read("subtitles", 0, id(&f["id"]))
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| r["fingerprint"] == f["fingerprint"])
+        .filter(|r| r["fingerprint"] == index::edition(f))
         .cloned()
         .collect()
 }
@@ -280,7 +283,7 @@ fn save(h: &Host, f: &Value, hit: &Value, bytes: &[u8], check: &impl Fn() -> Res
                 .unwrap_or_default();
         let subtitle_id = id(&h.db.read("lastSubtitle", 0, "")).saturating_add(1);
         h.db.put("lastSubtitle", 0, "", &json!(subtitle_id))?;
-        records.insert(0,json!({"id":subtitle_id,"name":name,"fingerprint":f["fingerprint"],"language":hit["language"],
+        records.insert(0,json!({"id":subtitle_id,"name":name,"fingerprint":index::edition(f),"language":hit["language"],
             "release":hit["release"],"source":hit["fileId"]}));
         h.db.put(
             "subtitles",

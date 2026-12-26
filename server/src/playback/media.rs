@@ -23,7 +23,7 @@ fn variant_id(f: &Value, height: i64) -> String {
     digest(format!(
         "optimized:{}:{}:{height}",
         id(&f["id"]),
-        text(&f["fingerprint"])
+        index::edition(f)
     ))
 }
 fn variants(h: &Host, p: &Value, f: &Value) -> Vec<Value> {
@@ -211,7 +211,7 @@ pub fn markers(c: &Context) -> Result {
         "markers",
         0,
         id(&f["id"]),
-        &json!({"fingerprint":f["fingerprint"],"segments":segments}),
+        &json!({"fingerprint":index::edition(f),"segments":segments}),
     )?;
     Ok(json!({"segments":segments}))
 }

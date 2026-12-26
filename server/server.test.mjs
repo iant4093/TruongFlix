@@ -155,6 +155,76 @@ test(
   }
 );
 
+test('Verified moves keep playback edits, downloaded captions, optimized files and existing offline receipts', {
+  skip: !ffmpegAvailable,
+}, async (t) => {
+  const movie = (path, color) => fixture('-f', 'lavfi', '-i', 'color=' + color + ':size=160x90:rate=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=330', '-t', '120', '-c:v', 'libx264', '-c:a', 'aac', path);
+  const nfo = '<movie><title>Harbor</title><tmdbid>4242</tmdbid></movie>';
+  const server = await libraryServer(t, async (media) => {
+    movie(join(media, 'Harbor.mp4'), 'blue');
+    await writeFile(join(media, 'movie.nfo'), nfo);
+  }, {
+    subtitleKey: 'fixture',
+    fetcher: async (url) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/api/v1/subtitles') return Response.json({ data: [
+        { attributes: { release: 'Harbor', language: 'es', moviehash_match: true, files: [{ file_id: 45 }] } },
+      ] });
+      if (pathname === '/api/v1/download') return Response.json({ link: 'https://download.opensubtitles.com/sub.srt' });
+      if (pathname === '/sub.srt') return new Response('1\n00:00:00,000 --> 00:00:05,000\nHello\n');
+      return new Response(null, { status: 404 });
+    },
+  });
+  const owner = (await server.login()).as(1);
+  const item = (await owner.get('library')).all[0].key;
+  const target = { type: 'movie', id: (await owner.get('title', { item })).play.id, native: true };
+  const { token } = await owner.post('play', target);
+  const { results } = await owner.post('play/subtitles', { token, language: 'es' });
+  await owner.post('play/subtitles/select', { token, fileId: results[0].fileId });
+  await owner.post('stop', { token });
+  const { mediaVersion, sourceVersion } = await owner.post('download', target);
+  const saved = { ...target, mediaVersion, sourceVersion };
+  const { segments } = await owner.post('admin/markers', { ...target, segments: [{ kind: 'intro', start: 1, end: 8 }] });
+  await owner.post('shelves/files', { item, height: 480 });
+  const [optimized] = await until(() => owner.post('shelves/files', { item }), (v) => v.length > 0);
+  const verify = async () => {
+    const stream = await owner.post('play', target);
+    assert.deepEqual(stream.segments, segments);
+    assert.equal(stream.subTracks[0].lang, 'es');
+    assert.deepEqual((await owner.get('shelves/index')).facts['movie:4242'].subtitles, ['es']);
+    assert.equal(stream.mediaVersion, mediaVersion);
+    await owner.post('stop', { token: stream.token });
+    const offline = await owner.post('offline/start', saved);
+    await owner.post('stop', { token: offline.token });
+    const [variant] = await owner.post('shelves/files', { item, height: 480 });
+    assert.equal(variant.alternate, optimized.alternate);
+    assert.equal((await readdir(join(server.data, 'optimized'))).length, 1);
+  };
+  await verify();
+  await server.close();
+  const renamed = join(server.media, 'Moved.mp4');
+  await rename(join(server.media, 'Harbor.mp4'), renamed);
+  await server.restart();
+  await verify();
+  await server.close();
+  await rename(renamed, renamed + '.original');
+  await copyFile(renamed + '.original', renamed);
+  await server.restart();
+  await verify();
+  await owner.post('progress', { ...saved, at: Date.now(), time: 41, duration: 120 });
+  await server.close();
+  movie(renamed, 'red');
+  await server.restart();
+  assert.equal((await owner.get('title', { item })).play.resume, 41);
+  await owner.post('offline/start', saved, 409);
+  const replacement = await owner.post('play', target);
+  assert.deepEqual(replacement.segments, []);
+  assert.deepEqual(replacement.subTracks, []);
+  assert.deepEqual((await owner.get('shelves/index')).facts['movie:4242'].subtitles, []);
+  assert.deepEqual(await owner.post('shelves/files', { item }), []);
+});
+
 test('An offline media root or archive can return without replacing the library or restarting again', async (t) => {
   const options = {};
   const server = await libraryServer(
@@ -1793,6 +1863,9 @@ test(
     assert.equal((await device.as(2).get('catalog/status')).transfers.length, 0);
     const imported = (await owner.get('library')).all[0];
     assert.equal(imported.title, 'The Meadow');
+    const target = (await owner.get('title', { item: imported.key })).play;
+    const { segments } = await owner.post('admin/markers', { ...target, segments: [{ kind: 'intro', start: 0, end: 2 }] });
+    const { mediaVersion, sourceVersion } = await owner.post('download', target);
     assert.deepEqual(imported.libraries, ['Downloads']);
     assert.equal((await device.as(3).get('library')).all.length, 0);
     const playback = await owner.post('catalog/stream', { ...selection, request: 'stream123' });
@@ -1815,6 +1888,10 @@ test(
     await server.restart({ source: null });
     assert.equal((await owner.get('library')).all[0].key, imported.key);
     const restored = await owner.post('play', playback);
+    assert.deepEqual(restored.segments, segments);
+    assert.equal(restored.mediaVersion, mediaVersion);
+    const offline = await owner.post('offline/start', { ...target, mediaVersion, sourceVersion });
+    await owner.post('stop', { token: offline.token });
     assert.equal((await server.resource(restored.url, { method: 'HEAD' })).status, 200);
     await owner.post('stop', { token: restored.token });
     await server.close();

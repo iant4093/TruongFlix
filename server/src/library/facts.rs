@@ -68,7 +68,12 @@ pub(super) fn facts_for(t: &Value, p: &Value, subtitles: &HashMap<String, Value>
                 .map(|s| s["lang"].clone()),
         );
         if let Some(more) = subtitles.get(&f["id"].to_string()) {
-            sub.extend(array(more).iter().map(|s| s["language"].clone()))
+            sub.extend(
+                array(more)
+                    .iter()
+                    .filter(|s| s["fingerprint"] == index::edition(f))
+                    .map(|s| s["language"].clone()),
+            )
         }
         if !f["info"].is_null() && sub.len() == start {
             missing = true

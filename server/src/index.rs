@@ -128,6 +128,14 @@ pub fn current_file(path: impl AsRef<Path>, expected: Option<&str>) -> bool {
     meta.is_file() && expected.is_none_or(|s| s.is_empty() || s == fingerprint(&meta))
 }
 
+// User edits and saved copies belong to the bytes that were indexed. Keep the
+// original stamp for them, never for opening a file or validating a live stream.
+pub(crate) fn edition(file: &Value) -> &str {
+    file["edition"]
+        .as_str()
+        .unwrap_or_else(|| text(&file["fingerprint"]))
+}
+
 pub fn local_text(path: impl AsRef<Path>, max: u64) -> Option<String> {
     let path = path.as_ref();
     if !current_file(path, None) {

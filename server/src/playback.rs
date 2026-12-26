@@ -12,6 +12,7 @@ mod plan;
 pub mod process;
 mod stream;
 mod subtitles;
+pub(crate) use subtitles::caption_present;
 mod tracks;
 mod vod;
 pub use vod::playlist as vod_playlist;

@@ -450,7 +450,15 @@ fn project(h: &Host, p: &Value, revision: String, previous: Option<&Library>) ->
             }
         }
     } else {
-        lib.subtitles = h.db.try_rows("subtitles", 0)?.into_iter().collect();
+        lib.subtitles =
+            h.db.try_rows("subtitles", 0)?
+                .into_iter()
+                .filter_map(|(key, mut rows)| {
+                    let records = rows.as_array_mut()?;
+                    records.retain(|row| crate::playback::caption_present(h, row));
+                    (!records.is_empty()).then_some((key, rows))
+                })
+                .collect();
         lib.edits = Value::Object(h.db.try_rows("edits", 0)?.into_iter().collect());
         lib.overrides = Value::Object(h.db.try_rows("art", 0)?.into_iter().collect());
         group_titles(h, p, &mut lib);

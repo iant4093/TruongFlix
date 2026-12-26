@@ -7,12 +7,14 @@ fn media_version(f: &Value) -> String {
     digest(format!(
         "{}\0{}\0{}",
         id(&f["id"]),
-        text(&f["relative"]),
-        text(&f["fingerprint"])
+        f["editionPath"]
+            .as_str()
+            .unwrap_or_else(|| text(&f["relative"])),
+        index::edition(f)
     ))
 }
 fn source_version(f: &Value) -> String {
-    digest(text(&f["fingerprint"]))
+    digest(index::edition(f))
 }
 fn mime(f: &Value) -> &'static str {
     let file = text(&f["full"]).to_ascii_lowercase();
@@ -368,7 +370,7 @@ fn prepare(c: &Context, kind: &'static str) -> Result {
         h.db.read("markers", 0, id(&f["id"]))
     };
     let info = &s.source["info"];
-    let segments = if edited["fingerprint"] == f["fingerprint"] {
+    let segments = if edited["fingerprint"] == index::edition(f) {
         &edited["segments"]
     } else {
         &info["segments"]

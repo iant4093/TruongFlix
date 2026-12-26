@@ -61,6 +61,7 @@ struct Prior {
     path: String,
     retired: bool,
     identity: Option<Identity>,
+    edition: Option<Box<(String, String)>>,
 }
 
 pub(super) fn series_path(f: &Value) -> Option<String> {
@@ -145,8 +146,9 @@ fn observe(f: &Value, saved: Option<&Identity>) -> Option<Identity> {
 
 fn previous(db: &Connection) -> Result<Vec<Prior>> {
     let mut read = db.prepare(
-        "SELECT f.id,f.path,i.stamp,i.sample,i.physical,i.series,i.title_key
+        "SELECT f.id,f.path,i.stamp,i.sample,i.physical,i.series,i.title_key,e.stamp,e.path
         FROM files f LEFT JOIN media_identity i ON f.id=i.id
+        LEFT JOIN media_editions e ON f.id=e.id
         WHERE substr(f.path,1,1)!='/' OR f.path LIKE '/retired/%'",
     )?;
     let rows = read.query_map([], |row| {
@@ -172,6 +174,10 @@ fn previous(db: &Connection) -> Result<Vec<Prior>> {
             path,
             retired,
             identity,
+            edition: row
+                .get::<_, Option<String>>(7)?
+                .zip(row.get(8)?)
+                .map(Box::new),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -348,6 +354,43 @@ pub(super) fn assign(
     })
 }
 
+// Preserve the v4.0.3 download receipt (ID, original relative path and
+// original stamp) even across several moves and restarts. Most files never
+// move, so only persist exceptions. A quality upgrade can keep the title
+// and its watch history, but must never inherit the previous cut's edits.
+fn bind_edition(
+    db: &Connection,
+    file: &mut Value,
+    prior: &Prior,
+    current: &Identity,
+) -> Result<()> {
+    let Some(before) = &prior.identity else {
+        return Ok(());
+    };
+    let (stamp, path) = if current.sample != before.sample {
+        db.execute("DELETE FROM media_info WHERE id=?", [prior.id])?;
+        (
+            format!("cut:{}", current.sample),
+            text(&file["relative"]).to_owned(),
+        )
+    } else if let Some(origin) = &prior.edition {
+        file["edition"] = json!(origin.0);
+        file["editionPath"] = json!(origin.1);
+        return Ok(());
+    } else if before.stamp != current.stamp || file["relative"] != prior.path {
+        (before.stamp.clone(), prior.path.clone())
+    } else {
+        return Ok(());
+    };
+    db.execute(
+        "INSERT OR REPLACE INTO media_editions(id,stamp,path) VALUES(?,?,?)",
+        params![prior.id, stamp, path],
+    )?;
+    file["edition"] = json!(stamp);
+    file["editionPath"] = json!(path);
+    Ok(())
+}
+
 fn publish(
     db: &Connection,
     pending: &mut [Value],
@@ -404,6 +447,9 @@ fn publish(
             ])?;
         }
         f["id"] = json!(id);
+        if let Some(prior) = prior.filter(|_| f["type"] != "track") {
+            bind_edition(db, f, prior, identity)?;
+        }
         if let Some(series) = &identity.series {
             let group = file_id_at(db, series)?;
             f["key"] = json!(format!("tv-{group}"));
