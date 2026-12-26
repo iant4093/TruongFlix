@@ -1,7 +1,7 @@
 //! TMDB matching and local metadata cache. Background refreshes are scoped to
 //! the current scan, so a removed or replaced episode cannot reappear later.
 use crate::{day, id, json, now, require, Error, Host, Result, Value};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     io::Read,
@@ -17,9 +17,46 @@ pub use catalog::*;
 pub(crate) struct Cache {
     records: OnceLock<RwLock<HashMap<String, Value>>>,
     requests: Mutex<VecDeque<(String, i64, Value)>>,
-    lanes: [Mutex<()>; 6],
+    active: Mutex<BTreeSet<String>>,
+    available: Condvar,
     matches: [Mutex<()>; 16],
-    schedule: Mutex<schedule::Cache>,
+    schedule: schedule::Cache,
+}
+
+// Keep the six-request budget without putting unrelated shows behind a slow
+// request just because their URLs happened to hash to the same slot.
+struct Request<'a> {
+    cache: &'a Cache,
+    address: &'a str,
+}
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        self.cache.active.lock().remove(self.address);
+        self.cache.available.notify_all();
+    }
+}
+impl Cache {
+    fn reserve<'a>(&'a self, address: &'a str) -> Request<'a> {
+        let mut active = self.active.lock();
+        while active.len() >= 6 || active.contains(address) {
+            self.available.wait(&mut active);
+        }
+        active.insert(address.to_owned());
+        Request {
+            cache: self,
+            address,
+        }
+    }
+
+    fn cached(&self, address: &str) -> Option<Value> {
+        let stamp = now();
+        self.requests
+            .lock()
+            .iter()
+            .rev()
+            .find(|(s, expiry, _)| s == address && *expiry > stamp)
+            .map(|(_, _, data)| data.clone())
+    }
 }
 fn key(h: &Host) -> &str {
     string(&h.options["tmdbKey"]).trim()
@@ -147,13 +184,16 @@ fn request(h: &Host, path: &str, params: Value, ttl: i64) -> Result {
     }
     let cache = &h.index.metadata;
     let address = url.to_string();
-    let _lane = cache.lanes[slot(&address, cache.lanes.len())].lock();
     if ttl > 0 {
-        let mut entries = cache.requests.lock();
-        let stamp = now();
-        entries.retain(|(_, expiry, _)| *expiry > stamp);
-        if let Some((_, _, v)) = entries.iter().rev().find(|(s, _, _)| s == &address) {
-            return Ok(v.clone());
+        if let Some(v) = cache.cached(&address) {
+            return Ok(v);
+        }
+    }
+    let _request = cache.reserve(&address);
+    // The request ahead of us may have filled this exact entry.
+    if ttl > 0 {
+        if let Some(v) = cache.cached(&address) {
+            return Ok(v);
         }
     }
     let token = key(h);
@@ -195,7 +235,9 @@ fn request(h: &Host, path: &str, params: Value, ttl: i64) -> Result {
                 let data: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
                 if ttl > 0 {
                     let mut entries = cache.requests.lock();
-                    entries.push_back((address, now() + ttl, data.clone()));
+                    let stamp = now();
+                    entries.retain(|(_, expiry, _)| *expiry > stamp);
+                    entries.push_back((address.clone(), stamp + ttl, data.clone()));
                     while entries.len() > 150 {
                         entries.pop_front();
                     }

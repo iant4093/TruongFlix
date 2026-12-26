@@ -2019,6 +2019,91 @@ test('Autoplay respects gaps, specials, combined episodes and disappearing local
   assert.equal((await me.post('play/next', { token: last.token })).ready, undefined);
 });
 
+test('Slow guide requests leave other shows responsive, coalesce by show and respect rate limits', async (t) => {
+  let startSeason, finishSeason;
+  const reading = new Promise((resolve) => {
+    startSeason = resolve;
+  });
+  const releaseSeason = new Promise((resolve) => {
+    finishSeason = resolve;
+  });
+  let startSlow, finishSlow;
+  const started = new Promise((resolve) => {
+    startSlow = resolve;
+  });
+  const blocked = new Promise((resolve) => {
+    finishSlow = resolve;
+  });
+  const requests = [];
+  const server = await libraryServer(t, async () => {}, {
+    tmdbKey: 'test',
+    fetcher: async (url) => {
+      const { pathname, searchParams } = new URL(url);
+      const show = /\/tv\/(\d+)$/.exec(pathname);
+      if (show)
+        return Response.json({
+          id: Number(show[1]),
+          name: 'Harbor',
+          status: 'Returning Series',
+          genres: [],
+          seasons: [{ season_number: 2, name: 'Two', episode_count: 1 }],
+        });
+      if (pathname.endsWith('/tv/87/season/2')) {
+        startSeason();
+        await releaseSeason;
+      }
+      if (pathname.endsWith('/season/2'))
+        return Response.json({
+          episodes: [{ id: 201, episode_number: 1, season_number: 2, air_date: '2099-12-27', name: 'Wave' }],
+        });
+      const external = /\/tv\/(\d+)\/external_ids$/.exec(pathname);
+      if (external) return Response.json({ imdb_id: 'tt' + external[1] });
+      if (pathname.endsWith('/lookup/shows')) {
+        const id = Number(searchParams.get('imdb').slice(2));
+        requests.push(id);
+        if (id === 80) return new Response(null, { status: 429 });
+        return Response.json({ id });
+      }
+      if (pathname.endsWith('/shows/77/episodes')) {
+        startSlow();
+        await blocked;
+      }
+      return Response.json([{ season: 2, number: 1, airdate: '2099-12-25' }]);
+    },
+  });
+  const me = (await server.login()).as(1);
+  const date = async (id) => (await me.get('catalog/title', { kind: 'tv', id, season: 2 })).episodes[0].air_date;
+  assert.equal(await date(78), '2099-12-25');
+  const slow = Promise.all([date(77), date(77)]);
+  let cached, fresh;
+  try {
+    await Promise.race([started, slow.then(() => assert.fail('Expected a guide lookup'))]);
+    const timeout = delay(3500, null, { ref: false });
+    cached = await Promise.race([date(78), timeout]);
+    fresh = await Promise.race([date(79), timeout]);
+  } finally {
+    finishSlow();
+  }
+  assert.deepEqual(await slow, ['2099-12-25', '2099-12-25']);
+  assert.equal(cached, '2099-12-25', 'cached date should be available while another show waits');
+  assert.equal(fresh, '2099-12-25', 'a different show can use the next provider slot');
+  assert.deepEqual(requests, [78, 77, 79]);
+  assert.equal(await date(80), '2099-12-27');
+  assert.equal(await date(81), '2099-12-27');
+  assert.equal(await date(78), '2099-12-25');
+  assert.deepEqual(requests, [78, 77, 79, 80]);
+  // Shows 87 and 78 used to share a single TMDB request lock.
+  const pendingSeason = date(87);
+  try {
+    await Promise.race([reading, pendingSeason.then(() => assert.fail('Expected a season lookup'))]);
+    cached = await Promise.race([date(78), delay(3500, null, { ref: false })]);
+  } finally {
+    finishSeason();
+  }
+  assert.equal(await pendingSeason, '2099-12-27');
+  assert.equal(cached, '2099-12-25');
+});
+
 test('Streaming dates survive a restart and an outage, then refresh independently for each show', async t => {
   let release = '2099-12-25';
   let lookups = 0;

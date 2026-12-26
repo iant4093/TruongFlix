@@ -2,7 +2,7 @@
 //! the local airtime. Older seasons and library scans never query TVmaze.
 use super::*;
 use chrono::{DateTime, Local, NaiveDate};
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 struct Airing {
     date: NaiveDate,
@@ -61,11 +61,21 @@ impl Saved {
         h.db.trim(AREA, 0, 192)
     }
 }
+struct Show {
+    tv: i64,
+    saved: Mutex<Option<Saved>>,
+}
+
 #[derive(Default)]
-pub(super) struct Cache {
-    guides: VecDeque<Saved>,
+struct Pace {
     next: Option<Instant>,
     rate_limited_until: i64,
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    guides: Mutex<VecDeque<Arc<Show>>>,
+    pace: Mutex<Pace>,
 }
 fn date(v: &Value) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(string(v), "%Y-%m-%d").ok()
@@ -98,19 +108,53 @@ fn parse(raw: &Value) -> Guide {
 }
 
 impl Cache {
-    fn fetch(&mut self, h: &Host, path: &str) -> Result {
-        if let Some(next) = self.next {
-            std::thread::sleep(next.saturating_duration_since(Instant::now()))
+    // Pin one entry per active series. Never evict an in-flight lookup or
+    // hold this lock while waiting for SQLite, a provider, or another caller.
+    fn show(&self, tv: i64) -> Option<Arc<Show>> {
+        let mut guides = self.guides.lock();
+        let entry = if let Some(i) = guides.iter().position(|e| e.tv == tv) {
+            guides.remove(i)?
+        } else {
+            if guides.len() >= 150 {
+                let index = guides.iter().position(|e| Arc::strong_count(e) == 1)?;
+                guides.remove(index);
+            }
+            Arc::new(Show {
+                tv,
+                saved: Mutex::default(),
+            })
+        };
+        guides.push_back(entry.clone());
+        Some(entry)
+    }
+
+    fn reserve(&self, h: &Host) -> Result<()> {
+        loop {
+            require(!h.stopped(), 503, "Server stopping")?;
+            let mut pace = self.pace.lock();
+            if now() < pace.rate_limited_until {
+                return Err(unavailable());
+            }
+            let at = Instant::now();
+            if let Some(next) = pace.next.filter(|&t| t > at) {
+                drop(pace);
+                std::thread::sleep(next - at);
+                continue;
+            }
+            // Space request starts across shows, including failed requests.
+            pace.next = Some(at + Duration::from_millis(550));
+            return Ok(());
         }
-        require(!h.stopped(), 503, "Server stopping")?;
+    }
+    fn fetch(&self, h: &Host, path: &str) -> Result {
+        self.reserve(h)?;
         let response = h
             .request("GET", &format!("https://api.tvmaze.com{path}"))
             .header("Accept", "application/json")
             .timeout(Duration::from_secs(5))
             .send()?;
-        self.next = Some(Instant::now() + Duration::from_millis(550));
         if response.status().as_u16() == 429 {
-            self.rate_limited_until = now() + 60_000;
+            self.pace.lock().rate_limited_until = now() + 60_000;
         }
         if response.status().as_u16() == 404 {
             return Ok(Value::Null);
@@ -142,7 +186,7 @@ impl Cache {
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
-    fn load(&mut self, h: &Host, tv: i64) -> Result<Guide> {
+    fn load(&self, h: &Host, tv: i64) -> Result<Guide> {
         let ids = catalog::external(h, "tv", tv)?;
         let imdb = string(&ids["imdb_id"]);
         let mut show = 0;
@@ -189,19 +233,25 @@ pub(super) fn merge(h: &Host, tv: i64, season: i64, episodes: &mut [Value]) {
     {
         return;
     }
-    let mut cache = h.index.metadata.schedule.lock();
+    let cache = &h.index.metadata.schedule;
+    let Some(show) = cache.show(tv) else {
+        // All cache slots are busy. A saved guide is still useful offline.
+        apply(&Saved::read(h, tv, now()).guide, season, episodes);
+        return;
+    };
+    let mut entry = show.saved.lock();
     let stamp = now();
-    let mut saved = cache
-        .guides
-        .iter()
-        .position(|item| item.tv == tv)
-        .and_then(|n| cache.guides.remove(n))
-        .filter(|item| (0..=MAX_STALE).contains(&stamp.saturating_sub(item.verified)))
-        .unwrap_or_else(|| Saved::read(h, tv, stamp));
-    if stamp >= saved.retry && stamp >= cache.rate_limited_until {
+    if entry
+        .as_ref()
+        .is_some_and(|item| !(0..=MAX_STALE).contains(&stamp.saturating_sub(item.verified)))
+    {
+        *entry = None;
+    }
+    let saved = entry.get_or_insert_with(|| Saved::read(h, tv, stamp));
+    if stamp >= saved.retry && stamp >= cache.pace.lock().rate_limited_until {
         match cache.load(h, tv) {
             Ok(guide) if !guide.is_empty() => {
-                saved = Saved {
+                *saved = Saved {
                     tv,
                     verified: stamp,
                     retry: stamp + REFRESH,
@@ -213,10 +263,6 @@ pub(super) fn merge(h: &Host, tv: i64, season: i64, episodes: &mut [Value]) {
         }
     }
     apply(&saved.guide, season, episodes);
-    cache.guides.push_back(saved);
-    if cache.guides.len() > 150 {
-        cache.guides.pop_front();
-    }
 }
 
 #[cfg(test)]
