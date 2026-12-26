@@ -16,6 +16,12 @@ function dataSize(bytes as float) as string
     return (int(bytes/107374182.4)/10).toStr()+" GB"
 end function
 
+function scanWarning(data as object) as string
+    if data.scanWarnings = invalid or data.scanWarnings = 0 then return ""
+    if data.scanWarnings = 1 then return "1 media path unavailable"
+    return data.scanWarnings.toStr()+" media paths unavailable"
+end function
+
 sub showActivity()
     data = m.activity
     labels = ["Refresh","Scan library"]
@@ -26,6 +32,9 @@ sub showActivity()
         labels.push(label)
     end for
     stats = []
+    warning = scanWarning(data)
+    if warning <> "" then stats.push(warning)
+    if data.analyzing = true and data.scanning <> true then stats.push("Analyzing media…")
     if data.videoCount <> invalid then stats.push(data.videoCount.toStr()+" videos")
     if data.cpu <> invalid then stats.push("CPU "+int(data.cpu).toStr()+"%")
     if data.used <> invalid and data.total <> invalid then stats.push("RAM "+dataSize(data.used)+" / "+dataSize(data.total))

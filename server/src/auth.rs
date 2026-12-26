@@ -608,7 +608,7 @@ pub fn route(c: &Context) -> Result {
             a.rate(&c.session, "scan", 3, 60000)?;
             drop(a);
             h.scan()?;
-            Ok(json!({"ok":true}))
+            Ok(json!({"ok":true,"scanWarnings":h.index.warnings()}))
         }
         "/profiles/manage" => Ok(Value::Array(
             a.profiles

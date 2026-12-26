@@ -101,7 +101,9 @@ sub manageReply(route as string, data as dynamic)
         manageRequest("devices")
     else if route = "profiles/scan"
         manageHome()
-        m.status.text = "Library scan complete."
+        warning = scanWarning(data)
+        if warning = "" then warning = "Library scan complete."
+        m.status.text = warning
     else
         m.viewerDraft = invalid
         manageRequest("manage")

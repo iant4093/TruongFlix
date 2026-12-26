@@ -338,6 +338,8 @@ export interface ContinueEntry {
 export interface ScanState {
   running: boolean;
   phase: 'idle' | 'walking' | 'diffing' | 'matching' | 'ratings' | 'analysis' | 'done' | 'error';
+  /** Local only. The server reports a count without exposing paths. */
+  warningPaths?: string[];
   current: number;
   total: number;
   message: string;

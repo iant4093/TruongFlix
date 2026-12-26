@@ -37,7 +37,7 @@ pub struct Index {
     pub extras: RwLock<HashMap<PathBuf, Vec<Value>>>,
     pub legacy_keys: RwLock<HashMap<String, Vec<String>>>,
     pub(crate) generation: AtomicU64,
-    pub(crate) scan_warnings: AtomicU64,
+    scan_warnings: AtomicU64,
     missing_videos: RwLock<HashSet<i64>>,
     pub(crate) metadata: metadata::Cache,
     pub(crate) views: crate::library::Cache,
@@ -51,6 +51,7 @@ pub struct Index {
 #[derive(Default)]
 struct AnalysisQueue {
     running: bool,
+    probing: bool,
     pending: Option<Analysis>,
 }
 
@@ -61,6 +62,13 @@ struct Analysis {
 }
 
 impl Index {
+    pub(crate) fn analyzing(&self) -> bool {
+        let work = self.analysis.lock();
+        work.probing || work.pending.as_ref().is_some_and(|p| !p.probes.is_empty())
+    }
+    pub(crate) fn warnings(&self) -> u64 {
+        self.scan_warnings.load(Ordering::Acquire)
+    }
     pub(crate) fn unavailable(&self, id: i64) -> bool {
         self.missing_videos.read().contains(&id)
     }
@@ -707,6 +715,8 @@ fn run_analysis(h: &Host) {
             queue.running = false;
             return;
         };
+        let probing = !work.probes.is_empty();
+        queue.probing = probing;
         drop(queue);
         drop(snapshot);
         let current = || !h.stopped() && work.generation == h.index.generation();
@@ -717,6 +727,14 @@ fn run_analysis(h: &Host) {
             if let Some(mut f) = h.index.get(id) {
                 let _ = load_info(h, &mut f);
             }
+        }
+        if probing {
+            // Browsers poll with a revision. Publish once per completed
+            // batch, before the (potentially lengthy) intro analysis.
+            if current() {
+                h.changed();
+            }
+            h.index.analysis.lock().probing = false;
         }
         if current() {
             let _ = intros::analyze(h, work.generation, work.restore_intros);

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Monitor, RefreshCw } from 'lucide-react';
 import { errorMessage } from '../lib/errors';
 import { api, qs } from './api';
+import { scanWarning } from './scanStatus';
 
 export interface Device {
   id: string;
@@ -42,11 +43,11 @@ export default function ProfileDevices({
     setNotice('');
     setBusy(true);
     try {
-      await api(device ? '/profiles/revoke' : '/profiles/scan', {
+      const result = await api<{ scanWarnings?: number }>(device ? '/profiles/revoke' : '/profiles/scan', {
         body: { profile, key: adminKey, device: device?.id },
         timeout: device ? 12000 : 90000,
       });
-      setNotice(device ? device.device + ' signed out.' : 'Library scan complete.');
+      setNotice(device ? device.device + ' signed out.' : scanWarning(result) || 'Library scan complete.');
       setConfirm(undefined);
       refresh((n) => n + 1);
     } catch (e) {

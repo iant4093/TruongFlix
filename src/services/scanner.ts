@@ -238,7 +238,7 @@ export async function runScan(opts: ScanOptions = {}) {
   // Music has its own folders and needs no TMDB key; it scans alongside.
   void runMusicScan({ force: opts.force, quiet, changedPaths: opts.changedPaths });
   if (!dirs.length && !opts.changedPaths) {
-    setScan({ running: true, quiet, phase: 'diffing', message: 'Removing disconnected library folders…' });
+    setScan({ running: true, quiet, phase: 'diffing', message: 'Removing disconnected library folders…', warningPaths: [] });
     try {
       const removedRoots = await db.pendingRemovedMediaFolders();
       if (!removedRoots.length) {
@@ -475,7 +475,11 @@ export async function runScan(opts: ScanOptions = {}) {
               .filter(Boolean)
               .join(' · ')
           : 'No changes found';
-    setScan({ running: false, phase: networkFailures >= 6 ? 'error' : 'done', added, removed, message: summary });
+    const previous = opts.changedPaths
+      ? (store.scan.warningPaths ?? []).filter((path) => !dirs.some((dir) => isUnder(path, dir)))
+      : [];
+    const warningPaths = [...new Set([...previous, ...offline, ...walk.unreadable, ...suspicious])];
+    setScan({ running: false, phase: networkFailures >= 6 ? 'error' : 'done', added, removed, message: summary, warningPaths });
     if (networkFailures < 6 && useLibraryStore.getState().settings.imdb_enabled && (added > 0 || imdbSyncDue())) {
       void syncImdbRatings().catch((error) => console.warn('[scan] IMDb sync failed', error));
     }

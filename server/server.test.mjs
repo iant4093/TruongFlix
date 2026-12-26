@@ -611,6 +611,25 @@ async function libraryServer(t, files, options = {}) {
   return { media, data, login, close, restart, setClock: (ms) => server.setClock(ms), resource: (path, init) => fetch(origin + path, init) };
 }
 
+test('Completing background media analysis refreshes an already open library', { skip: !ffmpegAvailable }, async (t) => {
+  const server = await libraryServer(t, async (media) => {
+    const source = join(media, 'Example 01.mp4');
+    fixture('-f', 'lavfi', '-i', 'color=size=160x90:rate=1', '-t', '120', '-c:v', 'libx264', source);
+    for (let i = 2; i <= 18; i++) await copyFile(source, join(media, `Example ${i}.mp4`));
+  });
+  const owner = (await server.login()).as(1);
+  const { revision } = await owner.get('shelves');
+  const first = (await owner.get('library')).all;
+  const status = await until(() => owner.post('admin/status'), (s) => !s.analyzing);
+  assert.equal(status.analyzing, false);
+  if (first.some((movie) => !movie.runtime)) {
+    assert.ok(await owner.get('shelves', { since: revision }));
+  }
+  const facts = Object.values((await owner.get('shelves/index')).facts);
+  assert.equal(facts.length, 18);
+  assert.ok(facts.every((movie) => Math.round(movie.minutes) === 2));
+});
+
 test(
   'Playback and My List refresh only the active profile while shared metadata reaches everyone',
   {
@@ -637,6 +656,7 @@ test(
     const owner = (await server.login()).as(1);
     const secondDevice = (await server.login()).as(1);
     const guest = (await server.login()).as(2);
+    await until(() => owner.post('admin/status'), (s) => !s.analyzing);
     const [first, idle, { all }] = await Promise.all([
       owner.get('shelves'),
       guest.get('shelves'),
@@ -1781,8 +1801,11 @@ test('Only an admin management unlock can scan, edit viewers or revoke a device 
   const unlocked = tv.as(2, (await tv.request('unlock', { profile: 2, pin: '9632' })).key);
   const second = await unlocked.post('play', play);
   await writeFile(join(server.media, 'Autumn.mp4'), 'autumn');
-  await admin.post('profiles/scan');
+  assert.deepEqual(await admin.post('profiles/scan'), { ok: true, scanWarnings: 0 });
   assert.equal((await unlocked.get('library')).all.length, 2);
+  await rename(server.media, server.media + '-away');
+  assert.deepEqual(await admin.post('profiles/scan'), { ok: true, scanWarnings: 1 });
+  await rename(server.media + '-away', server.media);
   await admin.post('profiles/revoke', { device: devices.find((d) => !d.current).id });
   assert.equal((await server.resource(second.url)).status, 404);
   await tv.request('profiles', null, 401);

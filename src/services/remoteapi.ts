@@ -388,7 +388,7 @@ async function remoteAdmin(caller:Caller, path:string, body:Record<string,unknow
         progress:Math.max(0,Math.min(1,info.progress ?? (info.duration?(stream.lastTime??0)/info.duration:0))),
         method:info.method,reason:info.reason}];
     });
-    return {streams,cpu,used,total,sent,scanning:state.scan.running,videoCount:state.movies.length+state.episodes.length};
+    return {streams,cpu,used,total,sent,scanning:state.scan.running,scanWarnings:state.scan.warningPaths?.length ?? 0,videoCount:state.movies.length+state.episodes.length};
   }
   if(path==='/admin/stop') {
     if(typeof body.id!=='string' || !body.id)throw new ApiError(400,'Choose a stream.');

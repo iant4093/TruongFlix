@@ -6,6 +6,7 @@ import { formatBytes } from '../lib/format';
 import { errorMessage } from '../lib/errors';
 import { api } from './api';
 import { useBackToClose } from './backStack';
+import { scanWarning } from './scanStatus';
 import type { ServerStream as Stream, ServerStatus as Status } from '../lib/serverTypes';
 
 export default function ServerActivity({
@@ -45,6 +46,7 @@ export default function ServerActivity({
             last.current = { sent: info.sent, at: now };
           }
           show(info);
+          tell((message) => message === 'Scan requested.' ? '' : message);
           fail('');
         } catch (e) {
           if (!signal.aborted) {
@@ -83,6 +85,8 @@ export default function ServerActivity({
   const metrics =
     status &&
     [
+      scanWarning(status),
+      !status.scanning && status.analyzing && 'Analyzing media…',
       status.videoCount != null && status.videoCount + (status.videoCount === 1 ? ' video' : ' videos'),
       status.cpu != null && 'CPU ' + status.cpu.toFixed(0) + '%',
       status.used != null &&
