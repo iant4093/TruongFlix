@@ -53,6 +53,11 @@ sub menuReply(data as object)
     if data.songs <> invalid
         playSelection({data:{tracks:data.songs,title:data.title,shuffle:false}})
     else if data.play <> invalid
+        ' Keep the return path on this selection only. Retries reuse it, but
+        ' another queue item or a handoff has its own playback target.
+        if pending.intent.view = "catalog.request" and pending.intent.stream = true and pending.intent.episode <> invalid
+            data.play.fromEpisodeMenu = true
+        end if
         playItem(data.play,data.play.resume)
     else if data.trailer <> invalid
         playTrailer(data.trailer)

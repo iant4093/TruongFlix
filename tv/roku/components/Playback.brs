@@ -253,7 +253,15 @@ end sub
 sub returnToLibrary(refresh = true as boolean)
     m.sleep = invalid
     m.streak = 0
+    fromEpisodeMenu = m.active <> invalid and m.active.fromEpisodeMenu = true
     m.active = invalid
+    if fromEpisodeMenu and m.panels.count() > 1
+        ' Drop the quality choices and restore the selected episode without
+        ' replaying the request. Refresh watch progress on leaving Discover.
+        m.menuDirty = true
+        menuBack()
+        return
+    end if
     clearMenus()
     showLibrary()
     if refresh then loadLibrary()

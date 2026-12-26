@@ -20,6 +20,15 @@ const screens = {
   removeFeature: 'Remove from My List    ·    Rewind / Fast Forward for more    ·    * Library options',
   movies: 'Trending',
   trending: 'Odyssey',
+  series: 'Harbor',
+  seasonTwo: 'Season 2',
+  later: 'E1   ·   Wave 1   ·   2099-12-27',
+  undated: 'E2   ·   Wave 2',
+  stream: 'Stream    1080p',
+  download: 'Download on server    1080p',
+  confirmEpisode: 'Download Harbor in 1080p on the server?',
+  reviewEpisode: 'Confirm download',
+  savedEpisode: 'Harbor   ·   Complete   ·   100%',
   title: 'Rate this title',
   ratings: 'Love it',
   rated: 'Rating updated',
@@ -192,6 +201,23 @@ function movieCatalog(url) {
   return Response.json({ results, total_pages: 1 });
 }
 
+function episodeCatalog(url) {
+  const path = new URL(url).pathname;
+  const series = {
+    id: 77, name: 'Harbor', status: 'Returning Series', first_air_date: '2020-01-01', poster_path: '/tv.jpg',
+    seasons: [{ season_number: 2, name: 'Two', episode_count: 2 }], genres: [],
+    external_ids: { imdb_id: 'tt1234567' },
+  };
+  if (path.endsWith('/tv/77/season/2')) return Response.json({
+    episodes: ['2099-12-27', null].map((air_date, i) => ({
+      id: 201 + i, episode_number: i + 1, season_number: 2, name: 'Wave ' + (i + 1), air_date,
+    })),
+  });
+  if (path.endsWith('/tv/77')) return Response.json(series);
+  if (path.endsWith('/external_ids')) return Response.json(series.external_ids);
+  return Response.json({ results: path.includes('/trending/tv/') ? [series] : [], total_pages: 1 });
+}
+
 async function featureFixture(page, origin, id) {
   const menuRequests = [],
     roomCalls = [];
@@ -231,6 +257,7 @@ for (const [extended, scenario] of [
   [false, 'Roku remote signs in, filters shows, resumes an episode and saves before releasing playback'],
   [true, 'Roku filters and shuffles titles, autoplays, restores the device session and signs out'],
   ['menus', 'Roku searches the catalog, rates a title, follows lyrics and synchronizes a Watch Together room'],
+  ['episodes', 'Roku streams a future episode, restores the picker and confirms an undated download'],
   ['home', 'Roku cycles featured titles and keeps focus when the viewer adds or removes one from My List'],
   ['servers', 'Roku connects to and switches between servers without sharing credentials'],
   ['pair', 'Roku signs in by phone, cancels on Back and recovers from expired pairing codes'],
@@ -245,7 +272,19 @@ for (const [extended, scenario] of [
     { timeout: 200_000 },
     async (t) => {
       const tmp = await mkdtemp(join(tmpdir(), 'tf-roku-'));
-      t.after(() => rm(tmp, { recursive: true, force: true }));
+      let browser, server, db;
+      t.after(async () => {
+        // Both the host and the test inspect SQLite. Release all handles
+        // before removing the fixture, including on Windows.
+        try {
+          await browser?.close();
+        } finally {
+          server?.closeAllConnections();
+          await server?.close();
+          db?.close();
+          await rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+        }
+      });
       const zip = process.env.ROKU_PACKAGE ? resolve(process.env.ROKU_PACKAGE) : join(tmp, 'channel.zip');
       if (!process.env.ROKU_PACKAGE)
         execFileSync('zip', ['-q', '-r', zip, 'manifest', 'components', 'source', 'images'], { cwd: '../roku' });
@@ -327,22 +366,27 @@ for (const [extended, scenario] of [
       );
       const profiles = [{ name: 'Guest' }, { name: 'Home', pin: '7531' }];
       const code = '385274';
-      const server = await startServer({ intercept: true,
+      const catalog = extended === 'menus' || extended === 'episodes';
+      const source = extended === 'episodes' ? join(tmp, 'Archive') : undefined;
+      if (source) {
+        for (const episode of ['1', '2']) {
+          const folder = join(source, 'tv', '77', '2', episode);
+          await mkdir(folder, { recursive: true });
+          await copyFile(join(media, 'Orbit S01E01.mp4'), join(folder, '1080p.mp4'));
+        }
+      }
+      server = await startServer({ intercept: true,
         code,
         profiles,
         port: 0,
         discovery: false,
         media,
         data,
-        tmdbKey: extended === 'menus' ? 'fixture' : '',
-        fetcher: movieCatalog,
+        source,
+        tmdbKey: catalog ? 'fixture' : '',
+        fetcher: extended === 'episodes' ? episodeCatalog : movieCatalog,
       });
-      t.after(() => {
-        server.closeAllConnections();
-        server.close();
-      });
-      const db = new DatabaseSync(join(data, 'server.sqlite'));
-      t.after(() => db.close());
+      db = new DatabaseSync(join(data, 'server.sqlite'));
       const trackId = extended === 'configuration' ? undefined : db.prepare("SELECT id FROM files WHERE path='One.mp3'").get().id;
       const { id } = db.prepare("SELECT id FROM files WHERE path='Orbit S01E01.mp4'").get();
       db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, id, 43.5, 90, Date.now());
@@ -396,19 +440,18 @@ for (const [extended, scenario] of [
         handle(req, res);
       });
 
-      const browser = await chromium.launch({
+      browser = await chromium.launch({
         channel: 'chrome',
         headless: true,
         args: ['--autoplay-policy=no-user-gesture-required'],
       });
-      t.after(() => browser.close());
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       page.on('console', (msg) => {
         if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text());
       });
-      const features = extended === 'menus' ? await featureFixture(page, origin, id) : null;
+      const features = catalog ? await featureFixture(page, origin, id) : null;
       let unsupportedSyncs = 0;
       if (extended === true) {
         await page.route(origin + '/api/players/sync', (route) => {
@@ -1010,6 +1053,33 @@ for (const [extended, scenario] of [
         calls.length = 0;
         await press('back');
         await response('/api/stop');
+        assert.deepEqual(errors, []);
+        return;
+      }
+      if (extended === 'episodes') {
+        const requests = () => features.menuRequests.filter(i => i.view === 'catalog.request');
+        await screen(screens.discover, 'up', ...Array(8).fill('right'), 'select');
+        await screen(screens.movies, 'down', 'select');
+        await screen(screens.series, 'down', 'select');
+        await screen(screens.seasonTwo, 'select');
+        await screen(screens.later, 'select');
+        await screen(screens.stream, 'select');
+        assert.equal(requests().length, 0);
+        await press('play');
+        await page.waitForFunction(() => document.querySelector('video').currentTime > 0.4);
+        await screen(screens.undated, 'back');
+        await screen(screens.download, 'down', 'select');
+        // Play on a download action and Cancel on its confirmation must both be harmless.
+        await screen(screens.confirmEpisode, 'down', 'play', 'select');
+        await screen(screens.download, 'select');
+        assert.equal(requests().length, 1);
+        await screen(screens.reviewEpisode, 'select', 'down', 'select');
+        assert.deepEqual(requests().map(i => [i.id, i.season, i.episode, i.quality, !!i.stream, !!i.pack]), [
+          [77, 2, 1, '1080p', true, false],
+          [77, 2, 2, '1080p', false, false],
+        ]);
+        await screen(screens.savedEpisode, 'down', 'select', 'down', 'select');
+        assert.deepEqual(features.menuRequests.filter(i => i.view === 'catalog.decision').map(i => i.accept), [true]);
         assert.deepEqual(errors, []);
         return;
       }
