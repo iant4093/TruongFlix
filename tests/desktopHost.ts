@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { invoke as invokeTauri } from '@tauri-apps/api/core';
 import type { Caller } from '../src/lib/apiError';
 import type { DesktopAction } from '../src/services/remoteapi';
 import type { Profile } from '../src/types/media';
@@ -51,8 +52,9 @@ export async function desktopHost() {
       const { ticket } = msg;
       try {
         if ('probe' in msg) {
-          const { invoke } = await import('@tauri-apps/api/core');
-          send({ ticket, value: await invoke('check_paths', { paths: msg.probe }) });
+          // Concurrent file probes must use the test's mock. Racing dynamic
+          // imports can load the native IPC bridge outside a Tauri window.
+          send({ ticket, value: await invokeTauri('check_paths', { paths: msg.probe }) });
           return;
         }
         if (!action) throw Error('Unexpected desktop action');

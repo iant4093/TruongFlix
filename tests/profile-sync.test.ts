@@ -18,9 +18,6 @@ const track = { id: 6, key: 'movie-6', type: 'movie' as const, label: 'Moon', re
 const episode = { ...track, key: 'episode-6', type: 'episode' as const, label: 'Sky · S1:E1 “Stars”' };
 const film = { ...track, key: 'movie-7', id: 7 };
 const device = () => profileSync(() => me);
-// A queue edit can require an initial read, a write and confirmation from
-// another device. These round trips go through the real Rust test host.
-const waitForQueue = (check: () => Promise<void>) => vi.waitFor(check, { timeout: 3500 });
 const probe = vi.fn((paths: string[]) => paths.map(() => true));
 let host: TestDesktop;
 beforeAll(async () => {
@@ -102,7 +99,7 @@ it.each(['desktop', 'web'])('preserves simultaneous additions and newer preferen
     await other({ changes: { queue: [track, episode].map(queueKey) } });
     appendQueue(me.id, [film]);
     editChoices({ speed: 1.75 });
-    await waitForQueue(async () =>
+    await vi.waitFor(async () =>
       expect(await other({})).toMatchObject({ queue: [track, episode, film], choices: { speed: 1.75 } })
     );
     expect(useVideoQueue.getState().tracks).toEqual([track, episode, film]);
@@ -118,11 +115,11 @@ it('merges additions during hydration and removes only the played title during a
   const close = connectProfile(me.id, device());
   try {
     appendQueue(me.id, [episode]);
-    await waitForQueue(async () => expect((await other({}))?.queue).toEqual([track, episode]));
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([track, episode]));
     await other({ changes: { queue: [film, episode, track].map(queueKey) } });
     window.dispatchEvent(new Event('focus'));
     replaceQueue(me.id, [episode]);
-    await waitForQueue(async () => expect((await other({}))?.queue).toEqual([film, episode]));
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([film, episode]));
     expect(useVideoQueue.getState().tracks).toEqual([film, episode]);
   } finally {
     close();
@@ -137,7 +134,7 @@ it('reads the queue before retrying Play next after opening offline and deduplic
   try {
     await Promise.resolve();
     appendQueue(me.id, [episode], true);
-    await waitForQueue(async () => expect((await other({}))?.queue).toEqual([episode, track]));
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([episode, track]));
     expect(send.mock.calls[1][0].changes).toBeUndefined();
     const remote = await other({ changes: { queue: [episode, track, film].map(queueKey), speed: 1.25 } });
     appendQueue(me.id, [film]);
@@ -158,10 +155,20 @@ it('applies rapid local reorders relative to the write still in flight', async (
     appendQueue(me.id, [episode, film]);
     replaceQueue(me.id, [episode, track, film]);
     replaceQueue(me.id, [episode, film, track]);
-    await waitForQueue(async () => expect((await other({}))?.queue).toEqual([episode, film, track]));
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([episode, film, track]));
     expect(useVideoQueue.getState().conflict).toBeFalsy();
   } finally {
     close();
+  }
+});
+
+it('resolves the complete queue for simultaneous reads from several devices', async () => {
+  const queue = [episode, film, track];
+  const saved = await device()({ changes: { queue: queue.map(queueKey) } });
+  const replies = await Promise.all(Array.from({ length: 8 }, () => device()({})));
+  for (const reply of replies) {
+    expect(reply?.queue).toEqual(queue);
+    expect(reply?.queueRevision).toBe(saved?.queueRevision);
   }
 });
 
@@ -179,7 +186,7 @@ it('bounds immediate retries and resumes on the next poll after repeated content
     await vi.waitFor(() => expect(writes).toBe(2));
     expect((await sync({}))?.queue).toEqual([track]);
     window.dispatchEvent(new Event('focus'));
-    await waitForQueue(async () => expect((await sync({}))?.queue).toEqual([track, episode]));
+    await vi.waitFor(async () => expect((await sync({}))?.queue).toEqual([track, episode]));
     expect(writes).toBe(3);
   } finally {
     close();
@@ -199,7 +206,7 @@ it('keeps a concurrent reorder, reports the conflict and lets the viewer retry a
     expect(useVideoQueue.getState().tracks).toEqual(remote?.queue);
     expect(await other({})).toMatchObject({ queueRevision: remote?.queueRevision, choices: { speed: 2 } });
     replaceQueue(me.id, [film, episode, track]);
-    await waitForQueue(async () => expect((await other({}))?.queue).toEqual([film, episode, track]));
+    await vi.waitFor(async () => expect((await other({}))?.queue).toEqual([film, episode, track]));
     expect(useVideoQueue.getState().conflict).toBeFalsy();
   } finally {
     close();
