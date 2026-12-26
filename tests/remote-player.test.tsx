@@ -742,6 +742,35 @@ it.each([
   }));
 });
 
+it('shows the actual play state when WebKit skips or delays playing during an HLS seek', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token: 'native-resume', url: '/episode.m3u8', mode: 'hls', growing: true, offset: 48, start: 51.25,
+    duration: 100, title: 'Orbit', chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'episode', id: 4, label: 'Orbit', resume: 51.25 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.src).toContain('/episode.m3u8'));
+  const paused = vi.spyOn(video, 'paused', 'get').mockReturnValue(false);
+  fireEvent.loadedMetadata(video);
+  fireEvent.loadedData(video);
+  fireEvent.canPlay(video);
+  fireEvent.seeked(video);
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+  paused.mockReturnValue(true);
+  fireEvent.pause(video);
+  fireEvent.seeking(video);
+  fireEvent.canPlay(video);
+  fireEvent.seeked(video);
+  fireEvent.playing(video);
+  expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+});
+
 it('reopens an event playlist when rewinding past the first encoded segment', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
@@ -774,6 +803,7 @@ it('skips the intro once, leaves recaps alone and respects the end-of-episode sl
     target={{type:'episode',id:1,label:'Test',resume:0}} onExit={vi.fn()} onPlay={next}/>);
   const video=container.querySelector('video')!;
   await screen.findByTitle('Next: Two');
+  vi.spyOn(video, 'paused', 'get').mockReturnValue(false);
   fireEvent.playing(video);
   const move=(n:number)=>{video.currentTime=n;fireEvent.timeUpdate(video);};
   move(6); expect(video.currentTime).toBe(6);

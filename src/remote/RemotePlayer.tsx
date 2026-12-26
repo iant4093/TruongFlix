@@ -1312,14 +1312,19 @@ export default function RemotePlayer({
           setVolume(e.currentTarget.volume);
           setMuted(e.currentTarget.muted);
         }}
-        onPlaying={() => {
-          if (attached.current !== loadSeq.current) return;
+        onPlaying={(e) => {
+          if (attached.current !== loadSeq.current || e.currentTarget.paused) return;
           sleep.resume();
           setLoading(false);
           setPaused(false);
           setError('');
         }}
-        onCanPlay={() => { if (attached.current != null) setLoading(false); }}
+        onCanPlay={(e) => {
+          if (attached.current !== loadSeq.current) return;
+          // WebKit can omit playing on resume, or deliver it after a pause.
+          setPaused(e.currentTarget.paused);
+          setLoading(false);
+        }}
         onSeeking={() => { if (attached.current != null) setLoading(true); }}
         onSeeked={(e) => {
           if (attached.current !== loadSeq.current) return;
