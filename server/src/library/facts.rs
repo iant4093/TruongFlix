@@ -42,7 +42,7 @@ pub(super) fn version(f: &Value) -> Value {
 
 pub(super) fn facts_for(t: &Value, p: &Value, subtitles: &HashMap<String, Value>) -> Value {
     let files = array(&t["files"]);
-    let ordered = array(&t["ordered"]);
+    let ordered: Vec<_> = ordered(t).collect();
     let item = &t["item"];
     let details = &t["details"];
     let tech = &files

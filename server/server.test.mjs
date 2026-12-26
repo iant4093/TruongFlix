@@ -416,6 +416,67 @@ async function libraryServer(t, files, options = {}) {
   return { media, data, login, close, restart, setClock: (ms) => server.setClock(ms), resource: (path, init) => fetch(origin + path, init) };
 }
 
+test(
+  'Playback and My List refresh only the active profile while shared metadata reaches everyone',
+  {
+    skip: !ffmpegAvailable,
+  },
+  async (t) => {
+    const server = await libraryServer(
+      t,
+      async (media) => {
+        fixture(
+          '-f',
+          'lavfi',
+          '-i',
+          'color=blue:size=160x90:rate=1',
+          '-t',
+          '120',
+          '-c:v',
+          'libx264',
+          join(media, 'Hill.mp4')
+        );
+      },
+      { profiles: [{ name: 'Owner' }, { name: 'Guest' }] }
+    );
+    const owner = (await server.login()).as(1);
+    const secondDevice = (await server.login()).as(1);
+    const guest = (await server.login()).as(2);
+    const [first, idle, { all }] = await Promise.all([
+      owner.get('shelves'),
+      guest.get('shelves'),
+      secondDevice.get('library'),
+    ]);
+    const item = all[0].key;
+    const { id } = (await owner.get('title', { item })).play;
+    const target = { type: 'movie', id, native: true };
+    const { token } = await owner.post('play', target);
+    await owner.post('progress', { ...target, token, time: 42, duration: 120, watched: 3 });
+    await owner.post('stop', { token });
+    const playing = await secondDevice.get('shelves', { since: first.revision });
+    assert.notEqual(playing.artVersion, first.artVersion);
+    assert.equal((await secondDevice.get('title', { item })).play.resume, 42);
+    assert.equal((await guest.get('title', { item })).play.resume, 0);
+    assert.equal(await guest.get('shelves', { since: idle.revision }), null);
+    await owner.post('shelves/change', { change: { action: 'reset', key: item } });
+    const reset = await secondDevice.get('title', { item });
+    assert.equal(reset.play.resume, 0);
+    assert.ok(!reset.item.hint);
+    await owner.post('mylist', { kind: 'movie', id, value: true });
+    await owner.post('watched', { type: 'movie', id, watched: true });
+    assert.equal((await secondDevice.get('library')).all[0].myList, true);
+    assert.equal((await secondDevice.get('library')).all[0].watched, true);
+    assert.equal(await guest.get('shelves', { since: idle.revision }), null);
+    const change = { action: 'edit', keys: [item], patch: { title: 'Hilltop' } };
+    await owner.post('shelves/change', { change });
+    assert.notEqual((await guest.get('shelves', { since: idle.revision })).artVersion, idle.artVersion);
+    const refreshed = (await guest.get('library')).all[0];
+    assert.equal(refreshed.title, 'Hilltop');
+    assert.equal(refreshed.myList, false);
+    assert.equal(refreshed.watched, false);
+  }
+);
+
 test('Public server info keeps an independent ID across restarts and a change of access code', async (t) => {
   const server = await libraryServer(t, async () => {}, {
     name: '  Living\n Room  🎞 ',

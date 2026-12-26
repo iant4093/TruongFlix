@@ -288,6 +288,7 @@ fn save(h: &Host, f: &Value, hit: &Value, bytes: &[u8], check: &impl Fn() -> Res
             file_id,
             &json!(&records[..records.len().min(32)]),
         )?;
+        h.changed();
         for old in records.iter().skip(32) {
             if let Some(path) = destination(h, old) {
                 let _ = fs::remove_file(path);

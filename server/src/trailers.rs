@@ -188,7 +188,7 @@ fn online(h: &Host, kind: &str, tmdb: i64, progressive: bool, refresh: bool) -> 
 }
 
 fn local_clip(h: &Host, local: &Value) -> Option<Value> {
-    let folder = Path::new(local["current"]["full"].as_str()?).parent()?;
+    let folder = Path::new(crate::library::current(local)["full"].as_str()?).parent()?;
     let extras = h.index.extras.read();
     let clip = extras.get(folder)?.iter().find(|f| {
         let path = Path::new(text(&f["full"]));

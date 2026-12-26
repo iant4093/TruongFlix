@@ -383,14 +383,15 @@ pub fn record(h: &Host, p: &Value, s: &mut Value, b: &Value) -> Result<()> {
     let credit = seconds > 0.;
     let (profile, media) = (id(&p["id"]), id(&s["f"]["id"]));
     if s["extra"] != true && (save || credit) {
-        h.db.transaction(|db|{
+        let updated = h.db.transaction(|db|{
+            let mut updated = false;
             if save{
                 let live = b["at"].is_null() && (b["offline"] != true || b["positionAt"].is_null());
-                db.prepare_cached(
+                updated = db.prepare_cached(
                     "INSERT INTO progress(profile,id,seconds,duration,stamp) VALUES(?,?,?,?,?)
                      ON CONFLICT(profile,id) DO UPDATE SET seconds=excluded.seconds,duration=excluded.duration,stamp=excluded.stamp
                      WHERE excluded.stamp>progress.stamp OR (? AND excluded.stamp=progress.stamp)")?
-                    .execute(params![profile,media,time.min(duration),duration,stamp,live])?;
+                    .execute(params![profile,media,time.min(duration),duration,stamp,live])? != 0;
             }
             if credit {
                 db.prepare_cached("INSERT INTO history(profile,id,day,seconds,metadata) VALUES(?,?,?,?,?)
@@ -400,12 +401,14 @@ pub fn record(h: &Host, p: &Value, s: &mut Value, b: &Value) -> Result<()> {
                     db.prepare_cached("DELETE FROM history WHERE rowid IN (SELECT rowid FROM history WHERE profile=? ORDER BY day DESC,rowid DESC LIMIT -1 OFFSET 50000)")?.execute([profile])?;
                 }
             }
-            Ok(())
+            Ok(updated)
         })?;
         if credit {
             s["logTrimmed"] = json!(true);
         }
-        h.changed();
+        if updated {
+            h.profile_changed(profile);
+        }
     }
     if s["disconnected"] != true {
         if let Some(total) = total {

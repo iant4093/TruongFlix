@@ -281,7 +281,7 @@ pub(super) fn change(ctx: &Context) -> Result {
                 ])?;
             }
             tx.commit()?;
-            h.changed();
+            h.profile_changed(ctx.profile());
         }
         "local" | "edit" | "refresh" | "art" => {
             let keys = if matches!(action, "edit" | "refresh") {
@@ -301,11 +301,11 @@ pub(super) fn change(ctx: &Context) -> Result {
                 "refresh" => {
                     for t in targets {
                         ctx.authorize()?;
-                        metadata::refresh(h, &t["current"])?;
+                        metadata::refresh(h, crate::library::current(t))?;
                     }
                 }
                 "local" => require(
-                    targets[0]["current"]["local"]
+                    crate::library::current(targets[0])["local"]
                         .as_object()
                         .is_some_and(|obj| {
                             obj.values().any(|v| !v.is_null() && v != "" && v != false)
@@ -338,7 +338,9 @@ pub(super) fn change(ctx: &Context) -> Result {
         }
         _ => local_change(h, p, &lib, c)?,
     }
-    h.index.shelf_version.fetch_add(1, Ordering::Release);
+    if action != "reset" {
+        h.index.shelf_version.fetch_add(1, Ordering::Release);
+    }
     drop(lib);
-    preferences(h, p, &ctx.library()?)
+    preferences(h, p, ctx.library()?.as_ref())
 }

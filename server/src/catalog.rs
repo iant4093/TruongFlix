@@ -97,11 +97,11 @@ fn values(h: &Host, area: &str, profile: i64) -> Vec<Value> {
         .map(|(_, v)| v)
         .collect()
 }
-fn local(owner: &Owner<'_>, kind: &str, tmdb: i64) -> Result {
+fn local(owner: &Owner<'_>, kind: &str, tmdb: i64) -> Result<Arc<Value>> {
     Ok(owner
         .library()?
         .titles
-        .remove(&format!("{kind}:{tmdb}"))
+        .shared(&format!("{kind}:{tmdb}"))
         .unwrap_or_default())
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn detail(owner: &Owner<'_>, kind: &str, tmdb: i64) -> Result {
     let t = local(owner, kind, tmdb)?;
     require(!t.is_null(), 404, "This title is unavailable.")?;
     let mut seasons = BTreeMap::new();
-    for f in list(&t["ordered"]) {
+    for f in library::ordered(&t) {
         let no = id(&f["season"]);
         if no > 0 {
             *seasons.entry(no).or_insert(0) += 1;
@@ -153,7 +153,7 @@ pub(crate) fn season_data(owner: &Owner<'_>, d: &Value, n: i64) -> Result {
         return metadata::catalog_season(owner.h, d, n);
     }
     let t = local(owner, text(&d["kind"]), id(&d["id"]))?;
-    let episodes = list(&t["ordered"]).iter().filter(|f| f["season"] == n).map(|f| {
+    let episodes = library::ordered(&t).filter(|f| f["season"] == n).map(|f| {
         let runtime = f["duration"].as_f64().map(|v|(v/60.).round() as i64).filter(|v|*v>0);
         json!({"season_number":n,"episode_number":f["episode"],"runtime":runtime,"air_date":null,
             "title":if text(&f["episodeName"]).is_empty(){&f["label"]}else{&f["episodeName"]}})
@@ -350,6 +350,7 @@ fn feedback(c: &Context) -> Result {
                     &Value::Null
                 },
             )?;
+            h.profile_changed(c.profile());
         }
     }
     Ok(json!({"ok":true}))
@@ -529,7 +530,7 @@ pub fn route(c: &Context) -> Result {
             c.authorize()?;
             Ok(json!({"logo":logo}))
         }
-        "/catalog/trailer" => trailers::grant(c, kind, tmdb, &local(&owner, kind, tmdb)?),
+        "/catalog/trailer" => trailers::grant(c, kind, tmdb, local(&owner, kind, tmdb)?.as_ref()),
         "/catalog/title" | "/catalog/request" | "/catalog/stream" => title(c, kind, tmdb),
         _ => Err(Error::new(
             409,

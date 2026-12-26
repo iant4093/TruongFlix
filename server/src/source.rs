@@ -138,7 +138,7 @@ impl<'a> Owner<'a> {
         Ok(())
     }
 
-    pub fn library(&self) -> Result<library::Library> {
+    pub fn library(&self) -> Result<Arc<library::Library>> {
         match self.context {
             Some(c) => c.library(),
             None => library::build(self.h, self.p),
@@ -574,6 +574,7 @@ pub fn touch(h: &Host, f: &Value) {
             .files
             .write()
             .insert(id(&entry["id"]), entry.clone());
+        h.index.views.invalidate();
     }
 }
 

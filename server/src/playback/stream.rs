@@ -30,10 +30,7 @@ fn next_for(title: &Value, f: &Value) -> Option<Value> {
         return None;
     }
     let slot = Slot::after(f);
-    let candidate = title["ordered"]
-        .as_array()?
-        .iter()
-        .find(|v| Slot::of(v) > slot)?;
+    let candidate = library::ordered(title).find(|v| Slot::of(v) > slot)?;
     let guided = id(&title["item"]["tmdbId"]) > 0;
     slot.local(candidate, guided)?;
     if current(candidate) {

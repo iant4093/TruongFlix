@@ -199,6 +199,7 @@ pub(crate) fn analyze(h: &Host, generation: u64, restore: bool) -> Result<()> {
                     .filter(|f| f["fingerprint"] == entries[i].fingerprint)
                 {
                     apply(file, &cached["range"]);
+                    h.index.views.invalidate();
                 }
             }
             entries[i].scope = scope;
@@ -301,6 +302,7 @@ fn analyze_group(h: &Host, group: &[Episode], stop: impl Fn() -> bool) -> Result
             .filter(|f| f["fingerprint"] == ep.fingerprint)
         {
             apply(f, &row["range"]);
+            h.index.views.invalidate();
         }
         h.db.put("intros", 0, ep.file, &row)?;
     }

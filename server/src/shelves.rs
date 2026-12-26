@@ -25,11 +25,11 @@ pub(crate) fn admin(p: &Value) -> bool {
 fn unrestricted(p: &Value) -> bool {
     p["maturity"] == "all" && p["folders"].is_null()
 }
-fn revision(h: &Host, p: &Value) -> String {
+fn revision(h: &Host, p: &Value, version: &str) -> String {
     format!(
         "{}.{}.{}",
         text(&p["epoch"]),
-        h.revision(),
+        version,
         h.index.shelf_version.load(Ordering::Acquire)
     )
 }
@@ -152,7 +152,7 @@ pub fn preferences(h: &Host, p: &Value, lib: &Library) -> Result {
                 .is_none_or(|set| set.contains(&person_key(person)))
         })
         .collect::<Vec<_>>();
-    let mut result = json!({"revision":revision(h,p),"artVersion":h.revision(),"settings":prefs["settings"],
+    let mut result = json!({"revision":revision(h,p,&lib.revision),"artVersion":lib.revision,"settings":prefs["settings"],
         "lists":lists,"clips":clips,"people":people,"art":{}});
     if admin(p) {
         result["edits"] = lib.edits.clone();
@@ -164,7 +164,7 @@ pub fn preferences(h: &Host, p: &Value, lib: &Library) -> Result {
 pub fn route(c: &Context) -> Result {
     let (h, p, b, q) = (&c.h, &c.p, &c.body, &c.query);
     let path = c.path.as_str();
-    if path == "/shelves" && q["since"] == revision(h, p) {
+    if path == "/shelves" && q["since"] == revision(h, p, &h.revision(c.profile())) {
         return Ok(Value::Null);
     }
     if path == "/shelves/change" {
@@ -194,11 +194,13 @@ pub fn route(c: &Context) -> Result {
         "/shelves/artwork" => {
             require(admin(p), 403, "Admin access required.")?;
             let t = lib.title(text(&q["item"]))?;
-            metadata::artwork(h, &t["current"], &t["item"])
+            metadata::artwork(h, crate::library::current(t), &t["item"])
         }
-        "/shelves/files" => {
-            playback::companions(c, &lib.title(text(&b["item"]))?["current"], &b["height"])
-        }
+        "/shelves/files" => playback::companions(
+            c,
+            crate::library::current(lib.title(text(&b["item"]))?),
+            &b["height"],
+        ),
         "/watched" => {
             h.db.assert_generation(&b["generation"])?;
             check(b["watched"].is_boolean())?;
@@ -208,7 +210,7 @@ pub fn route(c: &Context) -> Result {
             let duration = if duration > 0. { duration } else { 1. };
             h.db.conn().execute("INSERT OR REPLACE INTO progress(profile,id,seconds,duration,stamp) VALUES(?,?,?,?,?)",
                 params![c.profile(),id(&f["id"]),if watched{duration}else{0.},duration,now()])?;
-            h.changed();
+            h.profile_changed(c.profile());
             Ok(json!({"ok":true}))
         }
         "/mylist" => {
@@ -222,10 +224,10 @@ pub fn route(c: &Context) -> Result {
                 text(&item["key"]),
                 if value { &b["value"] } else { &Value::Null },
             )?;
+            h.profile_changed(c.profile());
             if id(&item["tmdbId"]) > 0 {
                 metadata::save(h, p, item, value)?
             }
-            h.changed();
             Ok(json!({"ok":true}))
         }
         _ => Err(Error::new(404, "Unknown library action")),

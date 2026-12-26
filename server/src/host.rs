@@ -73,7 +73,7 @@ impl Context {
             .authorize(&self.session, &self.input, false)?;
         require(latest["epoch"] == self.p["epoch"], 403, auth::LOCKED)
     }
-    pub fn library(&self) -> Result<library::Library> {
+    pub fn library(&self) -> Result<Arc<library::Library>> {
         library::build(&self.h, &self.p)
     }
 }
@@ -184,13 +184,18 @@ impl Host {
         self.stopping.load(Ordering::Acquire)
     }
     pub fn changed(&self) {
+        self.index.views.invalidate();
         self.revision.fetch_add(1, Ordering::Release);
     }
-    pub fn revision(&self) -> String {
+    pub(crate) fn profile_changed(&self, profile: i64) {
+        self.index.views.changed(profile);
+    }
+    pub(crate) fn revision(&self, profile: i64) -> String {
         format!(
-            "{}-{}",
+            "{}-{}-{}",
             self.instance,
-            self.revision.load(Ordering::Acquire)
+            self.revision.load(Ordering::Acquire),
+            self.index.views.version(profile)
         )
     }
     pub fn profile(&self, p: i64) -> Option<Value> {

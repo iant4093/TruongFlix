@@ -39,6 +39,7 @@ pub struct Index {
     pub(crate) generation: AtomicU64,
     pub(crate) scan_warnings: AtomicU64,
     pub(crate) metadata: metadata::Cache,
+    pub(crate) views: crate::library::Cache,
     pub(crate) shelf_lock: Mutex<()>,
     pub(crate) shelf_version: AtomicU64,
     scan_lock: Mutex<()>,
@@ -218,6 +219,7 @@ pub fn load_info(h: &Host, f: &mut Value) -> Result<()> {
             .filter(|file| file["fingerprint"] == f["fingerprint"])
         {
             file["info"] = info.clone();
+            h.index.views.invalidate();
         }
     }
     f["info"] = info;
@@ -615,6 +617,7 @@ pub fn scan(h: &Host) -> Result<()> {
         *h.index.images.write() = snap.images;
         *h.index.legacy_keys.write() = snap.legacy;
         *files = snap.files;
+        h.index.views.invalidate();
     }
     queue_analysis(h, generation, Some(todo))?;
     metadata::scan(h, generation);

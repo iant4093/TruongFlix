@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+mod cache;
+pub(crate) use cache::{build, Cache};
 mod facts;
 pub(crate) use facts::version_label;
 use facts::{facts_for, version};
@@ -24,14 +26,35 @@ impl Titles {
     pub fn contains_key(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
-    pub fn remove(&mut self, key: &str) -> Option<Value> {
-        self.0.remove(key).map(Arc::unwrap_or_clone)
+    pub fn shared(&self, key: &str) -> Option<Arc<Value>> {
+        self.0.get(key).cloned()
     }
+}
+
+// The file index, playback selection and episode order all point into the
+// same immutable title. Audio tracks, subtitles and probe results live once.
+#[derive(Default)]
+pub struct Files(BTreeMap<i64, (Arc<Value>, usize)>);
+impl Files {
+    pub fn get(&self, key: &i64) -> Option<&Value> {
+        let (title, index) = self.0.get(key)?;
+        title["files"].get(*index)
+    }
+}
+
+pub(crate) fn ordered(t: &Value) -> impl ExactSizeIterator<Item = &Value> + Clone {
+    array(&t["ordered"])
+        .iter()
+        .map(|n| &t["files"][id(n) as usize])
+}
+
+pub(crate) fn current(t: &Value) -> &Value {
+    &t["files"][id(&t["current"]) as usize]
 }
 
 #[derive(Default)]
 pub struct Library {
-    pub files: BTreeMap<i64, Value>,
+    pub files: Files,
     pub titles: Titles,
     pub values: Vec<Arc<Value>>,
     pub all: Vec<Value>,
@@ -40,7 +63,10 @@ pub struct Library {
     pub featured: Value,
     pub edits: Value,
     pub overrides: Value,
+    pub(crate) revision: String,
     profile: Value,
+    states: HashMap<i64, Progress>,
+    listed: HashSet<String>,
     subtitles: HashMap<String, Value>,
 }
 
@@ -200,7 +226,7 @@ fn episode_name(f: &mut Value, episodes: &Value, signature: &str) {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Progress {
     seconds: f64,
     duration: f64,
@@ -221,6 +247,12 @@ fn progress(h: &Host, profile: i64) -> Result<HashMap<i64, Progress>> {
         ))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn in_list(item: &Value, files: &[Value], listed: &HashSet<String>) -> bool {
+    listed.contains(text(&item["key"]))
+        || listed.contains(&identity(item))
+        || files.iter().any(|f| listed.contains(text(&f["sourceKey"])))
 }
 
 fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSet<String>) {
@@ -274,43 +306,44 @@ fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSe
             label
         });
     }
-    let mut ordered: Vec<&Value> = vec![];
-    for f in &files {
-        if let Some(prev) = ordered
+    let mut indices: Vec<usize> = vec![];
+    for (i, f) in files.iter().enumerate() {
+        if let Some(prev) = indices
             .last_mut()
-            .filter(|v| v["signature"] == f["signature"])
+            .filter(|v| files[**v]["signature"] == f["signature"])
         {
-            if id(&f["stamp"]) > id(&prev["stamp"]) {
-                *prev = f
+            if id(&f["stamp"]) > id(&files[*prev]["stamp"]) {
+                *prev = i
             }
         } else {
-            ordered.push(f)
+            indices.push(i)
         }
     }
-    let (last_index, last) = ordered
+    let ordered = || indices.iter().map(|&i| &files[i]);
+    let (last_index, &last) = indices
         .iter()
-        .copied()
         .enumerate()
-        .max_by_key(|(_, f)| id(&f["stamp"]))
+        .max_by_key(|&(_, &i)| id(&files[i]["stamp"]))
         .expect("title has a file");
-    let stamp = id(&last["stamp"]);
-    let next = ordered
-        .get(last_index + 1)
-        .copied()
-        .filter(|f| f["watched"] != true);
-    let current = if stamp != 0 && last["watched"] != true {
+    let stamp = id(&files[last]["stamp"]);
+    let unwatched = |&i: &usize| files[i]["watched"] != true;
+    let selected = if stamp != 0 && unwatched(&last) {
         last
     } else {
-        next.filter(|_| stamp != 0)
+        indices
+            .get(last_index + 1)
+            .copied()
+            .filter(|i| stamp != 0 && unwatched(i))
             .or_else(|| {
-                ordered
+                indices
                     .iter()
                     .copied()
-                    .find(|f| f["watched"] != true && (movie || id(&f["season"]) > 0))
+                    .find(|i| unwatched(i) && (movie || id(&files[*i]["season"]) > 0))
             })
-            .or_else(|| ordered.iter().copied().find(|f| f["watched"] != true))
-            .unwrap_or(ordered[0])
+            .or_else(|| indices.iter().copied().find(unwatched))
+            .unwrap_or(indices[0])
     };
+    let current = &files[selected];
     item["libraries"] = json!(unique(files.iter().map(folder)));
     item["badges"] = json!(unique([
         current["info"]["resolution"].clone(),
@@ -320,26 +353,25 @@ fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSe
     item["seasonCount"] = json!(if movie {
         0
     } else {
-        ordered
-            .iter()
+        ordered()
             .map(|f| id(&f["season"]))
             .collect::<HashSet<_>>()
             .len()
     });
-    item["watched"] = json!(ordered.iter().all(|f| f["watched"] == true));
+    item["watched"] = json!(ordered().all(|f| f["watched"] == true));
     item["lastWatchedAt"] = json!(DateTime::<Utc>::from_timestamp_millis(stamp)
         .filter(|_| stamp != 0)
         .map(|d| d.to_rfc3339_opts(SecondsFormat::Millis, true)));
-    item["myList"] = json!(
-        listed.contains(text(&item["key"]))
-            || listed.contains(&identity(&item))
-            || files.iter().any(|f| listed.contains(text(&f["sourceKey"])))
-    );
+    item["myList"] = json!(in_list(&item, &files, listed));
     item["progress"] = json!(if current["watched"] == true {
         0.
     } else {
         fraction(current)
     });
+    // A previous version of this title may have been in Continue Watching.
+    if let Some(fields) = item.as_object_mut() {
+        fields.remove("hint");
+    }
     if !item["lastWatchedAt"].is_null() && item["watched"] != true {
         let mut parts = vec![];
         if !movie {
@@ -352,12 +384,16 @@ fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSe
         item["hint"] = json!(parts.join(" · "));
     }
     let minutes = (num(&current["duration"]) / 60.).round() as i64;
-    if movie && minutes > 0 {
-        item["runtime"] = json!(minutes)
+    if movie {
+        item["runtime"] = if minutes > 0 {
+            json!(minutes)
+        } else {
+            t["runtime"].clone()
+        }
     }
     t["item"] = item;
-    t["current"] = current.clone();
-    t["ordered"] = json!(ordered);
+    t["current"] = json!(selected);
+    t["ordered"] = json!(indices);
     t["files"] = Value::Array(files);
 }
 
@@ -377,21 +413,53 @@ pub fn continue_watching(items: &[Value]) -> Vec<Value> {
     recent_first(result)
 }
 
-pub fn build(h: &Host, p: &Value) -> Result<Library> {
+fn project(h: &Host, p: &Value, revision: String, previous: Option<&Library>) -> Result<Library> {
     let owner = id(&p["id"]);
     let states = progress(h, owner)?;
     let listed =
-        h.db.rows("listed", owner)
+        h.db.try_rows("listed", owner)?
             .into_iter()
             .map(|(key, _)| key)
             .collect();
     let mut lib = Library {
         profile: p.clone(),
-        subtitles: h.db.rows("subtitles", 0).into_iter().collect(),
-        edits: Value::Object(h.db.rows("edits", 0).into_iter().collect()),
-        overrides: Value::Object(h.db.rows("art", 0).into_iter().collect()),
+        revision,
+        states,
+        listed,
         ..Default::default()
     };
+    if let Some(old) = previous {
+        lib.subtitles = old.subtitles.clone();
+        lib.edits = old.edits.clone();
+        lib.overrides = old.overrides.clone();
+        let list_changed = old.listed != lib.listed;
+        for title in &old.values {
+            let files = array(&title["files"]);
+            let item = &title["item"];
+            let changed = (list_changed && item["myList"] != in_list(item, files, &lib.listed))
+                || files.iter().any(|f| {
+                    let key = id(&f["id"]);
+                    old.states.get(&key) != lib.states.get(&key)
+                });
+            if changed {
+                let mut updated = (**title).clone();
+                prepare_title(&mut updated, &lib.states, &lib.listed);
+                lib.add(Arc::new(updated));
+            } else {
+                lib.add(title.clone());
+            }
+        }
+    } else {
+        lib.subtitles = h.db.try_rows("subtitles", 0)?.into_iter().collect();
+        lib.edits = Value::Object(h.db.try_rows("edits", 0)?.into_iter().collect());
+        lib.overrides = Value::Object(h.db.try_rows("art", 0)?.into_iter().collect());
+        group_titles(h, p, &mut lib);
+    }
+    lib.finish();
+    Ok(lib)
+}
+
+fn group_titles(h: &Host, p: &Value, lib: &mut Library) {
     let raw: Vec<Value> = h
         .index
         .files
@@ -441,34 +509,41 @@ pub fn build(h: &Host, p: &Value) -> Result<Library> {
     }
     drop(cache);
     for (reference, mut t) in groups {
-        prepare_title(&mut t, &states, &listed);
-        let title = Arc::new(t);
-        lib.all.push(title["item"].clone());
-        lib.titles.0.insert(reference, title.clone());
-        for f in array(&title["files"]) {
-            lib.titles
-                .0
-                .insert(text(&f["sourceKey"]).to_owned(), title.clone());
-            lib.files.insert(id(&f["id"]), f.clone());
-        }
-        lib.values.push(title);
+        t["reference"] = json!(reference);
+        t["runtime"] = t["item"]["runtime"].clone();
+        prepare_title(&mut t, &lib.states, &lib.listed);
+        lib.add(Arc::new(t));
     }
-    lib.continuing = continue_watching(&lib.all);
-    lib.featured = lib
-        .all
-        .iter()
-        .find(|t| !text(&t["backdrop"]).is_empty() && t["watched"] != true)
-        .or_else(|| lib.all.iter().find(|t| !text(&t["poster"]).is_empty()))
-        .cloned()
-        .unwrap_or_default();
-    lib.rows = vec![
-        json!({"title":"Continue Watching","items":lib.continuing}),
-        json!({"title":"My List","items":lib.all.iter().filter(|t|t["myList"]==true).collect::<Vec<_>>()}),
-    ];
-    Ok(lib)
 }
 
 impl Library {
+    fn add(&mut self, title: Arc<Value>) {
+        self.all.push(title["item"].clone());
+        self.titles
+            .0
+            .insert(text(&title["reference"]).to_owned(), title.clone());
+        for (i, f) in array(&title["files"]).iter().enumerate() {
+            self.titles
+                .0
+                .insert(text(&f["sourceKey"]).to_owned(), title.clone());
+            self.files.0.insert(id(&f["id"]), (title.clone(), i));
+        }
+        self.values.push(title);
+    }
+    fn finish(&mut self) {
+        self.continuing = continue_watching(&self.all);
+        self.featured = self
+            .all
+            .iter()
+            .find(|t| !text(&t["backdrop"]).is_empty() && t["watched"] != true)
+            .or_else(|| self.all.iter().find(|t| !text(&t["poster"]).is_empty()))
+            .cloned()
+            .unwrap_or_default();
+        self.rows = vec![
+            json!({"title":"Continue Watching","items":self.continuing}),
+            json!({"title":"My List","items":self.all.iter().filter(|t|t["myList"]==true).collect::<Vec<_>>()}),
+        ];
+    }
     pub fn file(&self, id: i64, kind: &str) -> Result<&Value> {
         self.files
             .get(&id)
@@ -491,7 +566,7 @@ impl Library {
             for f in files {
                 versions.entry(text(&f["signature"])).or_default().push(f)
             }
-            for f in array(&t["ordered"]) {
+            for f in ordered(t) {
                 let signature = text(&f["signature"]);
                 let mut ep = t["details"]["episodes"][signature].clone();
                 merge(&mut ep, &f["episodeData"]);
@@ -531,7 +606,7 @@ impl Library {
             .take(18)
             .collect::<Vec<_>>();
         let collection = &t["details"]["collection"];
-        let mut result = json!({"item":item,"play":target(&t["current"]),"episodes":episodes,
+        let mut result = json!({"item":item,"play":target(current(t)),"episodes":episodes,
             "cast":array(&t["people"]).iter().map(|person|&person["name"]).collect::<Vec<_>>(),
             "people":t["people"],"crew":t["crew"],"similar":similar,"collection":null});
         if movie && files.len() > 1 {
@@ -584,11 +659,11 @@ impl Library {
                 continue;
             };
             if request.episodes.is_empty() || t["item"]["kind"] == "movie" {
-                let mut track = target(&t["current"]);
+                let mut track = target(current(t));
                 track["key"] = json!(identity(&t["item"]));
                 tracks.push(track);
             } else {
-                for f in array(&t["ordered"]) {
+                for f in ordered(t) {
                     if request.includes(id(&f["season"]), f["watched"] == true) {
                         tracks.push(target(f));
                     }
