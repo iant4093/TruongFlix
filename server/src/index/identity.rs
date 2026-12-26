@@ -191,11 +191,18 @@ fn unique(keys: impl Iterator<Item = (usize, String)>) -> HashMap<String, Option
     map
 }
 
-fn pair_key(identity: &Identity, path: &str, physical: bool) -> Option<String> {
-    let part = if physical {
-        identity.physical.as_ref()?.to_owned()
-    } else {
-        Path::new(path).file_name()?.to_str()?.to_lowercase()
+#[derive(Clone, Copy)]
+enum MatchBy {
+    Relative,
+    Physical,
+    Name,
+}
+
+fn pair_key(identity: &Identity, path: &str, by: MatchBy) -> Option<String> {
+    let part = match by {
+        MatchBy::Relative => super::portable_path(path),
+        MatchBy::Physical => identity.physical.clone()?,
+        MatchBy::Name => super::portable_path(path.rsplit(['/', '\\']).next()?).to_lowercase(),
     };
     Some(format!("{}:{part}", identity.sample))
 }
@@ -302,14 +309,19 @@ pub(super) fn assign(
             }
         }
     }
-    // First match a filesystem rename, then a copy to another disk with
-    // the same leaf name. Neither pass guesses between ambiguous candidates.
-    for physical in [true, false] {
+    // A restored Windows library may now use Unix separators, or macOS
+    // may have decomposed accents. Try the entire path before file numbers
+    // (local to one host) and only then the leaf name. Every pass requires
+    // matching bytes and unambiguous candidates on both sides.
+    for by in [MatchBy::Relative, MatchBy::Physical, MatchBy::Name] {
+        if used.len() == old.len() || matched.iter().all(Option::is_some) {
+            break;
+        }
         let missing = unique(
             old.iter()
                 .enumerate()
                 .filter(|(j, _)| !used.contains(j))
-                .filter_map(|(j, r)| Some((j, pair_key(r.identity.as_ref()?, &r.path, physical)?))),
+                .filter_map(|(j, r)| Some((j, pair_key(r.identity.as_ref()?, &r.path, by)?))),
         );
         let fresh = unique(
             current
@@ -319,7 +331,7 @@ pub(super) fn assign(
                 .filter_map(|(i, entry)| {
                     Some((
                         i,
-                        pair_key(entry.as_ref()?, text(&pending[i]["relative"]), physical)?,
+                        pair_key(entry.as_ref()?, text(&pending[i]["relative"]), by)?,
                     ))
                 }),
         );
@@ -579,6 +591,41 @@ mod tests {
         let both = scan(&h, &[("Main.mp4", b""), ("returned.mp4", b"")])?;
         assert_eq!(both[0]["id"], next[0]["id"]);
         assert_eq!(both[1]["id"], first[0]["id"]);
+        h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn restores_foreign_separators_and_accents_without_merging_duplicate_names() -> Result<()> {
+        let (_dir, h) = host()?;
+        let inputs: &[(&str, &[u8])] = &[
+            ("Léa/Main.mp4", b"same"),
+            ("B/Main.mp4", b"same"),
+            ("C/One.mp4", b"unique"),
+        ];
+        let before = scan(&h, inputs)?;
+        let foreign = if cfg!(windows) { "/" } else { "\\" };
+        let paths = [
+            format!("Le\u{301}a{foreign}Main.mp4"),
+            format!("B{foreign}Main.mp4"),
+            format!("Old{foreign}One.mp4"),
+        ];
+        for (file, path) in before.iter().zip(&paths) {
+            h.db.conn().execute(
+                "UPDATE files SET path=?1 WHERE id=?2",
+                params![path, file["id"].as_i64()],
+            )?;
+        }
+        h.db.conn()
+            .execute("UPDATE media_identity SET stamp='old',physical=NULL", [])?;
+        for _ in 0..2 {
+            let after = scan(&h, inputs)?;
+            for (i, file) in after.iter().enumerate() {
+                assert_eq!(file["id"], before[i]["id"]);
+                assert_eq!(file["editionPath"], paths[i]);
+                assert_eq!(file["edition"], "old");
+            }
+        }
         h.close();
         Ok(())
     }

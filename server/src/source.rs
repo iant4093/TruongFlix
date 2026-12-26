@@ -244,6 +244,13 @@ fn valid_path(path: &str) -> bool {
         && EXTENSIONS.contains(&ext)
 }
 
+fn download_path(key: &str, ext: &str) -> PathBuf {
+    let mut relative = PathBuf::from("Downloads");
+    relative.extend(key.split('/'));
+    relative.set_extension(ext);
+    relative
+}
+
 fn registered(folder: &Path, record: &Value) -> Option<Value> {
     let name = record["name"].as_str()?;
     let (stem, ext) = name.rsplit_once('.')?;
@@ -256,6 +263,15 @@ fn registered(folder: &Path, record: &Value) -> Option<Value> {
         return None;
     }
     let mut f = record["file"].clone();
+    // Recreate the virtual folder for this OS. Saved copies still refer to
+    // the original path on the server that issued their receipt.
+    let relative = json!(download_path(key, ext));
+    if f["relative"] != relative {
+        if f["editionPath"].is_null() {
+            f["editionPath"] = f["relative"].clone();
+        }
+        f["relative"] = relative;
+    }
     f["full"] = json!(folder.join(name));
     f["importKey"] = json!(key);
     Some(f)
@@ -945,10 +961,7 @@ fn prepare(
     file["id"] = json!(file_id);
     file["added"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     file["bytes"] = json!(asset.size);
-    let mut relative = PathBuf::from("Downloads");
-    relative.extend(asset.key.split('/'));
-    relative.set_extension(&asset.ext);
-    file["relative"] = json!(relative);
+    file["relative"] = json!(download_path(&asset.key, &asset.ext));
     file["info"] = info;
     file["subs"] = json!([]);
     file["expires"] = if temporary {
@@ -1108,6 +1121,31 @@ mod tests {
         touch(&c.h, first);
         let key = catalog::text(&first["importKey"]);
         assert!(id(&c.h.db.read("imports", 0, key)["file"]["expires"]) > now() + 47 * HOUR);
+        c.h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn restored_downloads_use_native_folder_rules_and_original_receipts() -> Result<()> {
+        let (_dir, c, _) = episode_fixture()?;
+        let key = "tv/55/1/1/1080p";
+        let mut row = c.h.db.read("imports", 0, key);
+        let original = if cfg!(windows) {
+            "Downloads/tv/55/1/1/1080p.mp4"
+        } else {
+            r"Downloads\tv\55\1\1\1080p.mp4"
+        };
+        row["file"]["relative"] = json!(original);
+        let file = registered(&c.h.storage, &row).unwrap();
+        assert_eq!(file["editionPath"], original);
+        assert!(index::allowed(
+            &file,
+            &json!({"folders":["Downloads"],"maturity":"all"})
+        ));
+        assert!(!index::allowed(
+            &file,
+            &json!({"folders":["Kids"],"maturity":"all"})
+        ));
         c.h.close();
         Ok(())
     }

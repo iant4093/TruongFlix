@@ -23,6 +23,13 @@ macro_rules! re {
 }
 mod identity;
 pub use identity::content_sample;
+
+/// Comparison only. Keep native paths for disk access and folder permissions.
+pub(crate) fn portable_path(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    path.replace('\\', "/").nfc().collect()
+}
+
 #[cfg(windows)]
 pub use identity::windows_file_identity;
 mod nfo;
