@@ -184,8 +184,16 @@ function Get-RuntimeInventory([string]$Folder) {
                 $queue.Push($path)
                 $rows.Add("Directory $relative")
             } elseif ($relative -ne $receipt) {
-                $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
-                $rows.Add("$hash $relative")
+                # A parent PowerShell 7 session can leave Windows PowerShell 5
+                # unable to load Get-FileHash. Both include the .NET reader.
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try {
+                    $inputFile = [IO.File]::OpenRead($path)
+                    try {
+                        $hash = [BitConverter]::ToString($sha.ComputeHash($inputFile))
+                        $rows.Add("$hash $relative")
+                    } finally { $inputFile.Dispose() }
+                } finally { $sha.Dispose() }
             }
         }
     }
