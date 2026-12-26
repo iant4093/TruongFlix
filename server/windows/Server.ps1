@@ -71,9 +71,28 @@ function Show-Address {
     Write-Host ('Web player: http://{0}:{1}/' -f $address, $port)
 }
 
+function Import-FirstLibrary {
+    # Offer the same preview before either launcher creates its database.
+    # Scripted installs and existing libraries must never wait for input.
+    if ($FromSettings -or (Test-Path -LiteralPath (Join-Path $data 'server.sqlite'))) { return }
+    $config = Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (!$config.PSObject.Properties['TF_DATA'] -or $config.TF_DATA -ne $data) { return }
+    $backup = ([string](Read-Host 'Path to a desktop backup, or Enter for a new library')).Trim().Trim('"')
+    if (!$backup) { return }
+    $server = Join-Path $bundle 'truongflix-server.exe'
+    & $server --config $settings --import-desktop $backup --dry-run
+    if ($LASTEXITCODE -ne 0) { throw 'Could not preview the backup. Check the media folder and try again.' }
+    if ((Read-Host "Import into ${data}? [y/N]") -ne 'y') {
+        throw 'Import cancelled. Run the command again to choose a backup or start fresh.'
+    }
+    & $server --config $settings --import-desktop $backup
+    if ($LASTEXITCODE -ne 0) { throw 'Import failed. Check the backup and data folder.' }
+}
+
 if (!$machine) {
     [void][IO.Directory]::CreateDirectory($state)
     Initialize-Settings
+    Import-FirstLibrary
     Show-Address
     Write-Host 'Keep this window open while using the server. Press Ctrl+C to stop.'
     & (Join-Path $bundle 'truongflix-server.exe') --config $settings
@@ -149,13 +168,57 @@ function Assert-ManagedDirectory([string]$Path) {
     }
 }
 
+# Record the exact installed tree before starting the service. A runtime
+# from an older release without a receipt is kept for review as well.
+$receipt = '.truongflix-runtime'
+function Get-RuntimeInventory([string]$Folder) {
+    $queue = [Collections.Generic.Stack[string]]::new()
+    $queue.Push($Folder)
+    $rows = [Collections.Generic.List[string]]::new()
+    while ($queue.Count) {
+        foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($queue.Pop())) {
+            $attributes = [IO.File]::GetAttributes($path)
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link at $path" }
+            $relative = $path.Substring($Folder.Length + 1)
+            if ($attributes -band [IO.FileAttributes]::Directory) {
+                $queue.Push($path)
+                $rows.Add("Directory $relative")
+            } elseif ($relative -ne $receipt) {
+                $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+                $rows.Add("$hash $relative")
+            }
+        }
+    }
+    $rows.Sort([StringComparer]::Ordinal)
+    return [string]::Join([Environment]::NewLine, $rows)
+}
+
+function Retire-Runtime([string]$Folder) {
+    $file = Join-Path $Folder $receipt
+    $owned = $false
+    if ([IO.File]::Exists($file)) {
+        try {
+            $owned = (Get-RuntimeInventory $Folder) -ceq [IO.File]::ReadAllText($file)
+        } catch {
+            Write-Warning 'Could not verify all service files.'
+        }
+    }
+    if ($owned) {
+        Remove-Item -LiteralPath $Folder -Force -Recurse
+    } else {
+        $saved = Join-Path $program ('Previous runtime ' + [guid]::NewGuid().ToString('N'))
+        [IO.Directory]::Move($Folder, $saved)
+        Write-Host "The previous files could not all be verified. Review them at $saved"
+    }
+}
+
 Assert-ManagedDirectory $program
 Assert-ManagedDirectory $runtime
 if ($Action -eq 'Remove') {
     if ($installed) {
         Stop-ServerService
         Invoke-ServiceManager "delete $name"
-        if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $runtime -Recurse -Force }
+        if (Test-Path -LiteralPath $exe) { Retire-Runtime $runtime }
     }
     Write-Host "Service removed. Media and server data have been kept. Settings: $settings"
     return
@@ -196,6 +259,7 @@ try {
     foreach ($file in @('truongflix-server.exe','dist\remote.html','ffmpeg\ffmpeg.exe','ffmpeg\ffprobe.exe','trailers\deno.exe','trailers\yt-dlp.exe')) {
         if (!(Test-Path -LiteralPath (Join-Path $stage $file) -PathType Leaf)) { throw "Incomplete package. Missing $file." }
     }
+    [IO.File]::WriteAllText((Join-Path $stage $receipt), (Get-RuntimeInventory $stage))
     if (!$installed) {
         $quoted = $command.Replace('"','\"')
         Invoke-ServiceManager ('create {0} binPath= "{1}" start= demand obj= "NT AUTHORITY\LocalService" DisplayName= "{2}"' -f $name, $quoted, $label)
@@ -203,6 +267,7 @@ try {
         Invoke-ServiceManager "sidtype $name unrestricted"
     }
     Initialize-ServiceState
+    if (!$installed) { Import-FirstLibrary }
     if ($installed) {
         Stop-ServerService
         [IO.Directory]::Move($runtime, $previous)
@@ -225,6 +290,6 @@ try {
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 }
-if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
+if (Test-Path -LiteralPath $previous) { Retire-Runtime $previous }
 Write-Host 'TruongFlix Server is running and will start with Windows.'
 Show-Address

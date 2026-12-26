@@ -23,7 +23,6 @@ const settings = {
   TF_HOST: '127.0.0.1', TF_PORT: 0, TF_CODE: '001234', TF_MEDIA: media, TF_NAME: 'Theatre',
   TF_DISCOVERY: false, TF_DETECT_INTROS: false, TF_PROFILES: [{ name: 'Owner', pin: '0123' }],
 };
-let child;
 let serverId;
 
 async function exercise(port, resume = 0) {
@@ -107,11 +106,15 @@ async function foreground(resume) {
     await copyFile(config, join(profile, 'TruongFlix Server', 'settings.json'));
   }
   const start = mac ? resolve(dirname(exe), '..', 'Start.command') : exe;
-  child = spawn(launcher ? process.env.ComSpec : start, launcher ? ['/d', '/c', '.\\Start.cmd'] : mac ? [config] : ['--config', config], {
+  const child = spawn(launcher ? process.env.ComSpec : start, launcher ? ['/d', '/c', '.\\Start.cmd'] : mac ? [config] : ['--config', config], {
     cwd: launcher ? resolve(dirname(exe), '..') : root,
     env: launcher ? { ...env, LOCALAPPDATA: profile } : mac ? { ...env, HOME: profile } : env,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
+  await whileServing(child, launcher, port => exercise(port, resume));
+}
+
+async function whileServing(child, launcher, check) {
   const exit = once(child, 'close');
   const stop = () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
@@ -124,7 +127,7 @@ async function foreground(resume) {
       const match = /^TruongFlix listening on port (\d+)/.exec(line);
       if (!match) continue;
       clearTimeout(timer);
-      await exercise(Number(match[1]), resume);
+      await check(Number(match[1]));
       return;
     }
     throw new Error('Packaged server failed to start');
@@ -135,7 +138,7 @@ async function foreground(resume) {
   }
 }
 
-async function macSetup() {
+async function desktopFixture() {
   const { desktopExport } = await import('../../server/test-backup.mjs');
   const profile = join(root, 'First launch');
   const film = join(profile, 'Home media', 'Films');
@@ -146,6 +149,11 @@ async function macSetup() {
   db.exec('PRAGMA application_id=0x54524658; PRAGMA user_version=2');
   db.prepare('UPDATE profiles SET video_access=? WHERE id=2').run(JSON.stringify(['D:\\Films']));
   db.close();
+  return { profile, film, backup };
+}
+
+async function macSetup() {
+  const { profile, film, backup } = await desktopFixture();
   const run = (...answers) => execFileSync(resolve(dirname(exe), '..', 'Import Desktop Backup.command'), {
     env: { ...env, HOME: profile }, cwd: root, input: [...answers, ''].join('\n'), encoding: 'utf8', timeout: 30000,
   });
@@ -236,10 +244,50 @@ async function macService() {
   console.log('Mac boot service, user account, restart, upgrade, rollback and removal passed.');
 }
 
+async function windowsSetup() {
+  const { profile, film, backup } = await desktopFixture();
+  const local = join(profile, 'TruongFlix Server');
+  const data = join(local, 'data');
+  await mkdir(local);
+  await writeFile(join(local, 'settings.json'), JSON.stringify({ ...settings, TF_MEDIA: dirname(film), TF_DATA: data }));
+  const options = {
+    cwd: root, encoding: 'utf8', env: { ...env, LOCALAPPDATA: profile, TF_SAMPLE: backup,
+      TF_LAUNCHER: resolve(dirname(exe), '..', 'Server.ps1'), TF_CONFIRM: 'n' },
+  };
+  // Supply answers to Read-Host without depending on a Windows console.
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
+    function Read-Host([string]$Prompt) {
+      if ($Prompt -like 'Path to a desktop backup*') { return $env:TF_SAMPLE }
+      if ($Prompt -like 'Import into *') { return $env:TF_CONFIRM }
+      throw "Unexpected prompt: $Prompt"
+    }
+    & $env:TF_LAUNCHER -Action Start
+  `];
+  const preview = spawnSync('powershell.exe', args, { ...options, timeout: 30000 });
+  assert.equal(preview.status, 1);
+  assert.match(preview.stdout, /Preview only/);
+  assert.match(preview.stderr, /Import cancelled/);
+  await assert.rejects(stat(join(data, 'server.sqlite')), { code: 'ENOENT' });
+  options.env.TF_CONFIRM = 'y';
+  const child = spawn('powershell.exe', args, { ...options, stdio: ['ignore', 'pipe', 'inherit'] });
+  await whileServing(child, true, async port => {
+    const base = 'http://127.0.0.1:' + port + '/api/';
+    const login = await fetch(base + 'login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: settings.TF_CODE }), signal: AbortSignal.timeout(10000) });
+    assert.equal(login.status, 200);
+    const { token } = await login.json();
+    const profiles = await fetch(base + 'profiles', { headers: { 'X-TF-Token': token }, signal: AbortSignal.timeout(10000) });
+    assert.deepEqual((await profiles.json()).map(p => p.name), ['Owner', 'Family']);
+  });
+  assert.ok((await stat(join(data, 'server.sqlite'))).size);
+  console.log('Windows first launch, import preview, confirmation and sign-in passed.');
+}
+
 async function windowsService() {
   assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Service installation test requires a disposable Windows runner.');
   const script = resolve(dirname(exe), '..', 'Server.ps1');
   const state = join(process.env.ProgramData, 'TruongFlix Server');
+  const program = join(process.env.ProgramFiles, 'TruongFlix Server');
   const invoke = (action, ...args) => execFileSync('powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Action', action, ...args],
     { timeout: 120000, stdio: 'inherit' });
@@ -299,9 +347,13 @@ async function windowsService() {
       await copyFile(join(root, 'good.exe'), exe);
     }
     await exercise(port, 45);
+    assert.ok(!(await readdir(program)).some(file => file.startsWith('Previous runtime ')));
+    await writeFile(join(program, 'runtime', 'personal.txt'), 'keep me');
   } finally {
     invoke('Remove');
   }
+  const saved = (await readdir(program)).find(file => file.startsWith('Previous runtime '));
+  assert.equal(await readFile(join(program, saved, 'personal.txt'), 'utf8'), 'keep me');
   assert.notEqual(spawnSync('sc.exe', ['query', 'TruongFlixServer']).status, 0);
   assert.deepEqual(await readFile(installed), initial);
   assert.deepEqual(mediaPermissions(), originalPermissions);
@@ -356,7 +408,10 @@ try {
     await foreground(45);
     console.log('Restored the Windows server ID, My List, progress and skip markers.');
   }
-  if (process.platform === 'win32') await windowsService();
+  if (process.platform === 'win32') {
+    await windowsSetup();
+    await windowsService();
+  }
   if (process.platform === 'darwin') {
     await macSetup();
     if (process.env.TF_MAC_SERVICE_TEST === '1') await macService();
