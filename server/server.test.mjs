@@ -1576,8 +1576,12 @@ test('Only an admin management unlock can scan, edit viewers or revoke a device 
   assert.equal((await server.resource(stream.url)).status, 404);
   await admin.post('profiles/create', { input: { ...input, name: 'Family' } });
   const viewers = await admin.get('profiles/manage');
-  assert.equal(viewers[1].pin, 'keep');
-  assert.ok(!JSON.stringify(viewers).includes('9632'));
+  assert.deepEqual(viewers.map((p) => p.pin), ['keep', 'keep', '']);
+  // A generated timestamp can contain the same four digits in its fractional seconds.
+  for (const { created_at, ...fields } of viewers) {
+    assert.ok(Number.isFinite(Date.parse(created_at)));
+    assert.ok(!JSON.stringify(fields).includes('9632'));
+  }
   assert.equal(viewers[2].name, 'Family');
   const unlocked = tv.as(2, (await tv.request('unlock', { profile: 2, pin: '9632' })).key);
   const second = await unlocked.post('play', play);
