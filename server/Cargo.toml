@@ -76,6 +76,11 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Like the desktop build, leave compiler-loaded proc macros intact on
+# macOS. Only the final server and runtime dependencies should be stripped.
+[profile.release.build-override]
+strip = false
+
 [[bin]]
 name = "desktop-fixture"
 path = "src/bin/desktop-fixture.rs"

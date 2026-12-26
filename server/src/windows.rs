@@ -1,7 +1,6 @@
 //! Windows-only host integration. Foreground and service launches share the
 //! same listener, database, initial scan and shutdown path with Linux.
 use std::{
-    env,
     ffi::OsString,
     io,
     os::windows::io::{FromRawHandle, OwnedHandle},
@@ -22,23 +21,6 @@ use windows_service::{
 const NAME: &str = "TruongFlixServer";
 
 pub fn prepare() -> Result<()> {
-    let exe = env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| Error::bad("Missing server directory."))?;
-    let tools = [dir.join("ffmpeg"), dir.join("trailers")];
-    let path = env::var_os("PATH").unwrap_or_default();
-    let dirs = tools
-        .iter()
-        .filter(|p| p.is_dir())
-        .cloned()
-        .chain(env::split_paths(&path));
-    // Before creating any threads or connecting to the service dispatcher.
-    env::set_var(
-        "PATH",
-        env::join_paths(dirs).map_err(|_| Error::bad("Invalid server path."))?,
-    );
-    env::set_var("DENO_NO_UPDATE_CHECK", "1");
     // All child processes in this headless executable are server-owned.
     // A forced exit must retire FFmpeg, yt-dlp and their descendants too.
     protect_children().map_err(|_| Error::bad("Cannot supervise server media processes."))
@@ -111,9 +93,7 @@ fn supervise() -> windows_service::Result<()> {
     let mut worker = Some(move || {
         // A panicking worker is never reused. Report its failure to SCM.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let args: Vec<_> = env::args_os().skip(2).collect();
-            let path =
-                super::config(&args)?.ok_or_else(|| Error::bad("Missing service settings."))?;
+            let path = super::service_config()?;
             truongflix_server::run(
                 Some(&path),
                 || {

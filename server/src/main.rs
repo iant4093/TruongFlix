@@ -70,6 +70,63 @@ fn small_servers_share_scan_memory_unless_the_allocator_is_configured() {
     assert_eq!(scan_arenas(GIB, custom), None);
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn bundled_tools() -> Result<()> {
+    use std::env;
+    let exe = env::current_exe()?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| Error::bad("Missing server directory."))?;
+    let tools = [dir.join("ffmpeg"), dir.join("trailers")];
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs = tools
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .chain(env::split_paths(&path).filter(|p| !p.as_os_str().is_empty()));
+    // Before creating any threads or connecting to the service dispatcher.
+    env::set_var(
+        "PATH",
+        env::join_paths(dirs).map_err(|_| Error::bad("Invalid server path."))?,
+    );
+    env::set_var("DENO_NO_UPDATE_CHECK", "1");
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn service_config() -> Result<std::path::PathBuf> {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    match args.as_slice() {
+        [flag, file] if flag == "--config" && !file.is_empty() => Ok(file.into()),
+        _ => Err(Error::bad("Missing service settings.")),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn launched_service() -> Result<()> {
+    use std::io::Write;
+    let config = service_config()?;
+    let directory = config
+        .parent()
+        .ok_or_else(|| Error::bad("Missing service folder."))?;
+    let marker = directory.join(".truongflix-service.pid");
+    let mut status = tempfile::NamedTempFile::new_in(directory)?;
+    writeln!(status, "{}", std::process::id())?;
+    let mut announced = false;
+    // Opening the port alone does not mean the initial scan has finished.
+    // Only acknowledge a successful launch of this instance to the installer.
+    let result = truongflix_server::run(
+        Some(&config),
+        || {
+            announced = status.persist(&marker).is_ok();
+        },
+        signal(),
+    );
+    if announced {
+        let _ = std::fs::remove_file(marker);
+    }
+    result
+}
+
 fn start() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "--version" {
@@ -79,6 +136,12 @@ fn start() -> Result<()> {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!("{USAGE}");
         return Ok(());
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    bundled_tools()?;
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|v| v == "--service") {
+        return launched_service();
     }
     #[cfg(windows)]
     {

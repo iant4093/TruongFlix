@@ -109,7 +109,7 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
           if [ -n "$run" ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' > assets
-            for name in macOS Windows Linux-x64 Linux-arm64 server server-Windows Android-TV Vega; do grep -Fxq "installers-$name" assets || exit 0; done
+            for name in macOS Windows Linux-x64 Linux-arm64 server server-Windows server-macOS Android-TV Vega; do grep -Fxq "installers-$name" assets || exit 0; done
             echo "run_id=$run" >> "$GITHUB_OUTPUT"
           fi
 
@@ -159,7 +159,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tv/tests/package-lock.json
-      # Both standalone packages ship this exact web build. A fresh Vite
+      # All standalone packages ship this exact web build. A fresh Vite
       # build on a Windows runner would also bundle desktop-only Games.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -193,7 +193,17 @@ jobs:
           "TF_SERVER_EXE=$runtime\truongflix-server.exe" >> $env:GITHUB_ENV
           "TF_TEST_DIST=$runtime\dist" >> $env:GITHUB_ENV
       - name: Test playback, service installation, restart, upgrade and removal
+        env:
+          TF_MIGRATION_OUT: ${{ runner.temp }}\restore-test
         run: node .github/scripts/standalone-smoke.mjs
+      - name: Export the stopped synthetic Windows library for the Mac restore test
+        run: tar -czf restore-test.tar.gz -C "$env:RUNNER_TEMP\restore-test" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-restore-test
+          path: restore-test.tar.gz
+          retention-days: 1
+          if-no-files-found: error
       - name: Check controllers and TV playback against the extracted server
         timeout-minutes: 12
         working-directory: tv/tests
@@ -204,6 +214,90 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-server-Windows
+          path: packages/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  server-macos:
+    name: Build and exercise macOS server (Apple silicon)
+    needs: [checks, find-build, server-linux, server-windows]
+    if: needs.find-build.outputs.run_id == ''
+    runs-on: macos-15
+    timeout-minutes: 55
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      TF_SERVER_VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tv/tests/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-runtime-x64
+          path: runtimes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-restore-test
+          path: runtimes
+      - name: Extract the shared web player and the Windows test library
+        run: |
+          tar -xzf runtimes/linux-x64.tar.gz dist
+          mkdir restore-test
+          tar -xzf runtimes/restore-test.tar.gz -C restore-test
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server -> target
+      - run: cargo test --manifest-path server/Cargo.toml --locked --lib
+      - run: cargo build --manifest-path server/Cargo.toml --locked --release --bin truongflix-server
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: media
+        with:
+          path: server-media
+          key: server-media-macos-15-arm64-${{ hashFiles('scripts/build-server-media-macos.sh') }}
+      - name: Build self-contained FFmpeg and FFprobe with HDR and subtitle support
+        if: steps.media.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install autoconf automake libtool pkgconf
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          export PATH="$RUNNER_TEMP/media-env/bin:$PATH"
+          python -m pip install --disable-pip-version-check meson==1.9.2 ninja==1.13.0
+          bash scripts/build-server-media-macos.sh server-media
+      - name: Assemble the ZIP and verify the extracted launchers and media tools
+        run: |
+          node scripts/bundle-trailers.mjs --server
+          bash scripts/package-server-macos.sh
+          unzip -q packages/TruongFlix-Server-macOS-arm64.zip -d "$RUNNER_TEMP/standalone"
+          runtime="$RUNNER_TEMP/standalone/TruongFlix Server/runtime"
+          node scripts/bundle-trailers.mjs --verify "$runtime/trailers"
+          diff -qr dist "$runtime/dist"
+          echo "$runtime/ffmpeg" >> "$GITHUB_PATH"
+          echo "TF_SERVER_EXE=$runtime/truongflix-server" >> "$GITHUB_ENV"
+          echo "TF_TEST_DIST=$runtime/dist" >> "$GITHUB_ENV"
+      - name: Test playback, Windows migration, launchd, restart, upgrade, rollback and removal
+        env:
+          TF_MIGRATION_IN: ${{ github.workspace }}/restore-test
+          TF_MAC_SERVICE_TEST: "1"
+        run: node .github/scripts/standalone-smoke.mjs
+      - name: Check browser playback, TV remotes and controllers against the Mac ZIP
+        timeout-minutes: 12
+        working-directory: tv/tests
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test server.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-server-macOS
           path: packages/
           compression-level: 0
           retention-days: 7
@@ -812,11 +906,11 @@ jobs:
 
   release:
     name: Publish release
-    needs: [checks, find-build, build, windows-installer, companion, server-windows, tv]
+    needs: [checks, find-build, build, windows-installer, companion, server-windows, server-macos, tv]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
       && needs.checks.result == 'success' && needs.find-build.result == 'success'
-      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.windows-installer.result == 'success' && needs.companion.result == 'success' && needs.server-windows.result == 'success' && needs.tv.result == 'success')) }}
+      && (needs.find-build.outputs.run_id != '' || (needs.build.result == 'success' && needs.windows-installer.result == 'success' && needs.companion.result == 'success' && needs.server-windows.result == 'success' && needs.server-macos.result == 'success' && needs.tv.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -840,7 +934,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cat release-assets/version-macOS.txt)
-          for platform in Windows Linux-x64 Linux-arm64 server server-Windows Android-TV Vega; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
+          for platform in Windows Linux-x64 Linux-arm64 server server-Windows server-macOS Android-TV Vega; do test "$version" = "$(cat "release-assets/version-$platform.txt")"; done
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           latest=$(gh release view --json tagName --jq .tagName)
           test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
@@ -900,6 +994,7 @@ jobs:
             for (const arch of ["x86_64", "aarch64"]) platforms[`linux-${arch}`] = platforms[`linux-${arch}-appimage`];
             required("TruongFlix-Server.tar.gz");
             required("TruongFlix-Server-Windows-x64.zip");
+            required("TruongFlix-Server-macOS-arm64.zip");
             required("TruongFlix-Roku.zip");
             required("TruongFlix-TV.apk");
             required("TruongFlix-Vega.vpkg");
@@ -928,11 +1023,11 @@ jobs:
 
   automerge:
     name: Merge passing grouped Dependabot update
-    needs: [checks, build, windows-installer, companion, server-windows, tv]
+    needs: [checks, build, windows-installer, companion, server-windows, server-macos, tv]
     # !cancelled() and explicit results: find-build is always skipped on pull requests, and a
     # skipped job earlier in the chain would otherwise skip this one too.
     if: >-
-      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.windows-installer.result == 'success' && needs.companion.result == 'success' && needs.server-windows.result == 'success' && needs.tv.result == 'success'
+      !cancelled() && needs.checks.result == 'success' && needs.build.result == 'success' && needs.windows-installer.result == 'success' && needs.companion.result == 'success' && needs.server-windows.result == 'success' && needs.server-macos.result == 'success' && needs.tv.result == 'success'
       && github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

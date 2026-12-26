@@ -234,6 +234,9 @@ async fn serve(
     };
     let app = Router::new().fallback(handle).with_state(state);
     println!("TruongFlix listening on port {}", address.port());
+    if !address.ip().is_unspecified() {
+        println!("Open http://{address} in a browser.");
+    }
     let service = axum::serve(
         socket,
         app.into_make_service_with_connect_info::<SocketAddr>(),
