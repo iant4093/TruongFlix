@@ -142,7 +142,7 @@ jobs:
 
   server-windows:
     name: Build and exercise Windows server (x64)
-    needs: [checks, find-build]
+    needs: [checks, find-build, server-linux]
     if: needs.find-build.outputs.run_id == ''
     runs-on: windows-latest
     timeout-minutes: 55
@@ -154,14 +154,21 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: tv/tests/package-lock.json
+      # Both standalone packages ship this exact web build. A fresh Vite
+      # build on a Windows runner would also bundle desktop-only Games.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-runtime-x64
+          path: runtimes
+      - name: Extract the shared server web player
+        run: tar -xzf runtimes/linux-x64.tar.gz dist
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
         with:
           toolchain: "1.94.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server -> target
-      - run: npm ci
-      - run: npm run build
       - run: node scripts/bundle-trailers.mjs --server
       - run: cargo test --manifest-path server/Cargo.toml --locked --lib
       - run: cargo build --manifest-path server/Cargo.toml --locked --release --bin truongflix-server
