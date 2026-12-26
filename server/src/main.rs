@@ -15,10 +15,67 @@ fn config(args: &[OsString]) -> Result<Option<PathBuf>> {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    limit_scan_memory();
     if let Err(e) = start() {
         eprintln!("Cannot start TruongFlix: {e}");
         std::process::exit(1);
     }
+}
+
+// Each glibc arena can retain the memory from a full library rebuild.
+// On small hosts, let the next worker reuse that space across scans.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+fn scan_arenas(bytes: u64, tunables: &str) -> Option<i32> {
+    const GIB: u64 = 1 << 30;
+    if bytes == 0
+        || bytes > 4 * GIB
+        || tunables
+            .split(':')
+            .any(|v| v.starts_with("glibc.malloc.arena_"))
+    {
+        return None;
+    }
+    Some(if bytes <= 2 * GIB { 1 } else { 2 })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_scan_memory() {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some()
+        || std::env::var_os("MALLOC_ARENA_TEST").is_some()
+    {
+        return;
+    }
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let total = system.total_memory();
+    // sysinfo requires a successful read of /proc/meminfo before cgroup_limits.
+    if total == 0 {
+        return;
+    }
+    let bytes = system
+        .cgroup_limits()
+        .map_or(total, |limits| limits.total_memory);
+    let tunables = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
+    if let Some(arenas) = scan_arenas(bytes, &tunables) {
+        // SAFETY: process startup, before creating the runtime or any workers.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, arenas) };
+    }
+}
+
+#[test]
+fn small_servers_share_scan_memory_unless_the_allocator_is_configured() {
+    const GIB: u64 = 1 << 30;
+    assert_eq!(scan_arenas(0, ""), None);
+    assert_eq!(scan_arenas(GIB, ""), Some(1));
+    assert_eq!(
+        scan_arenas(2 * GIB, "glibc.malloc.trim_threshold=65536"),
+        Some(1)
+    );
+    assert_eq!(scan_arenas(4 * GIB, ""), Some(2));
+    assert_eq!(scan_arenas(8 * GIB, ""), None);
+    let custom = "glibc.malloc.trim_threshold=65536:glibc.malloc.arena_max=3";
+    assert_eq!(scan_arenas(GIB, custom), None);
 }
 
 fn start() -> Result<()> {
