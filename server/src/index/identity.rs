@@ -98,17 +98,6 @@ fn observe(f: &Value, saved: Option<&Identity>) -> Option<Identity> {
         )),
         None => tmdb.map(|n| format!("movie:{n}")),
     };
-    if let Some(old) = saved.filter(|old| {
-        old.stamp == stamp && old.sample.starts_with(&format!("{}:", text(&f["type"])))
-    }) {
-        return Some(Identity {
-            stamp: stamp.to_owned(),
-            sample: old.sample.clone(),
-            physical: old.physical.clone(),
-            series,
-            title_key,
-        });
-    }
     let path = Path::new(text(&f["full"]));
     if !super::current_file(path, Some(stamp)) {
         return None;
@@ -127,14 +116,24 @@ fn observe(f: &Value, saved: Option<&Identity>) -> Option<Identity> {
     let physical = windows_file_identity(&file).map(|(volume, id)| format!("{volume}:{id}"));
     #[cfg(not(any(unix, windows)))]
     let physical = None;
-    let sample = format!(
-        "{}:{}",
-        text(&f["type"]),
-        content_sample(&mut file, meta.len()).ok()?
-    );
-    if fingerprint(&file.metadata().ok()?) != stamp {
-        return None;
-    }
+    // Renaming files on Windows preserves both timestamps in the stamp.
+    // Only reuse a sample if this handle still identifies the same file.
+    // On shares without file numbers we must sample the bytes again.
+    let prefix = format!("{}:", text(&f["type"]));
+    let sample = if let Some(old) = saved.filter(|old| {
+        physical.is_some()
+            && old.physical == physical
+            && old.stamp == stamp
+            && old.sample.starts_with(&prefix)
+    }) {
+        old.sample.clone()
+    } else {
+        let hash = content_sample(&mut file, meta.len()).ok()?;
+        if fingerprint(&file.metadata().ok()?) != stamp {
+            return None;
+        }
+        format!("{prefix}{hash}")
+    };
     Some(Identity {
         stamp: stamp.to_owned(),
         sample,
@@ -496,6 +495,22 @@ mod tests {
         let renamed = scan(&h, &[("new.mp4", b""), ("b.mp4", b"444")])?;
         assert_eq!(renamed[0]["id"], before[0]["id"]);
         assert_ne!(renamed[1]["id"], before[0]["id"]);
+        h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn matching_timestamps_do_not_reuse_another_files_sample() -> Result<()> {
+        let (_dir, h) = host()?;
+        let files = scan(&h, &[("left.mp4", b"first"), ("right.mp4", b"other")])?;
+        let mut saved = observe(&files[0], None).unwrap();
+        let current = observe(&files[1], None).unwrap();
+        assert_ne!(saved.sample, current.sample);
+        // Simulate a swap on a volume with coarse or preserved timestamps.
+        saved.stamp.clone_from(&current.stamp);
+        let checked = observe(&files[1], Some(&saved)).unwrap();
+        assert_eq!(checked.sample, current.sample);
+        assert_eq!(checked.physical, current.physical);
         h.close();
         Ok(())
     }
