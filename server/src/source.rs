@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use url::Url;
+mod staging;
 
 const HOUR: i64 = 3_600_000;
 const CHANGED: &str = "Source changed. Try again.";
@@ -369,6 +370,7 @@ pub(crate) fn connect(h: &Host) -> Result<()> {
 
 pub fn init(h: &Host) -> Result<()> {
     connect(h)?;
+    staging::recover(h)?;
     // Existing downloads remain available even if the archive is disconnected.
     let folder = h.storage.join("downloads");
     let mut restored = HashMap::new();
@@ -509,7 +511,7 @@ pub(crate) fn keep_episodes(c: &Context, title: &Value) -> Result<()> {
         })
         .collect();
     require(!files.is_empty(), 409, EMPTY)?;
-    persist(&c.h, &mut state, &[], files)?;
+    persist(&c.h, &mut state, &[], files, None)?;
     state.viewed.remove(&key);
     Ok(())
 }
@@ -582,6 +584,7 @@ fn persist<'a>(
     state: &mut Imports,
     records: &[Value],
     keep: impl IntoIterator<Item = &'a Value>,
+    batch: Option<&staging::Batch<'_>>,
 ) -> Result<()> {
     let mut keys = vec![];
     for copy in keep {
@@ -611,6 +614,9 @@ fn persist<'a>(
         for key in &keys {
             set_expiry(db, &state.entries[*key], Value::Null)?;
         }
+        if let Some(batch) = batch {
+            batch.commit(db)?;
+        }
         Ok(())
     })?;
     if !keys.is_empty() {
@@ -627,7 +633,7 @@ fn persist<'a>(
 
 pub(crate) fn retain(h: &Host, keep: &[Value]) -> Result<()> {
     if !keep.is_empty() {
-        persist(h, &mut h.source.state.lock(), &[], keep)?;
+        persist(h, &mut h.source.state.lock(), &[], keep, None)?;
     }
     Ok(())
 }
@@ -851,36 +857,25 @@ impl Drop for Reservation<'_> {
     }
 }
 
-// Only remove paths created by this job if any part of the batch fails.
-#[derive(Default)]
-struct Staging(Vec<PathBuf>);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        for path in &self.0 {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 fn prepare(
     h: &Host,
     job: &Transfer,
     selection: &Selection,
-    staged: &mut Staging,
+    name: &str,
     temporary: bool,
 ) -> Result<Value> {
     let Selection { asset, fields } = selection;
-    let temp = h.work.join(format!("{}.{}", random(), asset.ext));
+    let temp = h.work.join(name);
     let output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    staged.0.push(temp.clone());
     let mut out = Download {
         file: output,
         hash: Sha256::new(),
     };
     copy(h, job, asset, &mut out)?;
+    out.file.sync_data()?;
     drop(out.file);
     let hash = hex::encode(out.hash.finalize());
     job.check(h)?;
@@ -898,7 +893,6 @@ fn prepare(
             }
         }
     }
-    let name = format!("{}.{}", random(), asset.ext);
     let file_id = index::file_id(h, &format!("/import/{}", asset.key))?;
     let mut file = fields.clone();
     match fields["type"].as_str() {
@@ -924,10 +918,6 @@ fn prepare(
         Value::Null
     };
     job.check(h)?;
-    let dest = h.storage.join("downloads").join(&name);
-    fs::rename(&temp, &dest)?;
-    *staged.0.last_mut().unwrap() = dest.clone();
-    file["fingerprint"] = json!(index::fingerprint(&fs::metadata(&dest)?));
     job.progress.lock().files += 1;
     Ok(json!({"key":asset.key, "name":name, "file":file, "sha256":hash}))
 }
@@ -991,22 +981,25 @@ pub fn start(
         409,
         "Invalid downloads directory.",
     )?;
-    let mut staged = Staging::default();
+    let mut batch = staging::Batch::begin(h, files)?;
     let mut records = Vec::with_capacity(files.len());
     let mut imported = Vec::with_capacity(files.len());
-    for file in files {
+    for (i, file) in files.iter().enumerate() {
         job.check(h)?;
         owner.authorize(kind)?;
-        let record = prepare(h, job, file, &mut staged, temporary)?;
-        imported.push(registered(&folder, &record).ok_or_else(|| Error::status(409))?);
-        records.push(record);
+        records.push(prepare(h, job, file, batch.name(i), temporary)?);
+    }
+    job.check(h)?;
+    owner.authorize(kind)?;
+    batch.publish(&mut records)?;
+    for record in &records {
+        imported.push(registered(&folder, record).ok_or_else(|| Error::status(409))?);
     }
     job.check(h)?;
     owner.authorize(kind)?;
     {
         let mut state = h.source.state.lock();
-        persist(h, &mut state, &records, retain)?;
-        staged.0.clear();
+        persist(h, &mut state, &records, retain, Some(&batch))?;
         let mut index = h.index.files.write();
         for f in &imported {
             state
