@@ -379,6 +379,14 @@ jobs:
         with:
           toolchain: "1.94.0"
           components: clippy, rustfmt
+      # Set these before rust-cache to avoid restoring dependencies built
+      # with full debug symbols. Release settings stay in Cargo.toml.
+      - name: Keep space for Windows installation and upgrade tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_TEST_DEBUG=0" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
@@ -699,6 +707,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Free
           $smoke = (New-Item -ItemType Directory -Force smoke).FullName
           $video = Join-Path $env:RUNNER_TEMP 'truongflix-playback.mp4'
           curl.exe --fail --silent --show-error --location --retry 3 'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_5MB.mp4' --output $video
