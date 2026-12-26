@@ -196,7 +196,7 @@ test('Verified moves keep playback edits, downloaded captions, optimized files a
   skip: !ffmpegAvailable,
 }, async (t) => {
   const movie = (path, color) => fixture('-f', 'lavfi', '-i', 'color=' + color + ':size=160x90:rate=3',
-    '-f', 'lavfi', '-i', 'sine=frequency=330', '-t', '120', '-c:v', 'libx264', '-c:a', 'aac', path);
+    '-f', 'lavfi', '-i', 'sine=frequency=330', '-t', '30', '-c:v', 'libx264', '-c:a', 'aac', path);
   const nfo = '<movie><title>Harbor</title><tmdbid>4242</tmdbid></movie>';
   const server = await libraryServer(t, async (media) => {
     movie(join(media, 'Harbor.mp4'), 'blue');
@@ -249,11 +249,11 @@ test('Verified moves keep playback edits, downloaded captions, optimized files a
   await copyFile(renamed + '.original', renamed);
   await server.restart();
   await verify();
-  await owner.post('progress', { ...saved, at: Date.now(), time: 41, duration: 120 });
+  await owner.post('progress', { ...saved, at: Date.now(), time: 14, duration: 30 });
   await server.close();
   movie(renamed, 'red');
   await server.restart();
-  assert.equal((await owner.get('title', { item })).play.resume, 41);
+  assert.equal((await owner.get('title', { item })).play.resume, 14);
   await owner.post('offline/start', saved, 409);
   const replacement = await owner.post('play', target);
   assert.deepEqual(replacement.segments, []);

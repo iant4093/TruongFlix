@@ -22,6 +22,8 @@ macro_rules! re {
     }};
 }
 mod identity;
+#[cfg(unix)]
+mod mounts;
 pub use identity::content_sample;
 
 /// Comparison only. Keep native paths for disk access and folder permissions.
@@ -275,13 +277,18 @@ struct Unavailable {
 }
 
 impl Unavailable {
+    // Until the first complete scan after a restore, a saved file can still
+    // use the previous host's separators and Unicode normalization.
+    fn key(path: &Path) -> PathBuf {
+        PathBuf::from(portable_path(&path.to_string_lossy()))
+    }
     fn skip(&mut self, path: &Path) {
-        if self.paths.insert(path.to_path_buf()) && self.paths.len() <= 10 {
+        if self.paths.insert(Self::key(path)) && self.paths.len() <= 10 {
             eprintln!("Skipping inaccessible media path: {}", path.display());
         }
     }
     fn contains(&self, path: &Path) -> bool {
-        !self.paths.is_empty() && path.ancestors().any(|p| self.paths.contains(p))
+        !self.paths.is_empty() && Self::key(path).ancestors().any(|p| self.paths.contains(p))
     }
 }
 
@@ -323,6 +330,8 @@ fn find<'a>(names: &'a Names, stem: &str, ext: &str) -> Option<&'a PathBuf> {
 #[derive(Default)]
 struct Snapshot {
     unavailable: Unavailable,
+    #[cfg(unix)]
+    mounts: mounts::Mounts,
     pending: Vec<Value>,
     files: BTreeMap<i64, Value>,
     extras: HashMap<PathBuf, Vec<Value>>,
@@ -466,6 +475,8 @@ impl Snapshot {
             let Ok(relative) = path.strip_prefix(&h.root) else {
                 continue;
             };
+            #[cfg(unix)]
+            self.mounts.observe(&h.root, dir, &stats);
             let stamp = fingerprint(&stats);
             // Node's fs.Stats.mtime rounds sub-millisecond values to the nearest millisecond.
             let added = DateTime::<Utc>::from(stats.modified().unwrap_or(SystemTime::UNIX_EPOCH))
@@ -590,6 +601,8 @@ fn sidecars(names: &Names, stem: &str) -> Vec<Value> {
 pub(crate) fn inventory(h: &Host) -> Result<Vec<Value>> {
     let mut snap = Snapshot::default();
     snap.walk(h, &h.root, None)?;
+    #[cfg(unix)]
+    snap.mounts.check(h, &snap.pending, &mut snap.unavailable)?;
     identity::assign(h, &mut snap.pending, &mut snap.unavailable)?;
     if !snap.unavailable.paths.is_empty() {
         return Err(crate::Error::bad(
@@ -619,22 +632,8 @@ pub fn scan(h: &Host) -> Result<()> {
     if h.stopped() {
         return Ok(());
     }
-    // On Unix an unmounted share can leave an accessible but empty mount
-    // point behind. Distinguish it from deleting the contents of the same
-    // directory. Never create a marker on someone's media drive.
     #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(&h.root) {
-        use std::os::unix::fs::MetadataExt;
-        let root = json!([h.root, meta.dev(), meta.ino()]);
-        let previous = h.db.read("mountedRoot", 0, "");
-        if previous != root {
-            if !snap.pending.is_empty() {
-                h.db.put("mountedRoot", 0, "", &root)?;
-            } else if previous[0] == json!(h.root) {
-                snap.unavailable.skip(&h.root);
-            }
-        }
-    }
+    snap.mounts.check(h, &snap.pending, &mut snap.unavailable)?;
     identity::assign(h, &mut snap.pending, &mut snap.unavailable)?;
     for mut f in std::mem::take(&mut snap.pending) {
         let file = id(&f["id"]);

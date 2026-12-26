@@ -129,7 +129,9 @@ Music/Artist/Album/cover.jpg
 
 Compatible files play directly. When the player supports the H.264 picture but needs a different container or audio format, the server can repackage the original video and convert only the audio. The server uses FFmpeg for conversions, additional audio tracks, rendered subtitles and timeline previews. For a native Linux installation, choose an FFmpeg build with libass for text subtitles and zscale and tonemap for HDR conversion. The Mac and Windows ZIPs and Docker image include these filters. Opening credits are detected in the background. Set `TF_DETECT_INTROS=false` to use chapter markers alone.
 
-**Server activity** shows the installed version, whether analysis is running and how many media paths are unavailable. Runtime totals refresh when analysis finishes. If a drive disconnects, automatic downloads pause when the scan cannot verify previously indexed videos. Reconnect the drive and choose **Scan library**. A connected web player retries pending progress from saved copies.
+**Server activity** shows the installed version, whether analysis is running and how many media paths are unavailable. Runtime totals refresh when analysis finishes.
+
+If a drive disconnects, you can keep watching from the other folders. Automatic downloads pause when a scan cannot verify previously indexed videos. On macOS and Linux this includes separate volumes mounted inside the media folder. Reconnect the drive at its original path and choose **Scan library**. A connected web player retries pending progress from saved copies.
 
 The server reserves 512 MiB of free space by default when copying or optimizing videos. Set `TF_RESERVE_BYTES` to a nonnegative whole number of bytes to change the reserve. It checks for unused optimized copies at startup and hourly. Only unchanged copies registered by the server and unused for 30 days qualify for removal. Originals and older unregistered copies are kept.
 

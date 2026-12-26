@@ -618,6 +618,13 @@ mod tests {
         }
         h.db.conn()
             .execute("UPDATE media_identity SET stamp='old',physical=NULL", [])?;
+        let mut unavailable = super::super::Unavailable::default();
+        unavailable.skip(&h.root.join("Léa"));
+        assign(&h, &mut [], &mut unavailable)?;
+        assert_eq!(
+            unavailable.videos,
+            HashSet::from([before[0]["id"].as_i64().unwrap()])
+        );
         for _ in 0..2 {
             let after = scan(&h, inputs)?;
             for (i, file) in after.iter().enumerate() {
