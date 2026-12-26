@@ -305,6 +305,51 @@ test('Temporary outages retain offline progress and defer automatic copies until
   assert.deepEqual(await readdir(join(server.data, 'downloads')).catch(() => []), []);
 });
 
+test('Optimization respects reserved storage and reclaims only idle, server-created copies', {
+  skip: !ffmpegAvailable,
+}, async (t) => {
+  const server = await libraryServer(t, async (media) => {
+    fixture('-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=5', '-t', '12', '-c:v', 'libx264', join(media, 'Film.mp4'));
+  });
+  const folder = join(server.data, 'optimized');
+  const original = join(server.media, 'Film.mp4');
+  const bytes = await readFile(original);
+  const owner = (await server.login()).as(1);
+  const item = (await owner.get('library')).all[0].key;
+  const target = (await owner.get('title', { item })).play;
+  await server.restart({ reserveBytes: Number.MAX_SAFE_INTEGER });
+  const denied = await owner.post('shelves/files', { item, height: 480 }, 409);
+  assert.match(denied.error, /free space/);
+  assert.deepEqual(await readdir(folder), []);
+  await server.restart();
+  const optimize = async height => {
+    await owner.post('shelves/files', { item, height });
+    const ready = await until(() => owner.post('shelves/files', { item }), files => files.some(f => f.label.endsWith(height+'p')));
+    return ready.find(f => f.label.endsWith(height+'p')).alternate;
+  };
+  const used = await optimize(480);
+  const idle = await optimize(720);
+  const path = id => join(folder, id + '.mp4');
+  const other = path('d'.repeat(64));
+  await writeFile(other, 'personal');
+  const at = Date.now();
+  const days = d => server.setClock(at + d * 86400_000);
+  await days(29);
+  const viewer = (await server.login()).as(1);
+  const stream = await viewer.post('play', { ...target, native: true, alternate: used });
+  await viewer.post('stop', { token: stream.token });
+  await days(31);
+  await server.restart();
+  assert.equal(existsSync(path(used)), true);
+  assert.equal(existsSync(path(idle)), false);
+  await writeFile(path(used), 'different contents');
+  await days(62);
+  await server.restart();
+  assert.equal(await readFile(path(used), 'utf8'), 'different contents');
+  assert.equal(await readFile(other, 'utf8'), 'personal');
+  assert.deepEqual(await readFile(original), bytes);
+});
+
 test('An offline media root or archive can return without replacing the library or restarting again', async (t) => {
   const options = {};
   const server = await libraryServer(

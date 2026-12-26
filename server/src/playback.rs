@@ -8,6 +8,8 @@ pub use binding::VideoBinding;
 mod desktop;
 mod encoder;
 mod media;
+mod optimized;
+pub(crate) use optimized::clean as clean_optimized;
 mod plan;
 pub mod process;
 mod stream;
@@ -67,6 +69,7 @@ fn visible(h: &Host, p: &Value, f: &Value) -> bool {
 #[derive(Default)]
 pub struct Playback {
     registry: Mutex<Registry>,
+    optimized: Mutex<()>,
     subtitles: subtitles::Provider,
     previews: AtomicUsize,
 }

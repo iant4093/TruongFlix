@@ -316,6 +316,9 @@ impl Host {
         catalog::sweep(self);
     }
     pub(crate) fn clean_scratch(&self) -> Result<()> {
+        if let Err(err) = playback::clean_optimized(self) {
+            eprintln!("Could not clean up expired optimized copies: {err}");
+        }
         // The exclusive data lease rules out another active workspace from
         // this build. Older servers only wrote a timestamp, so respect their
         // original grace period during upgrades.

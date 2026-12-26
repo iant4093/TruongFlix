@@ -846,16 +846,49 @@ fn copy(h: &Host, job: &Transfer, asset: &Asset, out: &mut Download) -> Result<(
     Ok(())
 }
 
+/// Share one space budget between archive transfers and optimized copies.
+pub(crate) struct DiskReservation {
+    host: Host,
+    bytes: u64,
+    minimum: u64,
+}
+impl Drop for DiskReservation {
+    fn drop(&mut self) {
+        self.host.source.state.lock().reserved -= self.bytes;
+    }
+}
+impl DiskReservation {
+    pub(crate) fn has_room(&self) -> bool {
+        fs2::available_space(&self.host.storage).is_ok_and(|n| n > self.minimum)
+    }
+}
+pub(crate) fn reserve(h: &Host, bytes: u64) -> Result<DiskReservation> {
+    let minimum = h.options["reserveBytes"]
+        .as_u64()
+        .unwrap_or(512 * 1024 * 1024);
+    let space = fs2::available_space(&h.storage)?;
+    let mut state = h.source.state.lock();
+    require(
+        space.saturating_sub(minimum).saturating_sub(state.reserved) > bytes,
+        409,
+        "Not enough free space on the server.",
+    )?;
+    state.reserved += bytes;
+    Ok(DiskReservation {
+        host: h.clone(),
+        bytes,
+        minimum,
+    })
+}
+
 struct Reservation<'a> {
     h: &'a Host,
     transfer: &'a Transfer,
     keys: HashSet<String>,
-    total: u64,
 }
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         let mut state = self.h.source.state.lock();
-        state.reserved -= self.total;
         state.active.remove(&self.transfer.id);
         for key in &self.keys {
             state.locks.remove(key);
@@ -940,11 +973,10 @@ pub fn start(
     owner.authorize(kind)?;
     check((1..=200).contains(&files.len()))?;
     let keys: HashSet<_> = files.iter().map(|s| s.asset.key.clone()).collect();
-    let total = files.iter().map(|s| s.asset.size).sum::<u64>();
-    let minimum = h.options["reserveBytes"]
-        .as_u64()
-        .unwrap_or(512 * 1024 * 1024);
-    let space = fs2::available_space(&h.storage)?;
+    let total = files
+        .iter()
+        .fold(0u64, |n, s| n.saturating_add(s.asset.size));
+    let _space = reserve(h, total)?;
     {
         let mut state = h.source.state.lock();
         require(
@@ -960,12 +992,6 @@ pub fn start(
             409,
             "A copy is already in the library or downloading.",
         )?;
-        require(
-            space.saturating_sub(minimum).saturating_sub(state.reserved) > total,
-            409,
-            "Not enough free space on the server.",
-        )?;
-        state.reserved += total;
         state.locks.extend(keys.iter().cloned());
         state.active.insert(job.id.clone(), job.clone());
         *job.progress.lock() = Progress {
@@ -978,7 +1004,6 @@ pub fn start(
         h,
         transfer: job,
         keys,
-        total,
     };
     let folder = h.storage.join("downloads");
     fs::create_dir_all(&folder)?;

@@ -63,7 +63,13 @@ fn optimize(c: &Context, f: &Value, height: i64) -> Result<()> {
     require(current(f), 404, MISSING)?;
     let folder = c.h.storage.join("optimized");
     fs::create_dir_all(&folder)?;
-    let destination = folder.join(format!("{}.mp4", variant_id(f, height)));
+    require(
+        folder.canonicalize()? == folder,
+        409,
+        "Invalid optimized directory.",
+    )?;
+    let key = variant_id(f, height);
+    let destination = folder.join(format!("{key}.mp4"));
     if index::current_file(&destination, None) {
         return Ok(());
     }
@@ -71,6 +77,11 @@ fn optimize(c: &Context, f: &Value, height: i64) -> Result<()> {
     index::load_info(&c.h, &mut file)?;
     require(!file["info"].is_null(), 422, "Could not read this video.")?;
     let plan = Plan::optimized(&file, height);
+    let duration = num(&file["info"]["duration"]);
+    let bytes = super::plan::estimate(plan.bitrate, duration)
+        .as_u64()
+        .unwrap_or_else(|| file["bytes"].as_u64().unwrap_or_default());
+    let space = crate::source::reserve(&c.h, bytes.saturating_add(bytes / 10))?;
     let encoder = Encoder::new(&c.h.work, &plan)?;
     c.authorize()?;
     {
@@ -96,11 +107,22 @@ fn optimize(c: &Context, f: &Value, height: i64) -> Result<()> {
                 )
             };
             if worker.start(&file, &plan, 0., 0., false, check).is_ok() {
+                let mut last = std::time::Instant::now();
                 while worker.status().0 == "converting" && !ctx.h.stopped() {
+                    if last.elapsed() >= Duration::from_secs(1) {
+                        if !space.has_room() || check().is_err() {
+                            break;
+                        }
+                        last = std::time::Instant::now();
+                    }
                     thread::sleep(Duration::from_millis(100));
                 }
-                if worker.status().0 == "ready" && check().is_ok() {
-                    let _ = fs::rename(worker.dir().join("video.mp4"), destination);
+                if worker.status().0 == "ready" && space.has_room() && check().is_ok() {
+                    if let Err(err) =
+                        super::optimized::publish(&ctx.h, &key, &worker.dir().join("video.mp4"))
+                    {
+                        eprintln!("Could not save optimized video: {err}");
+                    }
                 }
             }
             worker.stop();
@@ -147,6 +169,9 @@ pub(super) fn source_for(c: &Context, f: &Value, alternate: Option<&str>) -> Res
         .find(|v| v["id"] == alternate)
         .filter(current)
         .ok_or_else(|| Error::new(404, "Video unavailable."))?;
+    if variant["optimized"] == true {
+        super::optimized::touch(&c.h, text(&variant["id"]))?;
+    }
     let meta = fs::symlink_metadata(text(&variant["full"]))?;
     let mut source = json!({"full":variant["full"],"fingerprint":index::fingerprint(&meta),
         "bytes":meta.len(),"subs":[],"label":variant["label"],"extra":variant["optimized"]!=true,"partial":f["partial"]});
