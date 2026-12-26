@@ -33,14 +33,14 @@ sub showActivity()
     end for
     stats = []
     warning = scanWarning(data)
-    if warning <> "" then stats.push(warning)
-    if data.analyzing = true and data.scanning <> true then stats.push("Analyzing media…")
+    if warning <> "" then labels[1] += "    ·    "+warning
+    if data.analyzing = true and data.scanning <> true then labels[1] += "    ·    Analyzing media…"
     if data.videoCount <> invalid then stats.push(data.videoCount.toStr()+" videos")
     if data.cpu <> invalid then stats.push("CPU "+int(data.cpu).toStr()+"%")
     if data.used <> invalid and data.total <> invalid then stats.push("RAM "+dataSize(data.used)+" / "+dataSize(data.total))
     if data.sent <> invalid then stats.push(dataSize(data.sent)+" sent")
     if data.buildVersion <> invalid then stats.push("v"+data.buildVersion)
-    m.activitySummary = stats.join("    ·    ")
+    m.activitySummary = stats.join("  ·  ")
     rows("Server activity    ·    "+data.streams.count().toStr()+" active",labels,"activity")
     if m.activityCursor >= labels.count() then m.activityCursor = 0
     m.list.jumpToItem = m.activityCursor

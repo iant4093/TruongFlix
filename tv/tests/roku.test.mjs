@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -76,6 +76,7 @@ const screens = {
   sync: 'Audio and subtitle sync',
   activity: 'Server activity    ·    1 active',
   idle: 'Server activity    ·    0 active',
+  missingMedia: 'Scan library    ·    1 media path unavailable',
   markers: 'Skip markers',
   otherPlayers: 'Other devices',
   playElsewhere: 'Play on this device',
@@ -943,8 +944,26 @@ for (const [extended, scenario] of [
         await screen(screens.idle, 'select', 'down', 'select');
         await response('/api/admin/stop');
         assert.ok(!(await fetch(origin + other.url)).ok);
+        const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, guest.token);
+        const admin = { profile: 2, key };
+        const waitForScan = async warnings => {
+          for (let i = 0; i < 100; i++) {
+            const status = await post('admin/status', admin, guest.token);
+            if (!status.scanning && status.scanWarnings === warnings) return;
+            await delay(100);
+          }
+          assert.fail('Server did not finish scanning with ' + warnings + ' warnings');
+        };
+        const disconnected = join(tmp, 'disconnected');
+        await rename(media, disconnected);
+        await post('admin/scan', admin, guest.token);
+        await waitForScan(1);
+        await screen(screens.missingMedia, 'select');
+        await rename(disconnected, media);
+        calls.length = 0;
         await Promise.all([page.waitForResponse(origin + '/api/admin/status'), press('down', 'select')]);
         await response('/api/admin/scan');
+        await waitForScan(0);
         calls.length = 0;
         await press('back', 'back', 'up', 'right', 'select', 'play');
         await response('/api/play');
