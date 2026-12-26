@@ -80,6 +80,10 @@ fn small_servers_share_scan_memory_unless_the_allocator_is_configured() {
 
 fn start() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--version" {
+        println!("TruongFlix Server {}", truongflix_server::BUILD_VERSION);
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         windows::prepare()?;

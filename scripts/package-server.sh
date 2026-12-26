@@ -33,7 +33,7 @@ case "${1:-}" in
       aarch64 | arm64) arch=arm64; platform=arm64 ;;
       *) echo "Unsupported build architecture" >&2; exit 1 ;;
     esac
-    docker build --platform "linux/$platform" --iidfile "$tmp/image" -f server/Dockerfile .
+    docker build --platform "linux/$platform" --build-arg TF_SERVER_VERSION --iidfile "$tmp/image" -f server/Dockerfile .
     test "$(docker image inspect --format '{{.Architecture}}' "$(cat "$tmp/image")")" = "$platform"
     container=$(docker run -d -p 127.0.0.1:18732:8732 -e TF_CODE=174216 --mount type=tmpfs,destination=/media "$(cat "$tmp/image")")
     probe 18732
@@ -55,6 +55,9 @@ case "${1:-}" in
     docker cp "$container:/app/." "$stage"
     mv "$stage/truongflix-server" "$stage/trailers" "$stage/bin/$arch/"
     cp server/start.sh "$stage/"
+    if [[ -n "${TF_SERVER_VERSION:-}" ]]; then
+      test "$("$stage/start.sh" --version)" = "TruongFlix Server $TF_SERVER_VERSION"
+    fi
     mkdir "$tmp/media"
     TF_MEDIA="$tmp/media" TF_DATA="$tmp/data" TF_HOST=127.0.0.1 TF_PORT=18733 TF_CODE=174216 \
       "$stage/start.sh" &

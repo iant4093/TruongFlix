@@ -39,6 +39,7 @@ sub showActivity()
     if data.cpu <> invalid then stats.push("CPU "+int(data.cpu).toStr()+"%")
     if data.used <> invalid and data.total <> invalid then stats.push("RAM "+dataSize(data.used)+" / "+dataSize(data.total))
     if data.sent <> invalid then stats.push(dataSize(data.sent)+" sent")
+    if data.buildVersion <> invalid then stats.push("v"+data.buildVersion)
     m.activitySummary = stats.join("    ·    ")
     rows("Server activity    ·    "+data.streams.count().toStr()+" active",labels,"activity")
     if m.activityCursor >= labels.count() then m.activityCursor = 0

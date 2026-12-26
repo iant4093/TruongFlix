@@ -93,6 +93,7 @@ export default function ServerActivity({
         status.total != null &&
         formatBytes(status.used) + ' / ' + formatBytes(status.total) + ' RAM',
       rate != null && rate.toFixed(1) + ' Mbps out',
+      status.buildVersion && 'v' + status.buildVersion,
     ]
       .filter(Boolean)
       .join(' · ');

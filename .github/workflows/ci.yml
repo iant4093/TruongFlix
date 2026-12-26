@@ -132,6 +132,8 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/package-server.sh build
+        env:
+          TF_SERVER_VERSION: ${{ needs.checks.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-runtime-${{ matrix.arch }}
@@ -142,6 +144,8 @@ jobs:
 
   server-windows:
     name: Build and exercise Windows server (x64)
+    env:
+      TF_SERVER_VERSION: ${{ needs.checks.outputs.version }}
     needs: [checks, find-build, server-linux]
     if: needs.find-build.outputs.run_id == ''
     runs-on: windows-latest
@@ -255,6 +259,7 @@ jobs:
         working-directory: tv/tests
         env:
           ROKU_PACKAGE: ../../packages/TruongFlix-Roku.zip
+          TF_SERVER_VERSION: ${{ needs.checks.outputs.version }}
           TF_TEST_DIST: ${{ github.workspace }}/standalone/dist
         run: |
           npm ci --ignore-scripts

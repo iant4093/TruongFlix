@@ -9,6 +9,9 @@ import { createInterface } from 'node:readline';
 import { createServer } from 'node:net';
 
 const exe = resolve(process.env.TF_SERVER_EXE);
+const build = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 10000 }).trim();
+assert.match(build, /^TruongFlix Server \d+\.\d+\.\d+$/);
+if (process.env.TF_SERVER_VERSION) assert.equal(build, 'TruongFlix Server ' + process.env.TF_SERVER_VERSION);
 const root = await mkdtemp(join(tmpdir(), 'TruongFlix Server '));
 const media = join(root, "Léa's films [1080p]");
 const file = join(media, "Léa's Journey (2026).mp4");
@@ -51,6 +54,7 @@ async function exercise(port, resume = 0) {
   await api('library?profile=1', null, 403);
   const { key } = await api('unlock', { profile: 1, pin: '0123' });
   const access = { profile: 1, key };
+  assert.equal('TruongFlix Server ' + (await api('admin/status', access)).buildVersion, build);
   const get = (path, params) => api(path + '?' + new URLSearchParams({ ...access, ...params }));
   const { all } = await get('library');
   assert.equal(all.length, 1);

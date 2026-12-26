@@ -117,7 +117,7 @@ pub fn route(c: &Context) -> Result {
             Ok(
                 json!({"streams":playback::streams(h),"cpu":cpu,"used":used,"total":total,
                 "sent":h.traffic.load(Ordering::Relaxed),"videoCount":count,"scanning":h.scanning.load(Ordering::Acquire),
-                "scanWarnings":h.index.warnings(),"analyzing":h.index.analyzing()}),
+                "scanWarnings":h.index.warnings(),"analyzing":h.index.analyzing(),"buildVersion":crate::BUILD_VERSION}),
             )
         }
         "/admin/stop" => {

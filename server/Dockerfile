@@ -5,6 +5,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config && rm -rf /var/lib/apt/lists/*
 COPY server/Cargo.toml server/Cargo.lock ./
 COPY server/src ./src
+ARG TF_SERVER_VERSION
 RUN cargo build --locked --release --bin truongflix-server
 
 FROM node:22-bookworm-slim AS web

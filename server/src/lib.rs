@@ -6,6 +6,13 @@ pub use host::{Context, Host, Resource};
 pub use serde_json::{json, Value};
 pub use store::Store;
 
+/// Release builds receive the patch computed from Git tags. The discovery
+/// protocol has its own independent version and stays compatible across builds.
+pub const BUILD_VERSION: &str = match option_env!("TF_SERVER_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 mod admin;
 mod administration;
 mod api;
