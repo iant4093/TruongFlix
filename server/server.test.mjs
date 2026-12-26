@@ -636,6 +636,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
     source.exec('PRAGMA application_id=0x54524658; PRAGMA user_version=9');
     assert.match(run().stderr, /desktop backup/);
     source.exec('PRAGMA user_version=2');
+    source.exec("INSERT INTO profile_state VALUES (2,'movie',90,80,0,0,0,'2026-10-03 11:00:00')");
     source.prepare('UPDATE profiles SET video_access=? WHERE id=2').run('["Missing"]');
     assert.match(run().stderr, /folder restriction/);
     assert.equal(existsSync(join(data, 'server.sqlite')), false);
@@ -648,7 +649,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
     assert.equal(existsSync(join(data, 'server.sqlite')), false);
     const imported = run();
     assert.equal(imported.status, 0, imported.stderr);
-    assert.match(imported.stdout, /2 playback records, 2 My List entries/);
+    assert.match(imported.stdout, /3 playback records, 2 My List entries/);
     assert.match(run().stderr, /existing server was left untouched/);
     assert.deepEqual(await readFile(backup), bytes);
     const db = new DatabaseSync(join(data, 'server.sqlite'), { readOnly: true });
@@ -673,7 +674,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
   const series = all.find((m) => m.kind === 'tv');
   assert.ok(series.myList);
   assert.equal((await me.get('title', { item: movie.key })).play.resume, 48);
-  assert.equal((await family.get('title', { item: movie.key })).play.resume, 0);
+  assert.equal((await family.get('title', { item: movie.key })).play.resume, 80);
   assert.equal((await me.get('title', { item: series.key })).episodes[0].watched, true);
   assert.equal((await me.get('activity')).count, 1);
   assert.equal((await me.get('sync')).choices.speed, 1.25);

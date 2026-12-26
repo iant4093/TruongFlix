@@ -89,8 +89,20 @@ struct Report {
 
 impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f,"{} profiles, {} matched files, {} skipped files, {} playback records, {} My List entries, {} history entries, {} collections, {} playlists, {} favourite songs and {} song plays.",
-            self.profiles,self.matched,self.skipped,self.positions,self.saved,self.history,self.collections,self.playlists,self.favourites,self.plays)
+        let count = |n, singular, plural| format!("{n} {}", if n == 1 { singular } else { plural });
+        let items = [
+            count(self.profiles, "profile", "profiles"),
+            count(self.matched, "matched file", "matched files"),
+            count(self.skipped, "skipped file", "skipped files"),
+            count(self.positions, "playback record", "playback records"),
+            count(self.saved, "My List entry", "My List entries"),
+            count(self.history, "history entry", "history entries"),
+            count(self.collections, "collection", "collections"),
+            count(self.playlists, "playlist", "playlists"),
+            count(self.favourites, "favourite song", "favourite songs"),
+            count(self.plays, "song play", "song plays"),
+        ];
+        write!(f, "{}.", items.join(", "))
     }
 }
 

@@ -39,11 +39,15 @@ pub(super) fn transfer(
         if !watched && time <= 0. {
             continue;
         }
-        let duration = num(&record["duration_seconds"]).max(1.);
-        let position = if watched {
-            duration
+        let duration = num(&record["duration_seconds"]).max(0.);
+        // A partial viewing can predate the first successful duration probe.
+        // Preserve that resume point without marking it complete at one second.
+        let (position, duration) = if watched {
+            (duration.max(1.), duration.max(1.))
+        } else if duration == 0. {
+            (time, 0.)
         } else {
-            time.min(duration)
+            (time.min(duration), duration)
         };
         db.prepare_cached(
             "INSERT INTO progress(profile,id,seconds,duration,stamp) VALUES(?,?,?,?,?)",
