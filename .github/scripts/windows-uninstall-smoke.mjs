@@ -44,8 +44,15 @@ function verify(files, keep) {
   }
 }
 
-seed([...personal, ...settings]);
-for (const mode of ['/UPDATE', '', '/DELETEAPPDATA']) {
+// All three steps use the same installation. Only the first one seeds the
+// personal files, so a later step cannot mask data loss by recreating them.
+const modes = { upgrade: '/UPDATE', keep: '', delete: '/DELETEAPPDATA' };
+const stages = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(modes);
+for (const stage of stages) {
+  assert.ok(Object.hasOwn(modes, stage), `Unknown uninstall test: ${stage}`);
+  const mode = modes[stage];
+  if (stage === 'upgrade') seed([...personal, ...settings]);
+  else verify([...personal, ...settings], true);
   console.log('Checking', mode || 'ordinary uninstall');
   seed(temporary);
   run(uninstaller, [...(mode ? [mode] : []), '_?=' + dir]);
