@@ -15,7 +15,7 @@ import {playbackDetails} from '../../services/mediainfo';
 import { contextActions } from '../../lib/contextActions';
 import { PlayerButton, SkipTen } from './PlayerButton';
 import { transportActions } from './Transport';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useNext, EndScreen, KeepButton, useCreditsStart } from './UpNext';
 import { keepServerEpisodes, prepareServerEpisode, ServerEndScreen, useServerPreview } from './ServerEpisode';
 import { useDesktopParty } from '../../services/watchpartyDesktop';
@@ -23,8 +23,8 @@ import { prepareAt } from '../../lib/following';
 import { episodeTarget } from '../../store/selectors';
 import { canDownload } from '../../lib/downloadAccess';
 import { prepareEpisode, rememberEpisode, streamedEpisodes, keepEpisodes } from '../../services/nextEpisode';
-import { useTvMode } from '../../lib/tvMode';
-import { AnimatePresence, motion } from 'framer-motion';
+import { trackPointerMotion, useTvMode } from '../../lib/tvMode';
+import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import {
   ArrowLeft,
   Cast,
@@ -915,6 +915,29 @@ function ChaptersPanel({
 // Main chrome
 // ---------------------------------------------------------------------------
 
+function PlayerMenuSurface({ menuRef, settings, children }: {
+  menuRef: Ref<HTMLDivElement>;
+  settings: boolean;
+  children: ReactNode;
+}) {
+  // The next D-pad press belongs to the transport as soon as the menu closes.
+  const present = useIsPresent();
+  return (
+    <motion.div
+      ref={menuRef}
+      data-player-menu={present ? '' : undefined}
+      aria-hidden={!present || undefined}
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 10 }}
+      transition={{ duration: 0.15 }}
+      className={`absolute bottom-full right-0 ${settings ? 'mb-10' : 'mb-3'} ${present ? '' : 'pointer-events-none'}`}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
 function PlayerChrome({ session }: { session: PlayerSession }) {
   const viewer = useLibraryStore(s => s.activeProfile);
   const state = useLibraryStore((s) => s.playerState);
@@ -962,6 +985,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
   const hideTimer = useRef<number | null>(null);
   const overControls = useRef(false);
   const draggingControl = useRef(false);
+  const pointerMoved = useMemo(trackPointerMotion, []);
   const autoSkipped = useRef(new Set<string>());
   // A connected title retains its request while a quality change reloads mpv.
   const visit = remote?.request ?? session.loadId ?? `${session.target.type}:${session.target.id}`;
@@ -1241,7 +1265,17 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
           { label: fullscreen ? 'Exit full screen' : 'Full screen', icon: fullscreen ? Minimize : Maximize, onSelect: () => toggleFullscreen().then(setFullscreen) },
         ]);
       }}
-      onMouseMove={poke}
+      onMouseMove={event => {
+        // Browsers keep :focus-visible on the last remote selection even
+        // after the pointer takes over. That would pin the controls open.
+        if (pointerMoved(event.nativeEvent) && !panel && !event.buttons && !draggingControl.current) {
+          const active = document.activeElement;
+          if (active instanceof HTMLElement && active.matches('button, [role="slider"]')
+            && event.currentTarget.contains(active) && active.closest('[data-controls]')
+            && !active.closest('[data-player-menu], [role="dialog"]')) active.blur();
+        }
+        poke();
+      }}
       onPointerLeave={leaveControls}
       onClick={() => {
         noteUserActivity();
@@ -1443,15 +1477,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
 
               <AnimatePresence>
                 {panel && !prompt && (
-                  <motion.div
-                    ref={menuRef}
-                    data-player-menu=""
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 10 }}
-                    transition={{ duration: 0.15 }}
-                    className={`absolute bottom-full right-0 ${isSettingsPanel(panel) ? 'mb-10' : 'mb-3'}`}
-                  >
+                  <PlayerMenuSurface menuRef={menuRef} settings={isSettingsPanel(panel)}>
                     {panel === 'queue' && (
                       <div className="max-h-[60vh] w-[min(26rem,80vw)] overflow-auto rounded-xl bg-nf-menu p-5 shadow-modal">
                         {remote ? <ServerQueue movie={remote} /> : <QueueContents details={playbackDetails(row ?? undefined, 'Direct · Built-in player')} />}
@@ -1484,7 +1510,7 @@ function PlayerChrome({ session }: { session: PlayerSession }) {
                         />
                       </div>
                     )}
-                  </motion.div>
+                  </PlayerMenuSurface>
                 )}
               </AnimatePresence>
             </div>

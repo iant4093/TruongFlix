@@ -86,6 +86,32 @@ it.each(['bar leave', 'window blur', 'document exit', 'player exit'])('hides aft
   expect(shown()).toBe(false);
 });
 
+it('releases stale transport focus when switching from a remote to the mouse', () => {
+  const { player, tick } = playingControls();
+  useTvMode.setState({ engaged: true, keyboard: true, controller: true });
+  const settings = screen.getByRole('button', { name: 'Settings' });
+  const move = (screenX: number) => fireEvent.mouseMove(player, { screenX, screenY: 10 });
+  move(10);
+  settings.focus();
+  move(10); // A redraw under the stationary cursor must not steal remote focus.
+  fireEvent.blur(window);
+  tick(4000);
+  expect(document.activeElement).toBe(settings);
+  fireEvent.click(settings);
+  const selected = document.activeElement;
+  move(40);
+  expect(document.activeElement).toBe(selected);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(document.activeElement).toBe(settings);
+  // An exiting menu can still be animating when the next remote key arrives.
+  expect(player.querySelector('[data-player-menu]')).toBeNull();
+  move(110);
+  fireEvent.mouseLeave(document);
+  tick(4000);
+  expect(document.activeElement).toBe(document.body);
+  expect(closeBuiltin).not.toHaveBeenCalled();
+});
+
 it.each(['cancel', 'release'])('waits for captured drags (%s) and preserves open menus through window changes', reason => {
   const { bar, shown, tick } = playingControls();
   const slider = screen.getByRole('slider', { name: 'Seek' });
