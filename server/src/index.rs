@@ -6,7 +6,7 @@ use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, OptionalExtension};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, Metadata},
     io::Read,
     path::{Path, PathBuf},
@@ -37,6 +37,7 @@ pub struct Index {
     pub extras: RwLock<HashMap<PathBuf, Vec<Value>>>,
     pub legacy_keys: RwLock<HashMap<String, Vec<String>>>,
     pub(crate) generation: AtomicU64,
+    pub(crate) scan_warnings: AtomicU64,
     pub(crate) metadata: metadata::Cache,
     pub(crate) shelf_lock: Mutex<()>,
     pub(crate) shelf_version: AtomicU64,
@@ -235,11 +236,39 @@ fn bonus(name: &str) -> bool {
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
-fn files_in(dir: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
+#[derive(Default)]
+struct Unavailable(HashSet<PathBuf>);
+
+impl Unavailable {
+    fn skip(&mut self, path: &Path) {
+        if self.0.insert(path.to_path_buf()) && self.0.len() <= 10 {
+            eprintln!("Skipping inaccessible media path: {}", path.display());
+        }
+    }
+    fn contains(&self, path: &Path) -> bool {
+        !self.0.is_empty() && path.ancestors().any(|p| self.0.contains(p))
+    }
+}
+
+fn files_in(dir: &Path, unavailable: &mut Unavailable) -> Vec<(String, PathBuf, bool)> {
     let mut files = vec![];
-    for entry in fs::read_dir(dir)? {
-        let e = entry?;
-        let ty = e.file_type()?;
+    if dir.canonicalize().as_deref().ok() != Some(dir) {
+        unavailable.skip(dir);
+        return files;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        unavailable.skip(dir);
+        return files;
+    };
+    for entry in entries {
+        let Ok(e) = entry else {
+            unavailable.skip(dir);
+            continue;
+        };
+        let Ok(ty) = e.file_type() else {
+            unavailable.skip(&e.path());
+            continue;
+        };
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
@@ -249,7 +278,7 @@ fn files_in(dir: &Path) -> Result<Vec<(String, PathBuf, bool)>> {
         files.push((name, e.path(), ty.is_dir()))
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(files)
+    files
 }
 type Names = BTreeMap<String, PathBuf>;
 fn find<'a>(names: &'a Names, stem: &str, ext: &str) -> Option<&'a PathBuf> {
@@ -258,6 +287,7 @@ fn find<'a>(names: &'a Names, stem: &str, ext: &str) -> Option<&'a PathBuf> {
 
 #[derive(Default)]
 struct Snapshot {
+    unavailable: Unavailable,
     pending: Vec<Value>,
     files: BTreeMap<i64, Value>,
     extras: HashMap<PathBuf, Vec<Value>>,
@@ -340,10 +370,10 @@ impl Snapshot {
     }
 
     fn walk(&mut self, h: &Host, dir: &Path, inherited: Option<&Value>) -> Result<()> {
-        if h.stopped() || dir.canonicalize().as_deref().ok() != Some(dir) {
+        if h.stopped() {
             return Ok(());
         }
-        let listing = files_in(dir)?;
+        let listing = files_in(dir, &mut self.unavailable);
         let names: Names = listing
             .iter()
             .filter(|(_, _, is_dir)| !*is_dir)
@@ -371,11 +401,8 @@ impl Snapshot {
             }
             if is_dir {
                 if bonus(&name) {
-                    if path.canonicalize().as_deref().ok() != Some(path.as_path()) {
-                        continue;
-                    }
                     let extras = self.extras.entry(dir.into()).or_default();
-                    for (n, p, is_dir) in files_in(&path)? {
+                    for (n, p, is_dir) in files_in(&path, &mut self.unavailable) {
                         if !is_dir && video(&n) {
                             let label = p
                                 .file_stem()
@@ -395,6 +422,7 @@ impl Snapshot {
                 continue;
             }
             let Ok(stats) = path.symlink_metadata() else {
+                self.unavailable.skip(&path);
                 continue;
             };
             if !stats.is_file() || stats.len() == 0 {
@@ -541,7 +569,7 @@ pub fn scan(h: &Host) -> Result<()> {
     if h.stopped() {
         return Ok(());
     }
-    identity::assign(h, &mut snap.pending)?;
+    identity::assign(h, &mut snap.pending, &mut snap.unavailable)?;
     for mut f in std::mem::take(&mut snap.pending) {
         let file = id(&f["id"]);
         if file == 0 {
@@ -560,7 +588,11 @@ pub fn scan(h: &Host) -> Result<()> {
     }
     let generation = h.index.generation.fetch_add(1, Ordering::AcqRel) + 1;
     intros::reset(h, &mut snap.files)?;
-    {
+    // Do not invalidate cached probes when part of a mount disappeared. A
+    // later complete scan can safely prune genuinely deleted files.
+    let warnings = snap.unavailable.0.len() as u64;
+    h.index.scan_warnings.store(warnings, Ordering::Release);
+    if warnings == 0 {
         let db = h.db.conn();
         let mut query = db.prepare("SELECT id FROM media_info")?;
         let missing = query

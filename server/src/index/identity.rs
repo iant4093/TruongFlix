@@ -240,7 +240,11 @@ fn move_series(
     Ok(())
 }
 
-pub(super) fn assign(h: &Host, pending: &mut [Value]) -> Result<()> {
+pub(super) fn assign(
+    h: &Host,
+    pending: &mut [Value],
+    unavailable: &mut super::Unavailable,
+) -> Result<()> {
     let old = previous(&h.db.conn())?;
     let paths: HashMap<_, _> = old
         .iter()
@@ -260,6 +264,9 @@ pub(super) fn assign(h: &Host, pending: &mut [Value]) -> Result<()> {
         let prior = paths.get(path).copied();
         let before = prior.and_then(|j| old[j].identity.as_ref());
         let result = observe(f, before);
+        if result.is_none() {
+            unavailable.skip(Path::new(text(&f["full"])));
+        }
         if let Some(j) = prior {
             if let Some(after) = &result {
                 occupied.insert(j);
@@ -274,6 +281,14 @@ pub(super) fn assign(h: &Host, pending: &mut [Value]) -> Result<()> {
             }
         }
         current.push(result);
+    }
+    // A missing mount is not evidence that a file moved somewhere else.
+    if !unavailable.0.is_empty() {
+        for (j, r) in old.iter().enumerate() {
+            if !occupied.contains(&j) && unavailable.contains(&h.root.join(&r.path)) {
+                used.insert(j);
+            }
+        }
     }
     // First match a filesystem rename, then a copy to another disk with
     // the same leaf name. Neither pass guesses between ambiguous candidates.
@@ -442,7 +457,7 @@ mod tests {
             }
             pending.push(f);
         }
-        assign(h, &mut pending)?;
+        assign(h, &mut pending, &mut super::super::Unavailable::default())?;
         Ok(pending)
     }
 

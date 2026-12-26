@@ -80,19 +80,51 @@ impl Context {
 
 impl Host {
     pub fn open(mut options: Value, port: u16) -> Result<Self> {
-        let root = std::fs::canonicalize(options["media"].as_str().unwrap_or("/media"))
-            .map_err(|_| Error::bad("Choose an accessible TF_MEDIA folder."))?;
-        require(root.is_dir(), 400, "Choose an accessible TF_MEDIA folder.")?;
+        let requested = std::path::absolute(options["media"].as_str().unwrap_or("/media"))?;
+        let resolved = requested.canonicalize();
         let data = options["data"].as_str().unwrap_or("/data");
+        let invalid = || Error::bad("Choose an accessible TF_MEDIA folder.");
+        if resolved.as_ref().is_ok_and(|path| !path.is_dir())
+            || (resolved.is_err() && !std::path::Path::new(data).join("server.sqlite").is_file())
+        {
+            return Err(invalid());
+        }
         std::fs::create_dir_all(data)
             .map_err(|_| Error::bad("Choose a writable TF_DATA folder."))?;
         let storage = std::fs::canonicalize(data)?;
+        if let Ok(root) = &resolved {
+            require(
+                !storage.starts_with(root),
+                400,
+                "Keep the data directory outside media.",
+            )?;
+        }
+        let db = Store::open(&storage.join("server.sqlite"))?;
+        // Only a previously validated root may start offline. Never substitute
+        // a different mount or create a missing media directory on startup.
+        let last = db.read("mediaRoot", 0, "");
+        let root = match resolved {
+            Ok(root) => root,
+            Err(_) if last["requested"] == json!(requested) => {
+                let remembered = PathBuf::from(last["canonical"].as_str().ok_or_else(invalid)?);
+                require(
+                    remembered.is_absolute() && !remembered.exists(),
+                    400,
+                    "Choose an accessible TF_MEDIA folder.",
+                )?;
+                remembered
+            }
+            Err(_) => return Err(invalid()),
+        };
         require(
             !storage.starts_with(&root),
             400,
             "Keep the data directory outside media.",
         )?;
-        let db = Store::open(&storage.join("server.sqlite"))?;
+        let location = json!({"requested":requested,"canonical":root});
+        if last != location {
+            db.put("mediaRoot", 0, "", &location)?;
+        }
         let server_id = db.identifier("serverId", 32)?;
         let configuration = administration::Configuration::open(&db, &options)?;
         let info = json!({"type":"truongflix","version":1,"id":server_id,"port":port});
@@ -235,6 +267,11 @@ impl Host {
             return Err(Error::status(503));
         }
         self.scanning.store(true, Ordering::Release);
+        if self.index.generation() > 0 {
+            if let Err(e) = source::connect(self) {
+                eprintln!("Cannot reconnect the download archive: {e}");
+            }
+        }
         let scan = index::scan(self);
         self.scanning.store(false, Ordering::Release);
         scan?;

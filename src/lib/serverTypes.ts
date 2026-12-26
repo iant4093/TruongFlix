@@ -54,7 +54,7 @@ export type StreamKind = "play" | "download";
 
 export type ServerStream = { id: string, device: string, profile: string, title: string, kind: StreamKind, converted: boolean, progress: number, method?: string, reason?: string, };
 
-export type ServerStatus = { streams: Array<ServerStream>, videoCount: number, scanning: boolean, used?: number, total?: number, sent?: number, cpu?: number, };
+export type ServerStatus = { streams: Array<ServerStream>, videoCount: number, scanning: boolean, scanWarnings?: number, used?: number, total?: number, sent?: number, cpu?: number, };
 
 export type RemoteProfile = {
 /**

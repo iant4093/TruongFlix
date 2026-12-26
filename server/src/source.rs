@@ -347,11 +347,28 @@ fn backfill(h: &Host, files: Vec<(String, PathBuf, String)>) {
     }
 }
 
-pub fn init(h: &Host) -> Result<()> {
-    if let Some(value) = h.options["source"].as_str().filter(|v| !v.is_empty()) {
-        let origin = archive(value, &h.root, &h.storage, token(h).is_some())?;
-        let _ = h.source.archive.set(origin);
+pub(crate) fn connect(h: &Host) -> Result<()> {
+    if h.source.archive.get().is_some() {
+        return Ok(());
     }
+    if let Some(value) = h.options["source"].as_str().filter(|v| !v.is_empty()) {
+        match archive(value, &h.root, &h.storage, token(h).is_some()) {
+            Ok(origin) => {
+                let _ = h.source.archive.set(origin);
+            }
+            Err(e) if e.status != 400 => {
+                // Retry on the next scan. Invalid source URLs and overlapping
+                // directories are configuration errors and remain disallowed.
+                eprintln!("Download archive is unavailable ({e}). Retrying on the next scan.");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub fn init(h: &Host) -> Result<()> {
+    connect(h)?;
     // Existing downloads remain available even if the archive is disconnected.
     let folder = h.storage.join("downloads");
     let mut restored = HashMap::new();
