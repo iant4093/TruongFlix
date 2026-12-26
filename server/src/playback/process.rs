@@ -7,17 +7,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, crate::process::Guard)> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    crate::process::spawn(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
 }
 
 pub fn capture(command: &mut Command, timeout: Duration, max_bytes: usize) -> io::Result<Vec<u8>> {
@@ -47,7 +48,7 @@ pub fn capture_until(
         }
     };
     check()?;
-    let mut child = spawn(command)?;
+    let (mut child, _guard) = spawn(command)?;
     let output = child.stdout.take().expect("stdout is piped");
     let (tx, rx) = mpsc::sync_channel(1);
     let result = (|| {

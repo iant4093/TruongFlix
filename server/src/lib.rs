@@ -26,6 +26,7 @@ pub mod music;
 pub mod music_transfers;
 pub mod playback;
 pub mod players;
+pub mod process;
 pub mod protocol;
 pub mod rooms;
 mod router;

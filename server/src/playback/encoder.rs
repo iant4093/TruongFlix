@@ -393,7 +393,9 @@ fn remux_offset(dir: &Path, start: f64, check: &impl Fn() -> Result<()>) -> Resu
 }
 
 struct Job {
-    child: Option<Child>,
+    // Keep the process group alive even while we suspend FFmpeg between
+    // requests. Closing the server's pipe also kills a stopped encoder.
+    child: Option<(Child, crate::process::Guard)>,
     status: &'static str,
     encoded: f64,
     demand: f64,
@@ -404,7 +406,7 @@ struct Job {
 
 impl Job {
     fn poll(&mut self) {
-        if let Some(child) = self.child.as_mut() {
+        if let Some((child, _)) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.status = if status.success() { "ready" } else { "failed" };
@@ -416,7 +418,7 @@ impl Job {
         }
     }
     fn cancel(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some((mut child, _guard)) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -424,7 +426,7 @@ impl Job {
     }
     fn suspend(&mut self, stop: bool) {
         #[cfg(unix)]
-        if let Some(child) = self.child.as_ref() {
+        if let Some((child, _)) = self.child.as_ref() {
             let signal = if stop { libc::SIGSTOP } else { libc::SIGCONT };
             // The job lock also guards wait/reaping: this PID cannot be reused
             // by another process between checking the child and sending a signal.
@@ -549,10 +551,10 @@ impl Encoder {
                 409,
                 "Playback changed.",
             )?;
-            let mut child = process::spawn(&mut args)
+            let (mut child, guard) = process::spawn(&mut args)
                 .map_err(|_| Error::new(503, "Could not start FFmpeg on the server."))?;
             let out = child.stdout.take().expect("stdout is piped");
-            job.child = Some(child);
+            job.child = Some((child, guard));
             out
         };
         let hls = plan.format == Format::Hls;

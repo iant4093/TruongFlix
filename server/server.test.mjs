@@ -13,6 +13,42 @@ import { checkSharedHost } from '../tests/shared-host.mjs';
 const ffmpegAvailable = !spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).error;
 const fixture = (...args) => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { timeout: 20000 });
 
+test('Only one running server can use a data folder, including a second port or path alias', async (t) => {
+  const server = await libraryServer(t, async (media) => writeFile(join(media, 'Only.mp4'), 'movie'));
+  const owner = (await server.login()).as(1);
+  const { media, data } = server;
+  const settings = { media, data, port: 0, code: '043743' };
+  const second = await startServer({ ...settings, data: data + '-other' });
+  try {
+    assert.notEqual(second.address().port, 0);
+    const duplicate = async () => {
+      const other = await startServer({ ...settings, data: data + '/.' });
+      await other.close();
+    };
+    await assert.rejects(duplicate(), /already using this data folder/);
+    assert.equal((await owner.get('library')).all.length, 1);
+    await server.close();
+    const previous = 'a'.repeat(40);
+    const owned = join(data, 'playback-' + previous);
+    const unregistered = join(data, 'playback-' + 'b'.repeat(40));
+    await mkdir(owned);
+    await mkdir(unregistered);
+    const db = new DatabaseSync(join(data, 'server.sqlite'));
+    try {
+      db.prepare('INSERT INTO state(area,owner,key,value) VALUES(?,?,?,?)')
+        .run('workspace', 0, previous, JSON.stringify({ leased: true }));
+    } finally {
+      db.close();
+    }
+    await server.restart();
+    assert.equal(existsSync(owned), false);
+    assert.equal(existsSync(unregistered), true);
+    assert.equal((await owner.get('library')).all.length, 1);
+  } finally {
+    await second.close();
+  }
+});
+
 test('Server enforces folder grants on direct IDs and streams, supports ranges and saves progress', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tf-test-'));
   const media = join(dir, 'media');

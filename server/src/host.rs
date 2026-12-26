@@ -45,6 +45,7 @@ pub struct Inner {
     revision: AtomicU64,
     client: reqwest::blocking::Client,
     async_client: reqwest::Client,
+    _data_lease: std::fs::File,
 }
 #[derive(Clone)]
 pub struct Context {
@@ -99,6 +100,20 @@ impl Host {
                 "Keep the data directory outside media.",
             )?;
         }
+        // Lock the canonical data directory, independently of the address
+        // and port. Leave the file in place. The OS releases the lock on
+        // exit, including when a service crashes or is forcibly stopped.
+        let data_lease = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(storage.join("server.lock"))
+            .map_err(|_| Error::bad("Cannot open the server lock in TF_DATA."))?;
+        data_lease.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => Error::bad("Another TruongFlix server is already using this data folder. Stop it or choose a different TF_DATA."),
+            std::fs::TryLockError::Error(_) => Error::bad("Cannot lock the server data folder. Use a writable volume with file locking."),
+        })?;
         let db = Store::open(&storage.join("server.sqlite"))?;
         // Only a previously validated root may start offline. Never substitute
         // a different mount or create a missing media directory on startup.
@@ -145,6 +160,7 @@ impl Host {
             .build()?;
         let host = Self(Arc::new(Inner {
             db,
+            _data_lease: data_lease,
             root,
             storage,
             work,
@@ -300,12 +316,17 @@ impl Host {
         catalog::sweep(self);
     }
     pub(crate) fn clean_scratch(&self) -> Result<()> {
-        self.db.put("workspace", 0, &self.instance, &json!(now()))?;
+        // The exclusive data lease rules out another active workspace from
+        // this build. Older servers only wrote a timestamp, so respect their
+        // original grace period during upgrades.
+        self.db
+            .put("workspace", 0, &self.instance, &json!({"leased":true}))?;
         for (key, seen) in self.db.rows("workspace", 0) {
             if key != self.instance
                 && key.len() == 40
                 && key.bytes().all(|c| c.is_ascii_hexdigit())
-                && seen.as_i64().is_some_and(|t| t < now() - 48 * 3_600_000)
+                && (seen["leased"] == true
+                    || seen.as_i64().is_some_and(|t| t < now() - 48 * 3_600_000))
             {
                 let path = self.storage.join(format!("playback-{key}"));
                 match std::fs::remove_dir_all(path) {

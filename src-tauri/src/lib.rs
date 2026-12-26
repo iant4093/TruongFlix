@@ -27,7 +27,7 @@ mod player;
 mod playlist_reader;
 mod playlists;
 mod power;
-mod process;
+use truongflix_server::process;
 mod remote_guard;
 mod scanner;
 mod secrets;
