@@ -21,6 +21,10 @@ macro_rules! re {
         &*RE
     }};
 }
+mod identity;
+pub use identity::content_sample;
+#[cfg(windows)]
+pub use identity::windows_file_identity;
 mod nfo;
 mod parser;
 mod probe;
@@ -63,7 +67,10 @@ impl Index {
 }
 
 pub fn file_id(h: &Host, path: &str) -> Result<i64> {
-    let db = h.db.conn();
+    file_id_at(&h.db.conn(), path)
+}
+
+fn file_id_at(db: &rusqlite::Connection, path: &str) -> Result<i64> {
     if let Some(id) = db
         .query_row("SELECT id FROM files WHERE path=?1", [path], |row| {
             row.get(0)
@@ -251,6 +258,7 @@ fn find<'a>(names: &'a Names, stem: &str, ext: &str) -> Option<&'a PathBuf> {
 
 #[derive(Default)]
 struct Snapshot {
+    pending: Vec<Value>,
     files: BTreeMap<i64, Value>,
     extras: HashMap<PathBuf, Vec<Value>>,
     images: HashMap<String, PathBuf>,
@@ -285,69 +293,50 @@ impl Snapshot {
             .clone()
     }
 
-    fn grouped_key(
-        &mut self,
-        h: &Host,
-        file: i64,
-        relative: &Path,
-        stem: &str,
-        parsed: &parser::Parsed,
-    ) -> Result<String> {
+    fn remember_legacy(&mut self, h: &Host, f: &Value) -> Result<()> {
+        let file = id(&f["id"]);
+        let relative = Path::new(text(&f["relative"]));
+        let stem = relative.file_stem().unwrap_or_default().to_string_lossy();
         let root = relative
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
             .and_then(|_| relative.iter().next())
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let ep = parsed.season.is_some();
-        let group = if ep {
-            format!(
-                "tv:{root}:{}{}",
-                parsed.title.to_lowercase(),
-                parsed.year.map(|n| format!(":{n}")).unwrap_or_default()
-            )
-        } else {
-            format!("movie:{file}")
-        };
-        let group_id = file_id(h, &format!("/{group}"))?;
-        if !ep {
-            return Ok(format!("movie-{file}"));
-        }
-        let key = format!("tv-{group_id}");
-        if file <= self.legacy_max {
-            let parent = relative
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            let title = parser::legacy_title(stem, parent);
-            let old = title.as_ref().map_or_else(
-                || format!("movie:{file}"),
-                |name| format!("tv:{root}:{name}"),
-            );
-            if old != group {
-                let prior: Option<i64> =
-                    h.db.conn()
-                        .query_row(
-                            "SELECT id FROM files WHERE path=?1",
-                            [format!("/{old}")],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                if let Some(previous) = prior.filter(|id| *id <= self.legacy_max) {
-                    let (before, after) = if title.is_some() {
-                        (format!("tv-{previous}"), key.clone())
-                    } else {
-                        (format!("movie-{file}"), format!("episode-{file}"))
-                    };
-                    let aliases = self.legacy.entry(before).or_default();
-                    if !aliases.contains(&after) {
-                        aliases.push(after)
-                    }
+        let group = identity::series_path(f).unwrap();
+        let key = text(&f["key"]);
+        let parent = relative
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let title = parser::legacy_title(&stem, parent);
+        let old = title.as_ref().map_or_else(
+            || format!("movie:{file}"),
+            |name| format!("tv:{root}:{name}"),
+        );
+        if format!("/{old}") != group {
+            let prior: Option<i64> =
+                h.db.conn()
+                    .query_row(
+                        "SELECT id FROM files WHERE path=?1",
+                        [format!("/{old}")],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+            if let Some(previous) = prior.filter(|id| *id <= self.legacy_max) {
+                let (before, after) = if title.is_some() {
+                    (format!("tv-{previous}"), key.to_owned())
+                } else {
+                    (format!("movie-{file}"), format!("episode-{file}"))
+                };
+                let aliases = self.legacy.entry(before).or_default();
+                if !aliases.contains(&after) {
+                    aliases.push(after)
                 }
             }
         }
-        Ok(key)
+        Ok(())
     }
 
     fn walk(&mut self, h: &Host, dir: &Path, inherited: Option<&Value>) -> Result<()> {
@@ -414,22 +403,12 @@ impl Snapshot {
             let Ok(relative) = path.strip_prefix(&h.root) else {
                 continue;
             };
-            let id = file_id(h, &relative.to_string_lossy())?;
             let stamp = fingerprint(&stats);
-            let cached: Option<String> =
-                h.db.conn()
-                    .query_row(
-                        "SELECT value FROM media_info WHERE id=?1 AND fingerprint=?2",
-                        params![id, format!("v2:{stamp}")],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-            let info = cached.and_then(|s| serde_json::from_str::<Value>(&s).ok());
             // Node's fs.Stats.mtime rounds sub-millisecond values to the nearest millisecond.
             let added = DateTime::<Utc>::from(stats.modified().unwrap_or(SystemTime::UNIX_EPOCH))
                 .round_subsecs(3)
                 .to_rfc3339_opts(SecondsFormat::Millis, true);
-            let mut f = json!({"id":id,"full":path,"relative":relative,"fingerprint":stamp,"info":info,"bytes":stats.len(),"added":added});
+            let mut f = json!({"full":path,"relative":relative,"fingerprint":stamp,"info":null,"bytes":stats.len(),"added":added});
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             if music(&name) {
                 f["type"] = json!("track");
@@ -442,7 +421,7 @@ impl Snapshot {
                 {
                     f["lyrics"] = json!(lyrics)
                 }
-                self.files.insert(id, f);
+                self.pending.push(f);
                 continue;
             }
             let mut parsed = parser::parse(relative);
@@ -450,7 +429,6 @@ impl Snapshot {
             if parsed.title.is_empty() {
                 parsed.title = series["title"].as_str().unwrap_or(&stem).to_owned()
             }
-            let key = self.grouped_key(h, id, relative, &stem, &parsed)?;
             let nfo = self.parse(find(&names, &stem, ".nfo").or_else(|| {
                 if ep {
                     None
@@ -484,7 +462,6 @@ impl Snapshot {
                 }
             }
             let mut label = parsed.title.clone();
-            f["key"] = json!(key);
             f["title"] = json!(parsed.title);
             f["year"] = json!(parsed.year);
             f["season"] = json!(parsed.season);
@@ -516,10 +493,7 @@ impl Snapshot {
             f["local"] = local;
             f["label"] = json!(label);
             f["subs"] = Value::Array(sidecars(&names, &stem));
-            if let Some(cert) = metadata::snapshot(h).get(&f).get("certification") {
-                f["certification"] = cert.clone()
-            }
-            self.files.insert(id, f);
+            self.pending.push(f);
         }
         Ok(())
     }
@@ -564,6 +538,23 @@ pub fn scan(h: &Host) -> Result<()> {
         ..Snapshot::default()
     };
     snap.walk(h, &h.root, None)?;
+    if h.stopped() {
+        return Ok(());
+    }
+    identity::assign(h, &mut snap.pending)?;
+    for mut f in std::mem::take(&mut snap.pending) {
+        let file = id(&f["id"]);
+        if file == 0 {
+            continue;
+        }
+        if f["type"] == "episode" && file <= snap.legacy_max {
+            snap.remember_legacy(h, &f)?;
+        }
+        if let Some(cert) = metadata::snapshot(h).get(&f).get("certification") {
+            f["certification"] = cert.clone();
+        }
+        snap.files.insert(file, f);
+    }
     if h.stopped() {
         return Ok(());
     }

@@ -16,6 +16,7 @@ impl Store {
           PRAGMA busy_timeout=5000;
           PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
+          CREATE TABLE IF NOT EXISTS media_identity(id INTEGER PRIMARY KEY, stamp TEXT, sample TEXT, physical TEXT, series TEXT, title_key TEXT);
           CREATE TABLE IF NOT EXISTS progress(profile INTEGER,id INTEGER,seconds REAL,duration REAL,stamp INTEGER,PRIMARY KEY(profile,id));
           CREATE TABLE IF NOT EXISTS preferences(profile INTEGER PRIMARY KEY,value TEXT);
           CREATE TABLE IF NOT EXISTS media_info(id INTEGER PRIMARY KEY, fingerprint TEXT, value TEXT);

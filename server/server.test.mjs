@@ -10,6 +10,9 @@ import { delimiter, join } from 'node:path';
 import { startServer } from './test-host.mjs';
 import { checkSharedHost } from '../tests/shared-host.mjs';
 
+const ffmpegAvailable = !spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).error;
+const fixture = (...args) => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { timeout: 20000 });
+
 test('Server enforces folder grants on direct IDs and streams, supports ranges and saves progress', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tf-test-'));
   const media = join(dir, 'media');
@@ -70,6 +73,47 @@ test('Server enforces folder grants on direct IDs and streams, supports ranges a
   assert.equal((await (await api('title?profile=1&item=' + kids.all[0].key)).json()).play.resume, 45);
   await api('stop', { token: stream.token });
   assert.equal((await fetch(host + stream.url)).status, 404);
+});
+
+test('Moved movies retain progress and lists without passing them to replacements or another folder grant', { skip: !ffmpegAvailable }, async t => {
+  const server = await libraryServer(t, async media => {
+    const source = join(media, 'Movies');
+    await mkdir(source);
+    fixture('-f', 'lavfi', '-i', 'color=blue:size=160x90:rate=1', '-t', '120', '-c:v', 'libx264', join(source, 'Main.mp4'));
+    await writeFile(join(source, 'Main.nfo'), '<movie><title>Harbor</title><tmdbid>4242</tmdbid></movie>');
+  }, { profiles: [{ name: 'Owner' }, { name: 'Movies only', folders: ['Movies'] }] });
+  const device = await server.login(), owner = device.as(1), guest = device.as(2);
+  const original = (await owner.get('library')).all[0];
+  const item = original.key;
+  const play = (await owner.get('title', { item })).play;
+  const target = { type: 'movie', id: play.id, native: true };
+  const { token } = await owner.post('play', target);
+  await owner.post('progress', { ...target, token, time: 42, duration: 120, watched: 2 });
+  await owner.post('stop', { token });
+  await owner.post('mylist', { kind: 'movie', id: play.id, value: true });
+  await rename(join(server.media, 'Movies'), join(server.media, 'Classics'));
+  await owner.post('admin/scan');
+  await until(() => guest.get('library'), l => l.all.length === 0);
+  await guest.get('title', { item }, 404);
+  assert.equal((await owner.get('title', { item })).play.resume, 42);
+  await server.close();
+  const reused = join(server.media, 'Movies');
+  await mkdir(reused);
+  fixture('-f', 'lavfi', '-i', 'color=red:size=160x90:rate=1', '-t', '120', '-c:v', 'libx264', join(reused, 'Main.mp4'));
+  await writeFile(join(reused, 'Main.nfo'), '<movie><title>Orbit</title><tmdbid>7281</tmdbid></movie>');
+  await server.restart();
+  const lib = await owner.get('library');
+  const moved = lib.all.find(t => t.tmdbId === 4242);
+  const other = lib.all.find(t => t.tmdbId === 7281);
+  assert.equal(moved.key, item);
+  assert.equal(moved.myList, true);
+  assert.deepEqual(lib.rows[0].items.map(t => t.key), [item]);
+  assert.equal((await owner.get('title', { item })).play.resume, 42);
+  assert.notEqual(other.key, item);
+  assert.equal(other.myList, false);
+  assert.equal((await owner.get('title', { item: other.key })).play.resume, 0);
+  assert.deepEqual((await guest.get('library')).all.map(t => t.key), [other.key]);
+  assert.equal((await owner.get('activity')).rows[0].key, item);
 });
 
 test('Video facts follow the file across restarts while remaining time stays private to each profile', async (t) => {
@@ -194,9 +238,6 @@ test('Video facts follow the file across restarts while remaining time stays pri
     [play.id]
   );
 });
-
-const ffmpegAvailable = !spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).error;
-const fixture = (...args) => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { timeout: 20000 });
 
 async function libraryServer(t, files, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'tf-library-'));

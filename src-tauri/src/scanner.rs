@@ -1,3 +1,6 @@
+use truongflix_server::index::content_sample as fingerprint;
+#[cfg(windows)]
+use truongflix_server::index::windows_file_identity;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -632,19 +635,6 @@ pub(crate) fn open_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
     windows_file_identity(file)
 }
 
-#[cfg(windows)]
-fn windows_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
-        return None;
-    }
-    let file = ((info.nFileIndexHigh as u128) << 32) | info.nFileIndexLow as u128;
-    // Some network file systems give every folder 0.
-    (file != 0).then_some((info.dwVolumeSerialNumber as u64, file))
-}
-
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn filesystem_identity(_path: &Path) -> Option<(u64, u128)> {
     None
@@ -665,29 +655,6 @@ pub struct FileIdentity {
     fingerprint: Option<String>,
     size: u64,
     mtime: u64,
-}
-
-fn fingerprint(file: &mut std::fs::File, size: u64) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::{Read, Seek, SeekFrom};
-
-    const WINDOW: u64 = 16 * 1024;
-    let mut hash = Sha256::new();
-    hash.update(size.to_le_bytes());
-    if size <= 3 * WINDOW {
-        let mut bytes = vec![0; size as usize];
-        file.read_exact(&mut bytes)?;
-        hash.update(bytes);
-    } else {
-        // Keep scans affordable on NAS shares and large libraries.
-        let mut bytes = [0; WINDOW as usize];
-        for offset in [0, (size - WINDOW) / 2, size - WINDOW] {
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(&mut bytes)?;
-            hash.update(bytes);
-        }
-    }
-    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn observe_file(path: &Path) -> Option<FileIdentity> {

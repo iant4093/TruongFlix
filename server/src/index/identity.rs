@@ -1,0 +1,524 @@
+//! Stable media IDs across scans. Match only unique moves with verified samples.
+//! A reused path must not give a different title the former title's watch history.
+use super::{file_id_at, fingerprint, text};
+use crate::{json, Host, Result, Value};
+use rusqlite::{params, Connection};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    path::Path,
+};
+
+#[cfg(windows)]
+pub fn windows_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return None;
+    }
+    let file = ((info.nFileIndexHigh as u128) << 32) | info.nFileIndexLow as u128;
+    // Some network file systems give every folder 0.
+    (file != 0).then_some((info.dwVolumeSerialNumber as u64, file))
+}
+
+pub fn content_sample(file: &mut std::fs::File, size: u64) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    const WINDOW: u64 = 16 * 1024;
+    let mut hash = Sha256::new();
+    hash.update(size.to_le_bytes());
+    if size <= 3 * WINDOW {
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes)?;
+        hash.update(bytes);
+    } else {
+        // Keep scans affordable on NAS shares and large libraries.
+        let mut bytes = [0; WINDOW as usize];
+        for offset in [0, (size - WINDOW) / 2, size - WINDOW] {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut bytes)?;
+            hash.update(bytes);
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Identity {
+    stamp: String,
+    sample: String,
+    physical: Option<String>,
+    series: Option<String>,
+    title_key: Option<String>,
+}
+
+struct Prior {
+    id: i64,
+    path: String,
+    retired: bool,
+    identity: Option<Identity>,
+}
+
+pub(super) fn series_path(f: &Value) -> Option<String> {
+    if f["type"] != "episode" {
+        return None;
+    }
+    let relative = Path::new(text(&f["relative"]));
+    let root = relative
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .and_then(|_| relative.iter().next())
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let year = f["year"]
+        .as_i64()
+        .map(|n| format!(":{n}"))
+        .unwrap_or_default();
+    Some(format!(
+        "/tv:{root}:{}{year}",
+        text(&f["title"]).to_lowercase()
+    ))
+}
+
+fn observe(f: &Value, saved: Option<&Identity>) -> Option<Identity> {
+    let stamp = text(&f["fingerprint"]);
+    let series = series_path(f);
+    let tmdb = f["local"]["tmdbId"].as_i64().filter(|n| *n > 0);
+    let title_key = match &series {
+        Some(show) => Some(format!(
+            "{}:{}:{}:{}",
+            tmdb.map(|n| format!("tv:{n}")).as_deref().unwrap_or(show),
+            f["season"],
+            f["episode"],
+            f["airDate"]
+        )),
+        None => tmdb.map(|n| format!("movie:{n}")),
+    };
+    if let Some(old) = saved.filter(|old| {
+        old.stamp == stamp && old.sample.starts_with(&format!("{}:", text(&f["type"])))
+    }) {
+        return Some(Identity {
+            stamp: stamp.to_owned(),
+            sample: old.sample.clone(),
+            physical: old.physical.clone(),
+            series,
+            title_key,
+        });
+    }
+    let path = Path::new(text(&f["full"]));
+    if !super::current_file(path, Some(stamp)) {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if fingerprint(&meta) != stamp {
+        return None;
+    }
+    #[cfg(unix)]
+    let physical = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino() != 0).then(|| format!("{}:{}", meta.dev(), meta.ino()))
+    };
+    #[cfg(windows)]
+    let physical = windows_file_identity(&file).map(|(volume, id)| format!("{volume}:{id}"));
+    #[cfg(not(any(unix, windows)))]
+    let physical = None;
+    let sample = format!(
+        "{}:{}",
+        text(&f["type"]),
+        content_sample(&mut file, meta.len()).ok()?
+    );
+    if fingerprint(&file.metadata().ok()?) != stamp {
+        return None;
+    }
+    Some(Identity {
+        stamp: stamp.to_owned(),
+        sample,
+        physical,
+        series,
+        title_key,
+    })
+}
+
+fn previous(db: &Connection) -> Result<Vec<Prior>> {
+    let mut read = db.prepare(
+        "SELECT f.id,f.path,i.stamp,i.sample,i.physical,i.series,i.title_key
+        FROM files f LEFT JOIN media_identity i ON f.id=i.id
+        WHERE substr(f.path,1,1)!='/' OR f.path LIKE '/retired/%'",
+    )?;
+    let rows = read.query_map([], |row| {
+        let name: String = row.get(1)?;
+        let retired = name.starts_with("/retired/");
+        let path = if retired {
+            name.splitn(4, '/').nth(3).unwrap_or("").to_owned()
+        } else {
+            name
+        };
+        let identity = match row.get::<_, Option<String>>(2)? {
+            Some(stamp) => Some(Identity {
+                stamp,
+                sample: row.get(3)?,
+                physical: row.get(4)?,
+                series: row.get(5)?,
+                title_key: row.get(6)?,
+            }),
+            None => None,
+        };
+        Ok(Prior {
+            id: row.get(0)?,
+            path,
+            retired,
+            identity,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn unique(keys: impl Iterator<Item = (usize, String)>) -> HashMap<String, Option<usize>> {
+    let mut map = HashMap::new();
+    for (i, key) in keys {
+        map.entry(key).and_modify(|v| *v = None).or_insert(Some(i));
+    }
+    map
+}
+
+fn pair_key(identity: &Identity, path: &str, physical: bool) -> Option<String> {
+    let part = if physical {
+        identity.physical.as_ref()?.to_owned()
+    } else {
+        Path::new(path).file_name()?.to_str()?.to_lowercase()
+    };
+    Some(format!("{}:{part}", identity.sample))
+}
+
+// Preserve the series key too if an entire show moved across library roots.
+// Moving only some episodes, splits and merges must not reassign a live group.
+fn move_series(
+    db: &Connection,
+    old: &[Prior],
+    current: &[Option<Identity>],
+    matched: &[Option<usize>],
+) -> Result<()> {
+    let active: HashSet<_> = current
+        .iter()
+        .flatten()
+        .filter_map(|f| f.series.as_deref())
+        .collect();
+    let mut moves = HashMap::<&str, HashSet<&str>>::new();
+    let mut sources = HashMap::<&str, HashSet<&str>>::new();
+    for (entry, index) in current.iter().zip(matched) {
+        let Some(to) = entry.as_ref().and_then(|e| e.series.as_deref()) else {
+            continue;
+        };
+        let Some(from) = index
+            .and_then(|i| old[i].identity.as_ref())
+            .and_then(|e| e.series.as_deref())
+        else {
+            continue;
+        };
+        if from != to {
+            moves.entry(from).or_default().insert(to);
+            sources.entry(to).or_default().insert(from);
+        }
+    }
+    for (from, dests) in moves {
+        if active.contains(from) || dests.len() != 1 {
+            continue;
+        }
+        let to = *dests.iter().next().unwrap();
+        if sources[to].len() == 1 {
+            db.execute(
+                "UPDATE OR IGNORE files SET path=?1 WHERE path=?2",
+                [to, from],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn assign(h: &Host, pending: &mut [Value]) -> Result<()> {
+    let old = previous(&h.db.conn())?;
+    let paths: HashMap<_, _> = old
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.retired)
+        .map(|(i, r)| (r.path.as_str(), i))
+        .collect();
+    let mut current = Vec::with_capacity(pending.len());
+    let mut matched = vec![None; pending.len()];
+    let mut used = HashSet::new();
+    let mut occupied = HashSet::new();
+    for (i, f) in pending.iter().enumerate() {
+        if h.stopped() {
+            return Ok(());
+        }
+        let path = text(&f["relative"]);
+        let prior = paths.get(path).copied();
+        let before = prior.and_then(|j| old[j].identity.as_ref());
+        let result = observe(f, before);
+        if let Some(j) = prior {
+            if let Some(after) = &result {
+                occupied.insert(j);
+                // v3/v4 libraries gain their first sample without renumbering.
+                if before.is_none_or(|v| v.sample == after.sample) {
+                    matched[i] = Some(j);
+                    used.insert(j);
+                }
+            } else {
+                // A file being written or a failed read is retried next scan.
+                used.insert(j);
+            }
+        }
+        current.push(result);
+    }
+    // First match a filesystem rename, then a copy to another disk with
+    // the same leaf name. Neither pass guesses between ambiguous candidates.
+    for physical in [true, false] {
+        let missing = unique(
+            old.iter()
+                .enumerate()
+                .filter(|(j, _)| !used.contains(j))
+                .filter_map(|(j, r)| Some((j, pair_key(r.identity.as_ref()?, &r.path, physical)?))),
+        );
+        let fresh = unique(
+            current
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| matched[*i].is_none())
+                .filter_map(|(i, entry)| {
+                    Some((
+                        i,
+                        pair_key(entry.as_ref()?, text(&pending[i]["relative"]), physical)?,
+                    ))
+                }),
+        );
+        for (k, i) in fresh {
+            if let (Some(i), Some(&Some(j))) = (i, missing.get(&k)) {
+                matched[i] = Some(j);
+                used.insert(j);
+            }
+        }
+    }
+
+    // Only after all moves have been paired, recognize quality upgrades at
+    // the same path by an explicit movie ID or the same series and episode.
+    for (i, entry) in current.iter().enumerate() {
+        let Some(key) = entry.as_ref().and_then(|e| e.title_key.as_ref()) else {
+            continue;
+        };
+        let Some(&j) = paths.get(text(&pending[i]["relative"])) else {
+            continue;
+        };
+        if matched[i].is_none()
+            && !used.contains(&j)
+            && old[j].identity.as_ref().and_then(|e| e.title_key.as_ref()) == Some(key)
+        {
+            matched[i] = Some(j);
+            used.insert(j);
+        }
+    }
+
+    h.db.transaction(|db| {
+        publish(
+            db,
+            pending,
+            &old,
+            &current,
+            &matched,
+            occupied.difference(&used).copied(),
+        )
+    })
+}
+
+fn publish(
+    db: &Connection,
+    pending: &mut [Value],
+    old: &[Prior],
+    current: &[Option<Identity>],
+    matched: &[Option<usize>],
+    replaced: impl Iterator<Item = usize>,
+) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    // Evacuate reused slots before assigning any path (including swaps).
+    // Keep the old ID and history so an original that returns can reclaim it.
+    let mut move_to = db.prepare_cached("UPDATE files SET path=?1 WHERE id=?2")?;
+    let moved: Vec<_> = matched
+        .iter()
+        .enumerate()
+        .filter_map(|(i, index)| {
+            let j = (*index)?;
+            let path = text(&pending[i]["relative"]);
+            (old[j].retired || old[j].path != path).then_some((j, path))
+        })
+        .collect();
+    let mut displaced: HashSet<_> = moved.iter().map(|&(j, _)| j).collect();
+    displaced.extend(replaced);
+    for j in displaced {
+        let r = &old[j];
+        if !r.retired {
+            move_to.execute(params![format!("/retired/{}/{}", r.id, r.path), r.id])?;
+        }
+    }
+    for (j, path) in moved {
+        move_to.execute(params![path, old[j].id])?;
+    }
+    move_series(db, old, current, matched)?;
+    let mut save = db.prepare_cached("INSERT OR REPLACE INTO media_identity(id,stamp,sample,physical,series,title_key) VALUES(?,?,?,?,?,?)")?;
+    let mut info =
+        db.prepare_cached("SELECT value FROM media_info WHERE id=? AND fingerprint=?")?;
+    for (i, f) in pending.iter_mut().enumerate() {
+        let Some(identity) = &current[i] else {
+            continue;
+        };
+        let prior = matched[i].map(|j| &old[j]);
+        let id = match prior {
+            Some(r) => r.id,
+            None => file_id_at(db, text(&f["relative"]))?,
+        };
+        if prior.and_then(|r| r.identity.as_ref()) != Some(identity) {
+            save.execute(params![
+                id,
+                identity.stamp,
+                identity.sample,
+                identity.physical,
+                identity.series,
+                identity.title_key
+            ])?;
+        }
+        f["id"] = json!(id);
+        if let Some(series) = &identity.series {
+            let group = file_id_at(db, series)?;
+            f["key"] = json!(format!("tv-{group}"));
+        } else if f["type"] == "movie" {
+            file_id_at(db, &format!("/movie:{id}"))?;
+            f["key"] = json!(format!("movie-{id}"));
+        }
+        let cache: Option<String> = info
+            .query_row(params![id, format!("v2:{}", identity.stamp)], |r| r.get(0))
+            .optional()?;
+        if let Some(value) = cache.and_then(|v| serde_json::from_str(&v).ok()) {
+            f["info"] = value;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn host() -> Result<(tempfile::TempDir, Host)> {
+        let dir = tempfile::tempdir()?;
+        let media = dir.path().join("media");
+        fs::create_dir(&media)?;
+        let h = Host::open(
+            json!({"media":media,"data":dir.path().join("data"),"code":"123456"}),
+            0,
+        )?;
+        Ok((dir, h))
+    }
+
+    fn scan(h: &Host, inputs: &[(&str, &[u8])]) -> Result<Vec<Value>> {
+        let mut pending = vec![];
+        for (name, bytes) in inputs {
+            let relative: std::path::PathBuf = name.split('/').collect();
+            let file = h.root.join(&relative);
+            fs::create_dir_all(file.parent().unwrap())?;
+            if !file.exists() {
+                fs::write(&file, bytes)?;
+            }
+            let stamp = fingerprint(&file.metadata()?);
+            let mut f = json!({"full":file,"relative":relative,"fingerprint":stamp,"type":"movie"});
+            if name.ends_with("S01E01.mp4") {
+                f["type"] = json!("episode");
+                f["title"] = json!("Orbit");
+                f["episode"] = json!(1);
+                f["season"] = json!(1);
+            }
+            pending.push(f);
+        }
+        assign(h, &mut pending)?;
+        Ok(pending)
+    }
+
+    #[test]
+    fn renames_swaps_and_whole_series_moves_keep_the_same_ids() -> Result<()> {
+        let (_dir, h) = host()?;
+        let before = scan(
+            &h,
+            &[
+                ("a.mp4", b"111"),
+                ("b.mp4", b"222"),
+                ("TV/Orbit S01E01.mp4", b"333"),
+            ],
+        )?;
+        for (from, to) in [
+            ("a.mp4", "tmp"),
+            ("b.mp4", "a.mp4"),
+            ("tmp", "b.mp4"),
+            ("TV", "Shows"),
+        ] {
+            fs::rename(h.root.join(from), h.root.join(to))?;
+        }
+        let after = scan(
+            &h,
+            &[
+                ("b.mp4", b""),
+                ("a.mp4", b""),
+                ("Shows/Orbit S01E01.mp4", b""),
+            ],
+        )?;
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!(a["id"], b["id"]);
+            assert_eq!(a["key"], b["key"]);
+        }
+        fs::rename(h.root.join("b.mp4"), h.root.join("new.mp4"))?;
+        let renamed = scan(&h, &[("new.mp4", b""), ("b.mp4", b"444")])?;
+        assert_eq!(renamed[0]["id"], before[0]["id"]);
+        assert_ne!(renamed[1]["id"], before[0]["id"]);
+        h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_at_original_path_does_not_overwrite_the_old_identity() -> Result<()> {
+        let (_dir, h) = host()?;
+        let first = scan(&h, &[("Main.mp4", b"first")])?;
+        fs::rename(h.root.join("Main.mp4"), h.root.join("hold"))?;
+        let next = scan(&h, &[("Main.mp4", b"other")])?;
+        assert_ne!(first[0]["id"], next[0]["id"]);
+        fs::rename(h.root.join("hold"), h.root.join("returned.mp4"))?;
+        let both = scan(&h, &[("Main.mp4", b""), ("returned.mp4", b"")])?;
+        assert_eq!(both[0]["id"], next[0]["id"]);
+        assert_eq!(both[1]["id"], first[0]["id"]);
+        h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn copy_moves_require_an_unambiguous_match() -> Result<()> {
+        let (_dir, h) = host()?;
+        let first = scan(
+            &h,
+            &[
+                ("A/Main.mp4", b"same"),
+                ("B/Main.mp4", b"same"),
+                ("C/Only.mp4", b"unique"),
+            ],
+        )?;
+        // Copies have new file numbers. Keep the old files out of this scan.
+        for name in ["A", "B", "C"] {
+            fs::rename(h.root.join(name), h.storage.join(name))?;
+        }
+        let second = scan(&h, &[("D/Main.mp4", b"same"), ("E/Only.mp4", b"unique")])?;
+        assert!(!first.iter().any(|f| f["id"] == second[0]["id"]));
+        assert_eq!(first[2]["id"], second[1]["id"]);
+        h.close();
+        Ok(())
+    }
+}
