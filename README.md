@@ -15,6 +15,7 @@ A personal media server and player for your movies, shows and music.
 </p>
 <p>
   <strong>Server only</strong> · Includes the web player<br>
+  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server-macOS-arm64.zip"><img src="docs/downloads/macos-server.svg" alt="Download the standalone macOS server ZIP for Apple silicon"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server-Windows-x64.zip"><img src="docs/downloads/windows-server.svg" alt="Download the standalone Windows x64 server ZIP"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server.tar.gz"><img src="docs/downloads/server.svg" alt="Download the Linux and NAS server archive for x64 and ARM64"></a>
 </p>
@@ -35,7 +36,7 @@ A personal media server and player for your movies, shows and music.
 
 Point TruongFlix at your media folders. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Start an episode on your computer and pick up where you left off on the TV.
 
-Host your library in the desktop app or run the [standalone server](server/README.md) on Windows, Linux or a compatible NAS. Connect from another computer, a browser or a [TV](tv/README.md). Profiles, watch history, playlists and queues stay with the server.
+Host your library in the desktop app or run the [standalone server](server/README.md) on macOS, Windows, Linux or a compatible NAS. Connect from another computer, a browser or a [TV](tv/README.md). Profiles, watch history, playlists and queues stay with the server.
 
 ## Screenshots
 
@@ -83,10 +84,11 @@ For automatic desktop updates, enable **Settings → About → Install updates a
 
 Use the standalone server to host a library without keeping a desktop app open. It serves the web player and shares the same library with desktop and TV clients.
 
+- **[macOS 15+ on Apple silicon](server/README.md#macos-on-apple-silicon)** — Extract the ZIP and open `Start.command`. For automatic startup, use `Install Service.command`.
 - **[Windows x64](server/README.md#windows-x64)** — Extract the ZIP and open `Start.cmd`, or install it as a Windows service for automatic startup.
 - **[Linux or NAS](server/README.md#linux-or-nas)** — The archive includes both x64 and ARM64 builds. Install FFmpeg and run `start.sh`, or use [Docker](server/README.md#docker).
 
-The [v3 migration guide](server/README.md#back-up-or-upgrade) applies only to standalone servers and Docker installations.
+**Already using the desktop app?** Update it normally. If you want to move hosting to a dedicated server, [import a desktop backup](server/README.md#move-from-the-desktop-app) before starting the new library. The [v3 upgrade steps](server/README.md#back-up-or-upgrade) apply only to existing standalone servers and Docker installations.
 
 ### Connect another screen
 
@@ -114,7 +116,7 @@ From the profile picker on a connected desktop, web browser or TV, choose **Mana
 
 | Area | Stack |
 |---|---|
-| Shared server | Rust, SQLite and FFmpeg, embedded in the desktop app or run separately on Windows or Linux |
+| Shared server | Rust, SQLite and FFmpeg, embedded in the desktop app or run separately on macOS, Windows or Linux |
 | Desktop | Tauri 2, libmpv, native file and device access |
 | Shared frontend | React 18, TypeScript, Vite, Zustand and Tailwind CSS for desktop, web, Android TV, Google TV and Fire TV |
 | TV clients | Android WebView, React Native for Vega, native Roku SceneGraph with server-provided menus |
@@ -139,7 +141,7 @@ The desktop and standalone servers share the [Rust API](server/src/protocol.rs).
 
 For local testing of H.264 remuxing, run `node scripts/bundle-remux.mjs`. This builds the bundled FFmpeg helper from pinned source. The [release workflow](.github/workflows/ci.yml) shows the required compiler and build tools for each platform.
 
-[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. Run **CI** on the same commit with **publish** enabled to release the tested `4.0.x` build.
+[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. It also tests the extracted servers, Windows and macOS service upgrades and recovery, and a Windows library restored on macOS. Run **CI** on the same commit with **publish** enabled to release the tested `4.0.x` build.
 
 TruongFlix is licensed under the [MIT License](LICENSE).
 
