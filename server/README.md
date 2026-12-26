@@ -110,6 +110,8 @@ Folder names are relative to the media root. Omitting `folders` allows the whole
 | Catalog trailers | All packages include `yt-dlp` and Deno. Local MP4 trailers work offline. |
 | Server downloads and following releases | `TF_SOURCE` points to your own archive. Set `TF_APPROVALS=true` for owner review of eligible requests. |
 
+For current shows, the server checks [TVmaze](https://www.tvmaze.com/) for streaming dates that come before TMDB’s broadcast dates. If a date looks late or is missing, select an individual episode to stream or download it. Your profile needs permission and the file must be available in the archive. Automatic downloads and season packs still follow the release schedule.
+
 ### Import from an archive
 
 Use a separate read-only mount or an HTTP(S) base URL for `TF_SOURCE`. Remote archives must support HEAD and GET with file sizes. Set `TF_SOURCE_TOKEN` for a bearer token over HTTPS. Only expose files you’re authorized to share.
