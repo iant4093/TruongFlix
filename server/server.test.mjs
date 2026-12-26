@@ -310,7 +310,7 @@ test('Optimization respects reserved storage and reclaims only idle, server-crea
   skip: !ffmpegAvailable,
 }, async (t) => {
   const server = await libraryServer(t, async (media) => {
-    fixture('-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=5', '-t', '12', '-c:v', 'libx264', join(media, 'Film.mp4'));
+    fixture('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=5', '-t', '12', '-c:v', 'libx264', join(media, 'Film.mp4'));
   });
   const folder = join(server.data, 'optimized');
   const original = join(server.media, 'Film.mp4');
@@ -343,10 +343,14 @@ test('Optimization respects reserved storage and reclaims only idle, server-crea
   await server.restart();
   assert.equal(existsSync(path(used)), true);
   assert.equal(existsSync(path(idle)), false);
-  await writeFile(path(used), 'different contents');
+  // Edit between the sample windows, preserving the file length.
+  const changed = await readFile(path(used));
+  assert.ok(changed.length > 3 * 16384);
+  changed[16384] ^= 1;
+  await writeFile(path(used), changed);
   await days(62);
   await server.restart();
-  assert.equal(await readFile(path(used), 'utf8'), 'different contents');
+  assert.deepEqual(await readFile(path(used)), changed);
   assert.equal(await readFile(other, 'utf8'), 'personal');
   assert.deepEqual(await readFile(original), bytes);
 });

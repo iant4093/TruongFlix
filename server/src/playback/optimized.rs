@@ -7,16 +7,16 @@ use std::{fs, io::ErrorKind, path::Path};
 const AREA: &str = "optimizedFiles";
 const RETENTION: i64 = 30 * 24 * HOUR;
 
-fn sample(path: &Path) -> Result<String> {
-    let mut file = fs::File::open(path)?;
+fn sample(mut file: fs::File) -> std::io::Result<String> {
     let size = file.metadata()?.len();
-    Ok(index::content_sample(&mut file, size)?)
+    index::content_sample(&mut file, size)
 }
 
 pub(super) fn publish(h: &Host, key: &str, output: &Path) -> Result<()> {
     let folder = h.storage.join("optimized");
     let dest = folder.join(format!("{key}.mp4"));
-    let receipt = json!({"sample": sample(output)?, "used": now()});
+    let file = fs::File::open(output)?;
+    let sample = sample(file.try_clone()?)?;
     let _guard = h.playback.optimized.lock();
     require(
         folder.canonicalize()? == folder,
@@ -26,8 +26,17 @@ pub(super) fn publish(h: &Host, key: &str, output: &Path) -> Result<()> {
     tempfile::TempPath::try_from_path(output)?
         .persist_noclobber(&dest)
         .map_err(|e| e.error)?;
+    // Publishing may update ctime. Obtain the final stamp from the original
+    // open file, never from a replacement that happened to reuse its name.
+    let stamp = index::fingerprint(&file.metadata()?);
+    require(
+        index::current_file(&dest, Some(&stamp)),
+        409,
+        "Optimized file changed during publication.",
+    )?;
+    let receipt = json!({"sample": sample, "stamp": stamp, "used": now()});
     if let Err(err) = h.db.put(AREA, 0, key, &receipt) {
-        if index::current_file(&dest, None) && sample(&dest).is_ok_and(|v| receipt["sample"] == v) {
+        if index::current_file(&dest, Some(&stamp)) {
             let _ = fs::remove_file(&dest);
         }
         return Err(err);
@@ -64,12 +73,12 @@ pub(crate) fn clean(h: &Host) -> Result<()> {
             continue;
         }
         match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => {
+            Ok(meta) if meta.is_file() && index::fingerprint(&meta) == row["stamp"] => {
                 let stamp = index::fingerprint(&meta);
                 if !index::current_file(&path, Some(&stamp)) {
                     continue;
                 }
-                let Ok(observed) = sample(&path) else {
+                let Ok(observed) = fs::File::open(&path).and_then(sample) else {
                     continue;
                 };
                 if observed == row["sample"]
@@ -79,6 +88,8 @@ pub(crate) fn clean(h: &Host) -> Result<()> {
                     continue;
                 }
             }
+            // Ownership ends when the file is edited or replaced.
+            Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             _ => continue,
         }
