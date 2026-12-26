@@ -11,7 +11,7 @@
 use crate::media::{fft, Core};
 use crate::player::mpv;
 use serde::Serialize;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -249,6 +249,11 @@ pub fn align(speech: &[f32], cues: &[(f64, f64)]) -> Option<Alignment> {
         .max(speech.len())
         .min(speech.len() + 2 * max_shift as usize + 100);
     let n = (speech.len() + sub_len).next_power_of_two();
+    // Only these lags overlap in a linear correlation. On short clips the
+    // ten-minute search could otherwise wrap around the FFT several times
+    // and choose an earlier copy of the real peak.
+    let first = (-max_shift).max(1 - sub_len as isize);
+    let last = max_shift.min(speech.len() as isize - 1);
 
     let (mut are, mut aim) = (vec![0f32; n], vec![0f32; n]);
     for (i, x) in speech.iter().enumerate() {
@@ -274,7 +279,7 @@ pub fn align(speech: &[f32], cues: &[(f64, f64)]) -> Option<Alignment> {
         }
         fft(&mut cre, &mut cim);
         let corr = |k: isize| cre[k.rem_euclid(n as isize) as usize] / n as f32;
-        let values: Vec<(isize, f64)> = (-max_shift..=max_shift).map(|k| (k, corr(k) as f64)).collect();
+        let values: Vec<(isize, f64)> = (first..=last).map(|k| (k, corr(k) as f64)).collect();
         let m = values.iter().map(|v| v.1).sum::<f64>() / values.len() as f64;
         let sd = (values.iter().map(|v| (v.1 - m).powi(2)).sum::<f64>() / values.len() as f64).sqrt().max(1e-12);
         let (k, peak) = values.iter().cloned().fold((0, f64::MIN), |acc, v| if v.1 > acc.1 { v } else { acc });
@@ -371,18 +376,35 @@ fn sync_inner(app: Option<&AppHandle>, video: &str, sub: &Path, tmp: &Path) -> R
     let speech = speech_activity(BufReader::new(std::fs::File::open(tmp).map_err(|e| e.to_string())?));
     let _ = std::fs::remove_file(tmp);
     let best = align(&speech, &cues).ok_or("Not enough dialogue to compare")?;
+    apply_alignment(sub, &bytes, format, &cues, speech.len() as f64 / STEPS_PER_SEC, best)
+}
+
+fn apply_alignment(sub: &Path, bytes: &[u8], format: Format, cues: &[(f64, f64)], duration: f64, best: Alignment) -> Result<SyncResult, String> {
     let rescaled = (best.ratio - 1.0).abs() > 1e-6;
     let mut result = SyncResult { offset: best.offset, ratio: best.ratio, confidence: best.confidence, applied: false, message: String::new() };
-    if best.confidence < MIN_CONFIDENCE {
+    let visible = cues.iter().filter(|&&(s, e)| s * best.ratio + best.offset < duration && e * best.ratio + best.offset > 0.0).count();
+    if !best.confidence.is_finite() || best.confidence < MIN_CONFIDENCE || visible < cues.len().div_ceil(2) {
         result.message = "Couldn’t find a confident match between the subtitles and the dialogue".into();
     } else if best.offset.abs() < 0.08 && !rescaled {
         result.message = "Subtitles are already in sync".into();
     } else {
+        let target = sub.canonicalize().map_err(|e| e.to_string())?;
+        let dir = target.parent().ok_or("Missing subtitle folder")?;
+        let mut output = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        output.write_all(&retime(bytes, format, best.ratio, best.offset)).map_err(|e| e.to_string())?;
+        let permissions = target.metadata().map_err(|e| e.to_string())?.permissions();
+        if permissions.readonly() || std::fs::read(&target).map_err(|e| e.to_string())? != bytes {
+            return Err("The subtitle file changed or is read-only".into());
+        }
+        output.as_file().set_permissions(permissions.clone()).map_err(|e| e.to_string())?;
         let backup = backup_path(sub);
         if !backup.exists() {
-            std::fs::copy(sub, &backup).map_err(|e| e.to_string())?;
+            let mut original = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+            original.write_all(bytes).map_err(|e| e.to_string())?;
+            original.as_file().set_permissions(permissions).map_err(|e| e.to_string())?;
+            original.persist_noclobber(&backup).map_err(|e| e.to_string())?;
         }
-        std::fs::write(sub, retime(&bytes, format, best.ratio, best.offset)).map_err(|e| e.to_string())?;
+        output.persist(target).map_err(|e| e.to_string())?;
         result.applied = true;
         result.message = if rescaled { format!("Retimed for a different frame rate and shifted {:+.1} s", best.offset) } else { format!("Shifted {:+.1} s", best.offset) };
     }
@@ -425,7 +447,8 @@ fn undo_sync_blocking(subtitle_path: String) -> Result<bool, String> {
     if !backup.exists() {
         return Ok(false);
     }
-    std::fs::rename(&backup, sub).map_err(|e| e.to_string())?;
+    let target = sub.canonicalize().unwrap_or_else(|_| sub.to_path_buf());
+    std::fs::rename(&backup, target).map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -486,6 +509,41 @@ mod tests {
             t += len + 0.5 + rnd() * 5.5;
         }
         out
+    }
+
+    #[test]
+    fn short_clips_use_the_real_offset_in_both_directions() {
+        for seconds in [56, 120, 154] {
+            let truth = dialogue(seconds as f64, 3);
+            let speech = cue_activity(&truth, 1.0, seconds * 100);
+            for delay in [0.0, 2.8, -2.8] {
+                let shifted: Vec<_> = truth.iter().map(|(s, e)| (s + delay, e + delay)).collect();
+                let a = align(&speech, &shifted).unwrap();
+                assert!((a.offset + delay).abs() < 0.05 && a.ratio == 1.0, "{seconds}s {delay}: {a:?}");
+                assert!(a.confidence >= MIN_CONFIDENCE, "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_usable_timings_are_written_and_undo_restores_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("clip.srt");
+        let bytes = SRT.repeat(3).into_bytes();
+        let cues = read_cues(&bytes, Format::Srt);
+        std::fs::write(&sub, &bytes).unwrap();
+        let apply = |offset| apply_alignment(&sub, &bytes, Format::Srt, &cues, 120.0,
+            Alignment { offset, ratio: 1.0, confidence: 12.0 });
+        for bad in [-330.56, 327.68, 0.0] {
+            assert!(!apply(bad).unwrap().applied);
+            assert_eq!(std::fs::read(&sub).unwrap(), bytes);
+            assert!(!backup_path(&sub).exists());
+        }
+        assert!(apply(2.8).unwrap().applied);
+        assert_eq!(std::fs::read(&sub).unwrap(), retime(&bytes, Format::Srt, 1.0, 2.8));
+        assert!(apply(4.0).is_err());
+        assert!(undo_sync_blocking(sub.to_string_lossy().into_owned()).unwrap());
+        assert_eq!(std::fs::read(&sub).unwrap(), bytes);
     }
 
     #[test]
