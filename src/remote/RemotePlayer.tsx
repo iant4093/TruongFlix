@@ -134,6 +134,7 @@ export default function RemotePlayer({
   const hls = useRef<Hls | null>(null);
   const streamToken = useRef<string | null>(null);
   const pendingSeek = useRef<number | null>(null);
+  const nativeEventStart = useRef<number | null>(null);
   const retryInitialSeek = useRef(false);
   // Native media and hls.js both report zero while waiting for the first
   // frame at the requested position. Keep the target across rapid switches.
@@ -235,6 +236,7 @@ export default function RemotePlayer({
     if (attached.current == null) return;
     attached.current = null;
     pendingSeek.current = null;
+    nativeEventStart.current = null;
     initialPosition.current = null;
     const previous = hls.current;
     hls.current = null;
@@ -353,6 +355,7 @@ export default function RemotePlayer({
     }
 
     pendingSeek.current = startAt > 0.1 ? startAt : null;
+    nativeEventStart.current = isHls && canNative && source.growing ? startAt : null;
     el.src = isHls && startAt > 0.1 ? `${url}#t=${startAt}` : url;
     el.playbackRate = speedRef.current;
     if (paused || asleep.current) { el.preload = 'auto'; return; }
@@ -708,6 +711,7 @@ export default function RemotePlayer({
       const totalWatched = viewing.total;
       const seconds = totalWatched - viewing.acknowledged;
       // On the way out the video element may already be gone: the last known place is used then.
+      if (nativeEventStart.current != null) return;
       if (initialPosition.current != null && video.current?.seeking) return;
       if (awaitingResume(initialPosition.current, video.current?.currentTime ?? 0)) return;
       const position = video.current ? offset + video.current.currentTime : lastPos.current;
@@ -819,6 +823,7 @@ export default function RemotePlayer({
         return;
       }
       initialPosition.current = null;
+      nativeEventStart.current = null;
       if (pendingSeek.current != null) pendingSeek.current = Math.max(0, clamped - offset);
       setTime(clamped - offset);
       el.currentTime = Math.max(0, clamped - offset);
@@ -851,6 +856,7 @@ export default function RemotePlayer({
   const switchPosition = () => {
     const el = video.current;
     if (attached.current == null || !el) return absolute;
+    if (nativeEventStart.current != null) return offset + nativeEventStart.current;
     return offset + (el.currentTime || initialPosition.current || 0);
   };
 
@@ -1272,8 +1278,18 @@ export default function RemotePlayer({
             }
           }
         }}
-        onTimeUpdate={(e) => {
+        onLoadedData={(e) => {
+          // WebKit can jump to the live edge of a growing movie playlist
+          // after loadedmetadata, even with EXT-X-START. Check once, when
+          // the first frame arrives. An explicit seek cancels the correction.
           if (attached.current !== loadSeq.current) return;
+          const start = nativeEventStart.current;
+          nativeEventStart.current = null;
+          const el = e.currentTarget;
+          if (start != null && !el.seeking && el.currentTime > start + 1) el.currentTime = start;
+        }}
+        onTimeUpdate={(e) => {
+          if (attached.current !== loadSeq.current || nativeEventStart.current != null) return;
           const el = e.currentTarget;
           const t = el.currentTime;
           if (initialPosition.current != null && el.seeking) return;

@@ -700,6 +700,48 @@ it.each(['recovers', 'stays at zero', 'user rewinds'])('handles a pause during t
   expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
 });
 
+it.each([
+  { name: 'start', start: 0, offset: 0, growing: true, seek: false, expected: 0 },
+  { name: 'resume', start: 65.5, offset: 64, growing: true, seek: false, expected: 1.5 },
+  { name: 'explicit seek', start: 0, offset: 0, growing: true, seek: true, expected: 10 },
+  { name: 'complete playlist', start: 0, offset: 0, growing: false, seek: false, expected: 16 },
+])('keeps the chosen position when native HLS starts at the live edge ($name)', async ({ start, offset, growing, seek, expected }) => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
+  vi.mocked(api).mockImplementation(async path => path === '/play' ? {
+    token: 'native-hls', url: '/movie.m3u8', mode: 'hls', growing, offset, duration: 140, title: 'Orbit', start,
+    chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+  } : {});
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'movie', id: 9, label: 'Orbit', resume: start }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const video = container.querySelector('video')!;
+  await vi.waitFor(() => expect(video.src).toContain('/movie.m3u8'));
+  Object.defineProperty(video, 'duration', { value: 100 });
+  fireEvent.loadedMetadata(video);
+  if (seek) fireEvent.keyDown(document.body, { key: 'l' });
+  else video.currentTime = 16;
+  if (growing && !seek) {
+    fireEvent.timeUpdate(video);
+    window.dispatchEvent(new Event('tf-tv-background'));
+    expect(api).not.toHaveBeenCalledWith('/progress', expect.objectContaining({
+      body: expect.objectContaining({ token: 'native-hls', time: offset + 16 }),
+    }));
+  }
+  fireEvent.loadedData(video);
+  expect(video.currentTime).toBe(expected);
+  video.currentTime = 28;
+  fireEvent.loadedData(video);
+  expect(video.currentTime).toBe(28);
+  fireEvent.timeUpdate(video);
+  window.dispatchEvent(new Event('tf-tv-background'));
+  expect(api).toHaveBeenCalledWith('/progress', expect.objectContaining({
+    body: expect.objectContaining({ token: 'native-hls', time: offset + 28 }),
+  }));
+});
+
 it('reopens an event playlist when rewinding past the first encoded segment', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   vi.mocked(api).mockImplementation(async (path) => path === '/play' ? {
