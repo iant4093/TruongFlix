@@ -94,7 +94,7 @@ pub fn file_id(h: &Host, path: &str) -> Result<i64> {
     file_id_at(&h.db.conn(), path)
 }
 
-fn file_id_at(db: &rusqlite::Connection, path: &str) -> Result<i64> {
+pub(crate) fn file_id_at(db: &rusqlite::Connection, path: &str) -> Result<i64> {
     if let Some(id) = db
         .query_row("SELECT id FROM files WHERE path=?1", [path], |row| {
             row.get(0)
@@ -583,6 +583,21 @@ fn sidecars(names: &Names, stem: &str) -> Vec<Value> {
         );
     }
     subs
+}
+
+/// Index an offline import with the same parser and ID assignment used by
+/// a normal scan, without starting network lookups, probes or other workers.
+pub(crate) fn inventory(h: &Host) -> Result<Vec<Value>> {
+    let mut snap = Snapshot::default();
+    snap.walk(h, &h.root, None)?;
+    identity::assign(h, &mut snap.pending, &mut snap.unavailable)?;
+    if !snap.unavailable.paths.is_empty() {
+        return Err(crate::Error::bad(
+            "Some media paths are unavailable. Reconnect them before importing.",
+        ));
+    }
+    h.db.put("oldFileIds", 0, "", &json!(0))?;
+    Ok(snap.pending)
 }
 
 pub fn scan(h: &Host) -> Result<()> {

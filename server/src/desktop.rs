@@ -12,7 +12,7 @@ use service::{Backend, Sessions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
-mod access;
+pub(crate) mod access;
 mod activity;
 mod catalog;
 mod library;
@@ -46,7 +46,7 @@ pub trait Shell: Sync {
     fn activity_changed(&self, _viewer: i64) {}
 }
 
-fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
+pub(crate) fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
     let mut stmt = db.prepare_cached(sql)?;
     let fields: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
     let mut query = stmt.query(args)?;

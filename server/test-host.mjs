@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
-const executable = process.env.TF_SERVER_EXE || fileURLToPath(
+export const executable = process.env.TF_SERVER_EXE || fileURLToPath(
   new URL('./target/debug/truongflix-server' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url)
 );
 const dist = process.env.TF_TEST_DIST || fileURLToPath(new URL('../dist', import.meta.url));

@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { chmod, cp, copyFile, mkdtemp, rename, rm, mkdir, writeFile, symlink, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { startServer } from './test-host.mjs';
+import { executable, startServer } from './test-host.mjs';
+import { desktopExport } from './test-backup.mjs';
 import { checkSharedHost } from '../tests/shared-host.mjs';
 
 const ffmpegAvailable = !spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).error;
@@ -610,6 +611,79 @@ async function libraryServer(t, files, options = {}) {
   }
   return { media, data, login, close, restart, setClock: (ms) => server.setClock(ms), resource: (path, init) => fetch(origin + path, init) };
 }
+
+test('A desktop export imports once, retaining profile boundaries, history, collections and music', async (t) => {
+  let run;
+  const server = await libraryServer(t, async (media, dir) => {
+    const backup = join(dir, 'Home theatre.truongflix-backup');
+    const config = join(dir, 'settings.json');
+    const data = join(dir, 'data');
+    await writeFile(config, JSON.stringify({ TF_CODE: '043743', TF_DATA: data, TF_MEDIA: media }));
+    for (const name of ['Films', 'Shows', 'Music']) await mkdir(join(media, name));
+    await writeFile(join(media, 'Films', 'Café.mp4'), 'film');
+    await writeFile(join(media, 'Films', 'Changed.mp4'), 'different bytes');
+    await writeFile(join(media, 'Shows', 'Orbit S01E01.mkv'), 'show');
+    await writeFile(join(media, 'Music', 'Radio.mp3'), 'song');
+    await writeFile(join(media, 'Twin.mp4'), 'twin');
+    run = (...flags) => spawnSync(executable, ['--config', config, '--import-desktop', backup, ...flags],
+      { encoding: 'utf8', timeout: 30000 });
+    const source = desktopExport(backup);
+    assert.match(run().stderr, /desktop backup/);
+    source.exec('PRAGMA application_id=0x54524658; PRAGMA user_version=9');
+    assert.match(run().stderr, /desktop backup/);
+    source.exec('PRAGMA user_version=2');
+    source.prepare('UPDATE profiles SET video_access=? WHERE id=2').run('["Missing"]');
+    assert.match(run().stderr, /folder restriction/);
+    assert.equal(existsSync(join(data, 'server.sqlite')), false);
+    source.prepare('UPDATE profiles SET video_access=? WHERE id=2').run(JSON.stringify(['D:\\Films']));
+    source.close();
+    const bytes = await readFile(backup);
+    const preview = run('--dry-run');
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /Preview only.*2 profiles, 3 matched files, 3 skipped files/);
+    assert.equal(existsSync(join(data, 'server.sqlite')), false);
+    const imported = run();
+    assert.equal(imported.status, 0, imported.stderr);
+    assert.match(imported.stdout, /2 playback records, 2 My List entries/);
+    assert.match(run().stderr, /existing server was left untouched/);
+    assert.deepEqual(await readFile(backup), bytes);
+    const db = new DatabaseSync(join(data, 'server.sqlite'), { readOnly: true });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM state WHERE value LIKE '%fixture-private-key%'").get().n, 0);
+    db.close();
+  });
+  assert.match(run().stderr, /already using this data folder/);
+  const device = await server.login();
+  const [owner, viewer] = await device.request('profiles');
+  assert.equal(owner.name, 'Owner');
+  assert.equal(owner.locked, true);
+  assert.equal(viewer.name, 'Family');
+  await device.as(owner.id).get('library', {}, 403);
+  await device.request('unlock', { profile: owner.id, pin: '3333' }, 403);
+  const unlock = async () => device.as(owner.id, (await device.request('unlock', { profile: owner.id, pin: '0123' })).key);
+  const me = await unlock();
+  const family = device.as(viewer.id);
+  assert.equal((await family.get('library')).all.length, 2);
+  assert.equal((await family.get('activity')).count, 0);
+  const { all } = await me.get('library');
+  const movie = all.find((m) => m.kind === 'movie' && m.myList);
+  const series = all.find((m) => m.kind === 'tv');
+  assert.ok(series.myList);
+  assert.equal((await me.get('title', { item: movie.key })).play.resume, 48);
+  assert.equal((await family.get('title', { item: movie.key })).play.resume, 0);
+  assert.equal((await me.get('title', { item: series.key })).episodes[0].watched, true);
+  assert.equal((await me.get('activity')).count, 1);
+  assert.equal((await me.get('sync')).choices.speed, 1.25);
+  assert.equal((await me.get('sync')).queue.length, 2);
+  const { groups } = await me.get('shelves/collections');
+  assert.deepEqual(groups, [{ title: 'Sunday', keys: [movie.key, series.key] }]);
+  const library = await me.get('music/library');
+  assert.equal(library.tracks[0].favourite, true);
+  assert.equal(library.tracks[0].plays, 2);
+  assert.deepEqual(library.pins, [{kind:'playlist',id:8}]);
+  assert.deepEqual(library.playlists[0].trackIds, [library.tracks[0].id]);
+  await server.restart();
+  assert.equal((await (await unlock()).get('title', { item: movie.key })).play.resume, 48);
+});
 
 test('Completing background media analysis refreshes an already open library', { skip: !ffmpegAvailable }, async (t) => {
   const server = await libraryServer(t, async (media) => {

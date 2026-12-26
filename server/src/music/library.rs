@@ -50,18 +50,9 @@ fn make(
             .map(str::to_owned)
             .unwrap_or_else(|| matching::primary(text(&tags["artist"])));
     }
-    let album_artist_id = ids.lookup(h, format!("/artist/{}", matching::name_key(&artist)))?;
-    let artist_id = ids.lookup(
-        h,
-        format!("/artist/{}", matching::name_key(text(&tags["artist"]))),
-    )?;
-    let album_id = ids.lookup(
-        h,
-        format!(
-            "/album/{album_artist_id}/{}",
-            matching::album_key(text(&tags["album"]))
-        ),
-    )?;
+    let album_artist_id = ids.lookup(h, artist_path(&artist))?;
+    let artist_id = ids.lookup(h, artist_path(text(&tags["artist"])))?;
+    let album_id = ids.lookup(h, album_path(album_artist_id, text(&tags["album"])))?;
     let info = &f["info"];
     let positive = |field: &str| info[field].as_f64().filter(|v| *v > 0.);
     let has_lyrics = [

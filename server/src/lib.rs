@@ -3,6 +3,7 @@
 
 pub use api::run;
 pub use host::{Context, Host, Resource};
+pub use import::import_desktop;
 pub use serde_json::{json, Value};
 pub use store::Store;
 
@@ -23,6 +24,7 @@ pub mod discovery;
 pub(crate) mod episodes;
 pub mod following;
 mod host;
+mod import;
 pub mod index;
 pub mod intro;
 pub mod intros;

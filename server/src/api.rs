@@ -18,7 +18,7 @@ use tokio::{
     sync::{mpsc, Semaphore},
 };
 
-fn env_options(config: Option<&Path>) -> Result {
+pub(crate) fn env_options(config: Option<&Path>) -> Result {
     // Read an explicit settings file independently of the launching user's
     // environment. The same allowlist and validation apply to both modes.
     let mut settings = match config {

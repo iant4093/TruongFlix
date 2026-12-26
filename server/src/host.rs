@@ -80,7 +80,7 @@ impl Context {
 }
 
 impl Host {
-    pub fn open(mut options: Value, port: u16) -> Result<Self> {
+    pub(crate) fn prepare(mut options: Value, port: u16) -> Result<Self> {
         let requested = std::path::absolute(options["media"].as_str().unwrap_or("/media"))?;
         let resolved = requested.canonicalize();
         let data = options["data"].as_str().unwrap_or("/data");
@@ -100,20 +100,7 @@ impl Host {
                 "Keep the data directory outside media.",
             )?;
         }
-        // Lock the canonical data directory, independently of the address
-        // and port. Leave the file in place. The OS releases the lock on
-        // exit, including when a service crashes or is forcibly stopped.
-        let data_lease = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(storage.join("server.lock"))
-            .map_err(|_| Error::bad("Cannot open the server lock in TF_DATA."))?;
-        data_lease.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => Error::bad("Another TruongFlix server is already using this data folder. Stop it or choose a different TF_DATA."),
-            std::fs::TryLockError::Error(_) => Error::bad("Cannot lock the server data folder. Use a writable volume with file locking."),
-        })?;
+        let data_lease = Self::lease(&storage)?;
         let db = Store::open(&storage.join("server.sqlite"))?;
         // Only a previously validated root may start offline. Never substitute
         // a different mount or create a missing media directory on startup.
@@ -184,6 +171,27 @@ impl Host {
             stopping: Default::default(),
             revision: Default::default(),
         }));
+        Ok(host)
+    }
+    pub(crate) fn lease(storage: &std::path::Path) -> Result<std::fs::File> {
+        // Lock the canonical data directory, independently of the address
+        // and port. Leave the file in place. The OS releases the lock on
+        // exit, including when a service crashes or is forcibly stopped.
+        let data_lease = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(storage.join("server.lock"))
+            .map_err(|_| Error::bad("Cannot open the server lock in TF_DATA."))?;
+        data_lease.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => Error::bad("Another TruongFlix server is already using this data folder. Stop it or choose a different TF_DATA."),
+            std::fs::TryLockError::Error(_) => Error::bad("Cannot lock the server data folder. Use a writable volume with file locking."),
+        })?;
+        Ok(data_lease)
+    }
+    pub fn open(options: Value, port: u16) -> Result<Self> {
+        let host = Self::prepare(options, port)?;
         std::fs::create_dir(&host.work)?;
         let ready = || -> Result<()> {
             host.clean_scratch()?;

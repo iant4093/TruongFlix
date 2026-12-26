@@ -30,36 +30,34 @@ fn wait(ms: i64) -> String {
     format!("Too many wrong PINs. Try again in {n} {unit}{plural}.")
 }
 
-fn matches(stored: &str, pin: &str) -> bool {
+pub(crate) fn matches(stored: &str, pin: &str) -> bool {
     if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
     if stored.len() == 4 {
         return bool::from(stored.as_bytes().ct_eq(pin.as_bytes()));
     }
-    let mut pieces = stored.split('$');
-    if pieces.next() != Some("pbkdf2") {
-        return false;
-    }
-    let Some(iterations) = pieces
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|n| (1..=5_000_000).contains(n))
-    else {
+    let Some((iterations, salt, expected)) = pin_fields(stored) else {
         return false;
     };
-    let Some(salt) = pieces.next().and_then(|s| BASE64.decode(s).ok()) else {
-        return false;
-    };
-    let Some(expected) = pieces.next().and_then(|s| BASE64.decode(s).ok()) else {
-        return false;
-    };
-    if salt.is_empty() || expected.len() != 32 || pieces.next().is_some() {
-        return false;
-    }
     let mut result = [0u8; 32];
     pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pin.as_bytes(), &salt, iterations, &mut result);
     bool::from(result.as_slice().ct_eq(&expected))
+}
+
+pub(crate) fn pin_fields(stored: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
+    let mut pieces = stored.split('$');
+    if pieces.next() != Some("pbkdf2") {
+        return None;
+    }
+    let iterations = pieces
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| (1..=5_000_000).contains(n))?;
+    let salt = BASE64.decode(pieces.next()?).ok()?;
+    let expected = BASE64.decode(pieces.next()?).ok()?;
+    (!salt.is_empty() && expected.len() == 32 && pieces.next().is_none())
+        .then_some((iterations, salt, expected))
 }
 struct Grant {
     session: String,

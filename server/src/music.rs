@@ -32,6 +32,12 @@ pub use audio::open;
 use audio::{artwork, private_cover};
 
 const HOUR: i64 = 3_600_000;
+pub(crate) fn artist_path(name: &str) -> String {
+    format!("/artist/{}", matching::name_key(name))
+}
+pub(crate) fn album_path(artist: i64, name: &str) -> String {
+    format!("/album/{artist}/{}", matching::album_key(name))
+}
 #[derive(Default)]
 pub struct Music {
     streams: Mutex<VecDeque<Arc<audio::Stream>>>,

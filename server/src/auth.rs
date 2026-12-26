@@ -30,10 +30,21 @@ fn protect(pin: &str, salt: &str) -> Result<String> {
         .map_err(|_| Error::status(500))?;
     Ok(format!("{salt}:{}", hex::encode(key)))
 }
+pub(crate) fn imported_pin(pin: &str) -> Result<String> {
+    if pin.is_empty() || digits(pin, 4) {
+        return protect(pin, &random());
+    }
+    require(pin.len() < 512 && desktop::access::pin_fields(pin).is_some(), 400,
+        "The backup contains an unsupported profile PIN. Reset that PIN in the desktop app and export again.")?;
+    Ok(pin.to_owned())
+}
 fn matches(pin: &Value, encoded: &str) -> bool {
     let Some(pin) = pin.as_str().filter(|s| digits(s, 4)) else {
         return false;
     };
+    if encoded.starts_with("pbkdf2$") {
+        return desktop::access::matches(encoded, pin);
+    }
     let Some((salt, _)) = encoded.split_once(':') else {
         return false;
     };

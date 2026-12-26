@@ -1,18 +1,10 @@
 #[cfg(windows)]
 mod windows;
 
-use std::{ffi::OsString, path::PathBuf};
+use std::path::Path;
 use truongflix_server::{Error, Result};
 
-fn config(args: &[OsString]) -> Result<Option<PathBuf>> {
-    match args {
-        [] => Ok(None),
-        [flag, file] if flag == "--config" && !file.is_empty() => Ok(Some(file.into())),
-        _ => Err(Error::bad(
-            "Usage: truongflix-server [--config settings.json]",
-        )),
-    }
-}
+const USAGE: &str = "Usage: truongflix-server [--config settings.json] [--import-desktop FILE.truongflix-backup [--dry-run]]\n       truongflix-server --version";
 
 fn main() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -84,6 +76,10 @@ fn start() -> Result<()> {
         println!("TruongFlix Server {}", truongflix_server::BUILD_VERSION);
         return Ok(());
     }
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         windows::prepare()?;
@@ -91,7 +87,39 @@ fn start() -> Result<()> {
             return windows::dispatch();
         }
     }
-    truongflix_server::run(config(&args)?.as_deref(), || {}, signal())
+    let mut config = None;
+    let mut backup = None;
+    let mut preview = false;
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        if flag == "--dry-run" && !preview {
+            preview = true;
+            continue;
+        }
+        let slot = if flag == "--config" && config.is_none() {
+            &mut config
+        } else if flag == "--import-desktop" && backup.is_none() {
+            &mut backup
+        } else {
+            return Err(Error::bad(USAGE));
+        };
+        *slot = Some(Path::new(
+            args.next()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error::bad(USAGE))?,
+        ));
+    }
+    if let Some(file) = backup {
+        println!(
+            "{}",
+            truongflix_server::import_desktop(config, file, preview)?
+        );
+        return Ok(());
+    }
+    if preview {
+        return Err(Error::bad(USAGE));
+    }
+    truongflix_server::run(config, || {}, signal())
 }
 
 async fn signal() {
