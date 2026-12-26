@@ -24,7 +24,11 @@ let serverId;
 
 async function exercise(port, resume = 0) {
   const origin = 'http://127.0.0.1:' + port;
-  const resource = (url, init) => fetch(origin + url, { signal: AbortSignal.timeout(45000), ...init });
+  // Service restarts block the test process. Don't reuse a pooled connection
+  // to a previous process after the next listener takes the same port.
+  const resource = (url, init) => fetch(origin + url, {
+    signal: AbortSignal.timeout(45000), ...init, headers: { ...init?.headers, Connection: 'close' },
+  });
   const info = await (await resource('/api/server/info')).json();
   serverId ??= info.id;
   assert.match(serverId, /^[0-9a-f]{32}$/);
@@ -161,7 +165,11 @@ async function windowsService() {
     assert.match(service, /LocalService/i);
     assert.match(service, /AUTO_START/);
     assert.ok(!service.includes(settings.TF_CODE));
-    execFileSync('powershell.exe', ['-NoProfile', '-Command', "$ErrorActionPreference='Stop'; Restart-Service TruongFlixServer"]);
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $server = Restart-Service TruongFlixServer -PassThru
+      $server.WaitForStatus('Running', [timespan]::FromSeconds(60))
+    `], { timeout: 90000, stdio: 'inherit' });
     await exercise(port, 45);
     invoke('Install');
     await exercise(port, 45);
