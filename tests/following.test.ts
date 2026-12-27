@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { invoke } from '@tauri-apps/api/core';
 import { desktopHost, type TestDesktop } from './desktopHost';
 import { defaults, hour, prepareAt, readAutomation, retryAt, schedule, withinHours } from '../src/lib/following';
-import { following, automation, preferences, checkFollowing } from '../src/services/automation';
+import { episodeInput } from '../src/lib/streamPlan';
+import { following, copies, automation, preferences, checkFollowing } from '../src/services/automation';
 import { prepareEpisode, rememberEpisode, streamedEpisodes } from '../src/services/nextEpisode';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import { followingEpisode } from '../src/store/selectors';
@@ -82,6 +83,29 @@ it('limits catch-up to known regular episodes, preserves airing instants and res
   const film = { ...detail, kind: 'movie' as const, releaseDate: '2026-01-01' };
   expect(schedule(film, [], rule)).toEqual([]);
   expect(schedule({ ...film, homeRelease: '2026-05-01' }, [], rule)[0].date).toBe('2026-05-01');
+});
+
+it('counts both halves of a combined episode for Following, local autoplay and the shared player', async () => {
+  const pair = { ...episode(4), file_path: 'D:\\Shows\\Example.S01E04E05.mkv' };
+  const episodes = [pair, episode(6)];
+  useLibraryStore.setState({ episodes, episodesBySeries: new Map([[50, episodes]]) });
+  expect(copies(detail, { season: 1, episode: 5 })).toEqual([pair]);
+  expect(copies(detail, { season: 2, episode: 5 })).toEqual([]);
+  expect(followingEpisode(pair, [pair, episode(5), episode(6)])?.id).toEqual(6);
+  expect(followingEpisode(pair, episodes, new Set(['/stream/6']))).toBeUndefined();
+  expect(episodeInput(pair, episodes, new Set(), true)).toMatchObject({ episode: 5, candidate: { id: 6 } });
+  await preferences({ library: true });
+  expect(await prepareEpisode(4, () => admin, false, new AbortController().signal)).toMatchObject({ ready: { id: 6 } });
+  expect(quickTorrent).not.toHaveBeenCalled();
+});
+
+it('distinguishes ranges, gaps and manually corrected episode numbers', () => {
+  const pair = { ...episode(4), file_path: '/TV/Example.S01E04E06.mkv' };
+  expect(followingEpisode(pair, [pair, episode(6)])).toBeUndefined();
+  const range = { ...episode(4), file_path: '/TV/Example.S01E04-E06.mkv' };
+  expect(followingEpisode(range, [range, episode(7)])?.id).toEqual(7);
+  const corrected = { ...range, episode_number: 5 };
+  expect(followingEpisode(corrected, [corrected, episode(6)])?.id).toEqual(6);
 });
 
 it('never jumps over missing, special or blocked episodes', () => {

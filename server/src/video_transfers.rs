@@ -397,8 +397,11 @@ pub fn acquire(
                 .into_iter()
                 .flat_map(|t| catalog::list(&t["files"]))
                 .filter(|f| {
-                    !tv || (f["season"] == ep["season_number"]
-                        && f["episode"] == ep["episode_number"])
+                    !tv || (crate::episodes::Slot {
+                        season: id(&ep["season_number"]),
+                        episode: id(&ep["episode_number"]),
+                    })
+                    .covered_by(f)
                 });
             let preferred_copy = matching
                 .clone()

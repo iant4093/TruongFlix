@@ -2377,6 +2377,48 @@ test(
   }
 );
 
+async function followedSeries(t, numbers, files, available) {
+  const options = {
+    tmdbKey: 'test',
+    fetcher: async (url) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/tv/41')) return Response.json({
+        id: 41, name: 'Orion', status: 'Ended', genres: [], number_of_seasons: 1,
+        seasons: [{ season_number: 1, episode_count: numbers.at(-1), name: 'One' }],
+      });
+      if (path.endsWith('/season/1')) return Response.json({ episodes: numbers.map(n => ({
+        id: 100 + n, episode_number: n, season_number: 1, runtime: 1,
+        name: 'Day ' + n, air_date: '2024-04-01',
+      })) });
+      return Response.json({});
+    },
+  };
+  const server = await libraryServer(t, async (media, dir) => {
+    const folder = join(media, 'Orion');
+    await mkdir(folder);
+    await writeFile(join(folder, 'tvshow.nfo'), '<tvshow><uniqueid type="tmdb">41</uniqueid></tvshow>');
+    for (const code of files) await writeFile(join(folder, 'Orion ' + code + '.mp4'), code);
+    options.source = join(dir, 'Archive');
+    await mkdir(options.source);
+    for (const n of available) {
+      const src = join(options.source, 'tv', '41', '1', String(n));
+      await mkdir(src, { recursive: true });
+      await copyFile(new URL('../.github/scripts/fixtures/client.mp4', import.meta.url), join(src, '1080p.mp4'));
+    }
+  }, options);
+  const me = (await server.login()).as(1);
+  const change = { kind: 'tv', id: 41, action: 'follow', download: true, quality: '1080p', backfill: true };
+  await me.post('catalog/following', { change });
+  const rule = async () => (await me.get('catalog/following')).rules[0];
+  return { server, me, rule };
+}
+
+test('Following recognizes every episode in a combined file without importing a duplicate', async (t) => {
+  const { me, rule } = await followedSeries(t, [4, 5], ['S01E04E05'], [5]);
+  await until(rule, r => r.status === 'In Library');
+  assert.equal((await me.get('title', { item: 'tv:41' })).episodes.length, 1);
+});
+
 test('Autoplay respects gaps, specials, combined episodes and disappearing local copies', async (t) => {
   const server = await libraryServer(t, async (media) => {
     for (const code of ['S00E01', 'S01E01', 'S01E03', 'S01E04E05', 'S01E06', 'S02E01'])

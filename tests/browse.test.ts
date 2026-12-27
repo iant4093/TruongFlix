@@ -374,6 +374,19 @@ it('stops before confirmation if the destination lacks space', async () => {
   expect(initiateTorrent).not.toHaveBeenCalled();
 });
 
+it('skips both owned episodes in a season pack when the file contains two', async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => command === 'check_paths' ? [true] as never : original(command, args));
+  useLibraryStore.setState({ series: [{ id: 8, tmdb_id: item.id }] as never, episodes: [
+    { series_id: 8, season_number: 1, episode_number: 1, file_path: '/TV/Example.S01E01E02.mkv' },
+  ] as never });
+  await quickTorrent({ item: { ...item, kind: 'tv', title: 'Example Show' },
+    target: { ...target, title: 'Example Show', kind: 'season', season: 1, expected: [1, 2], complete: true },
+    mode: 'download', sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+  expect(inspectTorrentFilesLive).not.toHaveBeenCalled();
+  expect(initiateTorrent).not.toHaveBeenCalled();
+});
+
 it('checks the entire season but confirms only missing files in an out-of-order pack', async () => {
   sourceRows = [{ ...row, title: 'Example.Show.S01.1080p.WEB' }];
   const original = vi.mocked(invoke).getMockImplementation()!;

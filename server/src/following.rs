@@ -178,8 +178,7 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
         .filter(|slot| {
             !owned.iter().any(|f| {
                 f["expires"].is_null()
-                    && (slot["season"] == 0
-                        || (f["season"] == slot["season"] && f["episode"] == slot["episode"]))
+                    && (slot["season"] == 0 || episodes::Slot::of(slot).covered_by(f))
             })
         })
         .collect();

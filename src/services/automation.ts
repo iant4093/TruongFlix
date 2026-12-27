@@ -1,3 +1,4 @@
+import { coveredEpisodes, coversEpisode } from '../lib/episodeNumbers';
 import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../store/useLibraryStore';
 import { canDownload } from '../lib/downloadAccess';
@@ -233,7 +234,7 @@ export function copies(t: Title, slot: Pick<Slot, 'season' | 'episode'>): (Movie
   const series = s.series.find((i) => i.tmdb_id === t.id);
   return series
     ? (s.episodesBySeries.get(series.id) ?? []).filter(
-        (e) => e.season_number === slot.season && e.episode_number === slot.episode
+        (e) => coversEpisode(e, slot.season, slot.episode)
       )
     : [];
 }
@@ -419,6 +420,8 @@ async function retire(rule: Rule, slot: Slot, hash: string, upgrading: boolean, 
   const rows = copies(rule, slot);
   const row = rows.find((r) => saved && saved.startsWith('[' + JSON.stringify(r.file_path) + ','));
   if (!row || row === replacement || (upgrading && !replacement)) return false;
+  // A per-episode retention or upgrade decision cannot retire a shared file.
+  if ('episode_number' in row && coveredEpisodes(row).length > 1) return false;
   const path = row.file_path;
   const valid = () => {
     const a = automation();

@@ -18,6 +18,14 @@ impl Slot {
         }
     }
 
+    pub fn covered_by(self, file: &Value) -> bool {
+        self.season == id(&file["season"])
+            && (self.episode == id(&file["episode"])
+                || list(&file["combined"])
+                    .iter()
+                    .any(|n| self.episode == id(n)))
+    }
+
     pub fn after(file: &Value) -> Self {
         let mut slot = Self::of(file);
         if !slot.regular() {
@@ -150,6 +158,15 @@ pub fn desktop(input: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_files_own_named_episodes_but_do_not_skip_gaps() {
+        let file = json!({"season":1,"episode":4,"combined":[4,5,7]});
+        let owns = |season, episode| Slot { season, episode }.covered_by(&file);
+        assert!(owns(1, 4) && owns(1, 5) && owns(1, 7));
+        assert!(!owns(1, 6) && !owns(2, 5));
+        assert_eq!(Slot::after(&file).episode, 5);
+    }
 
     #[test]
     fn direct_successors_require_adjacency_and_ready_copies() {

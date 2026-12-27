@@ -567,7 +567,7 @@ pub fn next(c: &Context, f: &Value, title: &Value, check: impl Fn() -> Result<()
     let mut blocked = false;
     for file in list(&title["files"])
         .iter()
-        .filter(|file| Slot::of(file) == slot)
+        .filter(|file| slot.covered_by(file))
     {
         if file["partial"] == true || file["blocked"] == true {
             blocked = true;

@@ -1,3 +1,4 @@
+import { coveredEpisodes, coversEpisode } from '../lib/episodeNumbers';
 import { canDownload } from '../lib/downloadAccess';
 import { isAdmin } from './profilelock';
 import { invoke } from '@tauri-apps/api/core';
@@ -230,8 +231,8 @@ async function ownedFiles(item: SearchResult, target: BrowseTarget, mode: Torren
   const movies = target.kind === 'movie' ? state.movies.filter(m => m.tmdb_id === item.id && eligible(m)) : [];
   const series = target.kind !== 'movie' ? state.series.find(s => s.tmdb_id === item.id) : null;
   const episodes = series && target.kind !== 'movie' ? (state.episodesBySeries.get(series.id) ?? state.episodes.filter(e => e.series_id === series.id))
-    .filter(e => e.season_number === target.season && (target.kind === 'season' ? target.expected.includes(e.episode_number)
-      : e.episode_number === target.episode) && eligible(e)) : [];
+    .filter(e => e.season_number === target.season && (target.kind === 'season' ? coveredEpisodes(e).some(n => target.expected.includes(n))
+      : coversEpisode(e, target.season, target.episode)) && eligible(e)) : [];
   const paths = [...movies, ...episodes].map(row => row.file_path);
   const accessible = paths.length ? await abortable(invoke<boolean[]>('check_paths', { paths }).catch(() => []), signal) : [];
   abort(signal);
@@ -244,7 +245,7 @@ async function ownedFiles(item: SearchResult, target: BrowseTarget, mode: Torren
 export async function useOwnedTitle(item: SearchResult, target: BrowseTarget, mode: TorrentMode, signal: AbortSignal, anyQuality = false): Promise<boolean> {
   const { movies, episodes } = await ownedFiles(item, target, mode, signal, anyQuality);
   if (!movies.length && !episodes.length) return false;
-  if (target.kind === 'season' && (!target.complete || !target.expected.every(ep => episodes.some(e => e.episode_number === ep)))) return false;
+  if (target.kind === 'season' && (!target.complete || !target.expected.every(ep => episodes.some(e => coversEpisode(e, target.season, ep))))) return false;
   const state = useLibraryStore.getState();
   if (mode === 'download') { state.toast('This selection is already in your library.', 'info'); return true; }
   if (movies.length) {
@@ -465,7 +466,7 @@ async function startVerified(opts: QuickOptions) {
     if (seasonDownload && opts.target.kind === 'season') {
       const { episodes } = await ownedFiles(opts.item, opts.target, opts.mode, signal, true, opts.remote);
       valid();
-      for (const ep of episodes) skip.add(ep.episode_number);
+      for (const ep of episodes) for (const n of coveredEpisodes(ep)) skip.add(n);
       if (opts.target.expected.every(n => skip.has(n))) {
         if (opts.remote) throw new Error('Already available');
         useLibraryStore.getState().toast('This season is already in your library.', 'info');

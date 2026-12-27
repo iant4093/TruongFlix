@@ -1,3 +1,4 @@
+import { explicitEpisodes } from '../lib/episodeNumbers.ts';
 import { filenameParse } from '@ctrl/video-filename-parser';
 import type { RawVideoFile, TechInfo } from '../types/media';
 
@@ -47,8 +48,6 @@ const SEASON_FOLDER = /^(?:season|series|staffel|saison|temporada)[ ._-]*(\d{1,4
 const AIR_DATE = /(?:^|[ ._-])((?:19|20)\d{2})[-. ](0[1-9]|1[0-2])[-. ](0[1-9]|[12]\d|3[01])(?=$|[ ._-])/;
 /** Sonarr's and Plex's folder for season 0. */
 const SPECIALS_FOLDER = /^specials?$/i;
-/** "S01E01", "S01E01E02", "S01E01-E03", "s01.e01": read directly when the parser library gives up. */
-const SXXEYY = /\bS(\d{1,2})[ ._-]?E(\d{1,4})((?:[ ._-]?-?[ ._-]?E\d{1,4}|-\d{1,4}(?![0-9p]))*)/i;
 const NXNN = /(?:^|[^a-z0-9])(\d{1,2})x(\d{2,3})(?:[^a-z0-9]|$)/i;
 /** Anime releases: "[Group] Title - 1085 (1080p) [hash]", numbered from the first episode. */
 const ANIME_RELEASE = /^\[[^\]]+\][ ._]*(.+?)[ ._]+-[ ._]+(\d{1,4})(?:v\d)?(?=[ ._\[(]|$)/i;
@@ -216,15 +215,11 @@ function parseEpisode(file: RawVideoFile): ParsedEpisodeFile | null {
     episodes = parsed.episodeNumbers ?? [];
   }
   if (!episodes.length && explicitPattern) {
-    const sxe = stem.match(SXXEYY);
+    const sxe = explicitEpisodes(stem);
     const nx = stem.match(NXNN);
     if (sxe) {
-      season = toInt(sxe[1]);
-      const first = parseInt(sxe[2], 10);
-      const more = [...(sxe[3] ?? '').matchAll(/\d{1,4}/g)].map((m) => parseInt(m[0], 10));
-      // "E01-E03" / "E01-03" is a range; "E01E02" a list.
-      const ranged = /-/.test(sxe[3] ?? '') && more.length === 1 && more[0] > first && more[0] - first < 10;
-      episodes = ranged ? Array.from({ length: more[0] - first + 1 }, (_, i) => first + i) : [first, ...more];
+      season = sxe.season;
+      episodes = sxe.episodes;
     } else if (nx) {
       season = toInt(nx[1]);
       episodes = [parseInt(nx[2], 10)];

@@ -1,4 +1,5 @@
 import type { EpisodeRow, MovieRow } from '../types/media';
+import { lastContiguousEpisode } from './episodeNumbers';
 import { episodeChoices } from '../store/selectors';
 import { parseMediaInfo } from '../services/mediainfo';
 import type { RemoteStream, RemoteSubStyle } from '../remote/types';
@@ -82,7 +83,7 @@ export interface StreamProbe {
 /** Pass just the first later slot and its preferred copy to the shared
  * playback planner. A blocked slot must not be skipped over. */
 export function episodeInput(current: EpisodeRow, rows: EpisodeRow[], blocked: ReadonlySet<string>, guided: boolean) {
-  const season = current.season_number, episode = current.episode_number;
+  const season = current.season_number, episode = lastContiguousEpisode(current);
   const next = episodeChoices(rows, blocked).episodes.find(row =>
     row.season_number > season || (row.season_number === season && row.episode_number > episode));
   return {
