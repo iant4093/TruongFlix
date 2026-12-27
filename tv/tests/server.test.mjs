@@ -517,9 +517,18 @@ test(
       await phone.goto(origin + '/offline');
       await btn(phone, 'Play Arrival').tap();
       await phone.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
-      await phone.context().setOffline(false);
+      // The phone's Back gesture should return to this offline entry,
+      // and leaving via the player button should pop the same history step.
+      await phone.goBack();
+      await btn(phone, 'Play Arrival').waitFor();
+      assert.equal(phone.url(), origin + '/offline');
+      await btn(phone, 'Play Arrival').tap();
+      await phone.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
       await btn(phone, 'Back').tap();
       await btn(phone, 'Play Arrival').waitFor();
+      await phone.waitForFunction(() => !history.state?.tf);
+      assert.equal(phone.url(), origin + '/offline');
+      await phone.context().setOffline(false);
       await phone.close();
     }
     for (const path of [

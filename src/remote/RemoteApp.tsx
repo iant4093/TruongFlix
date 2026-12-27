@@ -126,11 +126,11 @@ export default function RemoteApp() {
   const [offlineReady, setOfflineReady] = useState(!offlineEntry);
   const [offlineProblem, setOfflineProblem] = useState('');
   // The phone's own Back button (and the swipe-back gesture) goes back one screen, as in an app,
-  // instead of leaving the browser app: each screen away from Home has a history entry to return to.
+  // instead of leaving the browser app. A direct /offline launch starts on Downloads.
   const [detail, setDetail] = useState<string>();
   const atHome = useRef(true);
   atHome.current = screen.name === 'home';
-  const away = screen.name !== 'home' || !!detail;
+  const away = offlineEntry ? screen.name === 'play' : screen.name !== 'home' || !!detail;
   const pushed = useRef(false);
   const popped = useRef(false);
   useEffect(() => {
@@ -146,7 +146,6 @@ export default function RemoteApp() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
   useEffect(() => {
-    if (offlineEntry) return;
     if (away && !pushed.current) {
       history.pushState({ tf: true }, '');
       pushed.current = true;
