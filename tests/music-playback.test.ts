@@ -11,7 +11,7 @@ function setup(stream: MusicApi['stream']) {
     if (this.src.includes('song.mp3')) played.push(this);
   });
   initMusicPlayer({ stream } as MusicApi);
-  setMusicLibrary({ albums: [], artists: [], playlists: [], tracks: [{ id: 1, duration: 60 } as MusicTrack] });
+  setMusicLibrary({ albums: [], artists: [], playlists: [], tracks: [{ id: 1, duration: 60, plays: 0 } as MusicTrack] });
   return played;
 }
 
@@ -45,4 +45,30 @@ it('does not restart a song if its stream fails after switching to video', async
   pause();
   played[0].dispatchEvent(new Event('error'));
   expect(stream).toHaveBeenCalledTimes(1);
+});
+
+it('counts each replay of the final song and reports only the time in that play', async () => {
+  const elements = setup(async () => song);
+  const played = vi.fn(async () => {});
+  const listened = vi.fn(async () => {});
+  useMusicPlayer.setState(state => ({ api: { ...state.api!, played, listened } }));
+  playTracks([1]);
+  await vi.waitFor(() => expect(elements).toHaveLength(1));
+  const audio = elements[0];
+  const playThrough = (seconds: number) => {
+    for (let t = 1; t <= seconds; t++) {
+      audio.currentTime = t;
+      audio.dispatchEvent(new Event('timeupdate'));
+    }
+    audio.dispatchEvent(new Event('ended'));
+  };
+  playThrough(60);
+  expect(useMusicPlayer.getState()).toMatchObject({ time: 0, playing: false });
+  resume();
+  playThrough(60);
+  resume();
+  playThrough(3);
+  stopMusic();
+  expect(played.mock.calls).toEqual([[1], [1]]);
+  expect(listened.mock.calls).toEqual([[1, 60], [1, 60]]);
 });

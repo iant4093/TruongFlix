@@ -79,7 +79,6 @@ let active = 0;
 let loadSeq = 0;
 let options = { mediaSession: false, visualizer: false };
 let listened = 0;
-let counted = false;
 /** The song whose play was counted, until its listened time is reported. */
 let countedTrack: number | null = null;
 let lastTick = 0;
@@ -209,9 +208,8 @@ function wire(slot: Slot) {
 
 function maybeCount() {
   const { track, api } = get();
-  if (counted || !track || !api) return;
+  if (countedTrack != null || !track || !api) return;
   if (listened >= Math.min(30, Math.max(5, track.duration * 0.5))) {
-    counted = true;
     countedTrack = track.id;
     const now = Date.now();
     void api.played(track.id).catch(() => {});
@@ -224,6 +222,8 @@ function reportListened() {
   const api = get().api;
   if (countedTrack != null && api && listened > 0) void api.listened(countedTrack, listened).catch(() => {});
   countedTrack = null;
+  listened = 0;
+  lastTick = 0;
 }
 
 async function urlFor(track: MusicTrack): Promise<string> {
@@ -267,8 +267,6 @@ async function load(item: Q.QueueItem | null, autoplay: boolean, startAt = 0) {
   const track = item ? get().byId.get(item.id) ?? null : null;
   const prev = activeSlot();
   reportListened();
-  listened = 0;
-  counted = false;
   lastTick = startAt;
   retried = false;
   stalledAt = null;
@@ -320,22 +318,14 @@ function onEnded() {
   if (pausedByRequest) return;
   const { queue } = get();
   const n = Q.next(queue, true);
-  if (!n) {
-    // End of the queue: back to the start of the last song, paused.
+  if (!n || n.index === queue.index) {
+    // Manual replay of the last track and Repeat both reuse the element,
+    // but each starts a fresh listening session.
     reportListened();
     const el = activeSlot().el;
     el.currentTime = 0;
-    set({ playing: false, time: 0 });
-    return;
-  }
-  if (n.index === queue.index) {
-    const el = activeSlot().el;
-    el.currentTime = 0;
-    reportListened();
-    listened = 0;
-    counted = false;
-    lastTick = 0;
-    void el.play();
+    if (n) void el.play();
+    else set({ playing: false, time: 0 });
     return;
   }
   set({ queue: n });
