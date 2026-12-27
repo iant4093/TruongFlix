@@ -89,6 +89,24 @@ describe('music library tables', () => {
     expect(index.get('/m/A/01 Intro.mp3')).toMatchObject({ id: t.Intro.id, mtime: 2 });
   });
 
+  it('restores repeated tracks in place exactly once and leaves a full playlist editable', async () => {
+    const { Intro, Song } = await seed();
+    const repeats = await mdb.createPlaylist(1, 'Repeats', [Intro.id, Song.id, Intro.id]);
+    const full = await mdb.createPlaylist(1, 'Crowded', [Intro.id, Intro.id]);
+    const snap = await mdb.musicTrashSnapshot([Intro.id]);
+    await mdb.removeMusicPaths(['/m/A/01 Intro.mp3']);
+    await mdb.setPlaylistTracks(1, full.id, Array(mdb.PLAYLIST_TRACKS_MAX - 1).fill(Song.id));
+    await mdb.restoreMusicSnapshot(snap);
+    await mdb.restoreMusicSnapshot(snap);
+    const lib = await mdb.loadMusic(1);
+    const restored = lib.tracks.find(t => t.title === 'Intro')!;
+    const entries = (id: number) => lib.playlists.find(p => p.id === id)!.trackIds;
+    expect(entries(repeats.id)).toEqual([restored.id, Song.id, restored.id]);
+    expect(entries(full.id)).toHaveLength(mdb.PLAYLIST_TRACKS_MAX);
+    expect(entries(full.id).at(-1)).toBe(restored.id);
+    await expect(mdb.setPlaylistTracks(1, full.id, [Song.id], 10, entries(full.id))).resolves.toEqual([Song.id]);
+  });
+
   it('keeps featured artists and compilations on one album', async () => {
     await mdb.upsertMusicFiles([
       file('/m/Calvin/Motion/01.mp3', { title: 'One', artist: 'Calvin Harris', album: 'Motion' }),

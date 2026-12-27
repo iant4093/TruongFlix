@@ -437,15 +437,31 @@ async function applySongState(db: Database, track: { id: number; album_id: numbe
   for (const fav of state.favourites ?? []) {
     await db.execute('INSERT OR IGNORE INTO music_favourites (profile_id, track_id, added_at) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM profiles WHERE id = $1)', [fav.profile_id, track.id, fav.added_at]);
   }
+  const slots = new Map<number, number[]>();
   for (const { playlist_id, position } of state.playlists ?? []) {
-    await onePlaylistAtATime(playlist_id, async () => {
-      if (!(await db.select<{ id: number }[]>('SELECT id FROM music_playlists WHERE id = $1', [playlist_id])).length) return; // deleted meanwhile
-      // Already back (an import made the playlist again with it).
-      if ((await db.select<{ n: number }[]>('SELECT 1 AS n FROM music_playlist_tracks WHERE playlist_id = $1 AND track_id = $2', [playlist_id, track.id])).length) return;
-      // Back in its place, unless another song took it meanwhile: then at the end.
-      const taken = (await db.select<{ n: number }[]>('SELECT 1 AS n FROM music_playlist_tracks WHERE playlist_id = $1 AND position = $2', [playlist_id, position])).length > 0;
-      const [last] = await db.select<{ max: number | null }[]>('SELECT MAX(position) AS max FROM music_playlist_tracks WHERE playlist_id = $1', [playlist_id]);
-      await db.execute('INSERT INTO music_playlist_tracks (playlist_id, position, track_id) VALUES ($1, $2, $3)', [playlist_id, taken ? (last?.max ?? -1) + 1 : position, track.id]);
+    const positions = slots.get(playlist_id) ?? [];
+    positions.push(position);
+    slots.set(playlist_id, positions);
+  }
+  for (const [playlist, positions] of slots) {
+    await onePlaylistAtATime(playlist, async () => {
+      // Match occurrences, not just song IDs. Replaying an interrupted
+      // restoration must not add another copy of an intentional repeat.
+      const rows = await db.select<{ position: number; track_id: number }[]>(
+        'SELECT position, track_id FROM music_playlist_tracks WHERE playlist_id = $1 ORDER BY position', [playlist]);
+      const existing = rows.filter(row => row.track_id === track.id).length;
+      const count = Math.min(positions.length - existing, PLAYLIST_TRACKS_MAX - rows.length);
+      if (count <= 0) return;
+      const occupied = new Set(rows.map(row => row.position));
+      const free = positions.filter(pos => !occupied.has(pos)).sort((a, b) => a - b).slice(0, count);
+      // New items in the saved slots are kept. Append any remaining repeats.
+      let next = Math.max(rows.at(-1)?.position ?? -1, free.at(-1) ?? -1) + 1;
+      while (free.length < count) free.push(next++);
+      await db.execute(
+        `INSERT OR IGNORE INTO music_playlist_tracks (playlist_id, position, track_id)
+         SELECT $1, slot.value, $2 FROM json_each($3) slot WHERE EXISTS (SELECT 1 FROM music_playlists WHERE id = $1)
+         LIMIT MAX(0, $4 - (SELECT COUNT(*) FROM music_playlist_tracks WHERE playlist_id = $1))`,
+        [playlist, track.id, JSON.stringify(free), PLAYLIST_TRACKS_MAX]);
     });
   }
   for (const pin of state.albumPins ?? []) {
