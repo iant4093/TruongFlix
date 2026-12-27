@@ -11,6 +11,7 @@ import {
   arrowLeavesElement,
   configureSpatialNav,
   ensureVisible,
+  focusedSecondary,
   initialTarget,
   isActivatable,
   isNavigable,
@@ -121,7 +122,13 @@ const MY_LIST = /my list|save to browse|saved in browse/i;
 /** X: add/remove the focused title from My List (or the screen's secondary action). */
 function secondaryAction() {
   const active = document.activeElement as HTMLElement | null;
-  const card = active?.closest<HTMLElement>('[data-item-key]');
+  const scope = scopeRoot();
+  const button = focusedSecondary(scope);
+  if (button) {
+    if (button.getAttribute('aria-disabled') !== 'true') button.click();
+    return;
+  }
+  const card = active && scope.contains(active) ? active.closest<HTMLElement>('[data-item-key]') : null;
   const s = useLibraryStore.getState();
   if (card) {
     const item = s.items.find((i) => i.key === card.dataset.itemKey);
@@ -131,8 +138,7 @@ function secondaryAction() {
     }
   }
   const hover = document.querySelector<HTMLElement>('[data-hover-card]');
-  const scope = scopeRoot();
-  const pools = [hover, scope].filter((el): el is HTMLElement => !!el);
+  const pools = [hover && scope.contains(hover) ? hover : null, scope].filter((el): el is HTMLElement => !!el);
   for (const pool of pools) {
     const button = pool.querySelector<HTMLElement>('[data-tv-secondary]')
       ?? navigableIn(pool).find((el) => MY_LIST.test(el.getAttribute('aria-label') ?? el.textContent ?? ''));

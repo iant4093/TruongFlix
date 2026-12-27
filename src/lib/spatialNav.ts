@@ -142,6 +142,15 @@ export function scopeRoot(): HTMLElement {
   return hooks.scope() ?? document.body;
 }
 
+/** X / Square belongs to the focused card, even inside a title dialog. */
+export function focusedSecondary(root: HTMLElement) {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+  if (active.matches('[data-tv-secondary]')) return active;
+  const card = active.closest<HTMLElement>('[data-context-title], [data-nav-tile], [data-nav-hero]');
+  return card && root.contains(card) ? card.querySelector<HTMLElement>('[data-tv-secondary]') : null;
+}
+
 export function isNavigable(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   // A collapsed disclosure can retain its children's old boxes after closing.

@@ -1,4 +1,4 @@
-import { ensureVisible, initialTarget, isActivatable, navigableIn, scopeRoot, stepHorizontalInput } from '../lib/spatialNav';
+import { ensureVisible, focusedSecondary, initialTarget, isActivatable, navigableIn, scopeRoot, stepHorizontalInput } from '../lib/spatialNav';
 import * as music from '../music/player';
 import { directions, type TvAction } from './tvInput';
 
@@ -93,8 +93,8 @@ export function runTvAction(action: TvAction) {
     case 'secondary': {
       if (root.matches('[data-tv-player]')) send('a', document.body);
       else {
-        const local = root === document.body ? active?.closest('[data-nav-hero], [data-nav-tile]') : root;
-        local?.querySelector<HTMLButtonElement>('[data-tv-secondary]')?.click();
+        const button = focusedSecondary(root) ?? (root === document.body ? null : root.querySelector<HTMLElement>('[data-tv-secondary]'));
+        if (button && button.getAttribute('aria-disabled') !== 'true') button.click();
       }
       return;
     }

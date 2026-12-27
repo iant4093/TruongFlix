@@ -6,6 +6,8 @@ import TitleSearch from '../src/components/browse/TitleSearch';
 import { attachTrailerMedia } from '../src/services/trailerMedia';
 import ActorModal from '../src/components/modals/ActorModal';
 import CatalogTitle from '../src/components/browse/CatalogTitle';
+import TvNavigation from '../src/components/common/TvNavigation';
+import * as gamepad from '../src/lib/gamepad';
 import DetailModal from '../src/components/modals/DetailModal';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import * as tmdb from '../src/services/tmdb';
@@ -43,6 +45,26 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const librarySeries = { ...item, id: 40, tmdbId: item.id, key: 'tv-40', cast: [], genres: [], versions: [],
   imdbSeasons: {}, matched: true, tmdbSeasons: 2, tech: {} } as unknown as MediaItem;
+
+it('controller X acts on a related title and never toggles the open movie instead', async () => {
+  const current = { ...librarySeries, genres: ['Drama'], myList: true };
+  const related = { ...current, id: 41, key: 'movie-41', kind: 'movie' as const, title: 'Related', myList: false };
+  const toggleMyList = vi.fn();
+  useLibraryStore.setState({ items: [current, related], detailKey: current.key, toggleMyList });
+  const loop = vi.spyOn(gamepad, 'startGamepadLoop').mockReturnValue(() => {});
+  try {
+    await act(async () => { render(<><TvNavigation /><DetailModal /></>); });
+    const pad = loop.mock.calls.at(-1)![0];
+    for (const name of ['Save Related to My List', 'View Related']) {
+      screen.getByRole('button', { name }).focus();
+      act(() => pad.onAction('secondary'));
+      expect(toggleMyList).toHaveBeenCalledExactlyOnceWith(related);
+      toggleMyList.mockClear();
+    }
+  } finally {
+    loop.mockRestore();
+  }
+});
 
 it('changes Continue Watching when switching Home from Movies to TV with mixed progress', async () => {
   const stamp = '2026-01-01T00:00:00Z';

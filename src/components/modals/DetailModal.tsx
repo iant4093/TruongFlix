@@ -290,7 +290,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
               {epHint && <span className="text-base font-medium text-black/60">{epHint}</span>}
             </button>
             <button
-              onClick={() => toggleMyList(item)}
+              data-tv-secondary="" onClick={() => toggleMyList(item)}
               aria-label={item.myList ? 'Remove from My List' : 'Add to My List'} title={item.myList ? 'Remove from My List' : 'Add to My List'}
               className="nf-circle-btn h-11 w-11"
             >
@@ -990,7 +990,7 @@ function MoreLikeThis({ item }: { item: MediaItem }) {
                   </div>
                 </div>
                 <button
-                  type="button"
+                  type="button" data-tv-secondary=""
                   aria-label={`Save ${s.title} to My List`}
                   aria-pressed={s.myList}
                   onClick={() => void toggleMyList(s)}

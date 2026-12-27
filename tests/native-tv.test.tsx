@@ -56,6 +56,24 @@ it.each([false, true])('closes search from a result without leaving the profile 
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Search' }));
 });
 
+it('routes X to the focused secondary action inside a dialog, even when the action is busy', () => {
+  const main = vi.fn(), related = vi.fn();
+  dispose = installArrowNavigation();
+  render(<div role="dialog">
+    <button data-tv-secondary="" onClick={main}>Main</button>
+    <div data-nav-tile=""><button>Open</button><button data-tv-secondary="" onClick={related}>Save</button></div>
+  </div>);
+  const send = () => fireEvent(window, new CustomEvent('tf-tv-input', { cancelable: true, detail: { action: 'secondary', controller: true } }));
+  const save = screen.getByText('Save');
+  save.focus();
+  send();
+  expect(related).toHaveBeenCalledOnce();
+  save.setAttribute('aria-disabled', 'true');
+  send();
+  expect(related).toHaveBeenCalledOnce();
+  expect(main).not.toHaveBeenCalled();
+});
+
 it('passes a controller click once, pops one screen, and hands Back to the native host at sign-in', () => {
   const pressed = vi.fn(), leave = vi.fn();
   function Home() {
