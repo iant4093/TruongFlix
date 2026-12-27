@@ -656,6 +656,7 @@ pub(crate) fn folder_identity(path: &Path) -> Option<(u64, u128)> {
 pub struct FileIdentity {
     identity: Option<String>,
     fingerprint: Option<String>,
+    recording: Option<String>,
     size: u64,
     mtime: u64,
 }
@@ -684,9 +685,10 @@ fn observe_file(path: &Path) -> Option<FileIdentity> {
         .filter(|(_, (_, file))| *file != 0)
         .map(|(birth, (volume, file))| format!("{volume:x}-{file:x}-{:x}", birth.as_nanos()));
     let fingerprint = fingerprint(&mut file, size).ok();
+    let recording = truongflix_server::index::recording_sample(&mut file, path, size);
     let checked = file.metadata().ok()?;
     (size == checked.len() && checked.modified().ok() == Some(modified))
-        .then_some(FileIdentity { identity, fingerprint, size, mtime })
+        .then_some(FileIdentity { identity, fingerprint, recording, size, mtime })
 }
 
 /// Observes a file's local identity and a bounded content fingerprint for recovery after deletion.

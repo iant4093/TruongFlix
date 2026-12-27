@@ -81,7 +81,7 @@ pub(super) fn transfer(
         |r| r.get::<_, bool>(0),
     )?;
     let visibility = if hidden { "hidden" } else { "0 AS hidden" };
-    let offset = if Store::has_excluded_seconds(&src.db, "watch_log")? {
+    let offset = if Store::has_column(&src.db, "watch_log", "excluded_seconds")? {
         "excluded_seconds"
     } else {
         "0 AS excluded_seconds"

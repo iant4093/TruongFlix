@@ -16,7 +16,7 @@ impl Store {
           PRAGMA busy_timeout=5000;
           PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
-          CREATE TABLE IF NOT EXISTS media_identity(id INTEGER PRIMARY KEY, stamp TEXT, sample TEXT, physical TEXT, series TEXT, title_key TEXT);
+          CREATE TABLE IF NOT EXISTS media_identity(id INTEGER PRIMARY KEY, stamp TEXT, sample TEXT, physical TEXT, series TEXT, title_key TEXT, recording TEXT);
           CREATE TABLE IF NOT EXISTS media_editions(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, path TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS progress(profile INTEGER,id INTEGER,seconds REAL,duration REAL,stamp INTEGER,PRIMARY KEY(profile,id));
           CREATE TABLE IF NOT EXISTS preferences(profile INTEGER PRIMARY KEY,value TEXT);
@@ -32,7 +32,10 @@ impl Store {
         // Hidden time still counts toward the daily limit. A later viewing
         // should only contribute the seconds watched after the last hide.
         store.transaction(|db| {
-            if !Self::has_excluded_seconds(db, "history")? {
+            if !Self::has_column(db, "media_identity", "recording")? {
+                db.execute_batch("ALTER TABLE media_identity ADD COLUMN recording TEXT;")?;
+            }
+            if !Self::has_column(db, "history", "excluded_seconds")? {
                 db.execute_batch(
                     "ALTER TABLE history ADD COLUMN excluded_seconds REAL NOT NULL DEFAULT 0;
                     UPDATE history SET excluded_seconds=seconds WHERE hidden=1;",
@@ -44,10 +47,10 @@ impl Store {
         Ok(store)
     }
 
-    pub(crate) fn has_excluded_seconds(db: &Connection, table: &str) -> Result<bool> {
+    pub(crate) fn has_column(db: &Connection, table: &str, column: &str) -> Result<bool> {
         Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='excluded_seconds')",
-            [table],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+            [table, column],
             |r| r.get(0),
         )?)
     }

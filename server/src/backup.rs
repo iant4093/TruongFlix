@@ -201,11 +201,15 @@ fn copy_tables(input: &Connection, target: &Store) -> Result<()> {
                 .column_names()
                 .collect::<Vec<_>>()
                 .join(",");
-            let source = if table == "history" && !Store::has_excluded_seconds(input, table)? {
+            let source = if table == "history"
+                && !Store::has_column(input, table, "excluded_seconds")?
+            {
                 columns.replace(
                     "excluded_seconds",
                     "CASE WHEN hidden=1 THEN seconds ELSE 0 END",
                 )
+            } else if table == "media_identity" && !Store::has_column(input, table, "recording")? {
+                columns.replace("recording", "NULL")
             } else {
                 columns.clone()
             };
@@ -408,6 +412,7 @@ mod tests {
         old.conn().execute_batch(
             "
             ALTER TABLE history DROP COLUMN excluded_seconds;
+            ALTER TABLE media_identity DROP COLUMN recording;
             INSERT INTO history VALUES(1,1,'2026-12-01',1800,'{}',1),(1,2,'2026-12-01',70,'{}',0);",
         )?;
         let restored = Store::open(&root.path().join("restored.sqlite"))?;

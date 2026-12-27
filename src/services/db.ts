@@ -388,7 +388,7 @@ ADDED_COLUMNS.profiles = [
   ['pin', "TEXT NOT NULL DEFAULT ''"],
 ];
 ADDED_COLUMNS.profile_state = [['watch_changed_at', 'DATETIME']];
-ADDED_COLUMNS.local_file_identity = [['fingerprint', 'TEXT']];
+ADDED_COLUMNS.local_file_identity = [['fingerprint', 'TEXT'], ['recording', 'TEXT']];
 ADDED_COLUMNS.trash = [['pending', 'INTEGER NOT NULL DEFAULT 0']];
 ADDED_COLUMNS.missing_media = [['restore_path', 'TEXT'], ['restore_size', 'INTEGER'], ['restore_mtime', 'INTEGER'], ['fingerprint', 'TEXT']];
 
@@ -1083,7 +1083,7 @@ export interface IndexedFile {
 }
 
 type ScannedFile = { file_path: string; mtime: number; file_size: number };
-type FileIdentity = { identity: string | null; fingerprint: string | null; size: number; mtime: number };
+type FileIdentity = { identity: string | null; fingerprint: string | null; recording?: string | null; size: number; mtime: number };
 
 export async function probeFileIdentities(files: ScannedFile[]) {
   const result = new Map<string, FileIdentity>();
@@ -1116,9 +1116,10 @@ function backfillFingerprints(files: ScannedFile[]) {
           if (batch.length === 32) break;
         }
         const observations = await probeFileIdentities(batch);
-        for (const [path, { fingerprint, mtime, size }] of observations) {
-          await exec('UPDATE local_file_identity SET fingerprint = $2 WHERE path = $1 AND mtime = $3 AND size = $4 AND fingerprint IS NULL',
-            [path, fingerprint ?? '', mtime, size]);
+        for (const [path, { fingerprint, recording, mtime, size }] of observations) {
+          if (!fingerprint) continue;
+          await exec('UPDATE local_file_identity SET fingerprint = $2, recording = $5 WHERE path = $1 AND mtime = $3 AND size = $4 AND (fingerprint IS NULL OR (fingerprint = $2 AND recording IS NULL))',
+            [path, fingerprint, mtime, size, recording ?? '']);
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
@@ -1138,7 +1139,7 @@ export async function observeFileIdentities(
   recheck?: ReadonlySet<string>,
 ) {
   const before = new Map((await select<({ path: string } & FileIdentity)[]>(
-    'SELECT path, mtime, size, identity, fingerprint FROM local_file_identity',
+    'SELECT path, mtime, size, identity, fingerprint, recording FROM local_file_identity',
   )).map((row) => [row.path, row]));
   const current = new Map<string, FileIdentity>();
   const changed: ScannedFile[] = [];
@@ -1147,7 +1148,7 @@ export async function observeFileIdentities(
     const saved = before.get(file.file_path);
     if (!recheck?.has(file.file_path) && saved?.mtime === file.mtime && saved.size === file.file_size) {
       current.set(file.file_path, saved);
-      if (saved.fingerprint == null) backfill.push(file);
+      if (saved.fingerprint == null || (recheck && saved.recording == null)) backfill.push(file);
     } else {
       changed.push(file);
     }
@@ -1158,6 +1159,8 @@ export async function observeFileIdentities(
     current.set(path, file);
     const old = before.get(path);
     if (!old?.fingerprint || !keepReplaced.has(path) || file.fingerprint === old.fingerprint) continue;
+    // Artwork, genre and other tag changes rewrite the file, but not the audio.
+    if (file.recording && file.recording === old.recording) continue;
     // Older scans fingerprinted preallocated files while the download was still filling them.
     const completed = completedDownloads?.get(path);
     if (file.fingerprint && completed != null && old.mtime < file.mtime && file.mtime <= completed && old.identity === file.identity) continue;
@@ -1175,12 +1178,12 @@ export async function recordFileIdentities(observations: ReadonlyMap<string, Fil
   for (const batch of chunks([...observations], 90)) {
     const params: unknown[] = [];
     const tuples = batch.map(([path, file]) => {
-      const tuple = `(${placeholders(5, params.length + 1)})`;
-      params.push(path, file.mtime, file.size, file.identity, file.fingerprint ?? '');
+      const tuple = `(${placeholders(6, params.length + 1)})`;
+      params.push(path, file.mtime, file.size, file.identity, file.fingerprint ?? '', file.recording ?? '');
       return tuple;
     });
-    await exec(`INSERT INTO local_file_identity (path, mtime, size, identity, fingerprint) VALUES ${tuples.join(', ')}
-      ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, identity = excluded.identity, fingerprint = excluded.fingerprint`, params);
+    await exec(`INSERT INTO local_file_identity (path, mtime, size, identity, fingerprint, recording) VALUES ${tuples.join(', ')}
+      ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size, identity = excluded.identity, fingerprint = excluded.fingerprint, recording = excluded.recording`, params);
   }
 }
 

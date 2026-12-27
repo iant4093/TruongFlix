@@ -47,6 +47,7 @@ const disk = {
   songs: new Map<string, MusicFile>(),
   videos: new Map<string, { file_path: string; filename: string; parent_folder_name: string; grandparent_folder_name: string; file_size: number; mtime: number }>(),
   fingerprints: new Map<string, string>(),
+  recordings: new Map<string, string>(),
   unreadable: new Set<string>(),
 };
 
@@ -80,6 +81,7 @@ function fakeRust() {
           const file = track ?? video;
           return file ? {
             identity: path,
+            recording: track && !disk.unreadable.has(path) ? (disk.recordings.get(path) ?? track.title) : null,
             fingerprint: disk.unreadable.has(path) ? null : disk.fingerprints.get(path) ?? `${track?.title ?? video?.filename}|${file.file_size}`,
             size: file.file_size,
             mtime: file.mtime,
@@ -98,6 +100,7 @@ beforeEach(async () => {
   disk.songs.clear();
   disk.videos.clear();
   disk.fingerprints.clear();
+  disk.recordings.clear();
   disk.unreadable.clear();
   fakeRust();
 });
@@ -261,6 +264,29 @@ describe('music', () => {
     expect(track?.favourite).toBe(true);
     expect(restored.playlists.find((p) => p.id === pl.id)?.trackIds[1]).toBe(track?.id);
     expect(await conn.select('SELECT file_path FROM music_missing')).toEqual([]);
+  });
+
+  it('preserves a retagged recording across profiles but separates a replacement with identical tags', async () => {
+    const { music, mdb, pl } = await setup();
+    const path = paths[1];
+    const id = pl.trackIds[1];
+    await mdb.recordPlay(1, id, 1000);
+    await mdb.setFavourite(2, id, true);
+    const original = disk.songs.get(path)!;
+    disk.fingerprints.set(path, 'new art and genre');
+    disk.songs.set(path, { ...original, mtime: 2, file_size: original.file_size + 1000, genre: 'Folk' });
+    await music.runMusicScan({ quiet: true });
+    const lib = await mdb.loadMusic(1);
+    expect(lib.tracks.find(t => t.id === id)).toMatchObject({ genre: 'Folk', favourite: true, plays: 1 });
+    expect(lib.playlists.find(p => p.id === pl.id)?.trackIds).toEqual(pl.trackIds);
+    expect((await mdb.loadMusic(2)).tracks.find(t => t.id === id)?.favourite).toBe(true);
+    disk.fingerprints.set(path, 'different file, same tags');
+    disk.recordings.set(path, 'different recording');
+    await music.runMusicScan({ quiet: true, changedPaths: [path] });
+    const replacement = (await mdb.loadMusic(1)).tracks.find(t => t.title === 'Song 2')!;
+    expect(replacement.id).not.toBe(id);
+    expect(replacement).toMatchObject({ favourite: false, plays: 0 });
+    expect((await mdb.loadMusic(2)).tracks.find(t => t.id === replacement.id)?.favourite).toBe(false);
   });
 
   it.each(['mtime', 'size', 'watcher', 'force'])('separates in-place song replacements on a %s change and recovers the original', async (mode) => {

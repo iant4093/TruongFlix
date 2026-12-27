@@ -25,6 +25,10 @@ pub fn windows_file_identity(file: &std::fs::File) -> Option<(u64, u128)> {
 }
 
 pub fn content_sample(file: &mut std::fs::File, size: u64) -> std::io::Result<String> {
+    sample_range(file, 0, size)
+}
+
+pub(super) fn sample_range(file: &mut File, start: u64, size: u64) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
 
@@ -32,6 +36,7 @@ pub fn content_sample(file: &mut std::fs::File, size: u64) -> std::io::Result<St
     let mut hash = Sha256::new();
     hash.update(size.to_le_bytes());
     if size <= 3 * WINDOW {
+        file.seek(SeekFrom::Start(start))?;
         let mut bytes = vec![0; size as usize];
         file.read_exact(&mut bytes)?;
         hash.update(bytes);
@@ -39,7 +44,7 @@ pub fn content_sample(file: &mut std::fs::File, size: u64) -> std::io::Result<St
         // Keep scans affordable on NAS shares and large libraries.
         let mut bytes = [0; WINDOW as usize];
         for offset in [0, (size - WINDOW) / 2, size - WINDOW] {
-            file.seek(SeekFrom::Start(offset))?;
+            file.seek(SeekFrom::Start(start + offset))?;
             file.read_exact(&mut bytes)?;
             hash.update(bytes);
         }
@@ -51,6 +56,7 @@ pub fn content_sample(file: &mut std::fs::File, size: u64) -> std::io::Result<St
 struct Identity {
     stamp: String,
     sample: String,
+    recording: Option<String>,
     physical: Option<String>,
     series: Option<String>,
     title_key: Option<String>,
@@ -121,23 +127,28 @@ fn observe(f: &Value, saved: Option<&Identity>) -> Option<Identity> {
     // Only reuse a sample if this handle still identifies the same file.
     // On shares without file numbers we must sample the bytes again.
     let prefix = format!("{}:", text(&f["type"]));
-    let sample = if let Some(old) = saved.filter(|old| {
+    let track = f["type"] == "track";
+    let (sample, recording) = if let Some(old) = saved.filter(|old| {
         physical.is_some()
             && old.physical == physical
             && old.stamp == stamp
             && old.sample.starts_with(&prefix)
+            && (!track || old.recording.is_some())
     }) {
-        old.sample.clone()
+        (old.sample.clone(), old.recording.clone())
     } else {
         let hash = content_sample(&mut file, meta.len()).ok()?;
+        let recording =
+            track.then(|| super::recording_sample(&mut file, path, meta.len()).unwrap_or_default());
         if fingerprint(&file.metadata().ok()?) != stamp {
             return None;
         }
-        format!("{prefix}{hash}")
+        (format!("{prefix}{hash}"), recording)
     };
     Some(Identity {
         stamp: stamp.to_owned(),
         sample,
+        recording,
         physical,
         series,
         title_key,
@@ -146,7 +157,7 @@ fn observe(f: &Value, saved: Option<&Identity>) -> Option<Identity> {
 
 fn previous(db: &Connection) -> Result<Vec<Prior>> {
     let mut read = db.prepare(
-        "SELECT f.id,f.path,i.stamp,i.sample,i.physical,i.series,i.title_key,e.stamp,e.path
+        "SELECT f.id,f.path,i.stamp,i.sample,i.physical,i.series,i.title_key,e.stamp,e.path,i.recording
         FROM files f LEFT JOIN media_identity i ON f.id=i.id
         LEFT JOIN media_editions e ON f.id=e.id
         WHERE substr(f.path,1,1)!='/' OR f.path LIKE '/retired/%'",
@@ -163,6 +174,7 @@ fn previous(db: &Connection) -> Result<Vec<Prior>> {
             Some(stamp) => Some(Identity {
                 stamp,
                 sample: row.get(3)?,
+                recording: row.get(9)?,
                 physical: row.get(4)?,
                 series: row.get(5)?,
                 title_key: row.get(6)?,
@@ -283,7 +295,12 @@ pub(super) fn assign(
             if let Some(after) = &result {
                 occupied.insert(j);
                 // v3/v4 libraries gain their first sample without renumbering.
-                if before.is_none_or(|v| v.sample == after.sample) {
+                if before.is_none_or(|v| {
+                    v.sample == after.sample
+                        || v.recording.as_ref().is_some_and(|recording| {
+                            !recording.is_empty() && after.recording.as_ref() == Some(recording)
+                        })
+                }) {
                     matched[i] = Some(j);
                     used.insert(j);
                 }
@@ -443,7 +460,7 @@ fn publish(
         move_to.execute(params![path, old[j].id])?;
     }
     move_series(db, old, current, matched)?;
-    let mut save = db.prepare_cached("INSERT OR REPLACE INTO media_identity(id,stamp,sample,physical,series,title_key) VALUES(?,?,?,?,?,?)")?;
+    let mut save = db.prepare_cached("INSERT OR REPLACE INTO media_identity(id,stamp,sample,physical,series,title_key,recording) VALUES(?,?,?,?,?,?,?)")?;
     let mut info =
         db.prepare_cached("SELECT value FROM media_info WHERE id=? AND fingerprint=?")?;
     for (i, f) in pending.iter_mut().enumerate() {
@@ -462,7 +479,8 @@ fn publish(
                 identity.sample,
                 identity.physical,
                 identity.series,
-                identity.title_key
+                identity.title_key,
+                identity.recording
             ])?;
         }
         f["id"] = json!(id);
@@ -513,6 +531,9 @@ mod tests {
             }
             let stamp = fingerprint(&file.metadata()?);
             let mut f = json!({"full":file,"relative":relative,"fingerprint":stamp,"type":"movie"});
+            if name.ends_with(".mp3") {
+                f["type"] = json!("track");
+            }
             if name.ends_with("S01E01.mp4") {
                 f["type"] = json!("episode");
                 f["title"] = json!("Orbit");
@@ -560,6 +581,30 @@ mod tests {
         let renamed = scan(&h, &[("new.mp4", b""), ("b.mp4", b"444")])?;
         assert_eq!(renamed[0]["id"], before[0]["id"]);
         assert_ne!(renamed[1]["id"], before[0]["id"]);
+        h.close();
+        Ok(())
+    }
+
+    #[test]
+    fn recording_survives_tag_edits_but_does_not_pass_history_to_a_replacement() -> Result<()> {
+        let (_dir, h) = host()?;
+        let name = "album/song.mp3";
+        let mut original = vec![42; 96_000];
+        original.extend_from_slice(b"TAG");
+        original.extend_from_slice(&[0; 125]);
+        let first = scan(&h, &[(name, &original)])?;
+        *original.last_mut().unwrap() = 4;
+        let mut updated = b"ID3\x04\0\0\0\0\0\x03art".to_vec();
+        updated.extend_from_slice(&original);
+        fs::write(h.root.join(name), &updated)?;
+        let edited = scan(&h, &[(name, b"")])?;
+        assert_eq!(edited[0]["id"], first[0]["id"]);
+        updated[48_000] ^= 1;
+        fs::write(h.root.join(name), &updated)?;
+        h.db.conn()
+            .execute("UPDATE media_identity SET stamp='old'", [])?;
+        let replaced = scan(&h, &[(name, b"")])?;
+        assert_ne!(replaced[0]["id"], first[0]["id"]);
         h.close();
         Ok(())
     }

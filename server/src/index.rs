@@ -22,6 +22,8 @@ macro_rules! re {
     }};
 }
 mod identity;
+mod recording;
+pub use recording::recording_sample;
 #[cfg(unix)]
 mod mounts;
 pub use identity::content_sample;

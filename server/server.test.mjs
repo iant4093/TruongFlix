@@ -1899,6 +1899,39 @@ test(
   }
 );
 
+test('Changing embedded music tags preserves the recording and playlist across restarts', { skip: !ffmpegAvailable }, async t => {
+  const formats = ['flac', 'wav', 'mp3', 'm4a', 'ogg', 'opus'];
+  const write = (media, genre, tone = 440) => {
+    for (const ext of formats) {
+      const opus = ext === 'opus';
+      const ogg = ext === 'ogg';
+      const options = opus || ogg ? ['-ac', '2', '-strict', '-2', '-c:a', opus ? 'opus' : 'vorbis'] : [];
+      fixture('-f', 'lavfi', '-i', 'sine=frequency=' + tone + ':duration=3', ...options,
+        '-metadata', 'title=Tone ' + ext, '-metadata', 'genre=' + genre, join(media, 'Tone ' + ext + '.' + ext));
+    }
+  };
+  const server = await libraryServer(t, async media => write(media, 'Demo'));
+  const me = (await server.login()).as(1);
+  const tracks = (await me.get('music/library')).tracks;
+  assert.equal(tracks.length, formats.length);
+  const ids = tracks.map(t => t.id);
+  await me.post('music/playlists/create', { name: 'Test', trackIds: ids });
+  await server.close();
+  write(server.media, 'Other collection');
+  await server.restart();
+  const updated = await (await server.login()).as(1).get('music/library');
+  assert.equal(updated.tracks.length, tracks.length);
+  for (const track of updated.tracks) assert.ok(ids.includes(track.id), track.title);
+  assert.ok(updated.tracks.some(track => track.genre === 'Other collection'));
+  assert.deepEqual(updated.playlists[0].trackIds, ids);
+  await server.close();
+  write(server.media, 'Other collection', 550);
+  await server.restart();
+  const replaced = await (await server.login()).as(1).get('music/library');
+  assert.equal(replaced.tracks.length, tracks.length);
+  for (const track of replaced.tracks) assert.ok(!ids.includes(track.id), track.title);
+});
+
 test('Editing or appending to a playlist preserves every copy on an unavailable drive', async (t) => {
   const server = await libraryServer(t, async media => {
     for (const name of ['Apple', 'Banana', 'Cherry']) await writeFile(join(media, name + '.flac'), name);
