@@ -371,6 +371,73 @@ fn relinks_windows_roots_without_matching_sibling_directories() {
     assert_eq!(remap_path("C:\\Library\\TV\\..\\File.mkv", &mappings), None);
 }
 
+async fn two_video_roots(dir: &Path, second: &str, name: &str, movie: &str) -> SqliteConnection {
+    let mut db = fixture(dir).await;
+    sqlx::raw_sql("
+        CREATE TABLE video_libraries(root TEXT PRIMARY KEY, name TEXT NOT NULL);
+        INSERT INTO video_libraries VALUES ('/old/Movies', 'Family');
+    ").execute(&mut db).await.unwrap();
+    sqlx::query("INSERT INTO video_libraries VALUES (?, ?)").bind(second).bind(name).execute(&mut db).await.unwrap();
+    sqlx::query("UPDATE settings SET value = ? WHERE key = 'media_directories'")
+        .bind(serde_json::json!(["/old/Movies", second]).to_string()).execute(&mut db).await.unwrap();
+    sqlx::query("INSERT INTO movies VALUES (43, ?)").bind(movie).execute(&mut db).await.unwrap();
+    db
+}
+
+#[tokio::test]
+async fn relinking_combines_same_named_libraries_even_when_one_root_stays_put() {
+    for keep_second in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let target = path.join("Combined");
+        fs::create_dir(&target).unwrap();
+        let destination = target.to_string_lossy().into_owned();
+        let second = if keep_second { destination.as_str() } else { "/old/More" };
+        let other = if keep_second {
+            target.join("Other.mkv").to_string_lossy().into_owned()
+        } else {
+            "/old/More/Other.mkv".into()
+        };
+        two_video_roots(path, second, "Family", &other).await.close().await.unwrap();
+        let backup = path.join("Saved.truongflix-backup");
+        snapshot(&path.join(DB), &backup, &no_extras()).await.unwrap();
+        let mut mappings = vec![FolderMapping { from: "/old/Movies".into(), to: destination.clone() }];
+        if !keep_second {
+            mappings.push(FolderMapping { from: second.into(), to: destination.clone() });
+        }
+        stage(path, &backup, mappings).await.unwrap();
+        apply_restore(path, &path.join(PENDING), &[], None, None).await.unwrap();
+        let mut restored = connect(&path.join(DB), true, false).await.unwrap();
+        let names: Vec<(String, String)> = sqlx::query_as("SELECT root,name FROM video_libraries")
+            .fetch_all(&mut restored).await.unwrap();
+        assert_eq!(names, [(destination.clone(), "Family".to_owned())]);
+        assert_eq!(settings_of(&mut restored).await["media_directories"], serde_json::json!([destination]).to_string());
+        let files: Vec<String> = sqlx::query_scalar("SELECT file_path FROM movies ORDER BY id")
+            .fetch_all(&mut restored).await.unwrap();
+        assert_eq!(files, [
+            target.join("Favorites").join("Film.mkv").to_string_lossy().into_owned(),
+            target.join("Other.mkv").to_string_lossy().into_owned(),
+        ]);
+    }
+}
+
+#[tokio::test]
+async fn relinking_rolls_back_conflicting_library_names_or_media_paths() {
+    for (name, movie) in [("Classics", "/old/More/Other.mkv"), ("Family", "/old/More/Favorites/Film.mkv")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = two_video_roots(dir.path(), "/old/More", name, movie).await;
+        let movies = dump(&mut db, "movies").await;
+        let names = dump(&mut db, "video_libraries").await;
+        let mappings = ["/old/Movies", "/old/More"].map(|from| FolderMapping {
+            from: from.into(), to: dir.path().to_string_lossy().into_owned(),
+        });
+        let error = remap_folders(&mut db, &mappings).await.unwrap_err();
+        assert!(error.to_string().contains("UNIQUE constraint failed"), "{error}");
+        assert_eq!(dump(&mut db, "movies").await, movies);
+        assert_eq!(dump(&mut db, "video_libraries").await, names);
+    }
+}
+
 #[tokio::test]
 async fn relinks_paths_in_durable_music_playlist_imports() {
     let dir = tempfile::tempdir().unwrap();

@@ -801,6 +801,21 @@ async fn remap_folders(
             sqlx::query(sqlx::AssertSqlSafe(update.as_str())).bind(format!("truongflix-relink:{nonce}:{id}")).bind(id).execute(&mut *tx).await?;
         }
         for (id, next) in changes {
+            // Multiple folders may share a library name. Once the moving roots are
+            // staged, the destination is either unchanged or already relinked.
+            // Collapse only an identical mapping. Different names still conflict.
+            if *table == "video_libraries" {
+                let merged = sqlx::query(
+                    "DELETE FROM video_libraries WHERE rowid = ? AND name = (SELECT name FROM video_libraries WHERE root = ?)",
+                )
+                .bind(id)
+                .bind(&next)
+                .execute(&mut *tx)
+                .await?;
+                if merged.rows_affected() != 0 {
+                    continue;
+                }
+            }
             sqlx::query(sqlx::AssertSqlSafe(update.as_str())).bind(next).bind(id).execute(&mut *tx).await?;
         }
     }
@@ -840,9 +855,11 @@ async fn remap_folders(
         let raw: String = row.get(1);
         let next = if s.folders.contains(&key) {
             serde_json::from_str::<Vec<String>>(&raw).ok().map(|folders| {
+                let mut seen = HashSet::new();
                 let folders: Vec<_> = folders
                     .into_iter()
                     .map(|folder| remap_path(&folder, mappings).unwrap_or(folder))
+                    .filter(|folder| key != "media_directories" || seen.insert(folder.clone()))
                     .collect();
                 serde_json::to_string(&folders).expect("strings serialize")
             })
@@ -1125,7 +1142,7 @@ async fn stage_with_context(dir: &Path, path: &Path, mut mappings: Vec<FolderMap
     mappings.sort_by_key(|mapping| std::cmp::Reverse(mapping.from.len()));
     if !mappings.is_empty() {
         remap_folders(&mut db, &mappings).await.map_err(|_| {
-            "Could not relink the backup to those folders. Check for overlapping paths."
+            "Could not relink the backup. Choose separate folders for different library names or files with the same relative path."
         })?;
     }
     sqlx::query("CREATE TABLE IF NOT EXISTS backup_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
