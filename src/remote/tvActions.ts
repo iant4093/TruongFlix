@@ -1,4 +1,4 @@
-import { ensureVisible, focusedSecondary, initialTarget, isActivatable, navigableIn, scopeRoot, stepHorizontalInput } from '../lib/spatialNav';
+import { ensureVisible, focusedSecondary, initialTarget, isActivatable, cycleSection, scopeRoot, stepHorizontalInput } from '../lib/spatialNav';
 import * as music from '../music/player';
 import { directions, type TvAction } from './tvInput';
 
@@ -15,17 +15,11 @@ function send(key: string, target: Element = document.activeElement ?? document.
   return free;
 }
 
-function moveTab(root: HTMLElement, step: number) {
+function moveTab(root: HTMLElement, step: 1 | -1) {
   const group = document.activeElement?.closest<HTMLElement>('[data-library-tabs], [data-media-tabs], [data-nav-tabs]')
     ?? root.querySelector<HTMLElement>('[data-nav-tabs]');
   if (!group || !root.contains(group)) return;
-  const tabs = navigableIn(group);
-  const current = tabs.findIndex(el => el.matches('[aria-current="page"],[aria-selected="true"],[aria-pressed="true"]'));
-  const next = tabs[(current + step + tabs.length) % tabs.length];
-  if (!next) return;
-  next.focus({ preventScroll: true });
-  ensureVisible(next);
-  next.click();
+  cycleSection(group, step);
 }
 
 function media(action: TvAction, root: HTMLElement) {

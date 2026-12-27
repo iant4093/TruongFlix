@@ -181,6 +181,19 @@ export function navigableIn(root: ParentNode): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(isNavigable);
 }
 
+/** Shoulder buttons cycle sections. Inputs such as Settings search remain
+ * accessible with the D-pad without becoming a stop between categories. */
+export function cycleSection(group: HTMLElement, step: 1 | -1) {
+  const tabs = navigableIn(group).filter(el => el.matches('button, a[href], [role="tab"]'));
+  if (!tabs.length) return;
+  const current = tabs.findIndex(el => el.matches('[aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"]'));
+  const index = current < 0 ? (step > 0 ? 0 : tabs.length - 1) : (current + step + tabs.length) % tabs.length;
+  const next = tabs[index];
+  next.focus({ preventScroll: true });
+  ensureVisible(next);
+  next.click();
+}
+
 function inViewport(el: Element) {
   const r = el.getBoundingClientRect();
   return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;

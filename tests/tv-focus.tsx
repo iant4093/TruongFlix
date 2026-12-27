@@ -1,3 +1,4 @@
+import { mockIPC, clearMocks } from '@tauri-apps/api/mocks';
 import SettingsDialog from '../src/components/settings/SettingsDialog';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import LibraryBrowser from '../src/components/library/Browser';
@@ -334,6 +335,16 @@ try {
   });
   flushSync(() => root.render(<><TvNavigation /><SettingsDialog /></>));
   const search = document.querySelector<HTMLInputElement>('[aria-label="Search settings"]')!;
+  // Wrapping to About mounts its native version and engine queries.
+  mockIPC(command => command === 'plugin:app|version' ? '4.0.0' : null);
+  const categories = search.closest('nav')!.querySelectorAll('button');
+  flushSync(() => categories[0].click());
+  search.focus();
+  flushSync(() => runTvAction('prevTab'));
+  if (document.activeElement !== categories[categories.length-1]) throw Error('Previous category reached Settings search');
+  flushSync(() => runTvAction('nextTab'));
+  if (document.activeElement !== categories[0]) throw Error('Next category did not wrap to the first settings page');
+  clearMocks();
   search.focus();
   flushSync(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'install tv');

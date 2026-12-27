@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ControllerKeyboard from '../src/components/common/ControllerKeyboard';
 import Dialog from '../src/components/common/Dialog';
-import { sendKey } from '../src/components/common/TvNavigation';
+import * as gamepad from '../src/lib/gamepad';
+import TvNavigation, { sendKey } from '../src/components/common/TvNavigation';
 import Field from '../src/components/library/Field';
 import ProfileForm from '../src/components/profiles/ProfileForm';
 import { useTvMode } from '../src/lib/tvMode';
@@ -27,6 +28,35 @@ function accept(control: HTMLElement) {
 function press(...names: string[]) {
   for (const name of names) accept(screen.getByRole('button', { name }));
 }
+
+it.each(['desktop', 'web'])('wraps category shoulders past Settings search on %s', async platform => {
+  const loop = vi.spyOn(gamepad, 'startGamepadLoop').mockReturnValue(() => {});
+  const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(16, 40, 80, 30));
+  function Categories() {
+    const [current, set] = useState('Movies');
+    return <Dialog title="Settings" onClose={vi.fn()}>
+      <nav data-nav-tabs="">
+        <input type="search" aria-label="Search settings" />
+        {['Movies', 'Music', 'About'].map(label =>
+          <button key={label} aria-current={label === current ? 'page' : undefined} onClick={() => set(label)}>{label}</button>)}
+      </nav>
+    </Dialog>;
+  }
+  try {
+    await act(async () => { render(<><TvNavigation /><Categories /></>); });
+    const pad = loop.mock.calls.at(-1)![0];
+    screen.getByLabelText('Search settings').focus();
+    for (const [action, label] of [['prevTab', 'About'], ['nextTab', 'Movies'], ['nextTab', 'Music']] as const) {
+      act(() => { if (platform === 'desktop') pad.onAction(action); else runTvAction(action); });
+      const button = screen.getByRole('button', {name: label});
+      expect(document.activeElement).toBe(button);
+      expect(button.getAttribute('aria-current')).toBe('page');
+    }
+  } finally {
+    loop.mockRestore();
+    box.mockRestore();
+  }
+});
 
 function Search() {
   const [query, setQuery] = useState('Ca');

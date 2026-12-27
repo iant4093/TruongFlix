@@ -10,6 +10,7 @@ import { startGamepadLoop, type PadAction } from '../../lib/gamepad';
 import {
   arrowLeavesElement,
   configureSpatialNav,
+  cycleSection,
   ensureVisible,
   focusedSecondary,
   initialTarget,
@@ -108,13 +109,7 @@ function goBack() {
 function cycleTabs(step: 1 | -1) {
   const scope = topDialogRoot();
   const container = scope ? scope.querySelector<HTMLElement>('[data-nav-tabs]') : document.activeElement?.closest<HTMLElement>('[data-library-tabs], [data-media-tabs]') ?? document.querySelector<HTMLElement>('header [data-nav-tabs]');
-  if (!container) return;
-  const items = navigableIn(container);
-  if (!items.length) return;
-  const current = items.findIndex((el) => el.matches('[aria-current="page"], [aria-current="true"], [aria-selected="true"], [aria-pressed="true"]'));
-  const next = items[(current + step + items.length) % items.length];
-  next.click();
-  next.focus({ preventScroll: true });
+  if (container) cycleSection(container, step);
 }
 
 const MY_LIST = /my list|save to browse|saved in browse/i;
