@@ -1,5 +1,5 @@
 import { isAdmin } from './profilelock';
-import { rootsAffected } from './libraryRoots';
+import { checkLibraryPaths, rootsAffected } from './libraryRoots';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import { useLibraryStore } from '../store/useLibraryStore';
@@ -340,7 +340,7 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     if (!dirs.length && !index.size) return await cleanMusicArt();
     const rematch = !!index.size && readMatchVersion() < MATCH_VERSION;
     if (rematch) affected = dirs;
-    const reachable = affected.length ? await invoke<boolean[]>('check_paths', { paths: affected }) : [];
+    const reachable = affected.length ? await checkLibraryPaths(affected, settings.network_shares) : [];
     const roots = affected.filter((_, i) => reachable[i]);
     const offline = dirs.filter((dir) => !roots.includes(dir));
     // Which folder each music folder is, to tell deleted songs from a swapped or unmounted disk.
@@ -431,6 +431,6 @@ export async function songFileGone(trackId: number): Promise<boolean> {
   const row = await mdb.musicTrackFile(trackId);
   if (!row) return true;
   const root = (useLibraryStore.getState().settings.music_directories ?? []).find((d) => isUnder(row.file_path, d));
-  const [file, folder] = await invoke<boolean[]>('check_paths', { paths: root ? [row.file_path, root] : [row.file_path] });
+  const [file, folder] = await checkLibraryPaths(root ? [row.file_path, root] : [row.file_path], useLibraryStore.getState().settings.network_shares);
   return !file && (root ? !!folder : true);
 }

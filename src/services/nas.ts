@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { ShareInfo } from '../types/media';
-import { rootFor } from './libraryRoots';
+import { IS_LINUX } from '../lib/platform';
+import { checkLibraryPaths, rootFor } from './libraryRoots';
 import { errorMessage } from '../lib/errors';
 
 const configuredFolders = () => {
@@ -25,18 +26,18 @@ function mountShare(share: ShareInfo, wake: boolean): Promise<string> {
  * they're connected, so they can be reconnected — and the NAS woken — when they're not.
  */
 export async function refreshShares() {
-  const { settings, updateSettings } = useLibraryStore.getState();
   const dirs = configuredFolders();
   const online = await invoke<boolean[]>('check_paths', { paths: dirs }).catch(() => dirs.map(() => false));
   const found = await invoke<(ShareInfo | null)[]>('share_info', { paths: dirs.filter((_, i) => online[i]) }).catch(() => []);
+  const { settings, updateSettings } = useLibraryStore.getState();
   const next: Record<string, ShareInfo> = {};
   const reachable = dirs.filter((_, i) => online[i]);
-  for (const dir of dirs) {
+  for (const dir of configuredFolders()) {
     const old = settings.network_shares[dir];
     const idx = reachable.indexOf(dir);
     const now = idx >= 0 ? found[idx] : undefined;
-    if (now) next[dir] = { ...now, mac: now.mac ?? old?.mac ?? null };
-    else if (idx < 0 && old) next[dir] = old; // offline: keep what we knew
+    if (now) next[dir] = { ...now, mac: (old?.host === now.host ? old.mac : null) ?? now.mac ?? null };
+    else if (old && (IS_LINUX || idx < 0 || now === undefined)) next[dir] = old;
   }
   if (JSON.stringify(next) !== JSON.stringify(settings.network_shares)) await updateSettings({ network_shares: next });
 }
@@ -46,7 +47,7 @@ export async function reconnectOfflineShares({ rewatch: shouldRewatch = true } =
   const { settings } = useLibraryStore.getState();
   const dirs = configuredFolders().filter((d) => settings.network_shares[d]);
   if (!dirs.length) return [];
-  const online = await invoke<boolean[]>('check_paths', { paths: dirs }).catch(() => dirs.map(() => true));
+  const online = await checkLibraryPaths(dirs, settings.network_shares).catch(() => dirs.map(() => true));
   const disconnected = dirs.filter((_, i) => !online[i]);
   const reconnected = await Promise.allSettled(disconnected.map((dir) => mountShare(settings.network_shares[dir], false)));
   const back = disconnected.filter((dir, index) => reconnected[index].status === 'fulfilled' && configuredFolders().includes(dir));
@@ -87,7 +88,7 @@ export async function ensureReachable(filePath: string, quiet = false): Promise<
   const { settings } = useLibraryStore.getState();
   const root = rootFor(filePath, configuredFolders().filter((path) => settings.network_shares[path]));
   if (!root || !settings.network_shares[root]) return true;
-  const [online] = await invoke<boolean[]>('check_paths', { paths: [root] }).catch(() => [true]);
+  const [online] = await checkLibraryPaths([root], settings.network_shares).catch(() => [true]);
   if (online) return true;
   return connectShare(root, { wake: true, quiet });
 }

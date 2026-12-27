@@ -1,4 +1,4 @@
-import { rootsAffected } from './libraryRoots';
+import { checkLibraryPaths, rootsAffected } from './libraryRoots';
 import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { EpisodeRow, MediaItem, MovieRow, RawVideoFile, TechInfo } from '../types/media';
@@ -280,7 +280,7 @@ export async function runScan(opts: ScanOptions = {}) {
   try {
     const removedRoots = !opts.changedPaths ? await db.pendingRemovedMediaFolders() : [];
     if (!opts.changedPaths) await reconnectOfflineShares(); // NAS folders that dropped off (without waking a sleeping NAS)
-    const reachable = await invoke<boolean[]>('check_paths', { paths: dirs });
+    const reachable = await checkLibraryPaths(dirs, settings.network_shares);
     const roots = dirs.filter((_, i) => reachable[i]);
     const offline = dirs.filter((_, i) => !reachable[i]);
 

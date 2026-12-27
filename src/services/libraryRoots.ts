@@ -1,6 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
 import type Database from '@tauri-apps/plugin-sql';
 import { getDb } from './db';
+import { IS_LINUX } from '../lib/platform';
+import type { ShareInfo } from '../types/media';
+
+/** A Linux mount point can be an ordinary, empty local directory when the NAS
+ * is offline. Only treat a saved network folder as online on its own share. */
+export async function checkLibraryPaths(paths: string[], shares: Record<string, ShareInfo>) {
+  const online = await invoke<boolean[]>('check_paths', { paths });
+  if (!IS_LINUX) return online;
+  const known = paths.filter((path, i) => shares[path] && online[i]);
+  if (!known.length) return online;
+  const found = await invoke<(ShareInfo | null)[]>('share_info', { paths: known, detectMac: false }).catch(() => []);
+  const mounts = new Map(known.map((path, i) => [path, found[i]]));
+  return paths.map((path, i) => online[i] && (!shares[path] || (
+    mounts.get(path)?.mount_point === shares[path].mount_point && mounts.get(path)?.url === shares[path].url
+  )));
+}
 
 /**
  * Telling "the files in a library folder were deleted" from "the folder isn't the one it was".

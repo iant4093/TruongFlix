@@ -1,7 +1,7 @@
 import Tasks from './Tasks';
 import {Libraries} from './ServerTools';
 import { useCallback, useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { checkLibraryPaths } from '../../services/libraryRoots';
 import { useShallow } from 'zustand/react/shallow';
 import { DatabaseZap, FilePen, HeartPulse, RefreshCw, Trash2 } from 'lucide-react';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -144,9 +144,9 @@ function NetworkShares() {
   const list = [...new Map(dirs.filter((d) => shares[d]).map((d) => [shares[d].url, d])).values()];
 
   const check = useCallback(async () => {
-    const res = await invoke<boolean[]>('check_paths', { paths: list }).catch(() => list.map(() => false));
+    const res = await checkLibraryPaths(list, shares).catch(() => list.map(() => false));
     setOnline(Object.fromEntries(list.map((d, i) => [d, res[i]])));
-  }, [list.join('|')]);
+  }, [list.join('|'), shares]);
   useEffect(() => {
     void refreshShares().then(check);
   }, [check]);

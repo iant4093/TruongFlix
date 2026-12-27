@@ -96,13 +96,15 @@ fn send_magic_packet(mac: [u8; 6]) -> std::io::Result<()> {
 
 /// Which media folders are on network shares (None = local disk or currently unreachable).
 #[tauri::command]
-pub async fn share_info(paths: Vec<String>) -> Vec<Option<ShareInfo>> {
+pub async fn share_info(paths: Vec<String>, detect_mac: Option<bool>) -> Vec<Option<ShareInfo>> {
     tauri::async_runtime::spawn_blocking(move || {
         paths
             .iter()
             .map(|p| {
                 let mut info = platform::share_for(Path::new(p))?;
-                info.mac = mac_of(&info.host, service_port(&info.kind));
+                if detect_mac.unwrap_or(true) {
+                    info.mac = mac_of(&info.host, service_port(&info.kind));
+                }
                 Some(info)
             })
             .collect()
