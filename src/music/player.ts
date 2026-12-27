@@ -308,8 +308,11 @@ async function load(item: Q.QueueItem | null, autoplay: boolean, startAt = 0) {
   slot.key = item.key;
   slot.trackId = track.id;
   slot.url = url;
+  // The store belongs to this load after the sequence guard. A seek may
+  // have superseded startAt while the server was finding the file.
+  const position = get().time;
   slot.el.src = url;
-  if (startAt) slot.el.currentTime = startAt;
+  if (position || slot.el.currentTime) slot.el.currentTime = position;
   if (autoplay) await slot.el.play().catch((e) => current() && set({ playing: false, loading: false, error: e?.name === 'NotAllowedError' ? null : 'This song couldn’t be played' }));
   else set({ loading: false });
 }
@@ -343,14 +346,18 @@ function onError() {
   if (!retried) {
     // The server may have restarted on another port: ask for a fresh URL once.
     retried = true;
-    const at = el.currentTime || get().time;
+    const key = activeSlot().key;
+    activeSlot().key = null;
+    set({ time: el.currentTime || get().time, loading: true });
     void urlFor(track)
       .then((url) => {
         if (!stillCurrent()) return;
         const slot = activeSlot();
+        slot.key = key;
         slot.url = url;
+        const position = get().time;
         slot.el.src = url;
-        slot.el.currentTime = at;
+        slot.el.currentTime = position;
         return slot.el.play();
       })
       .catch(() => { if (stillCurrent()) onError(); });

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MusicApi } from '../src/music/api';
 import type { MusicStream, MusicTrack } from '../src/music/types';
-import { initMusicPlayer, pause, playTracks, resume, setMusicLibrary, stopMusic, useMusicPlayer } from '../src/music/player';
+import { initMusicPlayer, pause, playTracks, resume, seek, setMusicLibrary, stopMusic, useMusicPlayer } from '../src/music/player';
 
 function setup(stream: MusicApi['stream']) {
   const played: HTMLMediaElement[] = [];
@@ -71,4 +71,38 @@ it('counts each replay of the final song and reports only the time in that play'
   stopMusic();
   expect(played.mock.calls).toEqual([[1], [1]]);
   expect(listened.mock.calls).toEqual([[1, 60], [1, 60]]);
+});
+
+it.each([false, true])('keeps the newest seek while awaiting a song URL (retry %s)', async retry => {
+  let finish!: (value: MusicStream) => void;
+  const pending = new Promise<MusicStream>(resolve => { finish = resolve; });
+  const stream = vi.fn(() => pending);
+  if (retry) stream.mockResolvedValueOnce(song);
+  const elements = setup(stream);
+  playTracks([1]);
+  if (retry) {
+    await vi.waitFor(() => expect(elements).toHaveLength(1));
+    elements[0].currentTime = 8;
+    elements[0].dispatchEvent(new Event('error'));
+  }
+  seek(30);
+  seek(18);
+  finish(song);
+  await vi.waitFor(() => expect(elements).toHaveLength(retry ? 2 : 1));
+  expect(elements[0].currentTime).toBe(18);
+  expect(useMusicPlayer.getState().time).toBe(18);
+});
+
+it('drops pending seeks when another play wins the load race', async () => {
+  let finish!: (value: MusicStream) => void;
+  const pending = new Promise<MusicStream>(resolve => { finish = resolve; });
+  const elements = setup(vi.fn(async () => song).mockReturnValueOnce(pending));
+  playTracks([1]);
+  seek(40);
+  playTracks([1]);
+  await vi.waitFor(() => expect(elements).toHaveLength(1));
+  finish(song);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(elements).toHaveLength(1);
+  expect(elements[0].currentTime).toBe(0);
 });
