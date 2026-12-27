@@ -145,6 +145,16 @@ impl<'a> Owner<'a> {
         }
     }
 
+    // Check again after a slow source lookup. An already running copy can
+    // finish and publish normally, even when the next job is paused.
+    pub fn check_start(&self) -> Result<()> {
+        require(
+            self.rule.is_none() || !self.h.settings().paused,
+            409,
+            "Downloads paused",
+        )
+    }
+
     pub fn authorize(&self, kind: &str) -> Result<()> {
         self.check()?;
         let approved = self
@@ -1034,6 +1044,7 @@ pub fn start(
     for (i, file) in files.iter().enumerate() {
         job.check(h)?;
         owner.authorize(kind)?;
+        owner.check_start()?;
         records.push(prepare(h, job, file, batch.name(i), temporary)?);
     }
     job.check(h)?;

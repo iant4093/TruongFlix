@@ -339,6 +339,7 @@ pub fn acquire(
 ) -> Result {
     let h = owner.h;
     let automatic = owner.context.is_none();
+    owner.check_start()?;
     let kind = catalog::text(&d["kind"]);
     owner.authorize(kind)?;
     require(
@@ -434,6 +435,7 @@ pub fn acquire(
             });
         }
         if stream || automatic {
+            owner.check_start()?;
             return run(owner, &job, plan)?
                 .into_iter()
                 .next()

@@ -2377,11 +2377,12 @@ test(
   }
 );
 
-async function followedSeries(t, numbers, files, available) {
+async function followedSeries(t, numbers, files, available, archive) {
   const options = {
     tmdbKey: 'test',
-    fetcher: async (url) => {
-      const path = new URL(url).pathname;
+    fetcher: async (url, init) => {
+      const { hostname, pathname: path } = new URL(url);
+      if (hostname === 'archive.example') return archive(path, init);
       if (path.endsWith('/tv/41')) return Response.json({
         id: 41, name: 'Orion', status: 'Ended', genres: [], number_of_seasons: 1,
         seasons: [{ season_number: 1, episode_count: numbers.at(-1), name: 'One' }],
@@ -2398,6 +2399,11 @@ async function followedSeries(t, numbers, files, available) {
     await mkdir(folder);
     await writeFile(join(folder, 'tvshow.nfo'), '<tvshow><uniqueid type="tmdb">41</uniqueid></tvshow>');
     for (const code of files) await writeFile(join(folder, 'Orion ' + code + '.mp4'), code);
+    if (archive) {
+      options.profiles = [{ name: 'Owner', pin: '2916' }];
+      options.source = 'https://archive.example/media/';
+      return;
+    }
     options.source = join(dir, 'Archive');
     await mkdir(options.source);
     for (const n of available) {
@@ -2406,7 +2412,9 @@ async function followedSeries(t, numbers, files, available) {
       await copyFile(new URL('../.github/scripts/fixtures/client.mp4', import.meta.url), join(src, '1080p.mp4'));
     }
   }, options);
-  const me = (await server.login()).as(1);
+  const device = await server.login();
+  const key = archive && (await device.request('unlock', { profile: 1, pin: '2916' })).key;
+  const me = device.as(1, key);
   const change = { kind: 'tv', id: 41, action: 'follow', download: true, quality: '1080p', backfill: true };
   await me.post('catalog/following', { change });
   const rule = async () => (await me.get('catalog/following')).rules[0];
@@ -2439,6 +2447,41 @@ test('An unavailable pair cannot starve the remaining automatic downloads across
   assert.ok(last.nextCheck - last.check > 60_000);
   assert.deepEqual((await me.get('title', { item: 'tv:41' })).episodes.map(e => e.episode), [3, 5]);
 });
+
+for (const stage of ['HEAD', 'GET']) {
+  test('Following respects Pause during ' + stage + ' and restarts immediately on Resume', async (t) => {
+    const clip = await readFile(new URL('../.github/scripts/fixtures/client.mp4', import.meta.url));
+    const release = Promise.withResolvers();
+    const requests = [];
+    const { server, rule } = await followedSeries(t, [1, 2], [], [], async (path, init) => {
+      if (!path.endsWith('1080p.mp4')) return new Response(null, { status: 404 });
+      const number = Number(path.split('/').at(-2));
+      requests.push([number, init.method]);
+      if (number === 1 && init.method === stage) {
+        await release.promise;
+      }
+      return new Response(init.method === 'HEAD' ? null : clip, { headers: { 'Content-Length': String(clip.length) } });
+    });
+    const pause = async paused => {
+      const device = await server.login();
+      const { key } = await device.request('unlock', { profile: 1, pin: '2916', manage: true });
+      const owner = device.as(1, key);
+      const { settings } = await owner.post('admin/settings');
+      await owner.post('admin/settings', { expected: settings, settings: { ...settings, paused } });
+    };
+    try {
+      await until(() => requests, list => list.some(([, method]) => method === stage), 5000);
+      await pause(true);
+    } finally {
+      release.resolve();
+    }
+    await until(rule, r => r.status === 'Downloads paused', 5000);
+    assert.deepEqual(requests, stage === 'GET' ? [[1, 'HEAD'], [1, 'GET']] : [[1, 'HEAD']]);
+    await pause(false);
+    await until(rule, r => r.status === 'In Library', 5000);
+    assert.deepEqual(requests.filter(([, method]) => method === 'GET'), [[1, 'GET'], [2, 'GET']]);
+  });
+}
 
 test('Autoplay respects gaps, specials, combined episodes and disappearing local copies', async (t) => {
   const server = await libraryServer(t, async (media) => {

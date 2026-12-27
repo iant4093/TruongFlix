@@ -87,6 +87,9 @@ pub fn route(c: &Context) -> Result {
     match c.path.as_str() {
         "/admin/settings" => {
             let result = h.configuration.apply(&h.db, &c.input)?;
+            if c.input["expected"]["paused"] == true && c.input["settings"]["paused"] == false {
+                following::resume(h);
+            }
             if c.input["expected"]["detectIntros"] == false
                 && c.input["settings"]["detectIntros"] == true
             {

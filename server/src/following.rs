@@ -116,6 +116,18 @@ fn schedule(detail: &Value, seasons: &[Value], r: &Value) -> Vec<Value> {
     unique.into_values().collect()
 }
 
+fn paused(h: &Host, rule: &Value) -> bool {
+    if rule["mode"] != "download" || !h.settings().paused {
+        return false;
+    }
+    update(
+        h,
+        rule,
+        json!({"status":"Downloads paused","check":now(),"nextCheck":now()+6*HOUR}),
+    );
+    true
+}
+
 fn deferred(h: &Host, rule: &Value) -> bool {
     if rule["mode"] != "download" || !h.index.incomplete() {
         return false;
@@ -227,7 +239,7 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
     let end = missing.len().min(start + 2);
     for &slot in &missing[start..end] {
         owner.check()?;
-        if deferred(h, rule) {
+        if paused(h, rule) || deferred(h, rule) {
             return Ok(());
         }
         let episode = seasons
@@ -242,6 +254,9 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
         {
             skipped.push(slot);
         }
+    }
+    if paused(h, rule) {
+        return Ok(());
     }
     let more = end < missing.len();
     fields["backfillAfter"] = if more {
@@ -301,6 +316,18 @@ fn enqueue(h: &Host, r: Value) {
         .name("followed-titles".into())
         .spawn(move || drain(worker))
         .is_ok();
+}
+
+// Restart just the automatic rules. Manual requests and release notifications
+// are independent of the server's automatic-download pause.
+pub fn resume(h: &Host) {
+    for p in h.profiles().iter().filter(|p| p["maturity"] == "all") {
+        for r in rules(h, id(&p["id"])) {
+            if r["mode"] == "download" {
+                enqueue(h, r);
+            }
+        }
+    }
 }
 
 pub fn refresh(h: &Host) {
