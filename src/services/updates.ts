@@ -59,7 +59,8 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
  */
 export async function installUpdate(onProgress: (downloaded: number, total: number | null) => void) {
   if (!pending) throw new Error('No update available');
-  const version = pending.version;
+  const selected = pending;
+  const version = selected.version;
   if (pending.portableAsset) {
     return open(`https://github.com/iant4093/TruongFlix/releases/download/v${encodeURIComponent(version)}/${encodeURIComponent(pending.portableAsset)}`);
   }
@@ -67,6 +68,18 @@ export async function installUpdate(onProgress: (downloaded: number, total: numb
     ({ payload }) => onProgress(payload.downloaded, payload.total));
   try {
     await invoke('install_native_update', { version });
+  } catch (error) {
+    // The native installer rechecks the feed before downloading. If the offer
+    // expired, return to Check now without discarding a newer check's result.
+    const message = error instanceof Error ? error.message : String(error);
+    if (message === 'release_changed') {
+      if (pending === selected) {
+        pending = null;
+        listeners.forEach(fn => fn(null));
+      }
+      throw new Error('The available release changed. Check again.');
+    }
+    throw error;
   } finally {
     unlisten();
   }

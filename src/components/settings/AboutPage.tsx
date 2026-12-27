@@ -52,6 +52,7 @@ export default function AboutPage() {
   };
 
   const install = async () => {
+    setProgress({ done: 0, total: null });
     setPhase('installing');
     try {
       await installUpdate((done, total) => setProgress({ done, total }));

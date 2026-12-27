@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-shell';
 import * as platform from '../src/lib/platform';
-import { checkForUpdate } from '../src/services/updates';
+import { availableUpdate, checkForUpdate, installUpdate } from '../src/services/updates';
 import AboutPage from '../src/components/settings/AboutPage';
 
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '4.0.6' }));
@@ -45,4 +45,41 @@ it.each([
     expect(open).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith('install_native_update', { version: '4.0.7' });
   }
+});
+
+it('offers Check now again when an update is replaced and installs only the newly confirmed version', async () => {
+  let version = '4.0.7';
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === 'check_update_feed') return { version };
+    if (command === 'install_native_update' && version === '4.0.7') throw 'release_changed';
+  });
+  await checkForUpdate();
+  await act(async () => { render(<AboutPage />); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Download & Restart' })); });
+  expect(availableUpdate()).toBeNull();
+  expect(screen.queryByText(/4.0.7 is available/)).toBeNull();
+  version = '4.0.8';
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Check now' })); });
+  expect(screen.getByText(/4.0.8 is available/)).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalledWith('install_native_update', { version });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Download & Restart' })); });
+  expect(invoke).toHaveBeenCalledWith('install_native_update', { version });
+});
+
+it('keeps the offer when busy, and preserves a newer offer during an older failed install', async () => {
+  let version = '4.0.7';
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === 'check_update_feed') return { version };
+    if (command === 'install_native_update') {
+      if (version === '4.0.7') throw 'busy: Playing music';
+      await checkForUpdate();
+      throw new Error('release_changed');
+    }
+  });
+  await checkForUpdate();
+  await expect(installUpdate(vi.fn())).rejects.toMatch(/Playing music/);
+  expect(availableUpdate()?.version).toEqual(version);
+  version = '4.0.8';
+  await expect(installUpdate(vi.fn())).rejects.toThrow(/release changed/);
+  expect(availableUpdate()?.version).toEqual(version);
 });

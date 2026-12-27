@@ -201,7 +201,13 @@ async fn install(app: AppHandle, expected: String, auto: bool) -> Result<(), Str
         .await
         .map_err(|e| e.to_string())?
         .filter(|u| u.version == expected)
-        .ok_or_else(|| format!("{BUSY_ERROR_PREFIX}Release changed. Check again."))?;
+        .ok_or_else(|| {
+            if auto {
+                format!("{BUSY_ERROR_PREFIX}Release changed. Check again.")
+            } else {
+                "release_changed".to_string()
+            }
+        })?;
     // Tauri verifies the bytes against the built-in key before download returns.
     let downloaded = Arc::new(AtomicU64::new(0));
     let last_emitted = Arc::new(AtomicU64::new(0));
