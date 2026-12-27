@@ -794,6 +794,56 @@ it('reopens an event playlist when rewinding past the first encoded segment', as
   expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
 });
 
+it.each([
+  { paused: false, waiting: 'server' }, { paused: true, waiting: 'server' },
+  { paused: false, waiting: 'manifest' }, { paused: true, waiting: 'manifest' },
+])('keeps the original pause state on a second rewind while waiting for the $waiting (paused=$paused)', async ({ paused, waiting }) => {
+  const { default: Hls } = await import('hls.js');
+  vi.spyOn(Hls, 'isSupported').mockReturnValue(true);
+  const load = vi.spyOn(Hls.prototype, 'loadSource').mockImplementation(() => {});
+  vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  const starts: number[] = [];
+  let release!: () => void;
+  const firstRewind = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path !== '/play') return {};
+    const { start } = init?.body as { start: number };
+    starts.push(start);
+    if (starts.length === 2 && waiting === 'server') await firstRewind;
+    return {
+      token: 'event' + starts.length, url: '/episode.m3u8', mode: 'hls', growing: true,
+      offset: start, start, duration: 140, title: 'Orbit', quality: { res: '720', level: 'high' },
+      chapters: [], audioTracks: [], subTracks: [], qualities: [], segments: [],
+    };
+  });
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false } }}
+    target={{ type: 'episode', id: 9, label: 'Orbit', resume: 65.5 }}
+    onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  const ready = () => act(() => { load.mock.contexts.at(-1)!.trigger(Hls.Events.MANIFEST_PARSED, {
+    levels: [{}], audioTracks: [], subtitleTracks: [], firstLevel: 0, audio: true, video: true, altAudio: false,
+  }); });
+  await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+  ready();
+  play.mockClear();
+  const video = container.querySelector('video')!;
+  const state = vi.spyOn(video, 'paused', 'get').mockReturnValue(paused);
+  if (paused) fireEvent.pause(video);
+  else fireEvent.playing(video);
+  fireEvent.keyDown(document.body, { key: 'j' });
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  if (waiting === 'manifest') await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  state.mockReturnValue(true); // Removing the source temporarily pauses the element.
+  fireEvent.click(screen.getByRole('button', { name: 'Back 10 seconds' }));
+  release();
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(waiting === 'server' ? 2 : 3));
+  expect(starts).toEqual([65.5, 55.5, 45.5]);
+  ready();
+  expect(play).toHaveBeenCalledTimes(paused ? 0 : 1);
+});
+
 it('skips the intro once, leaves recaps alone and respects the end-of-episode sleep timer over autoplay', async () => {
   vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
   vi.mocked(api).mockImplementation(async path=> path==='/play'? {

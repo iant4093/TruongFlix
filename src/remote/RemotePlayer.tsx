@@ -207,6 +207,9 @@ export default function RemotePlayer({
   const mounted = useRef(true);
   const loadSeq = useRef(0);
   const loadBusy = useRef(0);
+  // While a source is detached or HLS is parsing its manifest the element
+  // reports paused even when the replacement should continue playing.
+  const preparingPaused = useRef<boolean | null>(null);
   const playPreparation = useRef<Promise<unknown>>(Promise.resolve());
   const pendingPlay = useRef<{ operation: string; controller: AbortController } | null>(null);
   const cancelPreparation = useCallback(() => {
@@ -316,6 +319,7 @@ export default function RemotePlayer({
       h.on(Hls.Events.MANIFEST_PARSED, () => {
         if (hls.current !== h) return;
         manifestReady = true;
+        preparingPaused.current = null;
         el.playbackRate = speedRef.current;
         if (paused || asleep.current) return;
         void el.play().catch(reason => {
@@ -353,6 +357,7 @@ export default function RemotePlayer({
       return;
     }
 
+    preparingPaused.current = null;
     pendingSeek.current = startAt > 0.1 ? startAt : null;
     nativeEventStart.current = isHls && canNative && source.growing ? startAt : null;
     el.src = isHls && startAt > 0.1 ? `${url}#t=${startAt}` : url;
@@ -373,6 +378,7 @@ export default function RemotePlayer({
       const seq = ++loadSeq.current;
       cancelPreparation();
       loadBusy.current = seq;
+      preparingPaused.current = offline ? null : (opts.paused ?? false);
       // The same video element survives episode and quality changes. Stop any buffered
       // playback before waiting for the replacement stream, even if preparation fails.
       detach();
@@ -448,6 +454,7 @@ export default function RemotePlayer({
         } catch (e) {
           if (pendingPlay.current?.operation === operation) cancelPreparation();
           if (mounted.current && seq === loadSeq.current) {
+            preparingPaused.current = null;
             setLoading(false);
             setError(errorMessage(e));
           }
@@ -810,7 +817,7 @@ export default function RemotePlayer({
       const end = el.seekable.length ? el.seekable.end(el.seekable.length - 1) : el.duration;
       const beforeCache = stream.remux && clamped < offset + el.currentTime && !bufferedAt(el.buffered, clamped - offset);
       if (clamped < offset || beforeCache || (stream.growing && (!Number.isFinite(end) || clamped > offset + end))) {
-        const paused = el.paused;
+        const paused = preparingPaused.current ?? el.paused;
         const prevToken = streamToken.current ?? undefined;
         streamToken.current = null;
         const choice = choiceRef.current;
