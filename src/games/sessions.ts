@@ -47,6 +47,9 @@ export interface TrackerDeps {
   profile(): number | null;
 }
 
+// The Windows process query identifies an installation, not a library entry.
+export const installKey = (path: string) => path.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+
 export const POLL_MS = 15_000;
 /** A longer gap between check-ins means TruongFlix or the computer wasn't running: not counted. */
 export const MAX_GAP_MS = 3 * 60_000;
@@ -78,16 +81,46 @@ export function createSessionTracker(deps: TrackerDeps) {
     const byId = new Map(games.map((g) => [g.id, g]));
     // Sessions to look for: every open one Rust isn't timing, and playable games not yet open.
     const before = deps.read();
-    const watch = games.filter((g) => g.installDir && !launched.has(g.id) && (before[g.id] || g.playable));
-    const since = watch.length ? await deps.runningSince(watch.map((g) => g.installDir!)).catch(() => null) : [];
+    const folders = new Map<string, WatchedGame[]>();
+    for (const game of games) {
+      if (!game.installDir) continue;
+      const key = installKey(game.installDir);
+      const group = folders.get(key);
+      if (group) group.push(game);
+      else folders.set(key, [game]);
+    }
+    // Prefer the previously recorded owner, then the oldest installed row.
+    // Never time an alias of a game that Rust is already watching.
+    const watch: { owner: WatchedGame; group: WatchedGame[] }[] = [];
+    for (const group of folders.values()) {
+      const candidates = group.filter(g => before[g.id] || g.playable);
+      const rank = (id: number) => !before[id] ? 2 : before[id].external ? 1 : 0;
+      const owner = candidates.sort((a, b) => rank(a.id) - rank(b.id) || a.id - b.id)[0];
+      if (owner && !group.some(g => launched.has(g.id))) watch.push({ owner, group });
+    }
+    const since = watch.length ? await deps.runningSince(watch.map(({ owner }) => owner.installDir!)).catch(() => null) : [];
     if (!since) return; // couldn't look: try again next time rather than end sessions
     // Read again: Play may have been pressed, or a game ended, while the folders were checked.
     const now = deps.now();
     const open = deps.read();
     const running = new Map<number, number | null>();
-    watch.forEach((g, i) => {
-      // A process from before a session Rust timed ended was part of that session.
-      if (!launched.has(g.id)) running.set(g.id, since[i] != null && since[i]! <= (lastEnd.get(g.id) ?? -Infinity) ? null : since[i]);
+    watch.forEach(({ owner, group }, i) => {
+      if (group.some(g => launched.has(g.id))) return;
+      // A launcher that lingers after Play ends belongs to the same session,
+      // even when the folder's other entry would win the next external check.
+      const ended = group.reduce((at, g) => Math.max(at, lastEnd.get(g.id) ?? -Infinity), -Infinity);
+      running.set(owner.id, since[i] != null && since[i]! <= ended ? null : since[i]);
+      for (const other of group) {
+        if (other.id === owner.id || !open[other.id]) continue;
+        // Previous versions could save duplicate check-ins for one process.
+        // Preserve distinct, non-overlapping sessions from before a restart.
+        const a = open[owner.id], b = open[other.id];
+        if (a && a.start <= b.seen && b.start <= a.seen) {
+          delete open[other.id];
+          current.delete(other.id);
+          deps.setRunning(other.id, false);
+        } else running.set(other.id, null);
+      }
     });
     const ended: [number, OpenSession][] = [];
     for (const key of Object.keys(open)) {

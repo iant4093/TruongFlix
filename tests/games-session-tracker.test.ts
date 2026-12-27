@@ -210,3 +210,43 @@ describe('closing TruongFlix mid-session', () => {
     expect(state.credits).toEqual([{ id: 1, seconds: 15 * 60, profile: null, endedAt: iso(T0 + 15 * MIN) }]);
   });
 });
+
+describe('a shared game and DLC folder', () => {
+  const dlc = { id: 3, installDir: 'd:/games/Trees/', playable: true };
+
+  it('credits one external ten-minute session even when library order changes', async () => {
+    const ctx = setup();
+    ctx.state.processes.set(trees.installDir!, T0);
+    ctx.state.processes.set(dlc.installDir, T0);
+    await ctx.tracker.poll([dlc, trees]);
+    await playFor(ctx, [trees, dlc], 10);
+    ctx.state.processes.clear();
+    await ctx.tracker.poll([dlc, trees]);
+    expect(ctx.state.credits).toEqual([{ id: 1, seconds: 600, profile: 2, endedAt: iso(T0 + 10 * MIN) }]);
+  });
+
+  it('honors the chosen launch during a poll and ignores its closing helper under another ID', async () => {
+    const ctx = setup();
+    ctx.state.processes.set(trees.installDir!, T0);
+    const pending = ctx.tracker.poll([trees, dlc]);
+    ctx.tracker.launching(dlc.id);
+    await pending;
+    await playFor(ctx, [trees, dlc], 10);
+    await ctx.tracker.ended(dlc.id, 600);
+    await ctx.tracker.poll([trees, dlc]);
+    expect(ctx.open()).toEqual({});
+    expect(ctx.state.credits.map(c => [c.id, c.seconds])).toEqual([[3, 600]]);
+  });
+
+  it('resumes the launched entry after restart, consolidating old overlapping notes', async () => {
+    const session = { start: T0, seen: T0 + 10 * MIN, profile: 3 };
+    const ctx = setup({ 1: { ...session, external: true }, 3: session });
+    ctx.state.now += 11 * MIN;
+    ctx.state.processes.set(dlc.installDir, T0);
+    await ctx.tracker.poll([trees, dlc]);
+    expect(Object.keys(ctx.open())).toEqual(['3']);
+    ctx.state.processes.clear();
+    await ctx.tracker.poll([trees, dlc]);
+    expect(ctx.state.credits.map(c => [c.id, c.seconds, c.profile])).toEqual([[3, 660, 3]]);
+  });
+});

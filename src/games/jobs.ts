@@ -7,7 +7,7 @@ import { useLibraryStore } from '../store/useLibraryStore';
 import type { TorrentAddOptions, TorrentItem, TorrentStatus } from '../types/media';
 import { buildInstallJob, buildOptions, chooseLanguage, defaultChoices, resolvePath } from './installerOptions';
 import * as lib from './library';
-import { createSessionTracker, POLL_MS, type OpenSessions, type WatchedGame } from './sessions';
+import { createSessionTracker, installKey, POLL_MS, type OpenSessions, type WatchedGame } from './sessions';
 import type { StatSession } from './stats';
 import type { GameDetail, GameSettings, InstallChoices, InstallerInfo, KnownFolders, LibraryGame } from './types';
 import { errorMessage } from '../lib/errors';
@@ -516,7 +516,9 @@ export async function cancelJob(gameId: number) {
 export async function launchGame(gameId: number) {
   const game = gameById(gameId);
   if (!game?.exePath || !game.installDir) throw new Error('Choose the game’s program file first.');
-  if (useGamesStore.getState().running[gameId]) return;
+  const { games, running } = useGamesStore.getState();
+  const folder = installKey(game.installDir);
+  if (games.some(g => running[g.id] && g.installDir && installKey(g.installDir) === folder)) return;
   tracker.launching(gameId);
   try {
     await invoke('games_launch', { gameId });
