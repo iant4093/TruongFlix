@@ -55,6 +55,7 @@ describe('games sessions migration', () => {
       'ALTER TABLE games_library ADD COLUMN installer_digest TEXT',
       'ALTER TABLE games_play_sessions ADD COLUMN profile_id INTEGER',
       'ALTER TABLE games_play_sessions ADD COLUMN game_key TEXT',
+      "ALTER TABLE games_play_sessions ADD COLUMN hidden_profiles TEXT NOT NULL DEFAULT '[]'",
     ]);
     expect(d.tables).toEqual(new Set(['games_library', 'games_play_sessions', 'games_installer_locations']));
   });

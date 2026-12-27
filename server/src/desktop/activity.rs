@@ -117,6 +117,9 @@ fn games(db: &Connection, profile: i64, local: bool) -> Result<Vec<Value>> {
     } else {
         "NULL"
     };
+    let shared = if has_column(db, "games_play_sessions", "hidden_profiles")? {
+        "AND NOT EXISTS (SELECT 1 FROM json_each(s.hidden_profiles) WHERE value=?1)"
+    } else { "" };
     let cover = if local { "s.cover" } else { "NULL" };
     let (genres, join) = if has_library {
         (
@@ -131,7 +134,7 @@ fn games(db: &Connection, profile: i64, local: bool) -> Result<Vec<Value>> {
         &format!(
             "SELECT s.slug,s.title,s.started_at AS startedAt,s.seconds,s.estimated,
         {owner} AS profileId,{cover} AS cover,{genres} AS genres FROM games_play_sessions s {join}
-        WHERE {owner}=?1 OR (?2 AND {owner} IS NULL) ORDER BY s.started_at"
+        WHERE {owner}=?1 OR (?2 AND {owner} IS NULL {shared}) ORDER BY s.started_at"
         ),
         params![profile, local],
     )?;
@@ -243,6 +246,10 @@ mod tests {
         assert_eq!(paired.len(), 1);
         assert_eq!(paired[0]["slug"], "b");
         assert!(paired[0]["cover"].is_null());
+        db.execute_batch("ALTER TABLE games_play_sessions ADD COLUMN hidden_profiles TEXT DEFAULT '[]';
+            UPDATE games_play_sessions SET hidden_profiles='[1]' WHERE profile_id IS NULL;").unwrap();
+        assert_eq!(games(&db, 1, true).unwrap().len(), 1);
+        assert_eq!(games(&db, 2, true).unwrap().len(), 2);
     }
 
     #[test]

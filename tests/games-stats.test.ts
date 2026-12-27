@@ -103,6 +103,24 @@ describe('stats across uninstalls and reinstalls', () => {
     expect((await lib.listGames())[0].playSeconds).toBe(6000);
   });
 
+  it('forgets only the selected profile and dismisses shared legacy time for that viewer alone', async () => {
+    const lib = await import('../src/games/library');
+    const game = await lib.insertGame({ slug: 'rocks', title: 'Rocks', subtitle: '', cover: null, detail: null,
+      status: 'installed', infoHash: null, installerDir: null, autoInstall: true, deleteInstaller: true, choices: null });
+    await lib.recordPlaySession(game, 400, T(3));
+    await lib.recordPlaySession(game, 600, T(5), 2);
+    await lib.recordPlaySession(game, 1200, T(7), 1);
+    await lib.addPlayTime(game.id, 2200);
+    const get = async (profile: number) => (await lib.listGames(await lib.listStatSessions(profile)))[0];
+    expect((await get(1)).playSeconds).toBe(1600);
+    expect((await get(2)).playSeconds).toBe(1000);
+    expect(await lib.forgetPlayStats(game, 1)).toBe(1);
+    await lib.migrateGamesDb(db);
+    expect(await get(1)).toMatchObject({ playSeconds: 0, lastPlayed: null });
+    expect(await get(2)).toMatchObject({ playSeconds: 1000, lastPlayed: T(5).toISOString() });
+    expect(await lib.listStatSessions()).toHaveLength(2);
+  });
+
   it('keeps the history when a game is removed from the library, until asked to forget it', async () => {
     const lib = await import('../src/games/library');
     const game = await lib.insertGame({ slug: 'rocks', title: 'Rocks', subtitle: '', cover: null, detail: null, status: 'installed', infoHash: null, installerDir: null, autoInstall: true, deleteInstaller: true, choices: null });
@@ -115,7 +133,7 @@ describe('stats across uninstalls and reinstalls', () => {
     const back = await lib.insertGame({ slug: 'rocks', title: 'Rocks', subtitle: '', cover: null, detail: null, status: 'downloaded', infoHash: null, installerDir: null, autoInstall: true, deleteInstaller: true, choices: null });
     expect((await lib.listGames()).find((g) => g.id === back.id)?.playSeconds).toBe(1200);
 
-    expect(await lib.forgetPlayStats(back)).toBe(1);
+    expect(await lib.forgetPlayStats(back, 1)).toBe(1);
     const after = await lib.listGames();
     expect(after.find((g) => g.id === back.id)).toMatchObject({ playSeconds: 0, lastPlayed: null });
     expect(after.find((g) => g.id === other.id)?.playSeconds).toBe(300); // other games untouched

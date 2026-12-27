@@ -69,6 +69,7 @@ export async function migrateGamesDb(database: SqlDb) {
   const columns = await database.select<{ name: string }[]>('PRAGMA table_info(games_play_sessions)');
   if (!columns.some((c) => c.name === 'profile_id')) await database.execute('ALTER TABLE games_play_sessions ADD COLUMN profile_id INTEGER');
   if (!columns.some((c) => c.name === 'game_key')) await database.execute('ALTER TABLE games_play_sessions ADD COLUMN game_key TEXT');
+  if (!columns.some((c) => c.name === 'hidden_profiles')) await database.execute("ALTER TABLE games_play_sessions ADD COLUMN hidden_profiles TEXT NOT NULL DEFAULT '[]'");
   await database.execute('CREATE INDEX IF NOT EXISTS idx_games_play_sessions_key ON games_play_sessions(game_key)');
   if (!existing.length) {
     await database.execute(
@@ -194,7 +195,9 @@ export async function listGames(sessions?: StatSession[]): Promise<LibraryGame[]
   const rows = await (await db()).select<GameRowDb[]>('SELECT * FROM games_library ORDER BY COALESCE(last_played, installed_at, created_at) DESC');
   const history = sessions ?? (await listStatSessions());
   const when = (g: LibraryGame) => libraryTime(g.lastPlayed ?? g.installedAt ?? g.createdAt);
-  return rows.map((r) => withHistory(fromRow(r), history)).sort((a, b) => when(b) - when(a));
+  // A profile's totals come from its own sessions. Library totals are
+  // shared and remain available for migration and recovery only.
+  return rows.map((r) => withHistory(sessions ? { ...fromRow(r), playSeconds: 0, lastPlayed: null } : fromRow(r), history)).sort((a, b) => when(b) - when(a));
 }
 
 export async function insertGame(game: {
@@ -311,9 +314,12 @@ export async function recordPlaySession(game: Pick<LibraryGame, 'id' | 'slug' | 
   );
 }
 
-/** Every play session, for the stats (stats.statsFor). */
-export async function listStatSessions(): Promise<StatSession[]> {
-  const rows = await (await db()).select<SessionRowDb[]>('SELECT * FROM games_play_sessions ORDER BY started_at');
+/** Legacy sessions predate profiles and stay visible locally until dismissed by that viewer. */
+export async function listStatSessions(profileId?: number | null): Promise<StatSession[]> {
+  const rows = await (await db()).select<SessionRowDb[]>(profileId === undefined
+    ? 'SELECT * FROM games_play_sessions ORDER BY started_at'
+    : `SELECT * FROM games_play_sessions WHERE profile_id = $1 OR (profile_id IS NULL AND NOT EXISTS
+       (SELECT 1 FROM json_each(hidden_profiles) WHERE value = $1)) ORDER BY started_at`, profileId === undefined ? [] : [profileId]);
   return rows.map((r) => ({
     slug: r.slug,
     gameKey: r.game_key ?? null,
@@ -324,24 +330,34 @@ export async function listStatSessions(): Promise<StatSession[]> {
   }));
 }
 
-/**
- * Deletes a game's play history (every install of it), only when asked: uninstalling or removing
- * a game keeps it. Its library entries start again from nothing. Returns how many sessions went.
- */
-export async function forgetPlayStats(game: { slug: string; title: string }): Promise<number> {
+/** Forget this viewer's sessions across installs, preserving other viewers and old shared totals. */
+export async function forgetPlayStats(game: { slug: string; title: string }, profileId: number): Promise<number> {
+  if (!Number.isSafeInteger(profileId) || profileId < 1) return 0;
   const database = await db();
-  const rows = await database.select<{ id: number; slug: string; game_key: string | null; title: string }[]>('SELECT id, slug, game_key, title FROM games_play_sessions');
-  const ids = rows.filter((r) => belongsTo({ slug: r.slug, gameKey: r.game_key, title: r.title }, game)).map((r) => r.id);
-  for (let i = 0; i < ids.length; i += 500) {
-    const chunk = ids.slice(i, i + 500);
-    await database.execute(`DELETE FROM games_play_sessions WHERE id IN (${chunk.map((_, j) => `$${j + 1}`).join(',')})`, chunk);
+  const rows = await database.select<(SessionRowDb & { id: number })[]>('SELECT * FROM games_play_sessions');
+  const matching = rows.filter(r => belongsTo({ slug: r.slug, gameKey: r.game_key ?? null, title: r.title }, game));
+  const ids = matching.filter(r => r.profile_id === profileId).map(r => r.id);
+  const shared = matching.filter(r => r.profile_id == null).map(r => r.id);
+  if (shared.length) {
+    await database.execute(`UPDATE games_play_sessions SET hidden_profiles = json_insert(hidden_profiles, '$[#]', $1)
+      WHERE profile_id IS NULL AND id IN (SELECT value FROM json_each($2))
+      AND NOT EXISTS (SELECT 1 FROM json_each(hidden_profiles) WHERE value = $1)`, [profileId, JSON.stringify(shared)]);
   }
+  if (!ids.length) return 0;
+  // Update the migration fallback first, so a restart cannot recreate
+  // the forgotten time as a shared, estimated session.
+  const remaining = matching.filter(r => r.profile_id !== profileId).map(r => ({
+    slug: r.slug, title: r.title, gameKey: r.game_key ?? null, estimated: !!r.estimated, seconds: r.seconds, startedAt: r.started_at,
+  }));
+  const totals = statsFor(game, remaining);
   const library = await database.select<{ id: number; slug: string; title: string }[]>('SELECT id, slug, title FROM games_library');
   for (const row of library) {
     if (row.slug === game.slug || gameKey(row.title) === gameKey(game.title)) {
-      await database.execute('UPDATE games_library SET play_seconds = 0, last_played = NULL WHERE id = $1', [row.id]);
+      await database.execute('UPDATE games_library SET play_seconds = $2, last_played = $3 WHERE id = $1', [row.id, totals.totalSeconds, totals.lastPlayed]);
     }
   }
+  await database.execute('DELETE FROM games_play_sessions WHERE profile_id IS $1 AND id IN (SELECT value FROM json_each($2))',
+    [profileId, JSON.stringify(ids)]);
   return ids.length;
 }
 

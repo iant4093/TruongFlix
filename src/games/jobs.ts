@@ -65,9 +65,14 @@ export const useGamesStore = create<GamesState>(() => ({
 
 const toast = (message: string, kind: 'info' | 'success' | 'error' = 'info') => useLibraryStore.getState().toast(message, kind);
 
+const currentViewer = () => useLibraryStore.getState().activeProfile?.id ?? null;
+let refreshRevision = 0;
 async function refresh() {
-  const history = await lib.listStatSessions();
-  useGamesStore.setState({ games: await lib.listGames(history), history });
+  const revision = ++refreshRevision;
+  const viewer = currentViewer();
+  const history = await lib.listStatSessions(viewer);
+  const games = await lib.listGames(history);
+  if (revision === refreshRevision && viewer === currentViewer()) useGamesStore.setState({ games, history });
 }
 
 function setJob(gameId: number, job: JobState | null) {
@@ -157,9 +162,14 @@ let initialized: Promise<void> | null = null;
 
 export function initGames(): Promise<void> {
   initialized ??= (async () => {
-    const [settings, history] = await Promise.all([lib.loadGameSettings(), lib.listStatSessions()]);
-    const games = await lib.listGames(history);
-    useGamesStore.setState({ settings, games, history, ready: true });
+    const [settings] = await Promise.all([lib.loadGameSettings(), refresh()]);
+    useGamesStore.setState({ settings, ready: true });
+    const { games } = useGamesStore.getState();
+    useLibraryStore.subscribe((state, previous) => {
+      if (state.activeProfile?.id === previous.activeProfile?.id) return;
+      useGamesStore.setState(s => ({ history: [], games: s.games.map(g => ({ ...g, playSeconds: 0, lastPlayed: null })) }));
+      void refresh().catch(e => console.warn('[games] profile change', e));
+    });
 
     const interrupted = activeInstallerJobs();
     for (const g of games) {
@@ -577,8 +587,9 @@ async function onSessionEnded(e: { gameId: string; seconds: number; error: strin
 }
 
 /** Deletes a game's play history and stats (every install of it). */
-export async function forgetGameStats(game: { slug: string; title: string }) {
-  await lib.forgetPlayStats(game);
+export async function forgetGameStats(game: { slug: string; title: string }, profile: number) {
+  if (profile !== currentViewer() || useLibraryStore.getState().profileGate) return;
+  await lib.forgetPlayStats(game, profile);
   await refresh();
 }
 

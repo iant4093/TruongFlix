@@ -49,13 +49,15 @@ export function GameStatsPanel({ game, sizeBytes, running }: { game: { slug: str
   if (stats.totalSeconds <= 0 && !sizeBytes) return null;
   const played = stats.totalSeconds > 0;
   const forget = async () => {
+    const profile = useLibraryStore.getState().activeProfile?.id;
+    if (profile == null) return;
     const ok = await useLibraryStore.getState().confirm({
       title: 'Forget play stats?',
       message: `The play time, sessions and dates recorded for “${game.title}” will be deleted from TruongFlix, and it leaves your Wrapped. The game itself is not affected. This can’t be undone.`,
       confirmLabel: 'Forget stats',
       danger: true,
     });
-    if (ok) await run(() => forgetGameStats(game));
+    if (ok) await run(() => forgetGameStats(game, profile));
   };
   const estimated = 'Includes play time from before each session was recorded.';
   return (
