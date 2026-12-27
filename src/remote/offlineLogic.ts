@@ -1,4 +1,5 @@
 /** Pure helpers for saving titles in the browser (no IndexedDB or network here). */
+import { COMPLETED_RATIO } from '../lib/serverTypes';
 import { formatBytes } from '../lib/format';
 import type { Quality } from '../lib/quality';
 import type { RemoteChapter, RemoteSegment } from './types';
@@ -58,6 +59,11 @@ export interface OfflineItem {
   /** The PC's conversion for this download, kept while paused: resuming soon after (the phone
    * slept, Wi-Fi dropped) carries on from the saved bytes instead of converting from 0%. */
   job?: { token: string; url: string } | null;
+}
+
+export function offlineResume(position: number, duration: number) {
+  if (!Number.isFinite(position) || position <= 0) return 0;
+  return duration > 0 && position >= duration * COMPLETED_RATIO ? 0 : position;
 }
 
 export function sameDownloadWorker(current: OfflineItem | undefined, expected: OfflineItem): boolean {

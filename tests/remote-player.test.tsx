@@ -976,3 +976,31 @@ it('never gives a paused downloaded movie a fresh timestamp when closing the tab
   for (const [, , stamp] of vi.mocked(savePosition).mock.calls) expect(stamp).toBe(moved);
   expect(queueProgress).toHaveBeenLastCalledWith(expect.objectContaining({ time: 200 }), moved);
 });
+
+it.each([
+  [2000, 2000, -1, 0],
+  [2000, 1800, 1800, 0],
+  [2000, 900, -1, 900],
+  [0, 1950, -1, 0],
+  [0, 900, -1, 900],
+])('opens a saved video with duration %s at the right position (%s, requested %s)', async (duration, position, resume, expected) => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  vi.mocked(api).mockImplementation(async () => { throw Error('Offline'); });
+  const offline = {
+    ...newItem({ generation: 'library', profile: 1, type: 'movie', mediaId: 2, title: 'Movie', subtitle: null, requested: {} }),
+    state: 'done' as const, mediaVersion: 'version', duration, position,
+  };
+  const { container } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false, generation: 'library' } }}
+    target={{ type: 'movie', id: 2, label: 'Movie', resume }}
+    offline={offline} onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  const video = container.querySelector('video')!;
+  expect(video.getAttribute('src')).toBe('blob:movie');
+  Object.defineProperty(video, 'duration', { value: 2000 });
+  fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(expected);
+});

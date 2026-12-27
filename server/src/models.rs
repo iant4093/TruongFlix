@@ -1340,11 +1340,12 @@ mod generate {
             bindings.push_str(&format!("\nexport type {name} =\n{paths};\n"));
         }
         bindings.push_str(&format!(
-            "\nexport const BITRATES = {} as const;\nexport const AUDIO_KBPS = {};\nexport const PLAYER_LIFETIME = {};\nexport const SEEK_TOLERANCE = {};\n",
+            "\nexport const BITRATES = {} as const;\nexport const AUDIO_KBPS = {};\nexport const PLAYER_LIFETIME = {};\nexport const SEEK_TOLERANCE = {};\nexport const COMPLETED_RATIO = {};\n",
             crate::playback::bitrates(),
             crate::playback::AUDIO_KBPS,
             crate::players::LIFETIME,
             crate::players::SEEK_TOLERANCE,
+            crate::state::COMPLETED_RATIO,
         ));
         bindings.push_str("\nexport const operations = {\n");
         for op in Operation::ALL {

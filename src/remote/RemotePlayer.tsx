@@ -48,7 +48,7 @@ import { AUDIO_KBPS, BITRATES, resLabel, type Quality } from '../lib/quality';
 import { nativeTv, vegaTv, NATIVE_PAUSE } from './nativeTv';
 import { savedQuality, saveQuality, deviceQuality, setDeviceQuality } from './qualityPref';
 import PlaybackTiming, {deviceTiming, rememberTiming} from './PlaybackTiming';
-import type { OfflineItem } from './offlineLogic';
+import { offlineResume, type OfflineItem } from './offlineLogic';
 import { offlineUrl, queueProgress, savePosition } from './offline';
 import TimelinePreview from './TimelinePreview';
 import SubtitleSearch from './SubtitleSearch';
@@ -520,7 +520,7 @@ export default function RemotePlayer({
       return null;
     }
     if (!mounted.current || seq !== loadSeq.current) return null;
-    const resume = start ?? (offline.position > 0 && offline.position < offline.duration - 30 ? offline.position : 0);
+    const resume = start == null || start === offline.position ? offlineResume(offline.position, offline.duration) : start;
     const s: RemoteStream = {
       token: streamToken.current ?? '',
       mediaVersion: offline.mediaVersion,
@@ -1270,8 +1270,16 @@ export default function RemotePlayer({
           // Saved copies of files the PC hadn't measured: take the length from the video itself.
           if (Number.isFinite(el.duration) && el.duration > 0) setStream((s) => (s && !s.duration ? { ...s, duration: el.duration } : s));
           if (pendingSeek.current != null) {
-            const want = pendingSeek.current;
+            let want = pendingSeek.current;
             pendingSeek.current = null;
+            // When the host did not measure this copy, the first usable
+            // duration arrives here, before the initial seek is committed.
+            if (offline && !offline.duration && want === offline.position && !offlineResume(want, el.duration)) {
+              want = 0;
+              initialPosition.current = null;
+              setTime(0);
+              setStream(s => s && { ...s, start: 0 });
+            }
             if (Math.abs(el.currentTime - want) > 0.1) {
               retryInitialSeek.current = initialPosition.current != null;
               el.currentTime = want;

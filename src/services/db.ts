@@ -1627,7 +1627,7 @@ export async function setMyList(kind: 'movie' | 'tv', id: number, value: boolean
 }
 
 export const CONTINUE_MIN_SECONDS = 30;
-export const COMPLETED_RATIO = 0.9;
+export { COMPLETED_RATIO } from '../lib/serverTypes';
 
 export type ProgressOutcome = 'ignored' | 'progress' | 'completed';
 

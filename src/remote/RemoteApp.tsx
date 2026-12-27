@@ -407,7 +407,7 @@ export default function RemoteApp() {
         play={(item) =>
           setScreen({
             name: 'play',
-            target: { type: item.type, id: item.mediaId, label: item.subtitle ?? item.title, resume: item.position },
+            target: { type: item.type, id: item.mediaId, label: item.subtitle ?? item.title, resume: -1 },
             offline: item,
             from: { name: 'downloads' },
           })

@@ -367,8 +367,9 @@ impl WatchReport {
         is_completed(self.time, self.duration)
     }
 }
+pub const COMPLETED_RATIO: f64 = 0.9;
 pub fn is_completed(time: f64, duration: f64) -> bool {
-    duration > 0. && time >= duration * 0.9
+    duration > 0. && time >= duration * COMPLETED_RATIO
 }
 pub fn record(h: &Host, p: &Value, s: &mut Value, b: &Value) -> Result<()> {
     let WatchReport {

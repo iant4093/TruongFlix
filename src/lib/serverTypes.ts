@@ -457,6 +457,7 @@ export const BITRATES = {"2160":{"low":12000,"medium":20000,"high":35000},"1080"
 export const AUDIO_KBPS = 192;
 export const PLAYER_LIFETIME = 20000;
 export const SEEK_TOLERANCE = 3;
+export const COMPLETED_RATIO = 0.9;
 
 export const operations = {
   Profiles: '/profiles',
