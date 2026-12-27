@@ -224,6 +224,33 @@ describe('participant sync loop', () => {
     expect(t.transport.act).toHaveBeenLastCalledWith(room.code, 'seek', { position: 60 }, expect.any(Number), expect.any(Number));
   });
 
+  it('sends normal speed when joining a room already playing at 1.5x', () => {
+    const t = setup();
+    t.local.rate = 1.5;
+    t.start({ rate: 1.5 });
+    t.local.rate = 1;
+    t.client.localRate(1);
+    expect(t.act).toHaveBeenCalledWith('PARTY2', 'rate', { rate: 1 }, expect.any(Number), 11);
+  });
+
+  it('keeps the last speed change made before the first response arrives', async () => {
+    const t = setup();
+    t.start();
+    const first = Promise.withResolvers<TogetherState>();
+    t.act.mockReturnValueOnce(first.promise).mockImplementationOnce(async () => t.reply({ rate: 1 }));
+    for (const rate of [1.5, 2, 1]) {
+      t.local.rate = rate;
+      t.client.localRate(rate);
+    }
+    expect(t.act).toHaveBeenCalledTimes(1);
+    first.resolve(t.reply({ rate: 1.5 }));
+    await first.promise;
+    await Promise.resolve();
+    expect(t.act.mock.calls.map(([, , value]) => value.rate)).toEqual([1.5, 1]);
+    expect(t.local.rate).toBe(1);
+    expect(t.calls).toEqual([]);
+  });
+
   it('nudges speed for small drift and switches title to join a room on another title', async () => {
     const t = setup({ position: 10, playing: true, title: { type: 'movie', id: 1 } });
     t.start({ title: { type: 'movie', id: 2 }, position: 40, playing: true, held: true });

@@ -73,7 +73,8 @@ export class TogetherClient {
   private echoes: Echoes;
   private requested: string | null = null;
   private settleUntil = 0;
-  private appliedRate = 1;
+  private appliedRate?: number;
+  private pendingRate?: { request: number; sent: number; next?: number };
 
   constructor(
     private transport: TogetherTransport,
@@ -147,6 +148,8 @@ export class TogetherClient {
   stop() {
     this.joined++;
     this.stopped = true;
+    this.appliedRate = undefined;
+    this.pendingRate = undefined;
     this.pendingPlayback = undefined;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -195,6 +198,7 @@ export class TogetherClient {
     const current = this.player.title();
     if (!sameTitle(current, s.title)) {
       this.pendingPlayback = undefined;
+      this.pendingRate = undefined;
       const key = `${s.title.type}:${s.title.id}`;
       if (this.requested !== key) {
         this.requested = key;
@@ -223,8 +227,9 @@ export class TogetherClient {
       this.echoes.expect('seek');
       this.player.seek(d.seek);
     }
-    if (Math.abs(this.player.rate() - d.rate) > 0.004) {
+    if (!this.pendingRate && Math.abs(this.player.rate() - d.rate) > 0.004) {
       this.appliedRate = d.rate;
+      this.echoes.expect('rate');
       this.player.setRate(d.rate);
     }
   }
@@ -248,6 +253,15 @@ export class TogetherClient {
     if (!code || this.stopped) return;
     const joined = this.joined;
     const request = ++this.request;
+    if (action === 'rate' && value.rate != null) {
+      // A return to normal speed can arrive before the faster speed is
+      // acknowledged. Preserve the latest choice and send it in order.
+      if (this.pendingRate) {
+        this.pendingRate.next = this.pendingRate.sent === value.rate ? undefined : value.rate;
+        return;
+      }
+      this.pendingRate = { request, sent: value.rate };
+    }
     if (value.position != null && (action === 'seek' || action === 'play' || action === 'pause')) {
       // A held remote button can issue several jumps before the first one
       // reaches the server. Send in order and keep just the latest destination.
@@ -264,6 +278,11 @@ export class TogetherClient {
     } catch (e) {
       if (joined === this.joined && request >= this.accepted) this.fail(e);
     } finally {
+      if (this.pendingRate?.request === request) {
+        const next = this.pendingRate.next;
+        this.pendingRate = undefined;
+        if (next != null) void this.send('rate', { rate: next });
+      }
       if (this.pendingPlayback?.request === request) {
         const next = this.pendingPlayback.next;
         this.pendingPlayback = undefined;
@@ -300,8 +319,10 @@ export class TogetherClient {
   localRate(rate: number) {
     const s = this.state;
     if (!s || this.settling()) return;
-    if (Math.abs(rate - this.appliedRate) <= 0.06 || Math.abs(rate - s.rate) < 0.001) return;
-    this.appliedRate = rate;
+    // Ignore only an expected echo of an actual correction, never a
+    // permanent default speed. Native players round to three decimals.
+    if (this.echoes.consume('rate') && this.appliedRate != null && Math.abs(rate - this.appliedRate) < 0.001) return;
+    if (!this.pendingRate && Math.abs(rate - s.rate) < 0.001) return;
     void this.send('rate', { rate });
   }
 
@@ -312,6 +333,7 @@ export class TogetherClient {
     this.settle();
     if (sameTitle(title, s.title) || this.requested === `${title.type}:${title.id}`) return;
     this.pendingPlayback = undefined;
+    this.pendingRate = undefined;
     void this.send('title', { title, position: 0 });
   }
 
