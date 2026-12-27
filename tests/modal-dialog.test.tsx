@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Advanced } from '../src/components/settings/ui';
 import CatalogDialog from '../src/components/browse/CatalogDialog';
 import ConfirmDialog from '../src/components/common/ConfirmDialog';
 import Dropdown from '../src/components/common/Dropdown';
@@ -24,6 +25,31 @@ function NestedDialogs() {
     </LiveDialog>
   </>;
 }
+
+it('tabs in both directions past closed Advanced controls and into them when expanded', () => {
+  render(<CatalogDialog title="Preferences" active onClose={vi.fn()}>
+    <Advanced label="Audio"><input aria-label="Adjustment" /></Advanced>
+    <button>After</button>
+  </CatalogDialog>);
+  const summary = document.querySelector('summary')!;
+  const after = screen.getByRole('button', {name: 'After'});
+  const adjustment = screen.getByLabelText('Adjustment');
+  const tab = (shiftKey = false) => fireEvent.keyDown(document.activeElement!, {key: 'Tab', shiftKey});
+  summary.focus();
+  tab();
+  expect(document.activeElement).toBe(after);
+  tab(true);
+  expect(document.activeElement).toBe(summary);
+  fireEvent.click(summary);
+  tab();
+  expect(document.activeElement).toBe(adjustment);
+  tab();
+  expect(document.activeElement).toBe(after);
+  fireEvent.click(summary);
+  after.focus();
+  tab(true);
+  expect(document.activeElement).toBe(summary);
+});
 
 it('keeps focus and backdrop dismissal on the top dialog and restores each opener', () => {
   render(<NestedDialogs />);

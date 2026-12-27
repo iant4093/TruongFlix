@@ -48,6 +48,9 @@ function isVisible(element: HTMLElement) {
   if (!element.isConnected || element.matches(':disabled') || element.closest('[hidden], [inert], [aria-hidden="true"]')) {
     return false;
   }
+  // Closed disclosures can leave layout boxes for their content. Only the
+  // summary (and controls inside it) is still reachable with the keyboard.
+  if (element.closest('details:not([open]) > :not(summary)')) return false;
   for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
     const { display, visibility } = getComputedStyle(ancestor);
     if (display === 'none' || visibility === 'hidden' || visibility === 'collapse') return false;
