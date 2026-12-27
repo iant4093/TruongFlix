@@ -44,6 +44,7 @@ vi.mock('../src/services/torrents', () => ({ torrentForFile: vi.fn(() => null), 
   resolvePlayablePathOrStream: async () => 'http://127.0.0.1:50000/torrent/private', downloadBlockingPlayback: () => null, stillDownloadingMessage: () => '' }));
 vi.mock('../src/services/player', () => ({
   subtitleOptions: () => [],
+  currentPlaybackIntent: vi.fn(() => 1),
   closeBuiltin: vi.fn(async () => {}),
   dismissPrompt: vi.fn(),
   exitMini: vi.fn(async () => {}),
@@ -520,6 +521,88 @@ describe('phone as a remote for the PC', () => {
     expect((await ask('list')).players).toEqual([]);
     await expect(playOnPc(1,2)).rejects.toMatchObject({status:409});
     setConnected(false);
+  });
+
+  async function localTransfer(remainingMs: number, accepted?: boolean) {
+    const { desktopAction } = await import('../src/services/remoteapi');
+    const { useLibraryStore: store } = await import('../src/store/useLibraryStore');
+    store.setState({ settings: { ...store.getState().settings, remote_access: true }, playerSession: null });
+    const command = { id: 'transfer', action: 'play', type: 'movie', mediaId: 2, position: 51 };
+    const replies = vi.fn(async (input: { ack?: string }) => input.ack ? { accepted } : { command, remainingMs });
+    vi.mocked(core.invoke).mockImplementation((async (name: string, args: { path: string; input: { ack?: string } }) =>
+      name === 'library_request' && args.path === '/players/sync' ? replies(args.input) : host.invoke(name, args)) as never);
+    await desktopAction({ ...A, operation: 'SyncPlayer', viewer: 1, method: 'POST', input: { send: true } });
+    return replies;
+  }
+
+  it('refuses a play command whose time ran out before dispatch', async () => {
+    const replies = await localTransfer(0);
+    await vi.waitFor(() => expect(replies).toHaveBeenCalledWith(expect.objectContaining({ ack: 'transfer', failed: true })));
+    expect(player.play).not.toHaveBeenCalled();
+  });
+
+  it('expires a slow desktop start even while the player is still waiting for its file', async () => {
+    let resume!: () => void;
+    let opened = false;
+    vi.mocked(player.play).mockImplementationOnce(async (_, check) => {
+      await new Promise<void>(resolve => { resume = resolve; });
+      check?.();
+      opened = true;
+      return true;
+    });
+    vi.useFakeTimers();
+    try {
+      const replies = await localTransfer(2000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(player.play).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(replies).toHaveBeenCalledWith(expect.objectContaining({ ack: 'transfer', failed: true }));
+      resume();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(opened).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, undefined])('honors the host acknowledgement for a rendered desktop transfer (accepted=%s)', async accepted => {
+    const { useLibraryStore: store } = await import('../src/store/useLibraryStore');
+    let signal: AbortSignal | undefined;
+    vi.mocked(player.play).mockImplementationOnce(async (_, check) => {
+      signal = check?.() as AbortSignal;
+      store.setState({ playerSession: session, playerState: { ...playerState, time: 51, rendered: true } } as never);
+      return true;
+    });
+    const replies = await localTransfer(10000, accepted);
+    await vi.waitFor(() => expect(replies).toHaveBeenCalledWith(expect.objectContaining({ ack: 'transfer', failed: undefined })));
+    expect(signal?.aborted).toBe(accepted === false);
+  });
+
+  it.each(['opt out', 'switch profiles'])('cancels an unconfirmed transfer when viewers %s', async change => {
+    const { useLibraryStore: store } = await import('../src/store/useLibraryStore');
+    const { saveReceiver } = await import('../src/lib/receiver');
+    let signal: AbortSignal | undefined;
+    vi.mocked(player.play).mockImplementationOnce(async (_, check) => {
+      signal = check?.() as AbortSignal;
+      store.setState({ playerSession: session, playerState: { ...playerState, rendered: false } } as never);
+      return true;
+    });
+    vi.useFakeTimers();
+    try {
+      await remote.initRemoteApi();
+      const replies = await localTransfer(10000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signal?.aborted).toBe(false);
+      if (change === 'opt out') saveReceiver('', false);
+      else store.setState({ activeProfile: kid } as never);
+      expect(signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(replies).toHaveBeenCalledOnce();
+    } finally {
+      localStorage.removeItem('tf-player-control');
+      localStorage.removeItem('tf-player-name');
+      vi.useRealTimers();
+    }
   });
 
   it('reports nothing playing without asking for a profile match', async () => {

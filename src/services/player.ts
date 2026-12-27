@@ -98,8 +98,11 @@ function refuseUnfinishedDownload(target: PlayTarget): boolean {
   return true;
 }
 
+/** Receiver checks also return a signal valid until the first frame is acknowledged. */
+export type StartCheck = () => void | AbortSignal;
+
 /** Plays a movie/episode in the built-in player when available, otherwise in VLC. */
-export async function play(target: PlayTarget, check?: () => void) {
+export async function play(target: PlayTarget, check?: StartCheck) {
   check?.();
   if (refuseUnfinishedDownload(target)) return;
   const intent = ++playbackIntent;
@@ -387,7 +390,7 @@ async function resolvePlaybackSource(filePath: string): Promise<string> {
 }
 
 /** Launches external VLC, resuming from `startTime` seconds. */
-export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, check?: () => void) {
+export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, check?: StartCheck) {
   const store = useLibraryStore.getState();
   if (refuseUnfinishedDownload(target)) return;
   const profileId = store.activeProfile?.id;
@@ -401,8 +404,11 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, c
       store.toast(blockedMessage(profile, limit.blocked), 'error');
       return;
     }
-    check?.();
+    const signal = check?.();
     pendingVlc = intent;
+    signal?.addEventListener('abort', () => {
+      if (pendingVlc === intent || vlcSession?.intent === intent) void closeVlcThrough(intent).catch(() => {});
+    }, { once: true });
     await invoke('launch_vlc', {
       launchId: intent,
       filePath: sourcePath,
@@ -595,7 +601,7 @@ async function saveBuiltinProgress(finished = false) {
 }
 
 /** Opens (or switches the running player to) a movie/episode inside the TruongFlix window. */
-export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent, check?: () => void) {
+export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent, check?: StartCheck) {
   check?.();
   const remote=target.serverVideo;
   if (target.serverNext && remote) {
@@ -626,10 +632,15 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
     await closeVlcThrough(intent - 1).catch(() => {});
     if (intent !== playbackIntent) return;
   }
-  check?.();
+  const signal = check?.();
   playingFor = store.activeProfile?.id;
   const generation = ++openGeneration;
   const loadId = crypto.randomUUID();
+  // A receiver may time out after opening, before the first frame. A later
+  // launch of even the same title is a different session and must stay open.
+  signal?.addEventListener('abort', () => {
+    if (generation === openGeneration && useLibraryStore.getState().playerSession?.loadId === loadId) void closeBuiltinSession();
+  }, { once: true });
   const pending=useVideoQueue.getState();
   if(!remote&&!target.queue&&playingFor===pending.owner&&pending.tracks.length)target={...target,queue:pending.tracks.filter(t=>t.type!==target.type||t.id!==target.id)};
   store.setPlayerSession({ ...describe(target), loadId });

@@ -408,6 +408,41 @@ describe('the page over the video at playback start', () => {
     expect(useLibraryStore.getState().playback.active).toBe(false);
   });
 
+  it('cancels only the built-in launch waiting for a remote acknowledgement', async () => {
+    useLibraryStore.setState({ reload: vi.fn(async () => {}) });
+    const first = new AbortController();
+    const second = new AbortController();
+    await playBuiltin(target, undefined, () => first.signal);
+    await playBuiltin(target, undefined, () => second.signal);
+    const current = useLibraryStore.getState().playerSession;
+    expect(current?.loadId).toBeTruthy();
+    first.abort();
+    await flush();
+    expect(useLibraryStore.getState().playerSession).toBe(current);
+    expect(invoke).not.toHaveBeenCalledWith('player_close');
+    second.abort();
+    await flush();
+    expect(useLibraryStore.getState().playerSession).toBeNull();
+    expect(invoke).toHaveBeenCalledWith('player_close');
+  });
+
+  it('leaves a newer VLC launch of the same movie alone when a previous transfer expires', async () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    await playInVlc(target, undefined, () => first.signal);
+    await playInVlc(target, undefined, () => second.signal);
+    const launches = vi.mocked(invoke).mock.calls.filter(([name]) => name === 'launch_vlc');
+    const last = launches[1][1] as { launchId: number };
+    first.abort();
+    await flush();
+    expect(invoke).not.toHaveBeenCalledWith('stop_vlc', expect.anything());
+    expect(useLibraryStore.getState().playback.active).toBe(true);
+    second.abort();
+    await flush();
+    expect(invoke).toHaveBeenCalledWith('stop_vlc', { through: last.launchId });
+    expect(useLibraryStore.getState().playback.active).toBe(false);
+  });
+
   it('keeps the previous VLC session active and tracks its exit when a replacement fails', async () => {
     useLibraryStore.setState({ reload: vi.fn(async () => {}) });
     await playInVlc(target);

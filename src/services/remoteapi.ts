@@ -25,7 +25,7 @@ import { daysUntil } from './airdates';
 import { validateMarkers } from '../lib/markerEdits';
 import { blockedMessage, limitStatus } from './limits';
 import { parseMediaInfo, parseSegments } from './mediainfo';
-import { playLive, subtitleOptions } from './player';
+import { currentPlaybackIntent, playLive, subtitleOptions } from './player';
 import { holdMediaSource } from './mediaUse';
 import { PROFILE_LOCKED } from '../remote/types';
 import { lookupPublicScores } from '../hooks/usePublicScores';
@@ -983,13 +983,14 @@ async function progress(caller: Caller, profile: Profile, body: { type: 'movie' 
   return { ok: true, blocked: st.blocked ? blockedMessage(profile, st.blocked) : null, ...(renewed && { token: renewed }) };
 }
 
-async function playOnPc(caller: Caller, authorize: () => Profile, type: 'movie' | 'episode', id: number, position?: number) {
+async function playOnPc(caller: Caller, authorize: () => Profile, type: 'movie' | 'episode', id: number, position?: number, receiver?: () => AbortSignal) {
   if (!acceptsPlayback()) throw new ApiError(409, 'This computer is unavailable for playback.');
   rateLimit(caller, 'play', 6, 60_000);
-  return withPcStart(caller, authorize, (profile, check) => startLibraryOnPc(caller, profile, type, id, check, position));
+  return withPcStart(caller, authorize, (profile, check) => startLibraryOnPc(caller, profile, type, id, check, position, receiver));
 }
 
-async function startLibraryOnPc(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, check: () => void, position?: number) {
+async function startLibraryOnPc(caller: Caller, profile: Profile, type: 'movie' | 'episode', id: number, check: () => void, position?: number, receiver?: () => AbortSignal) {
+  const previous = receiver && currentPlaybackIntent();
   const st = await limitStatus(profile);
   if (st.blocked) throw new ApiError(403, blockedMessage(profile, st.blocked));
   const { movies, episodes, items } = await libraryFor(profile, { type, id });
@@ -1004,7 +1005,14 @@ async function startLibraryOnPc(caller: Caller, profile: Profile, type: 'movie' 
     target = { type, id, filePath: row.file_path, startTime: row.watched ? 0 : row.progress_seconds, label: row.title };
   }
   if (position != null) target.startTime = Math.max(0, Math.min(position, durationOf(row) || position));
-  return startOnPc(caller, profile, target, check);
+  if (!receiver) return startOnPc(caller, profile, target, check);
+  if (currentPlaybackIntent() !== previous) throw new ApiError(409, 'This playback request ended.');
+  const guard = () => {
+    check();
+    return receiver();
+  };
+  guard();
+  return startOnPc(caller, profile, target, guard);
 }
 
 function liveChannel(playlist: LivePlaylist, channel: LiveChannel): RemoteLiveChannel {
@@ -1268,7 +1276,7 @@ export async function desktopAction(action: DesktopAction): Promise<unknown> {
   const p = (missingStatus = 404) => currentViewer(viewer, missingStatus);
   if (operation === 'SyncPlayer') {
     await syncDesktop(caller, p(403), body.send === true
-      ? cmd => playOnPc(caller, () => p(403), cmd.type!, cmd.mediaId!, cmd.position)
+      ? (cmd, guard) => playOnPc(caller, () => p(403), cmd.type!, cmd.mediaId!, cmd.position, guard)
       : undefined);
     return { ok: true };
   }

@@ -4,16 +4,17 @@ import type { PlayerState, PlayerSync, PlayerCommand } from '../lib/players';
 import { invoke } from '@tauri-apps/api/core';
 import { localMedia } from './libraryHost';
 import type { Profile } from '../types/media';
-import { RECEIVER_TIMEOUT, receiverSettings, tookEffect } from '../lib/receiver';
+import { receiverDeadline, receiverSettings, tookEffect } from '../lib/receiver';
 import { useMusicPlayer } from '../music/player';
 import { command } from './remotecontrol';
 import { useDesktopParty } from './watchpartyDesktop';
 
 export function disconnectPlayer(receiverOnly = false) {
+  handling?.abort();
   return invoke<void>('disconnect_local_player', { receiverOnly }).catch(() => {});
 }
 let connected = false;
-let handling = false;
+let handling: AbortController | undefined;
 
 export function setConnected(value: boolean) {
   connected = value;
@@ -73,7 +74,7 @@ function position(): PlayerState | undefined {
   }
 }
 
-type Start = (cmd: PlayerCommand) => Promise<unknown>;
+type Start = (cmd: PlayerCommand, guard: () => AbortSignal) => Promise<unknown>;
 
 /** The host is in-process. Only refresh it when someone asks for a player, with no idle polling. */
 export async function syncDesktop(caller: Caller, profile: Profile, start?: Start) {
@@ -87,37 +88,62 @@ export async function syncDesktop(caller: Caller, profile: Profile, start?: Star
   const client = localMedia(() => profile.id);
   const sync = (state: PlayerState | undefined, ack?: string, failed?: boolean) =>
     client.post<PlayerSync>('/players/sync', { receive: true, name, state, ack, failed });
-  const cmd = (await sync(position())).command;
+  const requested = Date.now();
+  const { command: cmd, remainingMs } = await sync(position());
   if (available()?.id !== profile.id) return disconnectPlayer(true);
   if (!cmd || !start || handling) return;
-  handling = true;
+  const operation = new AbortController();
+  handling = operation;
+  const end = receiverDeadline(requested, remainingMs);
+  const guard = () => {
+    if (operation.signal.aborted || Date.now() >= end || available()?.id !== profile.id)
+      throw Error('The player did not respond.');
+    return operation.signal;
+  };
+  const checkSettings = () => {
+    if (!receiverSettings().receive) operation.abort();
+  };
+  window.addEventListener('tf-player-settings', checkSettings);
+  const timeout = setTimeout(() => operation.abort(), Math.max(0, end - Date.now()));
   const run = async () => {
-    const end = Date.now() + RECEIVER_TIMEOUT;
-    if (cmd.action === 'play') await start(cmd);
-    else
+    guard();
+    if (cmd.action === 'play') {
+      // The source can be on a sleeping share. Release the receiver promptly
+      // and keep the guard on the deferred launch even after we stop waiting.
+      const cancelled = new Promise<never>((_, reject) => {
+        operation.signal.addEventListener('abort', () => reject(Error('Playback request ended.')), { once: true });
+      });
+      await Promise.race([start(cmd, guard), cancelled]);
+    } else {
       await command(caller, profile, cmd.action === 'resume' ? 'play' : cmd.action, cmd.position, {
         type: cmd.type,
         id: cmd.mediaId,
       });
-    while (Date.now() < end && available()?.id === profile.id) {
+    }
+    for (;;) {
+      guard();
       const state = position();
       const native = useLibraryStore.getState().playerSession && useLibraryStore.getState().playerState;
       const ready = !native || (native.rendered !== false && !native.buffering && !native.seeking);
       if (tookEffect(cmd, state, ready)) {
-        await sync(state, cmd.id);
+        clearTimeout(timeout);
+        const { accepted } = await sync(state, cmd.id);
+        if (accepted === false) operation.abort();
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(350, end - Date.now())));
     }
-    throw Error('The player did not respond.');
   };
   void run()
     .catch(() => {
+      operation.abort();
       if (available()?.id === profile.id) return sync(position(), cmd.id, true).catch(() => {});
       return disconnectPlayer(true);
     })
     .finally(() => {
-      handling = false;
+      clearTimeout(timeout);
+      window.removeEventListener('tf-player-settings', checkSettings);
+      handling = undefined;
     });
 }
 

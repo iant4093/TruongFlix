@@ -18,6 +18,7 @@ import {
   seekLive,
   stopPlayback,
   toggleFullscreen,
+  type StartCheck,
 } from './player';
 import { languageName } from './subtitles';
 import { receiverSettings } from '../lib/receiver';
@@ -311,7 +312,7 @@ export async function command(caller: Caller, profile: Profile, action: RemoteCo
 }
 
 /** Starts a title in the desktop app's player for a browser whose profile is the one open on the PC. */
-export async function startOnPc(caller: Caller, profile: Profile, target: PlayTarget, check: () => void) {
+export async function startOnPc(caller: Caller, profile: Profile, target: PlayTarget, check: StartCheck) {
   const store = useLibraryStore.getState();
   const current = store.playerSession;
   if (current && current.target.type !== 'live' && current.target.serverVideo) throw new ApiError(409, 'The desktop is connected to another server.');
