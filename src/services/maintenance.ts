@@ -50,15 +50,23 @@ export async function lastRuns() {
   );
 }
 export const due = (hours: number, stamp: number, now = Date.now()) => hours > 0 && now - stamp >= hours * 3600000;
+export function taskDue(hours: number, last?: { stamp: number; data: string }, now = Date.now()) {
+  if (!hours) return false;
+  return due(last?.data === 'Failed' ? Math.min(hours, 0.25) : hours, last?.stamp ?? 0, now);
+}
+
 export async function runTasks(one?: Task) {
-  if (running) return;
+  if (running) return one ? 'Another task is running. Try again when it finishes.' : undefined;
   running = true;
   try {
     const db = await getDb();
     const rows = await lastRuns();
     for (const task of Object.keys(tasks) as Task[]) {
-      if (one ? one !== task : !due(config.every[task] ?? 0, rows.find((r) => r.task === task)?.stamp ?? 0)) continue;
-      if (store().scan.running) continue;
+      if (one ? one !== task : !taskDue(config.every[task] ?? 0, rows.find((r) => r.task === task))) continue;
+      if (store().scan.running) {
+        if (one) return 'A scan is running. Try again when it finishes.';
+        continue;
+      }
       let data = 'Completed';
       try {
         if (task === 'backup') {
@@ -67,7 +75,11 @@ export async function runTasks(one?: Task) {
             config.folder,
             'TruongFlix ' + new Date().toISOString().replace(/:/g, '-') + '.truongflix-backup'
           );
-          await (await import('./backup')).exportBackup(path, false);
+          const { subtitleFiles, playlistCovers } = await (await import('./backup')).exportBackup(path, false);
+          if (subtitleFiles || playlistCovers) {
+            const missing = [subtitleFiles && `${subtitleFiles} subtitle file(s)`, playlistCovers && `${playlistCovers} playlist cover(s)`];
+            data = 'Backup saved without ' + missing.filter(Boolean).join(' and ');
+          }
         } else if (task === 'cleanup') {
           const count = await invoke<number>('clean_optimized');
           data = count + ' expired copies removed';
@@ -86,7 +98,7 @@ export async function runTasks(one?: Task) {
           await (await import('./scanner')).runScan({ quiet: true });
           if (store().scan.phase === 'error') throw Error();
         }
-        announce('maintenance', tasks[task] + ' · ' + data);
+        announce(data.startsWith('Backup saved without') ? 'error' : 'maintenance', tasks[task] + ' · ' + data);
       } catch {
         data = 'Failed';
         announce('error', tasks[task] + ' failed');
@@ -96,6 +108,7 @@ export async function runTasks(one?: Task) {
         Date.now(),
         data,
       ]);
+      if (one) return tasks[task] + ' · ' + data;
     }
   } finally {
     running = false;

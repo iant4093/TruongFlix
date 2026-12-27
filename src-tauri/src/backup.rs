@@ -570,13 +570,13 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
     if let Some(art_dir) = &extras.art_dir {
         for name in art_names(&mut output).await.map_err(sql_error)? {
             let path = art_dir.join(&name);
-            let Ok(file) = fs::File::open(&path) else { continue };
-            let Ok(meta) = file.metadata() else { continue };
-            if !meta.is_file() || meta.len() > MAX_ITEM_BYTES { continue; }
+            let Ok(file) = fs::File::open(&path) else { playlist_covers += 1; continue };
+            let Ok(meta) = file.metadata() else { playlist_covers += 1; continue };
+            if !meta.is_file() || meta.len() > MAX_ITEM_BYTES { playlist_covers += 1; continue; }
             let mut data = Vec::new();
             file.take(MAX_ITEM_BYTES + 1).read_to_end(&mut data).map_err(|error| error.to_string())?;
             let size = data.len() as u64;
-            if size > MAX_ITEM_BYTES { continue; }
+            if size > MAX_ITEM_BYTES { playlist_covers += 1; continue; }
             let used = fs::metadata(temp.path()).map_err(|error| error.to_string())?.len();
             // Allow for overflow-page pointers and page splits when adding a BLOB.
             if !recovery && used.saturating_add(size + size / 64 + 16 * 1024) > MAX_BYTES {

@@ -55,7 +55,7 @@ export default function BackupSettings({ restoreOnly = false }: { restoreOnly?: 
     if (!path) return;
     const omitted = await exportBackup(path, withSecrets);
     toast(withSecrets ? 'Backup saved, with passwords and keys. Keep it private.' : 'TruongFlix backup saved', 'success');
-    if (omitted?.playlistCovers) toast(`${omitted.playlistCovers} playlist ${omitted.playlistCovers === 1 ? 'cover was' : 'covers were'} left out to fit the backup size limit.`, 'info');
+    if (omitted?.playlistCovers) toast(`${omitted.playlistCovers} playlist ${omitted.playlistCovers === 1 ? 'cover was' : 'covers were'} left out because of a read error or a size limit.`, 'info');
     if (omitted?.subtitleFiles) toast(`${omitted.subtitleFiles} subtitle ${omitted.subtitleFiles === 1 ? 'file was' : 'files were'} left out because of a read error or a size limit.`, 'info');
   });
 

@@ -38,8 +38,10 @@ export default function Tasks() {
       await saveSchedule(draft);
       if (one) {
         message('Running…');
-        await runTasks(one);
+        const result = await runTasks(one);
         show(await lastRuns());
+        message(result ?? 'Task could not start.');
+        return;
       }
       message('Settings saved.');
     } catch (e) {
