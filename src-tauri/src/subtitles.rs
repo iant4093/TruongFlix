@@ -14,7 +14,10 @@ use tauri::{AppHandle, State};
 const API: &str = "https://api.opensubtitles.com/api/v1";
 const USER_AGENT: &str = concat!("TruongFlix v", env!("CARGO_PKG_VERSION"));
 const SUB_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
-const SUB_FOLDERS: &[&str] = &["Subs", "subs", "Subtitles", "subtitles"];
+pub(super) fn subtitle_folder(dir: &Path) -> bool {
+    dir.file_name().and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("subs") || s.eq_ignore_ascii_case("subtitles"))
+}
 
 #[derive(Default)]
 pub struct SubtitleState {
@@ -336,12 +339,12 @@ pub struct LocalSubtitle {
 /// Language tag between the video stem and the extension, e.g. `Movie.en.srt` / `Movie.eng.forced.srt`.
 fn language_hint(stem_rest: &str) -> Option<String> {
     stem_rest
-        .split(['.', '_', '-', ' '])
+        .split(['.', '_', '-', ' ', '[', ']', '(', ')'])
         .find(|t| (2..=3).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphabetic()))
         .map(str::to_lowercase)
 }
 
-fn is_subtitle(path: &Path) -> bool {
+pub(super) fn is_subtitle(path: &Path) -> bool {
     path.extension()
         .map(|e| SUB_EXTENSIONS.contains(&e.to_string_lossy().to_lowercase().as_str()))
         .unwrap_or(false)
@@ -370,6 +373,7 @@ fn local_subtitles(video_path: String) -> Vec<LocalSubtitle> {
 fn subtitle_index(dir: &Path) -> HashMap<String, Vec<LocalSubtitle>> {
     let mut stems = HashSet::new();
     let mut subtitles = Vec::new();
+    let mut folders = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
@@ -379,13 +383,14 @@ fn subtitle_index(dir: &Path) -> HashMap<String, Vec<LocalSubtitle>> {
                 }
             } else if is_subtitle(&p) && p.is_file() {
                 subtitles.push((p, false));
+            } else if subtitle_folder(&p) && p.is_dir() {
+                folders.push(p);
             }
         }
     }
     // "Subs" and "subs" are the same folder on case-insensitive filesystems (macOS, Windows).
     let mut seen_dirs = HashSet::new();
-    for folder in SUB_FOLDERS {
-        let sub_dir = dir.join(folder);
+    for sub_dir in folders {
         let Ok(canonical) = std::fs::canonicalize(&sub_dir) else { continue };
         if !seen_dirs.insert(canonical) {
             continue;
@@ -553,5 +558,7 @@ mod tests {
         assert!(!index.contains_key("episode 1"));
         assert_eq!(index["episode 10"].len(), 1);
         assert_eq!(index["episode 10"][0].language.as_deref(), Some("en"));
+        std::fs::write(dir.path().join("Episode 1[es].srt"), b"1").unwrap();
+        assert_eq!(subtitle_index(dir.path())["episode 1"][0].language.as_deref(), Some("es"));
     }
 }

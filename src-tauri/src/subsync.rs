@@ -534,8 +534,12 @@ pub async fn subtitle_sync_backup_exists(subtitle_path: String) -> bool {
         .unwrap_or(false)
 }
 
+pub(super) fn has_backup(path: &Path) -> bool {
+    checked_backup(path).is_some()
+}
+
 fn backup_exists_blocking(subtitle_path: String) -> bool {
-    checked_backup(Path::new(&subtitle_path)).is_some()
+    has_backup(Path::new(&subtitle_path))
 }
 
 #[cfg(test)]

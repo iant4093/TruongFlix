@@ -1,6 +1,7 @@
 //! Library file management: tidying loose files into folders, and a per-library
 //! "Recently Deleted" trash that lives on the same volume (so deleting is an instant rename).
 
+use crate::subtitles::{is_subtitle, subtitle_folder};
 use crate::scanner::{has_video_extension, is_hidden_name, is_library_video};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -96,7 +97,7 @@ fn extra_owner<'a>(name: &'a str, image: bool, known: impl Fn(&str) -> bool) -> 
         return Some(name);
     }
     // Walk filename boundaries from the right instead of checking every video in the folder.
-    for (index, _) in name.rmatch_indices(['.', '-', '_', ' ']) {
+    for (index, _) in name.rmatch_indices(['.', '-', '_', ' ', '[', '(']) {
         let stem = &name[..index];
         if known(stem) && (!image || artwork_stem(name[index + 1..].trim_start_matches(['.', '-', '_', ' ']))) {
             return Some(stem);
@@ -128,19 +129,85 @@ fn sidecars_by_video(dir: &Path, deleting: Option<&HashSet<&PathBuf>>) -> HashMa
         }
     }
     let mut map: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-    for f in files.iter().filter(|p| is_sidecar(p)) {
+    let mut candidates: Vec<_> = files.iter().filter(|p| is_sidecar(p)).cloned().collect();
+    // Match playback's Subs/Subtitles lookup without following a linked folder
+    // or claiming ambiguous generic captions for one episode of a season.
+    if deleting.is_none() {
+        for folder in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if subtitle_folder(&folder) && direct_directory(&folder) {
+                candidates.extend(visible_files(&folder).into_iter().filter(|p| is_subtitle(p)
+                    || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("idx"))));
+            }
+        }
+    }
+    for f in candidates {
+        if f.is_symlink() { continue; }
         let name = f.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-        let Some(owner) = extra_owner(&name, is_artwork(f), |stem| videos.contains_key(stem)) else { continue };
-        let copies = &videos[owner];
+        let matching = extra_owner(&name, is_artwork(&f), |stem| videos.contains_key(stem));
+        let copies = match matching {
+            Some(owner) => &videos[owner],
+            None if f.parent() != Some(dir) && videos.len() == 1 => videos.values().next().unwrap(),
+            _ => continue,
+        };
         // Keep shared subtitles for a retained copy.
         if deleting.is_some_and(|wanted| copies.iter().any(|path| !wanted.contains(path))) {
             continue;
         }
         if let Some(&video) = copies.last() {
-            map.entry(video.clone()).or_default().push(f.clone());
+            map.entry(video.clone()).or_default().push(f);
         }
     }
     map
+}
+
+fn direct_directory(dir: &Path) -> bool {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) { return false; }
+    // Also reject Windows junctions that lead out of the video's folder.
+    let Some(parent) = dir.parent().and_then(|p| p.canonicalize().ok()) else { return false; };
+    dir.canonicalize().is_ok_and(|p| p.parent() == Some(parent.as_path()))
+}
+
+fn move_sidecars(video: &Path, dest: &Path, sides: &[PathBuf], moved: &mut Vec<FileMove>, errors: &mut Vec<String>) {
+    let old = video.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    let new = dest.file_stem().unwrap_or_default().to_string_lossy();
+    let Some(parent) = dest.parent() else { return; };
+    for side in sides {
+        let nested = side.parent() != video.parent();
+        let folder = if nested {
+            let Some(name) = side.parent().and_then(Path::file_name) else { continue; };
+            let path = parent.join(name);
+            if path.symlink_metadata().is_ok() && !direct_directory(&path) {
+                errors.push(format!("{}: subtitle folder unavailable", path.display()));
+                continue;
+            }
+            path
+        } else { parent.to_path_buf() };
+        let name = side.file_name().unwrap_or_default().to_string_lossy();
+        let suffix = name.char_indices().find_map(|(at, c)| {
+            (matches!(c, '.' | '-' | '_' | ' ' | '[' | '(') && name[..at].to_lowercase() == old)
+                .then_some(&name[at..])
+        });
+        let target = match suffix {
+            Some(suffix) if video.file_stem() != dest.file_stem() => folder.join(format!("{new}{suffix}")),
+            Some(_) => folder.join(name.as_ref()),
+            None if nested => folder.join(name.as_ref()),
+            _ => {
+                errors.push(format!("{}: could not match the sidecar name", side.display()));
+                continue;
+            }
+        };
+        if side == &target { continue; }
+        let sync = is_subtitle(side) && crate::subsync::has_backup(side);
+        let transfer = |from: &Path, to: &Path, moved: &mut Vec<FileMove>, errors: &mut Vec<String>| {
+            match move_one(from, to) {
+                Ok(()) => { moved.push(FileMove { from: s(from), to: s(to) }); true }
+                Err(error) => { errors.push(format!("{}: {error}", from.display())); false }
+            }
+        };
+        if transfer(side, &target, moved, errors) && sync {
+            transfer(&crate::subsync::backup_path(side), &crate::subsync::backup_path(&target), moved, errors);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +232,7 @@ fn organize_root(root: &Path, out: &mut OrganizeResult) {
     for video in visible_files(root).into_iter().filter(|p| is_video(p)) {
         let Some(folder) = folder_name_for(&video) else { continue };
         let target_dir = root.join(&folder);
-        if target_dir.exists() && !target_dir.is_dir() {
+        if target_dir.symlink_metadata().is_ok() && !direct_directory(&target_dir) {
             out.errors.push(format!("{}: a file named “{folder}” is in the way", s(&video)));
             continue;
         }
@@ -187,11 +254,8 @@ fn organize_root(root: &Path, out: &mut OrganizeResult) {
             continue;
         }
         out.moved.push(FileMove { from: s(&video), to: s(&dest) });
-        for side in sidecars.get(&video).into_iter().flatten() {
-            let side_dest = target_dir.join(side.file_name().unwrap());
-            if rename_exclusive(side, &side_dest).is_ok() {
-                out.moved.push(FileMove { from: s(side), to: s(&side_dest) });
-            }
+        if let Some(sides) = sidecars.get(&video) {
+            move_sidecars(&video, &dest, sides, &mut out.moved, &mut out.errors);
         }
     }
 }
@@ -567,26 +631,12 @@ fn apply_moves_inner(moves: &[FileMove], with_sidecars: bool, roots: &[PathBuf],
         if let Some(p) = src.parent() {
             touched_dirs.push(p.to_path_buf());
         }
-        let old_stem = src.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-        let new_stem = dest.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        for side in sidecars {
-            let name = side.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let Some(suffix) = name.char_indices().find_map(|(at, _)| {
-                name[at..].starts_with(['.', '-', '_', ' ']).then(|| &name[..at])
-                    .filter(|prefix| prefix.to_lowercase() == old_stem)
-                    .map(|_| &name[at..])
-            }) else {
-                out.errors.push(format!("{}: could not match the sidecar name", side.display()));
-                continue;
-            };
-            let side_dest = dest.with_file_name(format!("{new_stem}{suffix}"));
-            match move_one(&side, &side_dest) {
-                Ok(()) => {
-                    out.applied.push(FileMove { from: s(&side), to: s(&side_dest) });
-                    record_move_stamp(&mut out, &side_dest);
-                }
-                Err(error) => out.errors.push(format!("{}: {error}", side.display())),
-            }
+        let mut applied = Vec::new();
+        move_sidecars(src, dest, &sidecars, &mut applied, &mut out.errors);
+        for side in applied {
+            if let Some(dir) = Path::new(&side.from).parent() { touched_dirs.push(dir.to_path_buf()); }
+            record_move_stamp(&mut out, Path::new(&side.to));
+            out.applied.push(side);
         }
     }
     touched_dirs.sort();
@@ -1485,6 +1535,62 @@ mod tests {
         organize_root(&root, &mut again);
         assert!(again.moved.is_empty());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn organizes_subfolders_and_bracketed_subtitles_without_claiming_shared_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["Film.mkv", "Film Two.mkv"] { touch(&root.join(name), BIG); }
+        for name in ["Film[en].srt", "Subs/Film(fr).srt", "Subs/Film Two.es.srt", "Subs/English.srt"] {
+            touch(&root.join(name), 15);
+        }
+        let mut result = OrganizeResult::default();
+        organize_root(root, &mut result);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        for name in ["Film/Film[en].srt", "Film/Subs/Film(fr).srt", "Film Two/Subs/Film Two.es.srt", "Subs/English.srt"] {
+            assert!(root.join(name).is_file(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rename_and_undo_keep_language_tags_generic_subfolders_and_timing_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let video = root.join("Old/Movie.mkv");
+        let dest = root.join("New/Title.mkv");
+        touch(&video, BIG);
+        let side = root.join("Old/Subtitles/Movie[fr].srt");
+        let original = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        touch(&side, 1);
+        fs::write(&side, original).unwrap();
+        fs::write(crate::subsync::backup_path(&side), original).unwrap();
+        touch(&root.join("Old/Subtitles/en.srt"), 5);
+        let roots = [root.to_path_buf()];
+        let res = apply_moves_inner(&[FileMove { from: s(&video), to: s(&dest) }], true, &roots, None, None);
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        assert!(crate::subsync::has_backup(&root.join("New/Subtitles/Title[fr].srt")));
+        assert!(root.join("New/Subtitles/en.srt").is_file());
+        assert!(!root.join("Old").exists());
+        let reverse = res.applied.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect::<Vec<_>>();
+        let undo = apply_moves_inner(&reverse, false, &roots, None, Some(&res.stamps));
+        assert!(undo.errors.is_empty(), "{:?}", undo.errors);
+        assert!(video.exists() && crate::subsync::has_backup(&side));
+        assert!(!root.join("New").exists());
+    }
+
+    #[test]
+    fn organizing_never_overwrites_a_conflicting_caption() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("Film.mkv"), BIG);
+        touch(&root.join("Subs/Film.en.srt"), 11);
+        touch(&root.join("Film/Subs/Film.en.srt"), 20);
+        let mut result = OrganizeResult::default();
+        organize_root(root, &mut result);
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(file_size(&root.join("Subs/Film.en.srt")), 11);
+        assert_eq!(file_size(&root.join("Film/Subs/Film.en.srt")), 20);
     }
 
     #[test]
