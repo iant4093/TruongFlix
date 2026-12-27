@@ -412,6 +412,61 @@ describe('the page over the video at playback start', () => {
     expect(invoke).not.toHaveBeenCalledWith('cast_control', expect.anything());
   });
 
+  it.each(['cancel preparation', 'fail preparation', 'fail launch', 'cancel launch'])(
+    'stops the receiver that owns the TV while replacing a cast (%s)', async scenario => {
+      const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
+      const { isMediaSourceInUse } = await import('../src/services/mediaUse');
+      await initCastEvents();
+      const next = { ...target, id: 2, filePath: '/Next.mp4', label: 'Next' };
+      const tv = { id: 'tv', name: 'TV', kind: 'chromecast' as const, host: 'tv.local', port: 8009, model: null, av_transport: null, rendering: null };
+      useLibraryStore.setState({ movies: [movie, { ...movie, id: next.id, file_path: next.filePath }], reload: vi.fn(async () => {}), toast: vi.fn() });
+      let proceed!: () => void;
+      const pending = new Promise<void>(resolve => { proceed = resolve; });
+      let connecting = false;
+      let receiver: number | undefined;
+      let replacement: number | undefined;
+      vi.mocked(invoke).mockImplementation(async (name, args) => {
+        if (name === 'stream_video_plan') return desktop.invoke(name, args);
+        if (name === 'stream_register') {
+          if (receiver != null) {
+            if (scenario === 'fail preparation') throw Error('Preparation failed');
+            if (scenario === 'cancel preparation') { connecting = true; await pending; }
+            return 'replacement-token';
+          }
+          return 'original-token';
+        }
+        if (name === 'stream_url') return { offset: 0, url: '/video.mp4' };
+        if (name === 'cast_start') {
+          const { castId } = args as { castId: number };
+          if (receiver != null) {
+            replacement = castId;
+            if (scenario === 'fail launch') throw Error('Launch failed');
+            if (scenario === 'cancel launch') { connecting = true; await pending; }
+          }
+          receiver = castId;
+        }
+        if (name === 'cast_control' && (args as { castId: number }).castId === receiver) receiver = undefined;
+      });
+      await castTo(tv, target);
+      const original = receiver;
+      const opening = castTo(tv, next);
+      if (scenario.startsWith('cancel')) {
+        await vi.waitFor(() => expect(connecting).toBe(true));
+        const stopped = stopCasting();
+        proceed();
+        await stopped;
+      }
+      await opening;
+      const expected = scenario === 'cancel launch' ? replacement : original;
+      expect(expected).toBeDefined();
+      expect(invoke).toHaveBeenCalledWith('cast_control', { action: 'stop', value: null, castId: expected });
+      expect(receiver).toBeUndefined();
+      expect(useLibraryStore.getState().cast).toBeNull();
+      expect(isMediaSourceInUse([target.filePath, next.filePath])).toBe(false);
+      if (scenario === 'cancel preparation') expect(invoke).toHaveBeenCalledWith('stream_release', { token: 'replacement-token' });
+    },
+  );
+
   it('advances the cast once and ignores late completion from the previous receiver session', async () => {
     const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
     await initCastEvents();
@@ -462,7 +517,7 @@ describe('the page over the video at playback start', () => {
   });
 
   it('keeps desktop playback open and preserves the resume point when a TV retries with conversion', async () => {
-    const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
+    const { castSeek, castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
     const { isMediaSourceInUse } = await import('../src/services/mediaUse');
     await initCastEvents();
     useLibraryStore.setState({ movies: [{ ...movie, duration_seconds: 300 }], reload: vi.fn(async () => {}) });
@@ -481,8 +536,15 @@ describe('the page over the video at playback start', () => {
     handlers.get('cast-status')!({ payload: { cast_id: launch.castId, state: 'error', time: 0 } });
     await vi.waitFor(() => expect(useLibraryStore.getState().cast?.offset).toBe(170));
     expect(useLibraryStore.getState().cast?.time).toBe(0);
+    await castSeek(200);
+    expect(useLibraryStore.getState().cast?.offset).toBe(200);
+    const launches = vi.mocked(invoke).mock.calls.filter(([command]) => command === 'cast_start');
+    expect(launches).toHaveLength(3);
+    const seek = launches[2][1] as { castId: number };
+    expect(invoke).not.toHaveBeenCalledWith('cast_control', expect.anything());
     expect(useLibraryStore.getState().playerSession).toBe(local);
     await stopCasting();
+    expect(invoke).toHaveBeenCalledWith('cast_control', { action: 'stop', value: null, castId: seek.castId });
     expect(isMediaSourceInUse([target.filePath])).toBe(false);
     expect(recordProgress).not.toHaveBeenCalled();
     await closeBuiltin();

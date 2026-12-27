@@ -21,6 +21,8 @@ let token: string | null = null;
 let releaseSource: (() => void) | null = null;
 let intent = 0;
 let activeCastId: number | null = null;
+// The TV can still own the previous session while the next stream is prepared.
+let receiverId: number | null = null;
 let commands = Promise.resolve();
 
 function releaseCastStream() {
@@ -36,9 +38,13 @@ function clearCast() {
   useLibraryStore.getState().setCast(null);
 }
 
-function stopReceiver(castId: number) {
-  commands = commands.catch(() => {}).then(() =>
-    invoke<void>('cast_control', { action: 'stop', value: null, castId }).catch(() => {}));
+function stopReceiver() {
+  // Resolve the ID after any in-flight cast_start has succeeded or failed.
+  commands = commands.catch(() => {}).then(async () => {
+    const castId = receiverId;
+    receiverId = null;
+    if (castId != null) await invoke<void>('cast_control', { action: 'stop', value: null, castId }).catch(() => {});
+  });
   return commands;
 }
 
@@ -160,10 +166,15 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
     useLibraryStore.getState().patchCast({ offset: url.offset, time: Math.max(0, start - url.offset) });
     commands = commands.catch(() => {}).then(async () => {
       if (castId !== activeCastId) return;
+      const previous = receiverId;
+      receiverId = castId;
       await invoke('cast_start', {
         castId,
         device,
         media: { url: url.url, content_type: contentType, title: info.title, subtitle: info.subtitle, image: info.image, start: seekable ? start : 0, duration: Math.max(0, duration - url.offset) },
+      }).catch(error => {
+        if (receiverId === castId) receiverId = previous;
+        throw error;
       });
     });
     await commands;
@@ -171,6 +182,7 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
     if (castId !== activeCastId) return;
     clearCast();
     store.toast(errorMessage(e), 'error');
+    await stopReceiver();
   }
 }
 
@@ -198,11 +210,10 @@ export async function castSeek(time: number) {
 
 export async function stopCasting() {
   ++intent;
-  const id = activeCastId;
-  if (id == null) return;
+  if (activeCastId == null) return;
   const saved = saveProgress(true);
   clearCast();
-  await Promise.all([saved, stopReceiver(id)]);
+  await Promise.all([saved, stopReceiver()]);
   void useLibraryStore.getState().reload();
 }
 
@@ -229,20 +240,21 @@ export async function initCastEvents() {
   await listen<{ token: string; message: string }>('cast-stream-error', ({ payload }) => {
     if (payload.token !== token || activeCastId == null) return;
     ++intent;
-    const id = activeCastId;
     clearCast();
     useLibraryStore.getState().toast(payload.message, 'error');
-    void stopReceiver(id);
+    void stopReceiver();
   });
   await listen<{ cast_id: number; state: CastState['state']; time: number; duration: number; message: string | null }>('cast-status', ({ payload }) => {
     const store = useLibraryStore.getState();
     const cast = store.cast;
+    const terminal = payload.state === 'ended' || payload.state === 'idle' || payload.state === 'error';
+    if (terminal && payload.cast_id === receiverId) receiverId = null;
     if (!cast || payload.cast_id !== activeCastId) return;
     // The receiver reports a stream-relative length and can omit it on
     // later status updates. Keep the scanned or previously learned length.
     const duration = cast.duration || (Number.isFinite(payload.duration) && payload.duration > 0
       ? cast.offset + payload.duration : 0);
-    if (payload.state === 'ended' || payload.state === 'idle' || payload.state === 'error') {
+    if (terminal) {
       // Drop the controls and source lease together, even if loading the next
       // episode fails. A late event for this receiver cannot affect a new cast.
       const current = payload.cast_id === intent;
