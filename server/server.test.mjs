@@ -2073,6 +2073,29 @@ function movieProvider(requests = []) {
   };
 }
 
+test('One manual movie reset clears every matched edition for just that viewer', async t => {
+  const server = await libraryServer(t, async media => {
+    for (const name of ['Film', 'Alternate']) {
+      await writeFile(join(media, name + '.mp4'), name);
+      await writeFile(join(media, name + '.nfo'), '<movie><tmdbid>672</tmdbid></movie>');
+    }
+  }, { profiles: [{ name: 'First' }, { name: 'Second' }] });
+  const device = await server.login(), first = device.as(1), second = device.as(2);
+  const item = (await first.get('library')).all[0].key;
+  const versions = (await first.get('title', { item })).versions;
+  assert.equal(versions.length, 2);
+  for (const {id} of versions) {
+    await first.post('watched', { type: 'movie', id, watched: true });
+    await second.post('watched', { type: 'movie', id, watched: true });
+  }
+  await first.post('watched', { type: 'movie', id: versions[0].id, watched: false });
+  const title = await first.get('title', { item });
+  assert.equal(title.item.watched, false);
+  assert.equal(title.item.lastWatchedAt, null);
+  assert.ok(title.versions.every(v => !v.watched && !v.progress));
+  assert.equal((await second.get('title', { item })).item.watched, true);
+});
+
 test('My List stays saved when the first local copy arrives and can be removed from either view', async t => {
   const server = await libraryServer(t, async () => {}, {
     profiles: [{ name: 'Owner' }, { name: 'Other' }], tmdbKey: 'fixture', fetcher: movieProvider([]),

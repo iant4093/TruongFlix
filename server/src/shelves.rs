@@ -206,10 +206,22 @@ pub fn route(c: &Context) -> Result {
             check(b["watched"].is_boolean())?;
             let f = lib.file(id(&b["id"]), text(&b["type"]))?;
             let watched = b["watched"] == true;
-            let duration = num(&f["duration"]);
-            let duration = if duration > 0. { duration } else { 1. };
-            h.db.conn().execute("INSERT OR REPLACE INTO progress(profile,id,seconds,duration,stamp) VALUES(?,?,?,?,?)",
-                params![c.profile(),id(&f["id"]),if watched{duration}else{0.},duration,now()])?;
+            let files = if !watched && f["type"] == "movie" {
+                array(&lib.title(text(&f["key"]))?["files"])
+            } else {
+                std::slice::from_ref(f)
+            };
+            let stamp = now();
+            let mut db = h.db.conn();
+            let tx = db.transaction()?;
+            for file in files {
+                let duration = num(&file["duration"]);
+                let duration = if duration > 0. { duration } else { 1. };
+                tx.execute("INSERT OR REPLACE INTO progress(profile,id,seconds,duration,stamp) VALUES(?,?,?,?,?)",
+                    params![c.profile(),id(&file["id"]),if watched{duration}else{0.},duration,stamp])?;
+            }
+            tx.commit()?;
+            drop(db);
             h.profile_changed(c.profile());
             Ok(json!({"ok":true}))
         }

@@ -75,6 +75,26 @@ impl Title {
     }
 }
 
+/// Match the same visible copies as the movie card, including when a
+/// connected client selected a different edition from the current default.
+pub(super) fn movie_editions(
+    db: &Connection,
+    p: &Value,
+    settings: &Value,
+    media: i64,
+) -> Result<Vec<i64>> {
+    let key = format!("movie-{media}");
+    let titles = load(db, p, settings, Projection::Queue(&[&key]))?;
+    let title = titles
+        .iter()
+        .find(|t| t.matches("movie", media))
+        .ok_or_else(|| Error::new(404, "Not found"))?;
+    if id(&title.row()["tmdb_id"]) <= 0 {
+        return Ok(vec![media]);
+    }
+    Ok(title.files.iter().map(|f| id(&f["id"])).collect())
+}
+
 pub fn visible(
     db: &Connection,
     p: &Value,

@@ -243,6 +243,7 @@ pub(super) fn change(host: &Running, r: &Request, p: &Value) -> Result {
     let mut db = host.core.db.lock();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let local = host.session == LOCAL;
+    let reset_movie = mark_watched && kind == "movie" && !flag;
     if !local {
         if mark_watched {
             let generation: Option<String> = tx
@@ -258,7 +259,7 @@ pub(super) fn change(host: &Running, r: &Request, p: &Value) -> Result {
         let settings = host.core.settings.read();
         if kind == "tv" {
             library::title(&tx, p, &settings, &format!("tv-{media}"))?;
-        } else {
+        } else if !reset_movie {
             require(
                 library::visible(&tx, p, &settings)?.contains_key(&(kind.to_string(), media)),
                 404,
@@ -272,7 +273,15 @@ pub(super) fn change(host: &Running, r: &Request, p: &Value) -> Result {
         } else {
             now()
         };
-        mark(&tx, viewer, kind, media, flag, &timestamp(at)?)?;
+        let stamp = timestamp(at)?;
+        if reset_movie {
+            let copies = library::movie_editions(&tx, p, &host.core.settings.read(), media)?;
+            for copy in copies {
+                mark(&tx, viewer, kind, copy, false, &stamp)?;
+            }
+        } else {
+            mark(&tx, viewer, kind, media, flag, &stamp)?;
+        }
     } else {
         my_list(&tx, viewer, kind, media, flag)?;
     }

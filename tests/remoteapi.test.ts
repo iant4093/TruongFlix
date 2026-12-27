@@ -208,6 +208,16 @@ describe('browser API rules', () => {
     expect(watchRow(2, 1)?.watched).toBe(0);
   });
 
+  it('resets all editions on one Mark as unwatched without resetting another profile or another movie', async () => {
+    const watched = { ...family, tmdb_id: 42, watched: 1, last_watched_at: '2026-01-02' };
+    host.videos([watched, { ...watched, id: 3, file_path: '/Movies/Alt.mp4' }, { ...rated, watched: 1 }]);
+    host.db.raw.exec("INSERT INTO profile_state(profile_id,media_type,media_id,watched) VALUES(2,'movie',2,1)");
+    await remote.route(A, 'POST', '/watched', {}, { profile: 1, id: 3, type: 'movie', generation, watched: false });
+    for (const id of [2, 3]) expect(watchRow(id)).toMatchObject({ watched: 0, progress_seconds: 0, last_watched_at: null });
+    expect(watchRow(1)?.watched).toBe(1);
+    expect(watchRow(2, 2)?.watched).toBe(1);
+  });
+
   it('serves concurrent Home reads in Rust, isolates profiles and refreshes after a library change', async () => {
     vi.mocked(db.loadLibrary).mockClear();
     const home = (caller: typeof A, profile: string) => remote.route(caller, 'GET', '/library', { profile }, {});
