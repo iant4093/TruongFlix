@@ -188,6 +188,7 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
     });
     let mut fields = json!({"upcoming":upcoming,"ended":ended,"homeRelease":d["homeRelease"],"check":time,"nextCheck":next});
     if missing.is_empty() || rule["mode"] == "notify" {
+        fields["backfillAfter"] = Value::Null;
         fields["skipped"] = json!(0);
         fields["status"] = json!(if !missing.is_empty() {
             "Released"
@@ -210,9 +211,21 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
     }
     fields["status"] = json!("Preparing download");
     update(h, rule, fields.clone());
-    // Bound long backfills to two files per pass to leave room for manual jobs.
-    let mut missed = 0;
-    for slot in missing.iter().take(2) {
+    // Persist the last attempted slot rather than an array index. Successful
+    // copies disappear from the missing list between passes and after restarts.
+    let after = &rule["backfillAfter"];
+    let start = if after.is_object() {
+        missing
+            .iter()
+            .position(|s| episodes::Slot::of(s) > episodes::Slot::of(after))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    // Only the previously attempted slots that are still missing need a retry.
+    let mut skipped = missing[..start].to_vec();
+    let end = missing.len().min(start + 2);
+    for &slot in &missing[start..end] {
         owner.check()?;
         if deferred(h, rule) {
             return Ok(());
@@ -227,22 +240,29 @@ fn run(h: &Host, rule: &Value) -> Result<()> {
         if video_transfers::acquire(&owner, &d, episodes, text(&rule["quality"]), false, false)
             .is_err()
         {
-            missed += 1;
+            skipped.push(slot);
         }
     }
-    let more = missing.len() > 2;
-    fields["skipped"] = json!(missed);
-    fields["nextCheck"] = json!(if missed > 0 {
-        retry_at(id(&missing[0]["at"]), time)
-    } else if more {
+    let more = end < missing.len();
+    fields["backfillAfter"] = if more {
+        let last = missing[end - 1];
+        json!({"season": last["season"], "episode": last["episode"]})
+    } else {
+        Value::Null
+    };
+    fields["skipped"] = json!(skipped.len());
+    fields["nextCheck"] = json!(if more {
         time + 60_000
+    } else if let Some(retry) = skipped.iter().map(|s| retry_at(id(&s["at"]), time)).min() {
+        // A long backoff for old episodes must not delay a new release.
+        upcoming.first().map_or(retry, |_| next.min(retry))
     } else {
         next
     });
-    fields["status"] = json!(if missed > 0 {
-        "Waiting for a matching copy"
-    } else if more {
+    fields["status"] = json!(if more {
         "Adding to Library"
+    } else if !skipped.is_empty() {
+        "Waiting for a matching copy"
     } else {
         "In Library"
     });
@@ -413,6 +433,7 @@ fn change(c: &Context, v: &Value, can: &[&str], approval: bool) -> Result<()> {
     });
     r["check"] = json!(0);
     r["nextCheck"] = json!(0);
+    r["backfillAfter"] = Value::Null;
     r["revision"] = json!(random());
     save(h, &r)?;
     if r["mode"] != "request" {
@@ -446,6 +467,9 @@ pub fn route(c: &Context) -> Result {
     let status = video_transfers::status(c);
     let mut rows = rules(h, c.profile());
     for r in &mut rows {
+        if let Some(row) = r.as_object_mut() {
+            row.remove("backfillAfter");
+        }
         r["transfers"] = Value::Array(
             list(&status["transfers"])
                 .iter()

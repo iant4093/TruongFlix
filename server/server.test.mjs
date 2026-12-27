@@ -2419,6 +2419,27 @@ test('Following recognizes every episode in a combined file without importing a 
   assert.equal((await me.get('title', { item: 'tv:41' })).episodes.length, 1);
 });
 
+test('An unavailable pair cannot starve the remaining automatic downloads across a restart', async (t) => {
+  const { me, rule, server } = await followedSeries(t, [1, 2, 3, 4, 5], [], [3, 5]);
+  const first = await until(rule, r => r.status === 'Adding to Library' && r.skipped === 2);
+  assert.equal(first.nextCheck - first.check, 60_000);
+  await server.close();
+  await server.restart();
+  const tick = async r => {
+    await server.setClock(r.nextCheck + 1000);
+    await me.post('admin/scan');
+    return until(rule, fresh => fresh.check > r.check && fresh.status !== 'Preparing download', 5000);
+  };
+  const second = await tick(first);
+  assert.equal(second.status, 'Adding to Library');
+  assert.equal(second.skipped, 3);
+  const last = await tick(second);
+  assert.equal(last.status, 'Waiting for a matching copy');
+  assert.equal(last.skipped, 3);
+  assert.ok(last.nextCheck - last.check > 60_000);
+  assert.deepEqual((await me.get('title', { item: 'tv:41' })).episodes.map(e => e.episode), [3, 5]);
+});
+
 test('Autoplay respects gaps, specials, combined episodes and disappearing local copies', async (t) => {
   const server = await libraryServer(t, async (media) => {
     for (const code of ['S00E01', 'S01E01', 'S01E03', 'S01E04E05', 'S01E06', 'S02E01'])
