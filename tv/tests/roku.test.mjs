@@ -263,6 +263,7 @@ for (const [extended, scenario] of [
   ['servers', 'Roku connects to and switches between servers without sharing credentials'],
   ['pair', 'Roku signs in by phone, cancels on Back and recovers from expired pairing codes'],
   ['quality', 'Roku remembers quality for this TV and keeps subtitle offsets with the active title'],
+  ['queue', 'Roku keeps the current video when another device replaces or clears Next under the cursor'],
   ['players', 'Roku receives same-profile commands and hands playback off only after confirmation'],
   ['admin', 'Roku owners inspect and stop a stream, rescan and save or remove skip markers'],
   ['configuration', 'Roku owners edit server settings with the management PIN and save one complete revision'],
@@ -837,6 +838,36 @@ for (const [extended, scenario] of [
         await delay(600);
         assert.deepEqual(requests.map((request) => request.forceConversion), [false, false, true]);
         assert.deepEqual(errors, []);
+        return;
+      }
+      if (extended === 'queue') {
+        const { token } = await post('login', { code });
+        const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, token);
+        const second = db.prepare("SELECT id FROM files WHERE path='Orbit S01E02.mp4'").get().id;
+        const setQueue = async queue => post('sync', { profile: 2, key, changes: { queue } }, token);
+        const observed = revision => page.waitForResponse(async res =>
+          res.url() === origin + '/api/tv' && res.request().postDataJSON()?.intent?.view === 'queue.observe' &&
+          (await res.json()).queueRevision === revision);
+        const initial = await setQueue(['episode-' + id]);
+        await Promise.all([observed(initial.queueRevision), press('up', 'right', 'select', 'play')]);
+        await page.waitForFunction(() => {
+          const v = document.querySelector('video');
+          return !v.paused && v.videoWidth > 0;
+        });
+        for (const next of [['episode-' + second], []]) {
+          await screen(screens.options, 'down');
+          await press('down', 'down', 'down'); // Next, after Return, Queue and Settings
+          calls.length = 0;
+          const revision = (await setQueue(next)).queueRevision;
+          await observed(revision);
+          await delay(400);
+          await press('select', 'back');
+          await page.waitForFunction(() => !document.querySelector('video').paused);
+          assert.ok(!calls.some(c => c.path === '/api/stop' || c.path === '/api/play'));
+          assert.deepEqual(errors, []);
+        }
+        await press('back');
+        await response('/api/stop');
         return;
       }
       if (extended === 'players') {

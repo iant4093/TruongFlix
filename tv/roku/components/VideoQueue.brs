@@ -1,11 +1,19 @@
 ' Video queues are shared by a profile. Poll with the existing heartbeat
 ' so an idle TV need not resolve a large library every few seconds.
+function sameNext(before as dynamic, after as dynamic) as boolean
+    if before = invalid or after = invalid then return false
+    return before.type = after.type and before.id = after.id and before.alternate = after.alternate
+end function
+
 sub initVideoQueue()
     m.videoQueue = []
     m.queueVersion = ""
     m.videoRevision = ""
     m.queued = m.active.queue <> invalid
-    if m.queued then m.stream.next = m.active.queue[0]
+    if m.queued
+        m.stream.next = invalid
+        if m.active.queue.count() > 0 then m.stream.next = m.active.queue[0]
+    end if
     m.videoCount = 0
     m.loadingQueue = false
     m.videoJob = invalid
@@ -66,12 +74,20 @@ sub videoQueueReply(event as object)
         m.videoCount = data.count
         if m.queued or m.videoCount > 0
             m.queued = true
-            if m.videoCount > 0
+            previous = m.stream.next
+            if m.videoCount > 0 and m.videoQueue.count() > 0
                 m.stream.next = m.videoQueue[0]
                 m.stream.next.queue = []
-                if m.videoCount > 1 then m.stream.next.queue.push(m.videoQueue[1])
+                if m.videoQueue.count() > 1 then m.stream.next.queue.push(m.videoQueue[1])
             else
                 m.stream.next = invalid
+            end if
+            if not sameNext(previous, m.stream.next)
+                m.nextAt = invalid
+                if m.promptKey = "next"
+                    m.prompt.visible = false
+                    m.promptKey = ""
+                end if
             end if
         end if
     end if
@@ -95,6 +111,10 @@ sub videoQueueOption(action as object)
         checkQueue()
         if m.videoJob = invalid then showVideoQueue()
     else if action.kind = "videoChoose"
+        if action.version <> m.queueVersion
+            showVideoQueue()
+            return
+        end if
         m.videoAction = action
         beginPlaybackMenu(action.track.label, "queue")
         addOption("Play now",{kind:"videoEdit",move:"play"})
@@ -104,6 +124,10 @@ sub videoQueueOption(action as object)
     else if action.kind = "videoEdit"
         if m.videoJob <> invalid then return
         chosen = m.videoAction
+        if chosen = invalid or chosen.version <> m.queueVersion
+            showVideoQueue()
+            return
+        end if
         m.loadingQueue = true
         sendVideoChange({view:"queue.edit",type:chosen.track.type,id:chosen.track.id,index:chosen.index,version:chosen.version,move:action.move})
     end if

@@ -161,6 +161,10 @@ end sub
 
 sub finishVideo(action as string)
     if not m.player.visible then return
+    if (action = "next" or action = "auto" or action = "ask") and m.stream.next = invalid
+        if action = "next" then return
+        action = "return"
+    end if
     clearRemotes()
     if m.incoming <> invalid and m.incoming.action <> "stop" and action <> "retry" and action <> "restart" and action <> "handoff" then finishCommand(false)
     if action = "return" or action = "blocked" or action = "error" or action = "ask" then leaveRoom()

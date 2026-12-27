@@ -196,7 +196,7 @@ sub openOptions()
         addOption("Queue    ·    "+m.videoCount.toStr(),{kind:"videoQueue"})
     end if
     if hasPlaybackSettings() then addOption("Settings", {kind:"settings"})
-    if m.stream.next <> invalid and not m.roomGuest then addOption("Next    " + m.stream.next.label, {kind: "next"})
+    if m.stream.next <> invalid and not m.roomGuest then addOption("Next    " + m.stream.next.label, {kind: "next", target: m.stream.next})
     for each segment in m.stream.segments
         if segment.start <= m.last and m.last < segment.end
             addOption("Skip " + segment.kind, {kind: "seek", time: segment.end})
@@ -325,7 +325,13 @@ sub applyChoice()
     else if action.kind = "searchSubs" or action.kind = "saveSub"
         searchTracks(action)
     else if action.kind = "next"
-        finishVideo("next")
+        ' A heartbeat may have replaced or cleared the next item while the
+        ' list was focused. Never play a title other than the one displayed.
+        if sameNext(action.target, m.stream.next)
+            finishVideo("next")
+        else
+            openOptions()
+        end if
     else if action.kind = "timers"
         sleepOptions()
     else if action.kind = "sleep"
