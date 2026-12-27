@@ -8,7 +8,7 @@ import { defaultAppearance, sameAppearance, subtitleAppearance } from '../lib/su
 import { editChoices, currentChoices, useProfileChoices } from '../lib/profileStore';
 import {QueueContents} from '../components/library/Queue';
 import { chapterAt, ChapterList, isSettingsPanel, MenuHeading, PlayerMenuButtons, playerMenuActions, PlayerSettings, usePlayerMenus } from '../components/player/PlayerMenus';
-import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
+import {nextFromQueue,useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { contextActions, copyText } from '../lib/contextActions';
 import { transportActions, MiniTransport, miniActions } from '../components/player/Transport';
 import { PlayerButton, SkipTen } from '../components/player/PlayerButton';
@@ -150,8 +150,7 @@ export default function RemotePlayer({
     return useVideoQueue.subscribe(({owner,tracks})=>{
       if(owner!==who.id)return;
       queueRef.current=tracks;
-      const [next,...queue]=tracks;
-      setStream(s=>s?{...s,next:next?{...next,queue}:null}:null);
+      setStream(s=>s?{...s,next:nextFromQueue(tracks)}:null);
     })
   },[who.id,offline,target.type,target.id,target.alternate]);
   const [stream, setStream] = useState<RemoteStream | null>(null);
@@ -440,10 +439,7 @@ export default function RemotePlayer({
           reopenedHls.current = !!opts.hlsRetry;
           watched.current = { last: 0, total: 0, acknowledged: 0 };
           choiceRef.current = { aid: s.aid, sid: s.sid, subStyle: s.subStyle };
-          if (queueRef.current) {
-            const [next,...queue] = queueRef.current;
-            s.next = next ? {...next,queue} : null;
-          }
+          if (queueRef.current) s.next = nextFromQueue(queueRef.current);
           setStream(s);
           setOffset(s.offset);
           setTime(s.start - s.offset);

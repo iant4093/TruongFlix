@@ -40,6 +40,17 @@ export function rebaseQueue(base: QueueItem[], local: QueueItem[], remote: Queue
   return sameOrder(merged, remote) ? remote : merged;
 }
 
+// Queue revisions track the order, not another device's watch progress.
+// -1 asks the player to resolve the position when opening this exact file.
+// A zero-position episode may be an explicit shuffle from the beginning.
+export function queuedStart(track: QueueItem) {
+  return track.type === 'episode' && track.resume === 0 ? 0 : -1;
+}
+
+export function nextFromQueue([first, ...queue]: QueueItem[]) {
+  return first ? { ...first, resume: queuedStart(first), queue } : null;
+}
+
 export function requestQueue(item: Pick<Entry, 'key' | 'kind' | 'tmdbId'> | string, front = false) {
   window.dispatchEvent(
     new CustomEvent('tf-queue', { detail: { key: typeof item === 'string' ? item : identity(item), front } })

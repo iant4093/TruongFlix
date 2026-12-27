@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { BuiltinPlayerState, PlayTarget } from '../src/types/media';
 import { movie } from './fixtures';
-import { getSelectedSubtitlePath, logWatchTime, recordProgress } from '../src/services/db';
+import { getSelectedSubtitlePath, logWatchTime, queuedPosition, recordProgress } from '../src/services/db';
 
 const handlers = new Map<string, (e: { payload: unknown }) => void>();
 const fullscreenCalls: boolean[] = [];
@@ -51,6 +51,18 @@ describe('the page over the video at playback start', () => {
   afterEach(() => {
     disposePlayerEvents();
     vi.useRealTimers();
+  });
+
+  it('looks up the queued file at launch after a reset on another device for built-in playback and VLC', async () => {
+    useLibraryStore.setState({ activeProfile: { id: 9, maturity: 'all' } as never });
+    vi.mocked(queuedPosition).mockResolvedValueOnce(0).mockResolvedValueOnce(12);
+    const queued = { ...target, startTime: -1, queue: [] };
+    await playBuiltin(queued);
+    expect(queuedPosition).toHaveBeenCalledWith(9, target.type, target.id);
+    expect(invoke).toHaveBeenCalledWith('player_open', expect.objectContaining({ startTime: 0 }));
+    await closeBuiltin();
+    await playInVlc(queued);
+    expect(invoke).toHaveBeenCalledWith('launch_vlc', expect.objectContaining({ startTime: 12 }));
   });
 
   it('remembers Off for the next episode even when it has a saved sidecar', async () => {

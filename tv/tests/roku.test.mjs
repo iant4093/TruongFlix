@@ -67,6 +67,7 @@ const screens = {
   speed: 'Playback speed',
   timer: 'Sleep timer',
   queueBack: 'Back to playback options',
+  queued: 'Queue    ·    1',
   oneEpisode: 'Season 1    ·    1 episode',
   episodes: 'OK for episode details    ·    Play to start    ·    Back to seasons',
   episodeAction: 'Mark as watched',
@@ -393,6 +394,10 @@ for (const [extended, scenario] of [
       const trackId = extended === 'configuration' ? undefined : db.prepare("SELECT id FROM files WHERE path='One.mp3'").get().id;
       const { id } = db.prepare("SELECT id FROM files WHERE path='Orbit S01E01.mp4'").get();
       db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, id, 43.5, 90, Date.now());
+      if (extended === 'queue') {
+        const second = db.prepare("SELECT id FROM files WHERE path='Orbit S01E02.mp4'").get().id;
+        db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, second, 20, 90, Date.now() - 1000);
+      }
       if (!extended || extended === 'remux') {
         const movie = db.prepare("SELECT id FROM files WHERE path=?").get(extended ? 'Aurora.mkv' : 'Aurora.mp4');
         db.prepare('INSERT INTO progress VALUES(?,?,?,?,?)').run(2, movie.id, 43.5, 90, Date.now());
@@ -867,6 +872,18 @@ for (const [extended, scenario] of [
           assert.ok(!calls.some(c => c.path === '/api/stop' || c.path === '/api/play'));
           assert.deepEqual(errors, []);
         }
+        const revision = (await setQueue(['episode-' + second])).queueRevision;
+        const queued = await observed(revision);
+        assert.equal((await queued.json()).queue[0].resume, 20);
+        await delay(500); // the SceneGraph task still has to deliver its reply
+        await screen(screens.queued, 'down');
+        await post('watched', {profile: 2, key, type: 'episode', id: second, watched: false}, token);
+        const [opened] = await Promise.all([
+          page.waitForResponse(origin + '/api/play').catch(error => assert.fail(JSON.stringify({ calls, errors, message: error.message }))),
+          press('down', 'down', 'down', 'select'),
+        ]);
+        assert.equal(opened.request().postDataJSON().id, second);
+        assert.equal((await opened.json()).start, 0);
         await press('back');
         await response('/api/stop');
         return;

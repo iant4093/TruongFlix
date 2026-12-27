@@ -5,7 +5,7 @@ import { desktopTarget, nativePosition, nativeReply, serverSidecarId, serverSubt
 import { chooseLanguage, playbackSpeeds } from '../lib/profileSync';
 import { subtitleAppearance } from '../lib/subtitleAppearance';
 import { currentChoices, editChoices, useProfileChoices } from '../lib/profileStore';
-import {useVideoQueue,replaceQueue} from '../lib/videoQueue';
+import {queuedStart,useVideoQueue,replaceQueue} from '../lib/videoQueue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -27,7 +27,7 @@ import type {
   SleepTimer,
   SubtitleStyle,
 } from '../types/media';
-import { getSelectedSubtitlePath, logLiveViewing, logWatchTime, recordProgress } from './db';
+import { getSelectedSubtitlePath, logLiveViewing, logWatchTime, queuedPosition, recordProgress } from './db';
 import { cancelChecks, findLiveChannel, sameLiveFeed, useLiveStore, verifiedChannel, type ChannelMatch, type LiveFeed } from './live';
 import { MULTIVIEW_MAX } from '../types/live';
 import type { LiveMultiviewState, LivePlayerSession, MultiviewPane, SportsEvent } from '../types/live';
@@ -395,6 +395,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, c
   if (refuseUnfinishedDownload(target)) return;
   const profileId = store.activeProfile?.id;
   try {
+    if (target.queue && target.startTime < 0) target = await resumeQueued(target, profileId);
     const subtitlesOff = !target.extra && trackPreference(describe(target))?.sub === 'off';
     const [subtitlePath, sourcePath] = await Promise.all([target.extra || subtitlesOff ? null : subtitleFor(target), resolvePlaybackSource(target.filePath)]);
     const profile = useLibraryStore.getState().activeProfile;
@@ -496,6 +497,14 @@ async function closeVlcThrough(through: number) {
 // Built-in player
 // ---------------------------------------------------------------------------
 
+async function resumeQueued(target: PlayTarget, profile?: number) {
+  const row = (target.type === 'movie' ? useLibraryStore.getState().movies : useLibraryStore.getState().episodes)
+    .find(item => item.id === target.id);
+  const fallback = !row || row.watched ? 0 : row.progress_seconds ?? 0;
+  const position = profile && !target.extra ? await queuedPosition(profile, target.type, target.id).catch(() => fallback) : 0;
+  return { ...target, startTime: position };
+}
+
 /** Resolve each queued ID again against the active profile before advancing. */
 function queuedTarget(items: import('../lib/library').QueueItem[]): PlayTarget | null {
   const state = useLibraryStore.getState();
@@ -514,7 +523,7 @@ function queuedTarget(items: import('../lib/library').QueueItem[]): PlayTarget |
         type: t.type,
         id: t.id,
         filePath: row.file_path,
-        startTime: t.resume,
+        startTime: queuedStart(t),
         label: t.label,
         queue: items.slice(index + 1),
       };
@@ -633,6 +642,10 @@ export async function playBuiltin(target: PlayTarget, intent = ++playbackIntent,
   if (vlcSession || pendingVlc !== null) {
     await closeVlcThrough(intent - 1).catch(() => {});
     if (intent !== playbackIntent) return;
+  }
+  if (!remote && target.queue && target.startTime < 0) {
+    target = await resumeQueued(target, store.activeProfile?.id);
+    if (intent !== playbackIntent || store.activeProfile?.id !== useLibraryStore.getState().activeProfile?.id) return;
   }
   const signal = check?.();
   playingFor = store.activeProfile?.id;

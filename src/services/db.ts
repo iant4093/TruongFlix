@@ -1652,6 +1652,14 @@ export async function recordProgress(
   return report.outcome;
 }
 
+export async function queuedPosition(profileId: number, type: 'movie' | 'episode', id: number) {
+  const [row] = await select<{ watched: number; progress_seconds: number }[]>(
+    'SELECT watched, progress_seconds FROM profile_state WHERE profile_id = $1 AND media_type = $2 AND media_id = $3',
+    [profileId, type, id],
+  );
+  return !row || row.watched ? 0 : Math.max(0, row.progress_seconds);
+}
+
 export async function setWatched(type: 'movie' | 'episode', id: number, watched: boolean, profile = activeProfile) {
   await localMedia(() => profile).post('/watched', { type, id, watched, at: Date.now() });
 }

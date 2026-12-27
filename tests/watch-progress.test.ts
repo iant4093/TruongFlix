@@ -31,7 +31,9 @@ it('keeps queued progress in viewing order across devices and episodes', async (
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(later + 100);
     db.setActiveProfile(1);
+    expect(await db.queuedPosition(1, 'episode', 1)).toBe(70);
     await db.setWatched('episode', 1, false);
+    expect(await db.queuedPosition(1, 'episode', 1)).toBe(0);
     await db.setEpisodesWatched([2], false);
     expect(await db.lastWatchedAt(1, 'episode', 1)).toBeNull();
     expect(await db.recordProgress('episode', 1, 75, 100, 1, later + 50)).toBe('ignored');

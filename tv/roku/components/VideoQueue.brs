@@ -5,6 +5,15 @@ function sameNext(before as dynamic, after as dynamic) as boolean
     return before.type = after.type and before.id = after.id and before.alternate = after.alternate
 end function
 
+function queuedResume(target as object) as dynamic
+    ' Let the host resolve current progress. Room members need the same
+    ' explicit clock, and shuffled episodes deliberately start at zero.
+    if m.room = invalid and (m.queued or target.queue <> invalid)
+        if target.type = "movie" or target.resume > 0 then return invalid
+    end if
+    return target.resume
+end function
+
 sub initVideoQueue()
     m.videoQueue = []
     m.queueVersion = ""

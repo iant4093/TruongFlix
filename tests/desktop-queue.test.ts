@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { desktopQueue, pageSize, type QueuePage } from '../src/remote/desktopQueue';
-import { replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
+import { nextFromQueue, replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import type { RemoteStream } from '../src/remote/types';
 import type { QueueItem } from '../src/lib/library';
 
@@ -28,7 +28,7 @@ it('keeps actual targets in the server viewer and limits the native player to ed
   const order = page.tracks.map((t) => t.key);
   [order[0], order[1]] = [order[1], order[0]];
   editor.edit({ revision: page.revision, order });
-  expect(stream.next).toMatchObject({ id: 2, resume: 40 });
+  expect(stream.next).toMatchObject({ id: 2, resume: -1 });
   expect(stream.next?.queue?.[0].id).toBe(1);
   const { revision } = page;
   editor.edit({ revision, offset: pageSize });
@@ -49,6 +49,14 @@ it('keeps actual targets in the server viewer and limits the native player to ed
   replaceQueue(8, queue);
   editor.edit({ revision: page.revision, clear: true });
   expect(useVideoQueue.getState().tracks).toBe(queue);
+});
+
+it('asks the host for current progress without overriding an explicit episode restart', () => {
+  const movie = { type: 'movie' as const, id: 1, label: 'Queued', resume: 70 };
+  const episode = { ...movie, type: 'episode' as const, resume: 0 };
+  expect(nextFromQueue([movie, episode])).toMatchObject({ resume: -1, queue: [episode] });
+  expect(nextFromQueue([episode])?.resume).toBe(0);
+  expect(movie.resume).toBe(70);
 });
 
 it('keeps automatic next episodes until an explicit queue takes over', () => {

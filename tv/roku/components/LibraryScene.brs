@@ -272,7 +272,7 @@ sub choose()
         showLibrary()
     else if m.stage = "continue"
         m.streak = 0
-        if i = 0 then playItem(m.afterTitle, m.afterTitle.resume) else loadLibrary()
+        if i = 0 then playItem(m.afterTitle, queuedResume(m.afterTitle)) else loadLibrary()
     else if m.stage = "title"
         titleChoice(i)
     end if

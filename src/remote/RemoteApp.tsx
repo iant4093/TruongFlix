@@ -1,3 +1,4 @@
+import { nextFromQueue } from '../lib/videoQueue';
 import { useRemoteSync } from './profileSync';
 import { CardMenus, RemoteMenus } from './RemoteMenus';
 import AutoChecks, { CheckBadge } from '../components/common/AutoChecks';
@@ -660,7 +661,7 @@ function Browse({
   return (
     <LibraryProvider web route={{detail, show:showDetail}} generation={who.profile.generation} profile={who.id} admin={!!who.profile.admin&&catalog} unrestricted={catalog} client={libraryClient}
       onArt={() => { fetchedAt.current.at=0; refreshLibrary(n=>n+1); }}
-      play={([first,...queue])=>{ if (first) play({...first, queue}); }}>
+      play={tracks => { const first = nextFromQueue(tracks); if (first) play(first); }}>
     <Ratings.Provider value={ratings}>
     <CardMenus who={who} saved={catalog ? saved : undefined} library={lib?.all} play={playKey} onListChange={updateList}
       onWatched={() => { fetchedAt.current.at = 0; refreshLibrary(n => n + 1); }}>

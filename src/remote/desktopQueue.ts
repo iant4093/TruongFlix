@@ -1,5 +1,5 @@
 import type { QueueItem } from '../lib/library';
-import { id, replaceQueue, useVideoQueue } from '../lib/videoQueue';
+import { id, nextFromQueue, replaceQueue, useVideoQueue } from '../lib/videoQueue';
 import type { RemoteStream } from './types';
 
 // The desktop shell sees a bounded page of labels. The server's viewer retains
@@ -25,10 +25,7 @@ export function desktopQueue(
   let offset = 0;
   let revision = 0;
   const refreshNext = () => {
-    if (queue) {
-      const [next, ...tail] = queue;
-      stream.next = next ? { ...next, queue: tail } : null;
-    }
+    if (queue) stream.next = nextFromQueue(queue);
   };
   refreshNext();
   const send = (conflict = false) => {

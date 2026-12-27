@@ -225,7 +225,7 @@ sub playerReply(r as object)
     m.player.content = invalid
     if action = "" then return
     if action = "queued"
-        playItem(m.chosenNext,m.chosenNext.resume)
+        playItem(m.chosenNext,queuedResume(m.chosenNext))
     else if action = "handoff"
         playReceivedTitle()
     else if action = "room"
@@ -241,7 +241,7 @@ sub playerReply(r as object)
         if action = "auto" then m.streak += 1 else m.streak = 0
         m.following = true
         reportRoom({action:"title",type:stream.next.type,id:stream.next.id,position:stream.next.resume})
-        playItem(stream.next, stream.next.resume)
+        playItem(stream.next, queuedResume(stream.next))
     else if action = "ask"
         m.afterTitle = stream.next
         rows("Are you still watching?", ["Play    " + stream.next.label, "Return to library"], "continue")
