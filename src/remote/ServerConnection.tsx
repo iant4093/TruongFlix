@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { Wordmark } from '../components/layout/Navigation';
 import { SERVER_RECOVERED, SERVER_UNREACHABLE } from './api';
@@ -79,6 +79,26 @@ export function useServerConnection(enabled: boolean) {
     };
   }, [enabled]);
   return { unavailable, checking, retry };
+}
+
+/** Keep the signed-in viewer's existing search, filters and loaded pages
+ * in memory only. Switching profiles or signing out still unmounts them. */
+export function ReconnectingLibrary({ fallback, children }: { fallback?: ReactNode; children: ReactNode }) {
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = content.current;
+    if (!el || !fallback) return;
+    const top = window.scrollY;
+    const active = document.activeElement;
+    el.style.display = 'none';
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    return () => {
+      el.style.display = 'contents';
+      if (active instanceof HTMLElement && el.contains(active)) active.focus({ preventScroll: true });
+      window.scrollTo({ top, behavior: 'instant' });
+    };
+  }, [!!fallback]);
+  return <><div className="contents" ref={content}>{children}</div>{fallback}</>;
 }
 
 export function ServerUnavailable({ checking, retry, viewer, openDownloads }: {

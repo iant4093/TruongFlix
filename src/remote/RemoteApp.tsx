@@ -13,7 +13,7 @@ import Profiles from './Profiles';
 import { LinkDevice, PairScreen, readPairCode } from './PairDevice';
 import { nativeTv, useTvHomeBack } from './nativeTv';
 import ServerActions, { desktopClient, desktopPlayback, useNumberPad } from './ServerActions';
-import { ServerUnavailable, useServerConnection } from './ServerConnection';
+import { ReconnectingLibrary, ServerUnavailable, useServerConnection } from './ServerConnection';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import { useLeaving } from '../lib/leaving';
@@ -26,7 +26,7 @@ import type { RemoteItem, RemoteLibrary, RemotePlayable, RemoteProfile, RemoteTi
 import { PROFILE_LOCKED } from './types';
 import { Poster } from './RemoteBits';
 import TitlePage from './RemoteTitle';
-import { api, ApiStatusError, AuthError, getToken, login, qs, SIGNED_OUT } from './api';
+import { api, ApiStatusError, AuthError, getToken, login, qs, SERVER_RECOVERED, SIGNED_OUT } from './api';
 import RemotePlayer from './RemotePlayer';
 import { useScreenReceiver } from './playerControl';
 import DesktopViewer from './DesktopViewer';
@@ -224,11 +224,13 @@ export default function RemoteApp() {
     };
     void check();
     const timer = window.setInterval(check, 15_000);
+    window.addEventListener(SERVER_RECOVERED, check);
     window.addEventListener('online', check);
     document.addEventListener('visibilitychange', check);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      window.removeEventListener(SERVER_RECOVERED, check);
       window.removeEventListener('online', check);
       document.removeEventListener('visibilitychange', check);
     };
@@ -327,15 +329,17 @@ export default function RemoteApp() {
     target => setScreen(current => ({ name: 'play', target, from: current.name === 'play' ? current.from : current })),
   );
 
+  let unavailable;
   // Don't unmount a running player, a dialog or Downloads on a network change.
   if (connection.unavailable && screen.name !== 'play' && screen.name !== 'downloads' &&
       !listening && !mini && !handoff && !pairCode && !document.querySelector('video, dialog[open], [aria-modal="true"]')) {
     // An open tab can retain its current viewer on HTTP. A fresh launch has
     // to use the same secure, unrestricted profile checks as /offline.
     const current = who && verified.current === who;
-    return <ServerUnavailable checking={connection.checking} retry={connection.retry}
+    unavailable = <ServerUnavailable checking={connection.checking} retry={connection.retry}
       viewer={current ? who : offlineProfile()}
       openDownloads={() => current ? setScreen({ name: 'downloads' }) : location.assign('/offline')} />;
+    if (!current || !signedIn) return unavailable;
   }
   if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 px-6 text-center">
@@ -396,6 +400,7 @@ export default function RemoteApp() {
           })
         }
       /> :
+    <ReconnectingLibrary fallback={unavailable}>
     <Browse key={who.id} detail={detail} showDetail={setDetail}
       who={who}
       screen={screen}
@@ -408,7 +413,8 @@ export default function RemoteApp() {
       switchProfile={choose}
       openDownloads={() => setScreen({ name: 'downloads' })}
       onAuthError={onAuthError}
-    />}
+    />
+    </ReconnectingLibrary>}
   </AutoChecks>;
 }
 
@@ -572,6 +578,14 @@ function Browse({
   // My List may have changed): not on every screen change, which re-sent the whole library each
   // time a title was opened or closed.
   const fetchedAt = useRef<{ who: typeof who | null; at: number }>({ who: null, at: 0 });
+  useEffect(() => {
+    const reconnect = () => {
+      fetchedAt.current.at = 0;
+      refreshLibrary(n => n + 1);
+    };
+    window.addEventListener(SERVER_RECOVERED, reconnect);
+    return () => window.removeEventListener(SERVER_RECOVERED, reconnect);
+  }, []);
   const listChanges = useRef(new Map<string, { item: RemoteItem; added: boolean }>());
   const applyListChanges = (library: RemoteLibrary) => {
     if (!listChanges.current.size) return library;

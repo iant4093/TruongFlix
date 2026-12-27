@@ -2,7 +2,7 @@ import { act, cleanup, render, renderHook, screen } from '@testing-library/react
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserAddress } from '../src/lib/browserAddress';
 import { api, login, SERVER_RECOVERED, SERVER_UNREACHABLE } from '../src/remote/api';
-import { ServerUnavailable, useServerConnection } from '../src/remote/ServerConnection';
+import { ReconnectingLibrary, ServerUnavailable, useServerConnection } from '../src/remote/ServerConnection';
 
 const { items } = vi.hoisted(() => ({ items: vi.fn(() => [] as unknown[]) }));
 vi.mock('../src/remote/offline', () => ({ useOfflineItems: items }));
@@ -133,6 +133,29 @@ describe('the browser reconnect screen', () => {
     } finally {
       window.removeEventListener(SERVER_UNREACHABLE, listener);
     }
+  });
+
+  it('keeps search, filters, focus and browsing position through repeated reconnect attempts', () => {
+    vi.stubGlobal('scrollTo', vi.fn());
+    vi.stubGlobal('scrollY', 680);
+    const page = (status?: string) => <ReconnectingLibrary fallback={status && <button>{status}</button>}>
+      <input type="search" /><select><option>All</option><option>TV</option></select>
+    </ReconnectingLibrary>;
+    const { rerender } = render(page());
+    const search = screen.getByRole<HTMLInputElement>('searchbox');
+    search.value = 'Dexter';
+    screen.getByRole<HTMLSelectElement>('combobox').value = 'TV';
+    search.focus();
+    rerender(page('Try again'));
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    screen.getByRole('button').focus();
+    vi.stubGlobal('scrollY', 0);
+    rerender(page('Checking'));
+    rerender(page());
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('Dexter');
+    expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('TV');
+    expect(document.activeElement).toBe(search);
+    expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 680, behavior: 'instant' });
   });
 
   it('offers downloads only for a complete copy belonging to the active profile and library', () => {
