@@ -78,11 +78,7 @@ fn optimize(c: &Context, f: &Value, height: i64) -> Result<()> {
     require(!file["info"].is_null(), 422, "Could not read this video.")?;
     let plan = Plan::optimized(&file, height);
     let duration = num(&file["info"]["duration"]);
-    let bytes = super::plan::estimate(plan.bitrate, duration)
-        .as_u64()
-        .unwrap_or_else(|| file["bytes"].as_u64().unwrap_or_default());
-    let space = crate::source::reserve(&c.h, bytes.saturating_add(bytes / 10))?;
-    let encoder = Encoder::new(&c.h.work, &plan)?;
+    let encoder = Encoder::new(&c.h, &plan, &file, duration)?;
     c.authorize()?;
     {
         let mut registry = c.h.playback.registry.lock();
@@ -110,14 +106,14 @@ fn optimize(c: &Context, f: &Value, height: i64) -> Result<()> {
                 let mut last = std::time::Instant::now();
                 while worker.status().0 == "converting" && !ctx.h.stopped() {
                     if last.elapsed() >= Duration::from_secs(1) {
-                        if !space.has_room() || check().is_err() {
+                        if check().is_err() {
                             break;
                         }
                         last = std::time::Instant::now();
                     }
                     thread::sleep(Duration::from_millis(100));
                 }
-                if worker.status().0 == "ready" && space.has_room() && check().is_ok() {
+                if worker.status().0 == "ready" && check().is_ok() {
                     if let Err(err) =
                         super::optimized::publish(&ctx.h, &key, &worker.dir().join("video.mp4"))
                     {

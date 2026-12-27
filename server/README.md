@@ -136,7 +136,7 @@ Compatible files play directly. When the player supports the H.264 picture but n
 
 If a drive disconnects, you can keep watching from the other folders. Automatic downloads pause when a scan cannot verify previously indexed videos. On macOS and Linux this includes separate volumes mounted inside the media folder. Reconnect the drive at its original path and choose **Scan library**. A connected web player retries pending progress from saved copies.
 
-The server reserves 512 MiB of free space by default when copying or optimizing videos. Set `TF_RESERVE_BYTES` to a nonnegative whole number of bytes to change the reserve. It checks for unused optimized copies at startup and hourly. Only unchanged copies registered by the server and unused for 30 days qualify for removal. Originals and older unregistered copies are kept.
+The server reserves 512 MiB of free space by default when copying or optimizing videos and converting streams or offline downloads. Direct playback and unconverted downloads remain available when conversion space is low. Set `TF_RESERVE_BYTES` to a nonnegative whole number of bytes to change the reserve. It checks for unused optimized copies at startup and hourly. Only unchanged copies registered by the server and unused for 30 days qualify for removal. Originals and older unregistered copies are kept.
 
 ## Manage viewers
 

@@ -31,6 +31,7 @@ enum Archive {
 pub struct Source {
     archive: OnceLock<Archive>,
     state: Mutex<Imports>,
+    reserved: Arc<Mutex<u64>>,
 }
 
 #[derive(Default)]
@@ -39,7 +40,6 @@ struct Imports {
     viewed: HashMap<(i64, String), Viewed>,
     locks: HashSet<String>,
     active: HashMap<String, Arc<Transfer>>,
-    reserved: u64,
 }
 
 // Match desktop's viewing session: one recent series per profile and signed-in
@@ -862,20 +862,22 @@ fn copy(h: &Host, job: &Transfer, asset: &Asset, out: &mut Download) -> Result<(
     Ok(())
 }
 
-/// Share one space budget between archive transfers and optimized copies.
+/// One budget for imports and conversions. Encoders live in the host's
+/// registry, so retaining a Host here would keep the entire server alive.
 pub(crate) struct DiskReservation {
-    host: Host,
+    storage: PathBuf,
+    reserved: Arc<Mutex<u64>>,
     bytes: u64,
     minimum: u64,
 }
 impl Drop for DiskReservation {
     fn drop(&mut self) {
-        self.host.source.state.lock().reserved -= self.bytes;
+        *self.reserved.lock() -= self.bytes;
     }
 }
 impl DiskReservation {
     pub(crate) fn has_room(&self) -> bool {
-        fs2::available_space(&self.host.storage).is_ok_and(|n| n > self.minimum)
+        fs2::available_space(&self.storage).is_ok_and(|n| n > self.minimum)
     }
 }
 pub(crate) fn reserve(h: &Host, bytes: u64) -> Result<DiskReservation> {
@@ -883,15 +885,16 @@ pub(crate) fn reserve(h: &Host, bytes: u64) -> Result<DiskReservation> {
         .as_u64()
         .unwrap_or(512 * 1024 * 1024);
     let space = fs2::available_space(&h.storage)?;
-    let mut state = h.source.state.lock();
+    let mut reserved = h.source.reserved.lock();
     require(
-        space.saturating_sub(minimum).saturating_sub(state.reserved) > bytes,
+        space.saturating_sub(minimum).saturating_sub(*reserved) > bytes,
         409,
         "Not enough free space on the server.",
     )?;
-    state.reserved += bytes;
+    *reserved += bytes;
     Ok(DiskReservation {
-        host: h.clone(),
+        reserved: Arc::clone(&h.source.reserved),
+        storage: h.storage.clone(),
         bytes,
         minimum,
     })

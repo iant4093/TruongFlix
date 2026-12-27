@@ -22,7 +22,7 @@ delete env.TF_DIST;
 const settings = {
   TF_HOST: '127.0.0.1', TF_PORT: 0, TF_CODE: '001234', TF_MEDIA: media, TF_NAME: 'Theatre',
   TF_DISCOVERY: false, TF_DETECT_INTROS: false, TF_PROFILES: [{ name: 'Owner', pin: '0123' }],
-  TF_RESERVE_BYTES: Number.MAX_SAFE_INTEGER,
+  TF_RESERVE_BYTES: 64 * 1024 * 1024,
 };
 let serverId;
 
@@ -73,13 +73,22 @@ async function verifySavedMovie({ api, access, play }, nextPosition) {
   await api('stop', { ...access, token: stream.token });
 }
 
-async function exercise(port, resume = 0) {
+async function exercise(port, resume = 0, lowSpace = false) {
   const movie = await openMovie(port, resume);
   const { origin, resource, api, access, item, play } = movie;
-  const denied = await api('shelves/files', { ...access, item, height: 480 }, 409);
-  assert.match(denied.error, /free space/);
-  if (resume) return verifySavedMovie(movie);
   const target = { ...access, id: play.id, type: 'movie', formats: ['mp4:h264:aac'] };
+  if (lowSpace) {
+    const denied = await api('shelves/files', { ...access, item, height: 480 }, 409);
+    assert.match(denied.error, /free space/);
+    for (const route of ['play', 'download']) {
+      const result = await api(route, { ...target, forceConversion: true }, 409);
+      assert.match(result.error, /free space/);
+      const direct = await api(route, { ...target, sid: 0 });
+      assert.match(direct.url, /\/file$/);
+      await api('stop', { token: direct.token });
+    }
+  }
+  if (resume) return verifySavedMovie(movie);
   const original = await api('play', { ...target, sid: 0 });
   assert.equal(original.mode, 'direct');
   assert.equal(original.subTracks.length, 2);
@@ -123,7 +132,7 @@ async function foreground(resume) {
     env: launcher ? { ...env, LOCALAPPDATA: profile } : mac ? { ...env, HOME: profile } : env,
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await whileServing(child, launcher, port => exercise(port, resume));
+  await whileServing(child, launcher, port => exercise(port, resume, Boolean(resume)));
 }
 
 async function whileServing(child, launcher, check) {
@@ -463,6 +472,7 @@ try {
     await cp(options.TF_DATA, join(out, 'data'), { recursive: true });
     await writeFile(join(out, 'identity.json'), JSON.stringify({ serverId }));
   }
+  await writeFile(config, JSON.stringify({ ...options, TF_RESERVE_BYTES: Number.MAX_SAFE_INTEGER }));
   await foreground(45);
   console.log('Packaged server sign-in, ranges, previews, captions, seeking and resume passed.');
   await serverBackup(options);
@@ -471,7 +481,7 @@ try {
     const restored = join(root, 'restored');
     await cp(source, restored, { recursive: true });
     ({ serverId } = JSON.parse(await readFile(join(restored, 'identity.json'), 'utf8')));
-    await writeFile(config, JSON.stringify({ ...options, TF_DATA: join(restored, 'data'), TF_MEDIA: join(restored, 'media') }));
+    await writeFile(config, JSON.stringify({ ...options, TF_RESERVE_BYTES: Number.MAX_SAFE_INTEGER, TF_DATA: join(restored, 'data'), TF_MEDIA: join(restored, 'media') }));
     await rm(join(root, 'local'), { recursive: true, force: true });
     await foreground(45);
     console.log('Restored the Windows server ID, My List, progress and skip markers.');

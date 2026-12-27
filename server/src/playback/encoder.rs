@@ -3,7 +3,7 @@ use super::{
     plan::{Format, Plan},
     process, text,
 };
-use crate::{index, require, Error, Result, Value};
+use crate::{index, require, source::DiskReservation, Error, Host, Result, Value};
 use parking_lot::Mutex;
 use std::{
     fs,
@@ -400,17 +400,28 @@ struct Job {
     encoded: f64,
     demand: f64,
     suspended: bool,
+    space: Option<DiskReservation>,
+    disk_full: bool,
     ends: Option<Vec<f64>>,
     requested: Option<usize>,
 }
 
 impl Job {
+    fn check_space(&mut self) -> bool {
+        if self.space.as_ref().is_some_and(|s| !s.has_room()) {
+            self.disk_full = true;
+            self.cancel();
+        }
+        !self.disk_full
+    }
     fn poll(&mut self) {
         if let Some((child, _)) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.status = if status.success() { "ready" } else { "failed" };
                     self.child = None;
+                    self.check_space();
+                    self.space = None;
                 }
                 Err(_) => self.cancel(),
                 Ok(None) => {}
@@ -423,6 +434,7 @@ impl Job {
             let _ = child.wait();
         }
         self.status = "failed";
+        self.space = None;
     }
     fn suspend(&mut self, stop: bool) {
         #[cfg(unix)]
@@ -446,12 +458,12 @@ impl Job {
             4. * index as f64
         };
         self.demand = self.demand.max(time);
-        if self.suspended && self.demand + 40. > self.encoded {
+        if self.suspended && self.demand + 40. > self.encoded && self.check_space() {
             self.suspend(false);
         }
     }
     fn progress(&mut self, time: f64, manifest: Option<Vec<f64>>, hls: bool) {
-        if self.status != "converting" || self.suspended {
+        if self.status != "converting" || self.suspended || !self.check_space() {
             return;
         }
         if self.ends.is_some() {
@@ -501,10 +513,31 @@ impl Drop for Encoder {
     }
 }
 impl Encoder {
-    pub fn new(work: &Path, plan: &Plan) -> Result<Arc<Self>> {
+    pub fn new(h: &Host, plan: &Plan, source: &Value, duration: f64) -> Result<Arc<Self>> {
+        // Reserve a full MP4, or the initial segment window for streaming.
+        // Check actual space on every FFmpeg progress report and on resume.
+        let hls = plan.format == Format::Hls;
+        let seconds = if hls {
+            if duration > 0. {
+                duration.min(120.)
+            } else {
+                120.
+            }
+        } else {
+            duration
+        };
+        let size = source["bytes"].as_u64().unwrap_or_default();
+        let mut bytes = super::plan::estimate(plan.bitrate, seconds)
+            .as_u64()
+            .unwrap_or(size);
+        if plan.remux.is_some() && duration > 0. {
+            bytes = bytes.max((size as f64 * seconds / duration) as u64);
+        }
+        let space =
+            crate::source::reserve(h, bytes.saturating_add(bytes / if hls { 5 } else { 10 }))?;
         let dir = tempfile::Builder::new()
             .prefix("encode-")
-            .tempdir_in(work)?;
+            .tempdir_in(&h.work)?;
         Ok(Arc::new(Self {
             dir,
             job: Mutex::new(Job {
@@ -513,6 +546,8 @@ impl Encoder {
                 encoded: 0.,
                 demand: 0.,
                 suspended: false,
+                space: Some(space),
+                disk_full: false,
                 ends: plan.remux.map(|_| Vec::new()),
                 requested: None,
             }),
@@ -581,6 +616,11 @@ impl Encoder {
                 // Reap promptly even if the player never polls for progress.
                 while let Some(encoder) = weak.upgrade() {
                     if encoder.status().0 != "converting" {
+                        if encoder.job.lock().disk_full {
+                            // A failed download can stay registered for another
+                            // half hour. Reclaim its private partial output now.
+                            let _ = fs::remove_dir_all(encoder.dir());
+                        }
                         break;
                     }
                     drop(encoder);
@@ -604,6 +644,11 @@ impl Encoder {
                     start
                 };
                 require(
+                    !self.job.lock().disk_full,
+                    409,
+                    "Not enough free space on the server.",
+                )?;
+                require(
                     self.status().0 != "failed",
                     503,
                     "Could not start the video.",
@@ -612,6 +657,11 @@ impl Encoder {
             }
             thread::sleep(Duration::from_millis(50));
         }
+        require(
+            !self.job.lock().disk_full,
+            409,
+            "Not enough free space on the server.",
+        )?;
         Err(Error::new(
             503,
             "Could not convert this video. Check FFmpeg on the server.",
