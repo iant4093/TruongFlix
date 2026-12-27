@@ -201,6 +201,22 @@ it('does not block other devices or reveal a stale queue while checking a sleepi
   }
 });
 
+it('retains an imported backdrop when replacing a poster without accepting a new inline image', async () => {
+  const key = identity(one);
+  const poster = 'https://image.tmdb.org/t/p/w500/new.jpg';
+  const backdrop = 'data:image/jpeg;base64,dGVzdA==';
+  await (await getDb()).execute('INSERT OR REPLACE INTO artwork_overrides(item,data) VALUES($1,$2)',
+    [key, JSON.stringify({ poster: 'data:image/jpeg;base64,b2xk', backdrop })]);
+  const result = await host.save({ action: 'art', key, art: { poster, backdrop } });
+  expect(result.art[key]).toEqual({ poster, backdrop });
+  for (const [item, art] of [[key, { poster: backdrop }], [key, { backdrop: backdrop + 'x' }], [identity(two), { backdrop }]] as const) {
+    await expect(host.save({ action: 'art', key: item, art })).rejects.toThrow();
+  }
+  const cleared = await host.save({ action: 'art', key, art: { poster } });
+  expect(cleared.art[key]).toEqual({ poster });
+  await host.save({ action: 'art', key, art: {} });
+});
+
 it('persists admin artwork over a provider refresh and restores automatic choices', async () => {
   const key = identity(one),
     poster = 'https://image.tmdb.org/t/p/w500/new.jpg';

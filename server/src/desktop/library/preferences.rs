@@ -297,7 +297,17 @@ fn update(tx: &Connection, p: &Value, settings: &Value, c: &Value) -> Result<()>
                 .ok_or_else(|| Error::new(404, "Title unavailable"))?;
             if c["action"] == "art" {
                 require(id(&t.row()["tmdb_id"]) > 0, 400, "Match this title first.")?;
-                let art = changes::clean_art(&c["art"])?;
+                let previous: Option<String> = tx
+                    .query_row(
+                        "SELECT data FROM artwork_overrides WHERE item=?",
+                        [key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let current = previous
+                    .and_then(|data| serde_json::from_str(&data).ok())
+                    .unwrap_or_default();
+                let art = changes::clean_art(&c["art"], &current)?;
                 if art.is_null() {
                     tx.execute("DELETE FROM artwork_overrides WHERE item=?", [key])?;
                 } else {

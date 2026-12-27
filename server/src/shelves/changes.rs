@@ -100,12 +100,15 @@ pub(crate) fn apply_edits(current: &Value, patch: &Value, append: bool) -> Resul
     Ok(Value::Object(result))
 }
 
-pub(crate) fn clean_art(input: &Value) -> Result {
+pub(crate) fn clean_art(input: &Value, current: &Value) -> Result {
     check(input.is_object())?;
     let mut result = Value::Null;
     for k in ["poster", "backdrop", "logo"] {
         if !input[k].is_null() && input[k] != "" {
-            check(valid_image(&input[k]))?;
+            // Desktop imports store thumbnails inline. The artwork picker
+            // can retain the same field on the same title, never add one.
+            let kept = text(&input[k]).starts_with("data:image/") && input[k] == current[k];
+            check(kept || valid_image(&input[k]))?;
             result[k] = input[k].clone()
         }
     }
@@ -317,7 +320,7 @@ pub(super) fn change(ctx: &Context) -> Result {
                     "art",
                     0,
                     identity(&targets[0]["item"]),
-                    &clean_art(&c["art"])?,
+                    &clean_art(&c["art"], &Value::Null)?,
                 )?,
                 _ => {
                     let mut db = h.db.conn();
