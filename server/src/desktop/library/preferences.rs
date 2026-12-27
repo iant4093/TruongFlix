@@ -351,6 +351,6 @@ pub(in crate::desktop) fn handle(host: &Running, r: &Request, p: &Value) -> Resu
                 .library_changed(if metadata { 0 } else { id(&p["id"]) }, false);
         }
     }
-    core.shelf_revision.fetch_add(1, Ordering::Release);
+    core.collections_changed();
     read(core, p, &Value::Null)
 }

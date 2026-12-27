@@ -294,6 +294,7 @@ pub fn run() {
             stream::music_revoke_private_cover_grants,
             stream::server_info,
             stream::desktop::desktop_action_complete,
+            stream::desktop::library_collections_changed,
             stream::desktop::configure_library_host,
             stream::desktop::library_request,
             stream::desktop::disconnect_local_player,

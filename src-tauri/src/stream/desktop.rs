@@ -193,6 +193,15 @@ pub fn desktop_action_complete(window: WebviewWindow, id: u64, status: u16, body
     }
 }
 #[tauri::command]
+pub fn library_collections_changed(window: WebviewWindow) {
+    if main_only(&window).is_ok() {
+        if let Ok(core) = host() {
+            core.collections_changed();
+        }
+    }
+}
+
+#[tauri::command]
 pub async fn configure_library_host(
     window: WebviewWindow,
     settings: Value,

@@ -129,6 +129,10 @@ impl Desktop {
         self.access.lock().revoke(session, profile);
         self.sessions.revoke(session, profile);
     }
+    pub fn collections_changed(&self) {
+        self.shelf_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
     pub fn disconnect_player(&self, receiver_only: bool) {
         if receiver_only {
             self.sessions.disable_receiver(LOCAL)

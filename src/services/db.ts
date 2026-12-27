@@ -2125,6 +2125,45 @@ export async function recoveryGeneration(): Promise<string> {
   return local.generation;
 }
 
+// Repair only references still present at restore time. A viewer can edit
+// other entries, delete the list, or remove an unavailable item in the meantime.
+// Apply each change inside one SQLite statement so concurrent edits and their
+// revision checks see either the previous data or the fully remapped list.
+async function restoreVideoReferences(movies: Map<number, number>, episodes: Map<number, number>, series?: [number, number]) {
+  const keys: Record<string, string> = {};
+  for (const [kind, table, ids] of [
+    ['movie', 'movies', movies], ['episode', 'episodes', episodes],
+    ['tv', 'tv_series', new Map(series ? [series] : [])],
+  ] as const) {
+    const changed = [...ids.keys()].filter(id => ids.get(id) !== id);
+    if (!changed.length) continue;
+    // A different item may have taken the old ID after an import.
+    const occupied = await select<{id: number}[]>(`SELECT id FROM ${table} WHERE id IN (SELECT value FROM json_each($1))`, [JSON.stringify(changed)]);
+    const inUse = new Set(occupied.map(row => row.id));
+    for (const id of changed) if (!inUse.has(id)) keys[`${kind}-${id}`] = `${kind}-${ids.get(id)}`;
+  }
+  if (!Object.keys(keys).length) return;
+  const mapping = [JSON.stringify(keys)];
+  const mapped = (field: 'queue' | 'members') => `(
+    SELECT json_group_array(item) FROM (
+      SELECT COALESCE(k.value, e.value) AS item FROM json_each(data, '$.${field}') e
+      LEFT JOIN json_each($1) k ON k.key = e.value ORDER BY e.key
+    )
+  )`;
+  const contains = (field: 'queue' | 'members') => `EXISTS (
+    SELECT 1 FROM json_each(data, '$.${field}') e JOIN json_each($1) k ON k.key = e.value
+  )`;
+  await exec(`UPDATE profile_sync SET data = json_set(data, '$.queue', json(${mapped('queue')})),
+    revision = lower(hex(randomblob(20))), queue_revision = lower(hex(randomblob(20)))
+    WHERE CASE WHEN json_valid(data) THEN ${contains('queue')} ELSE 0 END`, mapping);
+  const cover = `(SELECT value FROM json_each($1) WHERE key = json_extract(data, '$.cover'))`;
+  const result = await exec(`UPDATE user_collections SET data = json_set(
+    CASE WHEN ${cover} IS NULL THEN data ELSE json_set(data, '$.cover', ${cover}) END,
+    '$.members', json(${mapped('members')})), version = version + 1
+    WHERE CASE WHEN json_valid(data) THEN ${contains('members')} OR ${cover} IS NOT NULL ELSE 0 END`, mapping);
+  if (result.rowsAffected) await invoke('library_collections_changed').catch(() => {});
+}
+
 /** Re-inserts deleted rows (with their watch progress, My List flag and TMDB match). */
 export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = false) {
   const movieIds = new Map<number, number>();
@@ -2166,7 +2205,8 @@ export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = fal
   }
   // Every profile's progress / My List for the restored rows (row ids change on restore).
   const newSeriesId = snap.series ? await findSeriesIdByTmdb(snap.series.tmdb_id) : null;
-  const state = await sameRecoveryGeneration(snap.recoveryGeneration) ? snap.state : [];
+  const personal = await sameRecoveryGeneration(snap.recoveryGeneration);
+  const state = personal ? snap.state : [];
   for (const st of (state ?? []) as ProfileStateRow[]) {
     const newId =
       st.media_type === 'movie' ? movieIds.get(st.media_id) : st.media_type === 'episode' ? episodeIds.get(st.media_id) : newSeriesId;
@@ -2185,6 +2225,7 @@ export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = fal
       [st.profile_id, st.media_type, newId, st.progress_seconds, st.duration_seconds, st.watched, st.my_list, st.last_watched_at, st.watch_changed_at ?? null],
     );
   }
+  if (personal) await restoreVideoReferences(movieIds, episodeIds, snap.series && newSeriesId != null ? [snap.series.id, newSeriesId] : undefined);
 }
 
 export async function pruneOrphanState() {

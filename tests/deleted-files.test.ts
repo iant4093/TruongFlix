@@ -508,6 +508,35 @@ describe('movies and TV', () => {
     }
   });
 
+  it('relinks an episode in the current queues, manual collections and covers exactly once', async () => {
+    const { conn_, scanner } = await setup();
+    await conn_.execute(`INSERT INTO profile_sync VALUES
+      (1,'old','old','{"speed":1.25,"queue":["movie-1","episode-1","episode-2"]}'),
+      (2,'saved','saved','{"queue":["episode-2"]}')`);
+    await conn_.execute(`INSERT INTO user_collections (profile_id, shared, data) VALUES
+      (1,1,'{"name":"episode-1","members":["episode-2","episode-1"],"cover":"episode-1"}'),
+      (2,0,'{"name":"Retained","members":["episode-2"]}')`);
+    disk.videos.delete(episodePaths[0]);
+    await scanner.runScan({ quiet: true });
+    disk.videos.set(episodePaths[0], video(episodePaths[0]));
+    await scanner.runScan({ quiet: true });
+    const [{ id }] = await conn_.select<{id:number}[]>('SELECT id FROM episodes WHERE file_path=$1', [episodePaths[0]]);
+    expect(id).not.toBe(1);
+    const key = 'episode-' + id;
+    const [owner, other] = await conn_.select<{data:string;revision:string;queue_revision:string}[]>('SELECT * FROM profile_sync ORDER BY profile_id');
+    expect(owner.revision).not.toBe('old');
+    expect(owner.queue_revision).not.toBe('old');
+    expect(JSON.parse(owner.data)).toEqual({ speed: 1.25, queue: ['movie-1', key, 'episode-2'] });
+    expect(other.revision).toBe('saved');
+    const [list, untouched] = await conn_.select<{data:string;version:number}[]>('SELECT * FROM user_collections ORDER BY id');
+    expect(list.version).toBe(2);
+    expect(JSON.parse(list.data)).toEqual({ name: 'episode-1', members: ['episode-2', key], cover: key });
+    expect(untouched.version).toBe(1);
+    expect(invoke).toHaveBeenCalledWith('library_collections_changed');
+    expect(await conn_.select("SELECT progress_seconds FROM profile_state WHERE media_type='episode' AND media_id=$1", [id]))
+      .toEqual([{ progress_seconds: 1500 }]);
+  });
+
   it('an episode that comes back leaves what the profile did with its show since', async () => {
     const { scanner, conn_ } = await setup();
     await conn_.execute("UPDATE profile_state SET last_watched_at = '2026-01-01 10:00:00' WHERE media_type = 'tv'");
