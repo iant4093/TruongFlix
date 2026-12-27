@@ -28,7 +28,7 @@ import { Poster } from './RemoteBits';
 import TitlePage from './RemoteTitle';
 import { api, ApiStatusError, AuthError, getToken, login, qs, SERVER_RECOVERED, SIGNED_OUT } from './api';
 import RemotePlayer from './RemotePlayer';
-import { useScreenReceiver } from './playerControl';
+import { handoffSignal, useScreenReceiver } from './playerControl';
 import DesktopViewer from './DesktopViewer';
 import { nextPlaybackMode, type CompatibilityMode } from './desktopPlayback';
 import { NowPlayingBar, RemoteSheet, useNowPlaying } from './RemoteControl';
@@ -328,6 +328,19 @@ export default function RemoteApp() {
     !!handoff || !!pairCode || listening || (screen.name === 'play' && !!screen.offline),
     target => setScreen(current => ({ name: 'play', target, from: current.name === 'play' ? current.from : current })),
   );
+
+  const transfer = screen.name === 'play' ? handoffSignal(screen.target) : mini && handoffSignal(mini.target);
+  useLayoutEffect(() => {
+    if (!transfer) return;
+    const cancel = () => {
+      setScreen(cur => cur.name === 'play' && handoffSignal(cur.target) === transfer
+        ? cur.from ?? { name: 'home' } : cur);
+      dock(cur => cur && handoffSignal(cur.target) === transfer ? undefined : cur);
+    };
+    if (transfer.aborted) cancel();
+    else transfer.addEventListener('abort', cancel);
+    return () => transfer.removeEventListener('abort', cancel);
+  }, [transfer]);
 
   let unavailable;
   // Don't unmount a running player, a dialog or Downloads on a network change.

@@ -1097,7 +1097,9 @@ test('Playback handoff keeps normal grants, confirms a real start and withdraws 
   const start = { action: 'play', type: 'movie', mediaId: play.id, position: 42 };
   const { command } = await sender.post('players/send', { ...start, id });
   await sender.post('players/send', { ...start, id }, 409);
-  assert.deepEqual(await sync(), { command: { ...start, id: command } });
+  const firstPoll = await sync();
+  assert.deepEqual(firstPoll.command, { ...start, id: command });
+  assert.ok(firstPoll.remainingMs > 0 && firstPoll.remainingMs <= 20_000);
   const destination = await receiver.post('play', { ...target, start: 42 });
   assert.equal(destination.start, 42);
   await receiver.post('players/result', { command }, 404);
@@ -1110,7 +1112,7 @@ test('Playback handoff keeps normal grants, confirms a real start and withdraws 
   assert.equal((await server.resource(destination.url)).status, 200);
   const pause = await sender.post('players/send', { id, action: 'pause' });
   const room = await receiver.post('together/create', target);
-  await sync({ state });
+  assert.deepEqual(await sync({ state, ack: pause.command }), { accepted: false });
   assert.deepEqual(await list(), []);
   assert.deepEqual(await sender.post('players/result', pause), { status: 'expired' });
   await receiver.post('together/leave', { code: room.code, membership: room.membership });

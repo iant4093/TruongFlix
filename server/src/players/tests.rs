@@ -81,7 +81,7 @@ fn handoff_is_private_and_waits_for_the_matching_title_to_start() -> Result<()> 
         404
     );
     assert_eq!(h.send(play).unwrap_err().status, 409);
-    let issued = json!({"command":{"action":"play","type":"episode","mediaId":8,"id":cmd}});
+    let issued = json!({"remainingMs":LIFETIME,"command":{"action":"play","type":"episode","mediaId":8,"id":cmd}});
     // An early acknowledgement, a movie with the same ID, or a paused receiver cannot finish handoff.
     let mut state = movie();
     assert_eq!(h.sync(json!({"state":state,"ack":cmd}))?, issued);
@@ -180,14 +180,24 @@ fn polling_does_not_extend_a_command_and_opt_out_rotates_the_receiver_id() -> Re
     let play = json!({"action":"play","type":"episode","mediaId":8});
     let cmd = h.send(play.clone())?;
     h.time = 15_000;
-    h.sync(json!({"state":movie()}))?;
+    assert_eq!(h.sync(json!({"state":movie()}))?["remainingMs"], 5000);
     h.time = LIFETIME + 1;
     assert_eq!(h.sync(json!({"state":movie()}))?, json!({}));
-    assert_eq!(h.result(&cmd)?, json!({"status":"expired"}));
+    assert_eq!(
+        h.result(&cmd)?,
+        json!({"status":"expired","delivered":true})
+    );
+    assert_eq!(
+        h.sync(json!({"state":movie(),"ack":cmd}))?,
+        json!({"accepted":false})
+    );
     let next = h.send(play)?;
     h.call(TV, 1, "sync", json!({"receive":false}))?;
     assert_eq!(h.call(PHONE, 1, "list", json!({}))?, json!({"players":[]}));
-    assert_eq!(h.result(&next)?, json!({"status":"expired"}));
+    assert_eq!(
+        h.result(&next)?,
+        json!({"status":"expired","delivered":false})
+    );
     h.sync(json!({}))?;
     let enabled = h.call(PHONE, 1, "list", json!({}))?;
     assert!(enabled["players"][0]["id"].is_string());

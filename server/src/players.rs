@@ -229,12 +229,25 @@ impl Players {
                 receiver.name = name;
                 receiver.state = current;
                 receiver.last_seen = t;
+                // A late receiver must not mistake an empty poll for a
+                // successful handoff. Repeated acks of a success are safe.
+                let mut response = json!({});
+                if let Some(ack) = b["ack"].as_str() {
+                    let known = self.tickets.get(ack).is_some_and(|q| {
+                        q.to == session
+                            && q.profile == profile
+                            && matches!(q.status, "ok" | "pending")
+                    });
+                    if !known {
+                        response["accepted"] = json!(false);
+                    }
+                }
                 let Some(q) = self
                     .tickets
                     .values_mut()
                     .find(|q| q.to == session && q.status == "pending")
                 else {
-                    return Ok(json!({}));
+                    return Ok(response);
                 };
                 let cmd = &q.command;
                 let current = &receiver.state;
@@ -256,10 +269,17 @@ impl Players {
                     q.finish("expired", t)
                 }
                 if q.status != "pending" {
-                    return Ok(json!({}));
+                    if ack && play && q.status == "expired" {
+                        response["accepted"] = json!(false);
+                    }
+                    return Ok(response);
                 }
                 q.delivered = true;
-                Ok(json!({"command":q.command}))
+                if play {
+                    response["remainingMs"] = json!((q.until - t).min(LIFETIME));
+                }
+                response["command"] = q.command.clone();
+                Ok(response)
             }
             "/players/list" => {
                 let list: Vec<_> = self
@@ -286,7 +306,11 @@ impl Players {
                     .get(id)
                     .filter(|q| q.from == session && q.profile == profile)
                     .ok_or_else(|| Error::new(404, "Command not found."))?;
-                Ok(json!({"status":ticket.status}))
+                let mut result = json!({"status":ticket.status});
+                if ticket.status == "expired" && ticket.command["action"] == "play" {
+                    result["delivered"] = json!(ticket.delivered);
+                }
+                Ok(result)
             }
             "/players/send" => {
                 let action = b["action"].as_str().unwrap_or_default();

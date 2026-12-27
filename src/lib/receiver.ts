@@ -4,6 +4,11 @@ import { PLAYER_LIFETIME, SEEK_TOLERANCE } from './serverTypes';
 // Leave room for a poll on either side of the receiver's work.
 export const RECEIVER_TIMEOUT = PLAYER_LIFETIME - 5000;
 
+/** Count the poll round trip and leave a second to acknowledge a rendered frame. */
+export function receiverDeadline(requested: number, remainingMs?: number) {
+  return requested + (remainingMs == null ? RECEIVER_TIMEOUT : Math.min(RECEIVER_TIMEOUT, Math.max(0, remainingMs - 1000)));
+}
+
 const ENABLED = 'tf-player-control';
 const NAME = 'tf-player-name';
 export const receiverSettings = () => ({

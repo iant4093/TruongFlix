@@ -1048,6 +1048,12 @@ pub struct PlayerSync {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub command: Option<PlayerCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub remaining_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub accepted: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1069,6 +1075,9 @@ pub struct PlayerSent {
 #[serde(rename_all = "camelCase")]
 pub struct PlayerResult {
     pub status: CommandStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub delivered: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

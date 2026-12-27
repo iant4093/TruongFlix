@@ -130,6 +130,9 @@ fn player(h: &dyn Backend, r: &Request, p: &Value) -> Result {
         if busy { &offline } else { r.body },
     )?;
     drop(rooms);
+    if busy && r.body["ack"].is_string() {
+        return Ok(json!({"accepted":false}));
+    }
     if r.op == Operation::SendPlayer {
         h.after_send(r, p)?;
     }

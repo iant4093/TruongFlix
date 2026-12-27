@@ -262,13 +262,13 @@ export type Quality = { res: QualityRes, level: QualityLevel, };
 
 export type TogetherTitle = { type: MediaType, id: number, };
 
-export type PlayerSync = { command?: PlayerCommand, };
+export type PlayerSync = { command?: PlayerCommand, remainingMs?: number, accepted?: boolean, };
 
 export type PlayerList = { players: Array<Player>, };
 
 export type PlayerSent = { command: string, };
 
-export type PlayerResult = { status: CommandStatus, };
+export type PlayerResult = { status: CommandStatus, delivered?: boolean, };
 
 export type ProfileAccess = { maturity: Maturity, offlineAllowed: boolean, };
 

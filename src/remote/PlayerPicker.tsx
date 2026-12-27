@@ -14,6 +14,10 @@ import { receiverSettings, saveReceiver } from '../lib/receiver';
 import type { RemotePlayable } from './types';
 
 export type { ControlClient } from '../lib/mediaClient';
+function errorStatus(error: unknown) {
+  return error && typeof error === 'object' && 'status' in error ? Number(error.status) : 0;
+}
+
 type Target = Pick<RemotePlayable, 'type' | 'id' | 'resume'>;
 type Props = {
   prominent?: boolean;
@@ -108,6 +112,8 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
     if (busy || moving.current) return;
     moving.current = !!moved && action === 'play';
     const resume = moving.current && hold?.();
+    let sent = false;
+    let safeToResume = false;
     wait(true);
     tell('Waiting for ' + p.name + '…');
     try {
@@ -118,11 +124,20 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
         ...(action === 'play' && target && { type: target.type, mediaId: target.id }),
         ...(action !== 'play' && p.state && { type: p.state.type, mediaId: p.state.id }),
       });
+      sent = true;
       const end = Date.now() + PLAYER_LIFETIME + 1000;
       while (Date.now() < end) {
         await new Promise((resolve) => window.setTimeout(resolve, 650));
         if (!mounted.current) return;
-        const { status } = await call<PlayerResult>('/players/result', { command });
+        let result: PlayerResult;
+        try {
+          result = await call<PlayerResult>('/players/result', { command });
+        } catch (error) {
+          if (Date.now() < end) continue;
+          throw error;
+        }
+        const { status, delivered } = result;
+        safeToResume = status === 'failed' || (status === 'expired' && delivered === false);
         if (status === 'pending') continue;
         if (status !== 'ok') throw Error('The device did not confirm playback. Check the other screen.');
         if (!mounted.current) return;
@@ -138,7 +153,10 @@ export function PlayerPicker({ auth, client, target, moved, close, hold, positio
       throw Error('No response. Try again on the other screen.');
     } catch (e) {
       if (mounted.current) {
-        if (resume) resume();
+        // A dropped response is not proof that the TV didn't start. Only
+        // resume after a rejection, or expiry before delivery.
+        const rejected = !sent && errorStatus(e) >= 400 && errorStatus(e) < 500;
+        if (resume && (safeToResume || rejected)) resume();
         tell(errorMessage(e));
       }
     } finally {
