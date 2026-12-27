@@ -106,6 +106,17 @@ describe('saving a title in the browser', () => {
     expect(api).toHaveBeenCalledWith('/download/cancel', expect.objectContaining({ body: { operation: request.body.operation } }));
   });
 
+  it('keeps newer playback when a paused tab reports late, while allowing a later rewind', async () => {
+    const store = memoryStore();
+    const original = item({ state: 'done', duration: 2000 });
+    await store.put(original);
+    await store.savePosition(original, 200, 100);
+    await store.savePosition(original, 1600, 500);
+    expect(await store.savePosition(original, 200, 100)).toBeUndefined();
+    expect(await store.get(original.id)).toMatchObject({ position: 1600, positionAt: 500 });
+    expect(await store.savePosition(original, 60, 600)).toMatchObject({ position: 60 });
+  });
+
   it('keeps a deleted or replaced download deleted when an old player saves its position', async () => {
     const store = memoryStore();
     const original = item({ state: 'done' });
@@ -353,6 +364,34 @@ describe('progress saved offline', () => {
       await flushProgress();
       expect(synced).toEqual([3, 1]);
       expect(await store.pending()).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+      _resetOffline(null);
+    }
+  });
+
+  it('retries with a fresh PIN unlock even if the previous request is still pending', async () => {
+    const { rekeyProgress } = await import('../src/remote/offline');
+    const store = memoryStore();
+    _resetOffline(store);
+    let rejectOld!: (response: Response) => void;
+    const previous = new Promise<Response>(resolve => { rejectOld = resolve; });
+    const keys: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const { key } = JSON.parse(init.body);
+      keys.push(key);
+      return key === 'old' ? previous : Response.json({});
+    }));
+    try {
+      await queueProgress({ profile: 1, profileKey: 'old', type: 'movie', id: 2, time: 60, duration: 100 });
+      const first = flushProgress();
+      await vi.waitFor(() => expect(keys).toEqual(['old']));
+      await rekeyProgress(1, 'new');
+      const retry = flushProgress();
+      rejectOld(Response.json({ error: 'This profile is locked' }, { status: 403 }));
+      await Promise.all([first, retry]);
+      expect(keys).toEqual(['old', 'new']);
+      expect(await store.pending()).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
       _resetOffline(null);

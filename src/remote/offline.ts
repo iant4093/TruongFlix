@@ -593,8 +593,8 @@ export async function offlineUrl(item: OfflineItem): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
-export async function savePosition(item: OfflineItem, position: number) {
-  const next = await getStore().savePosition(item, position);
+export async function savePosition(item: OfflineItem, position: number, at: number) {
+  const next = await getStore().savePosition(item, position, at);
   if (next) setItem(next);
 }
 
@@ -612,7 +612,8 @@ export async function queueProgress(p: Omit<PendingProgress, 'key' | 'at'>, at =
   await getStore().putPending(entry).catch(() => {});
 }
 
-let flushing = false;
+let flushing: Promise<void> | undefined;
+let flushAgain = false;
 
 /** Points saved progress for a PIN profile at its new unlock, after the PIN is entered again. */
 export async function rekeyProgress(profile: number, profileKey: string | undefined, generation?: string) {
@@ -650,32 +651,46 @@ export async function rekeyProgress(profile: number, profileKey: string | undefi
  * Sends offline progress to the PC. Entries the PC refuses for good (a removed title) are dropped;
  * a PIN profile whose unlock expired keeps its progress until the PIN is entered again.
  */
-export async function flushProgress() {
-  if (flushing) return;
-  flushing = true;
-  retryProgressAt = 0;
-  let newer = false;
+export function flushProgress(): Promise<void> {
+  if (flushing) {
+    // An unlock can arrive while an old key's 403 is still in flight.
+    // Give all callers the same promise, including the requested second pass.
+    flushAgain = true;
+    return flushing;
+  }
+  flushing = drainProgress();
+  return flushing;
+}
+
+async function drainProgress() {
   try {
-    const stored = await getStore().pending().catch(() => [] as PendingProgress[]);
-    for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
-    for (const p of [...pendingQueue].sort((a, b) => a.at - b.at)) {
-      try {
-        await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at, generation: p.generation, mediaVersion: p.mediaVersion, sourceVersion: p.sourceVersion } });
-      } catch (e) {
-        if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) {
-          retryProgress();
-          if (e instanceof ApiStatusError && e.status === 503 && e.message === 'Waiting for the media folder.') continue;
-          break;
-        }
-        if (e.status === 403 && e.message === PROFILE_LOCKED) continue; // kept: sent once unlocked again
-      }
-      pendingQueue = pendingQueue.filter((x) => !sameProgress(x, p));
-      await getStore().removePending(p).catch(() => {});
-      newer ||= pendingQueue.some((x) => x.key === p.key);
-    }
+    do {
+      flushAgain = false;
+      retryProgressAt = 0;
+      await sendPendingProgress();
+    } while (flushAgain);
   } finally {
-    flushing = false;
-    if (newer) void flushProgress();
+    flushing = undefined;
+  }
+}
+
+async function sendPendingProgress() {
+  const stored = await getStore().pending().catch(() => [] as PendingProgress[]);
+  for (const p of stored) pendingQueue = mergeProgress(pendingQueue, p);
+  for (const p of [...pendingQueue].sort((a, b) => a.at - b.at)) {
+    try {
+      await api('/progress', { body: { profile: p.profile, key: p.profileKey, type: p.type, id: p.id, time: p.time, duration: p.duration, at: p.at, generation: p.generation, mediaVersion: p.mediaVersion, sourceVersion: p.sourceVersion } });
+    } catch (e) {
+      if (!(e instanceof ApiStatusError) || e.status === 429 || e.status >= 500) {
+        retryProgress();
+        if (e instanceof ApiStatusError && e.status === 503 && e.message === 'Waiting for the media folder.') continue;
+        break;
+      }
+      if (e.status === 403 && e.message === PROFILE_LOCKED) continue; // kept: sent once unlocked again
+    }
+    pendingQueue = pendingQueue.filter((x) => !sameProgress(x, p));
+    await getStore().removePending(p).catch(() => {});
+    flushAgain ||= pendingQueue.some((x) => x.key === p.key);
   }
 }
 

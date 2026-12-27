@@ -729,7 +729,7 @@ export default function RemotePlayer({
       const observedAt = inCredits || lastPos.current == null || Math.abs(lastPos.current - cur) >= 1
         ? at : positionChangedAt.current ?? at;
       const positionAt = offline ? observedAt : undefined;
-      if (offline) void savePosition(offline, cur).catch(() => {});
+      if (offline && !unchanged) void savePosition(offline, cur, observedAt).catch(() => {});
       const stopPlayback = (message: string) => {
         if (final || !mounted.current || leaving.current || load !== loadSeq.current || token !== streamToken.current) return;
         leaving.current = true;
@@ -1342,6 +1342,8 @@ export default function RemotePlayer({
           }
           if (!awaitingResume(wanted, t)) {
             initialPosition.current = null;
+            const previous = lastPos.current ?? stream?.start;
+            if (previous != null && Math.abs(previous - offset - t) > 0.001) positionChangedAt.current = Date.now();
             lastPos.current = offset + t;
             setTime(t);
           }

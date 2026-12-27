@@ -7,12 +7,15 @@ import { setDeviceQuality } from '../src/remote/qualityPref';
 import { replaceQueue, useVideoQueue } from '../src/lib/videoQueue';
 import * as tv from '../src/remote/nativeTv';
 import { api } from '../src/remote/api';
-import { queueProgress } from '../src/remote/offline';
+import { newItem } from '../src/remote/offlineLogic';
+import { queueProgress, savePosition } from '../src/remote/offline';
 import { requestedActions, type ContextAction } from '../src/lib/contextActions';
 
 vi.mock('../src/remote/api', async (original) => ({ ...await original<typeof import('../src/remote/api')>(), api: vi.fn() }));
 vi.mock('../src/remote/WatchTogether', () => ({ default: () => null }));
-vi.mock('../src/remote/offline', () => ({ queueProgress: vi.fn() }));
+vi.mock('../src/remote/offline', () => ({
+  queueProgress: vi.fn(), offlineUrl: vi.fn(async () => 'blob:movie'), savePosition: vi.fn(async () => {}),
+}));
 vi.mock('../src/music/player', () => ({ setVideoOwnsMediaSession: vi.fn() }));
 
 beforeEach(() => {
@@ -944,4 +947,32 @@ it.each([true, false])('retains TV focus and only saves an accepted subtitle sty
   } finally {
     useProfileChoices.setState(useProfileChoices.getInitialState(), true);
   }
+});
+
+it('never gives a paused downloaded movie a fresh timestamp when closing the tab', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  vi.mocked(api).mockImplementation(async () => { throw Error('Offline'); });
+  const offline = {
+    ...newItem({ generation: 'library', profile: 1, type: 'movie', mediaId: 2, title: 'Movie', subtitle: null, requested: {} }),
+    state: 'done' as const, mediaVersion: 'version', duration: 2000,
+  };
+  const { container, unmount } = render(<RemotePlayer
+    who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false, generation: 'library' } }}
+    target={{ type: 'movie', id: 2, label: 'Movie', resume: 0 }}
+    offline={offline} onExit={vi.fn()} onPlay={vi.fn()}
+  />);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  const video = container.querySelector('video')!;
+  video.currentTime = 200;
+  const moved = Date.now();
+  fireEvent.seeked(video);
+  fireEvent.pause(video);
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  unmount();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(savePosition).toHaveBeenCalledWith(offline, 200, moved);
+  for (const [, , stamp] of vi.mocked(savePosition).mock.calls) expect(stamp).toBe(moved);
+  expect(queueProgress).toHaveBeenLastCalledWith(expect.objectContaining({ time: 200 }), moved);
 });
