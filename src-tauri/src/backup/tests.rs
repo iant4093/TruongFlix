@@ -45,6 +45,41 @@ fn no_extras() -> Extras {
 }
 
 #[tokio::test]
+async fn scheduled_backups_must_record_publication_and_finish_rotation() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    fixture(data.path()).await.close().await.unwrap();
+    let db = data.path().join(DB);
+    let file = |i| folder.path().join(format!("TruongFlix Auto {i}.truongflix-backup"));
+    let manifest = data.path().join("scheduled-backups.json");
+    let scheduled = Extras { scheduled: true, ..no_extras() };
+    fs::write(&manifest, "[").unwrap();
+    for i in 0..3 {
+        assert!(snapshot(&db, &file(i), &scheduled).await.is_err());
+    }
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    snapshot(&db, &data.path().join("manual.truongflix-backup"), &no_extras()).await.unwrap();
+    fs::remove_file(manifest).unwrap();
+    for i in 0..7 {
+        snapshot(&db, &file(i), &scheduled).await.unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Another app has the oldest copy open with read/write but no delete sharing.
+        let handle = fs::OpenOptions::new().read(true).share_mode(3).open(file(0)).unwrap();
+        for i in 7..10 {
+            assert!(snapshot(&db, &file(i), &scheduled).await.is_err());
+        }
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 8);
+        drop(handle);
+    }
+    snapshot(&db, &file(10), &scheduled).await.unwrap();
+    assert!(!file(0).exists());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 7);
+}
+
+#[tokio::test]
 async fn restores_downloaded_captions_and_sync_originals_on_a_new_machine() {
     let original = tempfile::tempdir().unwrap();
     let restored = tempfile::tempdir().unwrap();

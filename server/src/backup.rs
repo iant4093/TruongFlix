@@ -100,7 +100,7 @@ fn read_only(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-fn snapshot(data: &Path, dest: &Path, options: &Value) -> Result<usize> {
+fn snapshot(data: &Path, dest: &Path, options: &Value, scheduled: bool) -> Result<usize> {
     let folder = dest
         .parent()
         .ok_or_else(|| Error::bad("Choose a backup folder."))?;
@@ -147,8 +147,12 @@ fn snapshot(data: &Path, dest: &Path, options: &Value) -> Result<usize> {
     verify(&db)?;
     drop(db);
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(dest)
-        .map_err(|e| Error::from(e.error))?;
+    if scheduled {
+        retention::publish(data, dest, omitted > 0, temp)?;
+    } else {
+        temp.persist_noclobber(dest)
+            .map_err(|e| Error::from(e.error))?;
+    }
     Ok(omitted)
 }
 
@@ -229,9 +233,16 @@ fn restore(data: &Path, input: &Connection, options: &Value) -> Result<Option<Pa
             now(),
             uuid::Uuid::new_v4()
         ));
-        snapshot(data, &file, options)?;
+        snapshot(data, &file, options, false)?;
         Some(file)
     } else {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            require(
+                !data.join(format!("server.sqlite{suffix}")).try_exists()?,
+                409,
+                "Found leftover SQLite files. Restore into a new data folder to keep them safe.",
+            )?;
+        }
         None
     };
     let mut created = Vec::new();
@@ -267,7 +278,20 @@ fn restore(data: &Path, input: &Connection, options: &Value) -> Result<Option<Pa
         if recovery.is_none() {
             let dir = tempfile::tempdir_in(data)?;
             let new = dir.path().join("server.sqlite");
-            copy_tables(input, &Store::open(&new)?)?;
+            // Checkpoint the staging WAL explicitly. Only the main database
+            // will be moved, and a failed checkpoint must abort the restore.
+            {
+                let staged = Store::open(&new)?;
+                copy_tables(input, &staged)?;
+                let db = staged.conn();
+                let mode: String = db.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
+                let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+                require(
+                    mode == "delete" && check == "ok",
+                    500,
+                    "Could not verify the restored database.",
+                )?;
+            }
             tempfile::TempPath::try_from_path(new)?
                 .persist_noclobber(&live)
                 .map_err(|e| Error::from(e.error))?;
@@ -296,7 +320,7 @@ pub fn server_backup(
     if !restore_mode {
         require(!preview, 400, "Use --dry-run with a restore.")?;
         let _lease = Host::lease(&data)?;
-        let missing = snapshot(&data, &file, &options)?;
+        let missing = snapshot(&data, &file, &options, false)?;
         return Ok(format!(
             "Backup saved. {missing} missing subtitle or artwork files."
         ));
@@ -352,7 +376,7 @@ pub(crate) fn scheduled(host: &Host) -> Result<()> {
         chrono::Utc::now().format("%Y-%m-%dT%H-%M-%SZ"),
         uuid::Uuid::new_v4()
     ));
-    let omitted = snapshot(&host.storage, &file, &host.options)?;
+    let omitted = snapshot(&host.storage, &file, &host.options, true)?;
     if omitted > 0 {
         eprintln!("Backup saved without {omitted} subtitle or artwork files.");
     }
@@ -362,7 +386,6 @@ pub(crate) fn scheduled(host: &Host) -> Result<()> {
         "",
         &json!({"folder":path,"time":now()}),
     )?;
-    retention::record(&host.storage, &file, omitted > 0)?;
     Ok(())
 }
 
@@ -382,6 +405,16 @@ mod tests {
         assert!(scheduled(&h).is_err());
         assert!(h.db.read("scheduledBackup", 0, "").is_null());
         fs::create_dir(&folder)?;
+        // A broken manifest must not publish untracked copies or mark the
+        // weekly task complete. The next call should retry after repair.
+        let manifest = data.join("scheduled-backups.json");
+        fs::write(&manifest, "[")?;
+        for _ in 0..2 {
+            assert!(scheduled(&h).is_err());
+            assert!(h.db.read("scheduledBackup", 0, "").is_null());
+            assert_eq!(fs::read_dir(&folder)?.count(), 0);
+        }
+        fs::remove_file(manifest)?;
         let cover = format!("{}.jpg", "a".repeat(40));
         h.db.put("subtitles", 0, "8", &json!([{"name":"aabb.srt"}]))?;
         h.db.put("playlist", 1, "x", &json!({"cover":cover}))?;
@@ -400,7 +433,14 @@ mod tests {
         assert_eq!(verify(&archive)?, 0);
         let dest = root.path().join("restore");
         fs::create_dir(&dest)?;
+        let orphan = dest.join("server.sqlite-wal");
+        fs::write(&orphan, "saved database changes")?;
+        assert!(restore(&dest, &archive, &settings).is_err());
+        assert!(!dest.join("server.sqlite").exists());
+        assert_eq!(fs::read_to_string(&orphan)?, "saved database changes");
+        fs::remove_file(&orphan)?;
         restore(&dest, &archive, &settings)?;
+        assert!(!dest.join("server.sqlite-wal").exists());
         assert_eq!(
             fs::read_to_string(dest.join("subtitles/aabb.srt"))?,
             "aabb.srt"
@@ -421,9 +461,9 @@ mod tests {
         );
         let partial = folder.join("partial");
         fs::remove_file(data.join("subtitles/aabb.srt"))?;
-        assert_eq!(snapshot(&data, &partial, &settings)?, 1);
+        assert_eq!(snapshot(&data, &partial, &settings, false)?, 1);
         assert_eq!(verify(&read_only(&partial)?)?, 1);
-        assert!(snapshot(&data, &partial, &settings).is_err());
+        assert!(snapshot(&data, &partial, &settings, false).is_err());
         Ok(())
     }
 }

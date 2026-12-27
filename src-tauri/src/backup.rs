@@ -600,12 +600,11 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         .sync_all()
         .map_err(|error| error.to_string())?;
     if extras.scheduled {
-        temp.persist_noclobber(destination).map_err(|error| error.to_string())?;
         let dir = source.parent().ok_or("Cannot locate app data.")?.to_owned();
         let path = destination.to_owned();
-        tauri::async_runtime::spawn_blocking(move || truongflix_server::retention::record(
-            &dir, &path, subtitle_files != 0 || playlist_covers != 0
-        )).await.map_err(|e| e.to_string())?.map_err(|e| format!("Backup saved, but rotation failed: {e}"))?;
+        tauri::async_runtime::spawn_blocking(move || truongflix_server::retention::publish(
+            &dir, &path, subtitle_files != 0 || playlist_covers != 0, temp
+        )).await.map_err(|e| e.to_string())?.map_err(|e| format!("Scheduled backup or rotation failed: {e}"))?;
     } else {
         temp.persist(destination).map_err(|error| error.to_string())?;
     }

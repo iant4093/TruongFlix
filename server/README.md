@@ -184,6 +184,10 @@ The server verifies each copy before playback. Temporary streams expire after ab
 
 Create a private folder outside your media library. Set `TF_BACKUP_DIR` to its absolute path in your environment or settings file, then restart the server. In Docker, mount that folder as a writable volume and use the container path. Backups run daily by default. Set `TF_BACKUP_HOURS` to an interval in hours (1–8760), or 0 to disable them. The server checks at startup and every 15 minutes, retries missed backups and keeps seven complete scheduled copies plus the latest incomplete one. If a folder is unavailable, the log reports it.
 
+For the Windows service, give `NT SERVICE\TruongFlixServer` **Modify** access to the backup folder. The installer leaves its permissions unchanged. If another program locks an old backup, close it so the server can finish rotating copies on the next check. Changed files are preserved and no longer count toward the seven.
+
+If the backup record is damaged, stop the server, move `TF_DATA/scheduled-backups.json` aside and restart. Existing backups stay untouched. Rotation starts again with new copies.
+
 A `.truongflix-server` file contains the server database, profiles, history, downloaded subtitles and playlist art. Keep it private. It excludes device sign-ins, your launch configuration, media, downloaded videos and optimized copies. Save those separately. Keep the same server configuration for restores and sign in again afterward.
 
 Stop the server before a manual backup or restore. On Linux, use the following commands. On Mac or Windows use the server executable inside `runtime` with `--config "path/to/settings.json"` before the options. In Docker use the same data volume, configuration and backup mount.
@@ -194,7 +198,7 @@ Stop the server before a manual backup or restore. On Linux, use the following c
 ./start.sh --restore-server /backups/Home.truongflix-server
 ```
 
-Preview checks the backup without writing to the destination. Restore first saves the existing library in `TF_DATA/recovery`. Use the same restore command with that file to undo a restore. Manual and recovery copies stay until you remove them. If a subtitle or cover conflicts, restore into a new data folder to keep both versions.
+Preview checks the backup without writing to the destination. Restore first saves the existing library in `TF_DATA/recovery`. Use the same restore command with that file to undo a restore. Manual and recovery copies stay until you remove them. If a subtitle or cover conflicts, or only SQLite journal files remain, restore into a new data folder to preserve the existing files.
 
 ## Back up or upgrade
 
