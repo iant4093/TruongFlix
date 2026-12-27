@@ -6,7 +6,8 @@ import TitleSearch from '../src/components/browse/TitleSearch';
 import { attachTrailerMedia } from '../src/services/trailerMedia';
 import ActorModal from '../src/components/modals/ActorModal';
 import CatalogTitle from '../src/components/browse/CatalogTitle';
-import TvNavigation from '../src/components/common/TvNavigation';
+import Navbar from '../src/components/layout/Navbar';
+import TvNavigation, { sendKey } from '../src/components/common/TvNavigation';
 import * as gamepad from '../src/lib/gamepad';
 import DetailModal from '../src/components/modals/DetailModal';
 import { useLibraryStore } from '../src/store/useLibraryStore';
@@ -45,6 +46,26 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const librarySeries = { ...item, id: 40, tmdbId: item.id, key: 'tv-40', cast: [], genres: [], versions: [],
   imdbSeasons: {}, matched: true, tmdbSeasons: 2, tech: {} } as unknown as MediaItem;
+
+it.each([false, true])('uses one Back press to dismiss the desktop profile menu without leaving My List (TV focus %s)', async tv => {
+  useLibraryStore.setState({ view: 'mylist' });
+  render(<><Navbar /><TvNavigation /></>);
+  const trigger = screen.getByRole('button', { name: 'Adult' });
+  document.documentElement.classList.toggle('tv-focus', tv);
+  try {
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => {
+      expect(sendKey('Escape')).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 15));
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    expect(useLibraryStore.getState().view).toBe('mylist');
+  } finally {
+    document.documentElement.classList.remove('tv-focus');
+  }
+});
 
 it('filters saved episodes by the current title and the exact available episode, including joined files', async () => {
   const show = { ...librarySeries, title: 'Renamed Show', myList: true };

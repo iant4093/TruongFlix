@@ -97,10 +97,12 @@ function ProfileMenu() {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!open || !document.documentElement.classList.contains('tv-focus')) return;
+    if (!open) return;
+    const tvFocus = () => document.documentElement.classList.contains('tv-focus');
     const items = () => Array.from(menu.current?.querySelectorAll('button:enabled') ?? []) as HTMLButtonElement[];
-    items()[0]?.focus({ preventScroll: true });
+    if (tvFocus()) items()[0]?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.key !== 'Escape' && !tvFocus())) return;
       if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -125,14 +127,9 @@ function ProfileMenu() {
     const outside = (e: PointerEvent) => {
       if (e.target instanceof Node && !menu.current?.contains(e.target) && !trigger.current?.contains(e.target)) setOpen(false);
     };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { setOpen(false); trigger.current?.focus({ preventScroll: true }); }
-    };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', escape);
       if (timer.current) window.clearTimeout(timer.current);
     };
   }, [open]);
