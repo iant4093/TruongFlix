@@ -106,3 +106,34 @@ it('drops pending seeks when another play wins the load race', async () => {
   expect(elements).toHaveLength(1);
   expect(elements[0].currentTime).toBe(0);
 });
+
+it('uses duration learned during preload as soon as that track becomes active', async () => {
+  const elements = setup(async () => song);
+  setMusicLibrary({ albums: [], artists: [], playlists: [], tracks: [
+    { id: 1, duration: 60 }, { id: 2, duration: 0 },
+  ] as MusicTrack[] });
+  const preloaded: HTMLMediaElement[] = [];
+  vi.mocked(HTMLMediaElement.prototype.load).mockImplementation(function(this: HTMLMediaElement) {
+    if (this.src.includes('song.mp3')) preloaded.push(this);
+  });
+  playTracks([1, 2]);
+  await vi.waitFor(() => expect(elements).toHaveLength(1));
+  elements[0].currentTime = 45;
+  elements[0].dispatchEvent(new Event('timeupdate'));
+  await vi.waitFor(() => expect(preloaded).toHaveLength(1));
+  const next = preloaded[0];
+  Object.defineProperty(next, 'duration', { value: 85, configurable: true });
+  try {
+    next.dispatchEvent(new Event('durationchange'));
+    expect(useMusicPlayer.getState().duration).toBe(60);
+    elements[0].dispatchEvent(new Event('ended'));
+    expect(elements[1]).toBe(next);
+    expect(useMusicPlayer.getState()).toMatchObject({ track: { id: 2 }, duration: 85 });
+    seek(40);
+    expect(next.currentTime).toBe(40);
+    seek(120);
+    expect(next.currentTime).toBe(84.75);
+  } finally {
+    Reflect.deleteProperty(next, 'duration');
+  }
+});

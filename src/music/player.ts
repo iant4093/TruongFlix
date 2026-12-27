@@ -158,6 +158,12 @@ function unlock() {
   }
 }
 
+function syncDuration(el: HTMLAudioElement) {
+  if (!Number.isFinite(el.duration) || el.duration <= 0 || el.duration === get().duration) return;
+  set({ duration: el.duration });
+  if (options.mediaSession) positionState(true);
+}
+
 function wire(slot: Slot) {
   const el = slot.el;
   const mine = () => slots?.[active] === slot && slot.key != null;
@@ -173,7 +179,7 @@ function wire(slot: Slot) {
     if (options.mediaSession) positionState();
   });
   el.addEventListener('durationchange', () => {
-    if (mine() && Number.isFinite(el.duration) && el.duration > 0) set({ duration: el.duration });
+    if (mine()) syncDuration(el);
   });
   el.addEventListener('playing', () => {
     if (!mine()) return;
@@ -207,9 +213,9 @@ function wire(slot: Slot) {
 }
 
 function maybeCount() {
-  const { track, api } = get();
+  const { track, api, duration } = get();
   if (countedTrack != null || !track || !api) return;
-  if (listened >= Math.min(30, Math.max(5, track.duration * 0.5))) {
+  if (listened >= Math.min(30, Math.max(5, (track.duration || duration) * 0.5))) {
     countedTrack = track.id;
     const now = Date.now();
     void api.played(track.id).catch(() => {});
@@ -285,6 +291,8 @@ async function load(item: Q.QueueItem | null, autoplay: boolean, startAt = 0) {
     prev.key = null;
     active = 1 - active;
     const el = spare.el;
+    // durationchange may already have fired while this element was idle.
+    syncDuration(el);
     if (startAt) el.currentTime = startAt;
     else if (el.currentTime) el.currentTime = 0;
     if (autoplay) await el.play().catch((e) => current() && set({ playing: false, loading: false, error: e?.name === 'NotAllowedError' ? null : 'This song couldn’t be played' }));
