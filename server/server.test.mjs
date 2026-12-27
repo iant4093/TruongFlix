@@ -2567,6 +2567,29 @@ for (const stage of ['HEAD', 'GET']) {
   });
 }
 
+test('Continue Watching resumes the regular season after specials without looping to earlier episodes', async t => {
+  const server = await libraryServer(t, async media => {
+    for (const code of ['S00E01', 'S01E01', 'S01E02', 'S01E03'])
+      await writeFile(join(media, 'Orion ' + code + '.mp4'), code);
+  });
+  const me = (await server.login()).as(1);
+  const item = (await me.get('library')).all[0].key;
+  const title = () => me.get('title', {item});
+  const {episodes} = await title();
+  const finish = i => me.post('watched', {type:'episode', id: episodes[i].id, watched:true});
+  const watching = async () => (await me.get('library')).rows.find(r => r.title === 'Continue Watching')?.items ?? [];
+  await finish(0);
+  assert.deepEqual(await watching(), []);
+  await finish(2);
+  await finish(0);
+  assert.equal((await title()).play.id, episodes[3].id);
+  assert.match((await watching())[0].hint, /S1:E3/);
+  await finish(3);
+  await finish(0);
+  assert.deepEqual(await watching(), []);
+  assert.equal((await title()).play.id, episodes[1].id);
+});
+
 test('Autoplay respects gaps, specials, combined episodes and disappearing local copies', async (t) => {
   const server = await libraryServer(t, async (media) => {
     for (const code of ['S00E01', 'S01E01', 'S01E03', 'S01E04E05', 'S01E06', 'S02E01'])

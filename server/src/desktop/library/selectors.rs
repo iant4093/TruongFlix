@@ -157,38 +157,18 @@ pub(super) struct Selection<'a> {
 }
 
 fn next_up<'a>(episodes: &[Episode<'a>]) -> Option<&'a Value> {
-    // A finished special does not move the regular season cursor. If several
-    // episodes were marked watched at once, continue after the latest one.
-    let recent = |regular: bool| {
-        episodes
-            .iter()
-            .map(|e| e.file)
-            .filter(|f| {
-                !text(&f["ps_last"]).is_empty() && (!regular || id(&f["season_number"]) > 0)
-            })
-            .reduce(|a, b| match text(&b["ps_last"]).cmp(text(&a["ps_last"])) {
-                Ordering::Greater => b,
-                Ordering::Equal if a["ps_watched"] == 1 && b["ps_watched"] == 1 => b,
-                _ => a,
-            })
-    };
-    let last = recent(false)?;
-    if last["ps_watched"] != 1 {
-        return (num(&last["ps_progress"]) > 0.).then_some(last);
-    }
-    let base = if id(&last["season_number"]) == 0 {
-        recent(true)?
-    } else {
-        last
-    };
-    if base["ps_watched"] != 1 && num(&base["ps_progress"]) > 0. {
-        return Some(base);
-    }
-    let number = |f: &Value| (id(&f["season_number"]), id(&f["episode_number"]));
-    episodes
-        .iter()
-        .map(|e| e.file)
-        .find(|f| number(f) > number(base) && f["ps_watched"] != 1)
+    use crate::library::{next_episode, EpisodeState};
+    let index = next_episode(episodes.iter().map(|e| {
+        let f = e.file;
+        let stamp = text(&f["ps_last"]);
+        EpisodeState {
+            regular: id(&f["season_number"]) > 0,
+            watched: f["ps_watched"] == 1,
+            started: num(&f["ps_progress"]) > 0.,
+            last: (!stamp.is_empty()).then_some(stamp),
+        }
+    }))?;
+    Some(episodes[index].file)
 }
 
 impl<'a> Selection<'a> {

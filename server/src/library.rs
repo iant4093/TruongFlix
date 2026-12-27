@@ -255,6 +255,49 @@ fn in_list(item: &Value, files: &[Value], listed: &HashSet<String>) -> bool {
         || files.iter().any(|f| listed.contains(text(&f["sourceKey"])))
 }
 
+/// Both hosts supply one preferred copy per episode, in season order.
+pub(crate) struct EpisodeState<T> {
+    pub regular: bool,
+    pub watched: bool,
+    pub started: bool,
+    pub last: Option<T>,
+}
+
+pub(crate) fn next_episode<T: Ord>(
+    episodes: impl Iterator<Item = EpisodeState<T>> + Clone,
+) -> Option<usize> {
+    // A completed special doesn't move the regular season cursor. When several
+    // episodes are marked watched together, continue after the last one.
+    let recent = |regular: bool| {
+        episodes
+            .clone()
+            .enumerate()
+            .filter(|(_, e)| e.last.is_some() && (!regular || e.regular))
+            .reduce(|a, b| match b.1.last.cmp(&a.1.last) {
+                Ordering::Greater => b,
+                Ordering::Equal if a.1.watched && b.1.watched => b,
+                _ => a,
+            })
+    };
+    let (index, last) = recent(false)?;
+    if !last.watched {
+        return last.started.then_some(index);
+    }
+    let (after, base) = if last.regular {
+        (index, last)
+    } else {
+        recent(true)?
+    };
+    if !base.watched && base.started {
+        return Some(after);
+    }
+    episodes
+        .enumerate()
+        .skip(after + 1)
+        .find(|(_, e)| e.regular && !e.watched)
+        .map(|(i, _)| i)
+}
+
 fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSet<String>) {
     let mut item = t["item"].take();
     let movie = item["kind"] == "movie";
@@ -320,29 +363,33 @@ fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSe
         }
     }
     let ordered = || indices.iter().map(|&i| &files[i]);
-    let (last_index, &last) = indices
-        .iter()
-        .enumerate()
-        .max_by_key(|&(_, &i)| id(&files[i]["stamp"]))
-        .expect("title has a file");
-    let stamp = id(&files[last]["stamp"]);
+    let stamp = ordered().map(|f| id(&f["stamp"])).max().unwrap_or_default();
     let unwatched = |&i: &usize| files[i]["watched"] != true;
-    let selected = if stamp != 0 && unwatched(&last) {
-        last
+    let resume = if movie {
+        (stamp > 0 && unwatched(&indices[0])).then_some(indices[0])
     } else {
-        indices
-            .get(last_index + 1)
-            .copied()
-            .filter(|i| stamp != 0 && unwatched(i))
-            .or_else(|| {
-                indices
-                    .iter()
-                    .copied()
-                    .find(|i| unwatched(i) && (movie || id(&files[*i]["season"]) > 0))
-            })
-            .or_else(|| indices.iter().copied().find(unwatched))
-            .unwrap_or(indices[0])
+        next_episode(ordered().map(|f| {
+            let last = id(&f["stamp"]);
+            EpisodeState {
+                regular: id(&f["season"]) > 0,
+                watched: f["watched"] == true,
+                started: num(&f["resume"]) > 0.,
+                last: (last > 0).then_some(last),
+            }
+        }))
+        .map(|i| indices[i])
     };
+    // Explicit Play can restart a finished show even with no next episode.
+    let regular = || {
+        indices
+            .iter()
+            .copied()
+            .filter(|&i| id(&files[i]["season"]) > 0)
+    };
+    let selected = resume
+        .or_else(|| regular().find(unwatched))
+        .or_else(|| regular().next())
+        .unwrap_or(indices[0]);
     let current = &files[selected];
     item["libraries"] = json!(unique(files.iter().map(folder)));
     item["badges"] = json!(unique([
@@ -372,7 +419,8 @@ fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSe
     if let Some(fields) = item.as_object_mut() {
         fields.remove("hint");
     }
-    if !item["lastWatchedAt"].is_null() && item["watched"] != true {
+    t["continuing"] = json!(resume.is_some());
+    if resume.is_some() {
         let mut parts = vec![];
         if !movie {
             parts.push(format!("S{}:E{}", current["season"], current["episode"]))
@@ -402,15 +450,6 @@ fn prepare_title(t: &mut Value, states: &HashMap<i64, Progress>, listed: &HashSe
 pub(crate) fn recent_first(mut items: Vec<Value>) -> Vec<Value> {
     items.sort_by(|a, b| text(&b["lastWatchedAt"]).cmp(text(&a["lastWatchedAt"])));
     items
-}
-
-pub fn continue_watching(items: &[Value]) -> Vec<Value> {
-    let result: Vec<_> = items
-        .iter()
-        .filter(|t| !text(&t["lastWatchedAt"]).is_empty() && t["watched"] != true)
-        .cloned()
-        .collect();
-    recent_first(result)
 }
 
 fn project(h: &Host, p: &Value, revision: String, previous: Option<&Library>) -> Result<Library> {
@@ -530,6 +569,9 @@ fn group_titles(h: &Host, p: &Value, lib: &mut Library) {
 
 impl Library {
     fn add(&mut self, title: Arc<Value>) {
+        if title["continuing"] == true {
+            self.continuing.push(title["item"].clone());
+        }
         self.all.push(title["item"].clone());
         self.titles
             .0
@@ -543,7 +585,7 @@ impl Library {
         self.values.push(title);
     }
     fn finish(&mut self) {
-        self.continuing = continue_watching(&self.all);
+        self.continuing = recent_first(std::mem::take(&mut self.continuing));
         self.featured = self
             .all
             .iter()
