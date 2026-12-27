@@ -126,7 +126,9 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
 
   const kind: StreamClient = client ?? (device.kind === 'chromecast' ? 'chromecast' : 'dlna');
   const info = describe(target);
-  const duration = durationOf(row);
+  // A compatibility retry or seek can reopen the same file at a new
+  // offset. Carry the receiver's full length across those opens only.
+  const duration = durationOf(row) || (client && store.cast?.target === target ? store.cast.duration : 0);
   store.setCast({ device, target, ...info, state: 'connecting', time: start, duration, offset: 0, message: null, converting: kind === 'dlna-compat' });
   try {
     const { options: plan } = await videoPlan(row, kind);
@@ -148,7 +150,7 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
       await invoke('cast_start', {
         castId,
         device,
-        media: { url: url.url, content_type: contentType, title: info.title, subtitle: info.subtitle, image: info.image, start: seekable ? start : 0, duration: duration - url.offset },
+        media: { url: url.url, content_type: contentType, title: info.title, subtitle: info.subtitle, image: info.image, start: seekable ? start : 0, duration: Math.max(0, duration - url.offset) },
       });
     });
     await commands;
@@ -173,7 +175,7 @@ export function castControl(action: 'play' | 'pause' | 'stop' | 'volume', value?
 export async function castSeek(time: number) {
   const cast = useLibraryStore.getState().cast;
   if (!cast) return;
-  const t = Math.max(0, Math.min(time, cast.duration - 5));
+  const t = Math.max(0, cast.duration > 0 ? Math.min(time, cast.duration - 5) : time);
   if (!triedCompat) {
     void invoke('cast_control', { action: 'seek', value: t });
     return;
@@ -238,7 +240,11 @@ export async function initCastEvents() {
       void startCast(cast.device, cast.target, cast.time || cast.target.startTime, false, 'dlna-compat');
       return;
     }
-    store.patchCast({ state: payload.state, time: payload.time, message: payload.message ?? null });
+    // The receiver reports a stream-relative length and can omit it on
+    // later status updates. Keep the scanned or previously learned length.
+    const duration = cast.duration || (Number.isFinite(payload.duration) && payload.duration > 0
+      ? cast.offset + payload.duration : 0);
+    store.patchCast({ state: payload.state, time: payload.time, duration, message: payload.message ?? null });
     // Viewing time for Wrapped and kids' limits, counted while it actually plays.
     if (payload.state === 'playing') {
       const now = Date.now();
@@ -255,7 +261,7 @@ export async function initCastEvents() {
     }
     if (payload.state === 'paused') void saveProgress(true);
     if (payload.state === 'ended') {
-      void recordProgress(cast.target.type, cast.target.id, cast.duration, cast.duration, castFor).then(() => useLibraryStore.getState().reload());
+      if (duration > 0) void recordProgress(cast.target.type, cast.target.id, duration, duration, castFor).then(() => useLibraryStore.getState().reload());
       if (cast.next) void startCast(cast.device, cast.next, cast.next.startTime, false);
     }
   });

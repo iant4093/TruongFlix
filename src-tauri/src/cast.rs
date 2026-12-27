@@ -759,10 +759,11 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
     let mut seeks = 0;
     let mut seek_sent: Option<Instant> = None;
     let mut unanswered = 0u32;
+    let mut duration = media.duration;
     loop {
         let position = soap(&av, "AVTransport", "GetPositionInfo", "<InstanceID>0</InstanceID>").await.ok();
         if !owns_dlna_track(position.as_deref(), &media.url) {
-            return emit(&app, "idle", last_time, media.duration, Some("Another video started on the TV".into()));
+            return emit(&app, "idle", last_time, duration, Some("Another video started on the TV".into()));
         }
         // Commands.
         loop {
@@ -781,13 +782,13 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                 },
                 Command::Stop => {
                     let _ = soap(&av, "AVTransport", "Stop", "<InstanceID>0</InstanceID>").await;
-                    emit(&app, "idle", last_time, media.duration, None);
+                    emit(&app, "idle", last_time, duration, None);
                     return;
                 }
                 Command::Replaced => return,
             };
             if let Err(e) = res {
-                emit(&app, if played { "paused" } else { "buffering" }, last_time, media.duration, Some(e));
+                emit(&app, if played { "paused" } else { "buffering" }, last_time, duration, Some(e));
             }
         }
         // Status.
@@ -798,15 +799,20 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
         if transport.is_none() && position.is_none() {
             unanswered += 1;
             if played && unanswered >= 5 {
-                return emit(&app, "idle", last_time, media.duration, Some("Lost connection to the TV".into()));
+                return emit(&app, "idle", last_time, duration, Some("Lost connection to the TV".into()));
             }
         } else {
             unanswered = 0;
         }
         let current_time = position.as_deref().and_then(|p| tag(p, "RelTime")).map(parse_hms);
         if !sought && current_time.is_some_and(|time| time >= media.start - 2.0) { sought = true; }
-        if sought { last_time = current_time.unwrap_or(last_time); }
-        let duration = position.as_deref().and_then(|p| tag(p, "TrackDuration")).map(parse_hms).filter(|d| *d > 0.0).unwrap_or(media.duration);
+        // Some receivers zero both clocks when they release the file.
+        let stopped = matches!(state.as_str(), "STOPPED" | "NO_MEDIA_PRESENT");
+        if sought {
+            last_time = current_time.filter(|t| t.is_finite() && (!stopped || *t > 0.0)).unwrap_or(last_time);
+        }
+        duration = position.as_deref().and_then(|p| tag(p, "TrackDuration")).map(parse_hms)
+            .filter(|d| d.is_finite() && *d > 0.0).unwrap_or(duration);
         match state.as_str() {
             "PLAYING" => {
                 played = true;
@@ -827,7 +833,7 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
             "PAUSED_PLAYBACK" if sought => emit(&app, "paused", last_time, duration, None),
             "TRANSITIONING" => emit(&app, "buffering", last_time, duration, None),
             "STOPPED" | "NO_MEDIA_PRESENT" if played => {
-                let ended = duration > 0.0 && last_time >= duration - 30.0;
+                let ended = duration > 0.0 && last_time >= duration - (duration * 0.1).min(30.0);
                 emit(&app, if ended { "ended" } else { "idle" }, last_time, duration, (!ended).then(|| "Playback stopped on the TV".to_string()));
                 return;
             }
@@ -971,11 +977,11 @@ mod tests {
         assert_eq!((device.name.as_str(), device.kind.as_str()), ("Fake TV", "dlna"));
         assert!(device.av_transport.as_deref().unwrap().ends_with("/avt"));
 
-        let events = std::sync::Arc::new(Mutex::new(Vec::<(String, f64)>::new()));
+        let events = std::sync::Arc::new(Mutex::new(Vec::<(String, f64, f64)>::new()));
         let rec = events.clone();
-        let report: Reporter = std::sync::Arc::new(move |state, time, _d, _m| rec.lock().unwrap().push((state.to_string(), time)));
+        let report: Reporter = std::sync::Arc::new(move |state, time, duration, _m| rec.lock().unwrap().push((state.to_string(), time, duration)));
         let (tx, rx) = mpsc::channel();
-        let media = CastMedia { url: "http://10.0.0.2:8000/stream/abc/file".into(), content_type: "video/x-matroska".into(), title: "Dune & Co".into(), subtitle: None, image: None, start: 600.0, duration: 1200.0 };
+        let media = CastMedia { url: "http://10.0.0.2:8000/stream/abc/file".into(), content_type: "video/x-matroska".into(), title: "Dune & Co".into(), subtitle: None, image: None, start: 600.0, duration: 0.0 };
         let handle = std::thread::spawn(move || tauri::async_runtime::block_on(dlna_session(report, device, media, rx)));
         std::thread::sleep(Duration::from_millis(2500));
         tx.send(Command::Pause).unwrap();
@@ -987,7 +993,7 @@ mod tests {
             assert!(log.iter().any(|a| a == expected), "missing {expected} in {log:?}");
         }
         let ev = events.lock().unwrap().clone();
-        assert!(ev.iter().any(|(s, t)| s == "playing" && *t >= 600.0), "{ev:?}");
+        assert!(ev.iter().any(|(s, t, d)| s == "playing" && *t >= 600.0 && *d == 1200.0), "{ev:?}");
         assert_eq!(ev.last().unwrap().0, "idle");
     }
 

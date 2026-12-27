@@ -353,6 +353,34 @@ describe('the page over the video at playback start', () => {
     expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 60, 300, undefined, at);
   });
 
+  it.each([0, 170])('tracks playback using receiver duration when a scan has none (offset %i)', async offset => {
+    const { castSeek, castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
+    await initCastEvents();
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    useLibraryStore.setState({ movies: [{ ...movie, duration_seconds: 0, runtime: null, media_info: null }], reload: vi.fn(async () => {}) });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'stream_video_plan') return desktop.invoke(command, args);
+      if (command === 'stream_register') return 'cast-token';
+      if (command === 'stream_url') return { offset, url: '/video.mp4' };
+    });
+    await castTo({ id: 'tv', name: 'TV', kind: 'dlna', host: 'tv.local', port: 80, model: null, av_transport: null, rendering: null }, target, offset);
+    const launch = vi.mocked(invoke).mock.calls.find(([command]) => command === 'cast_start')?.[1] as { castId: number; media: {duration:number} };
+    expect(launch.media.duration).toBe(0);
+    const emit = (state: string, duration: number) => handlers.get('cast-status')!({ payload: { cast_id: launch.castId, state, time: 50, duration } });
+    emit('playing', 0);
+    emit('paused', 300 - offset);
+    emit('paused', 0);
+    expect(useLibraryStore.getState().cast?.duration).toBe(300);
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 50 + offset, 300, undefined, expect.any(Number));
+    if (!offset) {
+      await castSeek(200);
+      expect(invoke).toHaveBeenCalledWith('cast_control', expect.objectContaining({ action: 'seek', value: 200 }));
+    }
+    emit('ended', 0);
+    expect(recordProgress).toHaveBeenLastCalledWith('movie', movie.id, 300, 300, undefined);
+    await stopCasting();
+  });
+
   it('does not date a paused TV position by the time the cast was stopped', async () => {
     const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
     await initCastEvents();
