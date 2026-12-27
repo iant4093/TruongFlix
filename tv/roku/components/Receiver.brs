@@ -3,6 +3,8 @@
 sub initPlayers()
     m.syncTimer = m.top.findNode("syncTimer")
     m.syncTimer.observeField("fire","syncPlayer")
+    m.commandTimer = m.top.findNode("commandTimer")
+    m.commandTimer.observeField("fire","expireReceivedPlay")
     m.resultTimer = m.top.findNode("resultTimer")
     m.resultTimer.observeField("fire","playerResult")
     m.receive = true
@@ -29,6 +31,7 @@ end sub
 
 sub stopReceiver()
     m.syncTimer.control = "stop"
+    m.commandTimer.control = "stop"
     if m.syncTask <> invalid
         m.syncTask.unobserveField("reply")
         m.syncTask.control = "STOP"
@@ -57,8 +60,11 @@ end function
 sub syncPlayer()
     if m.library = invalid or m.syncTask <> invalid or m.playersAvailable = false then return
     if m.incoming <> invalid
-        if m.commandClock.totalMilliseconds() < 16000 then return
-        finishCommand(false)
+        if m.incoming.action = "play"
+            expireReceivedPlay()
+        else if m.commandClock.totalMilliseconds() >= 16000
+            finishCommand(false)
+        end if
         return
     end if
     active = canReceive() or m.ack <> invalid
@@ -72,6 +78,7 @@ sub syncPlayer()
     m.published = active
     m.syncTask = playerRequest("sync",body)
     m.syncTask.observeField("reply","playerSynced")
+    m.syncClock = createObject("roTimespan")
     m.syncTask.control = "RUN"
 end sub
 
@@ -93,6 +100,7 @@ sub playerSynced(event as object)
         return
     end if
     m.playersAvailable = true
+    if m.ack <> invalid and r.data.accepted = false then cancelReceivedPlay(m.ack.ack)
     m.ack = invalid
     command = r.data.command
     if command = invalid then return
@@ -101,6 +109,19 @@ sub playerSynced(event as object)
     if not canReceive()
         finishCommand(false)
     else if command.action = "play"
+        ' Count the sync round trip against the server's deadline and leave
+        ' time for the acknowledgement. Older hosts have no remainingMs.
+        m.commandLimit = 16000
+        if r.data.remainingMs <> invalid
+            remaining = r.data.remainingMs - m.syncClock.totalMilliseconds() - 1000
+            if remaining < m.commandLimit then m.commandLimit = remaining
+        end if
+        if m.commandLimit <= 0
+            finishCommand(false)
+            return
+        end if
+        m.commandTimer.duration = m.commandLimit / 1000.0
+        m.commandTimer.control = "start"
         if m.player.visible then finishVideo("handoff") else playReceivedTitle()
     else if not m.player.visible or command.type <> m.active.type or command.mediaId <> m.active.id
         finishCommand(false)
@@ -120,17 +141,40 @@ sub playerSynced(event as object)
     end if
 end sub
 
+' The request can outlive the ticket. Drain a late /play via the normal
+' cancellation path so its stream is released without opening the decoder.
+sub cancelReceivedPlay(id as string)
+    if m.active = invalid or m.active.receivedCommand <> id then return
+    if m.player.visible
+        finishVideo("return")
+    else if m.task <> invalid and m.task.route = "play"
+        m.cancelled = true
+    else if m.closing = "retry" or m.closing = "restart"
+        m.closing = "return"
+    end if
+end sub
+
+sub expireReceivedPlay()
+    if m.incoming = invalid or m.incoming.action <> "play" then return
+    if m.commandClock.totalMilliseconds() < m.commandLimit then return
+    id = m.incoming.id
+    finishCommand(false)
+    cancelReceivedPlay(id)
+end sub
+
 sub playReceivedTitle()
+    expireReceivedPlay()
     command = m.incoming
     if command = invalid
         returnToLibrary()
         return
     end if
-    playItem({type:command.type,id:command.mediaId},command.position)
+    playItem({type:command.type,id:command.mediaId,receivedCommand:command.id},command.position)
 end sub
 
 ' A successful /play reply is not proof the decoder started or sought.
 sub checkCommand()
+    expireReceivedPlay()
     if m.incoming = invalid or not m.player.visible or m.resumeAt > 0 then return
     command = m.incoming
     playing = m.player.state = "playing"
@@ -146,6 +190,7 @@ end sub
 
 sub finishCommand(success as boolean)
     if m.incoming = invalid then return
+    m.commandTimer.control = "stop"
     m.ack = {ack:m.incoming.id,failed:not success}
     m.incoming = invalid
     syncPlayer()

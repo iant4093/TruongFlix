@@ -285,6 +285,7 @@ end sub
 
 sub received()
     r = m.task.reply
+    if r.route = "play" then expireReceivedPlay()
     m.task = invalid
     route = r.route
     data = r.data

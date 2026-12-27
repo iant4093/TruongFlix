@@ -117,6 +117,7 @@
     </Group>
     <Timer id="pairTimer" duration="2" repeat="false"/>
     <Timer id="syncTimer" duration="3" repeat="true"/>
+    <Timer id="commandTimer" duration="16" repeat="false"/>
     <Timer id="resultTimer" duration="1" repeat="false"/>
     <Audio id="audio" notificationInterval="0.5" />
     <Group id="song" visible="false">

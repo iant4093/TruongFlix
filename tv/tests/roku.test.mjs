@@ -265,6 +265,7 @@ for (const [extended, scenario] of [
   ['quality', 'Roku remembers quality for this TV and keeps subtitle offsets with the active title'],
   ['queue', 'Roku keeps the current video when another device replaces or clears Next under the cursor'],
   ['players', 'Roku receives same-profile commands and hands playback off only after confirmation'],
+  ['slowMove', 'Roku releases late transfers and stops only the player whose acknowledgement expired'],
   ['admin', 'Roku owners inspect and stop a stream, rescan and save or remove skip markers'],
   ['configuration', 'Roku owners edit server settings with the management PIN and save one complete revision'],
   ['remux', 'Roku resumes and seeks an H.264 MKV remux, then falls back to conversion exactly once'],
@@ -870,6 +871,71 @@ for (const [extended, scenario] of [
         await response('/api/stop');
         return;
       }
+      if (extended === 'slowMove') {
+        // Let the real host create streams. Shorten only the command window
+        // so the tests do not depend on a 20-second network timeout.
+        const sync = origin + '/api/players/sync';
+        const command = name => ({ id: name, action: 'play', type: 'episode', mediaId: id, position: 15 });
+        const ack = name => page.waitForRequest(req => req.url() === sync && req.postDataJSON().ack === name, { timeout: 12000 });
+        let next;
+        const reject = Promise.withResolvers();
+        await page.route(sync, async route => {
+          const { ack } = route.request().postDataJSON();
+          if (ack === 'replaced') await reject.promise;
+          const json = ack ? { accepted: false } : next ?? {};
+          if (!ack) next = undefined;
+          return route.fulfill({ json });
+        });
+        const release = Promise.withResolvers();
+        let token;
+        await page.route(origin + '/api/play', async route => {
+          const response = await route.fetch();
+          token = (await response.json()).token;
+          await release.promise;
+          return route.fulfill({ response });
+        }, { times: 1 });
+        const video = page.locator('video');
+        await video.evaluate(v => {
+          v.dataset.starts = '0';
+          v.addEventListener('playing', () => v.dataset.starts++);
+        });
+        next = { command: command('slow'), remainingMs: 2500 };
+        const failure = (await ack('slow')).postDataJSON();
+        assert.equal(failure.failed, true);
+        assert.ok(token);
+        const stop = page.waitForRequest(origin + '/api/stop');
+        release.resolve();
+        assert.equal((await stop).postDataJSON().token, token);
+        await delay(500);
+        assert.equal(await video.evaluate(v => v.dataset.starts), '0');
+
+        // The decoder started, but the acknowledgement reached the host late.
+        calls.length = 0;
+        next = { command: command('late') };
+        assert.equal((await ack('late')).postDataJSON().state.paused, false);
+        await response('/api/stop');
+        await response('/api/library');
+        assert.ok(await video.evaluate(v => v.paused));
+
+        // A late rejection for the previous title cannot stop a local selection.
+        calls.length = 0;
+        next = { command: command('replaced') };
+        assert.equal((await ack('replaced')).postDataJSON().state.id, id);
+        await press('back');
+        await response('/api/library');
+        calls.length = 0;
+        const [local] = await Promise.all([page.waitForRequest(origin + '/api/play'), press('up', 'right', 'select', 'play')]);
+        assert.equal(local.postDataJSON().type, 'movie');
+        await page.waitForFunction(() => !document.querySelector('video').paused);
+        const rejected = page.waitForResponse(res => res.url() === sync && res.request().postDataJSON().ack === 'replaced');
+        reject.resolve();
+        assert.equal((await (await rejected).json()).accepted, false);
+        await delay(650);
+        assert.ok(!await video.evaluate(v => v.paused));
+        assert.ok(!calls.some(call => call.path === '/api/stop'));
+        assert.deepEqual(errors, []);
+        return;
+      }
       if (extended === 'players') {
         const { token } = await post('login', { code });
         const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, token);
@@ -943,10 +1009,30 @@ for (const [extended, scenario] of [
           assert.ok(!calls.some((c) => c.path === '/api/stop'));
           return command;
         }
-        const failed = await move(...Array(11).fill('down'));
+        const openMove = Array(11).fill('down');
+        const failed = await move(...openMove);
         await Promise.all([screen(screens.unreachable), sync({ ack: failed.id, failed: true })]);
         assert.ok(!calls.some((c) => c.path === '/api/stop'));
-        const moved = await move();
+        for (const delivered of [false, true, undefined]) {
+          const release = Promise.withResolvers();
+          await page.route(origin + '/api/players/result', async route => {
+            await release.promise;
+            return route.fulfill({ json: { status: 'expired', delivered } });
+          }, { times: 1 });
+          const expired = await move(...(delivered === false ? [] : openMove));
+          const unavailable = screen(screens.unreachable);
+          release.resolve();
+          await unavailable;
+          await sync({ ack: expired.id, failed: true });
+          await screen(screens.options, 'back');
+          await press('back');
+          await delay(500);
+          assert.equal(await page.locator('video').evaluate(v => v.paused), delivered !== false);
+          if (delivered !== false) await press('play');
+          await page.waitForFunction(() => !document.querySelector('video').paused);
+          await sync();
+        }
+        const moved = await move(...openMove);
         await sync({ ack: moved.id, state: { ...state, time: moved.position, paused: false } });
         await response('/api/stop');
         await response('/api/library');

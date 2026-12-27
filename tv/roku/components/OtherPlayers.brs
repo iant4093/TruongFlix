@@ -122,6 +122,14 @@ sub playerResult()
     if m.remotePage = "waiting" and m.remoteJob = invalid then remoteRequest("result",{command:m.commandId})
 end sub
 
+' A timeout or Back while waiting does not prove the other player stopped.
+' Leave this video paused until the viewer explicitly presses Play.
+sub holdUnconfirmedMove()
+    if m.remotePage <> "waiting" or m.remoteAction <> "play" or not m.player.visible then return
+    m.paused = true
+    m.holdPause = true
+end sub
+
 sub remoteReply(event as object)
     if m.remoteJob = invalid or not event.getRoSGNode().isSameNode(m.remoteJob) then return
     r = event.getData()
@@ -152,6 +160,10 @@ sub remoteReply(event as object)
             return
         end if
     end if
+    ' An older host may omit delivered. Only an explicit false proves that
+    ' the receiver never saw an expired command.
+    safe = r.ok and (r.data.status = "failed" or (r.data.status = "expired" and r.data.delivered = false))
+    if not safe then holdUnconfirmedMove()
     remoteRows("failed","Device unavailable",[{label:"Refresh devices",action:"refresh"},{label:"Back",action:"back"}])
 end sub
 
@@ -161,6 +173,7 @@ sub remoteBack()
     else if m.remotePage = "confirm"
         remoteControls()
     else
+        holdUnconfirmedMove()
         clearRemotes()
         if m.player.visible
             openOptions()
