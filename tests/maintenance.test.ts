@@ -28,6 +28,7 @@ it('reports deferred, failed and incomplete manual runs instead of claiming succ
   expect(await runTasks('backup')).toContain('Failed');
   mock.export.mockResolvedValueOnce({ subtitleFiles: 2, playlistCovers: 1 });
   const result = await runTasks('backup');
+  expect(mock.export).toHaveBeenLastCalledWith(expect.any(String), false, false);
   expect(result).toMatch(/without 2 subtitle.*1 playlist/);
   expect(mock.execute).toHaveBeenLastCalledWith(expect.any(String), ['backup', expect.any(Number), expect.stringContaining('without')]);
 });

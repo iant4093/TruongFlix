@@ -37,6 +37,7 @@ pub mod playback;
 pub mod players;
 pub mod process;
 pub mod protocol;
+pub mod retention;
 pub mod rooms;
 mod router;
 pub mod scores;

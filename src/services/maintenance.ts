@@ -73,9 +73,9 @@ export async function runTasks(one?: Task) {
           if (!config.folder) throw Error('Choose a backup folder');
           const path = await join(
             config.folder,
-            'TruongFlix ' + new Date().toISOString().replace(/:/g, '-') + '.truongflix-backup'
+            (one ? 'TruongFlix ' : 'TruongFlix Auto ') + new Date().toISOString().replace(/:/g, '-') + '.truongflix-backup'
           );
-          const { subtitleFiles, playlistCovers } = await (await import('./backup')).exportBackup(path, false);
+          const { subtitleFiles, playlistCovers } = await (await import('./backup')).exportBackup(path, false, !one);
           if (subtitleFiles || playlistCovers) {
             const missing = [subtitleFiles && `${subtitleFiles} subtitle file(s)`, playlistCovers && `${playlistCovers} playlist cover(s)`];
             data = 'Backup saved without ' + missing.filter(Boolean).join(' and ');

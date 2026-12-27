@@ -54,7 +54,7 @@ export default function Tasks() {
     <Advanced label="Server tasks and notifications">
       <Group
         title="Scheduled tasks"
-        description="Runs while TruongFlix is open. Cleanup removes optimized copies older than 30 days. Backups stay in the chosen folder until you delete them."
+        description="Runs while TruongFlix is open. Cleanup removes optimized copies older than 30 days. Keeps seven complete scheduled backups and the latest incomplete one. Manual backups stay until you delete them."
       >
         {(Object.keys(tasks) as Task[]).map((task) => {
           const last = rows.find((r) => r.task === task);

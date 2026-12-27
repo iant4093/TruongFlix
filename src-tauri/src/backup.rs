@@ -215,6 +215,7 @@ pub struct Restored {
 /// What goes into a backup besides the database.
 #[derive(Default)]
 struct Extras {
+    scheduled: bool,
     /// Keychain values to put in (the user asked for passwords and keys). `None` leaves every
     /// secret out.
     secrets: Option<BTreeMap<String, String>>,
@@ -597,8 +598,16 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
     temp.as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
-    temp.persist(destination)
-        .map_err(|error| error.to_string())?;
+    if extras.scheduled {
+        temp.persist_noclobber(destination).map_err(|error| error.to_string())?;
+        let dir = source.parent().ok_or("Cannot locate app data.")?.to_owned();
+        let path = destination.to_owned();
+        tauri::async_runtime::spawn_blocking(move || truongflix_server::retention::record(
+            &dir, &path, subtitle_files != 0 || playlist_covers != 0
+        )).await.map_err(|e| e.to_string())?.map_err(|e| format!("Backup saved, but rotation failed: {e}"))?;
+    } else {
+        temp.persist(destination).map_err(|error| error.to_string())?;
+    }
     Ok(BackupOmissions { subtitle_files, playlist_covers })
 }
 
@@ -862,6 +871,7 @@ pub async fn backup_export(
     state: State<'_, BackupState>,
     path: PathBuf,
     include_secrets: Option<bool>,
+    scheduled: Option<bool>,
     local: Option<BTreeMap<String, String>>,
 ) -> Result<BackupOmissions, String> {
     main_window(&window)?;
@@ -884,7 +894,7 @@ pub async fn backup_export(
         None
     };
     let subtitles = crate::storage::paths(&app).subtitles.clone();
-    let extras = Extras { secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)), subtitle_dir: Some(subtitles), ..Default::default() };
+    let extras = Extras { scheduled: scheduled.unwrap_or(false), secrets, local: local.unwrap_or_default(), art_dir: Some(crate::music::art_dir(&app)), subtitle_dir: Some(subtitles), ..Default::default() };
     snapshot(&dir.join(DB), &path, &extras).await
 }
 
@@ -1365,6 +1375,7 @@ async fn apply_restore(dir: &Path, pending: &Path, local_secrets: &[String], art
     // Keep database values and, on Windows, the protected per-user credential snapshot.
     snapshot(&live, &dir.join(RECOVERY_NEXT), &Extras {
         secrets: Some(BTreeMap::new()),
+        scheduled: false,
         local: context.preferences,
         art_dir: art_dir.map(Path::to_path_buf),
         subtitle_dir: subtitle_dir.map(Path::to_path_buf),
