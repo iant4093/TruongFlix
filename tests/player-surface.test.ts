@@ -381,6 +381,61 @@ describe('the page over the video at playback start', () => {
     await stopCasting();
   });
 
+  it.each(['ended', 'idle', 'error'])('retires %s casts from desktop and remote control together', async state => {
+    const { castControl, castSeek, castTo, initCastEvents } = await import('../src/services/cast');
+    const { command, nowPlaying } = await import('../src/services/remotecontrol');
+    const { isMediaSourceInUse } = await import('../src/services/mediaUse');
+    await initCastEvents();
+    const profile = {id: 1, maturity: 'all'} as never;
+    const caller = {session: 'cast', pc:'Desktop'} as never;
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    useLibraryStore.setState({ activeProfile: profile, movies: [{ ...movie, duration_seconds: 300 }],
+      reload: vi.fn(async () => {}), toast: vi.fn() });
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === 'stream_video_plan') return desktop.invoke(name, args);
+      if (name === 'stream_register') return 'cast-token';
+      if (name === 'stream_url') return { offset: 0, url: '/video.mp4' };
+    });
+    await castTo({ id: 'tv', name: 'TV', kind: 'chromecast', host: 'tv.local', port: 8009, model: null, av_transport: null, rendering: null }, target);
+    const launch = vi.mocked(invoke).mock.calls.find(([name]) => name === 'cast_start')?.[1] as { castId: number };
+    const emit = (status: string) => handlers.get('cast-status')!({ payload: { cast_id: launch.castId, state:status, time:90 } });
+    emit('playing');
+    expect(isMediaSourceInUse([target.filePath])).toBe(true);
+    emit(state);
+    emit('playing');
+    expect(isMediaSourceInUse([target.filePath])).toBe(false);
+    expect(useLibraryStore.getState().cast).toBeNull();
+    expect(await nowPlaying(caller, profile)).toMatchObject({active:false});
+    await expect(command(caller, profile, 'play', null)).rejects.toMatchObject({ status: 404 });
+    castControl('play');
+    await castSeek(18);
+    expect(invoke).not.toHaveBeenCalledWith('cast_control', expect.anything());
+  });
+
+  it('advances the cast once and ignores late completion from the previous receiver session', async () => {
+    const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
+    await initCastEvents();
+    vi.mocked(recordProgress).mockResolvedValue('ignored');
+    const next = { ...target, id: 2, filePath: '/Next.mp4', label: 'Next' };
+    useLibraryStore.setState({ movies: [movie, { ...movie, id: next.id, file_path: next.filePath }], reload: vi.fn(async () => {}) });
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === 'stream_video_plan') return desktop.invoke(name, args);
+      if (name === 'stream_register') return 'cast-token';
+      if (name === 'stream_url') return { offset: 0, url: '/video.mp4' };
+    });
+    await castTo({ id: 'tv', name: 'TV', kind: 'chromecast', host: 'tv.local', port: 8009, model: null, av_transport: null, rendering: null }, target);
+    useLibraryStore.getState().patchCast({ next });
+    const launches = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === 'cast_start');
+    const {castId} = launches()[0][1] as {castId: number};
+    const finish = () => handlers.get('cast-status')!({payload: {cast_id: castId, state:'ended', time:300, duration:300}});
+    finish();
+    await vi.waitFor(() => expect(launches()).toHaveLength(2));
+    finish();
+    expect(useLibraryStore.getState().cast?.target.id).toBe(2);
+    expect(launches()).toHaveLength(2);
+    await stopCasting();
+  });
+
   it('does not date a paused TV position by the time the cast was stopped', async () => {
     const { castTo, initCastEvents, stopCasting } = await import('../src/services/cast');
     await initCastEvents();

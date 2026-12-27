@@ -29,6 +29,19 @@ function releaseCastStream() {
   releaseSource?.();
   releaseSource = null;
 }
+function clearCast() {
+  activeCastId = null;
+  lastTick = null;
+  releaseCastStream();
+  useLibraryStore.getState().setCast(null);
+}
+
+function stopReceiver(castId: number) {
+  commands = commands.catch(() => {}).then(() =>
+    invoke<void>('cast_control', { action: 'stop', value: null, castId }).catch(() => {}));
+  return commands;
+}
+
 // A TV paused for a while asks the PC for nothing; this keeps its stream from expiring meanwhile.
 const KEEPALIVE_MS = 5 * 60_000;
 window.setInterval(() => {
@@ -83,7 +96,7 @@ export async function castTo(device: CastDevice, target: PlayTarget, start = tar
   return startCast(device, target, start, true);
 }
 
-async function startCast(device: CastDevice, target: PlayTarget, start: number, handoff: boolean, client?: StreamClient) {
+async function startCast(device: CastDevice, target: PlayTarget, start: number, handoff: boolean, client?: StreamClient, knownDuration = 0) {
   const castId = ++intent;
   const store = useLibraryStore.getState();
   let localIntent = currentPlaybackIntent();
@@ -128,7 +141,7 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
   const info = describe(target);
   // A compatibility retry or seek can reopen the same file at a new
   // offset. Carry the receiver's full length across those opens only.
-  const duration = durationOf(row) || (client && store.cast?.target === target ? store.cast.duration : 0);
+  const duration = durationOf(row) || knownDuration;
   store.setCast({ device, target, ...info, state: 'connecting', time: start, duration, offset: 0, message: null, converting: kind === 'dlna-compat' });
   try {
     const { options: plan } = await videoPlan(row, kind);
@@ -156,9 +169,8 @@ async function startCast(device: CastDevice, target: PlayTarget, start: number, 
     await commands;
   } catch (e) {
     if (castId !== activeCastId) return;
-    activeCastId = null;
-    releaseCastStream();
-    useLibraryStore.getState().patchCast({ state: 'error', message: errorMessage(e) });
+    clearCast();
+    store.toast(errorMessage(e), 'error');
   }
 }
 
@@ -168,31 +180,29 @@ function mimeFor(path: string) {
 }
 
 export function castControl(action: 'play' | 'pause' | 'stop' | 'volume', value?: number) {
-  void invoke('cast_control', { action, value: value ?? null }).catch(() => {});
+  if (activeCastId == null) return;
+  void invoke('cast_control', { action, value: value ?? null, castId: activeCastId }).catch(() => {});
 }
 
 /** Seeks to an absolute time; direct and VOD HLS streams seek natively on the TV. */
 export async function castSeek(time: number) {
   const cast = useLibraryStore.getState().cast;
-  if (!cast) return;
+  if (!cast || activeCastId == null) return;
   const t = Math.max(0, cast.duration > 0 ? Math.min(time, cast.duration - 5) : time);
   if (!triedCompat) {
-    void invoke('cast_control', { action: 'seek', value: t });
+    void invoke('cast_control', { action: 'seek', value: t, castId: activeCastId }).catch(() => {});
     return;
   }
-  await startCast(cast.device, cast.target, t, false, 'dlna-compat');
+  await startCast(cast.device, cast.target, t, false, 'dlna-compat', cast.duration);
 }
 
 export async function stopCasting() {
   ++intent;
-  activeCastId = null;
-  const store = useLibraryStore.getState();
-  const saved = store.cast ? saveProgress(true) : Promise.resolve();
-  releaseCastStream();
-  lastTick = null;
-  store.setCast(null);
-  commands = commands.catch(() => {}).then(() => invoke<void>('cast_control', { action: 'stop', value: null }).catch(() => {}));
-  await Promise.all([saved, commands]);
+  const id = activeCastId;
+  if (id == null) return;
+  const saved = saveProgress(true);
+  clearCast();
+  await Promise.all([saved, stopReceiver(id)]);
   void useLibraryStore.getState().reload();
 }
 
@@ -217,33 +227,42 @@ export async function initCastEvents() {
   if (started) return;
   started = true;
   await listen<{ token: string; message: string }>('cast-stream-error', ({ payload }) => {
-    if (payload.token !== token) return;
+    if (payload.token !== token || activeCastId == null) return;
     ++intent;
-    activeCastId = null;
-    releaseCastStream();
-    lastTick = null;
-    useLibraryStore.getState().patchCast({ state: 'error', message: payload.message });
-    commands = commands.catch(() => {}).then(() => invoke<void>('cast_control', { action: 'stop', value: null }).catch(() => {}));
+    const id = activeCastId;
+    clearCast();
+    useLibraryStore.getState().toast(payload.message, 'error');
+    void stopReceiver(id);
   });
   await listen<{ cast_id: number; state: CastState['state']; time: number; duration: number; message: string | null }>('cast-status', ({ payload }) => {
     const store = useLibraryStore.getState();
     const cast = store.cast;
     if (!cast || payload.cast_id !== activeCastId) return;
-    if (payload.state === 'ended' || payload.state === 'idle' || payload.state === 'error') {
-      activeCastId = null;
-      releaseCastStream();
-    }
-    // A TV that refuses the original file gets a converted stream instead (once).
-    if (payload.state === 'error' && cast.device.kind === 'dlna' && !cast.converting && !triedCompat) {
-      triedCompat = true;
-      store.toast(`${cast.device.name} couldn’t play the original file. Converting it for the TV…`, 'info');
-      void startCast(cast.device, cast.target, cast.time || cast.target.startTime, false, 'dlna-compat');
-      return;
-    }
     // The receiver reports a stream-relative length and can omit it on
     // later status updates. Keep the scanned or previously learned length.
     const duration = cast.duration || (Number.isFinite(payload.duration) && payload.duration > 0
       ? cast.offset + payload.duration : 0);
+    if (payload.state === 'ended' || payload.state === 'idle' || payload.state === 'error') {
+      // Drop the controls and source lease together, even if loading the next
+      // episode fails. A late event for this receiver cannot affect a new cast.
+      const current = payload.cast_id === intent;
+      const owner = castFor;
+      if (payload.state === 'idle') void saveProgress(true);
+      clearCast();
+      if (payload.state === 'ended') {
+        if (duration > 0) void recordProgress(cast.target.type, cast.target.id, duration, duration, owner)
+          .then(() => useLibraryStore.getState().reload()).catch(() => {});
+        if (current && cast.next && owner === store.activeProfile?.id)
+          void startCast(cast.device, cast.next, cast.next.startTime, false);
+      } else if (current && payload.state === 'error' && cast.device.kind === 'dlna' && !cast.converting && !triedCompat) {
+        triedCompat = true;
+        store.toast(`${cast.device.name} couldn’t play the original file. Converting it for the TV…`, 'info');
+        void startCast(cast.device, cast.target, cast.time || cast.target.startTime, false, 'dlna-compat', duration);
+      } else if (current && (payload.message || payload.state === 'error')) {
+        store.toast(payload.message || 'Couldn’t play on the TV.', payload.state === 'error' ? 'error' : 'info');
+      }
+      return;
+    }
     store.patchCast({ state: payload.state, time: payload.time, duration, message: payload.message ?? null });
     // Viewing time for Wrapped and kids' limits, counted while it actually plays.
     if (payload.state === 'playing') {
@@ -260,9 +279,5 @@ export async function initCastEvents() {
       lastTick = null;
     }
     if (payload.state === 'paused') void saveProgress(true);
-    if (payload.state === 'ended') {
-      if (duration > 0) void recordProgress(cast.target.type, cast.target.id, duration, duration, castFor).then(() => useLibraryStore.getState().reload());
-      if (cast.next) void startCast(cast.device, cast.next, cast.next.startTime, false);
-    }
   });
 }
