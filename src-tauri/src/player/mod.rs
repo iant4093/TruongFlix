@@ -35,7 +35,7 @@ pub struct EngineStatus {
 struct Session {
     handle: usize,
     closing: bool,
-    pending_subtitle: Option<String>,
+    pending_subtitle: Option<(String, bool)>,
     load_id: String,
     expected_path: String,
     live: bool,
@@ -344,16 +344,24 @@ fn read_string(p: &mpv::EventProperty) -> Option<String> {
     (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
 }
 
+// A locally saved subtitle may have been downloaded automatically. Keep it
+// available in the track picker without overriding the series preference.
+fn pending_subtitle(path: String, remote: bool, options: &[(String, String)]) -> (String, bool) {
+    let off = options.iter().rev().find(|(name, _)| name == "sid")
+        .is_some_and(|(_, value)| value == "no");
+    (path, remote || !off)
+}
+
 /// Load the selected subtitle before optional server files. A broken optional
 /// file should never interrupt playback. A missing selected server subtitle
 /// should open the compatibility player instead of silently playing without it.
 fn attach_subtitles(
-    selected: Option<&str>,
+    pending: Option<(&str, bool)>,
     tracks: &[String],
     mut add: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<(), String> {
-    if let Some(sub) = selected {
-        if let Err(error) = add(sub, "select") {
+    if let Some((sub, select)) = pending {
+        if let Err(error) = add(sub, if select { "select" } else { "auto" }) {
             if tracks.iter().any(|track| track == sub) {
                 return Err("The selected server subtitle could not be opened.".into());
             }
@@ -361,7 +369,7 @@ fn attach_subtitles(
         }
     }
     for track in tracks {
-        if selected != Some(track.as_str()) {
+        if pending.map(|(path, _)| path) != Some(track.as_str()) {
             let _ = add(track, "auto");
         }
     }
@@ -425,7 +433,7 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                         (s.load_id == state.load_id && actual.as_ref() == Some(&s.expected_path)))
                     .map(|s| (s.pending_subtitle.take(), s.expected_path.clone())).unwrap_or_default();
                 let tracks = crate::server_client::native::tracks(&path);
-                if let Err(message) = attach_subtitles(pending.as_deref(), &tracks, |path, mode| {
+                if let Err(message) = attach_subtitles(pending.as_ref().map(|(p, select)| (p.as_str(), *select)), &tracks, |path, mode| {
                     api.command(h, &["sub-add", path, mode])
                 }) {
                     let _ = app.emit("player-error", ErrorPayload { message, load_id: state.load_id.clone() });
@@ -606,7 +614,9 @@ fn open_blocking(
     let native = if live_source.is_none() {
         crate::server_client::native::player_source(&file_path, subtitle_path.as_deref())?
     } else { None };
-    let subtitle = subtitle_path.filter(|p| native.is_some() || std::path::Path::new(p).is_file());
+    let options = options.as_deref().unwrap_or_default();
+    let subtitle = subtitle_path.filter(|p| native.is_some() || std::path::Path::new(p).is_file())
+        .map(|path| pending_subtitle(path, native.is_some(), options));
     // Hold back the automatically selected track until FILE_LOADED attaches
     // the explicitly selected sidecar, so its first cue cannot flash onscreen.
     let sid = if subtitle.is_some() { "no" } else { "auto" };
@@ -708,7 +718,6 @@ fn open_blocking(
         if !source.user_agent.is_empty() { api.set_property(h, "user-agent", &source.user_agent)?; }
         for (k, v) in [("cache", "yes"), ("demuxer-max-bytes", "128MiB"), ("demuxer-max-back-bytes", "64MiB")] { api.set_property(h, k, v)?; }
     }
-    let options = options.as_deref().unwrap_or_default();
     let pause = connected::initial_pause(native, options);
     for (name, value) in options {
         if native.is_some() && matches!(name.as_str(), "pause" | "aid" | "sid") { continue; }
@@ -1013,18 +1022,34 @@ mod tests {
     }
 
     #[test]
+    fn series_off_keeps_the_downloaded_track_available_without_selecting_it() {
+        let off = [("sid".to_owned(), "no".to_owned())];
+        for (remote, options, expected) in [
+            (false, off.as_slice(), "auto"), (false, &[][..], "select"), (true, &off[..], "select"),
+        ] {
+            let (path, select) = pending_subtitle("next.en.srt".into(), remote, options);
+            let mut calls = Vec::new();
+            attach_subtitles(Some((&path, select)), &[], |name, mode| {
+                calls.push(format!("{name} {mode}"));
+                Ok(())
+            }).unwrap();
+            assert_eq!(calls, [format!("next.en.srt {expected}")]);
+        }
+    }
+
+    #[test]
     fn only_a_failed_selected_server_track_requests_compatibility() {
         let tracks = ["optional.srt".to_owned(), "chosen.ass".to_owned()];
         let mut calls = Vec::new();
-        attach_subtitles(Some(&tracks[1]), &tracks, |path, mode| {
+        attach_subtitles(Some((&tracks[1], true)), &tracks, |path, mode| {
             calls.push(format!("{path} {mode}"));
             if mode == "auto" { Err("Missing".into()) } else { Ok(()) }
         }).unwrap();
         assert_eq!(calls, ["chosen.ass select", "optional.srt auto"]);
         let failed = |_: &str, _: &str| Err("private path".into());
-        let error = attach_subtitles(Some(&tracks[1]), &tracks, failed).unwrap_err();
+        let error = attach_subtitles(Some((&tracks[1], true)), &tracks, failed).unwrap_err();
         assert!(!error.contains("private"));
-        assert!(attach_subtitles(Some("local.srt"), &[], failed).is_ok());
+        assert!(attach_subtitles(Some(("local.srt", true)), &[], failed).is_ok());
         assert!(attach_subtitles(None, &tracks, failed).is_ok());
     }
 

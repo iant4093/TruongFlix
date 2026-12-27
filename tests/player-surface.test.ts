@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../src/store/useLibraryStore';
 import type { BuiltinPlayerState, PlayTarget } from '../src/types/media';
 import { movie } from './fixtures';
-import { logWatchTime, recordProgress } from '../src/services/db';
+import { getSelectedSubtitlePath, logWatchTime, recordProgress } from '../src/services/db';
 
 const handlers = new Map<string, (e: { payload: unknown }) => void>();
 const fullscreenCalls: boolean[] = [];
@@ -51,6 +51,37 @@ describe('the page over the video at playback start', () => {
   afterEach(() => {
     disposePlayerEvents();
     vi.useRealTimers();
+  });
+
+  it('remembers Off for the next episode even when it has a saved sidecar', async () => {
+    const { chooseTrack } = await import('../src/services/player');
+    const episode: PlayTarget = { ...target, type: 'episode', id: 32 };
+    const next = { ...episode, id: 33, filePath: '/TV/Next.mp4' };
+    useLibraryStore.setState({ settings: { ...useLibraryStore.getState().settings, opensubtitles_api_key: 'test' } });
+    vi.mocked(getSelectedSubtitlePath).mockResolvedValue('/TV/Next.en.srt');
+    const saved = localStorage.getItem('tf-track-langs');
+    try {
+      await playBuiltin(episode);
+      chooseTrack('sid', 'no');
+      await playBuiltin(next);
+      expect(invoke).toHaveBeenCalledWith('player_open', expect.objectContaining({
+        filePath: next.filePath, subtitlePath: '/TV/Next.en.srt',
+        options: expect.arrayContaining([['sid', 'no']]),
+      }));
+      await closeBuiltin();
+      await playInVlc(next);
+      expect(invoke).toHaveBeenCalledWith('launch_vlc', expect.objectContaining({
+        filePath: next.filePath, subtitlesOff: true, subtitlePath: null,
+      }));
+      await playInVlc(target);
+      expect(invoke).toHaveBeenCalledWith('launch_vlc', expect.objectContaining({
+        filePath: target.filePath, subtitlesOff: false, subtitlePath: '/TV/Next.en.srt',
+      }));
+    } finally {
+      if (saved == null) localStorage.removeItem('tf-track-langs');
+      else localStorage.setItem('tf-track-langs', saved);
+      vi.mocked(getSelectedSubtitlePath).mockReset();
+    }
   });
 
   it('keeps the library covered until the macOS fullscreen exit settles', async () => {

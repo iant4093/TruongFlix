@@ -338,7 +338,7 @@ pub async fn launch_server_vlc(
         .ok_or("The server playback session has ended.")?;
     start_vlc(
         window.app_handle().clone(), state, launch_id, path, start_time,
-        "movie".into(), -2, vlc_path, None, Some(tracks),
+        "movie".into(), -2, vlc_path, None, false, Some(tracks),
     ).await
 }
 
@@ -366,8 +366,9 @@ pub async fn launch_vlc(
     media_id: i64,
     vlc_path: Option<String>,
     subtitle_path: Option<String>,
+    subtitles_off: Option<bool>,
 ) -> Result<(), String> {
-    start_vlc(app, state, launch_id, file_path, start_time, media_type, media_id, vlc_path, subtitle_path, None).await
+    start_vlc(app, state, launch_id, file_path, start_time, media_type, media_id, vlc_path, subtitle_path, subtitles_off.unwrap_or(false), None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -381,6 +382,7 @@ async fn start_vlc(
     media_id: i64,
     vlc_path: Option<String>,
     subtitle_path: Option<String>,
+    subtitles_off: bool,
     server_tracks: Option<ServerTracks>,
 ) -> Result<(), String> {
     // A saved path that no longer exists falls back to the detected install.
@@ -411,7 +413,9 @@ async fn start_vlc(
         }
     }
     // Selected external subtitle (downloaded or sidecar); silently skipped if it was deleted.
-    if let Some(sub) = subtitle_path.filter(|p| Path::new(p).is_file()) {
+    if subtitles_off {
+        cmd.arg("--no-spu");
+    } else if let Some(sub) = subtitle_path.filter(|p| Path::new(p).is_file()) {
         cmd.arg(format!("--sub-file={sub}"));
     }
     let (child, guard) = crate::process::spawn(&mut cmd)

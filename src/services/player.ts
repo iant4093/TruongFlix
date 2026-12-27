@@ -395,7 +395,8 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, c
   if (refuseUnfinishedDownload(target)) return;
   const profileId = store.activeProfile?.id;
   try {
-    const [subtitlePath, sourcePath] = await Promise.all([target.extra?null:subtitleFor(target), resolvePlaybackSource(target.filePath)]);
+    const subtitlesOff = !target.extra && trackPreference(describe(target))?.sub === 'off';
+    const [subtitlePath, sourcePath] = await Promise.all([target.extra || subtitlesOff ? null : subtitleFor(target), resolvePlaybackSource(target.filePath)]);
     const profile = useLibraryStore.getState().activeProfile;
     if (intent !== playbackIntent || profile?.id !== profileId || (profile && (profile.maturity !== 'all'||profile.video_access) && !describe(target).itemKey)) return;
     const limit = await limitStatus(profile, pendingSeconds);
@@ -417,6 +418,7 @@ export async function playInVlc(target: PlayTarget, intent = ++playbackIntent, c
       mediaId: target.id,
       vlcPath: store.settings.vlc_executable_path || null,
       subtitlePath,
+      subtitlesOff,
     });
     if (intent !== playbackIntent || pendingVlc !== intent) {
       await closeVlcThrough(intent);
@@ -1519,9 +1521,14 @@ export function chooseTrack(kind: 'aid' | 'sid', value: number | 'no') {
   } catch { /* private storage */ }
 }
 
+function trackPreference(session: PlayerSession) {
+  const scope = trackScope(session);
+  return currentChoices().languages?.[scope] ?? readTrackPrefs()[scope];
+}
+
 /** mpv language options for a title from what was picked before (subtitles off stays off). */
 function rememberedTracks(session: PlayerSession): { audioLang: string | null; subLang: string | null; extra: [string, string][] } {
-  const pref = currentChoices().languages?.[trackScope(session)] ?? readTrackPrefs()[trackScope(session)];
+  const pref = trackPreference(session);
   return {
     audioLang: pref?.audio ?? null,
     subLang: pref?.sub && pref.sub !== 'off' ? pref.sub : null,
