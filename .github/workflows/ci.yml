@@ -990,7 +990,7 @@ jobs:
           prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
           range="${prev:+$prev..}HEAD"
           # One line per commit since the last release (merge commits and housekeeping skipped).
-          git log "$range" --no-merges --pretty='- %s' -n 60 \
+          git log "$range" --no-merges --pretty='- %s' \
             | grep -viE '^- (merge|wip|bump version)\b' > release-notes.txt || true
           [ -s release-notes.txt ] || echo "- Maintenance release" > release-notes.txt
           {
