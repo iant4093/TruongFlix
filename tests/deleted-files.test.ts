@@ -509,6 +509,37 @@ describe('movies and TV', () => {
     expect((await rows()).episodes).toHaveLength(2);
   });
 
+  it.each([false, true])('retries a renamed folder after an outage unless manually fixed (manual=%s)', async (manual) => {
+    const { scanner, conn_ } = await setup();
+    const db = await import('../src/services/db');
+    const tmdb = await import('../src/services/tmdb');
+    const metadata = {
+      tmdb_id: 99, title: 'Corrected', year: 2010, original_title: null, tagline: null, overview: null, runtime: null,
+      vote_average: null, genres: [], cast_crew: [], poster_path: null, backdrop_path: null, logo_path: null, imdb_id: null,
+    };
+    const lookup = vi.spyOn(tmdb, 'findMovie').mockRejectedValueOnce(new tmdb.TmdbError('Offline', null, true)).mockResolvedValue(99);
+    const details = vi.spyOn(tmdb, 'getMovieDetails').mockResolvedValue(metadata);
+    try {
+      const moved = moviePath.replace('Inception (2010)', 'Corrected (2010)');
+      disk.videos.delete(moviePath);
+      disk.videos.set(moved, video(moved));
+      await scanner.runScan({ quiet: true });
+      expect((await db.getFileIndex()).get(moved)).toMatchObject({ id: 1, pendingMatch: true });
+      // Scheduled refresh of the old metadata must not consume the pending lookup.
+      await db.updateMovieMetadata(1, manual ? metadata : { ...metadata, tmdb_id: 27205 }, manual);
+      await scanner.runScan({ quiet: true });
+      await scanner.runScan({ quiet: true });
+      expect(lookup).toHaveBeenCalledTimes(manual ? 1 : 2);
+      expect(details).toHaveBeenCalledTimes(manual ? 0 : 1);
+      expect(await conn_.select('SELECT id, tmdb_id, pending_match FROM movies WHERE file_path=$1', [moved]))
+        .toEqual([{ id: 1, tmdb_id: 99, pending_match: 0 }]);
+      expect(await conn_.select("SELECT watched FROM profile_state WHERE media_type='movie' AND media_id=1")).toEqual([{ watched: 1 }]);
+    } finally {
+      lookup.mockRestore();
+      details.mockRestore();
+    }
+  });
+
   it.each(['active', 'previously completed'])('keeps the match and history of a %s torrent after its last pieces arrive', async (stage) => {
     const { scanner, conn_ } = await setup();
     const db = await import('../src/services/db');

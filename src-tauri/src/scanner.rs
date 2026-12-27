@@ -44,7 +44,7 @@ async fn apply_series_match(
     let target: i64 = sqlx::query_scalar("SELECT id FROM tv_series WHERE tmdb_id=?")
         .bind(tmdb_id).fetch_optional(&mut *tx).await?.unwrap_or(series_id);
     let updated = sqlx::query(
-        "UPDATE episodes SET series_id=?1, tmdb_episode_id=value->>'tmdb_episode_id',
+        "UPDATE episodes SET pending_match=0, series_id=?1, tmdb_episode_id=value->>'tmdb_episode_id',
             title=value->>'title', overview=value->>'overview', still_path=value->>'still_path',
             air_date=value->>'air_date', runtime=value->>'runtime',
             imdb_id=NULL, imdb_rating=NULL, imdb_votes=NULL,
@@ -357,7 +357,7 @@ mod tests {
                 next_episode, enriched_at);
              CREATE TABLE episodes(id INTEGER PRIMARY KEY, series_id, season_number, episode_number, tmdb_episode_id,
                 title, overview, still_path, air_date, runtime, imdb_id, imdb_rating, imdb_votes,
-                subs_auto_at, subs_auto_result, subs_auto_language);
+                subs_auto_at, subs_auto_result, subs_auto_language, pending_match INTEGER DEFAULT 1);
              CREATE TABLE profile_state(profile_id, media_type, media_id, progress_seconds, duration_seconds, watched,
                 my_list, last_watched_at, watch_changed_at, PRIMARY KEY(profile_id, media_type, media_id));
              CREATE TABLE torrents(series_id, tmdb_id);
@@ -391,6 +391,9 @@ mod tests {
              FROM tv_series s JOIN profile_state p ON p.media_id=s.id JOIN torrents t ON t.series_id=s.id AND t.tmdb_id=s.tmdb_id",
         ).fetch_one(&mut db).await.unwrap();
         assert_eq!(merged, ("Correct".into(), r#"["Drama"]"#.into(), 1, "2026".into(), "First,Second,Existing".into()));
+        let retry: i64 = sqlx::query_scalar("SELECT SUM(pending_match) FROM episodes WHERE id IN (3,4)")
+            .fetch_one(&mut db).await.unwrap();
+        assert_eq!(retry, 0);
         let new_series = json!({"tmdb_id":30,"title":"In place","extras":{"certification":"TV-G"}});
         let new_episodes = (1..=3).map(|number| json!({
             "id":number + 2, "season_number":1, "episode_number":number, "title":format!("Episode {number}")

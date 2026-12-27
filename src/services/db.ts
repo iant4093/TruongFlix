@@ -300,6 +300,7 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
   browse_saved: [['season_number', 'INTEGER'], ['episode_number', 'INTEGER']],
   movies: [
     ['awaiting_download', 'INTEGER NOT NULL DEFAULT 0'],
+    ['pending_match', 'INTEGER NOT NULL DEFAULT 0'],
     ['imdb_id', 'TEXT'], // NULL = not looked up yet, '' = TMDB has no IMDb id
     ['imdb_rating', 'REAL'],
     ['imdb_votes', 'INTEGER'],
@@ -337,6 +338,7 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
   ],
   episodes: [
     ['awaiting_download', 'INTEGER NOT NULL DEFAULT 0'],
+    ['pending_match', 'INTEGER NOT NULL DEFAULT 0'],
     ['imdb_id', 'TEXT'],
     ['imdb_rating', 'REAL'],
     ['imdb_votes', 'INTEGER'],
@@ -1074,6 +1076,7 @@ export interface IndexedFile {
   type: 'movie' | 'episode';
   id: number;
   awaitingDownload?: boolean;
+  pendingMatch?: boolean;
   mtime: number;
   size: number;
 }
@@ -1186,13 +1189,23 @@ export async function forgetFileIdentities(paths: string[]) {
 
 /** file_path -> existing row, used for incremental diffing. */
 export async function getFileIndex(): Promise<Map<string, IndexedFile>> {
+  type Row = {
+    id: number; file_path: string; file_mtime: number; file_size: number | null;
+    awaiting_download: number; pending_match: number;
+  };
+  const fields = 'id, file_path, file_mtime, file_size, awaiting_download, pending_match';
   const [movies, episodes] = await Promise.all([
-    select<{ id: number; file_path: string; file_mtime: number; file_size: number | null; awaiting_download: number }[]>('SELECT id, file_path, file_mtime, file_size, awaiting_download FROM movies'),
-    select<{ id: number; file_path: string; file_mtime: number; file_size: number | null; awaiting_download: number }[]>('SELECT id, file_path, file_mtime, file_size, awaiting_download FROM episodes'),
+    select<Row[]>('SELECT ' + fields + ' FROM movies'),
+    select<Row[]>('SELECT ' + fields + ' FROM episodes'),
   ]);
   const map = new Map<string, IndexedFile>();
-  for (const m of movies) map.set(m.file_path, { type: 'movie', id: m.id, mtime: m.file_mtime, size: m.file_size ?? 0, ...(m.awaiting_download ? { awaitingDownload: true } : {}) });
-  for (const e of episodes) map.set(e.file_path, { type: 'episode', id: e.id, mtime: e.file_mtime, size: e.file_size ?? 0, ...(e.awaiting_download ? { awaitingDownload: true } : {}) });
+  for (const [rows, type] of [[movies, 'movie'], [episodes, 'episode']] as const) {
+    for (const row of rows) map.set(row.file_path, {
+      type, id: row.id, mtime: row.file_mtime, size: row.file_size ?? 0,
+      ...(row.pending_match ? { pendingMatch: true } : {}),
+      ...(row.awaiting_download ? { awaitingDownload: true } : {}),
+    });
+  }
   return map;
 }
 
@@ -1280,7 +1293,7 @@ export async function upsertMovie(file: FileInfo, meta: MovieMetadata, tech: Tec
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
        CASE WHEN $23 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END, $27)
      ON CONFLICT(file_path) DO UPDATE SET
-       awaiting_download = 0,
+       awaiting_download = 0, pending_match = 0,
        file_size = excluded.file_size, certification = excluded.certification,
        collection_id = excluded.collection_id, collection_name = excluded.collection_name,
        trailer_key = excluded.trailer_key, enriched_at = excluded.enriched_at, stinger = excluded.stinger,
@@ -1311,9 +1324,9 @@ export async function upsertMovie(file: FileInfo, meta: MovieMetadata, tech: Tec
   );
 }
 
-export async function updateMovieMetadata(id: number, meta: MovieMetadata) {
+export async function updateMovieMetadata(id: number, meta: MovieMetadata, manual = false) {
   await exec(
-    `UPDATE movies SET tmdb_id=$1, title=$2, original_title=$3, year=$4, overview=$5, tagline=$6, runtime=$7,
+    `UPDATE movies SET pending_match=CASE WHEN $21 THEN 0 ELSE pending_match END, tmdb_id=$1, title=$2, original_title=$3, year=$4, overview=$5, tagline=$6, runtime=$7,
        vote_average=$8, genres=$9, cast_crew=$10, poster_path=$11, backdrop_path=$12, logo_path=$13,
        imdb_id=$15, imdb_rating=NULL, imdb_votes=NULL, certification=$16, collection_id=$17, collection_name=$18,
        trailer_key=$19, stinger=$20, enriched_at=CASE WHEN $16 IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END,
@@ -1326,7 +1339,7 @@ export async function updateMovieMetadata(id: number, meta: MovieMetadata) {
       meta.tmdb_id, meta.title, meta.original_title, meta.year, meta.overview, meta.tagline, meta.runtime,
       meta.vote_average, json(meta.genres), json(meta.cast_crew), meta.poster_path, meta.backdrop_path,
       meta.logo_path, id, meta.imdb_id, meta.extras?.certification ?? null, meta.extras?.collection_id ?? null,
-      meta.extras?.collection_name ?? null, meta.extras?.trailer_key ?? null, meta.extras?.stinger ?? null,
+      meta.extras?.collection_name ?? null, meta.extras?.trailer_key ?? null, meta.extras?.stinger ?? null, manual ? 1 : 0,
     ],
   );
 }
@@ -1412,7 +1425,7 @@ export async function upsertEpisode(seriesId: number, file: FileInfo, meta: Epis
        episode_number, title, overview, still_path, air_date, runtime, resolution, video_codec, hdr_format, audio_codec, file_size)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
      ON CONFLICT(file_path) DO UPDATE SET
-       awaiting_download = 0,
+       awaiting_download = 0, pending_match = 0,
        series_id = excluded.series_id, tmdb_episode_id = excluded.tmdb_episode_id,
        raw_filename = excluded.raw_filename, file_mtime = excluded.file_mtime,
        season_number = excluded.season_number, episode_number = excluded.episode_number,
@@ -1573,13 +1586,14 @@ export async function getEpisodesForSeries(seriesId: number) {
 }
 
 /** Re-points rows at files that were moved on disk, so progress and matches survive. */
-export async function updateFilePaths(moves: { from: string; to: string; mtime?: number; size?: number }[]) {
+export async function updateFilePaths(moves: { from: string; to: string; mtime?: number; size?: number; rematch?: boolean }[]) {
   if (!moves.length) return;
   const moveMap = new Map(moves.map((m) => [m.from, m.to]));
-  for (const { from, to, mtime, size } of moves) {
+  for (const { from, to, mtime, size, rematch } of moves) {
     for (const table of ['movies', 'episodes']) {
-      await exec(`UPDATE ${table} SET file_path = $2, file_mtime = COALESCE($3, file_mtime), file_size = COALESCE($4, file_size) WHERE file_path = $1`,
-        [from, to, mtime ?? null, size ?? null]);
+      await exec(`UPDATE ${table} SET file_path = $2, file_mtime = COALESCE($3, file_mtime), file_size = COALESCE($4, file_size),
+        pending_match = CASE WHEN $5 THEN 1 ELSE pending_match END WHERE file_path = $1`,
+        [from, to, mtime ?? null, size ?? null, rematch ? 1 : 0]);
     }
     await exec('UPDATE subtitles SET file_path = $2 WHERE file_path = $1', [from, to]);
   }

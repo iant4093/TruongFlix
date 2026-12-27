@@ -362,17 +362,33 @@ export async function runScan(opts: ScanOptions = {}) {
       // Remove stale playback and maturity decisions while the replacement is being matched.
       await reload();
     }
+    // A moved file keeps its match (perhaps chosen with Fix Match) wherever it goes: another drive,
+    // a genre folder, "Season 1" renamed "Season 01". Only a renamed show or movie folder ("The
+    // Office" → "The Office (US)", or a misfiled episode moved into its show) is matched again from
+    // its new place, as a movie or an episode as it now reads; its history comes along.
+    const SEASON_DIR = /^(?:season|series|staffel|saison|temporada)[ ._-]*\d{1,4}$|^s\d{1,2}$|^specials?$/i;
+    const titleFolder = (p: string) => {
+      const parts = p.split(/[\\/]/);
+      const parent = parts[parts.length - 2] ?? '';
+      return (SEASON_DIR.test(parent) ? parts[parts.length - 3] ?? '' : parent).toLowerCase();
+    };
     const byPath = new Map(files.map((file) => [file.file_path, file]));
     const moved = pairMoved(
       missing.map(([path, rec]) => ({ ...identities.before.get(path), path, size: rec.size })),
       files.filter((f) => !index.has(f.file_path)).map((f) => ({ ...identities.current.get(f.file_path), path: f.file_path, size: f.file_size })),
     );
     if (moved.length) {
-      await db.updateFilePaths(moved.map(({ from, to }) => ({ from, to, mtime: byPath.get(to)?.mtime, size: byPath.get(to)?.file_size })));
-      for (const { from, to } of moved) {
+      // Persist the retry with the move itself. A failed or interrupted lookup
+      // must not turn the old TMDB ID into a permanent Fix Match hint.
+      const changes = moved.map(({ from, to }) => ({
+        from, to, mtime: byPath.get(to)?.mtime, size: byPath.get(to)?.file_size,
+        rematch: titleFolder(from) !== titleFolder(to),
+      }));
+      await db.updateFilePaths(changes);
+      for (const { from, to, rematch } of changes) {
         const rec = index.get(from)!;
         index.delete(from);
-        index.set(to, { ...rec, mtime: byPath.get(to)?.mtime ?? rec.mtime });
+        index.set(to, { ...rec, pendingMatch: rematch || rec.pendingMatch, mtime: byPath.get(to)?.mtime ?? rec.mtime });
       }
     }
     const relinked = new Set(moved.map((m) => m.from));
@@ -395,26 +411,10 @@ export async function runScan(opts: ScanOptions = {}) {
     })), Date.now(), index);
     for (const b of back) index.set(b.path, { type: b.type, id: b.id, mtime: b.mtime, size: b.size });
 
-    // A moved file keeps its match (perhaps chosen with Fix Match) wherever it goes: another drive,
-    // a genre folder, "Season 1" renamed "Season 01". Only a renamed show or movie folder ("The
-    // Office" → "The Office (US)", or a misfiled episode moved into its show) is matched again from
-    // its new place, as a movie or an episode as it now reads; its history comes along.
-    const SEASON_DIR = /^(?:season|series|staffel|saison|temporada)[ ._-]*\d{1,4}$|^s\d{1,2}$|^specials?$/i;
-    const titleFolder = (p: string) => {
-      const parts = p.split(/[\\/]/);
-      const parent = parts[parts.length - 2] ?? '';
-      return (SEASON_DIR.test(parent) ? parts[parts.length - 3] ?? '' : parent).toLowerCase();
-    };
-    const rematch = new Map<string, { type: 'movie' | 'episode'; id: number }>();
-    for (const { from, to } of moved) {
-      if (titleFolder(from) === titleFolder(to)) continue;
-      const was = index.get(to);
-      if (was) rematch.set(to, { type: was.type, id: was.id });
-    }
     const todo = files.filter((f) => {
       if (deferred.has(f.file_path)) return false;
       const rec = index.get(f.file_path);
-      return opts.force || !rec || rec.mtime !== f.mtime || rematch.has(f.file_path);
+      return opts.force || !rec || rec.mtime !== f.mtime || rec.pendingMatch;
     });
     const added = todo.filter((f) => !index.has(f.file_path)).length + back.length;
 
@@ -429,15 +429,14 @@ export async function runScan(opts: ScanOptions = {}) {
     await pool(todo, CONCURRENCY, async (file) => {
       if (networkFailures >= 6 || scanMatchVersion !== matchVersion || manualMatches) return;
       try {
-        const was = rematch.get(file.file_path);
-        const match = await prepareMatch(file, ctx, was ? undefined : hints.get(file.file_path));
+        const was = index.get(file.file_path);
+        const match = await prepareMatch(file, ctx, was?.pendingMatch ? undefined : hints.get(file.file_path));
         await writeMatch(async () => {
           if (scanMatchVersion !== matchVersion || manualMatches) return;
           await match.save();
           if(match.kind==='tv'&&!index.has(file.file_path)&&index.size)void import('./maintenance').then(m=>m.announce('episode','Episode added · '+file.file_path.split(/[\\\\/]/).at(-1)));
           // A moved file may now read as the other kind. Move its personal state with it.
-          const known = was ?? index.get(file.file_path);
-          if (known && (match.kind === 'movie') !== (known.type === 'movie') && (await settleKind(file.file_path, known))) kindChanged = true;
+          if (was && (match.kind === 'movie') !== (was.type === 'movie') && (await settleKind(file.file_path, was))) kindChanged = true;
         });
         networkFailures = 0;
       } catch (e) {
@@ -543,7 +542,7 @@ async function saveFixMatch(item: MediaItem, result: SearchResult, movieIds?: nu
     if (!rows.length) throw new Error('The library entry changed. Reopen its details to match it again.');
     if (result.kind === 'movie') {
       const meta = await tmdb.getMovieDetails(result.id);
-      for (const r of rows) await db.updateMovieMetadata(r.id, meta);
+      for (const r of rows) await db.updateMovieMetadata(r.id, meta, true);
       // Only some copies moved: they're a title of their own now (found after the reload).
       newKey = movieIds && movieIds.length < item.versions.length ? null : item.key;
     } else {
