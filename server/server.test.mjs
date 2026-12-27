@@ -1844,6 +1844,31 @@ test(
   }
 );
 
+test('Editing or appending to a playlist preserves every copy on an unavailable drive', async (t) => {
+  const server = await libraryServer(t, async media => {
+    for (const name of ['Apple', 'Banana', 'Cherry']) await writeFile(join(media, name + '.flac'), name);
+  });
+  const me = (await server.login()).as(1);
+  const music = () => me.get('music/library');
+  const { tracks } = await music();
+  const [a, b, c] = ['Apple', 'Banana', 'Cherry'].map(name => tracks.find(t => t.title === name).id);
+  const { id } = await me.post('music/playlists/create', { name: 'Fruit', trackIds: [a, b, b, c] });
+  const saved = join(server.media, 'Banana.flac');
+  await rename(saved, saved + '.offline');
+  await me.post('admin/scan');
+  await until(music, lib => lib.tracks.length === 2);
+  const edited = await me.post('music/playlists/tracks', { id, expected: [a, c], trackIds: [c, a] });
+  assert.deepEqual(edited.trackIds, [c, a]);
+  const added = await me.post('music/playlists/add', { id, trackIds: [a] });
+  assert.deepEqual(added.trackIds, [c, a, a]);
+  await me.post('music/playlists/tracks', { id, trackIds: Array(9999).fill(a) }, 400);
+  await me.post('music/playlists/add', { id, trackIds: [b] }, 400);
+  await rename(saved + '.offline', saved);
+  await server.restart();
+  const lib = await (await server.login()).as(1).get('music/library');
+  assert.deepEqual(lib.playlists[0].trackIds, [c, b, b, a, a]);
+});
+
 test('Music reports finish only the current device’s play, even after a restart or a delayed retry', {
   skip: !ffmpegAvailable,
 }, async (t) => {

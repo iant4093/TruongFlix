@@ -32,14 +32,10 @@ impl Drop for Upload {
     }
 }
 
-fn tracks(c: &Context, ids: &Value) -> Result<Vec<Value>> {
-    let files = c.h.index.files.read();
+fn tracks(ids: &Value, available: impl Fn(&Value) -> bool) -> Result<Vec<Value>> {
     require(
         ids.as_array().is_some_and(|rows| {
-            rows.len() <= 10_000
-                && rows
-                    .iter()
-                    .all(|v| valid_id(v) && files.get(&id(v)).is_some_and(|f| allowed(f, &c.p)))
+            rows.len() <= 10_000 && rows.iter().all(|v| valid_id(v) && available(v))
         }),
         400,
         "Check the selected tracks.",
@@ -110,7 +106,10 @@ pub(super) fn edit(c: &Context) -> Result {
             )?;
             playlist["name"] = json!(name.trim());
             if create && !b["trackIds"].is_null() {
-                playlist["trackIds"] = Value::Array(tracks(c, &b["trackIds"])?);
+                let files = h.index.files.read();
+                playlist["trackIds"] = Value::Array(tracks(&b["trackIds"], |v| {
+                    files.get(&id(v)).is_some_and(|f| allowed(f, &c.p))
+                })?);
             }
         }
         "description" => {
@@ -120,11 +119,10 @@ pub(super) fn edit(c: &Context) -> Result {
             reply = json!({"description":playlist["description"]});
         }
         "tracks" | "add" => {
-            let mut visible = list(&playlist["trackIds"])
-                .iter()
-                .filter(|n| h.index.get(id(n)).is_some_and(|f| allowed(&f, &c.p)))
-                .cloned()
-                .collect::<Vec<_>>();
+            let files = h.index.files.read();
+            let available = |v: &Value| files.get(&id(v)).is_some_and(|f| allowed(f, &c.p));
+            let saved = list(&playlist["trackIds"]);
+            let visible: Vec<_> = saved.iter().filter(|v| available(v)).cloned().collect();
             if action == "tracks" && !b["expected"].is_null() {
                 require(
                     b["expected"].as_array() == Some(&visible),
@@ -132,14 +130,27 @@ pub(super) fn edit(c: &Context) -> Result {
                     "This playlist changed. Open it again.",
                 )?;
             }
-            let mut ids = tracks(c, &b["trackIds"])?;
+            let mut ids = tracks(&b["trackIds"], available)?;
+            let mut stored = Vec::new();
             if action == "add" {
-                visible.append(&mut ids);
-                ids = visible;
+                stored.extend_from_slice(saved);
+                stored.extend_from_slice(&ids);
+                ids = visible.into_iter().chain(ids).collect();
+            } else {
+                // Preserve unavailable entries in their slots. Only replace
+                // the subsequence the caller could actually see and edit.
+                let mut edited = ids.iter();
+                stored.extend(
+                    saved
+                        .iter()
+                        .filter_map(|v| if available(v) { edited.next() } else { Some(v) })
+                        .cloned(),
+                );
+                stored.extend(edited.cloned());
             }
-            require(ids.len() <= 10_000, 400, "This playlist is full.")?;
-            playlist["trackIds"] = Value::Array(ids);
-            reply = json!({"trackIds":playlist["trackIds"]});
+            require(stored.len() <= 10_000, 400, "This playlist is full.")?;
+            playlist["trackIds"] = Value::Array(stored);
+            reply = json!({"trackIds":ids});
         }
         "cover" => {
             remove = playlist["cover"].take();
