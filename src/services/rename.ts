@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { FileMove } from '../types/media';
 import * as db from './db';
+import { mediaPathKey } from './mediaUse';
 import { claimLibraryMove, rootFor } from './files';
 
 export interface RenamePlanItem {
@@ -43,15 +44,15 @@ export function planRenames(onlyKey?: string): { plan: RenamePlanItem[]; skipped
   const taken = new Set<string>();
   // Files a torrent is still downloading or seeding stay as they are: renaming them under the
   // torrent lost their library entry and history (it re-created them at the old names).
-  const busy = new Set(torrents.filter((t) => t.inSession && !t.seedingStopped).flatMap((t) => t.filePaths.map((p) => p.toLowerCase())));
+  const busy = new Set(torrents.filter((t) => t.inSession && !t.seedingStopped).flatMap((t) => t.filePaths.map(mediaPathKey)));
 
   const add = (item: RenamePlanItem) => {
     if (item.from === item.to) return;
-    if (busy.has(item.from.toLowerCase())) {
+    if (busy.has(mediaPathKey(item.from))) {
       skipped.push(`${item.label}: still downloading or seeding (stop seeding to rename it)`);
       return;
     }
-    const key = item.to.toLowerCase();
+    const key = mediaPathKey(item.to);
     if (taken.has(key)) {
       skipped.push(`${item.label}: another file would get the same name`);
       return;

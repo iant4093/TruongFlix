@@ -124,3 +124,28 @@ it('protects a browser source even when playback starts during confirmation', as
     (release as (() => void) | null)?.();
   }
 });
+
+it.each(['D:\\Films\\', 'd:/films/', 'D:\\FILMS\\\\', 'Z:\\', '\\\\nas\\share\\'])(
+  'protects loose files in %s during playback, streaming and active transfers', async root => {
+    const { organizeLooseFiles } = await import('../src/services/files');
+    const { holdMediaSource } = await import('../src/services/mediaUse');
+    const file = root.replace(/[\\/]+$/, '') + '\\Film.mkv';
+    const alternate = file.replace(/\\/g, '/').toLowerCase();
+    useLibraryStore.setState({ movies: [{ ...hd, file_path: file }], playback: { active: true, type: 'movie', id: hd.id, time: 1, length: 2 } });
+    await organizeLooseFiles([root]);
+    useLibraryStore.setState({ playback: useLibraryStore.getInitialState().playback });
+    const release = holdMediaSource(alternate);
+    try {
+      await organizeLooseFiles([root]);
+    } finally {
+      release?.();
+    }
+    useLibraryStore.setState({ torrents: [torrentItem({ filePaths: [alternate] })] });
+    await organizeLooseFiles([root]);
+    expect(invoke).not.toHaveBeenCalledWith('organize_loose_files', expect.anything());
+    vi.mocked(invoke).mockResolvedValueOnce({ moved: [], errors: [] });
+    useLibraryStore.setState({ torrents: [] });
+    await organizeLooseFiles([root]);
+    expect(invoke).toHaveBeenCalledWith('organize_loose_files', { roots: [root] });
+  },
+);

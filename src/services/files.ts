@@ -8,7 +8,7 @@ import { IS_MAC, IS_WINDOWS } from '../lib/platform';
 import { errorMessage } from '../lib/errors';
 import { isMusicSnapshot, restoreMusicSnapshot } from './musicdb';
 import { rootFor, underRoot } from './libraryRoots';
-import { claimMediaRemoval } from './mediaUse';
+import { claimMediaRemoval, mediaPathKey } from './mediaUse';
 import { loadMusicLibrary } from '../music/actions';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -33,9 +33,10 @@ export function claimLibraryMove(paths: string[]) {
   const vlc = playback.active
     ? (playback.type === 'movie' ? movies : episodes).find((row) => row.id === playback.id)
     : null;
-  if (vlc && paths.includes(vlc.file_path)) return null;
+  const moving = new Set(paths.map(mediaPathKey));
+  if (vlc && moving.has(mediaPathKey(vlc.file_path))) return null;
   for (const target of [playerSession?.target, cast?.target]) {
-    if (target && target.type !== 'live' && paths.includes(target.filePath)) return null;
+    if (target && target.type !== 'live' && moving.has(mediaPathKey(target.filePath))) return null;
   }
   return claimMediaRemoval(paths);
 }
@@ -43,8 +44,11 @@ export function claimLibraryMove(paths: string[]) {
 /** Puts loose videos into their own folders and re-points the library at the new paths. */
 export async function organizeLooseFiles(roots: string[]): Promise<{ moved: number; errors: string[] }> {
   const { movies, episodes, torrents } = useLibraryStore.getState();
-  const folders = new Set(roots.map((path) => path.replace(/[\/]+$/, '').toLowerCase()));
-  const loose = (path: string) => folders.has(path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))).toLowerCase());
+  const folders = new Set(roots.map(mediaPathKey));
+  const loose = (path: string) => {
+    const key = mediaPathKey(path);
+    return folders.has(key.slice(0, key.lastIndexOf('/')));
+  };
   // A rescan can run while a loose file is being watched or downloaded. Defer organizing
   // until a later scan so that the reader's next range still opens the same file.
   const deferred = { moved: 0, errors: [] };
