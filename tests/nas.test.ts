@@ -46,3 +46,33 @@ it('does not wake an already mounted share or inherit the wake address on a diff
   await refreshShares();
   expect(updateSettings).toHaveBeenCalledWith({ network_shares: { [mount]: other } });
 });
+
+it.each([
+  ['Z:\\', 'z:/Video/Film.mp4'],
+  ['Z:/', 'Z:\\Video\\Film.mp4'],
+  ['\\\\nas\\Shows\\', '//NAS/shows/Season 1/Episode.mkv'],
+])('retains the original share key and absolute path for %s', async (root, path) => {
+  vi.spyOn(platform, 'IS_LINUX', 'get').mockReturnValue(false);
+  const share = { ...nas, kind: 'windows' as const, mount_point: root, url: '\\\\nas\\Shows' };
+  useLibraryStore.setState(s => ({
+    settings: { ...s.settings, media_directories: [root], network_shares: { [root]: share } },
+  }));
+  vi.mocked(invoke).mockResolvedValueOnce([false]).mockResolvedValueOnce('ready');
+  expect(await ensureReachable(path, true)).toBe(true);
+  expect(invoke).toHaveBeenCalledWith('check_paths', { paths: [root] });
+  expect(invoke).toHaveBeenCalledWith('connect_share', { share, wake: true });
+  vi.mocked(invoke).mockResolvedValueOnce([false]).mockRejectedValueOnce(new Error('Offline'));
+  expect(await ensureReachable(path, true)).toBe(false);
+});
+
+it('only wakes the closest configured share for playback', async () => {
+  vi.spyOn(platform, 'IS_LINUX', 'get').mockReturnValue(false);
+  const nested = 'Z:\\Library\\';
+  useLibraryStore.setState(s => ({
+    settings: { ...s.settings, media_directories: ['Z:\\', nested], network_shares: { 'Z:\\': nas, [nested]: nas } },
+  }));
+  vi.mocked(invoke).mockResolvedValueOnce([true]);
+  expect(await ensureReachable('Z:\\Library\\Film.mp4', true)).toBe(true);
+  expect(invoke).toHaveBeenCalledWith('check_paths', { paths: [nested] });
+  expect(invoke).not.toHaveBeenCalledWith('connect_share', expect.anything());
+});

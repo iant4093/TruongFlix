@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { ShareInfo } from '../types/media';
 import { IS_LINUX } from '../lib/platform';
-import { checkLibraryPaths, rootFor } from './libraryRoots';
+import { checkLibraryPaths, underRoot } from './libraryRoots';
 import { errorMessage } from '../lib/errors';
 
 const configuredFolders = () => {
@@ -86,8 +86,12 @@ export async function connectShare(dir: string, opts: { wake: boolean; quiet?: b
 /** Before playback: makes sure the file's network folder is mounted, waking the NAS if asleep. */
 export async function ensureReachable(filePath: string, quiet = false): Promise<boolean> {
   const { settings } = useLibraryStore.getState();
-  const root = rootFor(filePath, configuredFolders().filter((path) => settings.network_shares[path]));
-  if (!root || !settings.network_shares[root]) return true;
+  // Compare normalized paths but keep the configured spelling. Z:\ is both
+  // the settings key and an absolute directory, whereas Z: is drive-relative.
+  const root = configuredFolders()
+    .filter(path => settings.network_shares[path] && underRoot(filePath, path))
+    .sort((a, b) => b.replace(/[\\/]+$/, '').length - a.replace(/[\\/]+$/, '').length)[0];
+  if (!root) return true;
   const [online] = await checkLibraryPaths([root], settings.network_shares).catch(() => [true]);
   if (online) return true;
   return connectShare(root, { wake: true, quiet });
