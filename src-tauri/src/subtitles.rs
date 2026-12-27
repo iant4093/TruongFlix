@@ -221,10 +221,27 @@ fn sidecar_path(video: &Path, lang: &str, ext: &str, file_id: i64) -> Option<Pat
     let dir = video.parent()?;
     let stem = video.file_stem()?.to_string_lossy();
     let primary = dir.join(format!("{stem}.{lang}.{ext}"));
-    if !primary.exists() {
+    if !primary.exists() && !crate::subsync::backup_path(&primary).exists() {
         return Some(primary);
     }
     Some(dir.join(format!("{stem}.{lang}.os{file_id}.{ext}")))
+}
+
+fn save_download(dest: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let dir = dest.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    let _write = crate::subsync::CAPTION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut path = dest.to_path_buf();
+    for i in 1..=1000 {
+        if !path.try_exists()? && !crate::subsync::backup_path(&path).try_exists()? {
+            tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+            return Ok(path);
+        }
+        path = dest.with_extension(format!("{i}.{}", dest.extension().unwrap_or_default().to_string_lossy()));
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,8 +300,8 @@ pub async fn opensubtitles_download(
     let lang = sanitize_lang(&language);
     let mut written = None;
     if let Some(dest) = sidecar_path(&video, &lang, &ext, file_id) {
-        if std::fs::write(&dest, &bytes).is_ok() {
-            written = Some(dest);
+        if let Ok(path) = save_download(&dest, &bytes) {
+            written = Some(path);
         }
     }
     // Read-only media folder (e.g. a NAS share): keep the file in the app's data directory instead.
@@ -293,8 +310,7 @@ pub async fn opensubtitles_download(
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let identity = Sha256::digest(video.as_os_str().as_encoded_bytes());
         let dest = dir.join(format!("{identity:x}.{lang}.os{file_id}.{ext}"));
-        std::fs::write(&dest, &bytes).map_err(|e| format!("Could not save subtitle: {e}"))?;
-        written = Some(dest);
+        written = Some(save_download(&dest, &bytes).map_err(|e| format!("Could not save subtitle: {e}"))?);
     }
 
     Ok(DownloadResult {
@@ -445,7 +461,7 @@ fn delete_subtitle_blocking(path: String) -> Result<(), String> {
     if !is_subtitle(p) {
         return Err("Not a subtitle file".into());
     }
-    match std::fs::remove_file(p) {
+    match crate::subsync::delete_download(p) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -481,6 +497,22 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let err = rt.block_on(check_api_key("definitely-not-a-key")).unwrap_err();
         assert_eq!(err, "OpenSubtitles rejected this API key.");
+    }
+
+    #[test]
+    fn a_new_download_avoids_both_existing_captions_and_orphaned_sync_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Film.mp4");
+        let first = sidecar_path(&video, "en", "srt", 91).unwrap();
+        std::fs::write(crate::subsync::backup_path(&first), b"old backup").unwrap();
+        let candidate = sidecar_path(&video, "en", "srt", 91).unwrap();
+        assert_ne!(candidate, first);
+        let second = save_download(&candidate, b"current").unwrap();
+        let third = save_download(&candidate, b"download").unwrap();
+        assert_ne!(third, second);
+        assert_eq!(std::fs::read(second).unwrap(), b"current");
+        assert_eq!(std::fs::read(third).unwrap(), b"download");
+        assert_eq!(std::fs::read(crate::subsync::backup_path(&first)).unwrap(), b"old backup");
     }
 
     #[test]

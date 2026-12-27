@@ -11,6 +11,7 @@
 use crate::media::{fft, Core};
 use crate::player::mpv;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -347,10 +348,45 @@ fn decode(app: Option<&AppHandle>, video: &str, out: &Path) -> Result<(), String
     Ok(())
 }
 
-fn backup_path(sub: &Path) -> PathBuf {
+// Serialize the short publish / undo / delete operations, never the decode.
+pub(super) static CAPTION_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn backup_path(sub: &Path) -> PathBuf {
     let mut name = sub.file_name().unwrap_or_default().to_os_string();
     name.push(".tfx-orig");
     sub.with_file_name(name)
+}
+
+// The receipt travels with the backup (including on export and relocation).
+// Repeated syncs always retain the first original.
+const BACKUP_HEADER: &[u8] = b"TruongFlix subtitle sync v1\n";
+
+fn verified_original<'a>(sub: &Path, saved: &'a [u8], current: &[u8]) -> Option<&'a [u8]> {
+    if let Some(record) = saved.strip_prefix(BACKUP_HEADER) {
+        let (proof, original) = record.split_at_checked(64)?;
+        return (proof[..32] == Sha256::digest(current)[..] && proof[32..] == Sha256::digest(original)[..]).then_some(original);
+    }
+    // Pre-receipt originals are plain text. Accept only timing changes to
+    // the same subtitle cues, never unrelated text at a reused filename.
+    let format = format_of(sub)?;
+    (!read_cues(saved, format).is_empty() && retime(saved, format, 0., 0.) == retime(current, format, 0., 0.)).then_some(saved)
+}
+
+fn checked_backup(sub: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let backup = backup_path(sub);
+    if !backup.symlink_metadata().ok()?.is_file() || !sub.symlink_metadata().ok()?.is_file() { return None; }
+    let saved = std::fs::read(backup).ok()?;
+    let current = std::fs::read(sub).ok()?;
+    verified_original(sub, &saved, &current)?;
+    Some((saved, current))
+}
+
+pub(super) fn delete_download(sub: &Path) -> std::io::Result<()> {
+    let _write = CAPTION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let ours = checked_backup(sub).is_some_and(|(saved, _)| saved.starts_with(BACKUP_HEADER));
+    std::fs::remove_file(sub)?;
+    if ours { let _ = std::fs::remove_file(backup_path(sub)); }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -391,17 +427,30 @@ fn apply_alignment(sub: &Path, bytes: &[u8], format: Format, cues: &[(f64, f64)]
         let target = sub.canonicalize().map_err(|e| e.to_string())?;
         let dir = target.parent().ok_or("Missing subtitle folder")?;
         let mut output = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        output.write_all(&retime(bytes, format, best.ratio, best.offset)).map_err(|e| e.to_string())?;
+        let synced = retime(bytes, format, best.ratio, best.offset);
+        output.write_all(&synced).map_err(|e| e.to_string())?;
+        let _write = CAPTION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let permissions = target.metadata().map_err(|e| e.to_string())?.permissions();
         if permissions.readonly() || std::fs::read(&target).map_err(|e| e.to_string())? != bytes {
             return Err("The subtitle file changed or is read-only".into());
         }
         output.as_file().set_permissions(permissions.clone()).map_err(|e| e.to_string())?;
         let backup = backup_path(sub);
-        if !backup.exists() {
-            let mut original = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-            original.write_all(bytes).map_err(|e| e.to_string())?;
-            original.as_file().set_permissions(permissions).map_err(|e| e.to_string())?;
+        let previous = if backup.try_exists().map_err(|e| e.to_string())? {
+            Some(checked_backup(sub).ok_or("The subtitle no longer matches its sync backup")?.0)
+        } else { None };
+        let first = match previous.as_deref() {
+            Some(saved) => verified_original(sub, saved, bytes).ok_or("The subtitle changed")?,
+            None => bytes,
+        };
+        let mut original = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        for data in [BACKUP_HEADER, &Sha256::digest(&synced)[..], &Sha256::digest(first)[..], first] {
+            original.write_all(data).map_err(|e| e.to_string())?;
+        }
+        original.as_file().set_permissions(permissions).map_err(|e| e.to_string())?;
+        if previous.is_some() {
+            original.persist(&backup).map_err(|e| e.to_string())?;
+        } else {
             original.persist_noclobber(&backup).map_err(|e| e.to_string())?;
         }
         output.persist(target).map_err(|e| e.to_string())?;
@@ -443,12 +492,16 @@ pub async fn undo_subtitle_sync(subtitle_path: String) -> Result<bool, String> {
 
 fn undo_sync_blocking(subtitle_path: String) -> Result<bool, String> {
     let sub = Path::new(&subtitle_path);
-    let backup = backup_path(sub);
-    if !backup.exists() {
-        return Ok(false);
-    }
-    let target = sub.canonicalize().unwrap_or_else(|_| sub.to_path_buf());
-    std::fs::rename(&backup, target).map_err(|e| e.to_string())?;
+    let _write = CAPTION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((saved, current)) = checked_backup(sub) else { return Ok(false); };
+    let Some(original) = verified_original(sub, &saved, &current) else { return Ok(false); };
+    let mut output = tempfile::NamedTempFile::new_in(sub.parent().ok_or("Missing subtitle folder")?).map_err(|e| e.to_string())?;
+    output.write_all(original).map_err(|e| e.to_string())?;
+    let permissions = sub.metadata().map_err(|e| e.to_string())?.permissions();
+    if permissions.readonly() || std::fs::read(sub).map_err(|e| e.to_string())? != current { return Ok(false); }
+    output.as_file().set_permissions(permissions).map_err(|e| e.to_string())?;
+    output.persist(sub).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(backup_path(sub));
     Ok(true)
 }
 
@@ -462,7 +515,7 @@ pub async fn subtitle_sync_backup_exists(subtitle_path: String) -> bool {
 }
 
 fn backup_exists_blocking(subtitle_path: String) -> bool {
-    backup_path(Path::new(&subtitle_path)).exists()
+    checked_backup(Path::new(&subtitle_path)).is_some()
 }
 
 #[cfg(test)]
@@ -544,6 +597,36 @@ mod tests {
         assert!(apply(4.0).is_err());
         assert!(undo_sync_blocking(sub.to_string_lossy().into_owned()).unwrap());
         assert_eq!(std::fs::read(&sub).unwrap(), bytes);
+    }
+
+    #[test]
+    fn undo_only_applies_to_our_sync_and_not_a_new_download_or_external_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("clip.srt");
+        let name = || sub.to_string_lossy().into_owned();
+        let bytes = SRT.repeat(3).into_bytes();
+        let sync = |input: &[u8]| apply_alignment(&sub, input, Format::Srt, &read_cues(input, Format::Srt), 120.,
+            Alignment { offset: 1.2, ratio: 1., confidence: 12. }).unwrap();
+        std::fs::write(&sub, &bytes).unwrap();
+        sync(&bytes);
+        sync(&std::fs::read(&sub).unwrap());
+        let done = std::fs::read(&sub).unwrap();
+        assert!(backup_exists_blocking(name()));
+        std::fs::write(&sub, retime(&bytes, Format::Srt, 1., 3.)).unwrap();
+        assert!(!backup_exists_blocking(name()));
+        assert!(!undo_sync_blocking(name()).unwrap());
+        std::fs::write(&sub, &done).unwrap();
+        assert!(undo_sync_blocking(name()).unwrap());
+        assert_eq!(std::fs::read(&sub).unwrap(), bytes);
+        sync(&bytes);
+        delete_download(&sub).unwrap();
+        assert!(!backup_path(&sub).exists());
+        std::fs::write(&sub, b"replacement download").unwrap();
+        std::fs::write(backup_path(&sub), &bytes).unwrap();
+        assert!(!undo_sync_blocking(name()).unwrap());
+        assert_eq!(std::fs::read(&sub).unwrap(), b"replacement download");
+        std::fs::write(&sub, &done).unwrap();
+        assert!(undo_sync_blocking(name()).unwrap());
     }
 
     #[test]
