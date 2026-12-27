@@ -43,6 +43,7 @@ import MusicBrowse from './music/MusicBrowse';
 const EMPTY: SavedBrowseTitle[] = [];
 const GRID = 'grid grid-cols-2 gap-x-4 gap-y-7 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6';
 import useMyList, { titleKey } from '../../hooks/useMyList';
+import { coversEpisode } from '../../lib/episodeNumbers';
 import { continueWatching } from '../../store/selectors';
 import MediaRow from '../home/MediaRow';
 import MediaCard from '../home/MediaCard';
@@ -178,8 +179,17 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
   const collapsed = !ratingFilter && !!ranked?.other.length && expandedSearch !== normalizedQuery;
   const results = ranked?.best ? [ranked.best, ...ranked.related, ...(collapsed ? [] : ranked.other)] : scored;
   const matches = (title: string) => title.toLocaleLowerCase().includes(normalizedQuery);
-  const saved = (savedTitles ?? []).filter(i => matches(i.title) && (listFilter === 'all' || listFilter === i.kind ||
-    (listFilter === 'local' && ownedByTmdb.has(titleKey(i)))));
+  const inCollection = (item: SavedBrowseTitle) => {
+    const owned = ownedByTmdb.get(titleKey(item));
+    const selected = item.selection;
+    return !!owned && (!selected || !!episodes.get(owned.id)?.some(entry =>
+      coversEpisode(entry, selected.season, selected.episode) && !blocked.has(entry.file_path)));
+  };
+  const saved = savedOnly ? (savedTitles ?? []).flatMap(item => {
+    if (listFilter === 'local' ? !inCollection(item) : listFilter !== 'all' && listFilter !== item.kind) return [];
+    const title = ownedByTmdb.get(titleKey(item))?.title || item.title;
+    return matches(title) ? [title === item.title ? item : { ...item, title }] : [];
+  }) : [];
   const other = savedOnly ? items.filter(i => i.myList && matches(i.title) && (listFilter === 'all' || listFilter === 'local' || listFilter === i.kind)
     && (!i.tmdbId || !isSaved({ id: i.tmdbId, kind: i.kind } as SearchResult))) : [];
   const data: SavedBrowseTitle[] = ratings ? feedback.map(f => f.item).filter(i => matches(i.title))
@@ -293,7 +303,7 @@ function VideoCatalog({ profileId, kind, listFilter }: { profileId: number; kind
               if (savedOnly && owned && !selection) return <MediaCard item={owned} />;
 
               const releaseDate = savedOnly ? upcomingDate(item.releaseDate) : null;
-              const inLibrary = !!owned && (!selection || !!episodes.get(owned.id)?.some((entry) => entry.season_number === selection.season && entry.episode_number === selection.episode));
+              const inLibrary = savedOnly ? inCollection(item) : !!owned;
               return <CatalogCard key={titleKey(item)} item={item} selection={selection} owned={owned} inLibrary={inLibrary}
                 badge={ratings ? labels.get(titleKey(item)) : selection ? `S${selection.season} · E${selection.episode}` : releaseDate ? 'Coming ' + releaseDate : undefined}
                 saved={isSaved(item, selection)}

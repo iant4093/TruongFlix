@@ -46,6 +46,29 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const librarySeries = { ...item, id: 40, tmdbId: item.id, key: 'tv-40', cast: [], genres: [], versions: [],
   imdbSeasons: {}, matched: true, tmdbSeasons: 2, tech: {} } as unknown as MediaItem;
 
+it('filters saved episodes by the current title and the exact available episode, including joined files', async () => {
+  const show = { ...librarySeries, title: 'Renamed Show', myList: true };
+  const pilot = { id: 9, series_id: show.id, season_number: 1, episode_number: 1, file_path: '/Show.S01E01.mp4' } as EpisodeRow;
+  vi.mocked(listSavedBrowseTitles).mockResolvedValue([{ ...item, selection: { season: 1, episode: 2 } }]);
+  useLibraryStore.setState({ view: 'mylist', items: [show], episodesBySeries: new Map([[show.id, [pilot]]]) });
+  render(<Discover />);
+  await screen.findByLabelText('View Renamed Show');
+  fireEvent.click(screen.getByLabelText('Search titles to browse'));
+  const search = screen.getByPlaceholderText('Search My List');
+  fireEvent.change(search, { target: { value: 'example' } });
+  await screen.findByText('No titles found.');
+  fireEvent.change(search, { target: { value: 'renamed' } });
+  await screen.findByLabelText('View Renamed Show');
+  fireEvent.click(screen.getByLabelText('Filter My List'));
+  fireEvent.click(screen.getByRole('option', { name: 'In Library' }));
+  await screen.findByText('No titles found.');
+  const pair = { ...pilot, file_path: '/Show.S01E01E02.mp4' };
+  act(() => useLibraryStore.setState({ episodesBySeries: new Map([[show.id, [pair]]]) }));
+  await screen.findByLabelText('View Renamed Show');
+  act(() => useLibraryStore.setState({ blockedDownloads: new Set([pair.file_path]) }));
+  await screen.findByText('No titles found.');
+});
+
 it('controller X acts on a related title and never toggles the open movie instead', async () => {
   const current = { ...librarySeries, genres: ['Drama'], myList: true };
   const related = { ...current, id: 41, key: 'movie-41', kind: 'movie' as const, title: 'Related', myList: false };
