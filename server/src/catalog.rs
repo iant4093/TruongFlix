@@ -337,21 +337,8 @@ fn feedback(c: &Context) -> Result {
         h.db.put("ratings", c.profile(), key(&item), &payload)?;
         h.db.trim("ratings", c.profile(), 5000)?;
     } else {
-        metadata::save(h, &c.p, &item, set)?;
         let matched = local(&owner, kind, tmdb)?;
-        if let Some(title) = matched["item"]["key"].as_str() {
-            h.db.put(
-                "listed",
-                c.profile(),
-                title,
-                if set {
-                    &Value::Bool(true)
-                } else {
-                    &Value::Null
-                },
-            )?;
-            h.profile_changed(c.profile());
-        }
+        metadata::save(h, &c.p, &matched, Some(&item), set)?;
     }
     Ok(json!({"ok":true}))
 }

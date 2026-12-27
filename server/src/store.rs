@@ -114,7 +114,10 @@ impl Store {
         Self::put_at(&self.conn(), area, owner, key, value)
     }
     pub fn trim(&self, area: &str, owner: i64, limit: usize) -> Result<()> {
-        self.conn().execute("DELETE FROM state WHERE rowid IN (SELECT rowid FROM state WHERE area=? AND owner=? ORDER BY rowid DESC LIMIT -1 OFFSET ?)",params![area,owner,limit as i64])?;
+        Self::trim_at(&self.conn(), area, owner, limit)
+    }
+    pub(crate) fn trim_at(db: &Connection, area: &str, owner: i64, limit: usize) -> Result<()> {
+        db.execute("DELETE FROM state WHERE rowid IN (SELECT rowid FROM state WHERE area=? AND owner=? ORDER BY rowid DESC LIMIT -1 OFFSET ?)",params![area,owner,limit as i64])?;
         Ok(())
     }
     pub fn assert_generation(&self, generation: &Value) -> Result<()> {

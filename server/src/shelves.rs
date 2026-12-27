@@ -218,16 +218,7 @@ pub fn route(c: &Context) -> Result {
             let t = lib.title(&format!("{}-{}", text(&b["kind"]), id(&b["id"])))?;
             let item = &t["item"];
             let value = b["value"] == true;
-            h.db.put(
-                "listed",
-                c.profile(),
-                text(&item["key"]),
-                if value { &b["value"] } else { &Value::Null },
-            )?;
-            h.profile_changed(c.profile());
-            if id(&item["tmdbId"]) > 0 {
-                metadata::save(h, p, item, value)?
-            }
+            metadata::save(h, p, t, (id(&item["tmdbId"]) > 0).then_some(item), value)?;
             Ok(json!({"ok":true}))
         }
         _ => Err(Error::new(404, "Unknown library action")),

@@ -108,18 +108,61 @@ pub fn card(item: &Value) -> Value {
         "genres":array(&item["genres"]),"logo":item["logo"]})
 }
 
-pub fn save(h: &Host, p: &Value, item: &Value, value: bool) -> Result<()> {
-    let hit = card(item);
+/// Update the catalog card and all local editions together. Older imports
+/// can have a separate local list flag on more than one copy.
+pub fn save(
+    h: &Host,
+    p: &Value,
+    local: &Value,
+    catalog: Option<&Value>,
+    value: bool,
+) -> Result<()> {
     let owner = id(&p["id"]);
-    if id(&hit["id"]) > 0 {
-        h.db.put(
+    let mut db = h.db.conn();
+    let tx = db.transaction()?;
+    if let Some(item) = catalog {
+        let hit = card(item);
+        let key = crate::catalog::key(&hit);
+        crate::Store::put_at(
+            &tx,
             "saved",
             owner,
-            format!("{}:{}", string(&hit["kind"]), id(&hit["id"])),
+            &key,
             if value { &hit } else { &Value::Null },
         )?;
-        h.db.trim("saved", owner, 5000)?;
+        if value {
+            crate::Store::trim_at(&tx, "saved", owner, 5000)?;
+        } else {
+            crate::Store::put_at(&tx, "listed", owner, key, &Value::Null)?;
+        }
     }
+    if let Some(key) = local["item"]["key"].as_str() {
+        crate::Store::put_at(
+            &tx,
+            "listed",
+            owner,
+            key,
+            if value {
+                &Value::Bool(true)
+            } else {
+                &Value::Null
+            },
+        )?;
+        if !value {
+            for source in array(&local["files"])
+                .iter()
+                .filter_map(|f| f["sourceKey"].as_str())
+                .collect::<BTreeSet<_>>()
+            {
+                if source != key {
+                    crate::Store::put_at(&tx, "listed", owner, source, &Value::Null)?;
+                }
+            }
+        }
+    }
+    tx.commit()?;
+    drop(db);
+    h.profile_changed(owner);
     Ok(())
 }
 

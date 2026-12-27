@@ -2073,6 +2073,33 @@ function movieProvider(requests = []) {
   };
 }
 
+test('My List stays saved when the first local copy arrives and can be removed from either view', async t => {
+  const server = await libraryServer(t, async () => {}, {
+    profiles: [{ name: 'Owner' }, { name: 'Other' }], tmdbKey: 'fixture', fetcher: movieProvider([]),
+  });
+  const device = await server.login();
+  const me = device.as(1);
+  const ref = { kind: 'movie', id: 672 };
+  await me.post('catalog/saved', { ...ref, value: true });
+  assert.equal((await me.get('library')).all.length, 0);
+  await writeFile(join(server.media, 'Meadow.mp4'), 'movie');
+  await writeFile(join(server.media, 'Meadow.nfo'), '<movie><tmdbid>672</tmdbid></movie>');
+  await me.post('admin/scan');
+  const library = await until(() => me.get('library'), lib => lib.all[0]?.tmdbId === 672);
+  assert.equal(library.all[0].myList, true);
+  assert.equal((await device.as(2).get('library')).all[0].myList, false);
+  await server.restart();
+  const [item] = (await me.get('library')).all;
+  assert.equal(item.myList, true);
+  const local = { kind: 'movie', id: Number(item.key.split('-')[1]) };
+  await me.post('mylist', { ...local, value: false });
+  assert.equal((await me.get('library')).all[0].myList, false);
+  assert.deepEqual(await me.get('catalog/saved'), []);
+  await me.post('mylist', { ...local, value: true });
+  await me.post('catalog/saved', { ...ref, value: false });
+  assert.equal((await me.get('library')).all[0].myList, false);
+});
+
 test('Catalog matches, artwork, ratings, recommendations and edits use provider data without exposing keys', async (t) => {
   const calls = [];
   const server = await libraryServer(

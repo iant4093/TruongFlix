@@ -416,11 +416,15 @@ pub fn continue_watching(items: &[Value]) -> Vec<Value> {
 fn project(h: &Host, p: &Value, revision: String, previous: Option<&Library>) -> Result<Library> {
     let owner = id(&p["id"]);
     let states = progress(h, owner)?;
-    let listed =
-        h.db.try_rows("listed", owner)?
-            .into_iter()
-            .map(|(key, _)| key)
-            .collect();
+    // A catalog save can predate the first local file. Include its stable
+    // identity when projecting the library, without reading every saved card.
+    let listed = {
+        let db = h.db.conn();
+        let mut query = db
+            .prepare_cached("SELECT key FROM state WHERE owner=? AND area IN ('listed','saved')")?;
+        let keys = query.query_map([owner], |r| r.get::<_, String>(0))?;
+        keys.collect::<rusqlite::Result<HashSet<_>>>()?
+    };
     let mut lib = Library {
         profile: p.clone(),
         revision,
