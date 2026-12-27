@@ -523,6 +523,28 @@ fn ends(manifest: &str) -> Vec<f64> {
         .collect()
 }
 
+// Reserve a full MP4, or the initial segment window for streaming. A seek
+// shortens that window, but the source byte count covers the entire video.
+fn reservation_bytes(plan: &Plan, source: &Value, duration: f64, start: f64) -> u64 {
+    let hls = plan.format == Format::Hls;
+    let seconds = if !hls {
+        duration
+    } else if duration > 0. {
+        // Match the final quarter-second allowed by the seek endpoint.
+        (duration - start).clamp(0.25, 120.)
+    } else {
+        120.
+    };
+    let size = source["bytes"].as_u64().unwrap_or_default();
+    let mut bytes = super::plan::estimate(plan.bitrate, seconds)
+        .as_u64()
+        .unwrap_or(size);
+    if plan.remux.is_some() && duration > 0. {
+        bytes = bytes.max((size as f64 * seconds / duration) as u64);
+    }
+    bytes.saturating_add(bytes / if hls { 5 } else { 10 })
+}
+
 pub(super) struct Encoder {
     dir: TempDir,
     job: Mutex<Job>,
@@ -534,27 +556,16 @@ impl Drop for Encoder {
 }
 impl Encoder {
     pub fn new(h: &Host, plan: &Plan, source: &Value, duration: f64) -> Result<Arc<Self>> {
-        // Reserve a full MP4, or the initial segment window for streaming.
-        // Check actual space on every FFmpeg progress report and on resume.
-        let hls = plan.format == Format::Hls;
-        let seconds = if hls {
-            if duration > 0. {
-                duration.min(120.)
-            } else {
-                120.
-            }
-        } else {
-            duration
-        };
-        let size = source["bytes"].as_u64().unwrap_or_default();
-        let mut bytes = super::plan::estimate(plan.bitrate, seconds)
-            .as_u64()
-            .unwrap_or(size);
-        if plan.remux.is_some() && duration > 0. {
-            bytes = bytes.max((size as f64 * seconds / duration) as u64);
-        }
-        let space =
-            crate::source::reserve(h, bytes.saturating_add(bytes / if hls { 5 } else { 10 }))?;
+        Self::new_at(h, plan, source, duration, 0.)
+    }
+    pub fn new_at(
+        h: &Host,
+        plan: &Plan,
+        source: &Value,
+        duration: f64,
+        start: f64,
+    ) -> Result<Arc<Self>> {
+        let space = crate::source::reserve(h, reservation_bytes(plan, source, duration, start))?;
         let dir = tempfile::Builder::new()
             .prefix("encode-")
             .tempdir_in(&h.work)?;
@@ -692,7 +703,36 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json;
+    use crate::{json, playback::plan::AUDIO_KBPS};
+
+    #[test]
+    fn remux_reserves_only_the_streaming_window_after_a_seek() {
+        // Two hours at 1 MB/s, above the plan's converted bitrate.
+        let source = json!({"bytes": 7_200_000_000_u64});
+        let mut plan = Plan::optimized(&source, 480);
+        plan.format = Format::Hls;
+        plan.bitrate = 4000;
+        for mode in ["copy", "audio"] {
+            plan.remux = Some(mode);
+            let reserve = |start| reservation_bytes(&plan, &source, 7200., start);
+            assert_eq!(reserve(0.), 144_000_000);
+            assert_eq!(reserve(3600.), 144_000_000);
+            assert_eq!(reserve(7140.), 72_000_000);
+            assert_eq!(reserve(7199.75), 300_000);
+        }
+    }
+
+    #[test]
+    fn conversions_reserve_the_full_mp4_or_a_bounded_hls_window() {
+        let source = json!({"bytes": 7_200_000_000_u64});
+        let mut plan = Plan::optimized(&source, 480);
+        plan.bitrate = 4000 - AUDIO_KBPS; // 500 kB/s including audio
+        assert_eq!(reservation_bytes(&plan, &source, 7200., 0.), 3_960_000_000);
+        assert_eq!(reservation_bytes(&plan, &source, 0., 0.), 7_920_000_000);
+        plan.format = Format::Hls;
+        assert_eq!(reservation_bytes(&plan, &source, 7200., 7140.), 36_000_000);
+        assert_eq!(reservation_bytes(&plan, &source, 0., 0.), 72_000_000);
+    }
 
     #[test]
     fn stream_worker_stops_ahead_and_wakes_for_the_next_segment() {

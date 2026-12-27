@@ -218,7 +218,7 @@ pub(super) fn launch(
         if plan.format == Format::Direct {
             return Ok(0.);
         }
-        let encoder = Encoder::new(h, &plan, &s.source, (duration - start).max(0.))?;
+        let encoder = Encoder::new_at(h, &plan, &s.source, duration, start)?;
         {
             let mut state = s.state.lock();
             require(
