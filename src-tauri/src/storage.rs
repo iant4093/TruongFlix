@@ -146,18 +146,44 @@ fn resolve(home: &Home, old: Legacy) -> io::Result<Paths> {
     })
 }
 
+fn portable_paths(home: &Home) -> io::Result<Paths> {
+    home.ensure_dirs()?;
+    Ok(Paths {
+        config: home.data(),
+        data: home.data(),
+        cache: home.cache(),
+        logs: home.logs(),
+        art: home.data().join("music-art"),
+        fonts: home.data().join("subtitle-fonts"),
+        subtitles: home.data().join("subtitles"),
+        optimized: home.data().join("optimized"),
+        downloads: home.root.join("downloads"),
+        stream_cache: home.cache().join("stream-cache"),
+    })
+}
+
 pub(crate) fn initialize(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let home = Home::for_app("TruongFlix");
-    let paths = resolve(
-        &home,
-        Legacy {
-            config: app.path().app_config_dir()?,
-            data: app.path().app_data_dir()?,
-            local: app.path().app_local_data_dir()?,
-            cache: app.path().app_cache_dir()?,
-            logs: app.path().app_log_dir()?,
-        },
-    )?;
+    let (home, paths) = if let Some(root) = crate::portable::root() {
+        let home = Home {
+            root: root.to_owned(),
+        };
+        let paths = portable_paths(&home)?;
+        crate::portable::initialize(&paths.data)?;
+        (home, paths)
+    } else {
+        let home = Home::for_app("TruongFlix");
+        let paths = resolve(
+            &home,
+            Legacy {
+                config: app.path().app_config_dir()?,
+                data: app.path().app_data_dir()?,
+                local: app.path().app_local_data_dir()?,
+                cache: app.path().app_cache_dir()?,
+                logs: app.path().app_log_dir()?,
+            },
+        )?;
+        (home, paths)
+    };
     let scope = app.asset_protocol_scope();
     for dir in [
         paths.art.clone(),
@@ -252,6 +278,28 @@ pub fn library_db_url(app: AppHandle) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::{fs, path::Path};
+
+    #[test]
+    fn portable_never_migrates_installed_storage() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("Portable"));
+        let p = portable_paths(&home).unwrap();
+        for path in [
+            p.config,
+            p.data,
+            p.cache,
+            p.logs,
+            p.art,
+            p.fonts,
+            p.subtitles,
+            p.optimized,
+            p.downloads,
+            p.stream_cache,
+        ] {
+            assert!(path.starts_with(&home.root));
+        }
+        assert!(!home.root.join("move-journal.json").exists());
+    }
 
     fn old(root: &Path) -> Legacy {
         Legacy {

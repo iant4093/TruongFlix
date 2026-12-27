@@ -2,11 +2,14 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess as sp
 import sys
 import tempfile
 import time
+
+from portable_smoke import check_library
 
 
 def run(*args):
@@ -101,9 +104,10 @@ def stop(proc):
         proc.wait()
 
 
-def playback(tmp, binary, mode):
-    print(f"Testing {binary.name} ({mode})", flush=True)
-    work = tmp / mode
+def playback(tmp, binary, mode, *, label=None):
+    label = label or mode
+    print(f"Testing {binary.name} ({label})", flush=True)
+    work = tmp / label
     work.mkdir()
     env = dict(os.environ, TRUONGFLIX_PLAYBACK_PROBE=str(work), TRUONGFLIX_PLAYER_DEBUG="1",
                TRUONGFLIX_AUTOPLAY=str(tmp / "Colors.mp4"), XDG_CONFIG_HOME=str(work / "config"),
@@ -177,7 +181,7 @@ def playback(tmp, binary, mode):
     except Exception:
         # This is the isolated Xvfb desktop showing only our generated fixture.
         if os.getenv("RUNNER_TEMP"):
-            dest = Path(os.environ["RUNNER_TEMP"]) / f"playback-{mode}.png"
+            dest = Path(os.environ["RUNNER_TEMP"]) / f"playback-{label}.png"
             sp.run(["import", "-window", "root", str(dest)], timeout=10)
         sp.run(["xdotool", "search", "--onlyvisible", "--name", "^TruongFlix$", "getwindowgeometry"])
         print(f"Window frame contains {colors(pixels())} saturated pixels of 400000")
@@ -206,3 +210,18 @@ with tempfile.TemporaryDirectory() as directory:
                 failures.append(failure)
         if failures:
             raise ExceptionGroup("Installed Linux playback", failures)
+
+        # Exercise the same AppImage with portable storage explicitly enabled.
+        # Give each launch fresh desktop XDG paths so neither can reuse the
+        # other's library unless it actually uses the adjacent .home folder.
+        image = tmp / "Portable drive" / "TruongFlix.AppImage"
+        image.parent.mkdir()
+        shutil.copy2(sys.argv[2], image)
+        image.with_suffix(".AppImage.home").mkdir()
+        for label in ("portable", "portable-restart"):
+            if label == "portable-restart":
+                image = image.parent.rename(tmp / "Moved drive") / image.name
+            playback(tmp, image, "software", label=label)
+            check_library(image.with_suffix(".AppImage.home") / "TruongFlix", restart=label == "portable-restart")
+            if (tmp / label / "data/TruongFlix/data/truongflix.db").exists():
+                raise RuntimeError("Portable AppImage opened the desktop library")

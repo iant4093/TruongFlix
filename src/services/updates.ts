@@ -1,6 +1,7 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-shell';
 import { useLibraryStore } from '../store/useLibraryStore';
 
 
@@ -9,6 +10,8 @@ export interface AvailableUpdate {
   currentVersion: string;
   date: string | null;
   notes: string | null;
+  /** Selected by the native binary for portable copies only. */
+  portableAsset?: string | null;
 }
 
 let pending: AvailableUpdate | null = null;
@@ -51,12 +54,15 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
 }
 
 /**
- * Downloads, verifies (against the public key built into the app) and installs the update,
- * then restarts. The bundled player engine is updated along with the app.
+ * Portable builds open the matching archive in the browser. Installed copies
+ * download, verify with the built-in key, install and restart.
  */
 export async function installUpdate(onProgress: (downloaded: number, total: number | null) => void) {
   if (!pending) throw new Error('No update available');
   const version = pending.version;
+  if (pending.portableAsset) {
+    return open(`https://github.com/iant4093/TruongFlix/releases/download/v${encodeURIComponent(version)}/${encodeURIComponent(pending.portableAsset)}`);
+  }
   const unlisten = await listen<{ downloaded: number; total: number | null }>('desktop-update-progress',
     ({ payload }) => onProgress(payload.downloaded, payload.total));
   try {
@@ -74,7 +80,7 @@ export async function autoCheckForUpdates() {
   if (last && Date.now() - last < 24 * 3600 * 1000) return;
   try {
     const u = await checkForUpdate();
-    if (u) toast(`TruongFlix ${u.version} is available — install it from Settings › About`, 'info');
+    if (u) toast(`TruongFlix ${u.version} is available — ${u.portableAsset ? 'download' : 'install'} it from Settings › About`, 'info');
   } catch (e) {
     console.warn('[updates] check failed', e);
   }

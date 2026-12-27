@@ -10,6 +10,7 @@ A personal media server and player for your movies, shows and music.
   <strong>Full desktop app</strong> · Player and built-in server<br>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-macOS.dmg"><img src="docs/downloads/macos.svg" alt="Download for macOS on Apple silicon"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Windows-Setup.exe"><img src="docs/downloads/windows.svg" alt="Download for Windows x64"></a>
+  <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Windows-Portable-x64.zip"><img src="docs/downloads/windows-portable.svg" alt="Download the portable Windows x64 ZIP"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.AppImage"><img src="docs/downloads/linux-x64.svg" alt="Download the Linux x64 AppImage"></a>
   <a href="https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.AppImage"><img src="docs/downloads/linux-arm64.svg" alt="Download the Linux ARM64 AppImage"></a>
 </p>
@@ -79,6 +80,15 @@ Choose the desktop app to watch on this computer, host your library, or connect 
 - **On Linux**, allow the AppImage to run as a program in its file properties, then open it. On Debian 13 or Ubuntu 24.04 you can also install the [x64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.deb) or [ARM64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.deb) with `sudo apt install ./TruongFlix-Linux-x64.deb`, using the matching filename.
 
 For automatic desktop updates, enable **Settings → About → Install updates automatically**. On Linux, automatic installation requires a writable AppImage. DEB upgrades need administrator approval.
+
+#### Portable desktop
+
+- **Windows x64** — Extract the entire [portable ZIP](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Windows-Portable-x64.zip) to a writable folder and open `TruongFlix.exe`. Keep `TruongFlix.portable` next to the executable. Windows needs the WebView2 Runtime.
+- **Linux x64 or ARM64** — Create an empty directory beside the AppImage with the same filename followed by `.home`, such as `TruongFlix-Linux-x64.AppImage.home`. Keep the two together. An adjacent `.config` directory also enables portable storage.
+
+Profiles, settings, the library database and cache stay with the portable copy. Passwords and API keys use this computer’s credential store. Enter them again on a new computer. Keep the drive private and quit before unplugging it. On Windows, keep the same folder layout when the drive letter changes.
+
+For updates, quit first. Extract a new ZIP over the Windows program files, keeping your data and downloads, or replace the Linux AppImage under its original name. Portable copies leave the installed app’s library, startup preferences and file associations alone.
 
 ### Server only
 

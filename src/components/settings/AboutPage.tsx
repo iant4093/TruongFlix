@@ -6,6 +6,7 @@ import { useLibraryStore } from '../../store/useLibraryStore';
 import { autoUpdate, type UpdateStatus, appVersion, availableUpdate, checkForUpdate, installUpdate, onUpdateChange, type AvailableUpdate } from '../../services/updates';
 import { engineStatus } from '../../services/player';
 import { formatBytes } from '../../lib/format';
+import { IS_PORTABLE } from '../../lib/platform';
 import { Block, BTN, BTN_PRIMARY, Group, Page, Row, StatusText, ToggleRow } from './ui';
 import { closeSettingsAnd } from './nav';
 import BackupSettings from './BackupSettings';
@@ -54,6 +55,7 @@ export default function AboutPage() {
     setPhase('installing');
     try {
       await installUpdate((done, total) => setProgress({ done, total }));
+      if (update?.portableAsset) setPhase('idle');
     } catch (e) {
       setError(errorMessage(e));
       setPhase('error');
@@ -79,7 +81,7 @@ export default function AboutPage() {
           <Block className="space-y-3">
             <div className="text-sm font-semibold">TruongFlix {update.version} is available</div>
             {update.notes && <p className="selectable whitespace-pre-line text-xs leading-relaxed text-nf-secondary">{update.notes}</p>}
-            {phase === 'installing' ? (
+            {phase === 'installing' && !update.portableAsset ? (
               <div className="space-y-1">
                 <div className="h-1 overflow-hidden rounded bg-white/15">
                   <div className="h-full bg-nf-red transition-[width]" style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : '15%' }} />
@@ -89,8 +91,8 @@ export default function AboutPage() {
                 </div>
               </div>
             ) : (
-              <button onClick={() => void install()} className={BTN_PRIMARY}>
-                <Download className="h-4 w-4" /> Download & Restart
+              <button onClick={() => void install()} disabled={phase === 'installing'} className={BTN_PRIMARY}>
+                <Download className="h-4 w-4" /> {update.portableAsset ? 'Download portable update' : 'Download & Restart'}
               </button>
             )}
           </Block>
@@ -119,15 +121,18 @@ export default function AboutPage() {
         )}
         <ToggleRow
           label="Check automatically"
-          description="Once a day at launch. Updates are signed, and the player engine is updated along with the app."
+          description={IS_PORTABLE ? 'Check for a portable download once a day at launch.' : 'Once a day at launch. Updates are signed, and the player engine is updated along with the app.'}
           checked={autoCheck}
           onChange={(v) => void updateSettings({ updates_auto_check: v })}
         />
         <ToggleRow
           label="Install updates automatically"
-          description={automatic.enabled && automatic.state === 'failed'
-            ? 'Automatic update failed. Check for updates to retry.'
-            : 'Only when idle, with no playback or transfers in progress.'}
+          disabled={IS_PORTABLE}
+          description={IS_PORTABLE
+            ? 'Quit TruongFlix before replacing the portable app. Keep its data folder in place.'
+            : automatic.enabled && automatic.state === 'failed'
+              ? 'Automatic update failed. Check for updates to retry.'
+              : 'Only when idle, with no playback or transfers in progress.'}
           checked={automatic.enabled}
           onChange={(enabled) => void autoUpdate(enabled).then(setAutomatic).catch(e => {
             setError(errorMessage(e));

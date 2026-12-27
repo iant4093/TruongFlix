@@ -160,6 +160,13 @@ pub fn status_lines(a: &Activity) -> [String; 3] {
 #[tauri::command]
 pub fn login_start(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
+    if crate::portable::active() {
+        // Even disabling this would remove another installation's login item.
+        return match enabled {
+            None => Ok(false),
+            Some(_) => Err("Portable copies do not change login settings.".into()),
+        };
+    }
     let manager = app.autolaunch();
     if let Some(on) = enabled {
         let result = if on { manager.enable() } else { manager.disable() };

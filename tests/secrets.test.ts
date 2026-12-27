@@ -134,3 +134,17 @@ it('prefers a newer database value (written while the keychain was down) over th
   data.settings.set('tmdb_api_key', 'new');
   expect((await db.getSettings()).tmdb_api_key).toBe('new');
 });
+
+it('does not fall back to storing new passwords on a portable drive', async () => {
+  data.keychainBroken = true;
+  vi.resetModules();
+  vi.stubGlobal('__TRUONGFLIX_PORTABLE__', true);
+  try {
+    const portable = await import('../src/services/db');
+    await expect(portable.saveSetting('opensubtitles_password', 'example')).rejects.toThrow('credential store');
+    expect(data.settings.has('opensubtitles_password')).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  }
+});

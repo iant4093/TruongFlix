@@ -3,6 +3,7 @@ mod updater;
 mod data_home;
 mod error_log;
 mod storage;
+mod portable;
 mod uninstall;
 mod server_tools;
 mod server_client;
@@ -167,6 +168,18 @@ pub fn run() {
         std::process::exit(code);
     }
     backup::install_sql_guard();
+    let mut context = app_context();
+    let mut state = tauri_plugin_window_state::Builder::default()
+        .with_state_flags(WINDOW_STATE).with_filter(|label| label == "main");
+    if let Some(root) = portable::root() {
+        let config = context.config_mut();
+        config.identifier.push_str(".portable");
+        // WebviewWindowBuilder accepts an absolute profile directory. The
+        // JSON window option only accepts a relative app-local subfolder.
+        let main = config.app.windows.iter_mut().find(|w| w.label == "main").expect("Main window configuration");
+        main.create = false;
+        state = state.with_filename(root.join("data/window-state.json").to_string_lossy());
+    }
 
     tauri::Builder::default()
         .on_window_event(server_client::on_window_event)
@@ -183,6 +196,10 @@ pub fn run() {
                     error_log::install_panic_hook(log.clone());
                     app.manage(log);
                     backup::restore_at_startup(app);
+                    if let Some(root) = portable::root() {
+                        tauri::async_runtime::block_on(backup::portable::relocate(root))
+                            .map_err(std::io::Error::other)?;
+                    }
                     Ok(())
                 })
                 .build(),
@@ -193,12 +210,19 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().args(["--background"]).build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(WINDOW_STATE).with_filter(|label| label == "main").build())
+        .plugin(state.build())
         .manage(source_browser::SourceState::default())
         .manage(backup::BackupState::default())
         .manage(vlc::VlcState::default())
         .manage(subtitles::SubtitleState::default())
         .setup(|app| {
+            if let Some(root) = portable::root() {
+                let main = app.config().app.windows.iter().find(|w| w.label == "main").expect("Main window configuration");
+                tauri::WebviewWindowBuilder::from_config(app, main)?
+                    .data_directory(root.join("data/webview"))
+                    .initialization_script("window.__TRUONGFLIX_PORTABLE__ = true;")
+                    .build()?;
+            }
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "macos")]
                 window::configure_main(&window)?;
@@ -435,7 +459,7 @@ pub fn run() {
                 dispatch(invoke)
             }
         })
-        .build(app_context())
+        .build(context)
         .expect("error while building TruongFlix")
         .run(|app, event| {
             if let tauri::RunEvent::WindowEvent {

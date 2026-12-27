@@ -791,6 +791,7 @@ jobs:
             setup="${setups[0]}"
             cp "$setup" release-assets/TruongFlix-Windows-Setup.exe
             if [ -f "$setup.sig" ]; then cp "$setup.sig" release-assets/TruongFlix-Windows-Setup.exe.sig; fi
+            python scripts/package-desktop-portable.py
           fi
           echo "${{ needs.checks.outputs.version }}" > "release-assets/version-${{ matrix.name }}.txt"
           ls -la release-assets
@@ -837,8 +838,8 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
 
-      - name: Verify playback in the installed Windows app
-        timeout-minutes: 5
+      - name: Verify installed and portable Windows playback, isolation and restart
+        timeout-minutes: 9
         shell: pwsh
         run: |
           Get-PSDrive -PSProvider FileSystem | Select-Object Name, Free
@@ -850,43 +851,82 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP 'TruongFlixSmoke'
           $installer = Start-Process release-assets\TruongFlix-Windows-Setup.exe -ArgumentList "/S /D=$installDir" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "Installer exited with $($installer.ExitCode)" }
-          $exe = Join-Path $installDir 'truongflix.exe'
-          if (-not (Test-Path $exe) -or -not (Test-Path (Join-Path $installDir 'libmpv-2.dll'))) {
-            throw 'The installer did not install TruongFlix and its media engine'
+          function Test-TruongFlixResources($folder) {
+            foreach ($file in 'TruongFlix.exe', 'libmpv-2.dll', 'source-filters/easylist.txt', 'source-filters/easyprivacy.txt') {
+              if ((Get-Item -LiteralPath (Join-Path $folder $file)).Length -le 0) { throw "Missing packaged resource $file" }
+            }
+            node scripts/bundle-trailers.mjs --verify (Join-Path $folder 'trailer-runtime')
+            if ($LASTEXITCODE -ne 0) { throw 'The packaged trailer helpers failed to start' }
+            node scripts/bundle-remux.mjs --verify (Join-Path $folder 'remux-runtime')
+            if ($LASTEXITCODE -ne 0) { throw 'The packaged FFmpeg helper failed to remux video' }
           }
-          node scripts/bundle-trailers.mjs --verify (Join-Path $installDir 'trailer-runtime')
-          if ($LASTEXITCODE -ne 0) { throw 'The installed trailer helpers failed to start' }
-          node scripts/bundle-remux.mjs --verify (Join-Path $installDir 'remux-runtime')
-          if ($LASTEXITCODE -ne 0) { throw 'The installed FFmpeg helper failed to remux video' }
+
+          Add-Type -AssemblyName System.Drawing
           $env:TRUONGFLIX_AUTOPLAY = $video
-          $env:TRUONGFLIX_PLAYBACK_PROBE = $smoke
           $env:TRUONGFLIX_PLAYER_DEBUG = '1'
-          $proc = Start-Process $exe -ArgumentList '--playback-smoke' -PassThru -RedirectStandardError (Join-Path $smoke 'player-stderr.log') -RedirectStandardOutput (Join-Path $smoke 'player-stdout.log')
-          try {
-            $first = Join-Path $smoke 'frame-0.png'
-            $second = Join-Path $smoke 'frame-1.png'
-            $deadline = [DateTime]::UtcNow.AddSeconds(90)
-            while ([DateTime]::UtcNow -lt $deadline -and -not $proc.HasExited) {
-              if ((Test-Path $first) -and (Test-Path $second)) {
-                Start-Sleep -Milliseconds 500
-                break
+          function Test-TruongFlixPlayback($folder, $probe) {
+            $exe = Join-Path $folder 'TruongFlix.exe'
+            $env:TRUONGFLIX_PLAYBACK_PROBE = $probe
+            $proc = Start-Process $exe -ArgumentList '--playback-smoke' -PassThru -RedirectStandardError (Join-Path $probe 'player-stderr.log') -RedirectStandardOutput (Join-Path $probe 'player-stdout.log')
+            try {
+              $first = Join-Path $probe 'frame-0.png'
+              $second = Join-Path $probe 'frame-1.png'
+              $deadline = [DateTime]::UtcNow.AddSeconds(90)
+              while ([DateTime]::UtcNow -lt $deadline -and -not $proc.HasExited) {
+                if ((Test-Path $first) -and (Test-Path $second)) {
+                  Start-Sleep -Milliseconds 500
+                  break
+                }
+                Start-Sleep -Milliseconds 250
               }
-              Start-Sleep -Milliseconds 250
+              foreach ($file in $first, $second) {
+                if (-not (Test-Path $file)) { throw 'The packaged player did not produce two video frames' }
+                $image = [System.Drawing.Image]::FromFile($file)
+                try {
+                  if ($image.Width -lt 640 -or $image.Height -lt 360) { throw "Unexpected video frame size in $file" }
+                } finally { $image.Dispose() }
+              }
+              if ((Get-FileHash $first).Hash -eq (Get-FileHash $second).Hash) {
+                throw 'The packaged player did not advance to a different frame'
+              }
+            } finally {
+              if (-not $proc.HasExited) { $proc.Kill($true) }
+              if (-not $proc.WaitForExit(10000)) { throw 'Playback did not exit before the next test' }
             }
-            Add-Type -AssemblyName System.Drawing
-            foreach ($file in $first, $second) {
-              if (-not (Test-Path $file)) { throw 'The packaged player did not produce two video frames' }
-              $image = [System.Drawing.Image]::FromFile($file)
-              try {
-                if ($image.Width -lt 640 -or $image.Height -lt 360) { throw "Unexpected video frame size in $file" }
-              } finally { $image.Dispose() }
+          }
+
+          Test-TruongFlixResources $installDir
+          Test-TruongFlixPlayback $installDir $smoke
+          $db = Join-Path $env:LOCALAPPDATA 'TruongFlix/data/truongflix.db'
+          if (-not (Test-Path -LiteralPath $db)) { throw 'The installed library was not created' }
+          $original = (Get-FileHash -Path "$db*").Hash -join '|'
+
+          $extract = Join-Path $env:RUNNER_TEMP 'Portable drive'
+          Expand-Archive -LiteralPath 'release-assets/TruongFlix-Windows-Portable-x64.zip' -DestinationPath $extract
+          $portable = Join-Path $extract 'TruongFlix'
+          if (-not (Test-Path -LiteralPath (Join-Path $portable 'TruongFlix.portable') -PathType Leaf)) { throw 'Missing portable marker' }
+          if (Test-Path -LiteralPath (Join-Path $portable 'data')) { throw 'Portable ZIP contains app data' }
+          Test-TruongFlixResources $portable
+          foreach ($phase in 'first', 'restart') {
+            if ($phase -eq 'restart') {
+              # WebView2 can hold a profile handle briefly after the main process exits.
+              $moved = Join-Path $extract 'Moved TruongFlix'
+              for ($attempt = 0; ; $attempt++) {
+                try {
+                  Move-Item -LiteralPath $portable -Destination $moved -ErrorAction Stop
+                  break
+                } catch {
+                  if ($attempt -ge 20) { throw }
+                  Start-Sleep -Milliseconds 500
+                }
+              }
+              $portable = $moved
             }
-            if ((Get-FileHash $first).Hash -eq (Get-FileHash $second).Hash) {
-              throw 'The packaged player did not advance to a different frame'
-            }
-          } finally {
-            if (-not $proc.HasExited) { $proc.Kill($true) }
-            if (-not $proc.WaitForExit(10000)) { throw 'Playback did not exit before the upgrade test' }
+            $probe = (New-Item -ItemType Directory (Join-Path $smoke "portable-$phase")).FullName
+            Test-TruongFlixPlayback $portable $probe
+            python .github/scripts/portable_smoke.py $portable $phase
+            if ($LASTEXITCODE -ne 0) { throw "Portable profile check failed on $phase launch" }
+            if (((Get-FileHash -Path "$db*").Hash -join '|') -ne $original) { throw 'Portable playback changed the installed library' }
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -977,6 +1017,7 @@ jobs:
               if (fs.statSync(`release-assets/${file}`).size === 0) throw new Error(`Empty release artifact: ${file}`);
             };
             required("TruongFlix-macOS.dmg");
+            required("TruongFlix-Windows-Portable-x64.zip");
             const platforms = {};
             for (const [platform, file] of [
               ["darwin-aarch64", "TruongFlix-macOS.app.tar.gz"],

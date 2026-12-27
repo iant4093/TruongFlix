@@ -230,6 +230,7 @@ struct Extras {
     recovery_credentials: Option<Vec<u8>>,
 }
 
+pub(crate) mod portable;
 #[cfg(windows)]
 mod recovery_credentials;
 

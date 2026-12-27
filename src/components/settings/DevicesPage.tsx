@@ -17,7 +17,7 @@ import {
   remoteSessions, signOutRemote, TAILSCALE_DOWNLOAD, tailscaleServe, tailscaleStatus,
   type RemoteSession, type TailscaleStatus,
 } from '../../services/tailscale';
-import { IS_MAC } from '../../lib/platform';
+import { IS_MAC, IS_PORTABLE } from '../../lib/platform';
 import { browserAddress, type AddressChoice, type BrowserHost } from '../../lib/browserAddress';
 import { errorMessage } from '../../lib/errors';
 import { Advanced, Block, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, Switch, ToggleRow } from './ui';
@@ -191,7 +191,8 @@ export default function DevicesPage() {
       </Group>
       <Group title="In the background">
         {login != null && <ToggleRow label="Start at login"
-          description="Start TruongFlix when you sign in. Enable background mode to start hidden."
+          disabled={IS_PORTABLE}
+          description={IS_PORTABLE ? 'Portable copies leave login settings unchanged.' : 'Start TruongFlix when you sign in. Enable background mode to start hidden.'}
           checked={login} onChange={enabled => {
             void invoke<boolean>('login_start', { enabled }).then(setLogin).catch(() =>
               useLibraryStore.getState().toast('Couldn’t update login settings', 'error'));

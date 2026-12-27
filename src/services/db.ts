@@ -1,3 +1,4 @@
+import { IS_PORTABLE } from '../lib/platform';
 import { localMedia } from './libraryHost';
 import { inside } from '../lib/videoAccess';
 import { INTRO_CHECK_VERSION } from './mediainfo';
@@ -807,6 +808,9 @@ export async function saveSetting(key: keyof Settings, value: string | string[] 
       await exec('DELETE FROM settings WHERE key = $1', [key]);
       return;
     } catch (error) {
+      if (IS_PORTABLE) {
+        throw new Error('Unlock the system credential store to save passwords and API keys for this portable copy.');
+      }
       keychainUnavailable(error);
     }
   }

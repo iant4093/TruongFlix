@@ -43,6 +43,7 @@ import Dropdown from '../common/Dropdown';
 import { formatBytes, formatPercent, formatSpeed } from '../../lib/format';
 import { errorMessage } from '../../lib/errors';
 import { basename } from '../../lib/path';
+import { IS_PORTABLE } from '../../lib/platform';
 import { Advanced, Block, BTN, BTN_DANGER, BTN_PRIMARY, Group, INPUT, NumberField, Page, Row, Segmented, StatusText, Switch, ToggleRow } from './ui';
 
 type TransferFilter = 'all' | 'downloading' | 'streams' | 'seeding' | 'completed';
@@ -724,7 +725,7 @@ export default function TorrentsPage() {
           <Row
             label="Default torrent & magnet application"
             description={
-              osStatus ? (
+              IS_PORTABLE ? 'Portable copies leave your default applications unchanged.' : osStatus ? (
                 osStatus.magnet_registered && osStatus.torrent_file_registered ? (
                   <StatusText tone="good">
                     <span className="inline-flex items-center gap-1">
@@ -743,13 +744,14 @@ export default function TorrentsPage() {
             }
           >
             <Switch
+              disabled={IS_PORTABLE}
               checked={Boolean(osStatus?.magnet_registered && osStatus?.torrent_file_registered)}
               onChange={() => void handleSetDefaultHandler()}
               label="Default magnet and torrent handler"
             />
             <button
               type="button"
-              disabled={registeringOs}
+              disabled={IS_PORTABLE || registeringOs}
               onClick={() => void handleSetDefaultHandler()}
               className={BTN_PRIMARY}
             >

@@ -40,6 +40,17 @@ fn main_window(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+// The signed installer in latest.json is for an installed copy. Portable users
+// get the archive for their running binary's architecture, even under emulation.
+fn portable_asset(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("TruongFlix-Windows-Portable-x64.zip"),
+        ("linux", "x86_64") => Some("TruongFlix-Linux-x64.AppImage"),
+        ("linux", "aarch64") => Some("TruongFlix-Linux-arm64.AppImage"),
+        _ => None,
+    }
+}
+
 #[tauri::command]
 pub async fn check_update_feed(
     window: WebviewWindow,
@@ -52,9 +63,18 @@ pub async fn check_update_feed(
         .build()
         .map_err(|e| e.to_string())?;
     let update = updater.check().await.map_err(|e| e.to_string())?;
+    let portable = if crate::portable::active() {
+        Some(
+            portable_asset(std::env::consts::OS, std::env::consts::ARCH)
+                .ok_or("No portable update is available for this platform.")?,
+        )
+    } else {
+        None
+    };
     Ok(update.map(|u| {
         serde_json::json!({
             "version":u.version,"currentVersion":u.current_version,"notes":u.body,
+            "portableAsset":portable,
             "date":u.date.map(|date|date.to_string())
         })
     }))
@@ -152,6 +172,12 @@ pub fn init(app: &AppHandle, root: &std::path::Path) {
 }
 
 async fn install(app: AppHandle, expected: String, auto: bool) -> Result<(), String> {
+    // This also covers direct IPC and any queued automatic callback.
+    if crate::portable::active() {
+        return Err(
+            "Download the portable update in Settings and replace the app after quitting.".into(),
+        );
+    }
     let _lock = Guard::take(&INSTALLING)?;
     let au = app.state::<Arc<AutoUpdater>>();
     if auto {
@@ -385,6 +411,24 @@ fn macos_app_bundle_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portable_downloads_never_use_installer_packages() {
+        assert_eq!(
+            portable_asset("windows", "x86_64"),
+            Some("TruongFlix-Windows-Portable-x64.zip")
+        );
+        assert_eq!(
+            portable_asset("linux", "x86_64"),
+            Some("TruongFlix-Linux-x64.AppImage")
+        );
+        assert_eq!(
+            portable_asset("linux", "aarch64"),
+            Some("TruongFlix-Linux-arm64.AppImage")
+        );
+        assert_eq!(portable_asset("linux", "x86"), None);
+        assert_eq!(portable_asset("macos", "aarch64"), None);
+    }
+
     #[test]
     fn markers_are_consumed_only_once() {
         let dir = tempfile::tempdir().unwrap();

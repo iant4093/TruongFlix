@@ -2766,6 +2766,13 @@ pub(crate) mod linux_assoc;
 
 #[tauri::command]
 pub fn torrent_check_os_handler(app: AppHandle) -> OsHandlerStatus {
+    if crate::portable::active() {
+        return OsHandlerStatus {
+            magnet_registered: false,
+            torrent_file_registered: false,
+            platform: std::env::consts::OS.into(),
+        };
+    }
     #[cfg(target_os = "macos")]
     {
         let (m, t) = macos_launch_services::check(&app.config().identifier);
@@ -2797,6 +2804,9 @@ pub fn torrent_check_os_handler(app: AppHandle) -> OsHandlerStatus {
 
 #[tauri::command]
 pub fn torrent_register_os_handler(app: AppHandle) -> Result<OsHandlerStatus, String> {
+    if crate::portable::active() {
+        return Err("Portable copies do not change default applications.".into());
+    }
     #[cfg(target_os = "macos")]
     {
         macos_launch_services::register(&app.config().identifier)?;

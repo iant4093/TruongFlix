@@ -45,7 +45,7 @@ pub(crate) fn remove_on_uninstall() {
 #[cfg(not(target_os = "macos"))]
 impl Keychain {
     fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| e.to_string())
+        keyring::Entry::new(&crate::portable::keyring_service(SERVICE)?, ACCOUNT).map_err(|e| e.to_string())
     }
 }
 

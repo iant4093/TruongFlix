@@ -92,6 +92,7 @@ pub struct AutoUpdateStatus {
 
 pub struct AutoUpdater {
     settings_path: PathBuf,
+    portable: bool,
     enabled: AtomicBool,
     status: Mutex<AutoUpdateStatus>,
     /// The version whose install last failed, when, and why.
@@ -103,14 +104,25 @@ pub struct AutoUpdater {
 impl AutoUpdater {
     /// Reads the saved setting. Off unless the user turned it on.
     pub fn load(data_dir: &Path) -> Arc<Self> {
+        Self::load_for_launch(data_dir, crate::portable::active())
+    }
+
+    fn load_for_launch(data_dir: &Path, portable: bool) -> Arc<Self> {
         let settings_path = data_dir.join(SETTINGS_FILE);
-        let settings: Settings = std::fs::read(&settings_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        // A copied data folder may contain the installed app's opt-in and retry marker.
+        // Portable copies leave both untouched, even after a manual upgrade.
+        let settings: Settings = if portable {
+            Settings::default()
+        } else {
+            std::fs::read(&settings_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default()
+        };
         let failed = settings.failed;
         Arc::new(Self {
             settings_path,
+            portable,
             enabled: AtomicBool::new(settings.enabled),
             status: Mutex::new(AutoUpdateStatus {
                 enabled: settings.enabled,
@@ -198,6 +210,9 @@ impl AutoUpdater {
     }
 
     fn write(&self, enabled: bool, failed: Option<&SavedFailure>) -> Result<(), String> {
+        if self.portable {
+            return Err("Portable copies must be updated manually.".into());
+        }
         if let Some(dir) = self.settings_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -251,7 +266,7 @@ impl AutoUpdater {
 
 pub fn start(app: &AppHandle, updater: Arc<AutoUpdater>, busy: BusyCheck, install: Installer) {
     let _ = updater.busy.set(busy);
-    if cfg!(debug_assertions) {
+    if updater.portable || cfg!(debug_assertions) {
         return;
     }
     let app = app.clone();
@@ -503,6 +518,25 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_launch_never_inherits_or_changes_auto_install_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = AutoUpdater::load_for_launch(dir.path(), false);
+        installed.save(true).unwrap();
+        installed.record_failure("4.0.6", "interrupted").unwrap();
+        let saved = std::fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
+        let portable = AutoUpdater::load_for_launch(dir.path(), true);
+        assert!(!portable.enabled());
+        assert_eq!(portable.snapshot().state, "off");
+        assert!(portable.save(true).is_err());
+        assert!(!portable.enabled());
+        portable.confirm_install("4.0.6").unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(SETTINGS_FILE)).unwrap(),
+            saved
+        );
+    }
 
     #[test]
     fn setting_is_off_until_turned_on_and_survives_a_restart() {
