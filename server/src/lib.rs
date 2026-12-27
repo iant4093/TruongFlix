@@ -50,6 +50,7 @@ pub mod state;
 mod store;
 pub mod trailers;
 pub mod tv;
+mod updates;
 pub mod video_transfers;
 pub mod wrapped;
 

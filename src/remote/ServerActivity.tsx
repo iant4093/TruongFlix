@@ -9,6 +9,20 @@ import { useBackToClose } from './backStack';
 import { scanWarning } from './scanStatus';
 import type { ServerStream as Stream, ServerStatus as Status } from '../lib/serverTypes';
 
+const releases = 'https://github.com/iant4093/TruongFlix/releases';
+export function ServerUpdate({ update }: { update?: Status['serverUpdate'] }) {
+  if (!update || !/^\d+\.\d+\.\d+$/.test(update[0])) return null;
+  const [version, os] = update;
+  const file = os === 'windows' ? 'TruongFlix-Server-Windows-x64.zip' : os === 'macos' ? 'TruongFlix-Server-macOS-arm64.zip' : 'TruongFlix-Server.tar.gz';
+  return (
+    <p className="text-sm text-nf-secondary" role="status">
+      Server v{version} available ·{' '}
+      <a className="underline" target="_blank" rel="noreferrer" href={`${releases}/download/v${version}/${file}`}>Download</a>
+      {' · '}<a className="underline" target="_blank" rel="noreferrer" href={`${releases}/tag/v${version}`}>Release notes</a>
+    </p>
+  );
+}
+
 export default function ServerActivity({
   profile,
   access,
@@ -124,6 +138,7 @@ export default function ServerActivity({
           ) : (
             <>
               {metrics && <p className="text-sm text-nf-secondary">{metrics}</p>}
+              <ServerUpdate update={status.serverUpdate} />
               {!status.streams.length && <p>No active streams.</p>}
               {status.streams.map((row) => (
                 <div key={row.id} className="flex items-center gap-3 rounded-lg bg-white/5 p-3">
