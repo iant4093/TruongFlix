@@ -446,8 +446,28 @@ impl Job {
                 self.suspended = stop;
             }
         }
-        #[cfg(not(unix))]
-        let _ = stop;
+        #[cfg(windows)]
+        if let Some((child, _)) = self.child.as_ref() {
+            use std::os::windows::io::{AsRawHandle, RawHandle};
+            // FFmpeg has multiple worker threads. Suspend them together via the
+            // handle owned by this job, never by looking up a process by name.
+            #[link(name = "ntdll")]
+            extern "system" {
+                fn NtSuspendProcess(process: RawHandle) -> i32;
+                fn NtResumeProcess(process: RawHandle) -> i32;
+            }
+            let handle = child.as_raw_handle();
+            let status = unsafe {
+                if stop {
+                    NtSuspendProcess(handle)
+                } else {
+                    NtResumeProcess(handle)
+                }
+            };
+            if status >= 0 {
+                self.suspended = stop;
+            }
+        }
     }
     fn demand(&mut self, index: usize) {
         let time = if let Some(ref ends) = self.ends {
@@ -673,6 +693,75 @@ impl Encoder {
 mod tests {
     use super::*;
     use crate::json;
+
+    #[test]
+    fn stream_worker_stops_ahead_and_wakes_for_the_next_segment() {
+        use std::{
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+        };
+        const ADDR: &str = "TRUONGFLIX_TEST_THROTTLE";
+        if let Ok(addr) = std::env::var(ADDR) {
+            let mut socket = TcpStream::connect(addr).unwrap();
+            let mut signal = [0];
+            while socket.read_exact(&mut signal).is_ok() {
+                socket.write_all(&signal).unwrap();
+            }
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "playback::encoder::tests::stream_worker_stops_ahead_and_wakes_for_the_next_segment"])
+            .env(ADDR, listener.local_addr().unwrap().to_string());
+        let mut job = Job {
+            child: Some(crate::process::spawn(&mut command).unwrap()),
+            status: "converting",
+            encoded: 0.,
+            demand: 0.,
+            suspended: false,
+            space: None,
+            disk_full: false,
+            ends: None,
+            requested: None,
+        };
+        let started = Instant::now();
+        let mut socket = loop {
+            if let Ok((socket, _)) = listener.accept() {
+                break socket;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        };
+        socket.set_nonblocking(false).unwrap();
+        job.progress(91., None, false); // MP4 conversions are never throttled.
+        assert!(!job.suspended);
+        job.progress(91., None, true);
+        assert!(job.suspended);
+        job.demand(5);
+        assert!(job.suspended);
+        socket
+            .set_read_timeout(Some(Duration::from_millis(180)))
+            .unwrap();
+        socket.write_all(&[42]).unwrap();
+        let mut response = [0];
+        let err = socket.read_exact(&mut response).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ));
+        job.demand(15);
+        assert!(!job.suspended);
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket.read_exact(&mut response).unwrap();
+        assert_eq!(response, [42]);
+        job.progress(151., None, true);
+        assert!(job.suspended);
+        job.cancel();
+        assert!(job.child.is_none());
+    }
 
     #[test]
     fn missing_audio_retry_seeks_early_and_trims_both_tracks() {
