@@ -12,7 +12,7 @@ If you’re moving your library from the desktop app, [import a backup](#move-fr
 
 Download the [Mac server ZIP](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Server-macOS-arm64.zip) for macOS 15 or later. Extract the entire **TruongFlix Server** folder. It includes FFmpeg, FFprobe, yt-dlp and Deno.
 
-1. Open `Start.command`. Paste the full path to your media folder without quotes. Press Enter for access only on this Mac, or enter this Mac’s private IPv4 address for other screens.
+1. Open `Start.command`. Paste the full path to your media folder without quotes. Press Enter for access only on this Mac, type `auto` to follow your LAN address, or enter this Mac’s private IPv4 address for other screens.
 2. Choose a six-digit access code and a four-digit owner PIN. Open the address printed in Terminal and sign in. Keep Terminal open while hosting. Press Control+C to stop.
 3. For automatic startup, stop the foreground server and open `Install Service.command` from your usual Mac account. Approve the administrator prompt to register the [launchd service](https://support.apple.com/guide/terminal/script-management-with-launchd-apdc6c1077b-5d5d-4d35-9c19-60f2397b2369/2.15/mac). It runs as your account when the Mac starts. Only one account can install this service on a Mac.
 
@@ -29,7 +29,7 @@ Download the [Windows server ZIP](https://github.com/iant4093/TruongFlix/release
 | While you’re signed in | Double-click `Start.cmd`. Keep the window open, then press Ctrl+C to stop. | `%LOCALAPPDATA%\TruongFlix Server` |
 | Whenever Windows starts | Right-click `Install Service.cmd` and choose **Run as administrator**. Manage **TruongFlix Server** in Windows Services. | `%ProgramData%\TruongFlix Server` |
 
-On first launch, enter the full path to your media folder. At the network prompt, press Enter to use this computer only or enter this computer’s private IPv4 address for other screens. Choose a six-digit server code and a four-digit owner PIN. At the backup prompt, press Enter for a fresh library or paste the path to a [desktop export](#move-from-the-desktop-app). Open the web address shown in the window and sign in with the server code.
+On first launch, enter the full path to your media folder. At the network prompt, press Enter to use this computer only type `auto` to follow your LAN address, or enter this computer’s private IPv4 address for other screens. Choose a six-digit server code and a four-digit owner PIN. At the backup prompt, press Enter for a fresh library or paste the path to a [desktop export](#move-from-the-desktop-app). Open the web address shown in the window and sign in with the server code.
 
 Each mode keeps its own `settings.json` and `data` folder. Keep the settings file private. It contains the access code, PIN and any service credentials you add. To change a setting, stop the server, edit the corresponding `TF_` value in the JSON file and start it again. Keep codes and PINs in quotes. For multiple profiles, use a JSON array for `TF_PROFILES`.
 
@@ -58,7 +58,7 @@ Open [the local player](http://127.0.0.1:8732), sign in with the access code and
 
 ### Connect other screens
 
-For access from your home network, set `TF_HOST` to the server’s private network address before starting it. Set `TF_NAME` to a name you’ll recognize, such as `Living room`. The default `TF_PORT` is `8732`.
+For access from your home network, set `TF_HOST=auto` before starting it. This keeps loopback available and follows a private IPv4 interface when Wi-Fi reconnects or DHCP changes the address. Existing fixed addresses stay fixed. To switch, change `TF_HOST` in your settings and restart. On computers with several networks, set the exact private IPv4 address to choose one. Set `TF_NAME` to a name you’ll recognize, such as `Living room`. The default `TF_PORT` is `8732`.
 
 - In the desktop or TV app, select the nearby server. If it’s missing, enter its hostname or IP address. Include the port if you changed it. In a browser, open the full address, such as `http://192.168.1.20:8732`.
 - Enter your access code or choose **Sign in with your phone**. On an already signed-in owner profile, open **Link a device**, check that the screen and code match, then approve within two minutes. Profile PINs still apply.

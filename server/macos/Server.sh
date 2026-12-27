@@ -43,9 +43,9 @@ initialize() {
       echo "Choose an accessible folder on this Mac."
     done
     while true; do
-      read -r -p "Private IPv4 address for other screens, or Enter for this Mac only " address
+      read -r -p "Type auto for the home network, a fixed private IPv4 address, or Enter for this Mac only " address
       address=${address:-127.0.0.1}
-      if [[ "$address" = 127.0.0.1 ]]; then break; fi
+      if [[ "$address" = 127.0.0.1 || "$address" = auto ]]; then break; fi
       if [[ "$address" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] &&
          awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i>255) exit 1}' <<< "$address"; then break; fi
       echo "Enter a private IPv4 address assigned to this Mac."

@@ -37,9 +37,9 @@ function Initialize-Settings {
             $media = (Read-Host 'Full path to your media folder').Trim().Trim('"')
         } until ($media -and [IO.Path]::IsPathRooted($media) -and [IO.Directory]::Exists($media))
         do {
-            $address = (Read-Host 'Private IPv4 address for other screens, or Enter for this computer only').Trim()
+            $address = (Read-Host 'Type auto for the home network, a fixed private IPv4 address, or Enter for this computer only').Trim()
             if (!$address) { $address = '127.0.0.1' }
-        } until ($address -eq '127.0.0.1' -or ($address -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -and [ipaddress]::TryParse($address, [ref]$null)))
+        } until ($address -eq 'auto' -or $address -eq '127.0.0.1' -or ($address -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -and [ipaddress]::TryParse($address, [ref]$null)))
         $options = [pscustomobject]@{
             TF_MEDIA = [IO.Path]::GetFullPath($media)
             TF_HOST = $address
@@ -68,6 +68,10 @@ function Show-Address {
     $address = if ($config.PSObject.Properties['TF_HOST']) { $config.TF_HOST } else { '127.0.0.1' }
     $port = if ($config.PSObject.Properties['TF_PORT']) { $config.TF_PORT } else { 8732 }
     Write-Host "Settings: $settings"
+    if ($address -eq 'auto') {
+        Write-Host 'Home network address follows this computer. Look for it in nearby servers.'
+        $address = '127.0.0.1'
+    }
     Write-Host ('Web player: http://{0}:{1}/' -f $address, $port)
 }
 

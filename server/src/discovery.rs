@@ -85,6 +85,40 @@ fn private(ip: Ipv4Addr, link: bool) -> bool {
     ip.is_private() || (link && ip.is_link_local())
 }
 
+/// Choose a stable private adapter. Fixed TF_HOST still pins a specific IP.
+pub(crate) fn automatic_address() -> Option<Ipv4Addr> {
+    let interfaces = if_addrs::get_if_addrs().ok()?;
+    preferred(interfaces.iter().filter_map(|i| match i.ip() {
+        IpAddr::V4(ip) => Some((i.name.as_str(), ip)),
+        _ => None,
+    }))
+}
+
+fn preferred<'a>(addresses: impl Iterator<Item = (&'a str, Ipv4Addr)>) -> Option<Ipv4Addr> {
+    addresses
+        .filter(|(name, ip)| {
+            let lower = name.to_ascii_lowercase();
+            ip.is_private()
+                && ![
+                    "docker",
+                    "veth",
+                    "br-",
+                    "virbr",
+                    "utun",
+                    "tun",
+                    "tap",
+                    "wg",
+                    "tailscale",
+                    "vmnet",
+                    "vboxnet",
+                ]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
+        })
+        .min()
+        .map(|(_, ip)| ip)
+}
+
 pub fn interfaces(binding: IpAddr, link: bool) -> Vec<Ifv4Addr> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()
@@ -186,6 +220,30 @@ pub async fn advertise(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_listener_only_selects_a_private_lan_address() {
+        let select = |ip| {
+            preferred(
+                [
+                    ("docker0", Ipv4Addr::new(172, 17, 0, 1)),
+                    ("en0", ip),
+                    ("tun0", Ipv4Addr::new(10, 0, 0, 2)),
+                ]
+                .into_iter(),
+            )
+        };
+        for ip in [
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(169, 254, 1, 1),
+            Ipv4Addr::new(203, 0, 113, 5),
+        ] {
+            assert_eq!(select(ip), None);
+        }
+        for ip in [Ipv4Addr::new(192, 168, 1, 25), Ipv4Addr::new(10, 0, 0, 9)] {
+            assert_eq!(select(ip), Some(ip));
+        }
+    }
     #[test]
     fn browser_name_follows_the_server_and_only_advertises_the_bound_address() {
         let at = |address: &str, id| browser_service(address.parse().unwrap(), id);

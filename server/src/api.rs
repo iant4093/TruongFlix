@@ -8,7 +8,7 @@ use axum::{
 use http::{header, HeaderMap, HeaderValue};
 use std::{
     io::{Read, Seek, SeekFrom},
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
     time::Duration,
@@ -162,12 +162,74 @@ struct Server {
     permits: Arc<Semaphore>,
 }
 
+#[derive(Default)]
+struct Lan {
+    address: Option<SocketAddr>,
+    listener: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Lan {
+    async fn stop(&mut self) {
+        if let Some(handle) = self.listener.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.address = None;
+    }
+
+    async fn refresh(&mut self, port: u16, app: &Router, candidate: Option<Ipv4Addr>) -> bool {
+        let next = candidate.map(|ip| SocketAddr::from((ip, port)));
+        if self.address == next && !self.listener.as_ref().is_some_and(|h| h.is_finished()) {
+            return false;
+        }
+        let previous = self.address;
+        self.stop().await;
+        if let Some(address) = next {
+            match TcpListener::bind(address).await {
+                Ok(socket) => {
+                    let routes = app
+                        .clone()
+                        .into_make_service_with_connect_info::<SocketAddr>();
+                    self.listener = Some(tokio::spawn(async move {
+                        if let Err(e) = axum::serve(socket, routes).await {
+                            eprintln!("LAN listener stopped: {e}");
+                        }
+                    }));
+                    self.address = Some(address);
+                    println!("Open http://{address} on your home network.");
+                }
+                Err(e) => eprintln!("Could not bind {address}: {e}. Retrying automatically."),
+            }
+        }
+        previous != self.address
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn automatic_listener_retries_and_releases_the_port() {
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = occupied.local_addr().unwrap();
+    let mut lan = Lan::default();
+    let app = Router::new();
+    let ip = Some(Ipv4Addr::LOCALHOST);
+    assert!(!lan.refresh(addr.port(), &app, ip).await);
+    drop(occupied);
+    assert!(lan.refresh(addr.port(), &app, ip).await);
+    assert!(!lan.refresh(addr.port(), &app, ip).await);
+    assert!(lan.refresh(addr.port(), &app, None).await);
+    TcpListener::bind(addr).await.unwrap();
+}
+
 async fn serve(
     options: Value,
     ready: impl FnOnce(),
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
     let binding = options["host"].as_str().unwrap_or("127.0.0.1");
+    let automatic = binding.eq_ignore_ascii_case("auto");
+    // Always keep localhost available in automatic mode, even before Wi-Fi comes up.
+    let binding = if automatic { "127.0.0.1" } else { binding };
     let port = u16::try_from(options["port"].as_u64().unwrap_or(8732))
         .map_err(|_| Error::bad("Invalid port"))?;
     let socket = TcpListener::bind((binding, port))
@@ -179,7 +241,7 @@ async fn serve(
         .filter(|&m| m > 0)
         .unwrap_or(30);
     let h = blocking(move || Host::open(options, address.port())).await?;
-    let advertise = || {
+    let advertise = |address: SocketAddr| {
         let host = h.clone();
         async move {
             if !host.settings().discovery {
@@ -215,7 +277,7 @@ async fn serve(
         }
     };
     let mut changes = h.configuration.observe_discovery();
-    let (mut discovery, mut browser) = advertise().await;
+
     let periodic = |interval: u64, task: fn(&Host)| {
         let host = h.clone();
         tokio::spawn(async move {
@@ -256,9 +318,19 @@ async fn serve(
     if !address.ip().is_unspecified() {
         println!("Open http://{address} in a browser.");
     }
+    let mut lan = Lan::default();
+    let mut refresh = tokio::time::interval(Duration::from_secs(10));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    if automatic {
+        refresh.tick().await;
+        lan.refresh(address.port(), &app, discovery::automatic_address())
+            .await;
+    }
+    let (mut discovery, mut browser) = advertise(lan.address.unwrap_or(address)).await;
     let service = axum::serve(
         socket,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        app.clone()
+            .into_make_service_with_connect_info::<SocketAddr>(),
     );
     let run = async { service.await };
     ready();
@@ -270,16 +342,21 @@ async fn serve(
                 if let Err(e)=result {eprintln!("HTTP listener stopped: {e}");}
                 break;
             }
-            _=changes.changed()=>{
-                if let Some(handle) = discovery.take() {
-                    handle.abort();
-                    let _ = handle.await;
+            _=changes.changed()=>{}
+            _=refresh.tick(), if automatic => {
+                if !lan.refresh(address.port(), &app, discovery::automatic_address()).await {
+                    continue;
                 }
-                drop(browser.take());
-                (discovery, browser) = advertise().await;
             }
         }
+        if let Some(handle) = discovery.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        drop(browser.take());
+        (discovery, browser) = advertise(lan.address.unwrap_or(address)).await;
     }
+    lan.stop().await;
     cleanup.abort();
     drop(browser);
     sweep.abort();
