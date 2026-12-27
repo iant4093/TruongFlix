@@ -10,7 +10,7 @@ import { initMusicPlayer, pause, useMusicPlayer } from '../music/player';
 import type { MusicLyrics, MusicStream } from '../music/types';
 import { registerStream, releaseStream, streamUrl } from './streaming';
 import * as mdb from './musicdb';
-import { forgetFileIdentities, observeFileIdentities } from './db';
+import { forgetFileIdentities, observeFileIdentities, recordFileIdentities } from './db';
 import { pairMoved } from '../lib/relink';
 import { folderIds, heldRoots, knownFolders, rememberFolderIds, underRoot, type FolderId } from './libraryRoots';
 
@@ -346,8 +346,9 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     // Which folder each music folder is, to tell deleted songs from a swapped or unmounted disk.
     const [ids, knownFolder] = await Promise.all([folderIds(roots), knownFolders()]);
     const knownIds = knownFolder.ids;
-    const known: Record<string, number> = {};
-    for (const [path, rec] of index) known[path] = rec.mtime;
+    const known: Record<string, [number, number]> = {};
+    const touched = new Set(opts.changedPaths);
+    for (const [path, rec] of index) if (!touched.has(path)) known[path] = [rec.mtime, rec.size];
     const force = !!opts.force || rematch;
     const res = roots.length ? await invoke<MusicScanResult>('music_scan', { paths: roots, known, force }) : { seen: [], changed: [], unreadable: [] };
     // Songs moved or renamed since the last scan keep their row (and history) at the new path.
@@ -360,7 +361,15 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
     });
     const candidates = new Map(unchanged.map((file) => [file.file_path, file]));
     for (const file of res.changed) candidates.set(file.file_path, file);
-    const identities = await observeFileIdentities([...candidates.values()]);
+    const changed = new Set(res.changed.map(file => file.file_path));
+    const identities = await observeFileIdentities([...candidates.values()], new Set(index.keys()), undefined, changed);
+    // Checkpoint the original before writing the new fingerprint. An update in
+    // place never passes an old row ID (or any profile's state) to a new song.
+    if (identities.replaced.size) {
+      await mdb.removeMusicPaths([...identities.replaced.keys()], true);
+      for (const path of identities.replaced.keys()) index.delete(path);
+      await recordFileIdentities(identities.replaced);
+    }
     const moved = pairMoved(
       vanished.filter((p) => index.has(p)).map((p) => ({ ...identities.before.get(p), path: p, size: index.get(p)!.size })),
       res.changed.filter((f) => !index.has(f.file_path)).map((f) => ({ ...identities.current.get(f.file_path), path: f.file_path, size: f.file_size })),
@@ -378,7 +387,10 @@ export async function runMusicScan(opts: MusicScanOptions = {}) {
       ...file, fingerprint: identities.current.get(file.file_path)?.fingerprint,
     })), recoveredAt);
     const added = newFiles.length - deferred.size;
-    const ready = res.changed.filter((file) => !deferred.has(file.file_path));
+    const ready = res.changed.filter(({ file_path: path }) => !deferred.has(path) &&
+      // Retry an unreadable replacement instead of updating the old row's
+      // mtime, which would hide it from the next incremental scan.
+      (!identities.before.get(path)?.fingerprint || identities.current.get(path)?.fingerprint));
     await mdb.upsertMusicFiles(ready, Date.now(), dirs);
     // Songs deleted before and now back get their plays, favourites and playlist places back.
     const restored = await mdb.restoreMissingMusic(seen, recoveredAt);

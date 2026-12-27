@@ -1131,6 +1131,7 @@ export async function observeFileIdentities(
   files: ScannedFile[],
   keepReplaced: ReadonlySet<string> = new Set(),
   completedDownloads?: ReadonlyMap<string, number>,
+  recheck?: ReadonlySet<string>,
 ) {
   const before = new Map((await select<({ path: string } & FileIdentity)[]>(
     'SELECT path, mtime, size, identity, fingerprint FROM local_file_identity',
@@ -1140,7 +1141,7 @@ export async function observeFileIdentities(
   const backfill: ScannedFile[] = [];
   for (const file of files) {
     const saved = before.get(file.file_path);
-    if (saved?.mtime === file.mtime && saved.size === file.file_size) {
+    if (!recheck?.has(file.file_path) && saved?.mtime === file.mtime && saved.size === file.file_size) {
       current.set(file.file_path, saved);
       if (saved.fingerprint == null) backfill.push(file);
     } else {

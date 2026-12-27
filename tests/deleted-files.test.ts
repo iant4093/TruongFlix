@@ -60,9 +60,9 @@ function fakeRust() {
       case 'folder_ids':
         return paths.map((p) => (disk.folders.has(p) ? { id: disk.folders.get(p)!.id, home: !!disk.folders.get(p)!.home } : { id: null, home: false }));
       case 'music_scan': {
-        const known = args.known as Record<string, number>;
+        const known = args.known as Record<string, [number, number]>;
         const here = [...disk.songs.values()].filter((f) => paths.some((r) => under(f.file_path, r)));
-        return { seen: here.map((f) => f.file_path), changed: here.filter((f) => args.force || known[f.file_path] !== f.mtime), unreadable: [] };
+        return { seen: here.map((f) => f.file_path), changed: here.filter((f) => args.force || known[f.file_path]?.[0] !== f.mtime || known[f.file_path]?.[1] !== f.file_size), unreadable: [] };
       }
       case 'scan_media_folders':
         return { files: [...disk.videos.values()].filter((f) => paths.some((r) => under(f.file_path, r))), unreadable: [] };
@@ -259,6 +259,38 @@ describe('music', () => {
     expect(track?.favourite).toBe(true);
     expect(restored.playlists.find((p) => p.id === pl.id)?.trackIds[1]).toBe(track?.id);
     expect(await conn.select('SELECT file_path FROM music_missing')).toEqual([]);
+  });
+
+  it.each(['mtime', 'size', 'watcher', 'force'])('separates in-place song replacements on a %s change and recovers the original', async (mode) => {
+    const { music, mdb, pl } = await setup();
+    const original = song(paths[1], 2);
+    const first = (await mdb.loadMusic(1)).tracks.find(t => t.title === 'Song 2')!;
+    await mdb.recordPlay(1, first.id, 1234);
+    disk.songs.set(paths[1], { ...original, title: 'Replacement', mtime: mode === 'mtime' ? 2 : 1,
+      file_size: original.file_size + (mode === 'size' ? 5 : 0) });
+    await music.runMusicScan({ quiet: true, force: mode === 'force', changedPaths: mode === 'watcher' ? [paths[1]] : undefined });
+    const lib = await mdb.loadMusic(1);
+    const replacement = lib.tracks.find(t => t.title === 'Replacement')!;
+    expect(replacement.id).not.toBe(first.id);
+    expect(replacement).toMatchObject({ favourite: false, plays: 0 });
+    expect(lib.playlists.find(p => p.id === pl.id)?.trackIds).not.toContain(replacement.id);
+    disk.songs.set(paths[1], original);
+    await music.runMusicScan({ quiet: true, force: true });
+    const restored = await mdb.loadMusic(1);
+    const back = restored.tracks.find(t => t.title === 'Song 2')!;
+    expect(back).toMatchObject({ favourite: true, plays: 1 });
+    expect(restored.playlists.find(p => p.id === pl.id)?.trackIds[1]).toBe(back.id);
+  });
+
+  it('retries an unreadable changed song without destroying its previous checkpoint', async () => {
+    const { music, mdb } = await setup();
+    disk.songs.set(paths[1], { ...song(paths[1], 2), title: 'Replacement', mtime: 3 });
+    disk.unreadable.add(paths[1]);
+    await music.runMusicScan({ quiet: true });
+    expect((await mdb.loadMusic(1)).tracks.find(t => t.title === 'Song 2')?.favourite).toBe(true);
+    disk.unreadable.clear();
+    await music.runMusicScan({ quiet: true });
+    expect((await mdb.loadMusic(1)).tracks.find(t => t.title === 'Replacement')?.favourite).toBe(false);
   });
 
   it('indexes a different song at the old path without replaying the missing song’s history', async () => {

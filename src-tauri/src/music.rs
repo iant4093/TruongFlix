@@ -391,7 +391,7 @@ pub(crate) fn audio_path_key(path: &Path) -> PathBuf {
     }
 }
 
-fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut ArtCache, unfinished: &HashSet<PathBuf>) -> MusicScan {
+fn walk(roots: &[String], known: &HashMap<String, (i64, u64)>, force: bool, art: &mut ArtCache, unfinished: &HashSet<PathBuf>) -> MusicScan {
     let mut seen_set = HashSet::new();
     let mut seen = Vec::new();
     let mut changed = Vec::new();
@@ -434,7 +434,7 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            if force || known.get(&path) != Some(&mtime) {
+            if force || known.get(&path) != Some(&(mtime, meta.len())) {
                 // A file whose tags make the tag reader fail is skipped, not the whole scan (or the app).
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_music_file(entry.path(), meta.len(), mtime, art)));
                 match read {
@@ -456,10 +456,10 @@ fn walk(roots: &[String], known: &HashMap<String, i64>, force: bool, art: &mut A
     MusicScan { seen, changed, unreadable }
 }
 
-/// Walks the music folders. `known` maps already-imported files to their mtime; only new or
+/// Walks the music folders. `known` maps already-imported files to their mtime and size; only new or
 /// changed files (or all with `force`) are read.
 #[tauri::command]
-pub async fn music_scan(app: AppHandle, paths: Vec<String>, known: HashMap<String, i64>, force: bool) -> Result<MusicScan, String> {
+pub async fn music_scan(app: AppHandle, paths: Vec<String>, known: HashMap<String, (i64, u64)>, force: bool) -> Result<MusicScan, String> {
     let dir = art_dir(&app);
     let unfinished = match crate::torrent::running_manager() {
         Some(manager) => manager.unfinished_paths(true).await,
@@ -1245,7 +1245,7 @@ mod tests {
         assert!(one.title.is_none(), "untagged file keeps no title");
         assert!(one.cover.as_deref().is_some_and(valid_art_name), "folder cover used");
 
-        let known: HashMap<String, i64> = scan.changed.iter().map(|f| (f.file_path.clone(), f.mtime)).collect();
+        let known: HashMap<String, (i64, u64)> = scan.changed.iter().map(|f| (f.file_path.clone(), (f.mtime, f.file_size))).collect();
         let again = walk(&roots, &known, false, &mut art, &HashSet::new());
         assert_eq!(again.seen.len(), 2);
         assert!(again.changed.is_empty(), "unchanged files are skipped");
