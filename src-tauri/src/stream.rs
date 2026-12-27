@@ -439,6 +439,7 @@ struct WebSession {
     /// Public id (shown in Settings, used to sign the device out); the token itself stays secret.
     id: String,
     device: String,
+    installation: Option<String>,
     ip: IpAddr,
     created: SystemTime,
     last_used: SystemTime,
@@ -966,7 +967,7 @@ async fn login(conn: &mut TcpStream, req: &Request, ip: IpAddr, key: &str) -> st
             LoginCheck::Allowed => {
                 if !code.trim().is_empty() && remote_guard::constant_time_eq(code.trim(), &inner.access_code) {
                     inner.login.succeeded(key);
-                    let (token, evicted) = inner.issue(device.clone(), ip);
+                    let (token, evicted) = inner.issue(device.clone(), ip, &pairing::field(req, "installation"));
                     (Outcome::Token(token), evicted)
                 } else {
                     let left = inner.login.failed(key, now);

@@ -2,6 +2,15 @@
 //! authorization scope, and the TypeScript client's request paths.
 use crate::*;
 
+/// A compatibility player's random, per-origin installation label. Never used
+/// for authorization. Only a newly authorized sign-in can replace an old one.
+pub fn tv_installation(device: &str, value: &str) -> Option<String> {
+    (matches!(device, "Android TV" | "Fire TV")
+        && value.len() == 32
+        && value.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| value.to_ascii_lowercase())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Read,

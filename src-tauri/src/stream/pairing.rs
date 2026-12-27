@@ -132,7 +132,7 @@ fn expired() -> (u16, Value) {
     )
 }
 
-fn field(req: &Request, field: &str) -> String {
+pub(super) fn field(req: &Request, field: &str) -> String {
     serde_json::from_slice::<Value>(&req.body)
         .ok()
         .and_then(|v| v[field].as_str().map(str::to_owned))
@@ -140,8 +140,18 @@ fn field(req: &Request, field: &str) -> String {
 }
 
 impl Inner {
-    pub(super) fn issue(&mut self, device: String, ip: IpAddr) -> (String, Vec<String>) {
-        let mut evicted = Vec::new();
+    pub(super) fn issue(
+        &mut self,
+        device: String,
+        ip: IpAddr,
+        label: &str,
+    ) -> (String, Vec<String>) {
+        let installation = truongflix_server::protocol::tv_installation(&device, label);
+        let mut evicted = if installation.is_some() {
+            self.end_sessions(|s| s.installation != installation || s.device != device)
+        } else {
+            Vec::new()
+        };
         if self.web_sessions.len() >= MAX_SESSIONS {
             if let Some(oldest) = self
                 .web_sessions
@@ -162,6 +172,7 @@ impl Inner {
             WebSession {
                 id,
                 device,
+                installation,
                 ip,
                 created: now,
                 last_used: now,
@@ -177,6 +188,7 @@ impl Inner {
         ip: IpAddr,
         cancel: bool,
         now: Instant,
+        installation: &str,
     ) -> ((u16, Value), Vec<String>) {
         self.pairing.cleanup(now);
         let Some(link) = self
@@ -201,7 +213,7 @@ impl Inner {
             return (expired(), vec![]);
         }
         let link = self.pairing.links.remove(secret).unwrap();
-        let (token, evicted) = self.issue(link.device, ip);
+        let (token, evicted) = self.issue(link.device, ip, installation);
         ((200, json!({"token":token})), evicted)
     }
 }
@@ -264,6 +276,7 @@ pub(super) async fn public(
                 ip,
                 req.path == "/api/pair/cancel",
                 now,
+                &field(req, "installation"),
             )
         }
     };
@@ -294,21 +307,40 @@ pub(super) fn local(code: &str, approve: bool) -> Result<Value, String> {
 mod tests {
     use super::*;
     #[test]
+    fn only_the_same_tv_installation_is_replaced_on_sign_in() {
+        let mut i = Inner::default();
+        let ip = "192.168.0.3".parse().unwrap();
+        let label = "a".repeat(32);
+        let (first, _) = i.issue("Fire TV".into(), ip, &label);
+        let id = i.web_sessions[&first].id.clone();
+        let (second, _) = i.issue("Fire TV".into(), ip, &"b".repeat(32));
+        let (_, ended) = i.issue("Fire TV".into(), ip, &label);
+        assert_eq!(ended, [id]);
+        assert!(!i.web_sessions.contains_key(&first));
+        assert!(i.web_sessions.contains_key(&second));
+        assert_eq!(i.web_sessions.len(), 2);
+        for _ in 0..2 {
+            let (_, ended) = i.issue("Android TV".into(), ip, "invalid");
+            assert!(ended.is_empty());
+        }
+    }
+
+    #[test]
     fn temporary_codes_require_owner_approval_and_a_separate_single_use_secret() {
         let mut i = Inner {
             web_enabled: true,
             ..Default::default()
         };
         let ip = "192.168.0.2".parse().unwrap();
-        let (token, _) = i.issue("Phone".into(), ip);
+        let (token, _) = i.issue("Phone".into(), ip, "");
         let owner = i.web_sessions[&token].id.clone();
         let t = Instant::now();
         let (_, data) = i.pairing.start("TV", "a", t, "981201");
         let code = data["code"].as_str().unwrap();
         let secret = data["secret"].as_str().unwrap();
-        assert_eq!(i.redeem(code, "a", ip, false, t).0 .0, 410);
+        assert_eq!(i.redeem(code, "a", ip, false, t, "").0 .0, 410);
         assert_eq!(
-            i.redeem(secret, "a", ip, false, t).0 .1,
+            i.redeem(secret, "a", ip, false, t, "").0 .1,
             json!({"pending":true})
         );
         assert_eq!(
@@ -345,13 +377,13 @@ mod tests {
                 .0,
             410
         );
-        assert_eq!(i.redeem(secret, "b", ip, false, t).0 .0, 410);
-        let grant = i.redeem(secret, "a", ip, false, t).0 .1;
+        assert_eq!(i.redeem(secret, "b", ip, false, t, "").0 .0, 410);
+        let grant = i.redeem(secret, "a", ip, false, t, "").0 .1;
         assert_eq!(
             i.web_sessions[grant["token"].as_str().unwrap()].device,
             "TV"
         );
-        assert_eq!(i.redeem(secret, "a", ip, false, t).0 .0, 410);
+        assert_eq!(i.redeem(secret, "a", ip, false, t, "").0 .0, 410);
     }
     #[test]
     fn owner_link_ends_on_profile_change_or_expired_unlock() {
@@ -404,7 +436,7 @@ mod tests {
             let code = data["code"].as_str().unwrap();
             let secret = data["secret"].as_str().unwrap();
             if mode == 0 {
-                assert_eq!(i.redeem(secret, "a", ip, true, t).0 .0, 200);
+                assert_eq!(i.redeem(secret, "a", ip, true, t, "").0 .0, 200);
             }
             if mode == 1 {
                 i.pairing.confirm(
@@ -420,7 +452,7 @@ mod tests {
                 i.pairing.invalidate(&["owner".into()]);
             }
             let now = if mode == 2 { t + LIFE } else { t };
-            assert_eq!(i.redeem(secret, "a", ip, false, now).0 .0, 410);
+            assert_eq!(i.redeem(secret, "a", ip, false, now, "").0 .0, 410);
         }
         for _ in 0..6 {
             i.pairing.start("TV", "a", t + LIFE, "981201");

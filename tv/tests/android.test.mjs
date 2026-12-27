@@ -330,8 +330,11 @@ test('signed Android TV discovers, pairs, plays, seeks and reconnects after rein
   await native(/Compatibility player/);
   await key(20, 20, 23);
   await native(/Six-digit access code/);
+  const registrations = () => db.prepare("SELECT COUNT(*) n FROM state WHERE area='devices'").get().n;
+  const previousDevices = registrations();
   await key(10, 15, 12, 9, 14, 11, 66);
   await native(/Who.s watching/);
+  assert.equal(registrations(), previousDevices + 1);
   await key(23);
   const [, first] = await native(/Library\n(Colors|Moonrise)/);
   if (first === 'Colors') await key(22);
@@ -398,6 +401,13 @@ test('signed Android TV discovers, pairs, plays, seeks and reconnects after rein
   unsupported = false;
   await approve(await pairingCode());
   await native(/Who.s watching/);
+  assert.equal(registrations(), previousDevices + 1, 'force-stop and pairing replace the previous TV registration');
+  await key(97);
+  await native(/Six-digit access code/);
+  await until('profile Back signs this player out', () => registrations() === previousDevices);
+  await key(10, 15, 12, 9, 14, 11, 66);
+  await native(/Who.s watching/);
+  assert.equal(registrations(), previousDevices + 1);
   await key(96);
   await native(/Library\n(Colors|Moonrise)/);
 });

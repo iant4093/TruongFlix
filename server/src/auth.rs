@@ -99,6 +99,7 @@ struct Grant {
 }
 struct Device {
     key: String,
+    installation: Option<String>,
     device: String,
     expires: i64,
     seen: i64,
@@ -107,7 +108,7 @@ struct Device {
 }
 impl Device {
     fn value(&self, session: &str, pairing: &str) -> Value {
-        json!({"device":self.device,"session":session,"expires":self.expires,"lastSeenMs":self.seen,"pairing":pairing})
+        json!({"device":self.device,"installation":self.installation,"session":session,"expires":self.expires,"lastSeenMs":self.seen,"pairing":pairing})
     }
 }
 struct Approval {
@@ -218,6 +219,7 @@ impl Authority {
                 Device {
                     key,
                     device: value["device"].as_str().unwrap_or("Browser").to_owned(),
+                    installation: value["installation"].as_str().map(str::to_owned),
                     expires: expiry,
                     seen: value["lastSeenMs"].as_i64().unwrap_or(expiry - 30 * DAY),
                     grants: VecDeque::new(),
@@ -344,7 +346,28 @@ impl Authority {
             "Try again in a minute.",
         )
     }
-    fn issue(&mut self, db: &Store, device: String, removed: &mut Vec<String>) -> Result<Value> {
+    fn issue(
+        &mut self,
+        db: &Store,
+        device: String,
+        body: &Value,
+        removed: &mut Vec<String>,
+    ) -> Result<Value> {
+        let installation = crate::protocol::tv_installation(
+            &device,
+            body["installation"].as_str().unwrap_or_default(),
+        );
+        if installation.is_some() {
+            let old = self
+                .devices
+                .iter()
+                .find(|(_, d)| d.device == device && d.installation == installation)
+                .map(|(session, _)| session.clone());
+            if let Some(session) = old {
+                self.remove(db, &session)?;
+                removed.push(session);
+            }
+        }
         if self.devices.len() >= 32 {
             let oldest = self
                 .devices
@@ -362,6 +385,7 @@ impl Authority {
         let at = now();
         let d = Device {
             key,
+            installation,
             device,
             expires: at + 30 * DAY,
             seen: at,
@@ -392,7 +416,7 @@ impl Authority {
                 return Err(Error::new(401, "Incorrect access code."));
             }
             self.attempts.remove(ip);
-            return self.issue(db, device_name(agent).into(), removed);
+            return self.issue(db, device_name(agent).into(), b, removed);
         }
         if path == "/pair/start" {
             require(
@@ -436,7 +460,7 @@ impl Authority {
             return Ok(json!({"pending":true}));
         }
         let r = self.requests.remove(secret).unwrap();
-        self.issue(db, r.device, removed)
+        self.issue(db, r.device, b, removed)
     }
     fn approve(&mut self, session: &str, b: &Value, commit: bool) -> Result<Value> {
         let key = b["key"].as_str().unwrap_or_default();

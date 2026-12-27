@@ -861,6 +861,40 @@ function pairingClient(server) {
   };
 }
 
+test('TV compatibility sign-in replaces only that installation, including after a restart or phone pairing', async t => {
+  const server = await libraryServer(t, async () => {});
+  const owner = await server.login();
+  const installation = 'a'.repeat(32);
+  const send = async (path, body, status = 200) => {
+    const r = await server.resource('/api/' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'TruongFlix Fire TV' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(r.status, status);
+    return r.json();
+  };
+  const check = async (token, status) => {
+    const r = await server.resource('/api/profiles', { headers: { 'X-TF-Token': token } });
+    assert.equal(r.status, status);
+    await r.json();
+  };
+  const access = { code: '043743', installation };
+  const first = await send('login', access);
+  const other = await send('login', { ...access, installation: 'b'.repeat(32) });
+  await server.restart();
+  await send('login', { ...access, code: '444444' }, 401);
+  await check(first.token, 200);
+  const second = await send('login', access);
+  await check(first.token, 401);
+  const pair = await send('pair/start', {});
+  await owner.as(1).post('pair/approve', { code: pair.code });
+  const third = await send('pair/status', { secret: pair.secret, installation });
+  await check(second.token, 401);
+  await check(third.token, 200);
+  await check(other.token, 200);
+});
+
 test('TV pairing requires an unlocked administrator and issues one ordinary, revocable device session', async (t) => {
   const server = await libraryServer(t, async () => {}, {
     profiles: [{ name: 'Owner', pin: '1542' }, { name: 'Child', maturity: 'kids' }],

@@ -22,6 +22,8 @@ public final class Compatibility extends Activity {
     private final ExecutorService work = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private String host = "", auth = "", key = "";
+    private String installation;
+    private boolean connecting;
     // Only the temporary code belongs on screen. Keep the polling secret
     // in memory until approval, cancellation or expiry.
     private String pairSecret;
@@ -83,6 +85,9 @@ public final class Compatibility extends Activity {
             finish();
             return;
         }
+        // Per server, never a device hardware ID or a saved credential.
+        installation = getSharedPreferences("TV", 0).getString("compat:" + host, null);
+        if (installation == null) installation = UUID.randomUUID().toString().replace("-", "");
         login();
     }
 
@@ -145,9 +150,15 @@ public final class Compatibility extends Activity {
         return b;
     }
 
-    private void login() {
+    private void signOut() {
+        if (!auth.isEmpty()) request("/logout", object(), null);
         auth = "";
         key = "";
+    }
+
+    private void login() {
+        signOut();
+        connecting = false;
         screen("Connect to your server", null);
         message.setText(host + "  ·  Use HTTPS or a trusted home network.");
         EditText code = input("Six-digit access code", true);
@@ -164,7 +175,10 @@ public final class Compatibility extends Activity {
                         message.setText("Enter your six-digit access code.");
                         return;
                     }
-                    request("/login", object("code", code.getText().toString()), this::signedIn);
+                    if (connecting) return;
+                    connecting = true;
+                    request("/login", object("code", code.getText().toString(),
+                            "installation", installation), this::signedIn);
                 };
         submit(code, "Connect", connect);
         button("Sign in with your phone", this::pairPhone);
@@ -173,17 +187,21 @@ public final class Compatibility extends Activity {
     private void signedIn(Object reply) {
         auth = ((JSONObject) reply).optString("token", "");
         if (auth.isEmpty()) {
+            connecting = false;
             message.setText("Sign-in failed. Check the server and access code.");
             return;
         }
         request("/profiles", null, r -> {
             profiles = (JSONArray) r;
+            getSharedPreferences("TV", 0).edit().putString("compat:" + host, installation).apply();
             Servers.remember(getSharedPreferences("TV", 0), host);
             viewers();
         });
     }
 
     private void pairPhone() {
+        if (connecting) return;
+        signOut();
         screen("Sign in with your phone", this::login);
         message.setText(host);
         TextView digits = text("Getting a code…", 36);
@@ -212,7 +230,7 @@ public final class Compatibility extends Activity {
             pairError(410);
             return;
         }
-        request("/pair/status", object("secret", pairSecret), value -> {
+        request("/pair/status", object("secret", pairSecret, "installation", installation), value -> {
             JSONObject state = (JSONObject) value;
             if (!state.optString("token", "").isEmpty()) {
                 pairSecret = null; // A redeemed code is already invalid.
@@ -777,6 +795,7 @@ public final class Compatibility extends Activity {
         main.removeCallbacksAndMessages(null);
         if (posters != null) posters.close();
         if (stream != null) request("/stop", object("token", stream.optString("token")), null);
+        signOut();
         work.shutdown();
         super.onDestroy();
     }
@@ -870,6 +889,10 @@ public final class Compatibility extends Activity {
                                         if (pairing) {
                                             pairError(failure);
                                             return;
+                                        }
+                                        if ("/login".equals(route) || "/profiles".equals(route)) {
+                                            connecting = false;
+                                            signOut();
                                         }
                                         if (video != null) finishVideo(false);
                                         message.setText(

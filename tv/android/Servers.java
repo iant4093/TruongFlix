@@ -46,6 +46,14 @@ final class Servers {
             list.put(new JSONArray().put(url).put(entries.get(url)));
         }
         SharedPreferences.Editor edit = prefs.edit().putString("servers", list.toString());
+        for (String key : prefs.getAll().keySet()) {
+            if (!key.startsWith("compat:")) continue;
+            boolean retained = false;
+            for (int i = 0; i < list.length(); i++) {
+                if (key.equals("compat:" + list.optJSONArray(i).optString(0))) retained = true;
+            }
+            if (!retained) edit.remove(key);
+        }
         if (entries.isEmpty()) edit.remove("server");
         else edit.putString("server", entries.keySet().iterator().next());
         edit.apply();
