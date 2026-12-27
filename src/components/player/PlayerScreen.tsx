@@ -219,7 +219,7 @@ function useAutoAdvance(session: PlayerSession | null) {
 /** Library row (segments, media info, mtime) for what's playing. */
 function usePlayingRow(session: PlayerSession | null) {
   return useLibraryStore((s) => {
-    if (!session || session.target.serverVideo) return undefined;
+    if (!session || session.target.serverVideo || session.target.extra) return undefined;
     const { type, id } = session.target;
     return type === 'movie' ? s.movies.find((m) => m.id === id) : s.episodes.find((e) => e.id === id);
   });
@@ -881,7 +881,9 @@ function ChaptersPanel({
     };
   }, [row?.file_path, list.length]);
 
+  const editable = !session.target.extra && (!session.target.serverVideo || session.target.serverVideo.edit);
   const save = async (next: Segment[], message: string) => {
+    if (!editable) return;
     if (session.target.serverVideo) {
       await saveServerMarkers(session.target.serverVideo,next);
       toast(message, 'success');
@@ -903,9 +905,9 @@ function ChaptersPanel({
             }} />
         </div>
       )}
-      {(!session.target.serverVideo || session.target.serverVideo.edit) && <SkipMarkers type={session.target.type}
+      {editable && <SkipMarkers type={session.target.type}
         segments={segments} time={time} duration={duration} divided={list.length>0} onSave={save} />}
-      {session.target.serverVideo && !session.target.serverVideo.edit && !list.length &&
+      {!editable && !list.length &&
         <p className="text-sm text-nf-secondary">This video has no chapters.</p>}
     </div>
   );

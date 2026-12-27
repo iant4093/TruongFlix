@@ -1737,6 +1737,8 @@ test(
     const bonus = await owner.post('play', { ...target, alternate: extra.alternate, native:true });
     assert.equal(bonus.native, true);
     assert.equal(bonus.next, null);
+    assert.equal(bonus.mediaVersion, undefined);
+    assert.ok(version.mediaVersion); // optimized copies still update the movie
     await device.request('logout', {});
     assert.equal((await server.resource(trailer.videoUrl)).status, 404);
   }

@@ -377,12 +377,17 @@ fn prepare(c: &Context, kind: &'static str) -> Result {
     };
     let token = &s.token;
     let mut response = json!({
-        "token":token,"mediaVersion":media_version(f),"title":s.title,
+        "token":token,"title":s.title,
         "subtitle":if !extra&&f["type"]=="episode"{&f["label"]}else{&Value::Null},
         "duration":duration,"quality":selection.quality,
         "chapters":info["info"]["chapters"].as_array().cloned().unwrap_or_default(),
         "segments":segments.as_array().cloned().unwrap_or_default(),"stinger":title["item"]["stinger"],
     });
+    // Bonus videos share a library ID, but a disconnected progress report
+    // for one must never be accepted as a report on the main feature.
+    if !extra {
+        response["mediaVersion"] = json!(media_version(f));
+    }
     let name = if direct || download {
         "file"
     } else {

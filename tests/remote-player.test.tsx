@@ -386,7 +386,7 @@ it('keeps autoplay denial recoverable but closes a broken native stream exactly 
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(['/play', '/progress', '/stop']);
 });
 
-it.each([true, false])('does not date a paused browser position by the time Wi-Fi is lost (saved: %s)', async (saved) => {
+it.each([[true, false], [false, false], [false, true]])('queues only unsaved movie positions after connection loss (saved: %s, bonus: %s)', async (saved, extra) => {
   vi.useFakeTimers();
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
   let online = saved;
@@ -400,7 +400,7 @@ it.each([true, false])('does not date a paused browser position by the time Wi-F
   });
   const { container, unmount } = render(<RemotePlayer
     who={{ id: 1, profile: { id: 1, name: 'Home', color: 'red', maturity: 'all', locked: false, generation: 'library' } }}
-    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0 }}
+    target={{ type: 'movie', id: 1, label: 'Movie', resume: 0, extra }}
     onExit={vi.fn()} onPlay={vi.fn()}
   />);
   await act(() => vi.advanceTimersByTimeAsync(1));
@@ -416,7 +416,7 @@ it.each([true, false])('does not date a paused browser position by the time Wi-F
   await act(() => vi.advanceTimersByTimeAsync(60_000));
   unmount();
   await vi.advanceTimersByTimeAsync(1);
-  if (saved) expect(queueProgress).not.toHaveBeenCalled();
+  if (saved || extra) expect(queueProgress).not.toHaveBeenCalled();
   else expect(queueProgress).toHaveBeenCalledWith(expect.objectContaining({ time: 75 }), positionAt);
 });
 

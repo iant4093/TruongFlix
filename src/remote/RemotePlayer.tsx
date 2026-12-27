@@ -752,7 +752,7 @@ export default function RemotePlayer({
         return null;
       });
       // Saved copies keep their place for the PC until it can be reached again.
-      if ((offline || final) && !unchanged && !res && !denied && generation && mediaVersion) {
+      if (!target.extra && (offline || final) && !unchanged && !res && !denied && generation && mediaVersion) {
         void queueProgress({ generation, mediaVersion, sourceVersion: offline?.sourceVersion, profile: who.id, profileKey: who.key, type: target.type, id: target.id, time: cur, duration }, observedAt);
       }
       if (res && !res.blocked && load === loadSeq.current) acknowledgedPosition.current = cur;
@@ -763,7 +763,7 @@ export default function RemotePlayer({
         else if (res.token !== streamToken.current) void api('/stop', { body: { token: res.token }, keepalive: true }).catch(() => {});
       }
     },
-    [stream, offset, duration, detach, target.type, target.id, offline, base.profile, base.key, who.profile.generation],
+    [stream, offset, duration, detach, target.type, target.id, target.extra, offline, base.profile, base.key, who.profile.generation],
   );
 
   // One steady timer for the whole playback. (It used to be restarted with every time update, so it

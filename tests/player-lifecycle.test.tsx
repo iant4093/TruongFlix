@@ -328,6 +328,18 @@ it('keeps credits from covering the open player menu or advancing while choosing
   expect(autoAdvance).toHaveBeenCalledTimes(1);
 });
 
+it('uses only the bonus video chapters and never edits the parent movie markers', () => {
+  useLibraryStore.setState({
+    playerSession: { ...session, target: { ...session.target, extra: true, alternate: 'bonus', filePath: '/clip.mp4' } },
+    playerChapters: [{ time: 0, title: 'Behind the scenes' }],
+  });
+  playingControls();
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Chapters' }));
+  expect(screen.getByText('Behind the scenes')).toBeTruthy();
+  expect(screen.queryByText('Skip markers')).toBeNull();
+});
+
 it('keeps Queue outside Settings and restores the controller selection one level at a time', () => {
   useTvMode.setState({ engaged: true, keyboard: true, controller: true });
   useLibraryStore.setState({
