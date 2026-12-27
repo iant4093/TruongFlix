@@ -26,15 +26,25 @@ export async function serverHasNewVersion(): Promise<boolean> {
   return !!theirs && theirs !== mine;
 }
 
-// Busy: music playing, any video open (even paused: reloading would close it), or a download running.
-const busy = () => useMusicPlayer.getState().playing || !!document.querySelector('video') || [...document.querySelectorAll('audio')].some((m) => !(m as HTMLAudioElement).paused) || downloading();
+// Check again after the network round trip. A user can open an editor or
+// start typing while the server is still responding. Controlled inputs can
+// update defaultValue on each render, so value !== defaultValue isn't enough.
+function busy() {
+  if (useMusicPlayer.getState().playing || downloading() ||
+      document.querySelector('video,dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"],form,[contenteditable="true"]') ||
+      [...document.querySelectorAll('audio')].some(m => !m.paused)) return true;
+  return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input,textarea')].some(field =>
+    !field.disabled && !field.readOnly && !['hidden', 'range', 'button', 'submit', 'reset'].includes(field.type) &&
+    (field === document.activeElement || (field instanceof HTMLInputElement && ['checkbox', 'radio'].includes(field.type)
+      ? field.checked !== field.defaultChecked : !!field.value || !!field.defaultValue)));
+}
 
 let checking = false;
-async function check() {
+export async function checkForUpdate(reload = () => location.reload()) {
   if (checking || document.visibilityState !== 'visible' || busy()) return;
   checking = true;
   try {
-    if ((await serverHasNewVersion()) && !busy()) location.reload();
+    if ((await serverHasNewVersion()) && document.visibilityState === 'visible' && !busy()) reload();
   } catch {
     /* the PC isn't reachable right now: try again next time */
   } finally {
@@ -44,6 +54,6 @@ async function check() {
 
 export function startUpdateCheck() {
   if (import.meta.env.DEV) return;
-  document.addEventListener('visibilitychange', () => void check());
-  window.setInterval(() => void check(), 10 * 60_000);
+  document.addEventListener('visibilitychange', () => void checkForUpdate());
+  window.setInterval(() => void checkForUpdate(), 10 * 60_000);
 }
