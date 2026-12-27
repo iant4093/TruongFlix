@@ -55,6 +55,7 @@ const PATH_COLUMNS: &[(&str, &str)] = &[
     ("movies", "file_path"),
     ("episodes", "file_path"),
     ("tv_series", "folder_path"),
+    ("video_libraries", "root"),
     ("subtitles", "file_path"),
     ("music_tracks", "file_path"),
     ("games_library", "installer_dir"),
@@ -542,6 +543,7 @@ async fn snapshot(source: &Path, destination: &Path, extras: &Extras) -> Result<
         ("secrets", if extras.secrets.is_some() { "1" } else { "0" }.to_string()),
         ("app_version", env!("CARGO_PKG_VERSION").to_string()),
         ("made_at", made.to_string()),
+        ("library_names", "1".to_string()),
     ] {
         sqlx::query("INSERT INTO backup_meta (key, value) VALUES (?, ?)").bind(key).bind(value).execute(&mut output).await.map_err(sql_error)?;
     }
@@ -998,6 +1000,18 @@ async fn check_schema(
             .await
             .map_err(|error| error.to_string())?;
         if is_optional(table) && source_cols.is_empty() {
+            tables.push(TablePlan::Keep);
+            continue;
+        }
+        // Older backups emptied this local table. A new backup can deliberately clear
+        // all custom names, so only preserve existing names for the old placeholder.
+        if table == "video_libraries"
+            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM video_libraries)")
+                .fetch_one(&mut *source).await.map_err(sql_error)?
+            && (!has_table(source, "main", "backup_meta").await.map_err(sql_error)?
+                || !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM backup_meta WHERE key = 'library_names')")
+                    .fetch_one(&mut *source).await.map_err(sql_error)?)
+        {
             tables.push(TablePlan::Keep);
             continue;
         }

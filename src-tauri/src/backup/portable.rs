@@ -227,7 +227,6 @@ impl Move {
         const LOCAL: &[(&str, &str)] = &[
             ("settings", "value"),
             ("profiles", "video_access"),
-            ("video_libraries", "root"),
             ("library_folders", "path"),
             ("local_file_identity", "path"),
             ("local_removed_media_folders", "path"),

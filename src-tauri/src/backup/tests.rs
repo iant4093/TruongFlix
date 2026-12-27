@@ -445,6 +445,7 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
         CREATE TABLE episodes(id INTEGER PRIMARY KEY, file_path TEXT);
         CREATE TABLE subtitles(id INTEGER PRIMARY KEY, file_path TEXT);
         CREATE TABLE profile_state(profile_id INTEGER, media_id INTEGER, progress_seconds INTEGER);
+        CREATE TABLE video_libraries(root TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE music_tracks(id INTEGER PRIMARY KEY, file_path TEXT UNIQUE NOT NULL, file_mtime INTEGER NOT NULL, art TEXT);
         CREATE TABLE music_playlists(id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT, cover TEXT, import_cover TEXT);
         CREATE TABLE music_playlist_tracks(playlist_id INTEGER NOT NULL, position INTEGER NOT NULL, track_id INTEGER NOT NULL, PRIMARY KEY (playlist_id, position));
@@ -475,6 +476,7 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("
         INSERT INTO profiles VALUES (1, 'Main {tag}', 'pin-hash'), (2, 'Kids {tag}', NULL);
         INSERT INTO movies VALUES (42, '/{tag}/media_directories/Film/Film.mkv');
+        INSERT INTO video_libraries VALUES ('/{tag}/media_directories', 'Family {tag}');
         INSERT INTO tv_series VALUES (7, '/{tag}/media_directories/Show');
         INSERT INTO episodes VALUES (70, '/{tag}/media_directories/Show/S01E01.mkv');
         INSERT INTO subtitles VALUES (5, '/{tag}/media_directories/Film/Film.en.srt');
@@ -698,6 +700,12 @@ async fn without_passwords_and_keys_a_restore_keeps_this_computers_account() {
     }
     let film: String = sqlx::query_scalar("SELECT file_path FROM movies").fetch_one(&mut db).await.unwrap();
     assert_eq!(film, relinked.join("Film").join("Film.mkv").to_string_lossy());
+    let library: (String, String) = sqlx::query_as("SELECT root, name FROM video_libraries")
+        .fetch_one(&mut db).await.unwrap();
+    assert_eq!(library, (relinked.to_string_lossy().into_owned(), "Family a".into()));
+    let mut recovery = connect(&other.path().join(RECOVERY), true, true).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM video_libraries")
+        .fetch_one(&mut recovery).await.unwrap(), "Family b");
     assert!(!restored.missing.contains(&relinked.to_string_lossy().into_owned()));
     assert!(restored.missing.contains(&"/a/media_directories-2".to_string()));
 }
@@ -779,6 +787,28 @@ async fn restores_a_version_1_backup() {
     let mut db = other.db().await;
     assert_eq!(settings_of(&mut db).await.get("subtitle_language").map(String::as_str), Some("subtitle_language-a"));
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM music_playlists").fetch_one(&mut db).await.unwrap(), "Road trip a");
+}
+
+#[tokio::test]
+async fn only_new_backups_with_no_library_names_clear_the_existing_names() {
+    let (source, mut db) = Computer::new(Some("a")).await;
+    sqlx::query("DELETE FROM video_libraries").execute(&mut db).await.unwrap();
+    db.close().await.unwrap();
+    let file = source.path().join("Setup.truongflix-backup");
+    snapshot(&source.path().join(DB), &file, &no_extras()).await.unwrap();
+    for legacy in [false, true] {
+        if legacy {
+            let mut old = connect(&file, false, false).await.unwrap();
+            sqlx::query("DELETE FROM backup_meta WHERE key = 'library_names'").execute(&mut old).await.unwrap();
+            old.close().await.unwrap();
+        }
+        let (other, db) = Computer::new(Some("b")).await;
+        db.close().await.unwrap();
+        other.restore(&file, Vec::new(), &[]).await.unwrap();
+        let name = sqlx::query_scalar::<_, String>("SELECT name FROM video_libraries")
+            .fetch_optional(&mut other.db().await).await.unwrap();
+        assert_eq!(name.as_deref(), legacy.then_some("Family b"));
+    }
 }
 
 #[tokio::test]
