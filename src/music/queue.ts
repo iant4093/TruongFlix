@@ -40,6 +40,18 @@ function shuffled<T>(list: T[], rng: Rng): T[] {
 export const current = (q: QueueState): QueueItem | null => q.items[q.index] ?? null;
 export const upcoming = (q: QueueState): QueueItem[] => (q.index < 0 ? [] : q.items.slice(q.index + 1));
 
+/** Resolve duplicate songs against their original playlist rows even
+ * during shuffle. A different queue cannot identify a repeated row. */
+export function playingRow(q: QueueState, ids: number[], playing: number | null) {
+  if (playing == null) return -1;
+  const first = ids.indexOf(playing);
+  if (first < 0 || ids.indexOf(playing, first + 1) < 0) return first;
+  const original = q.unshuffled ?? q.items;
+  const active = current(q);
+  if (active?.id !== playing || original.length !== ids.length || original.some((t, i) => ids[i] !== t.id)) return -1;
+  return original.findIndex(t => t.key === active.key);
+}
+
 /** Replaces the queue with `ids`, starting at `start` (shuffled after it when `shuffle`). */
 export function playList(q: QueueState, ids: number[], start = 0, shuffle = q.shuffle, rng: Rng = Math.random): QueueState {
   const items = ids.map(item);

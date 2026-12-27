@@ -8,6 +8,8 @@ import MusicOverlays from '../src/music/components/Overlays';
 import { importPlaylistCover } from '../src/music/actions';
 import { assembleLibrary } from '../src/music/library';
 import { openRoute, openTab } from '../src/music/nav';
+import * as player from '../src/music/player';
+import { EMPTY_QUEUE, playList } from '../src/music/queue';
 import { setMusicLibrary, useMusicPlayer } from '../src/music/player';
 import type { MusicApi } from '../src/music/api';
 import type { MusicPlaylist, MusicTrack } from '../src/music/types';
@@ -69,6 +71,32 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useMusicPlayer.setState({ library: null, byId: new Map(), api: null });
+});
+
+it.each([false, true])('plays the selected repeat and toggles only the active occurrence (shuffle %s)', shuffle => {
+  const ids = [1, 2, 1];
+  const start = vi.spyOn(player, 'playTracks').mockImplementation(() => {});
+  const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {});
+  try {
+    show(playlist({trackIds: ids}));
+    const select = (index: number) => act(() => useMusicPlayer.setState({
+      queue: playList(EMPTY_QUEUE, ids, index, shuffle), track: track(1, 'one.jpg'), playing: true,
+    }));
+    select(0);
+    const [first, second] = screen.getAllByRole('button', {name:'Song 1'});
+    fireEvent.click(second);
+    expect(start).toHaveBeenCalledExactlyOnceWith(ids, 2);
+    expect(toggle).not.toHaveBeenCalled();
+    select(2);
+    fireEvent.click(second);
+    expect(toggle).toHaveBeenCalledTimes(1);
+    fireEvent.click(first);
+    expect(start).toHaveBeenLastCalledWith(ids, 0);
+  } finally {
+    act(() => useMusicPlayer.setState({queue: EMPTY_QUEUE, playing: false, track: null}));
+    start.mockRestore();
+    toggle.mockRestore();
+  }
 });
 
 it('shows the description under the title, and the playlist’s own cover instead of the mosaic', () => {

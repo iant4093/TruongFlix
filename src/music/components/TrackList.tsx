@@ -1,5 +1,6 @@
 import { Heart } from 'lucide-react';
 import { formatTime } from '../library';
+import { playingRow } from '../queue';
 import { playTracks, toggle, toggleFavourite, useMusicPlayer } from '../player';
 import type { MusicTrack } from '../types';
 import { musicToast } from '../nav';
@@ -22,16 +23,18 @@ interface Props {
 /** Songs as rows: tap to play the list from that song. */
 export default function TrackList({ tracks, lead = 'art', showAlbum = true, showArtist = true, playlistId, onMove, queueIds }: Props) {
   const current = useMusicPlayer((s) => s.track?.id ?? null);
+  const queue = useMusicPlayer(s => s.queue);
   const playing = useMusicPlayer((s) => s.playing);
   // Tapping a song plays on through the whole list, not just the rows loaded so far (it stopped
   // after song 250 of a big library). The shown rows are the start of `queueIds`.
   const ids = queueIds ?? tracks.map((t) => t.id);
+  const active = playingRow(queue, ids, current);
   const multiDisc = lead === 'number' && new Set(tracks.map((t) => t.discNo ?? 1)).size > 1;
 
   return (
     <div role="list" className="divide-y divide-white/[0.07]">
       {tracks.map((t, i) => {
-        const isCurrent = current === t.id;
+        const isCurrent = active === i;
         const discBreak = multiDisc && (i === 0 || (tracks[i - 1].discNo ?? 1) !== (t.discNo ?? 1));
         const context: MenuContext | undefined = playlistId != null ? { playlistId, position: i } : undefined;
         return (
