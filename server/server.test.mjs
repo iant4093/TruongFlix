@@ -625,6 +625,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
     await writeFile(config, JSON.stringify({ TF_CODE: '043743', TF_DATA: data, TF_MEDIA: media }));
     for (const name of ['Films', 'Shows', 'Music']) await mkdir(join(media, name));
     await writeFile(join(media, 'Films', 'Café.mp4'), 'film');
+    await writeFile(join(media, 'Films', 'Long cut.mp4'), 'longer');
     await writeFile(join(media, 'Films', 'Changed.mp4'), 'different bytes');
     await writeFile(join(media, 'Shows', 'Orbit S01E01.mkv'), 'show');
     await writeFile(join(media, 'Music', 'Radio.mp3'), 'song');
@@ -636,6 +637,10 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
     source.exec('PRAGMA application_id=0x54524658; PRAGMA user_version=9');
     assert.match(run().stderr, /desktop backup/);
     source.exec('PRAGMA user_version=2');
+    source.prepare('INSERT INTO movies VALUES(94, ?, 6, 501)').run('D:\\Films\\Long cut.mp4');
+    source.prepare('UPDATE user_collections SET data=? WHERE id=11').run(JSON.stringify({
+      name: 'Sunday', description: '', members: ['movie:501', 'movie-90', 'tv:801', 'movie-92'], cover: 'movie:501',
+    }));
     source.exec("INSERT INTO profile_state VALUES (2,'movie',90,80,0,0,0,'2026-10-03 11:00:00')");
     source.prepare('UPDATE profiles SET video_access=? WHERE id=2').run('["Missing"]');
     assert.match(run().stderr, /folder restriction/);
@@ -645,7 +650,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
     const bytes = await readFile(backup);
     const preview = run('--dry-run');
     assert.equal(preview.status, 0, preview.stderr);
-    assert.match(preview.stdout, /Preview only.*2 profiles, 3 matched files, 3 skipped files/);
+    assert.match(preview.stdout, /Preview only.*2 profiles, 4 matched files, 3 skipped files/);
     assert.equal(existsSync(join(data, 'server.sqlite')), false);
     const imported = run();
     assert.equal(imported.status, 0, imported.stderr);
@@ -667,7 +672,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
   const unlock = async () => device.as(owner.id, (await device.request('unlock', { profile: owner.id, pin: '0123' })).key);
   const me = await unlock();
   const family = device.as(viewer.id);
-  assert.equal((await family.get('library')).all.length, 2);
+  assert.equal((await family.get('library')).all.length, 3);
   assert.equal((await family.get('activity')).count, 0);
   const { all } = await me.get('library');
   const movie = all.find((m) => m.kind === 'movie' && m.myList);
@@ -680,7 +685,13 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
   assert.equal((await me.get('sync')).choices.speed, 1.25);
   assert.equal((await me.get('sync')).queue.length, 2);
   const { groups } = await me.get('shelves/collections');
-  assert.deepEqual(groups, [{ title: 'Sunday', keys: [movie.key, series.key] }]);
+  const secondCut = all.find(m => m.title === 'Long cut');
+  const expected = [movie.key, secondCut.key, series.key];
+  assert.deepEqual(groups, [{ title: 'Sunday', keys: expected }]);
+  const [collection] = (await me.get('shelves')).lists;
+  assert.deepEqual(collection.members, expected);
+  assert.equal(collection.cover, movie.key);
+  assert.equal((await me.get('title', { item: secondCut.key })).play.resume, 0);
   const library = await me.get('music/library');
   assert.equal(library.tracks[0].favourite, true);
   assert.equal(library.tracks[0].plays, 2);

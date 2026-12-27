@@ -4,6 +4,7 @@ use crate::index::portable_path;
 #[derive(Default)]
 pub(super) struct Files {
     keys: HashMap<String, Option<String>>,
+    editions: HashMap<String, Vec<String>>,
     roots: Vec<String>,
     folders: HashMap<String, Option<String>>,
     pub count: usize,
@@ -153,6 +154,7 @@ impl Files {
                 });
             }
         }
+        candidates.sort_by_key(|entry| entry.old);
         for entry in candidates {
             if occupied[&entry.file] != 1 {
                 continue;
@@ -181,6 +183,13 @@ impl Files {
                     );
                 }
                 if entry.tmdb > 0 {
+                    if kind == "movie" {
+                        matched
+                            .editions
+                            .entry(format!("movie:{}", entry.tmdb))
+                            .or_default()
+                            .push(title.to_owned());
+                    }
                     let group = if kind == "episode" { "tv" } else { "movie" };
                     insert(
                         &mut matched.keys,
@@ -198,6 +207,16 @@ impl Files {
             matched.skipped -= 1;
         }
         Ok(matched)
+    }
+
+    /// Desktop collections use one TMDB key for all editions. Before online
+    /// matching, the server can expose each verified file as its own title.
+    /// Leave file-specific mappings (queue, progress, history) unambiguous.
+    pub fn title_keys(&self, old: &str) -> Vec<&str> {
+        if let Some(editions) = self.editions.get(old) {
+            return editions.iter().map(String::as_str).collect();
+        }
+        self.key(old).into_iter().collect()
     }
 
     pub fn key(&self, old: &str) -> Option<&str> {

@@ -66,9 +66,7 @@ pub(super) fn transfer(
              FROM browse_saved WHERE profile_id=? ORDER BY saved_at DESC LIMIT 5000",[old])?.iter().rev() {
             let key=format!("{}:{}",text(&item["kind"]),id(&item["id"]));
             Store::put_at(db,"saved",pid,&key,&metadata::card(item))?;
-            if let Some(local)=files.key(&key) {
-                listed.insert(local.to_owned());
-            }
+            listed.extend(files.title_keys(&key).into_iter().map(str::to_owned));
         }
     }
     report.saved += listed.len();
@@ -136,6 +134,15 @@ fn preferences(
             .filter_map(|k| files.key(text(k)).map(str::to_owned))
             .collect::<Vec<_>>()
     };
+    let titles = |v: &Value| {
+        let mut seen = HashSet::new();
+        array(v)
+            .iter()
+            .flat_map(|key| files.title_keys(text(key)))
+            .filter(|key| seen.insert(*key))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
     if src.tables.contains("library_preferences") {
         let saved: Option<String> = src
             .db
@@ -147,7 +154,7 @@ fn preferences(
             .optional()?;
         if let Some(s) = saved {
             let mut settings = changes::settings(&serde_json::from_str(&s)?)?;
-            settings["dismissed"] = json!(keys(&settings["dismissed"]));
+            settings["dismissed"] = json!(titles(&settings["dismissed"]));
             prefs["settings"] = settings;
         }
     }
@@ -169,9 +176,9 @@ fn preferences(
         )? {
             let source: Value = serde_json::from_str(text(&row["data"]))?;
             let mut list = json!({"name":source["name"], "description":text(&source["description"]), "version":row["version"],
-                "members":keys(&source["members"]),"rule":source["rule"],"shared":row["shared"]==1,
+                "members":titles(&source["members"]),"rule":source["rule"],"shared":row["shared"]==1,
                 "id":row["id"],"owner":pid});
-            if let Some(cover) = files.key(text(&source["cover"])) {
+            if let Some(cover) = files.title_keys(text(&source["cover"])).first() {
                 list["cover"] = json!(cover);
             }
             changes::validate_list(&list, p)?;
