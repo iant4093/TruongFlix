@@ -102,6 +102,17 @@ Nearby servers appear on the same local network. If yours is missing, enter the 
 
 Sign in with the access code and choose a profile. To avoid typing the access code on a TV, choose **Sign in with your phone**. Scan the QR code or enter the temporary code under **Link a device** on an already signed-in owner profile. Check the screen and code before approving.
 
+### Add TruongFlix to your phone
+
+On your home Wi-Fi, scan the QR code under **Settings → Devices → Browser access**, or open the web address printed by your standalone server. No Tailscale account is needed on your LAN. A `truongflix-….local` name can follow the computer when its IP changes. If your network blocks local names, choose **Use IP address** to display another QR code or use the server’s numeric address.
+
+- **iPhone** — In Safari, choose **Share → Add to Home Screen**, turn on **Open as Web App** if shown, then tap **Add**.
+- **Android** — In Chrome, open the menu and choose **Add to Home screen → Install**. If Chrome offers a shortcut, it opens the site in your browser.
+
+Open the new icon and sign in there before saving movies or episodes. Keep using the same address and app. Switching between an IP, a hostname and HTTPS can put you in a separate browser library.
+
+Use a trusted **HTTPS** address for full installation and offline reopening. The desktop app supports optional Tailscale HTTPS. On a trusted LAN, **HTTP** supports streaming and saved videos in the open tab, but sends codes and streams unencrypted. If the server goes offline, TruongFlix retries automatically. Eligible profiles can open completed downloads while disconnected.
+
 ### Play from another computer
 
 Update both the host and the desktop app for the full set of controls. In the built-in player, open **Settings → Quality** to change the stream, use the subtitle menu to search and adjust captions, or start **Watch Together**. You can also cast to a compatible Chromecast or DLNA device on your network. **Open in VLC** uses VLC installed on the computer you’re watching from.

@@ -11,6 +11,76 @@ use tokio::net::UdpSocket;
 pub const PORT: u16 = 8733;
 pub const QUERY: &[u8] = b"TruongFlix/1 discover";
 
+/// The browser cannot send the native clients' UDP query. Give it one origin
+/// to bookmark even when DHCP changes the address behind the name.
+pub struct BrowserAdvertisement {
+    daemon: mdns_sd::ServiceDaemon,
+    service: String,
+    pub host: String,
+}
+
+fn browser_service(address: SocketAddr, identity: &str) -> Option<mdns_sd::ServiceInfo> {
+    use sha2::{Digest, Sha256};
+
+    let IpAddr::V4(ip) = address.ip() else {
+        return None;
+    };
+    if !ip.is_unspecified() && !ip.is_private() {
+        return None;
+    }
+    let hash = hex::encode(Sha256::digest(identity.as_bytes()));
+    let id = &hash[..6];
+    let service = mdns_sd::ServiceInfo::new(
+        "_http._tcp.local.",
+        &format!("TruongFlix {id}"),
+        &format!("truongflix-{id}.local."),
+        if ip.is_unspecified() {
+            String::new()
+        } else {
+            ip.to_string()
+        },
+        address.port(),
+        &[("path", "/")][..],
+    )
+    .ok()?;
+    Some(if ip.is_unspecified() {
+        service.enable_addr_auto()
+    } else {
+        service
+    })
+}
+
+impl BrowserAdvertisement {
+    pub fn start(address: SocketAddr, identity: &str) -> Option<Self> {
+        use mdns_sd::IfKind;
+        let service = browser_service(address, identity)?;
+        let registration = Self {
+            daemon: mdns_sd::ServiceDaemon::new().ok()?,
+            service: service.get_fullname().to_string(),
+            host: service.get_hostname().trim_end_matches('.').to_string(),
+        };
+        // Never advertise a listener bound to one address on a different interface.
+        if address.ip().is_unspecified() {
+            registration.daemon.disable_interface(IfKind::IPv6).ok()?;
+        } else {
+            registration.daemon.disable_interface(IfKind::All).ok()?;
+            registration
+                .daemon
+                .enable_interface(IfKind::Addr(address.ip()))
+                .ok()?;
+        }
+        registration.daemon.register(service).ok()?;
+        Some(registration)
+    }
+}
+
+impl Drop for BrowserAdvertisement {
+    fn drop(&mut self) {
+        let _ = self.daemon.unregister(&self.service);
+        let _ = self.daemon.shutdown();
+    }
+}
+
 fn private(ip: Ipv4Addr, link: bool) -> bool {
     ip.is_private() || (link && ip.is_link_local())
 }
@@ -116,6 +186,26 @@ pub async fn advertise(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_name_follows_the_server_and_only_advertises_the_bound_address() {
+        let at = |address: &str, id| browser_service(address.parse().unwrap(), id);
+        let first = at("192.168.2.3:8732", "server-a").unwrap();
+        let moved = at("10.0.1.2:9754", "server-a").unwrap();
+        assert_eq!(first.get_hostname(), moved.get_hostname());
+        assert!(first.get_hostname().ends_with(".local."));
+        assert_ne!(
+            first.get_hostname(),
+            at("10.0.1.2:9754", "server-b").unwrap().get_hostname()
+        );
+        assert_eq!(moved.get_port(), 9754);
+        assert_eq!(moved.get_addresses(), &[IpAddr::from([10, 0, 1, 2])].into());
+        assert!(!moved.is_addr_auto());
+        assert!(at("0.0.0.0:8732", "server-a").unwrap().is_addr_auto());
+        for address in ["127.0.0.1:8732", "[::1]:8732", "203.0.113.1:8732"] {
+            assert!(at(address, "server-a").is_none());
+        }
+    }
+
     fn network(ip: &str, mask: &str) -> Ifv4Addr {
         Ifv4Addr {
             ip: ip.parse().unwrap(),

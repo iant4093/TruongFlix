@@ -7250,6 +7250,7 @@ dependencies = [
  "indexmap 2.14.2",
  "libc",
  "lofty",
+ "mdns-sd",
  "once_cell",
  "parking_lot",
  "pbkdf2 0.12.2",

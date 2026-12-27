@@ -183,9 +183,22 @@ async fn serve(
         let host = h.clone();
         async move {
             if !host.settings().discovery {
-                return None;
+                return (None, None);
             }
-            match discovery::advertise(address.ip(), false, move || {
+            // Use the persistent library ID, independent of the editable display
+            // name. mDNS and native discovery can each work without the other.
+            let info = host.public_info();
+            let browser = info["id"]
+                .as_str()
+                .and_then(|id| discovery::BrowserAdvertisement::start(address, id));
+            if let Some(entry) = &browser {
+                println!(
+                    "Local network name: http://{}:{}",
+                    entry.host,
+                    address.port()
+                );
+            }
+            let nearby = match discovery::advertise(address.ip(), false, move || {
                 host.settings()
                     .discovery
                     .then(|| host.public_info().to_string().into_bytes())
@@ -197,11 +210,12 @@ async fn serve(
                     eprintln!("LAN discovery unavailable. Connect using the server address.");
                     None
                 }
-            }
+            };
+            (nearby, browser)
         }
     };
     let mut changes = h.configuration.observe_discovery();
-    let mut discovery = advertise().await;
+    let (mut discovery, mut browser) = advertise().await;
     let periodic = |interval: u64, task: fn(&Host)| {
         let host = h.clone();
         tokio::spawn(async move {
@@ -261,11 +275,13 @@ async fn serve(
                     handle.abort();
                     let _ = handle.await;
                 }
-                discovery = advertise().await;
+                drop(browser.take());
+                (discovery, browser) = advertise().await;
             }
         }
     }
     cleanup.abort();
+    drop(browser);
     sweep.abort();
     scans.abort();
     if let Some(handle) = discovery {
@@ -428,16 +444,23 @@ fn resource(server: &Server, path: &str, headers: &HeaderMap, method: &str) -> R
             "text/html;charset=utf-8".into(),
         ));
     }
-    if matches!(path, "/favicon.svg" | "/offline-worker.js")
-        || path.strip_prefix("/assets/").is_some_and(|name| {
-            name.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                && matches!(
-                    name.rsplit_once('.').map(|(_, ext)| ext),
-                    Some("js" | "css" | "woff2" | "png" | "webp" | "jpg" | "svg" | "jpeg")
-                )
-        })
-    {
+    if matches!(
+        path,
+        "/favicon.svg"
+            | "/offline-worker.js"
+            | "/manifest.webmanifest"
+            | "/apple-touch-icon.png"
+            | "/icon-192.png"
+            | "/icon-512.png"
+            | "/icon-maskable.png"
+    ) || path.strip_prefix("/assets/").is_some_and(|name| {
+        name.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            && matches!(
+                name.rsplit_once('.').map(|(_, ext)| ext),
+                Some("js" | "css" | "woff2" | "png" | "webp" | "jpg" | "svg" | "jpeg")
+            )
+    }) {
         return Ok(Resource::File(dist.join(&path[1..])));
     }
     if path.starts_with("/stream/") {
@@ -476,6 +499,7 @@ fn content_type(path: &Path) -> &'static str {
     {
         "css" => "text/css",
         "js" => "text/javascript",
+        "webmanifest" => "application/manifest+json",
         "svg" => "image/svg+xml",
         "woff2" => "font/woff2",
         "jpeg" | "jpg" => "image/jpeg",

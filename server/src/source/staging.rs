@@ -215,6 +215,9 @@ mod tests {
         recover(&h)?;
         assert!(old.join(&names[0]).exists(), "still locked by live worker");
         assert!(downloads.join(&names[1]).exists());
+        // A child spawned by a parallel test can briefly share this file
+        // description until exec. Release the test lease deterministically.
+        marker.unlock()?;
         drop(marker);
         recover(&h)?;
         recover(&h)?;

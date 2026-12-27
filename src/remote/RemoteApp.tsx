@@ -12,7 +12,8 @@ import { forgetScroll, restoreScroll, saveScroll } from './scrollMemory';
 import Profiles from './Profiles';
 import { LinkDevice, PairScreen, readPairCode } from './PairDevice';
 import { nativeTv, useTvHomeBack } from './nativeTv';
-import ServerActions, { desktopPlayback, useNumberPad } from './ServerActions';
+import ServerActions, { desktopClient, desktopPlayback, useNumberPad } from './ServerActions';
+import { ServerUnavailable, useServerConnection } from './ServerConnection';
 import TvDigits from './TvDigits';
 import TvControls from './TvControls';
 import { useLeaving } from '../lib/leaving';
@@ -95,6 +96,8 @@ function offlineProfile(): Who | null {
 
 /** The library in a phone/tablet/computer browser on the home network. */
 export default function RemoteApp() {
+  const connection = useServerConnection(import.meta.env.PROD && !offlineEntry && !nativeTv && !desktopClient());
+  const verified = useRef<Who | null>(null);
   const [pairCode, link] = useState(readPairCode);
   useEffect(() => {
     if (readPairCode()) history.replaceState(history.state, '', location.pathname + location.search);
@@ -162,6 +165,7 @@ export default function RemoteApp() {
   }, [signedIn, who]);
 
   const choose = (w: Who | null) => {
+    verified.current = w;
     dock(undefined);
     setDetail(undefined);
     selectRemoteMusic(w);
@@ -178,6 +182,7 @@ export default function RemoteApp() {
     setScreen({ name: 'home' });
   };
   const clearProfile = useCallback(() => {
+    verified.current = null;
     setDetail(undefined);
     selectRemoteMusic(null);
     selectOfflineLibrary();
@@ -208,7 +213,9 @@ export default function RemoteApp() {
         const current = await api<Pick<RemoteProfile, 'maturity' | 'offlineAllowed'>>(
           `/profile/access${qs({ profile: who.id, key: who.key })}`, { signal: controller.signal, timeout: 5000 },
         );
+        if (controller.signal.aborted) return;
         if (current.maturity !== who.profile.maturity || current.offlineAllowed !== who.profile.offlineAllowed) clearProfile();
+        else verified.current = who;
       } catch (error) {
         if (!controller.signal.aborted) onAuthError(error);
       } finally {
@@ -320,6 +327,16 @@ export default function RemoteApp() {
     target => setScreen(current => ({ name: 'play', target, from: current.name === 'play' ? current.from : current })),
   );
 
+  // Don't unmount a running player, a dialog or Downloads on a network change.
+  if (connection.unavailable && screen.name !== 'play' && screen.name !== 'downloads' &&
+      !listening && !mini && !handoff && !pairCode && !document.querySelector('video, dialog[open], [aria-modal="true"]')) {
+    // An open tab can retain its current viewer on HTTP. A fresh launch has
+    // to use the same secure, unrestricted profile checks as /offline.
+    const current = who && verified.current === who;
+    return <ServerUnavailable checking={connection.checking} retry={connection.retry}
+      viewer={current ? who : offlineProfile()}
+      openDownloads={() => current ? setScreen({ name: 'downloads' }) : location.assign('/offline')} />;
+  }
   if (offlineEntry && (!offlineReady || offlineProblem || !who)) return (
     <main className="flex min-h-[100dvh] flex-col items-center justify-center gap-5 px-6 text-center">
       <Wordmark className="text-5xl" />

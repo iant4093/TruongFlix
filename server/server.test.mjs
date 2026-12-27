@@ -771,6 +771,42 @@ test(
   }
 );
 
+test('The packaged web player installs from the server root and reopens the same offline library', {
+  // The first source-only CI job runs before Vite. The packaged server jobs
+  // exercise the real distribution on Windows, macOS and Linux.
+  skip: !process.env.TF_TEST_DIST && !existsSync(new URL('../dist/remote.html', import.meta.url)),
+}, async (t) => {
+  const server = await libraryServer(t, async () => {});
+  const file = async (path, mime) => {
+    const response = await server.resource(path);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get('content-type').split(';')[0], mime, path);
+    return response;
+  };
+  const page = await (await file('/', 'text/html')).text();
+  assert.match(page, /rel="manifest" href="\/manifest.webmanifest"/);
+  assert.match(page, /rel="apple-touch-icon"[^>]+href="\/apple-touch-icon.png"/);
+  assert.equal(await (await file('/offline', 'text/html')).text(), page);
+  assert.equal(await (await file('/remote.html', 'text/html')).text(), page);
+  await file('/offline-worker.js', 'text/javascript');
+  const manifest = await (await file('/manifest.webmanifest', 'application/manifest+json')).json();
+  assert.equal(manifest.name, 'TruongFlix');
+  assert.equal(manifest.display, 'standalone');
+  for (const field of ['id', 'scope', 'start_url']) assert.equal(manifest[field], '/');
+  assert.ok(manifest.icons.some(icon => icon.purpose === 'maskable'));
+  for (const size of ['192x192', '512x512']) {
+    assert.ok(manifest.icons.some(icon => icon.sizes === size && !icon.purpose));
+  }
+  for (const icon of [...manifest.icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]) {
+    const png = Buffer.from(await (await file(icon.src, 'image/png')).arrayBuffer());
+    assert.equal(png.toString('ascii', 1, 4), 'PNG');
+    assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, icon.sizes);
+  }
+  for (const path of ['/index.html', '/unknown.webmanifest', '/private.png']) {
+    assert.equal((await server.resource(path)).status, 404, path);
+  }
+});
+
 test('Public server info keeps an independent ID across restarts and a change of access code', async (t) => {
   const server = await libraryServer(t, async () => {}, {
     name: '  Living\n Room  🎞 ',

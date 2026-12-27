@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use truongflix_server::discovery::BrowserAdvertisement;
 
 const IDLE_STREAM: Duration = Duration::from_secs(15 * 60);
 /// A growing stream that hasn't grown for this long is ended (its conversion stalled or died).
@@ -1196,7 +1197,8 @@ async fn serve_app_asset(conn: &mut TcpStream, req: &Request) -> std::io::Result
         } else {
             "Cache-Control: no-cache\r\n".to_string()
         };
-        return respond(conn, 200, &asset.mime_type, &extra, &asset.bytes, head_only).await;
+        let mime = if path == "manifest.webmanifest" { "application/manifest+json" } else { &asset.mime_type };
+        return respond(conn, 200, mime, &extra, &asset.bytes, head_only).await;
     }
     respond(conn, 404, "text/plain", "", b"Not found", false).await
 }
@@ -2892,39 +2894,6 @@ pub struct ServerInfo {
 /// Serializes browser listener and HTTPS forwarding changes.
 static BROWSER_ACCESS_APPLY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct BrowserAdvertisement {
-    daemon: mdns_sd::ServiceDaemon,
-    service: String,
-    host: String,
-}
-
-impl BrowserAdvertisement {
-    fn start(port: u16) -> Option<Self> {
-        use sha2::{Digest, Sha256};
-        let id = format!("{:x}", Sha256::digest(pc_name().as_bytes()));
-        let host = format!("truongflix-{}.local", &id[..6]);
-        let service = mdns_sd::ServiceInfo::new(
-            "_http._tcp.local.", &format!("TruongFlix {}", &id[..6]), &format!("{host}."),
-            "", port, &[("path", "/")][..],
-        ).ok()?.enable_addr_auto();
-        let name = service.get_fullname().to_string();
-        let daemon = mdns_sd::ServiceDaemon::new().ok()?;
-        // Advertise only addresses accepted by the IPv4 listener in ensure_server.
-        if daemon.disable_interface(mdns_sd::IfKind::IPv6).is_err() || daemon.register(service).is_err() {
-            let _ = daemon.shutdown();
-            return None;
-        }
-        Some(Self { daemon, service: name, host })
-    }
-}
-
-impl Drop for BrowserAdvertisement {
-    fn drop(&mut self) {
-        let _ = self.daemon.unregister(&self.service);
-        let _ = self.daemon.shutdown();
-    }
-}
-
 pub(crate) fn public_info(nearby: bool) -> Option<String> {
     let inner = shared().ok()?.inner.lock().ok()?;
     if !inner.web_enabled || (nearby && inner.nearby.is_none()) { return None; }
@@ -2983,7 +2952,10 @@ pub async fn remote_access_set(enabled: bool, code: String, port: u16, name: Opt
         let needs_registration = previous_port != Some(bound) || s.inner.lock().unwrap().advertisement.is_none();
         if needs_registration {
             s.inner.lock().unwrap().advertisement.take();
-            let advertisement = tauri::async_runtime::spawn_blocking(move || BrowserAdvertisement::start(bound)).await.ok().flatten();
+            // Keep the existing desktop hostname so saved browser origins still work.
+            let advertisement = tauri::async_runtime::spawn_blocking(move || {
+                BrowserAdvertisement::start(([0, 0, 0, 0], bound).into(), pc_name())
+            }).await.ok().flatten();
             s.inner.lock().unwrap().advertisement = advertisement;
         }
     } else {
@@ -3758,6 +3730,10 @@ mod tests {
         assert_eq!(app_asset_path("/library").as_deref(), Some("remote.html"));
         assert_eq!(app_asset_path("/assets/remote-abc.js").as_deref(), Some("assets/remote-abc.js"));
         assert_eq!(app_asset_path("/favicon.png").as_deref(), Some("favicon.png"));
+        for path in ["manifest.webmanifest", "offline-worker.js", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable.png"] {
+            assert_eq!(app_asset_path(&format!("/{path}")).as_deref(), Some(path));
+        }
+        assert_eq!(app_asset_path("/offline").as_deref(), Some("remote.html"));
         assert_eq!(app_asset_path("/index.html"), None);
         assert_eq!(app_asset_path("/assets/../index.html"), None);
         assert_eq!(app_asset_path("/assets//x.js"), None);

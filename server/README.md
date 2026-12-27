@@ -63,8 +63,11 @@ For access from your home network, set `TF_HOST` to the server’s private netwo
 - In the desktop or TV app, select the nearby server. If it’s missing, enter its hostname or IP address. Include the port if you changed it. In a browser, open the full address, such as `http://192.168.1.20:8732`.
 - Enter your access code or choose **Sign in with your phone**. On an already signed-in owner profile, open **Link a device**, check that the screen and code match, then approve within two minutes. Profile PINs still apply.
 - Discovery uses UDP port `8733` on the same private IPv4 subnet. Set `TF_DISCOVERY=false` to disable replies. Manual connections still work.
+- With discovery enabled, the server also announces a stable `truongflix-….local` name over mDNS on supported IPv4 LANs. Use the **Local network name** printed at startup, including the port. Loopback-only servers stay private. If multicast is blocked or the server runs inside a container with a separate network, use the host’s LAN address. A DHCP reservation keeps a specific `TF_HOST` address assigned to that computer.
 
 Use HTTP only on a trusted network. Codes, PINs and streams travel in clear text over HTTP. For access away from home, use a private VPN or an HTTPS reverse proxy that preserves the Host header.
+
+For [home screen installation and offline reopening](../README.md#add-truongflix-to-your-phone), use a consistent HTTPS address with a certificate trusted by the phone. A private HTTPS reverse proxy can run entirely on your LAN. Forward the root path, including the manifest, icons, service worker and API. Local HTTP still works in an open browser tab.
 
 ### Docker
 

@@ -1596,7 +1596,7 @@ export async function applyRemoteAccess(requestedPort?: number) {
     code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
     await updateSettings({ remote_code: code });
   }
-  return invoke<{ port: number; addresses: string[]; web_enabled: boolean; encoder?: string | null; login_paused?: boolean }>('remote_access_set', {
+  return invoke<{ port: number; addresses: string[]; local_name?: string | null; web_enabled: boolean; encoder?: string | null; login_paused?: boolean }>('remote_access_set', {
     enabled: settings.remote_access,
     code,
     port: requestedPort ?? (settings.remote_port || 8732),

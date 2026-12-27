@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "TruongFlix",
+  "short_name": "TruongFlix",
+  "description": "Watch movies and shows and listen to music from your TruongFlix server.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#141414",
+  "theme_color": "#141414",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

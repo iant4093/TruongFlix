@@ -18,6 +18,7 @@ import {
   type RemoteSession, type TailscaleStatus,
 } from '../../services/tailscale';
 import { IS_MAC } from '../../lib/platform';
+import { browserAddress, type AddressChoice, type BrowserHost } from '../../lib/browserAddress';
 import { errorMessage } from '../../lib/errors';
 import { Advanced, Block, BTN, BTN_PRIMARY, Group, INPUT, Page, Row, StatusText, Switch, ToggleRow } from './ui';
 
@@ -28,10 +29,10 @@ export default function DevicesPage() {
   const settings = useLibraryStore((s) => s.settings);
   const updateSettings = useLibraryStore((s) => s.updateSettings);
   const toast = useLibraryStore((s) => s.toast);
-  const [info, setInfo] = useState<{ port: number; addresses: string[]; local_name?: string; login_paused?: boolean } | null>(null);
+  const [info, setInfo] = useState<BrowserHost & { login_paused?: boolean } | null>(null);
   const [error, setError] = useState('');
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
-  const [localHttp, setLocalHttp] = useState(false);
+  const [address, setAddress] = useState<AddressChoice>('auto');
   const [name, setName] = useState(settings.server_name || '');
   useEffect(() => setName(settings.server_name || ''), [settings.server_name]);
   const [port, setPort] = useState(String(settings.remote_port || 8732));
@@ -90,10 +91,8 @@ export default function DevicesPage() {
     };
   }, []);
 
-  const localHost = info?.addresses[0] || info?.local_name;
-  const localUrl = info && localHost ? `http://${localHost}:${info.port}` : null;
   const httpsUrl = tailscale?.state === 'Running' && tailscale.serving && tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
-  const url = localHttp ? localUrl : httpsUrl;
+  const { url, local: localHttp, numeric, canSwitch } = browserAddress(info, httpsUrl, address);
 
   return (
     <Page title="Devices">
@@ -129,21 +128,25 @@ export default function DevicesPage() {
                       {url} <Copy className="h-4 w-4 text-nf-muted" />
                     </button>
                   ) : (
-                    <StatusText>{localHttp ? 'Finding this computer’s address…' : 'Set up a secure address with Tailscale below.'}</StatusText>
+                    <StatusText>Finding this computer’s address…</StatusText>
                   )}
                 </div>
                 <div>
                   <div className="text-xs uppercase tracking-widest text-nf-muted">Access code</div>
                   <div className="font-mono text-3xl tracking-[0.3em]">{settings.remote_code || '······'}</div>
                 </div>
-                {localHttp && info?.local_name && info.addresses[0] && (
-                  <p className="selectable text-sm text-nf-secondary">Local network name · http://{info.local_name}:{info.port}</p>
-                )}
-                {url && <p className="text-xs text-nf-muted">Scan the code with your phone’s camera, or type the address into a browser.</p>}
+                {url && <p className="text-xs text-nf-muted">{localHttp
+                  ? 'Scan on the same network.' + (canSwitch && !numeric ? ' If the name won’t open, try the IP address.' : '')
+                  : 'Scan to open in Safari or Chrome, then choose Add to Home Screen or Install.'}</p>}
                 {localHttp && <p className="text-xs text-amber-200">On local HTTP, devices that can observe your network may see the access code and profile PINs.</p>}
-                <button type="button" className={BTN} onClick={() => setLocalHttp(!localHttp)}>
-                  {localHttp ? 'Show secure address' : 'Use HTTP on a trusted network'}
-                </button>
+                {(canSwitch || httpsUrl) && <div className="flex flex-wrap gap-2">
+                  {canSwitch && <button type="button" className={BTN} onClick={() => setAddress(numeric ? 'local' : 'ip')}>
+                    {numeric ? 'Use local name' : 'Use IP address'}
+                  </button>}
+                  {httpsUrl && <button type="button" className={BTN} onClick={() => setAddress(localHttp ? 'auto' : 'local')}>
+                    {localHttp ? 'Show secure address' : 'Use HTTP on a trusted network'}
+                  </button>}
+                </div>}
               </div>
             </Block>
             <Row label="Server name" description="Shown when another device finds this library.">
