@@ -413,6 +413,24 @@ describe('browser queue controls across tabs', () => {
     }
   });
 
+  it('requeues only interrupted downloads for the recovered library', async () => {
+    const { resumeInterrupted } = await import('../src/remote/offline');
+    const store = memoryStore();
+    _resetOffline(store);
+    try {
+      const paused = item({ state: 'paused', error: INTERRUPTED, generation: 'home' });
+      await store.put(paused);
+      await store.put({ ...paused, id: 'manual', error: null });
+      await store.put({ ...paused, id: 'full', error: STORAGE_FULL });
+      await store.put({ ...paused, id: 'other', generation: 'other' });
+      await resumeInterrupted('home');
+      expect((await store.get(paused.id))?.state).toBe('queued');
+      for (const id of ['manual','full','other']) expect((await store.get(id))?.state).toBe('paused');
+    } finally {
+      _resetOffline(null);
+    }
+  });
+
   it('reconnection respects a manual pause in another tab', async () => {
     const { resumeDownload } = await import('../src/remote/offline');
     const store = memoryStore();

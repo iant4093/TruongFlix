@@ -4,7 +4,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { Quality } from '../lib/quality';
-import { api, ApiStatusError } from './api';
+import { api, ApiStatusError, SERVER_RECOVERED } from './api';
 import type { RemoteDownload, RemoteDownloadStatus } from './types';
 import {
   CHUNK_BYTES,
@@ -118,7 +118,10 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
     // A PIN profile whose unlock expired (the PC restarted, or 12 hours passed) waits for the PIN:
     // it used to fail for good, and every queued episode after it too.
     if (e instanceof ApiStatusError && e.status === 403 && e.message === PROFILE_LOCKED) return save({ state: 'paused', error: LOCKED_WAIT });
-    return save({ state: e instanceof ApiStatusError ? 'failed' : 'paused', error: e instanceof ApiStatusError ? e.message : INTERRUPTED });
+    if (e instanceof ApiStatusError && ![502, 503, 504].includes(e.status)) {
+      return save({ state: 'failed', error: e.message });
+    }
+    return save({ state: 'paused', error: INTERRUPTED });
   }
   // `stop` ends the PC's side for good (done, failed); `hold` is for a pause that will be resumed: a
   // conversion is kept for the next try (a plain file costs the PC nothing to start again).
@@ -188,6 +191,7 @@ export async function runDownload(start: OfflineItem, deps: EngineDeps): Promise
           check();
           // The PC ended the conversion (e.g. it went idle while the phone slept): resumable, not failed.
           const gone = e instanceof ApiStatusError && e.status === 404;
+          if (e instanceof ApiStatusError && [502, 503, 504].includes(e.status)) return save({ state: 'paused', error: INTERRUPTED });
           if ((e instanceof ApiStatusError && !gone) || ++misses > RETRIES || gone) {
             if (e instanceof ApiStatusError) stop();
             else await hold();
@@ -472,6 +476,22 @@ async function refreshQueue() {
   }
 }
 
+let retryDownloadsAt = 0;
+
+// Range requests can fail without triggering the library's connection check.
+// Only retry network interruptions, with the stored revision checked again
+// at write time in case another window paused or replaced a copy.
+export async function resumeInterrupted(generation = libraryGeneration) {
+  if (!generation) return;
+  retryDownloadsAt = Date.now() + 60_000;
+  const saved = await getStore().items();
+  for (const item of saved) {
+    if (item.generation === generation && item.state === 'paused' && item.error === INTERRUPTED) {
+      await resumeDownload(item.id, item);
+    }
+  }
+}
+
 /** Loads the list, continues downloads a closed tab interrupted, and sends offline progress. */
 export async function initOffline() {
   if (started) return;
@@ -487,6 +507,10 @@ export async function initOffline() {
     }
     window.setInterval(() => {
       void refreshQueue();
+      if (Date.now() >= retryDownloadsAt && !document.hidden && navigator.onLine &&
+          items.some(i => i.generation === libraryGeneration && i.state === 'paused' && i.error === INTERRUPTED)) {
+        void resumeInterrupted().catch(error => console.warn('[offline]', error));
+      }
       // An external drive can return without the browser ever going offline.
       if (retryProgressAt && Date.now() >= retryProgressAt && !document.hidden && navigator.onLine) {
         void flushProgress();
@@ -499,8 +523,9 @@ export async function initOffline() {
   // the front (a locked phone stops them).
   const carryOn = () => {
     void flushProgress();
-    for (const i of items) if (i.state === 'paused' && i.error === INTERRUPTED) void resumeDownload(i.id, i);
+    void resumeInterrupted().catch(error => console.warn('[offline]', error));
   };
+  window.addEventListener(SERVER_RECOVERED, carryOn);
   window.addEventListener('online', carryOn);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') carryOn();
@@ -666,6 +691,7 @@ export function _resetOffline(s: OfflineStore | null) {
   current = null;
   started = false;
   libraryGeneration = undefined;
+  retryDownloadsAt = 0;
   pendingQueue = [];
   retryProgressAt = 0;
 }

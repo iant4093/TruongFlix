@@ -10,6 +10,7 @@ export class AuthError extends Error {}
 /** Fired on `window` when the media server no longer accepts this browser's sign-in. */
 export const SIGNED_OUT = 'tf-signed-out';
 export const SERVER_UNREACHABLE = 'tf-server-unreachable';
+export const SERVER_RECOVERED = 'tf-server-recovered';
 
 // A failed request is a reason to check the server, never a reason to discard
 // the session or replay a write. Normal cancellations and API errors are local.

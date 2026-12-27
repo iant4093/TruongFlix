@@ -1,7 +1,7 @@
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserAddress } from '../src/lib/browserAddress';
-import { api, login, SERVER_UNREACHABLE } from '../src/remote/api';
+import { api, login, SERVER_RECOVERED, SERVER_UNREACHABLE } from '../src/remote/api';
 import { ServerUnavailable, useServerConnection } from '../src/remote/ServerConnection';
 
 const { items } = vi.hoisted(() => ({ items: vi.fn(() => [] as unknown[]) }));
@@ -70,8 +70,14 @@ describe('the browser reconnect screen', () => {
       await advance(1);
       expect(fetch).toHaveBeenCalledTimes(before + 1);
     }
+    const recovered = vi.fn();
+    window.addEventListener(SERVER_RECOVERED, recovered);
     fetch.mockImplementation(async () => connected());
+    await advance(30000);
+    expect(recovered).toHaveBeenCalledOnce();
     await fire('online');
+    expect(recovered).toHaveBeenCalledOnce();
+    window.removeEventListener(SERVER_RECOVERED, recovered);
     expect(result.current.unavailable).toBe(false);
     fetch.mockClear();
     await advance(90000);

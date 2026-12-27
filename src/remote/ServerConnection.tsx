@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import { Wordmark } from '../components/layout/Navigation';
-import { SERVER_UNREACHABLE } from './api';
+import { SERVER_RECOVERED, SERVER_UNREACHABLE } from './api';
 import { useOfflineItems } from './offline';
 
 /** Internet connectivity says little about reachability on a LAN. Check only
@@ -17,6 +17,7 @@ export function useServerConnection(enabled: boolean) {
     let timer: number | undefined;
     let flight: AbortController | undefined;
     let delay = 2000;
+    let lost = false;
     const check = async () => {
       if (document.hidden || flight) return;
       window.clearTimeout(timer);
@@ -37,8 +38,12 @@ export function useServerConnection(enabled: boolean) {
       flight = undefined;
       setChecking(false);
       setUnavailable(!connected);
-      if (connected) delay = 2000;
-      else {
+      if (connected) {
+        delay = 2000;
+        if (lost) window.dispatchEvent(new Event(SERVER_RECOVERED));
+        lost = false;
+      } else {
+        lost = true;
         timer = window.setTimeout(check, delay);
         delay = Math.min(delay * 2, 30_000);
       }
