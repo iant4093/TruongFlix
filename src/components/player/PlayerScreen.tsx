@@ -585,6 +585,7 @@ function TracksPanel({ tracks, state, movie }: { tracks: PlayerTrack[]; state: B
   const subs = tracks.filter((t) => t.type === 'sub');
   const subsOff = converted ? !movie.sid : !subs.some((t) => t.selected);
   const selectedSub = subs.find((t) => t.selected);
+  const loadId = useLibraryStore((s) => s.playerSession?.loadId);
   const audioOutput = useLibraryStore((s) => s.audioOutput);
   return (
     <div className="max-h-[calc(100dvh-9rem)] w-[min(640px,90vw)] overflow-y-auto rounded-md bg-nf-panel/95 p-5 shadow-2xl backdrop-blur">
@@ -629,7 +630,9 @@ function TracksPanel({ tracks, state, movie }: { tracks: PlayerTrack[]; state: B
         <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
           {!subsOff && <DelayControl label="Subtitle timing" value={converted ? movie.renderedDelay ?? 0 : state.sub_delay} prop="sub-delay"
             onSet={converted ? subDelay => void changeServerStream(movie, { subDelay: Math.max(-10, Math.min(10, subDelay)) }) : undefined} />}
-          {!connected && selectedSub?.external && selectedSub['external-filename'] && <SubtitleSync subtitlePath={selectedSub['external-filename']} />}
+          {!connected && selectedSub?.external && selectedSub['external-filename'] && <SubtitleSync
+            key={JSON.stringify([loadId, selectedSub.id, selectedSub['external-filename']])}
+            trackId={selectedSub.id} subtitlePath={selectedSub['external-filename']} />}
           <DelayControl label={`Audio timing${audioOutput ? ` · ${audioOutput.label}` : ''}`} value={state.audio_delay} prop="audio-delay" onSet={(v) => void setAudioDelay(v)} />
         </div>
       )}
@@ -668,7 +671,7 @@ function AudioOutput() {
 }
 
 /** Lines an external subtitle file up with the dialogue, with undo. */
-function SubtitleSync({ subtitlePath }: { subtitlePath: string }) {
+function SubtitleSync({ subtitlePath, trackId }: { subtitlePath: string; trackId: number }) {
   const session = useLibraryStore((s) => s.playerSession);
   const toast = useLibraryStore((s) => s.toast);
   const [busy, setBusy] = useState<number | null>(null);
@@ -677,40 +680,52 @@ function SubtitleSync({ subtitlePath }: { subtitlePath: string }) {
     void invoke<boolean>('subtitle_sync_backup_exists', { subtitlePath }).then(setCanUndo).catch(() => {});
   }, [subtitlePath]);
 
+  const loadId = session?.loadId;
+  const current = () => {
+    const { playerSession, playerTracks } = useLibraryStore.getState();
+    return !!loadId && playerSession?.loadId === loadId && playerTracks.some(track =>
+      track.type === 'sub' && track.id === trackId && track.selected && track['external-filename'] === subtitlePath);
+  };
+  const reload = (resetDelay: boolean) => invoke<boolean>('player_reload_subtitle', { loadId, trackId, resetDelay });
+
   const run = async () => {
-    if (!session) return;
+    if (!session || session.target.type === 'live' || !current()) return;
     setBusy(0);
-    const off = await listen<{ fraction: number }>('subsync-progress', ({ payload }) => setBusy(payload.fraction));
+    let off: (() => void) | undefined;
     try {
-      if (session.target.type === 'live') return;
-      if (await subtitleUsedByAnotherTitle(subtitlePath, session.target.type, session.target.id)) {
+      off = await listen<{ fraction: number }>('subsync-progress', ({ payload }) => setBusy(payload.fraction));
+      const shared = await subtitleUsedByAnotherTitle(subtitlePath, session.target.type, session.target.id);
+      if (!current()) return;
+      if (shared) {
         toast('This subtitle is shared with another title. Download a separate copy before syncing.', 'info');
         return;
       }
       const res = await invoke<{ applied: boolean; message: string }>('sync_subtitle', { videoPath: session.target.filePath, subtitlePath });
+      if (!current()) return;
       if (res.applied) {
-        await playerSet('sub-delay', '0');
-        await playerCommand('sub-reload');
+        if (!(await reload(true)) || !current()) return;
         setCanUndo(true);
       }
       toast(res.message, res.applied ? 'success' : 'info');
     } catch (e) {
-      toast(`Couldn’t sync subtitles: ${String(e)}`, 'error');
+      if (current()) toast(`Couldn’t sync subtitles: ${String(e)}`, 'error');
     } finally {
-      off();
+      off?.();
       setBusy(null);
     }
   };
 
   const undo = async () => {
     const target = session?.target;
-    if (!target || target.type === 'live') return;
-    if (await subtitleUsedByAnotherTitle(subtitlePath, target.type, target.id).catch(() => true)) {
+    if (!target || target.type === 'live' || !current()) return;
+    const shared = await subtitleUsedByAnotherTitle(subtitlePath, target.type, target.id).catch(() => true);
+    if (!current()) return;
+    if (shared) {
       toast('This subtitle is shared with another title. Download a separate copy to edit its timing.', 'info');
       return;
     }
     if (await invoke<boolean>('undo_subtitle_sync', { subtitlePath }).catch(() => false)) {
-      await playerCommand('sub-reload');
+      if (!current() || !(await reload(false).catch(() => false)) || !current()) return;
       setCanUndo(false);
       toast('Subtitle timing restored', 'info');
     }

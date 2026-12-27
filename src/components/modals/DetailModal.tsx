@@ -553,7 +553,7 @@ function DetailContent({ item, season, onSeasonChange }: ContentProps) {
             id: versionRow?.id ?? item.id,
             filePath: versionRow?.file_path ?? item.filePath,
             tmdbId: item.tmdbId,
-            fallbackQuery: item.rawFilename?.replace(/\.[^.]+$/, '') ?? item.title,
+            fallbackQuery: (versionRow?.raw_filename ?? item.rawFilename)?.replace(/\.[^.]+$/, '') ?? item.title,
           }}
         />
       )}

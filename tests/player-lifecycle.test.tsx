@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as database from '../src/services/db';
 import { invoke } from '@tauri-apps/api/core';
 import { desktopHost } from './desktopHost';
 import PlayerScreen from '../src/components/player/PlayerScreen';
@@ -17,6 +18,7 @@ vi.mock('../src/services/player', () => ({
   listAudioDevices: async () => [],
 }));
 vi.mock('../src/services/frames', () => ({ cancelFrames: vi.fn(), extractFrames: vi.fn(async () => {}), coarseToFine: () => [] }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFullscreen: async () => false }) }));
 vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(async () => null),
@@ -466,4 +468,40 @@ it('allows timing adjustments but never offers local file editing for a server s
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Audio & Subtitles (A)' })); });
   expect(screen.getByText('Subtitle timing')).toBeTruthy();
   expect(screen.queryByRole('button', {name: 'Sync to dialogue'})).toBeNull();
+});
+
+it.each(['same', 'different load', 'different track'])('only reloads a synchronized subtitle for the original selection (%s)', async change => {
+  const pending = Promise.withResolvers<{ applied: boolean; message: string }>();
+  const shared = vi.spyOn(database, 'subtitleUsedByAnotherTitle').mockResolvedValue(false);
+  const native = vi.mocked(invoke);
+  const prior = native.getMockImplementation();
+  native.mockImplementation(async command => {
+    if (command === 'sync_subtitle') return pending.promise;
+    if (command === 'player_reload_subtitle') return true;
+    return false;
+  });
+  const selected = { id: 1, type: 'sub' as const, selected: true, external: true, 'external-filename': '/file.srt' };
+  try {
+    useLibraryStore.setState({
+      playerMini: false, playerTracks: [selected],
+      playerState: { loaded: true, paused: true, time: 20, duration: 100, sub_delay: 2, audio_delay: 0 } as BuiltinPlayerState,
+    });
+    render(<PlayerScreen />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Audio & Subtitles (A)' })); });
+    await act(async () => { fireEvent.click(screen.getByText('Sync to dialogue')); });
+    expect(invoke).toHaveBeenCalledWith('sync_subtitle', { videoPath: '/sample.mp4', subtitlePath: '/file.srt' });
+    act(() => {
+      if (change === 'different load') useLibraryStore.setState({ playerSession: { ...session, loadId: 'new' } });
+      if (change === 'different track') useLibraryStore.setState({ playerTracks: [{ ...selected, id: 2 }] });
+    });
+    await act(async () => { pending.resolve({ applied: true, message: 'Done' }); });
+    const reloads = native.mock.calls.filter(([cmd]) => cmd === 'player_reload_subtitle');
+    expect(reloads).toEqual(change === 'same' ? [['player_reload_subtitle', { loadId: 'one', trackId: 1, resetDelay: true }]] : []);
+    expect(playerSet).not.toHaveBeenCalledWith('sub-delay', '0');
+    expect(playerCommand).not.toHaveBeenCalledWith('sub-reload');
+  } finally {
+    shared.mockRestore();
+    native.mockReset();
+    if (prior) native.mockImplementation(prior);
+  }
 });

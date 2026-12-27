@@ -360,6 +360,7 @@ pub fn run() {
             player::player_open,
             player::player_command,
             player::player_set,
+            player::player_reload_subtitle,
             player::player_close,
             player::player_layout,
             music_catalog::music_catalog,

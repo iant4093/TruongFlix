@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Captions, Check, Download, Ear, Search, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import type { SubtitleRow } from '../../types/media';
 import Dropdown from './Dropdown';
@@ -95,6 +95,14 @@ const Badge = ({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'gr
  * Renders nothing when no OpenSubtitles API key is configured (feature disabled).
  */
 export default function SubtitlesPanel({ target }: { target: SubtitleTarget }) {
+  // Each edition owns its requests. A response for a previous file must
+  // never render a Use button bound to the currently selected file.
+  const identity = [target.type, target.id, target.filePath, target.tmdbId,
+    target.parentTmdbId, target.season, target.episode, target.fallbackQuery];
+  return <FileSubtitles key={JSON.stringify(identity)} target={target} />;
+}
+
+function FileSubtitles({ target }: { target: SubtitleTarget }) {
   const settings = useLibraryStore((s) => s.settings);
   const toast = useLibraryStore((s) => s.toast);
   const enabled = subtitlesEnabled(settings);
@@ -107,11 +115,15 @@ export default function SubtitlesPanel({ target }: { target: SubtitleTarget }) {
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<number | null>(null);
 
+  const latestSearch = useRef(0);
+  const latestRefresh = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++latestRefresh.current;
     const [r, l] = await Promise.all([
       listSubtitles(target.type, target.id),
       listLocalSubtitles(target.filePath).catch(() => [] as LocalSubtitle[]),
     ]);
+    if (latestRefresh.current !== request) return;
     setRows(r);
     setLocal(l);
   }, [target.type, target.id, target.filePath]);
@@ -139,15 +151,18 @@ export default function SubtitlesPanel({ target }: { target: SubtitleTarget }) {
   };
 
   const search = async () => {
+    const request = ++latestSearch.current;
     setSearching(true);
     setError(null);
     try {
-      setResults(await searchSubtitles(settings, target, language));
+      const found = await searchSubtitles(settings, target, language);
+      if (latestSearch.current === request) setResults(found);
     } catch (e) {
+      if (latestSearch.current !== request) return;
       setError(errorMessage(e));
       setResults(null);
     } finally {
-      setSearching(false);
+      if (latestSearch.current === request) setSearching(false);
     }
   };
 
@@ -174,7 +189,14 @@ export default function SubtitlesPanel({ target }: { target: SubtitleTarget }) {
           <Captions className="h-6 w-6" /> Subtitles
         </h3>
         <div className="flex items-center gap-2">
-          <LanguageSelect value={language} onChange={setLanguage} />
+          <LanguageSelect value={language} onChange={(next) => {
+            if (next === language) return;
+            latestSearch.current++;
+            setSearching(false);
+            setResults(null);
+            setError(null);
+            setLanguage(next);
+          }} />
           <button onClick={search} disabled={searching} className="nf-btn-ghost h-10 py-0">
             {searching ? <Spinner className="h-4 w-4" tone="inherit" /> : <Search className="h-4 w-4" />}
             Find Subtitles

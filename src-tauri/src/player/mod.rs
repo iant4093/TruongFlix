@@ -932,6 +932,36 @@ pub async fn player_set(name: String, value: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+fn subtitle_session(session: Option<&Session>, load_id: &str) -> Option<usize> {
+    session.filter(|s| !s.closing && !s.live && !load_id.is_empty() && s.load_id == load_id)
+        .map(|s| s.handle)
+}
+
+/// Synchronization can finish after the player has opened a different file.
+/// Check ownership under the same lock as open and reload only that track.
+#[tauri::command]
+pub async fn player_reload_subtitle(load_id: String, track_id: u32, reset_delay: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lifecycle = LIFECYCLE.lock().unwrap();
+        let Some(handle) = subtitle_session(SESSION.lock().unwrap().as_ref(), &load_id) else {
+            return Ok(false);
+        };
+        let api = mpv::api()?;
+        let h = handle as *mut mpv::Handle;
+        let id = track_id.to_string();
+        if api.get_property(h, "sid").as_deref() != Some(id.as_str()) {
+            return Ok(false);
+        }
+        api.command(h, &["sub-reload", &id])?;
+        if reset_delay {
+            api.set_property(h, "sub-delay", "0")?;
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Stops playback and tears the core down (the event loop emits `player-closed` when done).
 #[tauri::command]
 pub async fn player_close(app: AppHandle) -> Result<(), String> {
@@ -970,6 +1000,17 @@ pub async fn player_close(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synced_subtitles_belong_to_one_open_video_load() {
+        let mut session = Session { handle: 3, closing: false, pending_subtitle: None,
+            load_id: "a".into(), expected_path: "film.mp4".into(), live: false };
+        assert_eq!(subtitle_session(Some(&session), "a"), Some(3));
+        assert_eq!(subtitle_session(Some(&session), "b"), None);
+        session.closing = true;
+        assert_eq!(subtitle_session(Some(&session), "a"), None);
+        assert_eq!(subtitle_session(None, "a"), None);
+    }
 
     #[test]
     fn only_a_failed_selected_server_track_requests_compatibility() {
