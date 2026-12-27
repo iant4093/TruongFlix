@@ -637,6 +637,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
     source.exec('PRAGMA application_id=0x54524658; PRAGMA user_version=9');
     assert.match(run().stderr, /desktop backup/);
     source.exec('PRAGMA user_version=2');
+    source.exec("ALTER TABLE watch_log ADD COLUMN excluded_seconds REAL DEFAULT 0; UPDATE watch_log SET excluded_seconds=35 WHERE hidden=0");
     source.prepare('INSERT INTO movies VALUES(94, ?, 6, 501)').run('D:\\Films\\Long cut.mp4');
     source.prepare('UPDATE user_collections SET data=? WHERE id=11').run(JSON.stringify({
       name: 'Sunday', description: '', members: ['movie:501', 'movie-90', 'tv:801', 'movie-92'], cover: 'movie:501',
@@ -682,6 +683,7 @@ test('A desktop export imports once, retaining profile boundaries, history, coll
   assert.equal((await family.get('title', { item: movie.key })).play.resume, 80);
   assert.equal((await me.get('title', { item: series.key })).episodes[0].watched, true);
   assert.equal((await me.get('activity')).count, 1);
+  assert.equal((await me.get('activity')).total, 10);
   assert.equal((await me.get('sync')).choices.speed, 1.25);
   assert.equal((await me.get('sync')).queue.length, 2);
   const { groups } = await me.get('shelves/collections');
@@ -1682,6 +1684,12 @@ test(
     assert.equal(wrapped.stats.topGenres[0].name, 'Action & Adventure');
     await owner.post('activity/hide', { id: target.id, type: 'movie', day: log.rows[0].day });
     assert.equal((await owner.get('activity')).count, 0);
+    for (const totalWatched of [6, 8]) {
+      await owner.post('progress', { ...update, totalWatched });
+      assert.equal((await owner.get('activity')).total, 2);
+      assert.equal((await owner.get('wrapped')).stats.seconds, 2);
+      await owner.post('activity/hide', { id: target.id, type: 'movie', day: log.rows[0].day });
+    }
 
     const hits = await owner.post('play/subtitles', { token, language: 'es' });
     assert.equal(hits.results[0].fileId, 45);

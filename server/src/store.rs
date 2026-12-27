@@ -22,15 +22,34 @@ impl Store {
           CREATE TABLE IF NOT EXISTS preferences(profile INTEGER PRIMARY KEY,value TEXT);
           CREATE TABLE IF NOT EXISTS media_info(id INTEGER PRIMARY KEY, fingerprint TEXT, value TEXT);
           CREATE TABLE IF NOT EXISTS state(area TEXT, owner INTEGER, key TEXT, value TEXT, PRIMARY KEY(area,owner,key));
-          CREATE TABLE IF NOT EXISTS history(profile INTEGER,id INTEGER,day TEXT,seconds REAL,metadata TEXT,hidden INTEGER DEFAULT 0,PRIMARY KEY(profile,id,day));
+          CREATE TABLE IF NOT EXISTS history(profile INTEGER,id INTEGER,day TEXT,seconds REAL,metadata TEXT,hidden INTEGER DEFAULT 0,excluded_seconds REAL NOT NULL DEFAULT 0,PRIMARY KEY(profile,id,day));
           CREATE INDEX IF NOT EXISTS history_date ON history(profile,day);
         ")?;
         let mut store = Self {
             conn: Mutex::new(conn),
             generation: String::new(),
         };
+        // Hidden time still counts toward the daily limit. A later viewing
+        // should only contribute the seconds watched after the last hide.
+        store.transaction(|db| {
+            if !Self::has_excluded_seconds(db, "history")? {
+                db.execute_batch(
+                    "ALTER TABLE history ADD COLUMN excluded_seconds REAL NOT NULL DEFAULT 0;
+                    UPDATE history SET excluded_seconds=seconds WHERE hidden=1;",
+                )?;
+            }
+            Ok(())
+        })?;
         store.generation = store.identifier("generation", 40)?;
         Ok(store)
+    }
+
+    pub(crate) fn has_excluded_seconds(db: &Connection, table: &str) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='excluded_seconds')",
+            [table],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn identifier(&self, area: &str, len: usize) -> Result<String> {

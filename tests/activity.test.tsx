@@ -105,6 +105,10 @@ it('hides today without changing daily limits, past progress or another profile'
   const rows = host.db.raw.prepare('SELECT seconds,hidden,excluded_seconds FROM watch_log ORDER BY profile_id').all();
   expect(rows).toEqual([{ seconds: 200, hidden: 1, excluded_seconds: 200 }, { seconds: 200, hidden: 0, excluded_seconds: 0 }]);
   expect(host.db.raw.prepare('SELECT progress_seconds FROM profile_state WHERE profile_id=2 AND media_id=1').get()?.progress_seconds).toBe(80);
+  await viewer.post('/progress', { type: 'movie', id: 1, seconds: 10, meta: { title: 'Moon' } });
+  expect((await viewer.history.read('', 0, 100, new AbortController().signal)).total).toBe(10);
+  expect((await viewer.wrapped(now.getFullYear())).stats.seconds).toBe(10);
+  expect(host.db.raw.prepare('SELECT seconds FROM watch_log WHERE profile_id=2').get()?.seconds).toBe(210);
 });
 
 it('fades for the final ten seconds across a title change, pauses and restores the device volume', () => {

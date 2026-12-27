@@ -81,7 +81,12 @@ pub(super) fn transfer(
         |r| r.get::<_, bool>(0),
     )?;
     let visibility = if hidden { "hidden" } else { "0 AS hidden" };
-    let sql=format!("SELECT media_type,media_id,day,seconds,title,series_id,series_title,genres,season_number,episode_number,poster,{visibility}
+    let offset = if Store::has_excluded_seconds(&src.db, "watch_log")? {
+        "excluded_seconds"
+    } else {
+        "0 AS excluded_seconds"
+    };
+    let sql=format!("SELECT media_type,media_id,day,seconds,title,series_id,series_title,genres,season_number,episode_number,poster,{visibility},{offset}
         FROM watch_log WHERE profile_id=? ORDER BY day DESC,rowid DESC LIMIT 50000");
     for row in rows(&src.db, &sql, [old])?.iter().rev() {
         let kind = text(&row["media_type"]);
@@ -102,7 +107,7 @@ pub(super) fn transfer(
             meta["genres"] = json!(genres);
         }
         db.prepare_cached(
-            "INSERT INTO history(profile,id,day,seconds,metadata,hidden) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO history(profile,id,day,seconds,metadata,hidden,excluded_seconds) VALUES(?,?,?,?,?,?,?)",
         )?
         .execute(params![
             pid,
@@ -110,7 +115,10 @@ pub(super) fn transfer(
             text(&row["day"]),
             num(&row["seconds"]),
             meta.to_string(),
-            row["hidden"] == 1
+            row["hidden"] == 1,
+            if row["hidden"] == 1 { num(&row["seconds"]) } else {
+                num(&row["excluded_seconds"]).max(0.).min(num(&row["seconds"]))
+            }
         ])?;
         report.history += 1;
     }

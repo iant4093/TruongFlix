@@ -201,8 +201,16 @@ fn copy_tables(input: &Connection, target: &Store) -> Result<()> {
                 .column_names()
                 .collect::<Vec<_>>()
                 .join(",");
+            let source = if table == "history" && !Store::has_excluded_seconds(input, table)? {
+                columns.replace(
+                    "excluded_seconds",
+                    "CASE WHEN hidden=1 THEN seconds ELSE 0 END",
+                )
+            } else {
+                columns.clone()
+            };
             let mut select = input.prepare(&format!(
-                "SELECT rowid,{columns} FROM {table} ORDER BY rowid"
+                "SELECT rowid,{source} FROM {table} ORDER BY rowid"
             ))?;
             out.execute(&format!("DELETE FROM {table}"), [])?;
             let n = select.column_count();
@@ -392,6 +400,30 @@ pub(crate) fn scheduled(host: &Host) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_hidden_time_stays_excluded_on_restore_and_in_place_upgrade() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("legacy.sqlite");
+        let old = Store::open(&path)?;
+        old.conn().execute_batch(
+            "
+            ALTER TABLE history DROP COLUMN excluded_seconds;
+            INSERT INTO history VALUES(1,1,'2026-12-01',1800,'{}',1),(1,2,'2026-12-01',70,'{}',0);",
+        )?;
+        let restored = Store::open(&root.path().join("restored.sqlite"))?;
+        copy_tables(&old.conn(), &restored)?;
+        drop(old);
+        for store in [restored, Store::open(&path)?] {
+            let times: (f64, f64) = store.conn().query_row(
+                "SELECT SUM(seconds), SUM(seconds - excluded_seconds) FROM history",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(times, (1870., 70.));
+        }
+        Ok(())
+    }
+
     #[test]
     fn scheduled_snapshot_retries_offline_drive_and_restores_durable_state_only() -> Result<()> {
         let root = tempfile::tempdir()?;

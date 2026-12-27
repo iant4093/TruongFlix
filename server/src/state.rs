@@ -472,7 +472,7 @@ fn history(c: &Context) -> Result<Vec<Value>> {
     let library = c.library()?;
     let restricted = !c.p["folders"].is_null() || c.p["maturity"] != "all";
     let db = c.h.db.conn();
-    let mut stmt=db.prepare_cached("SELECT id,day,seconds,metadata FROM history WHERE profile=? AND hidden=0 ORDER BY day DESC,rowid DESC")?;
+    let mut stmt=db.prepare_cached("SELECT id,day,seconds-excluded_seconds,metadata FROM history WHERE profile=? AND hidden=0 ORDER BY day DESC,rowid DESC")?;
     let mut rows = stmt.query([c.profile()])?;
     let mut output = vec![];
     while let Some(row) = rows.next()? {
@@ -511,7 +511,7 @@ pub fn route(c: &Context) -> Result {
                     && b["day"].as_str().is_some_and(|s| DAY.is_match(s))
                     && one_of(&b["type"], &["episode", "movie"]),
             )?;
-            c.h.db.conn().execute("UPDATE history SET hidden=1 WHERE profile=? AND id=? AND day=? AND json_extract(metadata,'$.media_type')=?",params![c.profile(),id(&b["id"]),b["day"].as_str(),b["type"].as_str()])?;
+            c.h.db.conn().execute("UPDATE history SET hidden=1,excluded_seconds=seconds WHERE profile=? AND id=? AND day=? AND json_extract(metadata,'$.media_type')=?",params![c.profile(),id(&b["id"]),b["day"].as_str(),b["type"].as_str()])?;
             Ok(json!({"ok":true}))
         }
         "/activity" => Ok(history_page(

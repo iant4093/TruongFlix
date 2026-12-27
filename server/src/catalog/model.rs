@@ -79,7 +79,7 @@ impl Profile {
         let mut positions = HashMap::<String, usize>::new();
         let history = {
             let db = c.h.db.conn();
-            let mut query = db.prepare_cached("SELECT id,seconds,day FROM history WHERE profile=? AND hidden=0 ORDER BY day DESC LIMIT 4000")?;
+            let mut query = db.prepare_cached("SELECT id,seconds-excluded_seconds,day FROM history WHERE profile=? AND hidden=0 ORDER BY day DESC LIMIT 4000")?;
             let result = query
                 .query_map([c.profile()], |r| {
                     Ok((
