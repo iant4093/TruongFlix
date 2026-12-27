@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Search, X } from 'lucide-react';
 import MediaNavigation, { isHome, type NavigationTarget } from './MediaNavigation';
@@ -66,11 +66,25 @@ export default function Navigation({ search, setSearch, returnHome, status, chil
     if (search && !searchOpen) setSearchOpen(true);
   }, [search, searchOpen]);
 
-  const closeSearch = () => {
+  const closeSearch = useCallback(() => {
     setSearch('');
     setSearchOpen(false);
     searchButtonRef.current?.focus();
-  };
+  }, [setSearch]);
+
+  // Remote and controller Back also arrives as Escape after focus has
+  // moved to a result. Handle it before the window's profile-level Back.
+  useEffect(() => {
+    if (!searchOpen) return;
+    const back = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || history.state?.tf ||
+          document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]:not([hidden]), [data-tv-keyboard], [data-tv-test], [data-tv-player]')) return;
+      event.preventDefault();
+      closeSearch();
+    };
+    document.addEventListener('keydown', back);
+    return () => document.removeEventListener('keydown', back);
+  }, [searchOpen, closeSearch]);
 
   return (
     <header
@@ -152,6 +166,7 @@ export default function Navigation({ search, setSearch, returnHome, status, chil
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') {
+                      e.preventDefault();
                       e.stopPropagation();
                       closeSearch();
                     }

@@ -446,6 +446,12 @@ test(
     await pad(0, 1);
     await focused(vega, 'Search titles and library');
     assert.equal(await search.inputValue(), 'arr');
+    await pad(13);
+    await vega.waitForFunction(() => document.activeElement?.dataset.itemKey);
+    await pad(1);
+    await search.waitFor({ state: 'hidden' });
+    await focused(vega, 'Search');
+    assert.equal(await vega.locator('[data-tv-entry]').count(), 0);
     await btn(p, 'Back').click();
     await btn(p, 'Done').click();
     await btn(p, 'Family Watching now').click();

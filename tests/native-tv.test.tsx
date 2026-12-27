@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Navigation from '../src/components/layout/Navigation';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import TvDigits from '../src/remote/TvDigits';
@@ -33,6 +34,26 @@ it('keeps numeric shortcuts and Backspace in the keypad and restores focus after
   first.blur();
   rerender(<Digits busy={false} />);
   expect(document.activeElement).toBe(first);
+});
+
+it.each([false, true])('closes search from a result without leaving the profile (controller=%s)', controller => {
+  const leave = vi.fn();
+  function Home() {
+    const [query, setQuery] = useState('arr');
+    useTvHomeBack(true, leave);
+    return <>
+      <Navigation view="home" kind="movie" setView={vi.fn()} setKind={vi.fn()} unrestricted
+        returnHome={vi.fn()} search={query} setSearch={setQuery}>{null}</Navigation>
+      {query && <button data-nav-tile="">Arrival</button>}
+    </>;
+  }
+  dispose = installArrowNavigation();
+  render(<Home />);
+  screen.getByText('Arrival').focus();
+  fireEvent(window, new CustomEvent('tf-tv-input', { cancelable: true, detail: { action: 'back', controller } }));
+  expect(leave).not.toHaveBeenCalled();
+  expect(screen.queryByText('Arrival')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Search' }));
 });
 
 it('passes a controller click once, pops one screen, and hands Back to the native host at sign-in', () => {
