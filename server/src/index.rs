@@ -36,6 +36,7 @@ pub(crate) fn portable_path(path: &str) -> String {
 pub use identity::windows_file_identity;
 mod nfo;
 mod parser;
+pub use parser::season as folder_season;
 mod probe;
 pub use probe::probe;
 
@@ -457,8 +458,7 @@ impl Snapshot {
                         }
                     }
                 } else {
-                    let season = re!(r"(?i)^(?:season[ ._-]*\d+|s\d+|specials)$").is_match(&name);
-                    self.walk(h, &path, season.then_some(&series))?;
+                    self.walk(h, &path, folder_season(&name).map(|_| &series))?;
                 }
                 continue;
             }

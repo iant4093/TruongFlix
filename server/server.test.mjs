@@ -3002,6 +3002,23 @@ test('Trailer grants relay only the selected catalog video, honor ranges and exp
   assert.equal(calls.length, 2);
 });
 
+test('Short and localized season folders inherit the show metadata and artwork', async t => {
+  const server = await libraryServer(t, async media => {
+    const show = join(media, 'North');
+    for (const [i, season] of ['S01', 'Season.02', 'Saison 3', 'Temporada 4', 'Staffel_05'].entries()) {
+      await mkdir(join(show, season), {recursive:true});
+      await writeFile(join(show, season, 'S0' + (i+1) + 'E01.mkv'), 'episode ' + i);
+    }
+    await writeFile(join(show, 'tvshow.nfo'), '<tvshow><title>North Star</title><tmdbid>42</tmdbid></tvshow>');
+    await writeFile(join(show, 'poster.png'), 'local art');
+  });
+  const owner = (await server.login()).as(1);
+  const {all} = await owner.get('library');
+  assert.deepEqual(all.map(i => i.title), ['North Star']);
+  assert.equal(all[0].seasonCount, 5);
+  assert.equal(await (await server.resource(all[0].poster)).text(), 'local art');
+});
+
 test('Season folders, episode filenames, specials and combined releases are grouped as on desktop', async (t) => {
   const server = await libraryServer(t, async (media) => {
     for (const rel of [

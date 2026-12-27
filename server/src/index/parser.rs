@@ -48,7 +48,7 @@ fn name(raw: &str) -> (String, Option<i64>) {
     }
     (title, None)
 }
-fn season(name: &str) -> Option<i64> {
+pub fn season(name: &str) -> Option<i64> {
     if re!(r"(?i)^specials?$").is_match(name.trim()) {
         return Some(0);
     }

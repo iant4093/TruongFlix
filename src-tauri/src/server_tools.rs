@@ -32,7 +32,7 @@ use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle};
+use tauri::AppHandle;
 
 fn regular(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
@@ -53,7 +53,8 @@ pub fn optimized_dir(app: &AppHandle, source: &Path, height: u32) -> Result<Path
     {
         return Err("Video unavailable".into());
     }
-    Ok(crate::storage::paths(app).optimized
+    Ok(crate::storage::paths(app)
+        .optimized
         .join(format!("{}-{height}", identifier(source))))
 }
 #[derive(serde::Serialize)]
@@ -187,12 +188,8 @@ fn thumbnail(file: &Path, width: u32) -> Option<String> {
 }
 fn read_metadata(source: &Path, series: bool) -> Result<serde_json::Value, String> {
     let parent = source.parent().ok_or("Missing folder")?;
-    let folder = parent
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase();
-    let base = if series && (folder.starts_with("season ") || folder == "specials") {
+    let folder = parent.file_name().unwrap_or_default().to_string_lossy();
+    let base = if series && truongflix_server::index::folder_season(&folder).is_some() {
         parent.parent().unwrap_or(parent)
     } else {
         parent
@@ -270,13 +267,35 @@ mod tests {
     #[test]
     fn series_import_uses_show_metadata_not_an_episode_plot() {
         let dir = tempfile::tempdir().unwrap();
-        let season = dir.path().join("Season 01");
-        fs::create_dir(&season).unwrap();
         fs::write(dir.path().join("tvshow.nfo"), "show").unwrap();
-        fs::write(season.join("S01E01.nfo"), "episode").unwrap();
+        image::RgbImage::new(4, 6)
+            .save(dir.path().join("poster.png"))
+            .unwrap();
+        for name in [
+            "Season 01",
+            "S01",
+            "Season.01",
+            "Saison 1",
+            "Staffel_01",
+            "Temporada-1",
+            "Specials",
+        ] {
+            let season = dir.path().join(name);
+            fs::create_dir(&season).unwrap();
+            fs::write(season.join("S01E01.nfo"), "episode").unwrap();
+            let metadata = read_metadata(&season.join("S01E01.mp4"), true).unwrap();
+            assert_eq!(metadata["nfo"], "show", "{name}");
+            assert!(metadata["poster"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,"));
+        }
+        let titled = dir.path().join("Season of the Witch");
+        fs::create_dir(&titled).unwrap();
+        fs::write(titled.join("tvshow.nfo"), "other show").unwrap();
         assert_eq!(
-            read_metadata(&season.join("S01E01.mp4"), true).unwrap()["nfo"],
-            "show"
+            read_metadata(&titled.join("S01E01.mp4"), true).unwrap()["nfo"],
+            "other show"
         );
     }
 
