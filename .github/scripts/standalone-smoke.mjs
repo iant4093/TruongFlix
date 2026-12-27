@@ -421,6 +421,20 @@ async function windowsService() {
     await exercise(port, 45);
     assert.ok(!(await readdir(program)).some(file => file.startsWith('Previous runtime ')));
     await writeFile(join(program, 'runtime', 'personal.txt'), 'keep me');
+    // A partially removed installation still owns its runtime directory.
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Stop-Service TruongFlixServer -ErrorAction Stop'], { timeout: 90000, stdio: 'inherit' });
+    await rm(join(program, 'runtime', 'truongflix-server.exe'), { maxRetries: 10, retryDelay: 300, recursive: true });
+    invoke('Remove');
+    await assert.rejects(stat(join(program, 'runtime')), { code: 'ENOENT' });
+    const previous = (await readdir(program)).find(file => file.startsWith('Previous runtime '));
+    assert.equal(await readFile(join(program, previous, 'personal.txt'), 'utf8'), 'keep me');
+    // Older removers left the receipt and runtime behind after deleting the service.
+    await rename(join(program, previous), join(program, 'runtime'));
+    invoke('Remove');
+    await assert.rejects(stat(join(program, 'runtime')), { code: 'ENOENT' });
+    invoke('Install');
+    await exercise(port, 45);
   } finally {
     invoke('Remove');
   }

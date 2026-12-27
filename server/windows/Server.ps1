@@ -230,7 +230,12 @@ if ($Action -eq 'Remove') {
     if ($installed) {
         Stop-ServerService
         Invoke-ServiceManager "delete $name"
-        if (Test-Path -LiteralPath $exe) { Retire-Runtime $runtime }
+    }
+    # A stopped service can have a missing EXE. Also recover runtimes left by
+    # older removals, but never claim an unrelated directory based on its name.
+    if ((Test-Path -LiteralPath $runtime -PathType Container) -and
+        ($installed -or (Test-Path -LiteralPath (Join-Path $runtime $receipt) -PathType Leaf))) {
+        Retire-Runtime $runtime
     }
     Write-Host "Service removed. Media and server data have been kept. Settings: $settings"
     return
