@@ -354,6 +354,7 @@ const ADDED_COLUMNS: Record<string, [string, string][]> = {
   ],
 };
 
+ADDED_COLUMNS.subtitles = [['download_hash', 'TEXT']];
 ADDED_COLUMNS.torrents = [
   ['requested_by', 'INTEGER'],
   ['display_title', 'TEXT'],
@@ -1560,8 +1561,8 @@ export async function copyVideoAnalysis(from: { type: PlayableType; id: number }
   const columns = 'file_size, media_info, segments, probed_mtime, probe_error';
   await exec(`UPDATE ${target} SET (${columns}) = (SELECT ${columns} FROM ${source} WHERE id = $1)
     WHERE id = $2 AND EXISTS (SELECT 1 FROM ${source} WHERE id = $1)`, [from.id, to.id]);
-  await exec(`INSERT INTO subtitles (media_type, media_id, language, file_path, source, release_name, hash_match, opensubtitles_file_id, selected, created_at)
-    SELECT $3, $4, language, file_path, source, release_name, hash_match, opensubtitles_file_id, selected, created_at
+  await exec(`INSERT INTO subtitles (media_type, media_id, language, file_path, source, release_name, hash_match, opensubtitles_file_id, download_hash, selected, created_at)
+    SELECT $3, $4, language, file_path, source, release_name, hash_match, opensubtitles_file_id, download_hash, selected, created_at
     FROM subtitles WHERE media_type = $1 AND media_id = $2
     ON CONFLICT(media_type, media_id, file_path) DO UPDATE SET selected = MAX(subtitles.selected, excluded.selected)`, [from.type, from.id, to.type, to.id]);
 }
@@ -1977,17 +1978,18 @@ export interface NewSubtitle {
   release_name: string | null;
   hash_match: boolean;
   opensubtitles_file_id: number | null;
+  download_hash?: string | null;
 }
 
 /** Records a subtitle file for a movie/episode and returns its row id. */
 export async function addSubtitle(type: PlayableType, id: number, sub: NewSubtitle): Promise<number> {
   await exec(
-    `INSERT INTO subtitles (media_type, media_id, language, file_path, source, release_name, hash_match, opensubtitles_file_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    `INSERT INTO subtitles (media_type, media_id, language, file_path, source, release_name, hash_match, opensubtitles_file_id, download_hash)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
      ON CONFLICT(media_type, media_id, file_path) DO UPDATE SET
        language = excluded.language, source = excluded.source, release_name = excluded.release_name,
-       hash_match = excluded.hash_match, opensubtitles_file_id = excluded.opensubtitles_file_id`,
-    [type, id, sub.language, sub.file_path, sub.source, sub.release_name, sub.hash_match ? 1 : 0, sub.opensubtitles_file_id],
+       hash_match = excluded.hash_match, opensubtitles_file_id = excluded.opensubtitles_file_id, download_hash = excluded.download_hash`,
+    [type, id, sub.language, sub.file_path, sub.source, sub.release_name, sub.hash_match ? 1 : 0, sub.opensubtitles_file_id, sub.download_hash ?? null],
   );
   const rows = await select<{ id: number }[]>(
     'SELECT id FROM subtitles WHERE media_type = $1 AND media_id = $2 AND file_path = $3',
@@ -2144,9 +2146,23 @@ export async function restoreSnapshot(snap: TrashSnapshot, preserveCurrent = fal
       if (rows[0]) episodeIds.set(e.id, rows[0].id);
     }
   }
-  for (const s of snap.subtitles) {
-    const newId = (s.media_type === 'movie' ? movieIds : episodeIds).get(s.media_id);
-    if (newId != null) await insertRow('subtitles', { ...s, media_id: newId });
+  // The video coming back proves nothing about a sidecar at its old path.
+  // Never restore deletion rights to legacy downloads without a receipt.
+  const restoredId = (s: SubtitleRow) => (s.media_type === 'movie' ? movieIds : episodeIds).get(s.media_id);
+  const subs = snap.subtitles.filter(s => restoredId(s) != null);
+  const originals = new Map<string, string>();
+  for (const batch of chunks(subs.filter(s => s.source === 'opensubtitles' && s.download_hash), 8)) {
+    const paths = batch.map(s => s.file_path);
+    const hashes = await invoke<(string | null)[]>('subtitle_download_hashes', { paths }).catch(() => null);
+    hashes?.forEach((hash, index) => { if (hash) originals.set(paths[index], hash); });
+  }
+  for (const sub of subs) {
+    let row = sub;
+    if (sub.source === 'opensubtitles') {
+      if (sub.download_hash && originals.get(sub.file_path) !== sub.download_hash) continue;
+      if (!sub.download_hash) row = { ...sub, source: 'local', opensubtitles_file_id: null, hash_match: 0 };
+    }
+    await insertRow('subtitles', { ...row, media_id: restoredId(row) });
   }
   // Every profile's progress / My List for the restored rows (row ids change on restore).
   const newSeriesId = snap.series ? await findSeriesIdByTmdb(snap.series.tmdb_id) : null;

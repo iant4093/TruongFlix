@@ -71,6 +71,8 @@ function fakeRust() {
           const file = disk.videos.get(path);
           return file ? [file.file_size, file.mtime] : null;
         });
+      case 'subtitle_download_hashes':
+        return paths.map(path => disk.fingerprints.get(path) ?? null);
       case 'scan_file_identities':
         return paths.map((path) => {
           const track = disk.songs.get(path);
@@ -417,6 +419,34 @@ describe('movies and TV', () => {
     expect((await rows()).movies).toHaveLength(26);
     return { scanner, rows, conn_ };
   }
+
+  it('restores deletion rights only for the original subtitle download', async () => {
+    const { scanner, conn_ } = await setup();
+    const db = await import('../src/services/db');
+    const { removeSubtitle } = await import('../src/services/subtitles');
+    for (const name of ['untouched', 'changed', 'missing', 'legacy']) {
+      await db.addSubtitle('movie', 1, {
+        file_path: name + '.srt', language: 'en', source: 'opensubtitles',
+        release_name: name, hash_match: true, opensubtitles_file_id: 3,
+        download_hash: name === 'legacy' ? null : 'original',
+      });
+    }
+    disk.videos.delete(moviePath);
+    await scanner.runScan({ quiet: true });
+    disk.fingerprints.set('untouched.srt', 'original');
+    disk.fingerprints.set('changed.srt', 'my own file');
+    disk.videos.set(moviePath, video(moviePath));
+    await scanner.runScan({ quiet: true });
+    const [{ id }] = await conn_.select<{id:number}[]>('SELECT id FROM movies WHERE file_path=$1', [moviePath]);
+    const subtitles = await db.listSubtitles('movie', id);
+    expect(subtitles.map(s => [s.file_path, s.source]).sort()).toEqual([
+      ['legacy.srt', 'local'], ['untouched.srt', 'opensubtitles'],
+    ]);
+    vi.mocked(invoke).mockClear();
+    for (const sub of subtitles) await removeSubtitle(sub);
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'delete_subtitle_file'))
+      .toEqual([['delete_subtitle_file', { path: 'untouched.srt', downloadHash: 'original' }]]);
+  });
 
   it('hides restored partial titles and recovers their progress on the first complete scan', async () => {
     const { scanner, conn_ } = await setup();

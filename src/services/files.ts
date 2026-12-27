@@ -263,7 +263,8 @@ export async function restoreTrash(row: TrashRow) {
     const video = snapshot as TrashSnapshot;
     const movies = video.movies.filter((m) => cameBack(m.file_path));
     const episodes = video.episodes.filter((e) => cameBack(e.file_path));
-    if (movies.length || episodes.length) await db.restoreSnapshot({ ...video, movies, episodes, series: episodes.length ? video.series : null }, true);
+    const subtitles = video.subtitles.filter(s => !items.some(item => underRoot(s.file_path, item.from)) || cameBack(s.file_path));
+    if (movies.length || episodes.length) await db.restoreSnapshot({ ...video, movies, episodes, subtitles, series: episodes.length ? video.series : null }, true);
   }
   if (res.conflicts.length) {
     store.toast(`Some files couldn’t be restored because something already exists there: ${res.conflicts.join(', ')}`, 'error');

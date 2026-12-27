@@ -65,7 +65,7 @@ export async function searchSubtitles(settings: Settings, target: SubtitleTarget
 /** Save the track without changing the desktop selection when requested by a remote viewer. */
 export async function downloadSubtitle(settings: Settings, target: SubtitleTarget, result: SubtitleResult, select = true) {
   const { apiKey, username, password } = credentials(settings);
-  const res = await invoke<{ path: string; remaining: number | null; message: string | null }>('opensubtitles_download', {
+  const res = await invoke<{ path: string; download_hash: string; remaining: number | null; message: string | null }>('opensubtitles_download', {
     apiKey,
     username,
     password,
@@ -80,6 +80,7 @@ export async function downloadSubtitle(settings: Settings, target: SubtitleTarge
     release_name: result.release,
     hash_match: result.hashMatch,
     opensubtitles_file_id: result.fileId,
+    download_hash: res.download_hash,
   });
   if (select) await db.selectSubtitle(target.type, target.id, rowId);
   return { ...res, rowId };
@@ -111,7 +112,7 @@ export async function selectLocalSubtitle(target: SubtitleTarget, local: LocalSu
 /** Forgets a subtitle; files TruongFlix downloaded are deleted, the user's own files are kept. */
 export async function removeSubtitle(row: SubtitleRow) {
   if (row.source === 'opensubtitles' && !(await db.subtitleUsedByAnotherTitle(row.file_path, row.media_type, row.media_id))) {
-    await invoke('delete_subtitle_file', { path: row.file_path });
+    await invoke('delete_subtitle_file', { path: row.file_path, downloadHash: row.download_hash ?? null });
   }
   await db.deleteSubtitle(row.id);
 }

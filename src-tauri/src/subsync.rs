@@ -381,8 +381,28 @@ fn checked_backup(sub: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((saved, current))
 }
 
-pub(super) fn delete_download(sub: &Path) -> std::io::Result<()> {
+// Compare the bytes we downloaded, even if our own timing adjustment
+// subsequently changed the file. Never follow a replacement symlink.
+pub(super) fn download_hash(sub: &Path) -> Option<String> {
+    let read = |path: &Path| {
+        let info = path.symlink_metadata().ok()?;
+        if !info.is_file() || info.len() > 32 * 1024 * 1024 { return None; }
+        std::fs::read(path).ok()
+    };
+    let current = read(sub)?;
+    let backup = read(&backup_path(sub));
+    let original = backup.as_deref().filter(|bytes| bytes.starts_with(BACKUP_HEADER))
+        .and_then(|bytes| verified_original(sub, bytes, &current)).unwrap_or(&current);
+    Some(format!("{:x}", Sha256::digest(original)))
+}
+
+pub(super) fn delete_download(sub: &Path, expected: Option<&str>) -> std::io::Result<()> {
     let _write = CAPTION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(expected) = expected {
+        if download_hash(sub).as_deref() != Some(expected) {
+            return Ok(()); // Forget the registration only. The file changed or cannot be verified.
+        }
+    }
     let ours = checked_backup(sub).is_some_and(|(saved, _)| saved.starts_with(BACKUP_HEADER));
     std::fs::remove_file(sub)?;
     if ours { let _ = std::fs::remove_file(backup_path(sub)); }
@@ -619,9 +639,13 @@ mod tests {
         assert!(undo_sync_blocking(name()).unwrap());
         assert_eq!(std::fs::read(&sub).unwrap(), bytes);
         sync(&bytes);
-        delete_download(&sub).unwrap();
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        assert_eq!(download_hash(&sub), Some(hash.clone()));
+        delete_download(&sub, Some(&hash)).unwrap();
         assert!(!backup_path(&sub).exists());
         std::fs::write(&sub, b"replacement download").unwrap();
+        delete_download(&sub, Some(&hash)).unwrap();
+        assert_eq!(std::fs::read(&sub).unwrap(), b"replacement download");
         std::fs::write(backup_path(&sub), &bytes).unwrap();
         assert!(!undo_sync_blocking(name()).unwrap());
         assert_eq!(std::fs::read(&sub).unwrap(), b"replacement download");

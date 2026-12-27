@@ -783,6 +783,7 @@ export interface SubtitleRow {
   release_name: string | null;
   hash_match: number;
   opensubtitles_file_id: number | null;
+  download_hash?: string | null;
   selected: number;
   created_at: string;
 }

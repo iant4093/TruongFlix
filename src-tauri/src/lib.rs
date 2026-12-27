@@ -346,6 +346,7 @@ pub fn run() {
             subsync::sync_subtitle,
             subsync::undo_subtitle_sync,
             subsync::subtitle_sync_backup_exists,
+            subtitles::subtitle_download_hashes,
             subtitles::delete_subtitle_file,
             files::organize_loose_files,
             files::trash_media,

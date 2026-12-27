@@ -208,6 +208,7 @@ pub async fn opensubtitles_search(api_key: String, params: BTreeMap<String, Stri
 #[derive(Serialize)]
 pub struct DownloadResult {
     path: String,
+    download_hash: String,
     remaining: Option<i64>,
     message: Option<String>,
 }
@@ -315,6 +316,7 @@ pub async fn opensubtitles_download(
 
     Ok(DownloadResult {
         path: written.unwrap().to_string_lossy().into_owned(),
+        download_hash: format!("{:x}", Sha256::digest(&bytes)),
         remaining: v["remaining"].as_i64(),
         message: v["message"].as_str().map(str::to_owned),
     })
@@ -446,22 +448,31 @@ pub async fn sidecar_subtitle_languages(video_paths: Vec<String>) -> Vec<Option<
     result
 }
 
+/// Recheck app ownership when a video reappears or leaves Recently deleted.
+#[tauri::command]
+pub async fn subtitle_download_hashes(paths: Vec<String>) -> Vec<Option<String>> {
+    crate::scanner::check_files(paths, || None, |path| {
+        if !is_subtitle(path) { return None; }
+        crate::subsync::download_hash(path)
+    }).await
+}
+
 /// Deletes a subtitle file TruongFlix downloaded. Refuses anything that isn't a subtitle file.
 // Runs off the UI thread: a sleeping NAS can take a minute to answer, and a plain command
 // would freeze the whole window meanwhile.
 #[tauri::command]
-pub async fn delete_subtitle_file(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || delete_subtitle_blocking(path))
+pub async fn delete_subtitle_file(path: String, download_hash: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || delete_subtitle_blocking(path, download_hash))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn delete_subtitle_blocking(path: String) -> Result<(), String> {
+fn delete_subtitle_blocking(path: String, download_hash: Option<String>) -> Result<(), String> {
     let p = Path::new(&path);
     if !is_subtitle(p) {
         return Err("Not a subtitle file".into());
     }
-    match crate::subsync::delete_download(p) {
+    match crate::subsync::delete_download(p, download_hash.as_deref()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
