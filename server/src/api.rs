@@ -33,7 +33,9 @@ pub(crate) fn env_options(config: Option<&Path>) -> Result {
             for (key, value) in &settings {
                 let valid = match key.as_str() {
                     "TF_PROFILES" => value.is_array() || value.is_string(),
-                    "TF_PORT" | "TF_RESERVE_BYTES" => value.is_u64() || value.is_string(),
+                    "TF_PORT" | "TF_RESERVE_BYTES" | "TF_BACKUP_HOURS" => {
+                        value.is_u64() || value.is_string()
+                    }
                     "TF_APPROVALS" | "TF_DISCOVERY" | "TF_DETECT_INTROS" => {
                         value.is_boolean() || value.is_string()
                     }
@@ -66,6 +68,7 @@ pub(crate) fn env_options(config: Option<&Path>) -> Result {
     for (option, key) in [
         ("media", "TF_MEDIA"),
         ("data", "TF_DATA"),
+        ("backupDir", "TF_BACKUP_DIR"),
         ("host", "TF_HOST"),
         ("name", "TF_NAME"),
         ("code", "TF_CODE"),
@@ -85,6 +88,26 @@ pub(crate) fn env_options(config: Option<&Path>) -> Result {
         options["port"] = json!(port
             .parse::<u16>()
             .map_err(|_| Error::bad("Invalid TF_PORT"))?);
+    }
+    if let Some(hours) = env("TF_BACKUP_HOURS") {
+        let hours = hours
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n <= 8760)
+            .ok_or_else(|| Error::bad("TF_BACKUP_HOURS must be 0 to 8760."))?;
+        options["backupHours"] = json!(hours);
+        require(
+            hours == 0 || options["backupDir"].is_string(),
+            400,
+            "Choose TF_BACKUP_DIR for scheduled backups.",
+        )?;
+    }
+    if let Some(dir) = options["backupDir"].as_str() {
+        require(
+            Path::new(dir).is_absolute(),
+            400,
+            "Choose an absolute TF_BACKUP_DIR.",
+        )?;
     }
     if let Some(bytes) = env("TF_RESERVE_BYTES") {
         options["reserveBytes"] = json!(bytes
@@ -278,11 +301,15 @@ async fn serve(
     };
     let mut changes = h.configuration.observe_discovery();
 
-    let periodic = |interval: u64, task: fn(&Host)| {
+    let periodic = |interval: u64, immediate: bool, task: fn(&Host)| {
         let host = h.clone();
         tokio::spawn(async move {
+            let mut first = immediate;
             loop {
-                tokio::time::sleep(Duration::from_secs(interval)).await;
+                if !first {
+                    tokio::time::sleep(Duration::from_secs(interval)).await;
+                }
+                first = false;
                 if host.stopped() {
                     break;
                 }
@@ -296,12 +323,19 @@ async fn serve(
             }
         })
     };
-    let cleanup = periodic(3600, |h| {
+    let backups = h.options["backupDir"].is_string().then(|| {
+        periodic(900, true, |h| {
+            if let Err(e) = backup::scheduled(h) {
+                eprintln!("Scheduled backup failed. Retrying in 15 minutes. {e}");
+            }
+        })
+    });
+    let cleanup = periodic(3600, false, |h| {
         let _ = h.clean_scratch();
         source::sweep(h);
     });
-    let sweep = periodic(30, Host::sweep);
-    let scans = periodic(60 * minutes.min(525600), |h| {
+    let sweep = periodic(30, false, Host::sweep);
+    let scans = periodic(60 * minutes.min(525600), false, |h| {
         if h.settings().auto_scan {
             if let Err(e) = h.scan() {
                 eprintln!("Library scan failed: {e}")
@@ -357,6 +391,9 @@ async fn serve(
         (discovery, browser) = advertise(lan.address.unwrap_or(address)).await;
     }
     lan.stop().await;
+    if let Some(job) = backups {
+        job.abort();
+    }
     cleanup.abort();
     drop(browser);
     sweep.abort();

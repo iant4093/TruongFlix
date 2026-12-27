@@ -4,7 +4,7 @@ mod windows;
 use std::path::Path;
 use truongflix_server::{Error, Result};
 
-const USAGE: &str = "Usage: truongflix-server [--config settings.json] [--import-desktop FILE.truongflix-backup [--dry-run]]\n       truongflix-server --version";
+const USAGE: &str = "Usage: truongflix-server [--config settings.json] [--import-desktop FILE.truongflix-backup [--dry-run]]\n       truongflix-server [--config settings.json] --backup-server FILE.truongflix-server\n       truongflix-server [--config settings.json] --restore-server FILE.truongflix-server [--dry-run]\n       truongflix-server --version";
 
 fn main() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -152,6 +152,7 @@ fn start() -> Result<()> {
     }
     let mut config = None;
     let mut backup = None;
+    let mut server_mode = None;
     let mut preview = false;
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -161,6 +162,9 @@ fn start() -> Result<()> {
         }
         let slot = if flag == "--config" && config.is_none() {
             &mut config
+        } else if (flag == "--backup-server" || flag == "--restore-server") && backup.is_none() {
+            server_mode = Some(flag == "--restore-server");
+            &mut backup
         } else if flag == "--import-desktop" && backup.is_none() {
             &mut backup
         } else {
@@ -171,6 +175,13 @@ fn start() -> Result<()> {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| Error::bad(USAGE))?,
         ));
+    }
+    if let (Some(file), Some(restore)) = (backup, server_mode) {
+        println!(
+            "{}",
+            truongflix_server::server_backup(config, file, restore, preview)?
+        );
+        return Ok(());
     }
     if let Some(file) = backup {
         println!(

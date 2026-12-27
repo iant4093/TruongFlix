@@ -2,6 +2,7 @@
 #![recursion_limit = "512"]
 
 pub use api::run;
+pub use backup::server_backup;
 pub use host::{Context, Host, Resource};
 pub use import::import_desktop;
 pub use serde_json::{json, Value};
@@ -18,6 +19,7 @@ mod admin;
 mod administration;
 mod api;
 mod auth;
+mod backup;
 pub mod catalog;
 pub mod desktop;
 pub mod discovery;

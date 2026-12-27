@@ -26,7 +26,7 @@ const settings = {
 };
 let serverId;
 
-async function exercise(port, resume = 0) {
+async function openMovie(port, resume) {
   const origin = 'http://127.0.0.1:' + port;
   // Service restarts block the test process. Don't reuse a pooled connection
   // to a previous process after the next listener takes the same port.
@@ -61,15 +61,24 @@ async function exercise(port, resume = 0) {
   assert.equal(all.length, 1);
   const { play } = await get('title', { item: all[0].key });
   assert.equal(play.resume || 0, resume);
-  const denied = await api('shelves/files', { ...access, item: all[0].key, height: 480 }, 409);
+  if (resume) assert.equal(all[0].myList, true);
+  return { origin, resource, api, access, item: all[0].key, play };
+}
+
+async function verifySavedMovie({ api, access, play }, nextPosition) {
+  const target = { ...access, id: play.id, type: 'movie' };
+  const stream = await api('play', { ...target, native: true });
+  assert.deepEqual(stream.segments, [{ kind: 'intro', start: 0, end: 2, source: 'manual' }]);
+  if (nextPosition) await api('progress', { ...target, token: stream.token, time: nextPosition, duration: 120 });
+  await api('stop', { ...access, token: stream.token });
+}
+
+async function exercise(port, resume = 0) {
+  const movie = await openMovie(port, resume);
+  const { origin, resource, api, access, item, play } = movie;
+  const denied = await api('shelves/files', { ...access, item, height: 480 }, 409);
   assert.match(denied.error, /free space/);
-  if (resume) {
-    assert.equal(all[0].myList, true);
-    const stream = await api('play', { ...access, id: play.id, type: 'movie', native: true });
-    assert.deepEqual(stream.segments, [{ kind: 'intro', start: 0, end: 2, source: 'manual' }]);
-    await api('stop', { ...access, token: stream.token });
-    return;
-  }
+  if (resume) return verifySavedMovie(movie);
   const target = { ...access, id: play.id, type: 'movie', formats: ['mp4:h264:aac'] };
   const original = await api('play', { ...target, sid: 0 });
   assert.equal(original.mode, 'direct');
@@ -139,6 +148,57 @@ async function whileServing(child, launcher, check) {
     stop();
     await exit;
   }
+}
+
+async function serverBackup(options) {
+  const file = join(root, "Léa's server.truongflix-server");
+  const data = join(root, 'backup restore');
+  const configFile = join(root, 'backup settings.json');
+  const configure = folder => writeFile(configFile, JSON.stringify({
+    ...options, TF_DATA: folder, TF_RESERVE_BYTES: 64 * 1024 * 1024,
+  }));
+  const cli = (...args) => execFileSync(exe, ['--config', configFile, ...args], { env, cwd: root, timeout: 30000 });
+  const rejectRestore = (input, ...flags) => {
+    const result = spawnSync(exe, ['--config', configFile, '--restore-server', input, ...flags], {
+      env, cwd: root, timeout: 10000, encoding: 'utf8',
+    });
+    assert.equal(result.status, 1, result.error?.message ?? result.stdout);
+  };
+  const verify = async (resume, nextPosition) => {
+    const child = spawn(exe, ['--config', configFile], { env, cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+    await whileServing(child, false, async port => {
+      if (nextPosition) rejectRestore(file); // Never replace the database while the server is running.
+      await verifySavedMovie(await openMovie(port, resume), nextPosition);
+    });
+  };
+  await configure(options.TF_DATA);
+  cli('--backup-server', file);
+  const original = await readFile(file);
+  assert.ok(original.length);
+  await mkdir(data);
+  await configure(data);
+  const broken = join(root, 'damaged.truongflix-server');
+  await writeFile(broken, original.subarray(0, 40));
+  rejectRestore(broken, '--dry-run');
+  cli('--restore-server', file, '--dry-run');
+  await assert.rejects(stat(join(data, 'server.sqlite')), { code: 'ENOENT' });
+  cli('--restore-server', file);
+  await verify(45, 72);
+
+  // Replacing a library must save its *current* state separately from the input.
+  cli('--restore-server', file, '--dry-run');
+  cli('--restore-server', file);
+  await verify(45);
+  const recovery = join(data, 'recovery');
+  const copies = (await readdir(recovery)).filter(name => name.endsWith('.truongflix-server'));
+  assert.equal(copies.length, 1);
+  const recovered = join(root, 'recovered data');
+  await mkdir(recovered);
+  await configure(recovered);
+  cli('--restore-server', join(recovery, copies[0]));
+  await verify(72);
+  assert.deepEqual(await readFile(file), original);
+  console.log('Packaged server backup, preview, restore and recovery preserved the expected playback state.');
 }
 
 async function desktopFixture() {
@@ -405,6 +465,7 @@ try {
   }
   await foreground(45);
   console.log('Packaged server sign-in, ranges, previews, captions, seeking and resume passed.');
+  await serverBackup(options);
   if (process.env.TF_MIGRATION_IN) {
     const source = process.env.TF_MIGRATION_IN;
     const restored = join(root, 'restored');

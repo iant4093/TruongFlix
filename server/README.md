@@ -180,6 +180,22 @@ Video files use the names `1080p` or `4K` with an MP4, MKV or WebM extension. Mu
 
 The server verifies each copy before playback. Temporary streams expire after about 48 hours of inactivity unless kept. The desktop app handles desktop-specific sources, torrents and playback on the host computer.
 
+## Scheduled server backups
+
+Create a private folder outside your media library. Set `TF_BACKUP_DIR` to its absolute path in your environment or settings file, then restart the server. In Docker, mount that folder as a writable volume and use the container path. Backups run daily by default. Set `TF_BACKUP_HOURS` to an interval in hours (1–8760), or 0 to disable them. The server checks at startup and every 15 minutes, retries missed backups and keeps seven complete scheduled copies plus the latest incomplete one. If a folder is unavailable, the log reports it.
+
+A `.truongflix-server` file contains the server database, profiles, history, downloaded subtitles and playlist art. Keep it private. It excludes device sign-ins, your launch configuration, media, downloaded videos and optimized copies. Save those separately. Keep the same server configuration for restores and sign in again afterward.
+
+Stop the server before a manual backup or restore. On Linux, use the following commands. On Mac or Windows use the server executable inside `runtime` with `--config "path/to/settings.json"` before the options. In Docker use the same data volume, configuration and backup mount.
+
+```sh
+./start.sh --backup-server /backups/Home.truongflix-server
+./start.sh --restore-server /backups/Home.truongflix-server --dry-run
+./start.sh --restore-server /backups/Home.truongflix-server
+```
+
+Preview checks the backup without writing to the destination. Restore first saves the existing library in `TF_DATA/recovery`. Use the same restore command with that file to undo a restore. Manual and recovery copies stay until you remove them. If a subtitle or cover conflicts, restore into a new data folder to keep both versions.
+
 ## Back up or upgrade
 
 These steps apply to the standalone server and Docker. If you hosted your library with the desktop app, use its normal update instead.
