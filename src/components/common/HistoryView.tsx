@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { FullScreenOverlay, OverlayCloseButton } from '../common/Dialog';
 import SearchField from '../common/SearchField';
@@ -36,11 +36,13 @@ export default function HistoryView({
   const [total, setTotal] = useState(0);
   const [count, setCount] = useState(0);
   const [error, fail] = useState('');
-  const [busy, setBusy] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [removing, setRemoving] = useState(false);
+  const busy = loading || removing;
+  const page = useRef(0);
   const [retry, refresh] = useState(0);
   const load = useCallback(
     async (offset: number, signal: AbortSignal) => {
-      setBusy(true);
       fail('');
       try {
         const result = await source.read(query, offset, PAGE, signal);
@@ -51,7 +53,7 @@ export default function HistoryView({
       } catch (e) {
         if (!signal.aborted) fail(errorMessage(e));
       } finally {
-        if (!signal.aborted) setBusy(false);
+        if (!signal.aborted) setLoading(false);
       }
     },
     [source, query]
@@ -60,7 +62,8 @@ export default function HistoryView({
   useEffect(() => {
     const controller = new AbortController();
     if (!more) setLog([]);
-    setBusy(true);
+    page.current++;
+    setLoading(true);
     const wait = window.setTimeout(() => void load(more, controller.signal), query && !more ? 220 : 0);
     return () => {
       window.clearTimeout(wait);
@@ -70,16 +73,24 @@ export default function HistoryView({
 
   const remove = async (r: ActivityEntry) => {
     if (busy || profile.id !== r.profile_id) return;
-    setBusy(true);
+    const original = page.current;
+    setRemoving(true);
     try {
       await source.remove(r);
+      if (original !== page.current) {
+        // A new search can also match this entry. Re-read its own counts
+        // instead of subtracting a row from a different result set.
+        setMore(0);
+        refresh(n => n + 1);
+        return;
+      }
       setLog((rows) => rows.filter((x) => x !== r));
       setCount((n) => n - 1);
       setTotal((n) => n - r.seconds);
     } catch (e) {
       fail(errorMessage(e));
     } finally {
-      setBusy(false);
+      setRemoving(false);
     }
   };
 

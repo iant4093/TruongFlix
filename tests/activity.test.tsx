@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useVideoSleep } from '../src/remote/useVideoSleep';
 import { localMedia } from '../src/services/libraryHost';
 import { useLibraryStore } from '../src/store/useLibraryStore';
+import HistoryView from '../src/components/common/HistoryView';
 import HistoryModal from '../src/components/modals/HistoryModal';
 import { invalidateDiscovery } from '../src/hooks/useDiscovery';
 import { desktopHost, type TestDesktop } from './desktopHost';
@@ -93,6 +94,25 @@ it('opens, pages, searches, hides and closes the shared activity overlay', async
   expect(host.db.raw.prepare('SELECT * FROM watch_log WHERE media_id=101 AND hidden=0').get()).toBeUndefined();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a new search count and time when a previous hide finishes late', async () => {
+  let finish!: () => void;
+  const mars = { ...row, title: 'Mars', media_id: 2, seconds: 600 };
+  const source = {
+    read: vi.fn(async (q: string) => q
+      ? { count: 1, total: 600, rows: [mars] }
+      : { count: 2, total: 800, rows: [row, mars] }),
+    remove: () => new Promise<void>(resolve => { finish = resolve; }),
+  };
+  render(<HistoryView profile={profile} source={source} open={vi.fn()} close={vi.fn()} />);
+  fireEvent.click(await screen.findByLabelText('Hide Moon from viewing history'));
+  fireEvent.change(screen.getByLabelText('Search your history'), { target: { value: 'mars' } });
+  await screen.findByText('Dad · 1 entry · 10m watched');
+  await act(async () => finish());
+  await screen.findByText('Mars');
+  expect(screen.getByText('Dad · 1 entry · 10m watched')).toBeTruthy();
+  expect(source.read.mock.calls.at(-1)?.[0]).toBe('mars');
 });
 
 it('hides today without changing daily limits, past progress or another profile', async () => {
