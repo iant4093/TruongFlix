@@ -48,6 +48,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Check shared TruongTemplate files
+        # Local modifications and upstream releases are advisory. A template outage
+        # must not take down playback tests or block publishing a tested build.
+        run: node scripts/template-sync.mjs check --ci || echo "::warning::Could not compare TruongTemplate this run."
       - name: Version
         id: version
         shell: bash

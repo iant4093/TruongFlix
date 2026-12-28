@@ -1,0 +1,35 @@
+{
+  "template": "iant4093/TruongTemplate",
+  "commit": "e31b44d0c529d4bd42a1d94b6d26023d09259b6d",
+  "values": {
+    "APP_NAME": "TruongFlix",
+    "PRODUCT_NAME": "TruongFlix",
+    "APP_SLUG": "truongflix",
+    "IDENTIFIER": "com.iantruong.truongflix",
+    "DEV_PORT": "1420",
+    "GITHUB_OWNER": "iant4093",
+    "REPO_NAME": "TruongFlix"
+  },
+  "files": {
+    "src/blockPrint.ts": {
+      "from": "desktop-shell/blockPrint.ts",
+      "sha256": "b6748955f89aad5d00fe9d635f2a6e272931635c7be3c88aa0810e63ddf8585a"
+    },
+    "scripts/template-sync.mjs": {
+      "from": "scripts/template-sync.mjs",
+      "sha256": "a0eebbd9dab0b2eaf7602c855d854143a51b3001f26cf09e8dd69d5640266fce"
+    },
+    "rust-toolchain.toml": {
+      "from": "ci-cd/tauri-desktop/rust-toolchain.toml",
+      "sha256": "9183c8a29ba354c96799c7bcda60c86b8ae8ce28f8fff63f301d377bacf6b65a"
+    },
+    ".github/scripts/smoke-installer.mjs": {
+      "from": "ci-cd/tauri-desktop/scripts/smoke-installer.mjs",
+      "sha256": "079f44fb82fb63a5b1b29df59b5482d2c85ff68849f77db7514eac5ff930aa10"
+    },
+    ".github/scripts/verify-minisign.mjs": {
+      "from": "ci-cd/tauri-desktop/scripts/verify-minisign.mjs",
+      "sha256": "5f7f3c1386c885dd7e2d95822609cd49121b18bfd00ca4a0ba8f847bef7fe221"
+    }
+  }
+}
