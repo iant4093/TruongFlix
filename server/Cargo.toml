@@ -3,6 +3,8 @@ name = "truongflix-server"
 version = "4.0.0"
 description = "TruongFlix media server and shared desktop services"
 edition = "2021"
+rust-version = "1.94"
+resolver = "3"
 license = "MIT"
 default-run = "truongflix-server"
 

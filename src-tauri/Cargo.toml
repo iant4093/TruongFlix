@@ -4,6 +4,9 @@ version = "4.0.0"
 description = "TruongFlix — a lightweight local media center"
 authors = ["Ian Truong"]
 edition = "2021"
+# Match the CI toolchain when choosing versions during dependency updates.
+rust-version = "1.94"
+resolver = "3"
 
 [lib]
 name = "truongflix_lib"
@@ -76,7 +79,10 @@ gtk = "0.19"
 webkit2gtk = { version = "3.1", features = ["v2_40"] }
 souvlaki = "0.8"
 dbus = "0.9"
-keyring = { version = "3", features = ["sync-secret-service", "crypto-openssl"] }
+keyring = { version = "3", features = ["sync-secret-service"] }
+# Enable encryption directly on the backend we use. Keyring's umbrella
+# crypto feature also resolves the unused async backend and its older zbus.
+dbus-secret-service = { version = "4", features = ["crypto-openssl"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
