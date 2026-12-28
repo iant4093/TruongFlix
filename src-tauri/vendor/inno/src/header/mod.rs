@@ -154,7 +154,9 @@ impl Header {
         if version < 3 {
             header.uninstall_icon_name = reader.read_decoded_pascal_string(WINDOWS_1252)?;
         }
-        header.base_filename = reader.read_pascal_string()?;
+        if version < (7, 1, 1) {
+            header.base_filename = reader.read_pascal_string()?;
+        }
         if ((1, 3, 0)..(5, 2, 5)).contains(&version) {
             header.license_text = reader.read_decoded_pascal_string(WINDOWS_1252)?;
             header.info_before = reader.read_decoded_pascal_string(WINDOWS_1252)?;
@@ -486,6 +488,7 @@ impl Header {
             if version >= (3, 0, 1) => HeaderFlags::UNINSTALL_RESTART_COMPUTER,
             if version >= (3, 0, 3) => HeaderFlags::RESTART_IF_NEEDED_BY_RUN,
             if version >= 4 || (version.is_isx() && version >= (3, 0, 3)) => HeaderFlags::SHOW_TASKS_TREE_LINES,
+            if ((4, 0, 0)..(4, 0, 10)).contains(&version) => HeaderFlags::SHOW_LANGUAGE_DIALOG,
             if ((4, 0, 1)..(4, 0, 10)).contains(&version) => HeaderFlags::DETECT_LANGUAGE_USING_LOCALE,
             if version >= (4, 0, 9) => HeaderFlags::ALLOW_CANCEL_DURING_INSTALL,
             if version >= (4, 1, 3) => HeaderFlags::WIZARD_IMAGE_STRETCH,

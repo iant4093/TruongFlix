@@ -1,6 +1,6 @@
-# librqbit 9.0.1 (patched for TruongFlix)
+# librqbit 9.1.0 (patched for TruongFlix)
 
-Source: the published `librqbit-9.0.1` crate (https://github.com/ikatson/rqbit, Apache-2.0).
+Source: the published `librqbit-9.1.0` crate (https://github.com/ikatson/rqbit, Apache-2.0).
 The `webui` and test `resources` folders are omitted; neither is used by the features TruongFlix enables.
 
 Upstream always downloads pieces in file order, which suits streaming but not plain downloads.

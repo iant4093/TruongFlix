@@ -1,6 +1,6 @@
-# inno 0.7.3 (patched for TruongFlix)
+# inno 0.7.6 (patched for TruongFlix)
 
-Source: the published `inno-0.7.3` crate (https://github.com/russellbanks/inno, MIT OR Apache-2.0).
+Source: the published `inno-0.7.6` crate (https://github.com/russellbanks/inno, MIT OR Apache-2.0).
 Its integration tests are omitted.
 
 ## Changes

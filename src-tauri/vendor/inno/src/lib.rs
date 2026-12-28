@@ -94,7 +94,7 @@ older installers.
 
 # Minimum Supported Rust Version (MSRV)
 
-This crate is tested with Rust 1.88 or newer. Newer Rust versions are generally recommended.
+This crate is tested with Rust 1.93 or newer. Newer Rust versions are generally recommended.
 
 # Acknowledgements
 
@@ -159,7 +159,7 @@ pub use zerocopy;
 ///
 /// Inno Setup versions newer than this version are likely to have breaking changes where the
 /// changes have not yet been implemented into this library.
-pub const MAX_SUPPORTED_VERSION: InnoVersion = InnoVersion::new(7, 0, u8::MAX, u8::MAX);
+pub const MAX_SUPPORTED_VERSION: InnoVersion = InnoVersion::new(7, 1, u8::MAX, u8::MAX);
 
 #[derive(Debug)]
 pub struct InnoInner {
