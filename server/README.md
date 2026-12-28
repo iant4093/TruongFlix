@@ -29,7 +29,7 @@ Download the [Windows server ZIP](https://github.com/iant4093/TruongFlix/release
 | While you’re signed in | Double-click `Start.cmd`. Keep the window open, then press Ctrl+C to stop. | `%LOCALAPPDATA%\TruongFlix Server` |
 | Whenever Windows starts | Right-click `Install Service.cmd` and choose **Run as administrator**. Manage **TruongFlix Server** in Windows Services. | `%ProgramData%\TruongFlix Server` |
 
-On first launch, enter the full path to your media folder. At the network prompt, press Enter to use this computer only type `auto` to follow your LAN address, or enter this computer’s private IPv4 address for other screens. Choose a six-digit server code and a four-digit owner PIN. At the backup prompt, press Enter for a fresh library or paste the path to a [desktop export](#move-from-the-desktop-app). Open the web address shown in the window and sign in with the server code.
+On first launch, enter the full path to your media folder. At the network prompt, press Enter for access only on this computer, type `auto` to follow your LAN address, or enter this computer’s private IPv4 address for other screens. Choose a six-digit server code and a four-digit owner PIN. At the backup prompt, press Enter for a fresh library or paste the path to a [desktop export](#move-from-the-desktop-app). Open the web address shown in the window and sign in with the server code.
 
 Each mode keeps its own `settings.json` and `data` folder. Keep the settings file private. It contains the access code, PIN and any service credentials you add. To change a setting, stop the server, edit the corresponding `TF_` value in the JSON file and start it again. Keep codes and PINs in quotes. For multiple profiles, use a JSON array for `TF_PROFILES`.
 
