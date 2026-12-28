@@ -1,0 +1,52 @@
+{
+  "mpvMac": {
+    "revision": "37d7b139af0a00027b46b2435fa7d108014c820f",
+    "sha256": "e87fc3330a26a46752575b3604937f95d82892ed71afe18ac9d094093ab4a79e"
+  },
+  "libplacebo": {
+    "tag": "v7.387.0",
+    "revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65"
+  },
+  "mpvWindows": {
+    "version": "20261111",
+    "asset": "mpv-dev-x86_64-20261111-git-bcde6b93cc.7z",
+    "sha256": "273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452",
+    "dllSha256": "88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b"
+  },
+  "ffmpeg": {
+    "version": "9.0.3",
+    "sha256": "ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da"
+  },
+  "ffmpegWindows": {
+    "version": "9.1",
+    "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+    "revision": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
+    "sourceSha256": "4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de"
+  },
+  "ytDlp": {
+    "version": "2026.10.26",
+    "assets": {
+      "yt-dlp_win.zip": "fd51b212cf8380c7a52ee08c0d6be7f3c59b2f2c832eaf7b45acfae6eab57419",
+      "yt-dlp_linux_aarch64.zip": "74708e707e8fa8177c8347e58152337edf320149cd7b225defd453f7cde47822",
+      "yt-dlp_linux.zip": "f34053415136e55073dd64ba5326d161ecc23ce0e98c081d8752867b37809450",
+      "yt-dlp_macos.zip": "20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1"
+    },
+    "licenses": {
+      "LICENSE": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+      "THIRD_PARTY_LICENSES.txt": "472aefe951c7db35e1657c1d13fd337140511ed6f2b329205105ad441c5a02b7"
+    }
+  },
+  "deno": {
+    "version": "v2.9.8",
+    "assets": {
+      "deno-aarch64-unknown-linux-gnu.zip": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
+      "deno-x86_64-unknown-linux-gnu.zip": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
+      "deno-aarch64-apple-darwin.zip": "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
+      "deno-x86_64-apple-darwin.zip": "4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c",
+      "deno-x86_64-pc-windows-msvc.zip": "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
+    },
+    "licenses": {
+      "LICENSE.md": "f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588"
+    }
+  }
+}

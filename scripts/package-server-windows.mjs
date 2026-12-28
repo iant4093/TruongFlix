@@ -1,5 +1,6 @@
 // Assemble a portable x64 server. Its FFmpeg needs codecs and filters that
 // the small desktop remux helper does not include.
+import versions from './media-versions.json' with { type: 'json' };
 import { execFileSync } from 'node:child_process';
 import { download } from './download-tool.mjs';
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -37,12 +38,14 @@ try {
   }
   // Include the matching source archive, upstream license and full build configuration.
   const archive = join(root, 'ffmpeg.zip');
-  await download('https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
-    archive, 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd');
-  await download('https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/74e4393595cf2b5857f0da925c4e0dd74ea306e5',
-    join(licenses, 'ffmpeg-9.1-source.tar.gz'), '4ae3618b0d38a14bb8f86a6b90de63c4b6b55d4de8e812a4900d07d2188b54de');
+  const pin = versions.ffmpegWindows;
+  const folder = `ffmpeg-${pin.version}-essentials_build`;
+  await download(`https://github.com/GyanD/codexffmpeg/releases/download/${pin.version}/${folder}.zip`,
+    archive, pin.sha256);
+  await download(`https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/${pin.revision}`,
+    join(licenses, `ffmpeg-${pin.version}-source.tar.gz`), pin.sourceSha256);
   const zip = join(process.env.ProgramFiles, '7-Zip', '7z.exe');
-  const extract = (path, cwd) => execFileSync(zip, ['e', archive, 'ffmpeg-9.1-essentials_build/' + path, '-y'], { cwd });
+  const extract = (path, cwd) => execFileSync(zip, ['e', archive, folder + '/' + path, '-y'], { cwd });
   for (const exe of ['ffmpeg.exe', 'ffprobe.exe']) extract('bin/' + exe, ffmpeg);
   for (const file of ['LICENSE', 'README.txt']) extract(file, ffmpeg);
   mkdirSync('packages', { recursive: true });

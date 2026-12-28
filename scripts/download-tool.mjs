@@ -7,7 +7,8 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 // A transient release-host outage can otherwise discard an entire native build.
 // Retry transport failures only. Verify each executable before writing to disk.
 export async function download(url, path, expected) {
-  if (existsSync(path) && (!expected || hash(readFileSync(path)) === expected)) return;
+  if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error(`Missing or invalid checksum: ${path}`);
+  if (existsSync(path) && hash(readFileSync(path)) === expected) return;
   for (let attempt = 0; ; attempt++) {
     let bytes;
     try {
@@ -24,7 +25,7 @@ export async function download(url, path, expected) {
       await delay(1000 * 2 ** attempt);
       continue;
     }
-    if (expected && hash(bytes) !== expected) throw new Error(`Checksum mismatch: ${path}`);
+    if (hash(bytes) !== expected) throw new Error(`Checksum mismatch: ${path}`);
     writeFileSync(path, bytes);
     return;
   }

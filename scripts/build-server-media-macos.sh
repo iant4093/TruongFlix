@@ -7,7 +7,7 @@ out=${1:?Pass an output directory for the tools and sources}
 mkdir -p "$out/ffmpeg" "$out/licenses/media"
 out=$(cd "$out" && pwd)
 sources="$out/licenses/media"
-cp "$0" "$sources/build-server-media-macos.sh"
+cp "$0" "$(dirname "$0")/media-versions.json" "$sources/"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -38,7 +38,12 @@ source_archive harfbuzz 'harfbuzz-15.0.0.tar.xz' 'https://github.com/harfbuzz/ha
 source_archive freetype 'freetype-2.15.0.tar.xz' 'https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz' '93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5'
 source_archive fribidi 'fribidi-1.0.17.tar.xz' 'https://github.com/fribidi/fribidi/releases/download/v1.0.17/fribidi-1.0.17.tar.xz' '6949dcde27d41cebad1fd741fcafc36d55a1020d2d872d4a6eb3914caabbada2'
 source_archive lame 'lame-4.0.tar.gz' 'https://downloads.sourceforge.net/project/lame/lame/4.0/lame-4.0.tar.gz' '3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb'
-source_archive ffmpeg 'ffmpeg-9.0.3.tar.xz' 'https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz' 'ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da'
+read -r archive digest < <(python3 -c '
+import json, sys
+pin = json.load(open(sys.argv[1]))["ffmpeg"]
+print("ffmpeg-" + pin["version"] + ".tar.xz", pin["sha256"])
+' "$sources/media-versions.json")
+source_archive ffmpeg "$archive" "https://ffmpeg.org/releases/$archive" "$digest"
 
 build_library() {
   local project=$1

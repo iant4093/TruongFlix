@@ -1,0 +1,77 @@
+name: Check bundled dependencies
+
+on:
+  schedule:
+    - cron: "43 15 8 * *"
+  workflow_dispatch:
+    inputs:
+      propose:
+        description: Open review PRs for compatible updates
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: bundled-dependencies
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    name: Check ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [media]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify upstream releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -o pipefail
+          python3 -B .github/scripts/update_media.py --write | tee -a "$GITHUB_STEP_SUMMARY"
+          git add -- scripts/media-versions.json
+          if ! git diff --cached --quiet; then
+            git diff --cached --stat
+            git diff --cached --binary > "$RUNNER_TEMP/$COMPONENT.patch"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maintenance-${{ matrix.component }}
+          path: ${{ runner.temp }}/${{ matrix.component }}.patch
+          retention-days: 1
+          if-no-files-found: ignore
+
+  propose:
+    name: Prepare review branches
+    needs: check
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && (github.event_name == 'schedule' || inputs.propose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: maintenance-*
+          path: ${{ runner.temp }}/changes
+          merge-multiple: true
+      # This job only stages the expected files. Build and test the proposed code
+      # separately with a read-only token and without any release secrets.
+      - name: Open PRs and request full CI without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/propose_updates.py "$RUNNER_TEMP/changes"

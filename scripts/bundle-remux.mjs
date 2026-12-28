@@ -1,6 +1,7 @@
 // Build an offline FFmpeg sidecar for H.264 packet copy and optional AAC audio.
 // Only release builds include the generated Tauri overlay. Debug builds and
 // cargo test can still run without an FFmpeg toolchain or a generated helper.
+import versions from './media-versions.json' with { type: 'json' };
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -22,11 +23,9 @@ const bin = join(root, 'src-tauri', 'bin');
 const runtime = join(bin, 'remux-runtime');
 const windows = process.platform === 'win32';
 const executable = windows ? 'ffmpeg.exe' : 'ffmpeg';
-const version = '9.0.3';
+const { version, sha256 } = versions.ffmpeg;
 const archiveName = `ffmpeg-${version}.tar.xz`;
 const source = `https://ffmpeg.org/releases/${archiveName}`;
-// Verified with FFmpeg's release key FCF986EA15E6E293A5644F10B4322F04D67658D8.
-const sha256 = 'ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da';
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const configure = [
   '--disable-autodetect',

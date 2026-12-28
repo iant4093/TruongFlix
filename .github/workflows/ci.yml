@@ -98,8 +98,8 @@ jobs:
           grep -q '<output>Passed</output>' "$RUNNER_TEMP/tv-focus.html"
       - run: npm run build
         env:
-          VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          VITE_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          VITE_TMDB_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.TMDB_API_KEY || '' }}
+          VITE_OPENSUBTITLES_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.OPENSUBTITLES_API_KEY || '' }}
 
   find-build:
     name: Match signed installers to this commit
@@ -271,7 +271,7 @@ jobs:
         id: media
         with:
           path: server-media
-          key: server-media-macos-15-arm64-${{ hashFiles('scripts/build-server-media-macos.sh') }}
+          key: server-media-macos-15-arm64-${{ hashFiles('scripts/build-server-media-macos.sh', 'scripts/media-versions.json') }}
       - name: Build self-contained FFmpeg and FFprobe with HDR and subtitle support
         if: steps.media.outputs.cache-hit != 'true'
         env:
@@ -427,10 +427,10 @@ jobs:
       - name: Sign Android TV, Google TV and Fire OS
         if: matrix.name == 'Android-TV'
         env:
-          KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.TV_KEYSTORE_BASE64 || '' }}
-          TV_STOREPASS: ${{ github.event_name != 'pull_request' && secrets.TV_STOREPASS || '' }}
+          KEYSTORE: ${{ github.ref == 'refs/heads/main' && secrets.TV_KEYSTORE_BASE64 || '' }}
+          TV_STOREPASS: ${{ github.ref == 'refs/heads/main' && secrets.TV_STOREPASS || '' }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
             umask 077
             export TV_RELEASE=1 TV_KEYSTORE="$RUNNER_TEMP/android-tv.p12"
             trap 'rm -f "$TV_KEYSTORE"' EXIT
@@ -523,15 +523,16 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install mpv meson ninja pkgconf
+          pins="$GITHUB_WORKSPACE/scripts/media-versions.json"
           cd "$RUNNER_TEMP"
-          git clone --depth 1 --recurse-submodules --branch v7.387.0 https://github.com/haasn/libplacebo.git placebo
-          test "$(git -C placebo rev-parse HEAD)" = 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+          git clone --depth 1 --recurse-submodules --branch "$(jq -er .libplacebo.tag "$pins")" https://github.com/haasn/libplacebo.git placebo
+          test "$(git -C placebo rev-parse HEAD)" = "$(jq -er .libplacebo.revision "$pins")"
           meson setup pb placebo --prefix="$RUNNER_TEMP/local" -Dbuildtype=release \
             -Ddemos=false -Dvulkan=disabled -Dopengl=enabled -Dshaderc=disabled -Dglslang=disabled
           meson install -C pb
-          revision=37d7b139af0a00027b46b2435fa7d108014c820f
+          revision=$(jq -er .mpvMac.revision "$pins")
           curl --retry 3 -fsSL "https://codeload.github.com/mpv-player/mpv/tar.gz/$revision" -o mpv.tar.gz
-          echo "e87fc3330a26a46752575b3604937f95d82892ed71afe18ac9d094093ab4a79e  mpv.tar.gz" | shasum -a 256 -c -
+          echo "$(jq -er .mpvMac.sha256 "$pins")  mpv.tar.gz" | shasum -a 256 -c -
           tar -xzf mpv.tar.gz
           ffmpeg_prefix=$(brew --prefix ffmpeg)
           export PKG_CONFIG_PATH="$RUNNER_TEMP/local/lib/pkgconfig:$ffmpeg_prefix/lib/pkgconfig"
@@ -688,11 +689,11 @@ jobs:
       - name: Build installers
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref == 'refs/heads/main' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           # TruongFlix's own TMDB / OpenSubtitles keys, built into the app (see src/services/builtInKeys.ts).
-          VITE_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          VITE_OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+          VITE_TMDB_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.TMDB_API_KEY || '' }}
+          VITE_OPENSUBTITLES_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.OPENSUBTITLES_API_KEY || '' }}
           VERSION: ${{ needs.checks.outputs.version }}
           BUNDLES: ${{ matrix.bundles }}
         run: |

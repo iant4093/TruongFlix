@@ -8,6 +8,7 @@
 // Usage: node scripts/bundle-libmpv.mjs [path/to/libmpv.2.dylib] [--force]
 
 import { createHash } from 'node:crypto';
+import versions from './media-versions.json' with { type: 'json' };
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -95,10 +96,7 @@ if (process.argv[2] === '--verify-app') {
  * linked) and extract libmpv-2.dll. tauri.windows.conf.json ships it next to the executable.
  */
 async function bundleWindows() {
-  const release = '20261111';
-  const asset = 'mpv-dev-x86_64-20261111-git-bcde6b93cc.7z';
-  const expectedArchive = '273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452';
-  const expectedDll = '88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b';
+  const { version: release, asset, sha256: expectedArchive, dllSha256: expectedDll } = versions.mpvWindows;
   const sha256 = (data) => createHash('sha256').update(data).digest('hex');
   const dll = join(outDir, 'libmpv-2.dll');
   if (!process.argv.includes('--force') && existsSync(dll) && sha256(readFileSync(dll)) === expectedDll) {

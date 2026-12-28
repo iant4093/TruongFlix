@@ -11,7 +11,7 @@ RUN cargo build --locked --release --bin truongflix-server
 FROM node:22-bookworm-slim AS web
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates unzip && rm -rf /var/lib/apt/lists/*
-COPY scripts/bundle-trailers.mjs scripts/download-tool.mjs ./scripts/
+COPY scripts/bundle-trailers.mjs scripts/download-tool.mjs scripts/media-versions.json ./scripts/
 RUN node scripts/bundle-trailers.mjs --server
 COPY package.json package-lock.json ./
 RUN npm ci

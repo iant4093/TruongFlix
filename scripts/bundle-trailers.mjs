@@ -1,5 +1,6 @@
 // Pinned, checksum-verified helpers for HD trailer resolution. The installer includes
 // the runtime and its dependencies so users do not need Python, yt-dlp, Deno, or FFmpeg installed on their computer.
+import versions from './media-versions.json' with { type: 'json' };
 import { execFileSync } from 'node:child_process';
 import { download } from './download-tool.mjs';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
@@ -19,27 +20,17 @@ if (!target || !['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windo
 const windows = target.includes('windows');
 const out = join(root, 'src-tauri', 'bin');
 const downloads = join(out, 'downloads');
-const ytVersion = '2026.10.26';
-const denoVersion = 'v2.9.8';
+const { version: ytVersion, assets: youtube, licenses: ytLicenses } = versions.ytDlp;
+const { version: denoVersion, assets: denoHashes } = versions.deno;
 const linux = target.includes('linux');
 const arm = target.startsWith('aarch64');
 // Bundle the upstream directory distribution once. The single-file build
 // unpacks its entire Python runtime into a new temporary folder on every preview.
 const ytExecutable = windows ? 'yt-dlp.exe' : linux ? (arm ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux') : 'yt-dlp_macos';
 const ytAsset = windows ? 'yt-dlp_win.zip' : `${ytExecutable}.zip`;
-const ytHash = windows
-  ? 'fd51b212cf8380c7a52ee08c0d6be7f3c59b2f2c832eaf7b45acfae6eab57419'
-  : linux
-  ? (arm ? '74708e707e8fa8177c8347e58152337edf320149cd7b225defd453f7cde47822' : 'f34053415136e55073dd64ba5326d161ecc23ce0e98c081d8752867b37809450')
-  : '20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1';
 const denoAsset = `deno-${target}.zip`;
-const denoHashes = {
-  'aarch64-unknown-linux-gnu': 'd49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905',
-  'x86_64-unknown-linux-gnu': 'e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609',
-  'aarch64-apple-darwin': '9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e',
-  'x86_64-apple-darwin': '4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c',
-  'x86_64-pc-windows-msvc': 'cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf',
-};
+const ytHash = youtube[ytAsset];
+if (!ytHash || !denoHashes[denoAsset]) throw new Error(`Missing trailer checksums for ${target}`);
 const ytName = windows ? 'yt-dlp.exe' : 'yt-dlp';
 const denoName = windows ? 'deno.exe' : 'deno';
 function verify(runtime) {
@@ -59,7 +50,7 @@ const yt = join(downloads, `${ytVersion}-${ytAsset}`);
 const deno = join(downloads, `${denoVersion}-${denoAsset}`);
 await Promise.all([
   download(`https://github.com/yt-dlp/yt-dlp/releases/download/${ytVersion}/${ytAsset}`, yt, ytHash),
-  download(`https://github.com/denoland/deno/releases/download/${denoVersion}/${denoAsset}`, deno, denoHashes[target]),
+  download(`https://github.com/denoland/deno/releases/download/${denoVersion}/${denoAsset}`, deno, denoHashes[denoAsset]),
 ]);
 const runtime = join(out, 'trailer-runtime');
 // Only this generated resource directory belongs to these two archives. Never
@@ -81,8 +72,10 @@ if (target === host) verify(runtime);
 const licenses = join(out, 'licenses');
 mkdirSync(licenses, { recursive: true });
 await Promise.all([
-  download(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytVersion}/LICENSE`, join(licenses, 'yt-dlp-LICENSE.txt')),
-  download(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytVersion}/THIRD_PARTY_LICENSES.txt`, join(licenses, 'yt-dlp-THIRD_PARTY_LICENSES.txt')),
-  download(`https://raw.githubusercontent.com/denoland/deno/${denoVersion}/LICENSE.md`, join(licenses, 'deno-LICENSE.md')),
+  download(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytVersion}/LICENSE`, join(licenses, 'yt-dlp-LICENSE.txt'), ytLicenses.LICENSE),
+  download(`https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytVersion}/THIRD_PARTY_LICENSES.txt`,
+    join(licenses, 'yt-dlp-THIRD_PARTY_LICENSES.txt'), ytLicenses['THIRD_PARTY_LICENSES.txt']),
+  download(`https://raw.githubusercontent.com/denoland/deno/${denoVersion}/LICENSE.md`,
+    join(licenses, 'deno-LICENSE.md'), versions.deno.licenses['LICENSE.md']),
 ]);
 console.log(`[trailers] Bundled yt-dlp ${ytVersion} and Deno ${denoVersion} for ${target}`);
