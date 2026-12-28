@@ -32,12 +32,35 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
   - package-ecosystem: npm
-    directories: ["/", "/tv/vega", "/tv/tests"]
+    directories: ["/", "/tv/tests"]
     multi-ecosystem-group: monthly
     patterns: ["*"]
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+  # These versions move together with the Vega SDK. Continue checking
+  # security advisories and include other Vega updates in the monthly PR.
+  - package-ecosystem: npm
+    directory: /tv/vega
+    multi-ecosystem-group: monthly
+    patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "react-native"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "@react-native/*"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "@react-native-community/cli"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "@amazon-devices/react-native-kepler"
+        update-types: ["version-update:semver-minor"]
     groups:
       security:
         applies-to: security-updates

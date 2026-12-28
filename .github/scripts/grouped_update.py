@@ -11,6 +11,8 @@ LOCKS = {p.replace("Cargo.toml", "Cargo.lock") for p in CARGO} | {
     p.replace("package.json", "package-lock.json") for p in NPM
 }
 PATCHES = {"librqbit", "librqbit-utp", "soulseek-rs-lib", "inno"}
+VEGA_SDK = {"react", "react-native", "@react-native-community/cli",
+            "@react-native/babel-preset", "@react-native/metro-config"}
 GROUP = re.compile(r"dependabot/(?:monthly|(?:(?:cargo|npm_and_yarn)/)?(?:[\w./-]+/)?security)-[a-f0-9]+$")
 PIN = re.compile(r"(?m)^(\s*(?:- )?uses: [\w./-]+@)[a-f0-9]{40}[ \t]*(?:#[^\n]*)?$")
 
@@ -23,7 +25,7 @@ def normalized(path, text):
         for section in ("dependencies", "devDependencies", "dev-dependencies", "build-dependencies"):
             deps = scope.get(section, {})
             for name, spec in deps.items():
-                if name in PATCHES:
+                if name in PATCHES or (path == "tv/vega/package.json" and name in VEGA_SDK):
                     continue
                 obj, key = (spec, "version") if isinstance(spec, dict) else (deps, name)
                 version = re.fullmatch(r"([\^~=]?)(\d+)(?:\.(\d+)(?:\.(\d+))?)?", obj.get(key, ""))

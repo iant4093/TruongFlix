@@ -28,6 +28,13 @@ class GroupedUpdateTest(unittest.TestCase):
         self.assertTrue(self.allow("monthly-12", "server/Cargo.toml", old, old.replace("10.8", "10.9")))
         self.assertFalse(self.allow("monthly-12", "server/Cargo.toml", old, old.replace("10.8", "11.0")))
 
+    def test_vega_requires_its_own_sdk_versions(self):
+        for name in ("react", "react-native", "@react-native/metro-config", "@react-native-community/cli"):
+            old = '{"dependencies":{"' + name + '":"19.2.0"}}'
+            updated = old.replace("19.2", "19.3")
+            self.assertFalse(self.allow("monthly-123", "tv/vega/package.json", old, updated))
+            self.assertTrue(self.allow("monthly-123", "package.json", old, updated))
+
     def test_only_action_pins(self):
         old = "  - uses: actions/checkout@" + "a" * 40 + " # v7"
         new = old.replace("a" * 40, "b" * 40).replace("v7", "v8")
