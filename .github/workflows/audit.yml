@@ -32,7 +32,25 @@ jobs:
         run: |
           command -v cargo-audit >/dev/null || cargo install cargo-audit --locked --version 0.23.0
           result=0
-          cargo audit || result=1
+          # The upstream 5.19.1 release includes the fix. While RustSec's
+          # version range catches up, recognize only that exact published
+          # archive and only if it is the sole report. Remove after
+          # https://github.com/RustSec/advisory-db/pull/3841 lands.
+          if ! cargo audit --json > "$RUNNER_TEMP/desktop-audit.json"; then
+            if jq -e '
+              .vulnerabilities.count == 1 and (.vulnerabilities.list | length == 1) and
+              (.vulnerabilities.list[0] |
+                .advisory.id == "RUSTSEC-2026-0724" and .versions.patched == [">=6.9.0"] and
+                .package.name == "zbus" and .package.version == "5.19.1" and
+                .package.checksum == "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b")
+            ' "$RUNNER_TEMP/desktop-audit.json" >/dev/null; then
+              echo "::warning::Verified the zbus 5.19.1 backport of RUSTSEC-2026-0724. See https://github.com/z-galaxy/zbus/releases/tag/zbus-5.19.1"
+            else
+              cargo audit --no-fetch || true
+              result=1
+            fi
+          fi
+          jq -r '.warnings | to_entries[] | .key as $kind | .value[] | "\($kind) \(.package.name) \(.package.version)"' "$RUNNER_TEMP/desktop-audit.json"
           cargo audit --file ../server/Cargo.lock || result=1
           exit "$result"
       - name: npm advisories (web and TV)
