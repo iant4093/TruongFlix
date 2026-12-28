@@ -179,7 +179,7 @@ pub fn check_install(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobKind {
-    Install(InstallJob),
+    Install(Box<InstallJob>),
     Uninstall(UninstallJob),
     Cleanup(UninstallJob),
 }
@@ -340,7 +340,7 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -421,12 +421,11 @@ pub fn run_from_args() -> Option<i32> {
     automation::start_window_hider();
     let protected = Protected::system();
     let ok = !cancelled()
-        && match &job.job {
-            JobKind::Install(install) => {
+        && match job.job {
+            JobKind::Install(mut install) => {
                 // Shortcuts outside this account's Desktop/Start Menu (e.g. when another administrator
                 // approved the prompt) are left alone rather than failing the install.
                 let roots = guard::shortcut_roots();
-                let mut install = install.clone();
                 install
                     .remove_shortcuts
                     .retain(|s| guard::shortcut(s, &roots).is_ok());
@@ -439,10 +438,10 @@ pub fn run_from_args() -> Option<i32> {
                 }
             }
             JobKind::Uninstall(uninstall) => {
-                run_uninstall(uninstall, &protected, &mut reporter, &cancelled)
+                run_uninstall(&uninstall, &protected, &mut reporter, &cancelled)
             }
             JobKind::Cleanup(uninstall) => {
-                retry_uninstall_cleanup(uninstall, &protected, &mut reporter)
+                retry_uninstall_cleanup(&uninstall, &protected, &mut reporter)
             }
         };
     reporter.result.ok = ok;
@@ -1044,6 +1043,29 @@ mod tests {
             remove_shortcuts: vec![],
             post_actions: vec![],
         }
+    }
+
+    #[test]
+    fn install_jobs_keep_the_existing_helper_format() {
+        let record = serde_json::json!({
+            "kind": "install",
+            "setupExe": r"C:\Downloads\Game\setup.exe",
+            "setupDigest": "sample",
+            "downloadRoot": r"C:\Downloads",
+            "packageDir": r"C:\Downloads\Game",
+            "installDir": r"D:\Games\Game",
+            "language": "en",
+            "components": ["text"],
+            "tasks": null,
+            "noIcons": false,
+            "limitRam": true,
+            "removeShortcuts": [],
+            "postActions": [1, 3]
+        });
+        let command = encode_hex(&serde_json::to_vec(&record).unwrap());
+        let job: JobKind = serde_json::from_slice(&decode_hex(&command).unwrap()).unwrap();
+        assert!(matches!(&job, JobKind::Install(install) if install.post_actions == [1, 3]));
+        assert_eq!(serde_json::to_value(job).unwrap(), record);
     }
 
     #[test]

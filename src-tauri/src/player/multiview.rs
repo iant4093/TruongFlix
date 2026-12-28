@@ -113,7 +113,9 @@ pub async fn player_multiview_open(
     #[cfg(not(target_os = "macos"))]
     let _ = &window;
     #[cfg(windows)]
-    let video_window = Some(on_main(&app, super::win32::attach_secondary)??);
+    let secondary_hwnd = on_main(&app, super::win32::attach_secondary)??;
+    #[cfg(windows)]
+    let video_window = Some(secondary_hwnd);
     #[cfg(not(windows))]
     let video_window = None;
 
@@ -198,7 +200,7 @@ pub async fn player_multiview_open(
         handle: address,
         primary: primary as usize,
         #[cfg(windows)]
-        window: video_window.expect("secondary HWND"),
+        window: secondary_hwnd,
         stop: stopping,
         primary_audio: api
             .get_property(primary, "aid")

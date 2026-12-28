@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub type Handle = c_void;
-pub type RenderContext = c_void;
 
 // mpv_format
 pub const FORMAT_STRING: c_int = 1;
@@ -25,13 +24,6 @@ pub const EVENT_VIDEO_RECONFIG: c_int = 17;
 
 // mpv_end_file_reason
 pub const END_FILE_REASON_ERROR: c_int = 4;
-
-// mpv_render_param_type
-pub const RENDER_PARAM_INVALID: c_int = 0;
-pub const RENDER_PARAM_API_TYPE: c_int = 1;
-pub const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
-pub const RENDER_PARAM_OPENGL_FBO: c_int = 3;
-pub const RENDER_PARAM_FLIP_Y: c_int = 4;
 
 #[repr(C)]
 pub struct Event {
@@ -55,28 +47,45 @@ pub struct EventEndFile {
     pub playlist_entry_id: i64,
 }
 
-#[repr(C)]
-pub struct RenderParam {
-    pub kind: c_int,
-    pub data: *mut c_void,
-}
+// Windows embeds mpv by window handle. Only the Linux and macOS
+// surfaces use libmpv's render API and OpenGL parameter types.
+#[cfg(not(windows))]
+mod render_types {
+    use super::{c_char, c_int, c_void};
+    pub type RenderContext = c_void;
 
-#[repr(C)]
-pub struct OpenGlInitParams {
-    pub get_proc_address:
-        unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void,
-    pub get_proc_address_ctx: *mut c_void,
-}
+    // mpv_render_param_type
+    pub const RENDER_PARAM_INVALID: c_int = 0;
+    pub const RENDER_PARAM_API_TYPE: c_int = 1;
+    pub const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+    pub const RENDER_PARAM_OPENGL_FBO: c_int = 3;
+    pub const RENDER_PARAM_FLIP_Y: c_int = 4;
 
-#[repr(C)]
-pub struct OpenGlFbo {
-    pub fbo: c_int,
-    pub w: c_int,
-    pub h: c_int,
-    pub internal_format: c_int,
-}
+    #[repr(C)]
+    pub struct RenderParam {
+        pub kind: c_int,
+        pub data: *mut c_void,
+    }
 
-pub type UpdateFn = unsafe extern "C" fn(ctx: *mut c_void);
+    #[repr(C)]
+    pub struct OpenGlInitParams {
+        pub get_proc_address:
+            unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void,
+        pub get_proc_address_ctx: *mut c_void,
+    }
+
+    #[repr(C)]
+    pub struct OpenGlFbo {
+        pub fbo: c_int,
+        pub w: c_int,
+        pub h: c_int,
+        pub internal_format: c_int,
+    }
+
+    pub type UpdateFn = unsafe extern "C" fn(ctx: *mut c_void);
+}
+#[cfg(not(windows))]
+pub use render_types::*;
 
 /// Function table resolved from libmpv.
 pub struct Api {
@@ -95,12 +104,17 @@ pub struct Api {
     pub get_property_string: unsafe extern "C" fn(*mut Handle, *const c_char) -> *mut c_char,
     pub observe_property: unsafe extern "C" fn(*mut Handle, u64, *const c_char, c_int) -> c_int,
     pub wait_event: unsafe extern "C" fn(*mut Handle, c_double) -> *mut Event,
+    #[cfg(not(windows))]
     pub render_context_create:
         unsafe extern "C" fn(*mut *mut RenderContext, *mut Handle, *mut RenderParam) -> c_int,
+    #[cfg(not(windows))]
     pub render_context_set_update_callback:
         unsafe extern "C" fn(*mut RenderContext, Option<UpdateFn>, *mut c_void),
+    #[cfg(not(windows))]
     pub render_context_update: unsafe extern "C" fn(*mut RenderContext) -> u64,
+    #[cfg(not(windows))]
     pub render_context_render: unsafe extern "C" fn(*mut RenderContext, *mut RenderParam) -> c_int,
+    #[cfg(not(windows))]
     pub render_context_free: unsafe extern "C" fn(*mut RenderContext),
 }
 
@@ -189,13 +203,18 @@ fn load() -> Result<Api, String> {
                 get_property_string: sym!(lib, "mpv_get_property_string"),
                 observe_property: sym!(lib, "mpv_observe_property"),
                 wait_event: sym!(lib, "mpv_wait_event"),
+                #[cfg(not(windows))]
                 render_context_create: sym!(lib, "mpv_render_context_create"),
+                #[cfg(not(windows))]
                 render_context_set_update_callback: sym!(
                     lib,
                     "mpv_render_context_set_update_callback"
                 ),
+                #[cfg(not(windows))]
                 render_context_update: sym!(lib, "mpv_render_context_update"),
+                #[cfg(not(windows))]
                 render_context_render: sym!(lib, "mpv_render_context_render"),
+                #[cfg(not(windows))]
                 render_context_free: sym!(lib, "mpv_render_context_free"),
                 path,
                 _lib: lib,

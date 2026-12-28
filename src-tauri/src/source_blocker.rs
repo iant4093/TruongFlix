@@ -33,6 +33,7 @@ pub struct Status {
 
 pub struct Rules {
     pub engine: Engine,
+    #[cfg(any(not(windows), test))]
     pub webkit: String,
     pub status: Status,
 }
@@ -48,10 +49,10 @@ impl Rules {
             return Err("Browser filter count is out of bounds".into());
         }
         let count = rules.len();
-        let webkit = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
         Ok(Self {
             engine: Engine::new_with_list_text(text),
-            webkit,
+            #[cfg(any(not(windows), test))]
+            webkit: serde_json::to_string(&rules).map_err(|e| e.to_string())?,
             status: Status {
                 rules: count,
                 updated,

@@ -334,7 +334,7 @@ pub async fn games_install(
         Ok::<_, String>(job)
     })
     .await??;
-    run_helper(app, job_id, JobKind::Install(job)).await
+    run_helper(app, job_id, JobKind::Install(Box::new(job))).await
 }
 
 #[tauri::command]

@@ -1,7 +1,9 @@
 //! Only for helpers owned by TruongFlix. External apps opened by the user, game
 //! installs and the updater must be able to outlive the main process.
 use std::io;
-use std::process::{Child, Command, Stdio};
+#[cfg(any(unix, test))]
+use std::process::Stdio;
+use std::process::{Child, Command};
 
 pub struct Guard {
     #[cfg(windows)]

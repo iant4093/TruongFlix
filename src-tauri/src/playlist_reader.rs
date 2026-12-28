@@ -353,7 +353,7 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
         .on_download(|_, _| false);
     // Its own browsing data, apart from the app's and the source browser's.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let builder = match crate::storage::cache(&app) {
+    let builder = match crate::storage::cache(app) {
         Ok(dir) => {
             // (Its browsing data moved when the browser's settings below changed: the browser
             // refuses a data folder last used with other settings.)

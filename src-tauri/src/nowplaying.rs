@@ -350,7 +350,7 @@ mod platform {
 
     fn create(app: &AppHandle) -> Option<MediaControls> {
         #[cfg(windows)]
-        let hwnd = Some(app.get_webview_window("main")?.hwnd().ok()?.0 as *mut std::ffi::c_void);
+        let hwnd = Some(app.get_webview_window("main")?.hwnd().ok()?.0);
         #[cfg(target_os = "linux")]
         let hwnd = None;
         let mut controls = MediaControls::new(PlatformConfig {

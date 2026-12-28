@@ -38,8 +38,17 @@ fn text(value: Option<String>) -> Option<String> {
 }
 
 pub async fn game(app: &AppHandle, id: i64) -> Result<GameRecord, String> {
+    type GameRow = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    );
     let mut db = connect(app, true).await?;
-    let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String)> =
+    let row: Option<GameRow> =
         sqlx::query_as("SELECT installer_dir, installer_file, installer_digest, install_dir, exe_path, info_hash, status FROM games_library WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut db)
