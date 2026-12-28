@@ -666,7 +666,7 @@ pub async fn live_artwork(app: tauri::AppHandle, url: String) -> Result<String, 
     tokio::fs::rename(&partial, &path)
         .await
         .map_err(|_| "Could not cache artwork")?;
-    if WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 32 == 0 {
+    if WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(32) {
         tokio::task::spawn_blocking(move || {
             let mut files: Vec<_> = std::fs::read_dir(dir)
                 .into_iter()
@@ -784,18 +784,18 @@ mod tests {
     fn redirects_stay_safe() {
         let u = |s: &str| Url::parse(s).unwrap();
         let public = u("http://iptv.example.com/list.m3u");
-        assert!(redirect_allowed(&u("http://iptv.example.com/other.m3u"), &[public.clone()]));
-        assert!(redirect_allowed(&u("https://cdn.example.net/list.m3u"), &[public.clone()]));
-        assert!(!redirect_allowed(&u("http://cdn.example.net/list.m3u"), &[public.clone()]));
-        assert!(!redirect_allowed(&u("https://192.168.1.1/admin"), &[public.clone()]));
-        assert!(!redirect_allowed(&u("https://localhost:8080/"), &[public.clone()]));
-        assert!(!redirect_allowed(&u("https://[::1]/"), &[public.clone()]));
-        assert!(!redirect_allowed(&u("https://router.lan/"), &[public.clone()]));
-        assert!(!redirect_allowed(&u("https://169.254.169.254/latest"), &[public.clone()]));
+        assert!(redirect_allowed(&u("http://iptv.example.com/other.m3u"), std::slice::from_ref(&public)));
+        assert!(redirect_allowed(&u("https://cdn.example.net/list.m3u"), std::slice::from_ref(&public)));
+        assert!(!redirect_allowed(&u("http://cdn.example.net/list.m3u"), std::slice::from_ref(&public)));
+        assert!(!redirect_allowed(&u("https://192.168.1.1/admin"), std::slice::from_ref(&public)));
+        assert!(!redirect_allowed(&u("https://localhost:8080/"), std::slice::from_ref(&public)));
+        assert!(!redirect_allowed(&u("https://[::1]/"), std::slice::from_ref(&public)));
+        assert!(!redirect_allowed(&u("https://router.lan/"), std::slice::from_ref(&public)));
+        assert!(!redirect_allowed(&u("https://169.254.169.254/latest"), std::slice::from_ref(&public)));
         // A LAN tuner may redirect within the LAN.
         let tuner = u("http://192.168.1.50:5004/lineup.m3u");
-        assert!(redirect_allowed(&u("http://192.168.1.50:5004/auto/v1"), &[tuner.clone()]));
-        assert!(redirect_allowed(&u("https://10.0.0.2/x"), &[tuner.clone()]));
+        assert!(redirect_allowed(&u("http://192.168.1.50:5004/auto/v1"), std::slice::from_ref(&tuner)));
+        assert!(redirect_allowed(&u("https://10.0.0.2/x"), std::slice::from_ref(&tuner)));
         assert!(!redirect_allowed(&u("https://cdn.example.net/x"), &vec![public.clone(); 6]));
     }
 

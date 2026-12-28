@@ -1603,7 +1603,7 @@ mod tests {
         assert!(song_matches(&song("Blinding Lights", "The Weeknd", None), &file("a", r"x\The Weeknd - Blinding Lights.mp3", 999)));
         // Formats follow the chosen quality.
         let mp3 = Offer { path: r"x\The Weeknd - Blinding Lights.mp3".into(), bitrate: Some(320), ..file("m", "", 200) };
-        assert!(rank_song(&want, &[mp3.clone()], Quality::Lossless).is_empty());
+        assert!(rank_song(&want, std::slice::from_ref(&mp3), Quality::Lossless).is_empty());
         assert_eq!(rank_song(&want, &[mp3], Quality::Mp3).len(), 1);
     }
 

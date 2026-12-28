@@ -233,7 +233,7 @@ pub mod probe {
             }
         }
         let n = FRAMES.fetch_add(1, Ordering::Relaxed);
-        if n % 20 == 0 {
+        if n.is_multiple_of(20) {
             eprintln!("[probe] frame {n} fbo={fbo} render_rc={rc} viewport={w}x{h} centre={:?}", pixel(w / 2, h / 2));
         }
         COLORS.lock().unwrap().get_or_insert_with(HashSet::new).insert(hash);

@@ -39,7 +39,11 @@ fn available_on(folder: &Path) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     let stats = unsafe { stats.assume_init() };
-    Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    // statvfs reports block counts using different integer widths on macOS and Linux.
+    fn available_bytes(blocks: impl Into<u64>, size: impl Into<u64>) -> u64 {
+        blocks.into().saturating_mul(size.into())
+    }
+    Ok(available_bytes(stats.f_bavail, stats.f_frsize))
 }
 
 #[cfg(windows)]

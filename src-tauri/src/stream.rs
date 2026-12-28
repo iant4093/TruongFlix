@@ -3278,7 +3278,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(2));
         let waiting = job.frontier.load(Ordering::Acquire);
         assert!(!job.done.load(Ordering::Acquire), "{:?}", job.error.lock().unwrap());
-        assert!(waiting >= BUFFER_AHEAD_SEGS && waiting <= BUFFER_AHEAD_SEGS + 3, "encoded through {waiting}");
+        assert!((BUFFER_AHEAD_SEGS..=BUFFER_AHEAD_SEGS + 3).contains(&waiting), "encoded through {waiting}");
         job.request_segment(waiting);
         let until = Instant::now() + Duration::from_secs(15);
         while job.frontier.load(Ordering::Acquire) <= waiting && Instant::now() < until {

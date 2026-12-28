@@ -28,7 +28,8 @@ static RESOLVE: Semaphore = Semaphore::const_new(2);
 type Resolver = tokio::sync::Mutex<()>;
 fn resolver_for(key: &str, progressive: bool) -> Arc<Resolver> {
     use std::{collections::HashMap, sync::Weak};
-    static ACTIVE: OnceLock<Mutex<HashMap<(String, bool), Weak<Resolver>>>> = OnceLock::new();
+    type Resolvers = HashMap<(String, bool), Weak<Resolver>>;
+    static ACTIVE: OnceLock<Mutex<Resolvers>> = OnceLock::new();
     let mut active = ACTIVE.get_or_init(Default::default).lock().unwrap();
     active.retain(|_, value| value.strong_count() > 0);
     let entry = active.entry((key.to_owned(), progressive)).or_default();
@@ -591,17 +592,14 @@ async fn fetch_track(
         if let Some(r) = range {
             request = request.header("Range", r);
         }
-        match tokio::time::timeout(Duration::from_secs(8), request.send()).await {
-            Ok(Ok(response)) => {
-                let status = response.status().as_u16();
-                if status == 200 || status == 206 || status == 416 {
-                    return Ok(response);
-                }
-                if status != 403 && status < 500 {
-                    return Err(502);
-                }
+        if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(8), request.send()).await {
+            let status = response.status().as_u16();
+            if status == 200 || status == 206 || status == 416 {
+                return Ok(response);
             }
-            _ => {}
+            if status != 403 && status < 500 {
+                return Err(502);
+            }
         }
         if attempt < 3 {
             tokio::time::sleep(Duration::from_millis([250, 750, 1500][attempt])).await;

@@ -413,7 +413,7 @@ fn subtitle_index(dir: &Path) -> HashMap<String, Vec<LocalSubtitle>> {
         let matching = stems.get(&lower).or_else(|| lower.char_indices().rev().find_map(|(index, c)| {
             matches!(c, '.' | '-' | '_' | ' ' | '[' | '(').then(|| stems.get(&lower[..index])).flatten()
         }));
-        let Some(owner) = matching.or_else(|| if in_subfolder { only_video } else { None }) else { continue };
+        let Some(owner) = matching.or(if in_subfolder { only_video } else { None }) else { continue };
         let hint = matching.and_then(|stem| lower.strip_prefix(stem)).unwrap_or(&lower);
         out.entry(owner.clone()).or_default().push(LocalSubtitle {
             path: path.to_string_lossy().into_owned(), file_name, language: language_hint(hint),

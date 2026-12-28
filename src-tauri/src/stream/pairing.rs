@@ -84,7 +84,7 @@ impl Pairing {
 
     pub(super) fn revoke_profile(&mut self, profile: u64) {
         self.links
-            .retain(|_, link| !link.grant.as_ref().is_some_and(|a| a.profile == profile));
+            .retain(|_, link| link.grant.as_ref().is_none_or(|a| a.profile != profile));
     }
 
     pub(super) fn invalidate(&mut self, ended: &[String]) {

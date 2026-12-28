@@ -113,7 +113,7 @@ impl<S: Store> Vault<S> {
         if cache.is_none() {
             *cache = Some(Self::parse(self.store.read()?)?);
         }
-        f(&self.store, &mut *cache)
+        f(&self.store, &mut cache)
     }
 
     fn get(&self, key: &str) -> Result<Option<String>, String> {

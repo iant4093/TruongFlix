@@ -393,7 +393,8 @@ async fn start_vlc(
     };
     let is_local_stream = file_path.starts_with("http://127.0.0.1:");
     // Absolute paths only, so a file name can never be read as a VLC option.
-    if !is_local_stream && !(Path::new(&file_path).is_absolute() && Path::new(&file_path).is_file()) {
+    let path = Path::new(&file_path);
+    if !(is_local_stream || path.is_absolute() && path.is_file()) {
         return Err(format!("File not found: {file_path}"));
     }
 
@@ -598,6 +599,7 @@ mod tests {
             }
         }
         let _ = child.kill();
+        let _ = child.wait();
         let (time, length) = seen.expect("never received a status with a length");
         println!("VLC status: time={time} length={length}");
         assert!(length > 0.0 && time >= 0.0);

@@ -164,6 +164,25 @@ pub async fn refresh(cache: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Only CSS selectors from maintained filter lists are applied; remote pages supply bounded class/id names.
+impl Rules {
+    pub fn cosmetic(&self, url: &str, classes: Vec<String>, ids: Vec<String>) -> Vec<String> {
+        let resources = self.engine.url_cosmetic_resources(url);
+        let generic = if resources.generichide {
+            vec![]
+        } else {
+            self.engine
+                .hidden_class_id_selectors(classes, ids, &resources.exceptions)
+        };
+        resources
+            .hide_selectors
+            .into_iter()
+            .chain(generic)
+            .take(5000)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,24 +226,5 @@ mod tests {
             "https://source.example",
             "script"
         ));
-    }
-}
-
-// Only CSS selectors from maintained filter lists are applied; remote pages supply bounded class/id names.
-impl Rules {
-    pub fn cosmetic(&self, url: &str, classes: Vec<String>, ids: Vec<String>) -> Vec<String> {
-        let resources = self.engine.url_cosmetic_resources(url);
-        let generic = if resources.generichide {
-            vec![]
-        } else {
-            self.engine
-                .hidden_class_id_selectors(classes, ids, &resources.exceptions)
-        };
-        resources
-            .hide_selectors
-            .into_iter()
-            .chain(generic)
-            .take(5000)
-            .collect()
     }
 }

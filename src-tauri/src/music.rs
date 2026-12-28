@@ -577,7 +577,7 @@ fn store_playlist_cover(dir: PathBuf, data: &[u8]) -> Result<String, String> {
     // Namespace playlist covers separately from an identical public album picture.
     key[0] ^= 0x80;
     let name = keyed_name(&key, data, extension);
-    mark_private_covers(&dir, &[name.clone()]).map_err(|error| error.to_string())?;
+    mark_private_covers(&dir, std::slice::from_ref(&name)).map_err(|error| error.to_string())?;
     save_art(&dir, &name, data).map_err(|error| error.to_string())?;
     Ok(name)
 }

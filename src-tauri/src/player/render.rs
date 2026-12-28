@@ -79,8 +79,8 @@ pub(super) unsafe fn draw_bitmap(
         || stride < size[0] as usize * 4
         || len / stride < size[1] as usize
         || pixels.is_null()
-        || stride % 4 != 0
-        || pixels as usize % 4 != 0
+        || !stride.is_multiple_of(4)
+        || !(pixels as usize).is_multiple_of(4)
     {
         return false;
     }

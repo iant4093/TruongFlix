@@ -89,7 +89,7 @@ pub fn recognise(link: &str) -> Option<Source> {
         "www.youtube.com" | "youtube.com" | "m.youtube.com" | "music.youtube.com" => {
             let list = url.query_pairs().find(|(k, _)| k == "list").map(|(_, v)| v.into_owned())?;
             // Mixes ("RD…") are made up per viewer and have no page of their own.
-            (id_ok(&list, 10, 64, &['-', '_']) && !list.starts_with("RD")).then(|| Source::YouTube(list))
+            (id_ok(&list, 10, 64, &['-', '_']) && !list.starts_with("RD")).then_some(Source::YouTube(list))
         }
         _ => None,
     }
@@ -358,7 +358,7 @@ pub fn spotify_song(html: &str) -> Option<PlaylistSong> {
         artists,
         length_ms: entity["duration"].as_u64().map(|d| d as u32),
         explicit: entity["isExplicit"].as_bool().unwrap_or(false),
-        cover: entity["visualIdentity"]["image"].as_array().and_then(|i| i.iter().filter_map(|x| text(&x["url"])).last()),
+        cover: entity["visualIdentity"]["image"].as_array().and_then(|i| i.iter().filter_map(|x| text(&x["url"])).next_back()),
         ..Default::default()
     })
 }

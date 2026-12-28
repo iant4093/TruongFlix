@@ -2659,7 +2659,7 @@ pub async fn torrent_start(app: AppHandle, only_if_saved: Option<bool>) -> Resul
         match tokio::fs::read(path).await {
             Ok(bytes) => {
                 let db: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-                if !db["torrents"].as_object().is_some_and(|entries| !entries.is_empty()) {
+                if db["torrents"].as_object().is_none_or(|entries| entries.is_empty()) {
                     return Ok(None);
                 }
             }
@@ -2776,20 +2776,20 @@ pub fn torrent_check_os_handler(app: AppHandle) -> OsHandlerStatus {
     #[cfg(target_os = "macos")]
     {
         let (m, t) = macos_launch_services::check(&app.config().identifier);
-        return OsHandlerStatus {
+        OsHandlerStatus {
             magnet_registered: m,
             torrent_file_registered: t,
             platform: "macos".into(),
-        };
+        }
     }
     #[cfg(windows)]
     {
         let (m, t) = windows_assoc::check(&app);
-        return OsHandlerStatus {
+        OsHandlerStatus {
             magnet_registered: m,
             torrent_file_registered: t,
             platform: "windows".into(),
-        };
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -2810,12 +2810,12 @@ pub fn torrent_register_os_handler(app: AppHandle) -> Result<OsHandlerStatus, St
     #[cfg(target_os = "macos")]
     {
         macos_launch_services::register(&app.config().identifier)?;
-        return Ok(torrent_check_os_handler(app));
+        Ok(torrent_check_os_handler(app))
     }
     #[cfg(windows)]
     {
         windows_assoc::register(&app)?;
-        return Ok(torrent_check_os_handler(app));
+        Ok(torrent_check_os_handler(app))
     }
     #[cfg(target_os = "linux")]
     {

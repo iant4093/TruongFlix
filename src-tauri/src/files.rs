@@ -92,7 +92,7 @@ fn is_artwork(path: &Path) -> bool {
 }
 
 // A prefix alone is too weak for photos: "Home.mkv" does not own "Home vacation.jpg".
-fn extra_owner<'a>(name: &'a str, image: bool, known: impl Fn(&str) -> bool) -> Option<&'a str> {
+fn extra_owner(name: &str, image: bool, known: impl Fn(&str) -> bool) -> Option<&str> {
     if known(name) {
         return Some(name);
     }
@@ -1647,7 +1647,7 @@ mod tests {
         let root = temp_root("restore-interrupted");
         let video = root.join("Film.mkv");
         touch(&video, 10);
-        let entry = trash_paths(&[video.clone()], &root, true).unwrap();
+        let entry = trash_paths(std::slice::from_ref(&video), &root, true).unwrap();
         let stored = Path::new(&entry.items[0].to);
         symlink(root.join("offline"), &video).unwrap();
         let result = restore_trash_inner(&entry.entry_dir, &entry.items, None).unwrap();
@@ -1677,9 +1677,9 @@ mod tests {
         for path in [&film, &sibling, &poster] {
             touch(path, 10);
         }
-        assert_eq!(plan_trash(&[film.clone()], &root, false, &[]), [root.join("Downloads/Home")]);
+        assert_eq!(plan_trash(std::slice::from_ref(&film), &root, false, &[]), [root.join("Downloads/Home")]);
         touch(&beside, 10);
-        trash_paths(&[film.clone()], &root, false).unwrap();
+        trash_paths(std::slice::from_ref(&film), &root, false).unwrap();
         assert!(sibling.exists() && beside.exists());
         assert!(!film.exists() && !poster.exists());
         fs::remove_dir_all(root).unwrap();
@@ -1703,30 +1703,30 @@ mod tests {
 
         let movies_root = root.join("Movies");
         // A movie in its own folder: the whole folder goes.
-        assert_eq!(plan_trash(&[movie.clone()], &movies_root, false, &[]), [root.join("Movies/Dune (2021)")]);
+        assert_eq!(plan_trash(std::slice::from_ref(&movie), &movies_root, false, &[]), [root.join("Movies/Dune (2021)")]);
         // One episode of several: just that file + its subtitle.
         let shows_root = root.join("Shows");
         assert_eq!(
-            plan_trash(&[e1.clone()], &shows_root, false, &[]),
+            plan_trash(std::slice::from_ref(&e1), &shows_root, false, &[]),
             [root.join("Shows/Severance/Season 01/S01E01.en.srt"), e1.clone()]
         );
         // Every episode: the whole show folder.
         assert_eq!(plan_trash(&[e1.clone(), e2.clone()], &shows_root, false, &[]), [root.join("Shows/Severance")]);
         let season = resolve(e1.parent().unwrap()).unwrap();
-        assert_eq!(plan_trash(&[e2.clone()], &shows_root, false, &[season]), [e2.clone()]);
+        assert_eq!(plan_trash(std::slice::from_ref(&e2), &shows_root, false, &[season]), std::slice::from_ref(&e2));
         let earlier = root.join("Shows/Severance/Season 01").join(TRASH_DIR).join("earlier");
         touch(&earlier.join("movie.mkv"), BIG);
         let planned = plan_trash(&[e1.clone(), e2.clone()], &shows_root, false, &[]);
         assert!(planned.contains(&e1) && planned.contains(&e2) && !planned.iter().any(|p| earlier.starts_with(p)));
         fs::remove_dir_all(earlier.parent().unwrap()).unwrap();
         // Loose file in the root: file + its own sidecar only (not Loose.Movie.Two).
-        assert_eq!(plan_trash(&[loose.clone()], &root, false, &[]), [root.join("Loose.Movie.en.srt"), loose.clone()]);
+        assert_eq!(plan_trash(std::slice::from_ref(&loose), &root, false, &[]), [root.join("Loose.Movie.en.srt"), loose.clone()]);
         // A folder that also holds other files (a downloads folder) isn't taken: just the movie.
         let shared = root.join("Downloads/Heat.1995.mkv");
         touch(&shared, BIG);
         touch(&root.join("Downloads/taxes-2025.pdf"), 10);
         touch(&root.join("Downloads/Heat.1995.nfo"), 10);
-        let planned = plan_trash(&[shared.clone()], &root, false, &[]);
+        let planned = plan_trash(std::slice::from_ref(&shared), &root, false, &[]);
         assert_eq!(planned.len(), 2);
         assert!(planned.contains(&shared) && planned.contains(&root.join("Downloads/Heat.1995.nfo")));
         // Its own folder with a sample and artwork still goes whole.
@@ -1734,7 +1734,7 @@ mod tests {
         touch(&own, BIG);
         touch(&root.join("Films/Ronin (1998)/Sample/ronin-sample.mkv"), 10);
         touch(&root.join("Films/Ronin (1998)/poster.jpg"), 10);
-        assert_eq!(plan_trash(&[own.clone()], &root.join("Films"), false, &[]), [root.join("Films/Ronin (1998)")]);
+        assert_eq!(plan_trash(std::slice::from_ref(&own), &root.join("Films"), false, &[]), [root.join("Films/Ronin (1998)")]);
 
         let res = trash_paths(&[e1.clone(), e2.clone()], &shows_root, false).unwrap();
         assert!(!root.join("Shows/Severance").exists());
@@ -1749,7 +1749,7 @@ mod tests {
         let allowed = resolve_roots(&[root.join("Movies")]);
         assert!(restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).is_err());
 
-        let allowed = resolve_roots(&[shows_root.clone()]);
+        let allowed = resolve_roots(std::slice::from_ref(&shows_root));
         let restored = restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).unwrap();
         assert_eq!(restored.restored, 1);
         assert!(e1.exists() && e2.exists());
@@ -1794,47 +1794,47 @@ mod tests {
         touch(&other, 1000);
 
         // The whole album: its folder goes with the cover and lyrics (the artist's stays: another album is in it).
-        assert_eq!(plan_music_trash(&[one.clone(), two.clone()], &music, &[]), [neon.clone()]);
+        assert_eq!(plan_music_trash(&[one.clone(), two.clone()], &music, &[]), std::slice::from_ref(&neon));
         // One song of several: that song and its own lyrics only.
-        assert_eq!(plan_music_trash(&[one.clone()], &music, &[]), [neon.join("01 Glow.lrc"), one.clone()]);
+        assert_eq!(plan_music_trash(std::slice::from_ref(&one), &music, &[]), [neon.join("01 Glow.lrc"), one.clone()]);
         // Every song of the artist: the artist's folder, so no empty folders are left behind.
         assert_eq!(plan_music_trash(&[one.clone(), two.clone(), other.clone()], &music, &[]), [music.join("Luma")]);
         // The last song left in an album folder: the folder too.
-        assert_eq!(plan_music_trash(&[other.clone()], &music, &[]), [music.join("Luma/Dusk")]);
+        assert_eq!(plan_music_trash(std::slice::from_ref(&other), &music, &[]), [music.join("Luma/Dusk")]);
         // A song loose in the music folder: just the file (the music folder never goes).
         let loose = music.join("Single.mp3");
         touch(&loose, 1000);
-        assert_eq!(plan_music_trash(&[loose.clone()], &music, &[]), [loose.clone()]);
+        assert_eq!(plan_music_trash(std::slice::from_ref(&loose), &music, &[]), std::slice::from_ref(&loose));
         // A folder with something else in it (a video, a song in a format the library doesn't read) stays.
         let mixed = music.join("Mixed/Track.mp3");
         touch(&mixed, 1000);
         touch(&music.join("Mixed/Live.mkv"), 1000);
         touch(&music.join("Mixed/Bonus.wma"), 1000);
-        assert_eq!(plan_music_trash(&[mixed.clone()], &music, &[]), [mixed.clone()]);
+        assert_eq!(plan_music_trash(std::slice::from_ref(&mixed), &music, &[]), std::slice::from_ref(&mixed));
         let shared = music.join("Shared/01 Song.mp3");
         touch(&shared, 1000);
         touch(&shared.with_extension("lrc"), 10);
         touch(&shared.with_extension("pdf"), 500);
         touch(&music.join("Shared/Photos/back.png"), 500);
-        assert_eq!(plan_music_trash(&[shared.clone()], &music, &[]), [shared.with_extension("lrc"), shared]);
+        assert_eq!(plan_music_trash(std::slice::from_ref(&shared), &music, &[]), [shared.with_extension("lrc"), shared]);
 
-        let res = trash_music_inner(&[one.clone(), two.clone()], &[music.clone()]).unwrap();
+        let res = trash_music_inner(&[one.clone(), two.clone()], std::slice::from_ref(&music)).unwrap();
         assert!(!neon.exists() && other.exists());
         assert!(Path::new(&res.entry_dir).starts_with(music.join(TRASH_DIR)));
         assert_eq!(res.items, [FileMove { from: s(&neon), to: res.items[0].to.clone() }]);
         assert_eq!(res.size_bytes, 1000 + 2000 + 10 + 50);
 
         // Restored like a movie: the folder comes back with its art, and the entry is gone.
-        let restored = restore_trash_inner(&res.entry_dir, &res.items, Some(&resolve_roots(&[music.clone()]))).unwrap();
+        let restored = restore_trash_inner(&res.entry_dir, &res.items, Some(&resolve_roots(std::slice::from_ref(&music)))).unwrap();
         assert_eq!(restored.restored, 1);
         assert!(one.exists() && two.exists() && neon.join("cover.jpg").exists());
-        purge_trash_inner(&res.entry_dir, Some(&resolve_roots(&[music.clone()]))).unwrap();
+        purge_trash_inner(&res.entry_dir, Some(&resolve_roots(std::slice::from_ref(&music)))).unwrap();
         assert!(!Path::new(&res.entry_dir).exists());
 
         // Deleted for good: only the entry, never the music folder.
-        let res = trash_music_inner(&[mixed.clone()], &[music.clone()]).unwrap();
+        let res = trash_music_inner(std::slice::from_ref(&mixed), std::slice::from_ref(&music)).unwrap();
         assert!(!mixed.exists() && music.join("Mixed/Live.mkv").exists());
-        purge_trash_inner(&res.entry_dir, Some(&resolve_roots(&[music.clone()]))).unwrap();
+        purge_trash_inner(&res.entry_dir, Some(&resolve_roots(std::slice::from_ref(&music)))).unwrap();
         assert!(!Path::new(&res.entry_dir).exists() && music.join("Mixed/Bonus.wma").exists() && one.exists());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1868,9 +1868,9 @@ mod tests {
         let (one, two) = (music.join("One.mp3"), music.join("Two.mp3"));
         touch(&one, 1000);
         touch(&two, 2000);
-        let res = trash_music_inner(&[one.clone(), two.clone()], &[music.clone()]).unwrap();
+        let res = trash_music_inner(&[one.clone(), two.clone()], std::slice::from_ref(&music)).unwrap();
         assert_eq!(res.items.len(), 2);
-        let allowed = resolve_roots(&[music.clone()]);
+        let allowed = resolve_roots(std::slice::from_ref(&music));
         // Something new at one song's place: the other comes back, the entry stays.
         touch(&one, 5);
         let first = restore_trash_inner(&res.entry_dir, &res.items, Some(&allowed)).unwrap();
@@ -1902,22 +1902,22 @@ mod tests {
         let refused = |paths: &[PathBuf]| trash_music_inner(paths, &roots).unwrap_err();
 
         // Outside every music folder (another library folder too), or reached through "..".
-        assert!(refused(&[outside.clone()]).contains("music folders"));
+        assert!(refused(std::slice::from_ref(&outside)).contains("music folders"));
         assert!(refused(&[videos.join("Film/song.mp3")]).contains("music folders"));
         assert!(refused(&[music.join("Album/../../Documents/voice memo.mp3")]).contains("music folders"));
         // A song in the folder doesn't let another one outside it come along.
         assert!(refused(&[song.clone(), outside.clone()]).contains("music folders"));
         // Only songs: not a document, the music folder or a relative path.
         assert!(refused(&[music.join("Album/notes.pdf")]).contains("music folders"));
-        assert!(refused(&[music.clone()]).contains("music folders"));
+        assert!(refused(std::slice::from_ref(&music)).contains("music folders"));
         assert!(refused(&[PathBuf::from("Album/01.mp3")]).contains("music folders"));
         assert!(refused(&[]).contains("Nothing"));
-        assert!(trash_music_inner(&[song.clone()], &[]).is_err());
+        assert!(trash_music_inner(std::slice::from_ref(&song), &[]).is_err());
         assert!(outside.exists() && song.exists() && videos.join("Film/song.mp3").exists());
         // Nested music folders: the trash goes in the innermost one holding the songs.
         let inner = music.join("Album");
-        assert_eq!(music_root_for(&[song.clone()], &[music.clone(), inner.clone()]).unwrap(), inner);
-        assert_eq!(music_root_for(&[song.clone()], &[inner.clone(), music.clone()]).unwrap(), inner);
+        assert_eq!(music_root_for(std::slice::from_ref(&song), &[music.clone(), inner.clone()]).unwrap(), inner);
+        assert_eq!(music_root_for(std::slice::from_ref(&song), &[inner.clone(), music.clone()]).unwrap(), inner);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1927,7 +1927,7 @@ mod tests {
         let lib = root.join("Library");
         touch(&lib.join("Film/film.mkv"), 10);
         touch(&root.join("Outside/secret.txt"), 10);
-        let allowed = resolve_roots(&[lib.clone()]);
+        let allowed = resolve_roots(std::slice::from_ref(&lib));
         let moves = vec![
             FileMove { from: s(&lib.join("Film/film.mkv")), to: s(&lib.join("Film (2020)/Film (2020).mkv")) },
             FileMove { from: s(&root.join("Outside/secret.txt")), to: s(&lib.join("secret.txt")) },
@@ -1954,7 +1954,7 @@ mod tests {
         touch(&partial, 10);
         touch(&partial_subtitle, 10);
 
-        let res = trash_paths(&[selected.clone()], &root, true).unwrap();
+        let res = trash_paths(std::slice::from_ref(&selected), &root, true).unwrap();
         assert_eq!(res.items.len(), 2);
         assert!(!selected.exists() && !selected_subtitle.exists());
         assert!(partial.exists() && partial_subtitle.exists());
