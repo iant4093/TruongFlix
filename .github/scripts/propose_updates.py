@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from update_common import digest
+from update_vendor import CRATES
 
 
 def run(*args):
@@ -14,6 +15,12 @@ def run(*args):
 def validate(component, files):
     if component == "media" and files == {"scripts/media-versions.json"}:
         return "Refresh the bundled player and media tools"
+    if component in CRATES:
+        prefix = f"src-tauri/vendor/{component}/"
+        other = {p for p in files if not p.startswith(prefix)}
+        if prefix + "Cargo.toml" in files and other in ({"src-tauri/Cargo.lock"},
+                                                       {"src-tauri/Cargo.lock", "src-tauri/Cargo.toml"}):
+            return f"Update {component} while preserving TruongFlix’s customizations"
     raise ValueError(f"Unexpected files for {component}: {sorted(files)}")
 
 

@@ -2911,6 +2911,7 @@ mod tests {
         let first = manager.add_torrent(request(Some(vec![1])), None).await.unwrap();
         let session = manager.ensure_session().await.unwrap();
         let handle = session.get(TorrentIdOrHash::Hash(first.info_hash.parse().unwrap())).unwrap();
+        assert!(!handle.is_sequential(), "library downloads should prefer rare pieces");
         tokio::time::timeout(Duration::from_secs(10), handle.wait_until_initialized()).await.unwrap().unwrap();
         let more = manager.add_torrent(request(Some(vec![2])), None).await.unwrap();
         assert_eq!(more.files.iter().filter(|f| f.included).map(|f| f.index).collect::<Vec<_>>(), vec![1, 2]);
@@ -3427,6 +3428,8 @@ mod tests {
             )
             .await
             .unwrap();
+        let stream_id = TorrentIdOrHash::Hash(stream_added.info_hash.parse().unwrap());
+        assert!(session.get(stream_id).unwrap().is_sequential(), "streams should fetch pieces in order");
         for _ in 0..80 {
             if mgr
                 .list_torrents()

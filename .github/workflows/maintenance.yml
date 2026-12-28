@@ -24,19 +24,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [media]
+        component: [media, librqbit, inno, soulseek-rs-lib]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify upstream releases
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
+        if: matrix.component != 'media'
+        with:
+          toolchain: "1.94.0"
+      - name: Verify media releases
+        if: matrix.component == 'media'
         env:
           GH_TOKEN: ${{ github.token }}
-          COMPONENT: ${{ matrix.component }}
         run: |
           set -o pipefail
           python3 -B .github/scripts/update_media.py --write | tee -a "$GITHUB_STEP_SUMMARY"
           git add -- scripts/media-versions.json
+      - name: Reapply local changes to the new crate
+        if: matrix.component != 'media'
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -o pipefail
+          python3 -B .github/scripts/update_vendor.py "$COMPONENT" --write | tee -a "$GITHUB_STEP_SUMMARY"
+          git add -- "src-tauri/vendor/$COMPONENT" src-tauri/Cargo.toml src-tauri/Cargo.lock
+      - name: Collect the verified changes
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
           if ! git diff --cached --quiet; then
             git diff --cached --stat
             git diff --cached --binary > "$RUNNER_TEMP/$COMPONENT.patch"

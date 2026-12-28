@@ -24,6 +24,9 @@ class GroupedUpdateTest(unittest.TestCase):
             self.assertFalse(self.allow("monthly-12", path, old, old.replace("18.", "19.")))
         old = '[dependencies]\nlibrqbit = "9.0"'
         self.assertFalse(self.allow("monthly-12", "src-tauri/Cargo.toml", old, old.replace("9.0", "9.1")))
+        old = '[dependencies]\nsha2 = "0.10.8"'
+        self.assertTrue(self.allow("monthly-12", "server/Cargo.toml", old, old.replace("10.8", "10.9")))
+        self.assertFalse(self.allow("monthly-12", "server/Cargo.toml", old, old.replace("10.8", "11.0")))
 
     def test_only_action_pins(self):
         old = "  - uses: actions/checkout@" + "a" * 40 + " # v7"

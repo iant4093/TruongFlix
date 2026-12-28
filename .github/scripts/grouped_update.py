@@ -26,9 +26,12 @@ def normalized(path, text):
                 if name in PATCHES:
                     continue
                 obj, key = (spec, "version") if isinstance(spec, dict) else (deps, name)
-                version = re.fullmatch(r"[\^~=]?(\d+)(?:\.\d+){0,2}", obj.get(key, ""))
+                version = re.fullmatch(r"([\^~=]?)(\d+)(?:\.(\d+)(?:\.(\d+))?)?", obj.get(key, ""))
                 if version:
-                    obj[key] = ("major", version[1])
+                    # Rust's 0.x releases can break compatibility on a minor bump.
+                    prefix, major, minor, patch = version.groups()
+                    obj[key] = (prefix, major, minor if major == "0" else None,
+                                patch if (major, minor) == ("0", "0") else None)
     return data
 
 
