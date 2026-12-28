@@ -68,9 +68,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
         with:
           toolchain: "1.94.0"
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server -> target
+      - name: Check Rust formatting
+        run: |
+          cargo fmt --manifest-path server/Cargo.toml --all -- --check
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - name: Lint the Linux server
+        run: cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
       - run: npm ci
       - name: Test maintenance policies
         run: python3 -m unittest discover -s .github/scripts -p '*_test.py'
@@ -179,10 +186,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
         with:
           toolchain: "1.94.0"
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server -> target
       - run: node scripts/bundle-trailers.mjs --server
+      - name: Lint the Windows server
+        run: cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path server/Cargo.toml --locked --lib
       - run: cargo build --manifest-path server/Cargo.toml --locked --release --bin truongflix-server
       - name: Package the Windows server and verify the extracted tools
@@ -262,9 +272,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # v1
         with:
           toolchain: "1.94.0"
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server -> target
+      - name: Lint the macOS server
+        run: cargo clippy --manifest-path server/Cargo.toml --workspace --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path server/Cargo.toml --locked --lib
       - run: cargo build --manifest-path server/Cargo.toml --locked --release --bin truongflix-server
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -560,6 +573,10 @@ jobs:
 
       - name: Build and exercise the offline H.264 remux helper
         run: node scripts/bundle-remux.mjs
+
+      - name: Lint the desktop app
+        working-directory: src-tauri
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Rust tests
         working-directory: src-tauri
