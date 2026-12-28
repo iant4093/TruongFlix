@@ -15,19 +15,19 @@
     "@amazon-devices/react-native-async-storage__async-storage": "2.1.9000000002",
     "@amazon-devices/react-native-kepler": "~4.0.0",
     "@amazon-devices/webview": "~4.0.0",
-    "react": "19.2.0",
-    "react-native": "0.83.0"
+    "react": "19.3.1",
+    "react-native": "0.89.1"
   },
   "engines": {
     "node": ">=20"
   },
   "devDependencies": {
     "@amazon-devices/kepler-cli-platform": "^0",
-    "@react-native-community/cli": "20.0.0",
-    "@react-native/babel-preset": "0.83.0",
-    "@react-native/metro-config": "0.83.0",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native/babel-preset": "0.89.1",
+    "@react-native/metro-config": "0.89.1",
     "@types/react": "^19.2.0",
-    "typescript": "5.8.3"
+    "typescript": "5.9.3"
   },
   "kepler": {
     "projectType": "application",
@@ -37,8 +37,8 @@
     ]
   },
   "overrides": {
-    "react": "19.2.0",
-    "react-native": "0.83.0",
+    "react": "19.3.1",
+    "react-native": "0.89.1",
     "toml": "5.0.1",
     "lodash": "4.18.1",
     "semver@7": "7.8.6",
