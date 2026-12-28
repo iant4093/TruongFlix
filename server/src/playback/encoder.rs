@@ -734,6 +734,31 @@ mod tests {
         assert_eq!(reservation_bytes(&plan, &source, 0., 0.), 72_000_000);
     }
 
+    #[cfg(unix)]
+    fn wait_for_worker_stop(job: &Job) {
+        // Sending SIGSTOP can return before the echo thread has stopped.
+        // Only this test waits on its child, so consume the stop notification
+        // before probing the socket or testing cancellation.
+        let pid = job.child.as_ref().unwrap().0.id() as libc::pid_t;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut status = 0;
+            let result =
+                unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+            if result == pid {
+                assert!(libc::WIFSTOPPED(status), "worker exited before suspending");
+                assert_eq!(libc::WSTOPSIG(status), libc::SIGSTOP);
+                return;
+            }
+            if result < 0 {
+                let err = std::io::Error::last_os_error();
+                assert_eq!(err.kind(), std::io::ErrorKind::Interrupted, "{err}");
+            }
+            assert!(Instant::now() < deadline, "worker did not suspend");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn stream_worker_stops_ahead_and_wakes_for_the_next_segment() {
         use std::{
@@ -776,15 +801,23 @@ mod tests {
         socket.set_nonblocking(false).unwrap();
         job.progress(91., None, false); // MP4 conversions are never throttled.
         assert!(!job.suspended);
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut response = [0];
+        socket.write_all(&[17]).unwrap();
+        socket.read_exact(&mut response).unwrap();
+        assert_eq!(response, [17]);
         job.progress(91., None, true);
         assert!(job.suspended);
         job.demand(5);
         assert!(job.suspended);
+        #[cfg(unix)]
+        wait_for_worker_stop(&job);
         socket
             .set_read_timeout(Some(Duration::from_millis(180)))
             .unwrap();
         socket.write_all(&[42]).unwrap();
-        let mut response = [0];
         let err = socket.read_exact(&mut response).unwrap_err();
         assert!(matches!(
             err.kind(),
@@ -799,6 +832,8 @@ mod tests {
         assert_eq!(response, [42]);
         job.progress(151., None, true);
         assert!(job.suspended);
+        #[cfg(unix)]
+        wait_for_worker_stop(&job);
         job.cancel();
         assert!(job.child.is_none());
     }
