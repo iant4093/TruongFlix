@@ -25,6 +25,7 @@ sub initVideoQueue()
     end if
     m.videoCount = 0
     m.loadingQueue = false
+    m.pendingNext = invalid
     m.videoJob = invalid
 end sub
 
@@ -35,7 +36,26 @@ sub closeQueue()
         m.videoJob = invalid
     end if
     m.loadingQueue = false
+    m.pendingNext = invalid
     m.videoQueue = []
+end sub
+
+' The menu can outlive both the queue on the host and a poll already in
+' flight. Keep the current video open until a read started on Select agrees.
+sub selectNextVideo(target as object)
+    if not sameNext(target, m.stream.next)
+        openOptions()
+        return
+    end if
+    if not m.queued and m.videoJob = invalid
+        finishVideo("next")
+        return
+    end if
+    m.optionParent = ""
+    m.loadingQueue = false
+    m.pendingNext = {target:target, waitingForPoll:m.videoJob <> invalid}
+    checkQueue()
+    if m.videoJob = invalid then finishVideo("next")
 end sub
 
 sub checkQueue(first = false as boolean)
@@ -58,8 +78,9 @@ sub videoQueueReply(event as object)
     r = event.getData()
     m.videoJob = invalid
     if not r.ok
-        if m.loadingQueue then roomNotice("Queue changed. Reopen it to refresh.")
+        if m.loadingQueue or m.pendingNext <> invalid then roomNotice("Queue changed. Reopen it to refresh.")
         m.loadingQueue = false
+        m.pendingNext = invalid
         m.videoRevision = ""
         m.queueVersion = ""
         return
@@ -99,6 +120,19 @@ sub videoQueueReply(event as object)
                 end if
             end if
         end if
+    end if
+    if m.pendingNext <> invalid
+        if not m.settings.visible or m.options.itemFocused <> m.videoCursor
+            m.pendingNext = invalid
+        else if not sameNext(m.pendingNext.target, m.stream.next)
+            openOptions()
+        else if m.pendingNext.waitingForPoll
+            m.pendingNext.waitingForPoll = false
+            checkQueue()
+        else
+            finishVideo("next")
+        end if
+        return
     end if
     if m.loadingQueue and m.settings.visible then showVideoQueue()
     m.loadingQueue = false

@@ -67,7 +67,10 @@ const screens = {
   speed: 'Playback speed',
   timer: 'Sleep timer',
   queueBack: 'Back to playback options',
-  queued: 'Queue    ·    1',
+  emptyQueue: 'Queue    ·    0',
+  nextFirst: 'Next    Orbit · S1:E1',
+  nextSecond: 'Next    Orbit · S1:E2',
+  playingVideo: 'OK to pause',
   oneEpisode: 'Season 1    ·    1 episode',
   episodes: 'OK for episode details    ·    Play to start    ·    Back to seasons',
   episodeAction: 'Mark as watched',
@@ -851,36 +854,67 @@ for (const [extended, scenario] of [
         const { key } = await post('unlock', { profile: 2, pin: profiles[1].pin }, token);
         const second = db.prepare("SELECT id FROM files WHERE path='Orbit S01E02.mp4'").get().id;
         const setQueue = async queue => post('sync', { profile: 2, key, changes: { queue } }, token);
-        const observed = revision => page.waitForResponse(async res =>
-          res.url() === origin + '/api/tv' && res.request().postDataJSON()?.intent?.view === 'queue.observe' &&
-          (await res.json()).queueRevision === revision);
+        const watching = req => req.url() === origin + '/api/tv' && req.postDataJSON()?.intent?.view === 'queue.observe';
+        // Start listening as the other device writes. A poll can reach this
+        // browser before the device that changed the queue gets its reply.
+        const observed = change => page.waitForResponse(async res =>
+          watching(res.request()) && (await res.json()).queueRevision === (await change).queueRevision, { timeout: 18000 });
+        const applied = revision => page.waitForRequest(req =>
+          watching(req) && req.postDataJSON().intent.queueRevision === revision, { timeout: 18000 });
         const initial = await setQueue(['episode-' + id]);
-        await Promise.all([observed(initial.queueRevision), press('up', 'right', 'select', 'play')]);
-        await page.waitForFunction(() => {
-          const v = document.querySelector('video');
-          return !v.paused && v.videoWidth > 0;
+        await Promise.all([observed(initial), press('up', 'right', 'select', 'play')]);
+        const playing = () => page.waitForFunction(() => {
+          const video = document.querySelector('video');
+          return !video.paused && video.videoWidth > 0;
         });
-        for (const next of [['episode-' + second], []]) {
-          await screen(screens.options, 'down');
+        await Promise.all([applied(initial.queueRevision), playing()]);
+        const openNext = async label => {
+          await screen(label, 'down');
           await press('down', 'down', 'down'); // Next, after Return, Queue and Settings
-          calls.length = 0;
-          const revision = (await setQueue(next)).queueRevision;
-          await observed(revision);
-          await delay(400);
-          await press('select', 'back');
-          await page.waitForFunction(() => !document.querySelector('video').paused);
+        };
+        const resumeCurrent = async () => {
+          await screen(screens.playingVideo, 'back');
+          await playing();
           assert.ok(!calls.some(c => c.path === '/api/stop' || c.path === '/api/play'));
           assert.deepEqual(errors, []);
+        };
+        calls.length = 0;
+        // Select immediately, before the next heartbeat knows the item changed.
+        await openNext(screens.nextFirst);
+        await setQueue(['episode-' + second]);
+        await screen(screens.nextSecond, 'select');
+        await resumeCurrent();
+        // Also cover a response already in transit when Select reaches the TV.
+        await openNext(screens.nextSecond);
+        await observed(setQueue([]));
+        await screen(screens.emptyQueue, 'select');
+        await resumeCurrent();
+        const queued = await observed(setQueue(['episode-' + second]));
+        const { queue, queueRevision: revision } = await queued.json();
+        assert.equal(queue[0].resume, 20);
+        await applied(revision);
+        await openNext(screens.nextSecond);
+        // A late confirmation must not open a video after Back.
+        const gate = Promise.withResolvers();
+        const hold = async route => {
+          if (watching(route.request())) await gate.promise;
+          await route.continue();
+        };
+        await page.route(origin + '/api/tv', hold);
+        try {
+          await Promise.all([page.waitForRequest(watching), press('select')]);
+          await resumeCurrent();
+        } finally {
+          gate.resolve();
+          await page.unroute(origin + '/api/tv', hold);
         }
-        const revision = (await setQueue(['episode-' + second])).queueRevision;
-        const queued = await observed(revision);
-        assert.equal((await queued.json()).queue[0].resume, 20);
-        await delay(500); // the SceneGraph task still has to deliver its reply
-        await screen(screens.queued, 'down');
+        await applied(revision);
+        assert.ok(!calls.some(c => c.path === '/api/stop' || c.path === '/api/play'));
+        await openNext(screens.nextSecond);
         await post('watched', {profile: 2, key, type: 'episode', id: second, watched: false}, token);
         const [opened] = await Promise.all([
           page.waitForResponse(origin + '/api/play').catch(error => assert.fail(JSON.stringify({ calls, errors, message: error.message }))),
-          press('down', 'down', 'down', 'select'),
+          press('select'),
         ]);
         assert.equal(opened.request().postDataJSON().id, second);
         assert.equal((await opened.json()).start, 0);

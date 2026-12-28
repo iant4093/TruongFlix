@@ -184,6 +184,7 @@ sub openOptions()
     end if
     m.optionParent = ""
     m.loadingQueue = false
+    m.pendingNext = invalid
     m.optionsHeading.text = "Playback options"
     if not m.paused and m.room = invalid then m.player.control = "pause"
     m.playbar.visible = false
@@ -247,6 +248,7 @@ end sub
 sub closeOptions()
     cancelSubtitleRequest()
     m.loadingQueue = false
+    m.pendingNext = invalid
     m.top.findNode("syncHint").visible = false
     m.settings.visible = false
     m.top.setFocus(true)
@@ -271,6 +273,7 @@ sub applyChoice()
         selectAudioOption(action)
         return
     end if
+    m.pendingNext = invalid
     if m.optionParent = ""
         m.videoCursor = m.options.itemSelected
         m.optionParent = "options"
@@ -325,13 +328,7 @@ sub applyChoice()
     else if action.kind = "searchSubs" or action.kind = "saveSub"
         searchTracks(action)
     else if action.kind = "next"
-        ' A heartbeat may have replaced or cleared the next item while the
-        ' list was focused. Never play a title other than the one displayed.
-        if sameNext(action.target, m.stream.next)
-            finishVideo("next")
-        else
-            openOptions()
-        end if
+        selectNextVideo(action.target)
     else if action.kind = "timers"
         sleepOptions()
     else if action.kind = "sleep"
