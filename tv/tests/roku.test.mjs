@@ -928,10 +928,19 @@ for (const [extended, scenario] of [
         const sync = origin + '/api/players/sync';
         const command = name => ({ id: name, action: 'play', type: 'episode', mediaId: id, position: 15 });
         const ack = name => page.waitForRequest(req => req.url() === sync && req.postDataJSON().ack === name, { timeout: 12000 });
+        const playingAck = async name => {
+          const body = (await ack(name)).postDataJSON();
+          assert.equal(body.failed, false, name + ' must reach the decoder');
+          assert.equal(body.state?.id, id);
+          assert.equal(body.state.paused, false);
+        };
         let next;
         const reject = Promise.withResolvers();
         await page.route(sync, async route => {
-          const { ack } = route.request().postDataJSON();
+          const { ack, receive } = route.request().postDataJSON();
+          // During stream cleanup Roku can temporarily unregister. Like the
+          // real server, only deliver a new command to a ready receiver.
+          if (!receive) return route.fulfill({ json: {} });
           if (ack === 'replaced') await reject.promise;
           const json = ack ? { accepted: false } : next ?? {};
           if (!ack) next = undefined;
@@ -954,16 +963,17 @@ for (const [extended, scenario] of [
         const failure = (await ack('slow')).postDataJSON();
         assert.equal(failure.failed, true);
         assert.ok(token);
-        const stop = page.waitForRequest(origin + '/api/stop');
+        const stop = page.waitForResponse(origin + '/api/stop');
         release.resolve();
-        assert.equal((await stop).postDataJSON().token, token);
-        await delay(500);
+        const stopped = await stop;
+        assert.equal(stopped.request().postDataJSON().token, token);
+        assert.equal(stopped.status(), 200);
         assert.equal(await video.evaluate(v => v.dataset.starts), '0');
 
         // The decoder started, but the acknowledgement reached the host late.
         calls.length = 0;
         next = { command: command('late') };
-        assert.equal((await ack('late')).postDataJSON().state.paused, false);
+        await playingAck('late');
         await response('/api/stop');
         await response('/api/library');
         assert.ok(await video.evaluate(v => v.paused));
@@ -971,7 +981,7 @@ for (const [extended, scenario] of [
         // A late rejection for the previous title cannot stop a local selection.
         calls.length = 0;
         next = { command: command('replaced') };
-        assert.equal((await ack('replaced')).postDataJSON().state.id, id);
+        await playingAck('replaced');
         await press('back');
         await response('/api/library');
         calls.length = 0;
