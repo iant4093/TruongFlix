@@ -1,11 +1,44 @@
 version: 2
+multi-ecosystem-groups:
+  monthly:
+    schedule:
+      interval: monthly
 updates:
-  # GitHub Actions only, one grouped pull request a week. App dependencies (cargo, npm, Swift)
-  # are updated on purpose during reviews, not by a stream of bot pull requests.
+  # Actions stay on their own weekly schedule.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     groups:
       actions:
+        patterns: ["*"]
+  # Update the desktop and server lockfiles together. The native updater
+  # handles the local patches and pinned uTP revision separately.
+  - package-ecosystem: cargo
+    directories: ["/src-tauri", "/server"]
+    multi-ecosystem-group: monthly
+    patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "librqbit*"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "soulseek-rs-lib"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "inno"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directories: ["/", "/tv/vega", "/tv/tests"]
+    multi-ecosystem-group: monthly
+    patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      security:
+        applies-to: security-updates
         patterns: ["*"]
