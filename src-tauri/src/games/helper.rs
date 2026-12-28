@@ -19,8 +19,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
-use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
+use windows_sys::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use super::automation::{self, drive_wizard, tree, WizardEvent, WizardOptions, WizardOutcome};
@@ -75,12 +80,17 @@ pub struct CheckedInstall {
 
 pub fn installer_fingerprint(path: &Path) -> Result<(File, String), String> {
     // The torrent engine can still have the completed file open while seeding.
-    let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path)
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
         .map_err(|e| format!("Could not open the installer: {e}"))?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     loop {
-        let count = file.read(&mut buffer).map_err(|e| format!("Could not verify the installer: {e}"))?;
+        let count = file
+            .read(&mut buffer)
+            .map_err(|e| format!("Could not verify the installer: {e}"))?;
         if count == 0 {
             break;
         }
@@ -92,32 +102,57 @@ pub fn installer_fingerprint(path: &Path) -> Result<(File, String), String> {
 pub fn open_verified_installer(path: &Path, expected: &str) -> Result<File, String> {
     let (file, digest) = installer_fingerprint(path)?;
     if digest != expected {
-        return Err("The installer changed after download. Download it again before installing.".into());
+        return Err(
+            "The installer changed after download. Download it again before installing.".into(),
+        );
     }
     Ok(file)
 }
 
-pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[PathBuf]) -> Result<CheckedInstall, String> {
+pub fn check_install(
+    job: &InstallJob,
+    protected: &Protected,
+    shortcut_roots: &[PathBuf],
+) -> Result<CheckedInstall, String> {
     let root = guard::download_root(&job.download_root, protected)?;
     let missing = "The installer is missing from the games download folder.";
-    let setup_exe = guard::existing_inside(&job.setup_exe, &root).map_err(|_| missing.to_string())?;
-    if !setup_exe.is_file() || setup_exe.extension().is_none_or(|e| !e.eq_ignore_ascii_case("exe")) {
+    let setup_exe =
+        guard::existing_inside(&job.setup_exe, &root).map_err(|_| missing.to_string())?;
+    if !setup_exe.is_file()
+        || setup_exe
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("exe"))
+    {
         return Err(missing.into());
     }
     let setup_file = open_verified_installer(&setup_exe, &job.setup_digest)?;
     let info = installer::read(&setup_exe)?;
     let package_dir = guard::resolve(&job.package_dir)?;
-    if !package_dir.is_dir() || !(guard::same(&package_dir, &root) || guard::strictly_inside(&package_dir, &root))
-        || !guard::strictly_inside(&setup_exe, &package_dir) {
+    if !package_dir.is_dir()
+        || !(guard::same(&package_dir, &root) || guard::strictly_inside(&package_dir, &root))
+        || !guard::strictly_inside(&setup_exe, &package_dir)
+    {
         return Err("The download folder no longer contains this installer.".into());
     }
     let install_dir = guard::install_dir(&job.install_dir, protected)?;
     if guard::overlaps(&install_dir, &package_dir) {
         return Err("Choose an install folder outside the downloaded installer’s folder.".into());
     }
-    let language = job.language.as_deref().map(|l| guard::language(l, &info)).transpose()?;
-    let components = job.components.as_deref().map(|c| guard::components(c, &info)).transpose()?;
-    let tasks = job.tasks.as_deref().map(|t| guard::tasks(t, &info)).transpose()?;
+    let language = job
+        .language
+        .as_deref()
+        .map(|l| guard::language(l, &info))
+        .transpose()?;
+    let components = job
+        .components
+        .as_deref()
+        .map(|c| guard::components(c, &info))
+        .transpose()?;
+    let tasks = job
+        .tasks
+        .as_deref()
+        .map(|t| guard::tasks(t, &info))
+        .transpose()?;
     let remove_shortcuts = job
         .remove_shortcuts
         .iter()
@@ -125,7 +160,8 @@ pub fn check_install(job: &InstallJob, protected: &Protected, shortcut_roots: &[
         .collect::<Result<Vec<_>, _>>()?;
     let src = setup_exe.parent().unwrap_or(&root).to_path_buf();
     let constants = Constants::new(&install_dir, &src);
-    let post_actions = guard::post_actions(&job.post_actions, &info, language.as_deref(), &constants)?;
+    let post_actions =
+        guard::post_actions(&job.post_actions, &info, language.as_deref(), &constants)?;
     Ok(CheckedInstall {
         setup_exe,
         _setup_file: setup_file,
@@ -168,20 +204,32 @@ struct ParentProcess(HANDLE);
 
 impl Drop for ParentProcess {
     fn drop(&mut self) {
-        unsafe { CloseHandle(self.0); }
+        unsafe {
+            CloseHandle(self.0);
+        }
     }
 }
 
 impl ParentProcess {
     fn open(pid: u32) -> Option<Self> {
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
         (!handle.is_null()).then(|| Self(handle))
     }
 
     fn created(&self) -> Option<u64> {
-        let empty = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let empty = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
         let (mut start, mut exit, mut kernel, mut user) = (empty, empty, empty, empty);
-        let ok = unsafe { GetProcessTimes(self.0, &mut start, &mut exit, &mut kernel, &mut user) } != 0;
+        let ok =
+            unsafe { GetProcessTimes(self.0, &mut start, &mut exit, &mut kernel, &mut user) } != 0;
         ok.then_some((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
     }
 
@@ -204,8 +252,14 @@ impl ProcessIdentity {
 }
 
 fn exclusive_lock(path: &Path) -> std::io::Result<File> {
-    let open = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let open = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
     let info = open.metadata()?;
     if !info.is_file() || info.file_type().is_symlink() {
         return Err(std::io::Error::other("Invalid game installer lock"));
@@ -218,22 +272,33 @@ pub fn wait_until_idle(dir: &Path) -> Result<(), String> {
     loop {
         match exclusive_lock(&dir.join("installer.worker")) {
             Ok(_) => return Ok(()),
-            Err(error) if error.raw_os_error() == Some(32) && started.elapsed() < Duration::from_secs(90) => {
+            Err(error)
+                if error.raw_os_error() == Some(32)
+                    && started.elapsed() < Duration::from_secs(90) =>
+            {
                 std::thread::sleep(Duration::from_millis(300));
             }
-            Err(error) => return Err(format!("The previous Windows installer hasn’t stopped: {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "The previous Windows installer hasn’t stopped: {error}"
+                ))
+            }
         }
     }
 }
 
 pub fn previous_result(path: &Path) -> Option<JobResult> {
     let reader = BufReader::new(File::open(path).ok()?);
-    reader.lines().map_while(Result::ok).filter_map(|line| {
-        match serde_json::from_str::<HelperEvent>(&line).ok()? {
-            HelperEvent::Done { result } => Some(result),
-            _ => None,
-        }
-    }).last()
+    reader
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(
+            |line| match serde_json::from_str::<HelperEvent>(&line).ok()? {
+                HelperEvent::Done { result } => Some(result),
+                _ => None,
+            },
+        )
+        .last()
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -254,10 +319,20 @@ pub struct JobResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HelperEvent {
-    Phase { phase: String },
-    Progress { percent: f64, status: String },
-    Error { message: String },
-    Done { #[serde(flatten)] result: JobResult },
+    Phase {
+        phase: String,
+    },
+    Progress {
+        percent: f64,
+        status: String,
+    },
+    Error {
+        message: String,
+    },
+    Done {
+        #[serde(flatten)]
+        result: JobResult,
+    },
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -299,7 +374,11 @@ fn job_files_ok(job: &HelperJob) -> bool {
 
 /// Opens the progress file without following links, so it can't redirect the elevated writes.
 fn open_progress(path: &Path) -> Option<File> {
-    let file = OpenOptions::new().append(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let file = OpenOptions::new()
+        .append(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
     let meta = file.metadata().ok()?;
     (meta.is_file() && !meta.file_type().is_symlink()).then_some(file)
 }
@@ -321,40 +400,56 @@ pub fn run_from_args() -> Option<i32> {
     let Some(parent) = job.parent.as_ref().and_then(ProcessIdentity::connect) else {
         return Some(1);
     };
-    let Some(worker_lock) = job.progress_file.parent().and_then(|dir| exclusive_lock(&dir.join("installer.worker")).ok()) else {
+    let Some(worker_lock) = job
+        .progress_file
+        .parent()
+        .and_then(|dir| exclusive_lock(&dir.join("installer.worker")).ok())
+    else {
         return Some(1);
     };
     let Some(file) = open_progress(&job.progress_file) else {
         return Some(1);
     };
-    let mut reporter = Reporter { file, result: JobResult::default() };
+    let mut reporter = Reporter {
+        file,
+        result: JobResult::default(),
+    };
     let cancel_file = job.cancel_file.clone();
     let cancelled = move || cancel_file.exists() || !parent.alive();
     let log_file = job.progress_file.with_extension("log");
 
     automation::start_window_hider();
     let protected = Protected::system();
-    let ok = !cancelled() && match &job.job {
-        JobKind::Install(install) => {
-            // Shortcuts outside this account's Desktop/Start Menu (e.g. when another administrator
-            // approved the prompt) are left alone rather than failing the install.
-            let roots = guard::shortcut_roots();
-            let mut install = install.clone();
-            install.remove_shortcuts.retain(|s| guard::shortcut(s, &roots).is_ok());
-            match check_install(&install, &protected, &roots) {
-                Ok(checked) => run_install(&checked, &log_file, &mut reporter, &cancelled),
-                Err(message) => {
-                    reporter.send(HelperEvent::Error { message });
-                    false
+    let ok = !cancelled()
+        && match &job.job {
+            JobKind::Install(install) => {
+                // Shortcuts outside this account's Desktop/Start Menu (e.g. when another administrator
+                // approved the prompt) are left alone rather than failing the install.
+                let roots = guard::shortcut_roots();
+                let mut install = install.clone();
+                install
+                    .remove_shortcuts
+                    .retain(|s| guard::shortcut(s, &roots).is_ok());
+                match check_install(&install, &protected, &roots) {
+                    Ok(checked) => run_install(&checked, &log_file, &mut reporter, &cancelled),
+                    Err(message) => {
+                        reporter.send(HelperEvent::Error { message });
+                        false
+                    }
                 }
             }
-        }
-        JobKind::Uninstall(uninstall) => run_uninstall(uninstall, &protected, &mut reporter, &cancelled),
-        JobKind::Cleanup(uninstall) => retry_uninstall_cleanup(uninstall, &protected, &mut reporter),
-    };
+            JobKind::Uninstall(uninstall) => {
+                run_uninstall(uninstall, &protected, &mut reporter, &cancelled)
+            }
+            JobKind::Cleanup(uninstall) => {
+                retry_uninstall_cleanup(uninstall, &protected, &mut reporter)
+            }
+        };
     reporter.result.ok = ok;
     reporter.result.cancelled = cancelled();
-    reporter.send(HelperEvent::Done { result: reporter.result.clone() });
+    reporter.send(HelperEvent::Done {
+        result: reporter.result.clone(),
+    });
     drop(worker_lock);
     Some(if ok { 0 } else { 1 })
 }
@@ -389,7 +484,11 @@ fn setup_arguments(job: &CheckedInstall, log_file: &Path) -> String {
 /// closed on its last page.
 fn installer_temp_dirs() -> Vec<PathBuf> {
     let temp = std::env::temp_dir();
-    tree().image_dirs().into_iter().filter(|d| guard::is_installer_temp_dir(d, &temp)).collect()
+    tree()
+        .image_dirs()
+        .into_iter()
+        .filter(|d| guard::is_installer_temp_dir(d, &temp))
+        .collect()
 }
 
 /// The installer's `{tmp}` folder, as recorded in its log ("Created temporary directory: ...").
@@ -402,7 +501,10 @@ fn temp_dirs_from_log(log: &Path) -> Vec<PathBuf> {
     let temp = std::env::temp_dir();
     String::from_utf8_lossy(&bytes)
         .lines()
-        .filter_map(|line| line.split_once("Created temporary directory: ").map(|(_, p)| PathBuf::from(p.trim())))
+        .filter_map(|line| {
+            line.split_once("Created temporary directory: ")
+                .map(|(_, p)| PathBuf::from(p.trim()))
+        })
         .filter(|p| guard::is_installer_temp_dir(p, &temp))
         .collect()
 }
@@ -426,7 +528,10 @@ fn silent_parameters(filename: &Path, parameters: &str) -> String {
         .unwrap_or_default();
     let mut params = parameters.trim().to_string();
     let add = |params: &mut String, extra: &str| {
-        if !params.to_ascii_lowercase().contains(&extra.to_ascii_lowercase()) {
+        if !params
+            .to_ascii_lowercase()
+            .contains(&extra.to_ascii_lowercase())
+        {
             if !params.is_empty() {
                 params.push(' ');
             }
@@ -458,20 +563,39 @@ fn prerequisite_restart(filename: &Path, code: Option<i32>) -> Option<bool> {
     match code.map(|code| code as u32) {
         Some(0) => Some(false),
         Some(1641 | 3010) => Some(true),
-        Some(1638 | 0x80070666) if filename.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-            ["vc_redist.x86.exe", "vc_redist.x64.exe", "vc_redist.arm64.exe"]
-                .iter().any(|package| name.eq_ignore_ascii_case(package))
-        }) => Some(false),
+        Some(1638 | 0x80070666)
+            if filename
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    [
+                        "vc_redist.x86.exe",
+                        "vc_redist.x64.exe",
+                        "vc_redist.arm64.exe",
+                    ]
+                    .iter()
+                    .any(|package| name.eq_ignore_ascii_case(package))
+                }) =>
+        {
+            Some(false)
+        }
         _ => None,
     }
 }
 
 fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
     let mut command;
-    if action.filename.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("msi")) {
+    if action
+        .filename
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+    {
         let system = guard::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_System);
         if system.is_empty() {
-            return Err(format!("{}: Could not find Windows Installer", action.label));
+            return Err(format!(
+                "{}: Could not find Windows Installer",
+                action.label
+            ));
         }
         command = Command::new(Path::new(&system).join("msiexec.exe"));
         command.arg("/i").arg(&action.filename);
@@ -480,10 +604,16 @@ fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<
     }
     command.raw_arg(silent_parameters(&action.filename, &action.parameters));
     command.creation_flags(CREATE_NO_WINDOW);
-    if let Some(dir) = action.working_dir.as_deref().or_else(|| action.filename.parent()) {
+    if let Some(dir) = action
+        .working_dir
+        .as_deref()
+        .or_else(|| action.filename.parent())
+    {
         command.current_dir(dir);
     }
-    let mut child = command.spawn().map_err(|e| format!("{}: {e}", action.label))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("{}: {e}", action.label))?;
     tree().add_root(child.id());
     let started = std::time::Instant::now();
     loop {
@@ -491,8 +621,10 @@ fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<
             automation::hide(hwnd);
         }
         match child.try_wait() {
-            Ok(Some(status)) => return prerequisite_restart(&action.filename, status.code())
-                .ok_or_else(|| format!("{} returned {status}", action.label)),
+            Ok(Some(status)) => {
+                return prerequisite_restart(&action.filename, status.code())
+                    .ok_or_else(|| format!("{} returned {status}", action.label))
+            }
             Ok(None) => {}
             Err(error) => return Err(format!("Could not verify {}: {error}", action.label)),
         }
@@ -506,27 +638,44 @@ fn run_post_action(action: &PostAction, cancelled: &dyn Fn() -> bool) -> Result<
 
 /// Deletes an unwanted shortcut after checking again, now that it exists, where it really is.
 fn remove_shortcut(path: &Path, roots: &[PathBuf]) {
-    let Ok(real) = guard::shortcut(path, roots) else { return };
+    let Ok(real) = guard::shortcut(path, roots) else {
+        return;
+    };
     if std::fs::symlink_metadata(&real).is_ok_and(|m| m.is_file()) {
         let _ = std::fs::remove_file(real);
     }
 }
 
-fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, cancelled: &dyn Fn() -> bool) -> bool {
+fn run_install(
+    job: &CheckedInstall,
+    log_file: &Path,
+    reporter: &mut Reporter,
+    cancelled: &dyn Fn() -> bool,
+) -> bool {
     if cancelled() {
         return false;
     }
     let created_dir = !job.install_dir.exists();
-    let installer_dir = job.setup_exe.parent().map(Path::to_path_buf).unwrap_or_default();
-    reporter.send(HelperEvent::Phase { phase: "starting".into() });
+    let installer_dir = job
+        .setup_exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    reporter.send(HelperEvent::Phase {
+        phase: "starting".into(),
+    });
     let _ = std::fs::remove_file(log_file);
 
     let mut command = Command::new(&job.setup_exe);
-    command.raw_arg(setup_arguments(job, log_file)).current_dir(&installer_dir);
+    command
+        .raw_arg(setup_arguments(job, log_file))
+        .current_dir(&installer_dir);
     let child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
-            reporter.send(HelperEvent::Error { message: format!("Could not start the installer: {e}") });
+            reporter.send(HelperEvent::Error {
+                message: format!("Could not start the installer: {e}"),
+            });
             return false;
         }
     };
@@ -534,8 +683,13 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
     let stop_mute = Arc::new(AtomicBool::new(false));
     super::mute::start(stop_mute.clone());
 
-    reporter.send(HelperEvent::Phase { phase: "installing".into() });
-    let options = WizardOptions { limit_ram: job.limit_ram, cancel_requested: cancelled };
+    reporter.send(HelperEvent::Phase {
+        phase: "installing".into(),
+    });
+    let options = WizardOptions {
+        limit_ram: job.limit_ram,
+        cancel_requested: cancelled,
+    };
     let mut finalizing_sent = false;
     let outcome = drive_wizard(&options, |event| match event {
         WizardEvent::Progress { percent, status } => {
@@ -543,7 +697,9 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
         }
         WizardEvent::Finalizing if !finalizing_sent => {
             finalizing_sent = true;
-            reporter.send(HelperEvent::Phase { phase: "finalizing".into() });
+            reporter.send(HelperEvent::Phase {
+                phase: "finalizing".into(),
+            });
         }
         WizardEvent::Finalizing => {}
     });
@@ -557,7 +713,9 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
     let ok = match outcome {
         WizardOutcome::Finished => {
             if !job.post_actions.is_empty() {
-                reporter.send(HelperEvent::Phase { phase: "afterInstall".into() });
+                reporter.send(HelperEvent::Phase {
+                    phase: "afterInstall".into(),
+                });
             }
             let mut warnings = Vec::new();
             for action in &job.post_actions {
@@ -565,7 +723,10 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
                     warnings.push("Prerequisite installation was interrupted.".to_string());
                     break;
                 }
-                reporter.send(HelperEvent::Progress { percent: 100.0, status: action.label.clone() });
+                reporter.send(HelperEvent::Progress {
+                    percent: 100.0,
+                    status: action.label.clone(),
+                });
                 match run_post_action(action, cancelled) {
                     Ok(restart) => reporter.result.restart_required |= restart,
                     Err(message) => warnings.push(message),
@@ -587,9 +748,14 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
     wait_for_tree_exit(Duration::from_secs(15), &|| false);
     stop_mute.store(true, Ordering::Relaxed);
 
-    reporter.send(HelperEvent::Phase { phase: "cleanup".into() });
+    reporter.send(HelperEvent::Phase {
+        phase: "cleanup".into(),
+    });
     let temp = std::env::temp_dir();
-    for dir in temp_dirs.into_iter().filter(|d| guard::is_installer_temp_dir(d, &temp)) {
+    for dir in temp_dirs
+        .into_iter()
+        .filter(|d| guard::is_installer_temp_dir(d, &temp))
+    {
         let _ = std::fs::remove_dir_all(dir);
     }
     if ok {
@@ -607,8 +773,15 @@ fn run_install(job: &CheckedInstall, log_file: &Path, reporter: &mut Reporter, c
     ok
 }
 
-fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Reporter, cancelled: &dyn Fn() -> bool) -> bool {
-    reporter.send(HelperEvent::Phase { phase: "uninstalling".into() });
+fn run_uninstall(
+    job: &UninstallJob,
+    protected: &Protected,
+    reporter: &mut Reporter,
+    cancelled: &dyn Fn() -> bool,
+) -> bool {
+    reporter.send(HelperEvent::Phase {
+        phase: "uninstalling".into(),
+    });
     let (dir, uninstaller) = match guard::uninstall_target(&job.install_dir, protected) {
         Ok(target) => target,
         Err(message) => {
@@ -617,7 +790,9 @@ fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Repor
         }
     };
     let mut command = Command::new(&uninstaller);
-    command.raw_arg("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART").current_dir(&dir);
+    command
+        .raw_arg("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART")
+        .current_dir(&dir);
     match command.spawn() {
         Ok(mut child) => {
             tree().add_root(child.id());
@@ -630,10 +805,19 @@ fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Repor
             }
             stop_mute.store(true, Ordering::Relaxed);
             let message = match (exited, child.try_wait()) {
-                (false, _) | (_, Ok(None)) => Some("The Windows uninstaller did not finish in time.".to_string()),
-                (_, Ok(Some(status))) if !status.success() => Some(format!("The Windows uninstaller returned {status}.")),
-                (_, Err(error)) => Some(format!("Could not verify that the Windows uninstaller finished: {error}")),
-                _ if uninstaller.exists() => Some("The Windows uninstaller left the game’s installer record in place.".to_string()),
+                (false, _) | (_, Ok(None)) => {
+                    Some("The Windows uninstaller did not finish in time.".to_string())
+                }
+                (_, Ok(Some(status))) if !status.success() => {
+                    Some(format!("The Windows uninstaller returned {status}."))
+                }
+                (_, Err(error)) => Some(format!(
+                    "Could not verify that the Windows uninstaller finished: {error}"
+                )),
+                _ if uninstaller.exists() => Some(
+                    "The Windows uninstaller left the game’s installer record in place."
+                        .to_string(),
+                ),
                 _ => None,
             };
             if let Some(message) = message {
@@ -642,7 +826,9 @@ fn run_uninstall(job: &UninstallJob, protected: &Protected, reporter: &mut Repor
             }
         }
         Err(e) => {
-            reporter.send(HelperEvent::Error { message: format!("Could not start the uninstaller: {e}") });
+            reporter.send(HelperEvent::Error {
+                message: format!("Could not start the uninstaller: {e}"),
+            });
             return false;
         }
     }
@@ -659,7 +845,10 @@ fn finish_uninstall_cleanup(dir: &Path, reporter: &mut Reporter) {
         if let Err(error) = remove_created_game_folder(dir) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 reporter.result.cleanup_pending = true;
-                reporter.result.warning = Some(format!("The game was uninstalled, but some files in ‘{}’ couldn’t be deleted: {error}", dir.display()));
+                reporter.result.warning = Some(format!(
+                    "The game was uninstalled, but some files in ‘{}’ couldn’t be deleted: {error}",
+                    dir.display()
+                ));
             }
         }
     } else {
@@ -690,7 +879,11 @@ fn remove_created_game_folder(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn retry_uninstall_cleanup(job: &UninstallJob, protected: &Protected, reporter: &mut Reporter) -> bool {
+fn retry_uninstall_cleanup(
+    job: &UninstallJob,
+    protected: &Protected,
+    reporter: &mut Reporter,
+) -> bool {
     let dir = match guard::install_dir(&job.install_dir, protected) {
         Ok(dir) => dir,
         Err(message) => {
@@ -707,16 +900,30 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Starts the helper with administrator rights and relays its events until it exits.
-pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> Result<JobResult, String> {
-    let dir = job.progress_file.parent().ok_or("Missing installer job folder")?;
-    let _launcher = exclusive_lock(&dir.join("installer.launcher")).map_err(|_| "Another Windows game installer is already running.")?;
+pub fn run_elevated(
+    job: &HelperJob,
+    mut on_event: impl FnMut(HelperEvent),
+) -> Result<JobResult, String> {
+    let dir = job
+        .progress_file
+        .parent()
+        .ok_or("Missing installer job folder")?;
+    let _launcher = exclusive_lock(&dir.join("installer.launcher"))
+        .map_err(|_| "Another Windows game installer is already running.")?;
     wait_until_idle(dir)?;
     if job.cancel_file.is_file() {
-        let result = JobResult { cancelled: true, not_started: true, ..JobResult::default() };
-        on_event(HelperEvent::Done { result: result.clone() });
+        let result = JobResult {
+            cancelled: true,
+            not_started: true,
+            ..JobResult::default()
+        };
+        on_event(HelperEvent::Done {
+            result: result.clone(),
+        });
         return Ok(result);
     }
-    File::create(&job.progress_file).map_err(|e| format!("Could not create the progress file: {e}"))?;
+    File::create(&job.progress_file)
+        .map_err(|e| format!("Could not create the progress file: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let payload = serde_json::to_vec(job).map_err(|e| e.to_string())?;
     let params = format!("{HELPER_FLAG} {}", encode_hex(&payload));
@@ -732,7 +939,10 @@ pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> R
     info.lpParameters = parameters.as_ptr();
     info.nShow = SW_HIDE;
     if unsafe { ShellExecuteExW(&mut info) } == 0 || info.hProcess.is_null() {
-        return Err("Windows administrator permission is needed to install games, and it was not granted.".into());
+        return Err(
+            "Windows administrator permission is needed to install games, and it was not granted."
+                .into(),
+        );
     }
 
     let mut reader = BufReader::new(File::open(&job.progress_file).map_err(|e| e.to_string())?);
@@ -765,7 +975,10 @@ pub fn run_elevated(job: &HelperJob, mut on_event: impl FnMut(HelperEvent)) -> R
     }
     read_events(&mut reader, &mut position);
     let _ = std::fs::remove_file(&job.cancel_file);
-    Ok(previous_result(&job.progress_file).unwrap_or(JobResult { ok: code == 0, ..JobResult::default() }))
+    Ok(previous_result(&job.progress_file).unwrap_or(JobResult {
+        ok: code == 0,
+        ..JobResult::default()
+    }))
 }
 
 #[cfg(test)]
@@ -786,24 +999,39 @@ mod tests {
     fn compatible_newer_visual_cpp_runtime_satisfies_the_prerequisite() {
         let newer_runtime = 0x80070666u32 as i32;
         let redist = Path::new("VC_redist.x64.exe");
-        assert_eq!(prerequisite_restart(redist, Some(newer_runtime)), Some(false));
+        assert_eq!(
+            prerequisite_restart(redist, Some(newer_runtime)),
+            Some(false)
+        );
         assert_eq!(prerequisite_restart(redist, Some(1638)), Some(false));
         assert_eq!(prerequisite_restart(redist, Some(1603)), None);
-        assert_eq!(prerequisite_restart(Path::new("setup.msi"), Some(1638)), None);
-        assert_eq!(prerequisite_restart(Path::new("vcredist_x64.exe"), Some(newer_runtime)), None);
+        assert_eq!(
+            prerequisite_restart(Path::new("setup.msi"), Some(1638)),
+            None
+        );
+        assert_eq!(
+            prerequisite_restart(Path::new("vcredist_x64.exe"), Some(newer_runtime)),
+            None
+        );
     }
 
     #[test]
     fn helper_reads_an_existing_job_record_without_new_fields() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), r#"{"type":"done","ok":true,"cancelled":false}"#).unwrap();
+        std::fs::write(
+            file.path(),
+            r#"{"type":"done","ok":true,"cancelled":false}"#,
+        )
+        .unwrap();
         let result = previous_result(file.path()).unwrap();
         assert!(result.ok && !result.cleanup_pending && result.warning.is_none());
     }
 
     fn install_job(setup_exe: PathBuf, download_root: PathBuf, install_dir: PathBuf) -> InstallJob {
         InstallJob {
-            setup_digest: installer_fingerprint(&setup_exe).map(|(_, digest)| digest).unwrap_or_default(),
+            setup_digest: installer_fingerprint(&setup_exe)
+                .map(|(_, digest)| digest)
+                .unwrap_or_default(),
             package_dir: setup_exe.parent().unwrap().to_path_buf(),
             setup_exe,
             download_root,
@@ -821,18 +1049,30 @@ mod tests {
     #[test]
     fn job_round_trips_through_hex() {
         let job = HelperJob {
-            job: JobKind::Uninstall(UninstallJob { install_dir: PathBuf::from(r"D:\Games\Ünïcode Game") }),
+            job: JobKind::Uninstall(UninstallJob {
+                install_dir: PathBuf::from(r"D:\Games\Ünïcode Game"),
+            }),
             progress_file: PathBuf::from(r"C:\cache\game-jobs\p.jsonl"),
             cancel_file: PathBuf::from(r"C:\cache\game-jobs\p.cancel"),
             parent: None,
         };
         let hex = encode_hex(&serde_json::to_vec(&job).unwrap());
         let back: HelperJob = serde_json::from_slice(&decode_hex(&hex).unwrap()).unwrap();
-        assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&job).unwrap());
+        assert_eq!(
+            serde_json::to_string(&back).unwrap(),
+            serde_json::to_string(&job).unwrap()
+        );
         assert!(decode_hex("abc").is_none());
         assert!(job_files_ok(&back));
-        assert!(!job_files_ok(&HelperJob { cancel_file: PathBuf::from(r"C:\Windows\x.cancel"), ..back.clone() }));
-        assert!(!job_files_ok(&HelperJob { progress_file: PathBuf::from("p.jsonl"), cancel_file: PathBuf::from("p.cancel"), ..back }));
+        assert!(!job_files_ok(&HelperJob {
+            cancel_file: PathBuf::from(r"C:\Windows\x.cancel"),
+            ..back.clone()
+        }));
+        assert!(!job_files_ok(&HelperJob {
+            progress_file: PathBuf::from("p.jsonl"),
+            cancel_file: PathBuf::from("p.cancel"),
+            ..back
+        }));
     }
 
     #[test]
@@ -872,8 +1112,14 @@ mod tests {
     fn redistributables_get_quiet_switches() {
         let quiet = |file: &str, params: &str| silent_parameters(Path::new(file), params);
         assert_eq!(quiet(r"D:\G\_Redist\dxwebsetup.exe", ""), "/Q");
-        assert_eq!(quiet(r"D:\G\_Redist\vc_redist.x64.exe", ""), "/install /quiet /norestart");
-        assert_eq!(quiet(r"C:\Windows\System32\cmd.exe", r#"/c "x.cmd""#), r#"/c "x.cmd""#);
+        assert_eq!(
+            quiet(r"D:\G\_Redist\vc_redist.x64.exe", ""),
+            "/install /quiet /norestart"
+        );
+        assert_eq!(
+            quiet(r"C:\Windows\System32\cmd.exe", r#"/c "x.cmd""#),
+            r#"/c "x.cmd""#
+        );
         assert_eq!(quiet(r"D:\G\_Redist\DXSETUP.exe", "/q"), "/q");
     }
 
@@ -901,12 +1147,24 @@ mod tests {
         let target = dir.path().join("Games").join("Game");
 
         let outside = install_job(dir.path().join("setup.exe"), root.clone(), target.clone());
-        assert!(check_install(&outside, &none, &[]).unwrap_err().contains("missing"));
-        let escape = install_job(game.join("..").join("..").join("setup.exe"), root.clone(), target.clone());
+        assert!(check_install(&outside, &none, &[])
+            .unwrap_err()
+            .contains("missing"));
+        let escape = install_job(
+            game.join("..").join("..").join("setup.exe"),
+            root.clone(),
+            target.clone(),
+        );
         assert!(check_install(&escape, &none, &[]).is_err());
         let not_inno = install_job(game.join("setup.exe"), root.clone(), target);
-        assert!(check_install(&not_inno, &none, &[]).unwrap_err().contains("Inno Setup"));
-        let root_is_drive = install_job(game.join("setup.exe"), PathBuf::from(r"C:\"), dir.path().join("x"));
+        assert!(check_install(&not_inno, &none, &[])
+            .unwrap_err()
+            .contains("Inno Setup"));
+        let root_is_drive = install_job(
+            game.join("setup.exe"),
+            PathBuf::from(r"C:\"),
+            dir.path().join("x"),
+        );
         assert!(check_install(&root_is_drive, &Protected::system(), &[]).is_err());
     }
 
@@ -919,29 +1177,80 @@ mod tests {
         let dir = PathBuf::from(dir);
         let setup = installer::find_setup(&dir).expect("setup.exe");
         let info = installer::read(&setup).expect("installer parses");
-        let index = |pred: &dyn Fn(&installer::RunInfo) -> bool| info.run_entries.iter().position(pred).expect("run entry");
-        let dx = index(&|r| r.filename.contains("dxwebsetup") && r.languages.as_deref() == Some("en"));
+        let index = |pred: &dyn Fn(&installer::RunInfo) -> bool| {
+            info.run_entries.iter().position(pred).expect("run entry")
+        };
+        let dx =
+            index(&|r| r.filename.contains("dxwebsetup") && r.languages.as_deref() == Some("en"));
         let tmp = index(&|r| r.parameters.contains("{tmp}"));
         let target = tempfile::tempdir().unwrap();
         let roots = guard::shortcut_roots();
-        let desktop = PathBuf::from(guard::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_PublicDesktop));
+        let desktop = PathBuf::from(guard::known_folder(
+            &windows_sys::Win32::UI::Shell::FOLDERID_PublicDesktop,
+        ));
 
-        let mut job = install_job(setup, dir.parent().unwrap().to_path_buf(), target.path().join("Game"));
+        let mut job = install_job(
+            setup,
+            dir.parent().unwrap().to_path_buf(),
+            target.path().join("Game"),
+        );
         job.components = Some(vec!["TEXT".into(), "directx".into()]);
         job.post_actions = vec![dx];
         job.remove_shortcuts = vec![desktop.join(format!("{}.lnk", info.app_name))];
         let checked = check_install(&job, &Protected::system(), &roots).expect("job is valid");
-        assert_eq!(checked.components, Some(vec!["text".to_string(), "directx".to_string()]));
+        assert_eq!(
+            checked.components,
+            Some(vec!["text".to_string(), "directx".to_string()])
+        );
         assert_eq!(checked.post_actions.len(), 1);
-        assert!(checked.post_actions[0].filename.starts_with(&checked.install_dir));
-        assert!(checked.post_actions[0].filename.ends_with(r"_Redist\dxwebsetup.exe"));
+        assert!(checked.post_actions[0]
+            .filename
+            .starts_with(&checked.install_dir));
+        assert!(checked.post_actions[0]
+            .filename
+            .ends_with(r"_Redist\dxwebsetup.exe"));
 
-        assert!(check_install(&InstallJob { post_actions: vec![tmp], ..job.clone() }, &Protected::system(), &roots).is_err());
-        assert!(check_install(&InstallJob { language: Some("en /SILENT".into()), ..job.clone() }, &Protected::system(), &roots).is_err());
-        assert!(check_install(&InstallJob { tasks: Some(vec!["evil".into()]), ..job.clone() }, &Protected::system(), &roots).is_err());
-        let elsewhere = InstallJob { remove_shortcuts: vec![target.path().join("x.lnk")], ..job.clone() };
+        assert!(check_install(
+            &InstallJob {
+                post_actions: vec![tmp],
+                ..job.clone()
+            },
+            &Protected::system(),
+            &roots
+        )
+        .is_err());
+        assert!(check_install(
+            &InstallJob {
+                language: Some("en /SILENT".into()),
+                ..job.clone()
+            },
+            &Protected::system(),
+            &roots
+        )
+        .is_err());
+        assert!(check_install(
+            &InstallJob {
+                tasks: Some(vec!["evil".into()]),
+                ..job.clone()
+            },
+            &Protected::system(),
+            &roots
+        )
+        .is_err());
+        let elsewhere = InstallJob {
+            remove_shortcuts: vec![target.path().join("x.lnk")],
+            ..job.clone()
+        };
         assert!(check_install(&elsewhere, &Protected::system(), &roots).is_err());
         let windows = guard::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Windows);
-        assert!(check_install(&InstallJob { install_dir: PathBuf::from(windows), ..job }, &Protected::system(), &roots).is_err());
+        assert!(check_install(
+            &InstallJob {
+                install_dir: PathBuf::from(windows),
+                ..job
+            },
+            &Protected::system(),
+            &roots
+        )
+        .is_err());
     }
 }

@@ -32,7 +32,8 @@ struct Gl {
     clear: unsafe extern "C" fn(u32),
     flush: unsafe extern "C" fn(),
     cgl_set_current_context: unsafe extern "C" fn(*mut c_void) -> c_int,
-    cgl_choose_pixel_format: unsafe extern "C" fn(*const c_int, *mut *mut c_void, *mut c_int) -> c_int,
+    cgl_choose_pixel_format:
+        unsafe extern "C" fn(*const c_int, *mut *mut c_void, *mut c_int) -> c_int,
     cgl_create_context: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> c_int,
     cgl_retain_context: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     cgl_release_context: unsafe extern "C" fn(*mut c_void),
@@ -46,10 +47,12 @@ unsafe impl Sync for Gl {}
 fn gl() -> Result<&'static Gl, String> {
     static GL: OnceLock<Result<Gl, String>> = OnceLock::new();
     GL.get_or_init(|| unsafe {
-        let lib = Library::new("/System/Library/Frameworks/OpenGL.framework/OpenGL").map_err(|e| e.to_string())?;
+        let lib = Library::new("/System/Library/Frameworks/OpenGL.framework/OpenGL")
+            .map_err(|e| e.to_string())?;
         macro_rules! f {
             ($n:literal) => {
-                *lib.get(concat!($n, "\0").as_bytes()).map_err(|e| e.to_string())?
+                *lib.get(concat!($n, "\0").as_bytes())
+                    .map_err(|e| e.to_string())?
             };
         }
         Ok(Gl {
@@ -72,9 +75,14 @@ fn gl() -> Result<&'static Gl, String> {
 }
 
 unsafe extern "C" fn get_proc_address(_ctx: *mut c_void, name: *const c_char) -> *mut c_void {
-    let Ok(gl) = gl() else { return std::ptr::null_mut() };
+    let Ok(gl) = gl() else {
+        return std::ptr::null_mut();
+    };
     let name = CStr::from_ptr(name).to_bytes_with_nul();
-    gl.lib.get::<*mut c_void>(name).map(|s| *s).unwrap_or(std::ptr::null_mut())
+    gl.lib
+        .get::<*mut c_void>(name)
+        .map(|s| *s)
+        .unwrap_or(std::ptr::null_mut())
 }
 
 // --- Render state ------------------------------------------------------------------------------
@@ -98,7 +106,12 @@ struct Surface {
 impl Surface {
     const fn new() -> Self {
         Self {
-            render: Mutex::new(RenderState { mpv: 0, ctx: 0, cgl: 0, pf: 0 }),
+            render: Mutex::new(RenderState {
+                mpv: 0,
+                ctx: 0,
+                cgl: 0,
+                pf: 0,
+            }),
             layer: Mutex::new(0),
             view: AtomicUsize::new(0),
         }
@@ -151,7 +164,9 @@ fn ensure_render_thread() {
             };
             objc2::rc::autoreleasepool(|_| {
                 for (bit, surface) in [(1, &PRIMARY), (2, &SECONDARY)] {
-                    if redraw & bit == 0 { continue; }
+                    if redraw & bit == 0 {
+                        continue;
+                    }
                     let layer = surface.layer.lock().unwrap();
                     if *layer != 0 {
                         unsafe {
@@ -159,7 +174,9 @@ fn ensure_render_thread() {
                         }
                     }
                 }
-                unsafe { let _: () = msg_send![class!(CATransaction), flush]; }
+                unsafe {
+                    let _: () = msg_send![class!(CATransaction), flush];
+                }
             });
         })
         .expect("spawn render thread");
@@ -186,7 +203,11 @@ pub mod probe {
         } else {
             unsafe {
                 let w: *mut objc2::runtime::AnyObject = objc2::msg_send![window, window];
-                if w.is_null() { 0 } else { objc2::msg_send![w, occlusionState] }
+                if w.is_null() {
+                    0
+                } else {
+                    objc2::msg_send![w, occlusionState]
+                }
             }
         };
         format!(
@@ -209,20 +230,39 @@ pub mod probe {
         }
         type ReadPixels = unsafe extern "C" fn(c_int, c_int, c_int, c_int, u32, u32, *mut c_void);
         type BindFramebuffer = unsafe extern "C" fn(u32, u32);
-        let Ok(read) = gl.lib.get::<ReadPixels>(b"glReadPixels\0") else { return };
-        let Ok(bind) = gl.lib.get::<BindFramebuffer>(b"glBindFramebuffer\0") else { return };
+        let Ok(read) = gl.lib.get::<ReadPixels>(b"glReadPixels\0") else {
+            return;
+        };
+        let Ok(bind) = gl.lib.get::<BindFramebuffer>(b"glBindFramebuffer\0") else {
+            return;
+        };
         // GL_READ_FRAMEBUFFER: read back exactly what mpv drew into.
         (bind)(0x8CA8, fbo as u32);
         // One readback of the whole frame, then hash an 8x8 grid: identical hashes = identical images.
         let (w, h) = (viewport[2].max(1) as usize, viewport[3].max(1) as usize);
         let mut buf = vec![0u8; w * h * 4];
-        (read)(0, 0, w as c_int, h as c_int, 0x1908, 0x1401, buf.as_mut_ptr().cast());
+        (read)(
+            0,
+            0,
+            w as c_int,
+            h as c_int,
+            0x1908,
+            0x1401,
+            buf.as_mut_ptr().cast(),
+        );
         record(buf.as_ptr(), w, h, w * 4, fbo, rc);
     }
 
     // The X in libmpv's BGRX output and any row padding are unspecified.
     // Sample only the three actual colour bytes of each initialized pixel.
-    pub(super) unsafe fn record(buf: *const u8, w: usize, h: usize, stride: usize, fbo: c_int, rc: c_int) {
+    pub(super) unsafe fn record(
+        buf: *const u8,
+        w: usize,
+        h: usize,
+        stride: usize,
+        fbo: c_int,
+        rc: c_int,
+    ) {
         let pixel = |x: usize, y: usize| buf.add(y * stride + x * 4).cast::<[u8; 3]>().read();
         let mut hash: u32 = 2166136261;
         for gy in 1..=8 {
@@ -234,15 +274,29 @@ pub mod probe {
         }
         let n = FRAMES.fetch_add(1, Ordering::Relaxed);
         if n.is_multiple_of(20) {
-            eprintln!("[probe] frame {n} fbo={fbo} render_rc={rc} viewport={w}x{h} centre={:?}", pixel(w / 2, h / 2));
+            eprintln!(
+                "[probe] frame {n} fbo={fbo} render_rc={rc} viewport={w}x{h} centre={:?}",
+                pixel(w / 2, h / 2)
+            );
         }
-        COLORS.lock().unwrap().get_or_insert_with(HashSet::new).insert(hash);
+        COLORS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .insert(hash);
     }
 }
 
 // --- CAOpenGLLayer subclass --------------------------------------------------------------------
 
-unsafe extern "C-unwind" fn can_draw(_this: *mut AnyObject, _sel: Sel, _ctx: *mut c_void, _pf: *mut c_void, _t: f64, _ts: *const c_void) -> Bool {
+unsafe extern "C-unwind" fn can_draw(
+    _this: *mut AnyObject,
+    _sel: Sel,
+    _ctx: *mut c_void,
+    _pf: *mut c_void,
+    _t: f64,
+    _ts: *const c_void,
+) -> Bool {
     Bool::YES
 }
 
@@ -260,21 +314,50 @@ unsafe fn choose_pixel_format(gl: &Gl) -> *mut c_void {
 }
 
 // The layer renders with *our* context, so the mpv render context can be created up front.
-unsafe extern "C-unwind" fn copy_pixel_format(this: *mut AnyObject, _sel: Sel, _mask: u32) -> *mut c_void {
-    let Ok(gl) = gl() else { return std::ptr::null_mut() };
+unsafe extern "C-unwind" fn copy_pixel_format(
+    this: *mut AnyObject,
+    _sel: Sel,
+    _mask: u32,
+) -> *mut c_void {
+    let Ok(gl) = gl() else {
+        return std::ptr::null_mut();
+    };
     let pf = surface_for_layer(this).render.lock().unwrap().pf as *mut c_void;
-    if pf.is_null() { choose_pixel_format(gl) } else { (gl.cgl_retain_pixel_format)(pf) }
+    if pf.is_null() {
+        choose_pixel_format(gl)
+    } else {
+        (gl.cgl_retain_pixel_format)(pf)
+    }
 }
 
-unsafe extern "C-unwind" fn copy_context(this: *mut AnyObject, _sel: Sel, _pf: *mut c_void) -> *mut c_void {
-    let Ok(gl) = gl() else { return std::ptr::null_mut() };
+unsafe extern "C-unwind" fn copy_context(
+    this: *mut AnyObject,
+    _sel: Sel,
+    _pf: *mut c_void,
+) -> *mut c_void {
+    let Ok(gl) = gl() else {
+        return std::ptr::null_mut();
+    };
     let cgl = surface_for_layer(this).render.lock().unwrap().cgl as *mut c_void;
-    if cgl.is_null() { std::ptr::null_mut() } else { (gl.cgl_retain_context)(cgl) }
+    if cgl.is_null() {
+        std::ptr::null_mut()
+    } else {
+        (gl.cgl_retain_context)(cgl)
+    }
 }
 
-unsafe extern "C-unwind" fn draw(this: *mut AnyObject, _sel: Sel, _cgl: *mut c_void, _pf: *mut c_void, _t: f64, _ts: *const c_void) {
+unsafe extern "C-unwind" fn draw(
+    this: *mut AnyObject,
+    _sel: Sel,
+    _cgl: *mut c_void,
+    _pf: *mut c_void,
+    _t: f64,
+    _ts: *const c_void,
+) {
     probe::DRAWS.fetch_add(1, Ordering::Relaxed);
-    let (Ok(gl), Ok(api)) = (gl(), mpv::api()) else { return };
+    let (Ok(gl), Ok(api)) = (gl(), mpv::api()) else {
+        return;
+    };
     let st = surface_for_layer(this).render.lock().unwrap();
 
     let mut viewport = [0 as c_int; 4];
@@ -284,12 +367,26 @@ unsafe extern "C-unwind" fn draw(this: *mut AnyObject, _sel: Sel, _cgl: *mut c_v
         (api.render_context_update)(ctx);
         let mut fbo_id: c_int = 0;
         (gl.get_integerv)(GL_FRAMEBUFFER_BINDING, &mut fbo_id);
-        let mut fbo = OpenGlFbo { fbo: fbo_id, w: viewport[2], h: viewport[3], internal_format: 0 };
+        let mut fbo = OpenGlFbo {
+            fbo: fbo_id,
+            w: viewport[2],
+            h: viewport[3],
+            internal_format: 0,
+        };
         let mut flip: c_int = 1;
         let mut params = [
-            RenderParam { kind: mpv::RENDER_PARAM_OPENGL_FBO, data: (&mut fbo as *mut OpenGlFbo).cast() },
-            RenderParam { kind: mpv::RENDER_PARAM_FLIP_Y, data: (&mut flip as *mut c_int).cast() },
-            RenderParam { kind: mpv::RENDER_PARAM_INVALID, data: std::ptr::null_mut() },
+            RenderParam {
+                kind: mpv::RENDER_PARAM_OPENGL_FBO,
+                data: (&mut fbo as *mut OpenGlFbo).cast(),
+            },
+            RenderParam {
+                kind: mpv::RENDER_PARAM_FLIP_Y,
+                data: (&mut flip as *mut c_int).cast(),
+            },
+            RenderParam {
+                kind: mpv::RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
         ];
         let rc = (api.render_context_render)(ctx, params.as_mut_ptr());
         probe::sample(gl, viewport, fbo_id, rc);
@@ -304,26 +401,42 @@ unsafe extern "C-unwind" fn draw(this: *mut AnyObject, _sel: Sel, _cgl: *mut c_v
 /// compositing is complete, so the next frame must not overwrite its pixels.
 unsafe extern "C-unwind" fn display_bitmap(this: *mut AnyObject, _sel: Sel) {
     use objc2_core_graphics::{
-        CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData,
-        CGColorSpace, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetData, CGColorSpace,
+        CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
     };
     let Ok(api) = mpv::api() else { return };
     let bounds: NSRect = msg_send![this, bounds];
     let scale: f64 = msg_send![this, contentsScale];
-    let Some(size) = render::bitmap_size(bounds.size.width, bounds.size.height, scale) else { return };
+    let Some(size) = render::bitmap_size(bounds.size.width, bounds.size.height, scale) else {
+        return;
+    };
     let (w, h) = (size[0] as usize, size[1] as usize);
     let stride = (w * 4).next_multiple_of(64);
-    let Some(space) = CGColorSpace::new_device_rgb() else { return };
+    let Some(space) = CGColorSpace::new_device_rgb() else {
+        return;
+    };
     let format = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::NoneSkipFirst.0;
-    let Some(bitmap) = CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, stride, Some(&space), format) else { return };
+    let Some(bitmap) =
+        CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, stride, Some(&space), format)
+    else {
+        return;
+    };
     let pixels = CGBitmapContextGetData(Some(&bitmap)).cast::<u8>();
-    if pixels.is_null() { return; }
+    if pixels.is_null() {
+        return;
+    }
     {
         let st = surface_for_layer(this).render.lock().unwrap();
-        if st.ctx == 0 || st.cgl != 0 { return; }
-        if !render::draw_bitmap(api, st.ctx as *mut _, size, stride, pixels, stride * h) { return; }
+        if st.ctx == 0 || st.cgl != 0 {
+            return;
+        }
+        if !render::draw_bitmap(api, st.ctx as *mut _, size, stride, pixels, stride * h) {
+            return;
+        }
     }
-    let Some(image) = CGBitmapContextCreateImage(Some(&bitmap)) else { return };
+    let Some(image) = CGBitmapContextCreateImage(Some(&bitmap)) else {
+        return;
+    };
     // CALayer retains the CGImage. Suppress the default fade between frames.
     let _: () = msg_send![class!(CATransaction), begin];
     let _: () = msg_send![class!(CATransaction), setDisableActions: true];
@@ -342,13 +455,22 @@ unsafe extern "C-unwind" fn display_bitmap(this: *mut AnyObject, _sel: Sel) {
 fn layer_class(secondary: bool, bitmap: bool) -> Result<&'static AnyClass, String> {
     static CLASSES: [OnceLock<usize>; 4] = [const { OnceLock::new() }; 4];
     let index = usize::from(secondary) + 2 * usize::from(bitmap);
-    let name = [c"TruongFlixVideoLayer", c"TruongFlixSecondaryVideoLayer",
-        c"TruongFlixBitmapLayer", c"TruongFlixSecondaryBitmapLayer"][index];
+    let name = [
+        c"TruongFlixVideoLayer",
+        c"TruongFlixSecondaryVideoLayer",
+        c"TruongFlixBitmapLayer",
+        c"TruongFlixSecondaryBitmapLayer",
+    ][index];
     let ptr = *CLASSES[index].get_or_init(|| unsafe {
-        let Some(superclass) = AnyClass::get(if bitmap { c"CALayer" } else { c"CAOpenGLLayer" }) else { return 0 };
+        let Some(superclass) = AnyClass::get(if bitmap { c"CALayer" } else { c"CAOpenGLLayer" })
+        else {
+            return 0;
+        };
         let cls = ffi::objc_allocateClassPair(superclass, name.as_ptr(), 0);
         if cls.is_null() {
-            return AnyClass::get(name).map(|c| c as *const AnyClass as usize).unwrap_or(0);
+            return AnyClass::get(name)
+                .map(|c| c as *const AnyClass as usize)
+                .unwrap_or(0);
         }
         // Registered through the raw runtime so CGL/CVTimeStamp pointer types need no Encode impls.
         let add = |name: Sel, imp: Imp, types: &CStr| {
@@ -356,12 +478,30 @@ fn layer_class(secondary: bool, bitmap: bool) -> Result<&'static AnyClass, Strin
         };
         if bitmap {
             type Display = unsafe extern "C-unwind" fn(*mut AnyObject, Sel);
-            add(sel!(display), std::mem::transmute::<Display, Imp>(display_bitmap), c"v@:");
+            add(
+                sel!(display),
+                std::mem::transmute::<Display, Imp>(display_bitmap),
+                c"v@:",
+            );
             ffi::objc_registerClassPair(cls);
             return cls as usize;
         }
-        type DrawFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut c_void, *mut c_void, f64, *const c_void);
-        type CanDrawFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut c_void, *mut c_void, f64, *const c_void) -> Bool;
+        type DrawFn = unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            Sel,
+            *mut c_void,
+            *mut c_void,
+            f64,
+            *const c_void,
+        );
+        type CanDrawFn = unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            Sel,
+            *mut c_void,
+            *mut c_void,
+            f64,
+            *const c_void,
+        ) -> Bool;
         type PixelFormatFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, u32) -> *mut c_void;
         add(
             sel!(canDrawInCGLContext:pixelFormat:forLayerTime:displayTime:),
@@ -378,7 +518,8 @@ fn layer_class(secondary: bool, bitmap: bool) -> Result<&'static AnyClass, Strin
             std::mem::transmute::<PixelFormatFn, Imp>(copy_pixel_format),
             c"^v@:I",
         );
-        type ContextFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut c_void) -> *mut c_void;
+        type ContextFn =
+            unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut c_void) -> *mut c_void;
         add(
             sel!(copyCGLContextForPixelFormat:),
             std::mem::transmute::<ContextFn, Imp>(copy_context),
@@ -399,16 +540,29 @@ fn layer_class(secondary: bool, bitmap: bool) -> Result<&'static AnyClass, Strin
 fn view_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<usize> = OnceLock::new();
     let ptr = *CLASS.get_or_init(|| unsafe {
-        let Some(superclass) = AnyClass::get(c"NSView") else { return 0 };
+        let Some(superclass) = AnyClass::get(c"NSView") else {
+            return 0;
+        };
         let cls = ffi::objc_allocateClassPair(superclass, c"TruongFlixVideoView".as_ptr(), 0);
         if cls.is_null() {
-            return AnyClass::get(c"TruongFlixVideoView").map(|c| c as *const AnyClass as usize).unwrap_or(0);
+            return AnyClass::get(c"TruongFlixVideoView")
+                .map(|c| c as *const AnyClass as usize)
+                .unwrap_or(0);
         }
-        unsafe extern "C-unwind" fn hit_test(_this: *mut AnyObject, _sel: Sel, _point: NSPoint) -> *mut AnyObject {
+        unsafe extern "C-unwind" fn hit_test(
+            _this: *mut AnyObject,
+            _sel: Sel,
+            _point: NSPoint,
+        ) -> *mut AnyObject {
             std::ptr::null_mut()
         }
         type HitFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject;
-        ffi::class_addMethod(cls, sel!(hitTest:), std::mem::transmute::<HitFn, Imp>(hit_test), c"@@:{CGPoint=dd}".as_ptr());
+        ffi::class_addMethod(
+            cls,
+            sel!(hitTest:),
+            std::mem::transmute::<HitFn, Imp>(hit_test),
+            c"@@:{CGPoint=dd}".as_ptr(),
+        );
         ffi::objc_registerClassPair(cls);
         cls as usize
     });
@@ -426,7 +580,12 @@ pub fn set_layout(mini: Option<(f64, f64, f64, f64)>, viewport: Option<(f64, f64
 
 pub fn set_multiview(primary: super::MiniRect, secondary: super::MiniRect) {
     layout_surface(&PRIMARY, Some(primary.coords()), primary.viewport(), false);
-    layout_surface(&SECONDARY, Some(secondary.coords()), secondary.viewport(), false);
+    layout_surface(
+        &SECONDARY,
+        Some(secondary.coords()),
+        secondary.viewport(),
+        false,
+    );
 }
 
 fn layout_surface(
@@ -455,28 +614,41 @@ fn layout_surface(
                 let local_bounds: NSRect = msg_send![origin, bounds];
                 // WKWebView can include the title-bar safe area in its bounds while excluding it
                 // from window.innerHeight. Also account for webview zoom when converting CSS px.
-                let (scale, top_inset) = viewport.filter(|(w, h)| *w > 0.0 && *h > 0.0).map(|(vw, vh)| {
-                    let scale = local_bounds.size.width / vw;
-                    (scale, (local_bounds.size.height - vh * scale).max(0.0))
-                }).unwrap_or((1.0, 0.0));
+                let (scale, top_inset) = viewport
+                    .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+                    .map(|(vw, vh)| {
+                        let scale = local_bounds.size.width / vw;
+                        (scale, (local_bounds.size.height - vh * scale).max(0.0))
+                    })
+                    .unwrap_or((1.0, 0.0));
                 let (x, y, w, h) = (x * scale, y * scale + top_inset, w * scale, h * scale);
                 let flipped: bool = msg_send![origin, isFlipped];
-                let oy = if flipped { y } else { local_bounds.size.height - y - h };
+                let oy = if flipped {
+                    y
+                } else {
+                    local_bounds.size.height - y - h
+                };
                 let local = NSRect::new(NSPoint::new(x, oy), objc2_foundation::NSSize::new(w, h));
                 let frame: NSRect = msg_send![content, convertRect: local, fromView: origin];
                 let _: () = msg_send![view, setAutoresizingMask: 0usize];
                 let _: () = msg_send![view, setFrame: frame];
                 let order = if above { 1isize } else { -1isize };
-                let _: () = msg_send![content, addSubview: view, positioned: order, relativeTo: webview];
+                let _: () =
+                    msg_send![content, addSubview: view, positioned: order, relativeTo: webview];
             }
             None => {
                 let _: () = msg_send![view, setFrame: bounds];
                 let _: () = msg_send![view, setAutoresizingMask: 18usize];
-                let _: () = msg_send![content, addSubview: view, positioned: -1isize, relativeTo: webview];
+                let _: () =
+                    msg_send![content, addSubview: view, positioned: -1isize, relativeTo: webview];
             }
         }
     }
-    request_redraw(if std::ptr::eq(surface, &PRIMARY) { 1 } else { 2 });
+    request_redraw(if std::ptr::eq(surface, &PRIMARY) {
+        1
+    } else {
+        2
+    });
 }
 
 // --- Attach / detach (main thread only) --------------------------------------------------------
@@ -506,7 +678,10 @@ pub fn attach_secondary(ns_window: *mut c_void, handle: *mut mpv::Handle) -> Res
     attach_surface(ns_window, handle, true, Some(NSRect::default()))
 }
 
-unsafe fn accelerated_renderer(api: &mpv::Api, handle: *mut mpv::Handle) -> Result<RenderState, String> {
+unsafe fn accelerated_renderer(
+    api: &mpv::Api,
+    handle: *mut mpv::Handle,
+) -> Result<RenderState, String> {
     let gl = gl()?;
     let pf = choose_pixel_format(gl);
     if pf.is_null() {
@@ -518,7 +693,10 @@ unsafe fn accelerated_renderer(api: &mpv::Api, handle: *mut mpv::Handle) -> Resu
         return Err("Couldn’t create an OpenGL context".into());
     }
     let result = if (gl.cgl_set_current_context)(cgl) == 0 {
-        let init = OpenGlInitParams { get_proc_address, get_proc_address_ctx: std::ptr::null_mut() };
+        let init = OpenGlInitParams {
+            get_proc_address,
+            get_proc_address_ctx: std::ptr::null_mut(),
+        };
         let result = render::context(api, handle, Some(init));
         (gl.cgl_set_current_context)(std::ptr::null_mut());
         result
@@ -526,7 +704,12 @@ unsafe fn accelerated_renderer(api: &mpv::Api, handle: *mut mpv::Handle) -> Resu
         Err("Couldn’t make the OpenGL context current".into())
     };
     match result {
-        Ok(ctx) => Ok(RenderState { mpv: handle as usize, ctx: ctx as usize, cgl: cgl as usize, pf: pf as usize }),
+        Ok(ctx) => Ok(RenderState {
+            mpv: handle as usize,
+            ctx: ctx as usize,
+            cgl: cgl as usize,
+            pf: pf as usize,
+        }),
         Err(e) => {
             (gl.cgl_release_context)(cgl);
             (gl.cgl_release_pixel_format)(pf);
@@ -554,7 +737,9 @@ fn attach_surface(
     // Create the renderer before attaching its layer. A virtual display can
     // have OpenGL.framework installed but no accelerated pixel formats.
     let force_software = std::env::var("TRUONGFLIX_SOFTWARE_VIDEO").is_ok_and(|v| v != "0");
-    let accelerated = if force_software { None } else {
+    let accelerated = if force_software {
+        None
+    } else {
         layer_class(secondary, false)
             .and_then(|cls| unsafe { accelerated_renderer(api, handle).map(|state| (cls, state)) })
             .map_err(|err| eprintln!("[player] {err}. Using software video."))
@@ -565,7 +750,14 @@ fn attach_surface(
         None => {
             let cls = layer_class(secondary, true)?;
             let ctx = unsafe { render::context(api, handle, None) }?;
-            (cls, RenderState { mpv: handle as usize, ctx: ctx as usize, ..RenderState::default() })
+            (
+                cls,
+                RenderState {
+                    mpv: handle as usize,
+                    ctx: ctx as usize,
+                    ..RenderState::default()
+                },
+            )
         }
     };
     let bitmap = state.cgl == 0;
@@ -604,8 +796,11 @@ fn attach_surface(
             }
         }
         // NSWindowBelow = -1
-        let _: () = msg_send![content, addSubview: &*view, positioned: -1isize, relativeTo: webview];
-        if std::env::var_os("TRUONGFLIX_PLAYER_DEBUG").is_some() || std::env::var_os("TRUONGFLIX_PLAYER_PROBE").is_some() {
+        let _: () =
+            msg_send![content, addSubview: &*view, positioned: -1isize, relativeTo: webview];
+        if std::env::var_os("TRUONGFLIX_PLAYER_DEBUG").is_some()
+            || std::env::var_os("TRUONGFLIX_PLAYER_PROBE").is_some()
+        {
             let content_cls = (*content).class().name().to_string_lossy().into_owned();
             eprintln!(
                 "[player] attached {} video under webview={} in {content_cls} ({}x{} @{scale}x)",
@@ -619,7 +814,9 @@ fn attach_surface(
         let _: () = msg_send![&*layer, setNeedsDisplay];
         // Keep our own references; released in detach() after the render context is gone.
         *surface.layer.lock().unwrap() = Retained::into_raw(layer) as usize;
-        surface.view.store(Retained::into_raw(view) as usize, Ordering::Release);
+        surface
+            .view
+            .store(Retained::into_raw(view) as usize, Ordering::Release);
         ensure_render_thread();
         let ctx = surface.render.lock().unwrap().ctx as *mut mpv::RenderContext;
         let redraw = if secondary { 2 } else { 1 };
@@ -658,7 +855,8 @@ pub fn pump(seconds: f64) -> String {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
         while std::time::Instant::now() < deadline {
             objc2::rc::autoreleasepool(|_| {
-                let until: *mut AnyObject = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01f64];
+                let until: *mut AnyObject =
+                    msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01f64];
                 let ev: *mut AnyObject = msg_send![app, nextEventMatchingMask: u64::MAX, untilDate: until, inMode: &*mode, dequeue: true];
                 if !ev.is_null() {
                     let _: () = msg_send![app, sendEvent: ev];
@@ -667,7 +865,11 @@ pub fn pump(seconds: f64) -> String {
             });
         }
         let w = TEST_WINDOW.load(Ordering::Acquire) as *mut AnyObject;
-        let occlusion: usize = if w.is_null() { 0 } else { msg_send![w, occlusionState] };
+        let occlusion: usize = if w.is_null() {
+            0
+        } else {
+            msg_send![w, occlusionState]
+        };
         format!("window visible={}", occlusion & 2 != 0)
     }
 }

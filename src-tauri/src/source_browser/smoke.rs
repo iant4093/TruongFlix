@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     time::Duration,
 };
 use tauri::Listener;
@@ -51,15 +51,31 @@ fn report(app: &tauri::AppHandle, path: &PathBuf, passed: bool, message: &str) {
 }
 
 /// Waits up to 15 s for a page to load (CI runners can take several seconds per navigation).
-async fn wait_for_path(browser: &WebviewWindow, loaded: &Mutex<String>, path: &str) -> Result<(), String> {
+async fn wait_for_path(
+    browser: &WebviewWindow,
+    loaded: &Mutex<String>,
+    path: &str,
+) -> Result<(), String> {
     for _ in 0..150 {
-        if loaded.lock().unwrap().as_str() == path && browser.url().is_ok_and(|url| url.path() == path) { return Ok(()); }
+        if loaded.lock().unwrap().as_str() == path
+            && browser.url().is_ok_and(|url| url.path() == path)
+        {
+            return Ok(());
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err(format!("Manual source navigation did not reach {path}; loaded={}; current={:?}", *loaded.lock().unwrap(), browser.url()))
+    Err(format!(
+        "Manual source navigation did not reach {path}; loaded={}; current={:?}",
+        *loaded.lock().unwrap(),
+        browser.url()
+    ))
 }
 
-fn mark_visible_pane(main: &WebviewWindow, output: &std::path::Path, rect: pane::PaneRect) -> Result<(), String> {
+fn mark_visible_pane(
+    main: &WebviewWindow,
+    output: &std::path::Path,
+    rect: pane::PaneRect,
+) -> Result<(), String> {
     let position = main.inner_position().map_err(|e| e.to_string())?;
     let scale = main.scale_factor().map_err(|e| e.to_string())?;
     let panel = serde_json::json!({
@@ -75,7 +91,9 @@ fn mark_visible_pane(main: &WebviewWindow, output: &std::path::Path, rect: pane:
 async fn wait_for_display(marker: PathBuf) {
     if cfg!(target_os = "linux") && std::env::var_os("TRUONGFLIX_WAIT_FOR_DISPLAY").is_some() {
         for _ in 0..160 {
-            if !marker.exists() { break; }
+            if !marker.exists() {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     } else {
@@ -83,35 +101,81 @@ async fn wait_for_display(marker: PathBuf) {
     }
 }
 
-async fn check_manual_browser(app: tauri::AppHandle, main: WebviewWindow, loaded: Arc<Mutex<String>>, output: &std::path::Path) -> Result<(), String> {
+async fn check_manual_browser(
+    app: tauri::AppHandle,
+    main: WebviewWindow,
+    loaded: Arc<Mutex<String>>,
+    output: &std::path::Path,
+) -> Result<(), String> {
     // Quick results cleared the challenge flag. Manual placement must work without a challenge.
     let origin = {
-        let state = app.state::<SourceState>(); let mut guard = state.0.lock().unwrap();
+        let state = app.state::<SourceState>();
+        let mut guard = state.0.lock().unwrap();
         let session = guard.as_mut().ok_or("Source session closed")?;
-        if session.challenge_shown { return Err("Challenge did not clear".into()); }
-        session.manual = true; session.origin.clone()
+        if session.challenge_shown {
+            return Err("Challenge did not clear".into());
+        }
+        session.manual = true;
+        session.origin.clone()
     };
     let rect = pane::PaneRect {
-        x: 0.0, y: 64.0, width: 800.0, height: 478.0, viewport_width: 800.0, viewport_height: 550.0,
+        x: 0.0,
+        y: 64.0,
+        width: 800.0,
+        height: 478.0,
+        viewport_width: 800.0,
+        viewport_height: 550.0,
     };
     pane::source_browser_place(app.clone(), main.clone(), REQUEST.into(), Some(rect)).await?;
     let browser = app.get_webview_window(LABEL).ok_or("Source view closed")?;
     if browser.is_visible().unwrap_or(true) || app.get_webview_window("main").is_none() {
         return Err("Manual browsing exposed a separate window".into());
     }
-    if source_browser_control(app.clone(), main.clone(), REQUEST.into(), "show".into(), None, None).is_ok() {
+    if source_browser_control(
+        app.clone(),
+        main.clone(),
+        REQUEST.into(),
+        "show".into(),
+        None,
+        None,
+    )
+    .is_ok()
+    {
         return Err("The source host can be shown separately".into());
     }
-    browser.navigate(format!("{origin}/detail").parse().unwrap()).map_err(|e| e.to_string())?;
+    browser
+        .navigate(format!("{origin}/detail").parse().unwrap())
+        .map_err(|e| e.to_string())?;
     wait_for_path(&browser, &loaded, "/detail").await?;
-    source_browser_control(app.clone(), main.clone(), REQUEST.into(), "back".into(), None, None)?;
+    source_browser_control(
+        app.clone(),
+        main.clone(),
+        REQUEST.into(),
+        "back".into(),
+        None,
+        None,
+    )?;
     wait_for_path(&browser, &loaded, "/browse/").await?;
-    source_browser_control(app.clone(), main.clone(), REQUEST.into(), "forward".into(), None, None)?;
+    source_browser_control(
+        app.clone(),
+        main.clone(),
+        REQUEST.into(),
+        "forward".into(),
+        None,
+        None,
+    )?;
     wait_for_path(&browser, &loaded, "/detail").await?;
     loaded.lock().unwrap().clear();
-    source_browser_control(app.clone(), main.clone(), REQUEST.into(), "reload".into(), None, None)?;
+    source_browser_control(
+        app.clone(),
+        main.clone(),
+        REQUEST.into(),
+        "reload".into(),
+        None,
+        None,
+    )?;
     wait_for_path(&browser, &loaded, "/detail").await?;
-    if cfg!(any(windows,target_os = "linux")) && std::env::var_os("CI").is_some() {
+    if cfg!(any(windows, target_os = "linux")) && std::env::var_os("CI").is_some() {
         mark_visible_pane(&main, &output.with_extension("manual-ready"), rect)?;
         wait_for_display(output.with_extension("manual-ready")).await;
     }
@@ -126,20 +190,44 @@ async fn remote_probe(app: &tauri::AppHandle, main: &WebviewWindow) -> Result<()
     browser.eval("let probe = document.createElement('button');probe.style.cssText='background:#fa8200;left:12%;top:12%;width:60px;height:60px';probe.onclick=()=>{document.title='Security verification · tapped';probe.remove()};document.body.appendChild(probe)").map_err(|e|e.to_string())?;
     for i in 0..15 {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let encoded = verification::source_verification(app.clone(), main.clone(), REQUEST.into(), None).await?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e|e.to_string())?;
-        let frame = image::load_from_memory(&bytes).map_err(|e|e.to_string())?.into_rgb8();
-        let [r,g,b] = frame.get_pixel(frame.width()*12/100, frame.height()*12/100).0;
-        if r > 210 && (95..165).contains(&g) && b < 40 { break; }
-        if i == 14 { return Err(format!("Missing remote image target ({r}, {g}, {b})")); }
+        let encoded =
+            verification::source_verification(app.clone(), main.clone(), REQUEST.into(), None)
+                .await?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|e| e.to_string())?;
+        let frame = image::load_from_memory(&bytes)
+            .map_err(|e| e.to_string())?
+            .into_rgb8();
+        let [r, g, b] = frame
+            .get_pixel(frame.width() * 12 / 100, frame.height() * 12 / 100)
+            .0;
+        if r > 210 && (95..165).contains(&g) && b < 40 {
+            break;
+        }
+        if i == 14 {
+            return Err(format!("Missing remote image target ({r}, {g}, {b})"));
+        }
     }
-    verification::source_verification(app.clone(), main.clone(), REQUEST.into(), Some([0.12,0.12])).await?;
+    verification::source_verification(
+        app.clone(),
+        main.clone(),
+        REQUEST.into(),
+        Some([0.12, 0.12]),
+    )
+    .await?;
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let (tx,rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         let tx = Mutex::new(Some(tx));
-        browser.eval_with_callback("document.title.includes('tapped')",move |v| {let _=tx.lock().unwrap().take().unwrap().send(v);}).map_err(|e|e.to_string())?;
-        if rx.await.is_ok_and(|v|v=="true") { return Ok(()); }
+        browser
+            .eval_with_callback("document.title.includes('tapped')", move |v| {
+                let _ = tx.lock().unwrap().take().unwrap().send(v);
+            })
+            .map_err(|e| e.to_string())?;
+        if rx.await.is_ok_and(|v| v == "true") {
+            return Ok(());
+        }
     }
     Err("Remote test tap missed".into())
 }

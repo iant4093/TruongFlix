@@ -4,10 +4,10 @@
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -21,9 +21,42 @@ static WATCHER: Mutex<Option<RecommendedWatcher>> = Mutex::new(None);
 /// Files that are never library videos or songs (pictures, subtitles, downloads still running):
 /// changes to these alone don't rescan.
 const OTHER_EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "webp", "bmp", "nfo", "txt", "lrc", "srt", "ass", "ssa", "sub", "idx", "vtt", "log", "ini", "db",
-    "tmp", "part", "partial", "crdownload", "download", "!qb", "aria2", "json", "xml", "cue", "m3u", "m3u8", "pdf", "url", "lnk",
-    "sfv", "md5", "torrent",
+    "jpg",
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+    "nfo",
+    "txt",
+    "lrc",
+    "srt",
+    "ass",
+    "ssa",
+    "sub",
+    "idx",
+    "vtt",
+    "log",
+    "ini",
+    "db",
+    "tmp",
+    "part",
+    "partial",
+    "crdownload",
+    "download",
+    "!qb",
+    "aria2",
+    "json",
+    "xml",
+    "cue",
+    "m3u",
+    "m3u8",
+    "pdf",
+    "url",
+    "lnk",
+    "sfv",
+    "md5",
+    "torrent",
 ];
 
 /// Changes that can affect the library: video or audio files, or folders (which may contain them).
@@ -37,11 +70,16 @@ fn relevant(path: &Path, kind: &EventKind) -> bool {
     }) {
         return false; // hidden folders, including .truongflix-trash
     }
-    let Some(ext) = path.extension() else { return true };
+    let Some(ext) = path.extension() else {
+        return true;
+    };
     if crate::scanner::has_video_extension(path) || crate::music::has_audio_extension(path) {
         return true;
     }
-    let gone = matches!(kind, EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)));
+    let gone = matches!(
+        kind,
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
     gone && !OTHER_EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())
 }
 
@@ -49,14 +87,21 @@ fn relevant(path: &Path, kind: &EventKind) -> bool {
 /// Bin as removed; macOS reports one moved to the Trash as renamed (its new place is outside the
 /// watched folders), and deleted folders as removed folders.
 fn affects_library(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Data(_) | ModifyKind::Any))
+    matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Data(_) | ModifyKind::Any)
+    )
 }
 
 /// (Re)starts watching `paths`. An empty list stops watching. Runs off the async runtime: setting
 /// up recursive watches (or touching an offline share) can take a while.
 #[tauri::command]
 pub async fn watch_folders(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || watch_blocking(app, paths)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || watch_blocking(app, paths))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn watch_blocking(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
@@ -93,7 +138,11 @@ fn watch_blocking(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
 
     let mut watched = 0;
     for p in &paths {
-        if Path::new(p).is_dir() && watcher.watch(Path::new(p), RecursiveMode::Recursive).is_ok() {
+        if Path::new(p).is_dir()
+            && watcher
+                .watch(Path::new(p), RecursiveMode::Recursive)
+                .is_ok()
+        {
             watched += 1;
         }
     }
@@ -106,16 +155,26 @@ fn watch_blocking(app: AppHandle, paths: Vec<String>) -> Result<usize, String> {
             let started = Instant::now();
             let mut force = first.as_os_str().is_empty();
             let mut changed = HashSet::from([first]);
-            while let Some(remaining) = MAX_WAIT.checked_sub(started.elapsed()).filter(|left| !left.is_zero()) {
-                let Ok(p) = rx.recv_timeout(DEBOUNCE.min(remaining)) else { break };
+            while let Some(remaining) = MAX_WAIT
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())
+            {
+                let Ok(p) = rx.recv_timeout(DEBOUNCE.min(remaining)) else {
+                    break;
+                };
                 force |= p.as_os_str().is_empty() || changed.len() >= 512;
                 if !force {
                     changed.insert(p);
                 }
             }
             force |= missed.swap(false, Ordering::AcqRel);
-            let paths: Vec<String> = if force { Vec::new() } else {
-                changed.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            let paths: Vec<String> = if force {
+                Vec::new()
+            } else {
+                changed
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect()
             };
             let _ = app.emit("library-changed", paths);
         }
@@ -135,25 +194,40 @@ mod tests {
         let created = EventKind::Create(CreateKind::Any);
         for kind in [&removed, &trashed, &created] {
             assert!(relevant(Path::new("/m/Artist/Album/01 Song.flac"), kind));
-            assert!(relevant(Path::new(r"C:\Videos\Movie (2020)\Movie.mkv"), kind));
+            assert!(relevant(
+                Path::new(r"C:\Videos\Movie (2020)\Movie.mkv"),
+                kind
+            ));
             assert!(relevant(Path::new("/m/Artist"), kind));
             assert!(!relevant(Path::new("/m/Artist/Album/cover.jpg"), kind));
             assert!(!relevant(Path::new("/m/.truongflix-trash/x.mp3"), kind));
         }
         // A deleted folder whose name has a dot.
-        assert!(relevant(Path::new("/m/Artist/Greatest Hits Vol. 2"), &removed));
+        assert!(relevant(
+            Path::new("/m/Artist/Greatest Hits Vol. 2"),
+            &removed
+        ));
         assert!(relevant(Path::new(r"D:\TV\Mr.Robot.S01"), &trashed));
         // A new one is seen through the songs copied into it.
-        assert!(!relevant(Path::new("/m/Artist/Greatest Hits Vol. 2"), &created));
+        assert!(!relevant(
+            Path::new("/m/Artist/Greatest Hits Vol. 2"),
+            &created
+        ));
         assert!(!relevant(Path::new("/m/a.mp3.part"), &removed));
     }
 
     #[test]
     fn accepts_content_changes_and_ignores_reads() {
         assert!(affects_library(&EventKind::Remove(RemoveKind::Folder)));
-        assert!(affects_library(&EventKind::Modify(ModifyKind::Name(RenameMode::From))));
-        assert!(affects_library(&EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content))));
+        assert!(affects_library(&EventKind::Modify(ModifyKind::Name(
+            RenameMode::From
+        ))));
+        assert!(affects_library(&EventKind::Modify(ModifyKind::Data(
+            notify::event::DataChange::Content
+        ))));
         assert!(affects_library(&EventKind::Modify(ModifyKind::Any))); // Windows reports file writes this way.
-        assert!(!affects_library(&EventKind::Access(notify::event::AccessKind::Any)));
+        assert!(!affects_library(&EventKind::Access(
+            notify::event::AccessKind::Any
+        )));
     }
 }

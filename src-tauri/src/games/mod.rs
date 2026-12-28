@@ -26,7 +26,12 @@ fn cache_dir(app: &AppHandle, sub: &str) -> Result<PathBuf, String> {
 }
 
 fn safe_job_id(job_id: &str) -> Result<&str, String> {
-    if job_id.is_empty() || job_id.len() > 64 || !job_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if job_id.is_empty()
+        || job_id.len() > 64
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err("Invalid job id".into());
     }
     Ok(job_id)
@@ -35,7 +40,10 @@ fn safe_job_id(job_id: &str) -> Result<&str, String> {
 fn job_files(app: &AppHandle, job_id: &str) -> Result<(PathBuf, PathBuf), String> {
     let dir = cache_dir(app, "game-jobs")?;
     let id = safe_job_id(job_id)?;
-    Ok((dir.join(format!("{id}.jsonl")), dir.join(format!("{id}.cancel"))))
+    Ok((
+        dir.join(format!("{id}.jsonl")),
+        dir.join(format!("{id}.cancel")),
+    ))
 }
 
 #[derive(Clone, Serialize)]
@@ -50,25 +58,54 @@ static INSTALLER_QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<JobResult, String> {
     let (progress_file, cancel_file) = job_files(&app, &job_id)?;
     let notify = |event| {
-        let _ = app.emit("games-job", JobEvent { job_id: job_id.clone(), event });
+        let _ = app.emit(
+            "games-job",
+            JobEvent {
+                job_id: job_id.clone(),
+                event,
+            },
+        );
     };
     let _turn = match INSTALLER_QUEUE.try_lock() {
         Ok(turn) => turn,
         Err(_) => {
-            notify(HelperEvent::Progress { percent: 0.0, status: "Waiting for another Windows installer…".into() });
+            notify(HelperEvent::Progress {
+                percent: 0.0,
+                status: "Waiting for another Windows installer…".into(),
+            });
             INSTALLER_QUEUE.lock().await
         }
     };
     if cancel_file.is_file() {
-        let result = JobResult { cancelled: true, not_started: true, ..JobResult::default() };
-        notify(HelperEvent::Done { result: result.clone() });
+        let result = JobResult {
+            cancelled: true,
+            not_started: true,
+            ..JobResult::default()
+        };
+        notify(HelperEvent::Done {
+            result: result.clone(),
+        });
         return Ok(result);
     }
-    notify(HelperEvent::Progress { percent: 0.0, status: "Waiting for Windows permission…".into() });
-    let helper_job = HelperJob { job, progress_file, cancel_file, parent: helper::ProcessIdentity::current() };
+    notify(HelperEvent::Progress {
+        percent: 0.0,
+        status: "Waiting for Windows permission…".into(),
+    });
+    let helper_job = HelperJob {
+        job,
+        progress_file,
+        cancel_file,
+        parent: helper::ProcessIdentity::current(),
+    };
     tauri::async_runtime::spawn_blocking(move || {
         helper::run_elevated(&helper_job, |event| {
-            let _ = app.emit("games-job", JobEvent { job_id: job_id.clone(), event });
+            let _ = app.emit(
+                "games-job",
+                JobEvent {
+                    job_id: job_id.clone(),
+                    event,
+                },
+            );
         })
     })
     .await
@@ -76,12 +113,16 @@ async fn run_helper(app: AppHandle, job_id: String, job: JobKind) -> Result<JobR
 }
 
 #[tauri::command]
-pub async fn games_previous_job(app: AppHandle, job_id: String) -> Result<Option<JobResult>, String> {
+pub async fn games_previous_job(
+    app: AppHandle,
+    job_id: String,
+) -> Result<Option<JobResult>, String> {
     let (progress, _) = job_files(&app, &job_id)?;
     blocking(move || {
         helper::wait_until_idle(progress.parent().ok_or("Missing installer job folder")?)?;
         Ok(helper::previous_result(&progress))
-    }).await?
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -94,7 +135,10 @@ pub async fn games_forget_job(app: AppHandle, job_id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn games_source_get(origin: String, path: String) -> Result<source::SourceResponse, String> {
+pub async fn games_source_get(
+    origin: String,
+    path: String,
+) -> Result<source::SourceResponse, String> {
     source::get(&origin, &path).await
 }
 
@@ -104,18 +148,26 @@ pub async fn games_cache_image(app: AppHandle, url: String) -> Result<String, St
 }
 
 #[tauri::command]
-pub async fn games_inspect_installer(app: AppHandle, game_id: i64) -> Result<installer::InstallerInfo, String> {
+pub async fn games_inspect_installer(
+    app: AppHandle,
+    game_id: i64,
+) -> Result<installer::InstallerInfo, String> {
     let game = load_installer(&app, game_id).await?;
     let roots = download_roots(&app, &game).await?;
     blocking(move || {
         let (setup, _, digest) = pinned_setup(game, &roots)?;
         let _file = helper::open_verified_installer(&setup, &digest)?;
         installer::read(&setup)
-    }).await?
+    })
+    .await?
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn download_root(app: &AppHandle) -> Result<String, String> {
@@ -164,20 +216,33 @@ pub async fn games_pin_installer(app: AppHandle, info_hash: String) -> Result<St
     let status = crate::torrent::completed_download_files(&hash).await?;
     let (dir, name, digest) = blocking(move || {
         let root = PathBuf::from(status.output_folder);
-        let setup = installer::select_setup(status.files.into_iter()
-            .filter(|file| file.included && file.downloaded_bytes == file.size && file.size > 0)
-            .map(|file| PathBuf::from(file.full_path)))
-            .ok_or("This torrent has no complete, selected setup executable.")?;
+        let setup = installer::select_setup(
+            status
+                .files
+                .into_iter()
+                .filter(|file| file.included && file.downloaded_bytes == file.size && file.size > 0)
+                .map(|file| PathBuf::from(file.full_path)),
+        )
+        .ok_or("This torrent has no complete, selected setup executable.")?;
         let root = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
         let resolved = guard::existing_inside(&setup, &root)?;
         if !guard::same(&setup, &resolved) {
             return Err("The installer must be the exact file downloaded by the torrent.".into());
         }
         let (_, digest) = helper::installer_fingerprint(&resolved)?;
-        let dir = setup.parent().ok_or("The installer folder is missing.")?.to_string_lossy().into_owned();
-        let name = setup.file_name().ok_or("The installer filename is missing.")?.to_string_lossy().into_owned();
+        let dir = setup
+            .parent()
+            .ok_or("The installer folder is missing.")?
+            .to_string_lossy()
+            .into_owned();
+        let name = setup
+            .file_name()
+            .ok_or("The installer filename is missing.")?
+            .to_string_lossy()
+            .into_owned();
         Ok::<_, String>((dir, name, digest))
-    }).await??;
+    })
+    .await??;
     store::pin_installer(&app, &hash, &dir, &name, &digest).await?;
     store::retain_installer_location(&app, &hash).await?;
     Ok(dir)
@@ -188,12 +253,17 @@ async fn load_installer(app: &AppHandle, game_id: i64) -> Result<store::GameReco
     if game.installer_file.is_some() && game.installer_digest.is_some() {
         return Ok(game);
     }
-    let hash = game.info_hash.ok_or("Download this game's installer again before installing.")?;
+    let hash = game
+        .info_hash
+        .ok_or("Download this game's installer again before installing.")?;
     games_pin_installer(app.clone(), hash).await?;
     store::game(app, game_id).await
 }
 
-fn pinned_setup(game: store::GameRecord, roots: &[String]) -> Result<(PathBuf, PathBuf, String), String> {
+fn pinned_setup(
+    game: store::GameRecord,
+    roots: &[String],
+) -> Result<(PathBuf, PathBuf, String), String> {
     let missing = "Download this game's installer again before installing.";
     let dir = game.installer_dir.ok_or(missing)?;
     let file = game.installer_file.ok_or(missing)?;
@@ -227,7 +297,12 @@ pub struct InstallRequest {
 }
 
 #[tauri::command]
-pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: InstallRequest) -> Result<JobResult, String> {
+pub async fn games_install(
+    app: AppHandle,
+    job_id: String,
+    game_id: i64,
+    job: InstallRequest,
+) -> Result<JobResult, String> {
     safe_job_id(&job_id)?;
     let game = load_installer(&app, game_id).await?;
     let roots = download_roots(&app, &game).await?;
@@ -237,7 +312,8 @@ pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: In
     };
     let job = blocking(move || {
         let (setup_exe, root, setup_digest) = pinned_setup(game, &roots)?;
-        let package_dir = package.map(PathBuf::from)
+        let package_dir = package
+            .map(PathBuf::from)
             .or_else(|| setup_exe.parent().map(Path::to_path_buf))
             .ok_or("The installer folder is missing.")?;
         let job = InstallJob {
@@ -262,11 +338,18 @@ pub async fn games_install(app: AppHandle, job_id: String, game_id: i64, job: In
 }
 
 #[tauri::command]
-pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Result<JobResult, String> {
+pub async fn games_uninstall(
+    app: AppHandle,
+    job_id: String,
+    game_id: i64,
+) -> Result<JobResult, String> {
     safe_job_id(&job_id)?;
     let game = store::game(&app, game_id).await?;
     let Some(dir) = game.install_dir else {
-        return Ok(JobResult { ok: true, ..JobResult::default() });
+        return Ok(JobResult {
+            ok: true,
+            ..JobResult::default()
+        });
     };
     let cleanup = game.status == "uninstall_cleanup";
     let other_installs = store::install_dirs(&app, Some(game_id)).await?;
@@ -276,9 +359,15 @@ pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Re
             Ok(_) => {
                 let dir = guard::install_dir(target, &Protected::system())?;
                 if other_installs.iter().map(Path::new).any(|other| {
-                    guard::overlaps(&dir, &guard::resolve(other).unwrap_or_else(|_| other.to_path_buf()))
+                    guard::overlaps(
+                        &dir,
+                        &guard::resolve(other).unwrap_or_else(|_| other.to_path_buf()),
+                    )
                 }) {
-                    return Err("Another game shares this folder. Use Windows Settings to uninstall it.".into());
+                    return Err(
+                        "Another game shares this folder. Use Windows Settings to uninstall it."
+                            .into(),
+                    );
                 }
                 if !cleanup {
                     guard::uninstall_target(&dir, &Protected::system())?;
@@ -299,9 +388,21 @@ pub async fn games_uninstall(app: AppHandle, job_id: String, game_id: i64) -> Re
     match install_dir {
         Some(install_dir) => {
             let job = UninstallJob { install_dir };
-            run_helper(app, job_id, if cleanup { JobKind::Cleanup(job) } else { JobKind::Uninstall(job) }).await
+            run_helper(
+                app,
+                job_id,
+                if cleanup {
+                    JobKind::Cleanup(job)
+                } else {
+                    JobKind::Uninstall(job)
+                },
+            )
+            .await
         }
-        None => Ok(JobResult { ok: true, ..JobResult::default() }),
+        None => Ok(JobResult {
+            ok: true,
+            ..JobResult::default()
+        }),
     }
 }
 
@@ -319,10 +420,20 @@ struct VerifyEvent {
 }
 
 #[tauri::command]
-pub async fn games_verify(app: AppHandle, job_id: String, install_dir: String) -> Result<verify::VerifyResult, String> {
+pub async fn games_verify(
+    app: AppHandle,
+    job_id: String,
+    install_dir: String,
+) -> Result<verify::VerifyResult, String> {
     blocking(move || {
         verify::verify(Path::new(&install_dir), |progress| {
-            let _ = app.emit("games-verify", VerifyEvent { job_id: job_id.clone(), progress: progress.clone() });
+            let _ = app.emit(
+                "games-verify",
+                VerifyEvent {
+                    job_id: job_id.clone(),
+                    progress: progress.clone(),
+                },
+            );
         })
     })
     .await?
@@ -347,8 +458,14 @@ pub async fn games_launch(app: AppHandle, game_id: i64) -> Result<(), String> {
     let (exe, dir) = blocking(move || {
         let dir = guard::plain(&std::fs::canonicalize(&dir).map_err(|_| missing)?);
         let exe = guard::plain(&std::fs::canonicalize(&exe).map_err(|_| missing)?);
-        let is_exe = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-        if !exe.is_file() || !is_exe || !guard::strictly_inside(&exe, &dir) || Protected::system().covers(&dir) {
+        let is_exe = exe
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+        if !exe.is_file()
+            || !is_exe
+            || !guard::strictly_inside(&exe, &dir)
+            || Protected::system().covers(&dir)
+        {
             return Err(missing.to_string());
         }
         Ok((exe, dir))
@@ -357,8 +474,16 @@ pub async fn games_launch(app: AppHandle, game_id: i64) -> Result<(), String> {
     std::thread::spawn(move || {
         let game_id = game_id.to_string();
         let event = match launch::launch_and_wait(&exe, &dir) {
-            Ok(played) => SessionEvent { game_id, seconds: played.as_secs(), error: None },
-            Err(e) => SessionEvent { game_id, seconds: 0, error: Some(e) },
+            Ok(played) => SessionEvent {
+                game_id,
+                seconds: played.as_secs(),
+                error: None,
+            },
+            Err(e) => SessionEvent {
+                game_id,
+                seconds: 0,
+                error: Some(e),
+            },
         };
         let _ = app.emit("games-session", event);
     });
@@ -367,7 +492,9 @@ pub async fn games_launch(app: AppHandle, game_id: i64) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn games_is_running(install_dir: String) -> bool {
-    blocking(move || launch::is_running(Path::new(&install_dir))).await.unwrap_or(false)
+    blocking(move || launch::is_running(Path::new(&install_dir)))
+        .await
+        .unwrap_or(false)
 }
 
 /// For each install folder, when the game running from it started (ms since 1970), or null:
@@ -383,13 +510,16 @@ pub async fn games_running_since(dirs: Vec<String>) -> Result<Vec<Option<u64>>, 
 
 #[tauri::command]
 pub async fn games_find_executables(install_dir: String) -> Vec<launch::ExeCandidate> {
-    blocking(move || launch::find_executables(Path::new(&install_dir))).await.unwrap_or_default()
+    blocking(move || launch::find_executables(Path::new(&install_dir)))
+        .await
+        .unwrap_or_default()
 }
 
 /// Free space on the drive that would hold `path` (it may not exist yet).
 #[tauri::command]
 pub async fn games_disk_free(path: String) -> Result<u64, String> {
-    blocking(move || crate::disk::available(Path::new(&path)).map_err(|error| error.to_string())).await?
+    blocking(move || crate::disk::available(Path::new(&path)).map_err(|error| error.to_string()))
+        .await?
 }
 
 #[tauri::command]
@@ -452,11 +582,12 @@ pub async fn games_delete_folder(app: AppHandle, game_id: i64) -> Result<(), Str
     })
     .await??;
     match dir {
-        Some(dir) => tokio::fs::remove_dir_all(&dir).await.map_err(|e| format!("Couldn't delete '{}': {e}", dir.display())),
+        Some(dir) => tokio::fs::remove_dir_all(&dir)
+            .await
+            .map_err(|e| format!("Couldn't delete '{}': {e}", dir.display())),
         None => Ok(()),
     }
 }
-
 
 /// Installed memory, used to pre-tick a repack's "limit installer to 2 GB of RAM" option on PCs
 /// with 8 GB or less (WebView2 caps `navigator.deviceMemory` at 8).

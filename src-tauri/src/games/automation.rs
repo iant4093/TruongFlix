@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -18,10 +20,9 @@ use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetDlgCtrlID,
-    GetMessageW, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, SendMessageTimeoutW, ShowWindow, TranslateMessage, GA_PARENT, GA_ROOT,
-    GWL_STYLE, MSG, SMTO_ABORTIFHUNG, SW_HIDE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH,
-    WS_VISIBLE,
+    GetMessageW, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SendMessageTimeoutW, ShowWindow, TranslateMessage, GA_PARENT, GA_ROOT, GWL_STYLE, MSG,
+    SMTO_ABORTIFHUNG, SW_HIDE, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WS_VISIBLE,
 };
 
 const EVENT_OBJECT_CREATE: u32 = 0x8000;
@@ -64,7 +65,10 @@ fn created(pid: u32) -> Option<u64> {
         if handle.is_null() {
             return None;
         }
-        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
         let (mut c, mut e, mut k, mut u) = (zero, zero, zero, zero);
         let ok = GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u) != 0;
         CloseHandle(handle);
@@ -87,7 +91,12 @@ fn snapshot() -> HashMap<u32, ProcessEntry> {
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
-                out.insert(entry.th32ProcessID, ProcessEntry { parent: entry.th32ParentProcessID });
+                out.insert(
+                    entry.th32ProcessID,
+                    ProcessEntry {
+                        parent: entry.th32ParentProcessID,
+                    },
+                );
                 if Process32NextW(snap, &mut entry) == 0 {
                     break;
                 }
@@ -110,7 +119,13 @@ impl ProcessTree {
 
     /// Installer processes that are still the same processes (not a later program on a reused id).
     pub fn pids(&self) -> Vec<u32> {
-        self.known.lock().unwrap().iter().filter(|(pid, at)| same_process(**pid, **at)).map(|(pid, _)| *pid).collect()
+        self.known
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(pid, at)| same_process(**pid, **at))
+            .map(|(pid, _)| *pid)
+            .collect()
     }
 
     /// Adds every descendant of a known process. A child keeps its parent's id after the parent
@@ -174,7 +189,9 @@ impl ProcessTree {
     pub fn any_alive(&self) -> bool {
         let procs = self.refresh();
         let known = self.known.lock().unwrap().clone();
-        known.iter().any(|(pid, at)| procs.contains_key(pid) && same_process(*pid, *at))
+        known
+            .iter()
+            .any(|(pid, at)| procs.contains_key(pid) && same_process(*pid, *at))
     }
 
     pub fn kill_all(&self) {
@@ -191,7 +208,11 @@ impl ProcessTree {
 
     /// Folders of running installer processes, used to find Inno's temporary `is-*.tmp` folders.
     pub fn image_dirs(&self) -> Vec<PathBuf> {
-        self.pids().into_iter().filter_map(process_image).filter_map(|p| p.parent().map(Path::to_path_buf)).collect()
+        self.pids()
+            .into_iter()
+            .filter_map(process_image)
+            .filter_map(|p| p.parent().map(Path::to_path_buf))
+            .collect()
     }
 }
 
@@ -222,7 +243,17 @@ pub fn class_name(hwnd: HWND) -> String {
 
 fn send(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
     let mut result: usize = 0;
-    unsafe { SendMessageTimeoutW(hwnd, msg, wparam, lparam, SMTO_ABORTIFHUNG, 1000, &mut result) };
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG,
+            1000,
+            &mut result,
+        )
+    };
     result as isize
 }
 
@@ -342,19 +373,54 @@ enum WizardButton {
 fn wizard_button(caption: &str) -> Option<WizardButton> {
     let caption = plain(caption);
     let text = caption.trim_end_matches(['>', '›', '»']).trim_end();
-    let text = text.rsplit_once('(').filter(|(_, suffix)| {
-        suffix.ends_with(')') && suffix.strip_suffix(')').is_some_and(|key| key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphabetic()))
-    }).map(|(label, _)| label.trim_end()).unwrap_or(text);
+    let text = text
+        .rsplit_once('(')
+        .filter(|(_, suffix)| {
+            suffix.ends_with(')')
+                && suffix.strip_suffix(')').is_some_and(|key| {
+                    key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphabetic())
+                })
+        })
+        .map(|(label, _)| label.trim_end())
+        .unwrap_or(text);
     match text {
-        "Next" | "Install" | "Suivant" | "Installer" | "Weiter" | "Installieren" |
-        "Siguiente" | "Instalar" | "Avanti" | "Installa" | "Avançar" | "Seguinte" |
-        "Далее" | "Установить" | "Dalej" | "Instaluj" | "次へ" | "インストール" |
-        "下一步" | "安装" | "다음" | "설치" | "Sonraki" | "Kur" | "Volgende" |
-        "Installeren" | "Další" | "Instalovat" | "Далі" | "Встановити" |
-        "التالي" | "تثبيت" | "Tovább" | "Telepítés" => Some(WizardButton::Advance),
-        "Finish" | "Terminer" | "Fertigstellen" | "Finalizar" | "Fine" | "Concluir" |
-        "Завершить" | "Zakończ" | "完了" | "完成" | "마침" | "Bitti" | "Voltooien" |
-        "Dokončit" | "Готово" | "إنهاء" | "Befejezés" => Some(WizardButton::Finish),
+        "Next"
+        | "Install"
+        | "Suivant"
+        | "Installer"
+        | "Weiter"
+        | "Installieren"
+        | "Siguiente"
+        | "Instalar"
+        | "Avanti"
+        | "Installa"
+        | "Avançar"
+        | "Seguinte"
+        | "Далее"
+        | "Установить"
+        | "Dalej"
+        | "Instaluj"
+        | "次へ"
+        | "インストール"
+        | "下一步"
+        | "安装"
+        | "다음"
+        | "설치"
+        | "Sonraki"
+        | "Kur"
+        | "Volgende"
+        | "Installeren"
+        | "Další"
+        | "Instalovat"
+        | "Далі"
+        | "Встановити"
+        | "التالي"
+        | "تثبيت"
+        | "Tovább"
+        | "Telepítés" => Some(WizardButton::Advance),
+        "Finish" | "Terminer" | "Fertigstellen" | "Finalizar" | "Fine" | "Concluir"
+        | "Завершить" | "Zakończ" | "完了" | "完成" | "마침" | "Bitti" | "Voltooien"
+        | "Dokončit" | "Готово" | "إنهاء" | "Befejezés" => Some(WizardButton::Finish),
         _ => None,
     }
 }
@@ -362,7 +428,12 @@ fn wizard_button(caption: &str) -> Option<WizardButton> {
 fn press(button: HWND) {
     unsafe {
         let id = (GetDlgCtrlID(button) as usize) & 0xFFFF;
-        PostMessageW(GetAncestor(button, GA_PARENT), WM_COMMAND, id, button as LPARAM);
+        PostMessageW(
+            GetAncestor(button, GA_PARENT),
+            WM_COMMAND,
+            id,
+            button as LPARAM,
+        );
     }
 }
 
@@ -396,7 +467,11 @@ fn page_signature(controls: &[Control]) -> String {
         .iter()
         .filter_map(|c| match c.class.as_str() {
             "TNewNotebookPage" => Some(format!("P{:?};", c.hwnd)),
-            "TNewButton" => Some(format!("B{}{};", plain(&c.text), if c.enabled { "" } else { "(d)" })),
+            "TNewButton" => Some(format!(
+                "B{}{};",
+                plain(&c.text),
+                if c.enabled { "" } else { "(d)" }
+            )),
             _ => None,
         })
         .collect()
@@ -431,7 +506,10 @@ fn dialog_text(dialog: HWND) -> (String, Vec<(HWND, String)>) {
         }
         if class.eq_ignore_ascii_case("Button") || class == "TNewButton" || class == "TButton" {
             buttons.push((c, plain(&text)));
-        } else if !matches!(plain(&text).to_ascii_lowercase().as_str(), "ok" | "cancel" | "browse...") {
+        } else if !matches!(
+            plain(&text).to_ascii_lowercase().as_str(),
+            "ok" | "cancel" | "browse..."
+        ) {
             lines.push(text.replace("%n", "\n").trim().to_string());
         }
     }
@@ -440,7 +518,10 @@ fn dialog_text(dialog: HWND) -> (String, Vec<(HWND, String)>) {
 
 /// Presses through the wizard (choices are already applied on the command line), reports
 /// progress, and returns on the final page without running any of its after-install actions.
-pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEvent)) -> WizardOutcome {
+pub fn drive_wizard(
+    options: &WizardOptions<'_>,
+    mut report: impl FnMut(WizardEvent),
+) -> WizardOutcome {
     let started = Instant::now();
     let mut last_signature = String::new();
     let mut last_change = Instant::now();
@@ -466,7 +547,9 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
                 if text.is_empty() {
                     continue;
                 }
-                let yes = buttons.iter().find(|(_, label)| label.eq_ignore_ascii_case("Yes"));
+                let yes = buttons
+                    .iter()
+                    .find(|(_, label)| label.eq_ignore_ascii_case("Yes"));
                 if !installing && text.to_ascii_lowercase().contains("already exists") {
                     if let Some((_, _)) = yes {
                         unsafe { PostMessageW(hwnd, WM_COMMAND, IDYES, 0) };
@@ -496,7 +579,12 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
         }
 
         let button = |kind| {
-            controls.iter().find(|c| c.class == "TNewButton" && c.enabled && wizard_button(&c.text) == Some(kind)).map(|c| c.hwnd)
+            controls
+                .iter()
+                .find(|c| {
+                    c.class == "TNewButton" && c.enabled && wizard_button(&c.text) == Some(kind)
+                })
+                .map(|c| c.hwnd)
         };
 
         if button(WizardButton::Finish).is_some() {
@@ -508,7 +596,9 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
             installing = false;
             if let Some(limit) = options.limit_ram {
                 if let Some(checkbox) = controls.iter().find(|c| {
-                    c.class.contains("CheckBox") && c.text.contains("2 GB") && c.text.to_ascii_lowercase().contains("ram")
+                    c.class.contains("CheckBox")
+                        && c.text.contains("2 GB")
+                        && c.text.to_ascii_lowercase().contains("ram")
                 }) {
                     if is_checked(checkbox.hwnd) != limit {
                         press(checkbox.hwnd);
@@ -522,7 +612,9 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
             let retry = last_press.is_some_and(|t| t.elapsed() > Duration::from_secs(5));
             if (first_press && settled) || retry {
                 if presses_without_change >= 12 {
-                    return WizardOutcome::Failed("The installer stopped responding to its buttons.".into());
+                    return WizardOutcome::Failed(
+                        "The installer stopped responding to its buttons.".into(),
+                    );
                 }
                 press(next);
                 presses_without_change += 1;
@@ -543,7 +635,10 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
                 }
             } else if c.class == "TNewStaticText" && status.is_empty() {
                 let text = c.text.trim();
-                if !text.is_empty() && !text.starts_with("Please wait") && !text.eq_ignore_ascii_case("Installing") {
+                if !text.is_empty()
+                    && !text.starts_with("Please wait")
+                    && !text.eq_ignore_ascii_case("Installing")
+                {
                     status = text.to_string();
                 }
             }
@@ -551,8 +646,11 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
         if window_text(wizard).to_ascii_lowercase().contains("finaliz") {
             report(WizardEvent::Finalizing);
         }
-        if best.is_none() && last_change.elapsed() > Duration::from_secs(12)
-            && controls.iter().any(|c| c.class == "TNewButton" && c.enabled)
+        if best.is_none()
+            && last_change.elapsed() > Duration::from_secs(12)
+            && controls
+                .iter()
+                .any(|c| c.class == "TNewButton" && c.enabled)
         {
             return WizardOutcome::Failed("This installer uses a wizard layout TruongFlix doesn’t recognize. Try a supported installer language such as English.".into());
         }
@@ -562,7 +660,10 @@ pub fn drive_wizard(options: &WizardOptions<'_>, mut report: impl FnMut(WizardEv
             if line != last_progress {
                 last_progress = line;
                 last_change = Instant::now();
-                report(WizardEvent::Progress { percent, status: status.clone() });
+                report(WizardEvent::Progress {
+                    percent,
+                    status: status.clone(),
+                });
             }
         }
         if last_change.elapsed() > Duration::from_secs(15 * 60) {
@@ -577,7 +678,14 @@ mod wizard_tests {
 
     #[test]
     fn standard_wizard_captions_work_across_installer_languages() {
-        for caption in ["&Next >", "&Installer", "下一步(&N) >", "설치(&I)", "&Далее >", "&Finalizar"] {
+        for caption in [
+            "&Next >",
+            "&Installer",
+            "下一步(&N) >",
+            "설치(&I)",
+            "&Далее >",
+            "&Finalizar",
+        ] {
             assert!(wizard_button(caption).is_some(), "{caption}");
         }
         assert!(wizard_button("完了(&F)") == Some(WizardButton::Finish));

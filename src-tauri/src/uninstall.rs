@@ -18,7 +18,9 @@ pub(crate) fn requested() -> bool {
     let Some(delete) = parse(&std::env::args().skip(1).collect::<Vec<_>>()) else {
         return false;
     };
-    if crate::portable::active() { return true; }
+    if crate::portable::active() {
+        return true;
+    }
     #[cfg(windows)]
     unregister();
     #[cfg(target_os = "macos")]

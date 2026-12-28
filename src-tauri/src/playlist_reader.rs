@@ -65,8 +65,16 @@ pub enum Page {
 impl Page {
     fn address(&self) -> (String, &'static str, &'static str) {
         match self {
-            Page::Spotify(id) => (format!("https://open.spotify.com/playlist/{id}"), "open.spotify.com", "spotify"),
-            Page::Apple(cc, id) => (format!("https://music.apple.com/{cc}/playlist/{id}"), "music.apple.com", "apple"),
+            Page::Spotify(id) => (
+                format!("https://open.spotify.com/playlist/{id}"),
+                "open.spotify.com",
+                "spotify",
+            ),
+            Page::Apple(cc, id) => (
+                format!("https://music.apple.com/{cc}/playlist/{id}"),
+                "music.apple.com",
+                "apple",
+            ),
         }
     }
 }
@@ -74,7 +82,12 @@ impl Page {
 /// What a message from the page says, when it's one of ours (sent with this reading's key): its
 /// kind, number and content.
 fn parse_reply(url: &Url, key: &str) -> Option<(String, u64, String)> {
-    if url.host_str() != Some(REPLY_HOST) || url.query_pairs().find(|(k, _)| k == "k").is_none_or(|(_, v)| v != key) {
+    if url.host_str() != Some(REPLY_HOST)
+        || url
+            .query_pairs()
+            .find(|(k, _)| k == "k")
+            .is_none_or(|(_, v)| v != key)
+    {
         return None;
     }
     let kind = url.path().trim_start_matches('/').to_string();
@@ -139,10 +152,21 @@ fn take_reply(reading: &Mutex<Reading>, kind: &str, body: &str) {
 fn song_from(row: Row, apple: bool) -> PlaylistSong {
     PlaylistSong {
         title: row.title.trim().to_string(),
-        artists: row.artists.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).take(20).collect(),
-        album: row.album.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
+        artists: row
+            .artists
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .take(20)
+            .collect(),
+        album: row
+            .album
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty()),
         length_ms: row.length_ms,
-        apple_id: row.id.filter(|id| apple && !id.is_empty() && id.len() < 20 && id.chars().all(|c| c.is_ascii_digit())),
+        apple_id: row.id.filter(|id| {
+            apple && !id.is_empty() && id.len() < 20 && id.chars().all(|c| c.is_ascii_digit())
+        }),
         cover: None,
         explicit: row.explicit,
     }
@@ -153,7 +177,10 @@ fn new_key() -> String {
     let mut bytes = [0u8; 16];
     if getrandom::getrandom(&mut bytes).is_err() {
         // Never expected; still unguessable enough for a page that can't see the app.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         bytes.copy_from_slice(&now.to_le_bytes());
     }
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -161,7 +188,13 @@ fn new_key() -> String {
 
 /// A spot past the right edge of every screen (and the window's width beyond it).
 fn off_screen(app: &AppHandle) -> tauri::PhysicalPosition<i32> {
-    let right = app.available_monitors().unwrap_or_default().iter().map(|m| m.position().x + m.size().width as i32).max().unwrap_or(4000);
+    let right = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| m.position().x + m.size().width as i32)
+        .max()
+        .unwrap_or(4000);
     tauri::PhysicalPosition::new(right + 3000, 0)
 }
 
@@ -180,7 +213,12 @@ fn show_quietly(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|view| {
         use gtk::prelude::*;
         let web = view.inner();
-        let Some(parent) = web.parent().and_then(|p|p.downcast::<gtk::Container>().ok()) else { return; };
+        let Some(parent) = web
+            .parent()
+            .and_then(|p| p.downcast::<gtk::Container>().ok())
+        else {
+            return;
+        };
         let offscreen = gtk::OffscreenWindow::new();
         offscreen.set_default_size(1100, 900);
         parent.remove(&web);
@@ -207,11 +245,15 @@ impl Focus {
         {
             let _ = app;
             use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-            Focus { foreground: unsafe { GetForegroundWindow() } as isize }
+            Focus {
+                foreground: unsafe { GetForegroundWindow() } as isize,
+            }
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let main = app.get_webview_window("main").filter(|w| w.is_focused().unwrap_or(false));
+            let main = app
+                .get_webview_window("main")
+                .filter(|w| w.is_focused().unwrap_or(false));
             Focus { main }
         }
     }
@@ -220,7 +262,9 @@ impl Focus {
     fn keep(&self, reader: &tauri::WebviewWindow) {
         #[cfg(target_os = "windows")]
         {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, SetForegroundWindow,
+            };
             let Ok(hwnd) = reader.hwnd() else { return };
             let now = unsafe { GetForegroundWindow() } as isize;
             if self.foreground != 0 && now == hwnd.0 as isize && now != self.foreground {
@@ -258,8 +302,11 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
     let reading = Arc::new(Mutex::new(Reading::default()));
     let key = new_key();
     let config = serde_json::json!({ "service": service, "host": host, "key": key, "limitMs": (LIMIT.as_millis() as u64).saturating_sub(20_000) });
-    let script = include_str!("playlist_reader.js").replace("__READER_CONFIG__", &config.to_string());
-    let target: Url = address.parse().map_err(|_| "Not a playlist page".to_string())?;
+    let script =
+        include_str!("playlist_reader.js").replace("__READER_CONFIG__", &config.to_string());
+    let target: Url = address
+        .parse()
+        .map_err(|_| "Not a playlist page".to_string())?;
 
     let nav_reading = reading.clone();
     let nav_app = app.clone();
@@ -280,7 +327,9 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
         .initialization_script(script)
         .on_navigation(move |url| {
             if url.host_str() == Some(REPLY_HOST) {
-                let Some((kind, n, body)) = parse_reply(url, &key) else { return false };
+                let Some((kind, n, body)) = parse_reply(url, &key) else {
+                    return false;
+                };
                 take_reply(&nav_reading, &kind, &body);
                 let count = nav_reading.lock().unwrap().songs.len();
                 let app = nav_app.clone();
@@ -288,7 +337,9 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
                 // can deadlock on Windows).
                 tauri::async_runtime::spawn(async move {
                     if let Some(window) = app.get_webview_window(LABEL) {
-                        let _ = window.eval(format!("window.__truongflixAck && window.__truongflixAck({n})"));
+                        let _ = window.eval(format!(
+                            "window.__truongflixAck && window.__truongflixAck({n})"
+                        ));
                     }
                     let _ = app.emit_to("main", "playlist-read-progress", count);
                 });
@@ -301,7 +352,7 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .on_download(|_, _| false);
     // Its own browsing data, apart from the app's and the source browser's.
-    #[cfg(any(target_os = "windows",target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     let builder = match crate::storage::cache(&app) {
         Ok(dir) => {
             // (Its browsing data moved when the browser's settings below changed: the browser
@@ -319,7 +370,9 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
     );
     #[cfg(target_os = "macos")]
     let builder = builder.profile_identifier(*b"TruongFlixPlayRd");
-    let window = builder.build().map_err(|e| format!("Couldn’t open the playlist page: {e}"))?;
+    let window = builder
+        .build()
+        .map_err(|e| format!("Couldn’t open the playlist page: {e}"))?;
     let _ = window.set_position(off_screen(app));
     let focus = Focus::before(app);
     show_quietly(&window);
@@ -340,9 +393,14 @@ pub async fn read_all(app: &AppHandle, page: Page) -> Result<(Vec<PlaylistSong>,
     let _ = window.destroy();
     let songs = std::mem::take(&mut reading.lock().unwrap().songs);
     if songs.is_empty() {
-        return Err(outcome.err().unwrap_or_else(|| "The playlist page didn’t show any songs".into()));
+        return Err(outcome
+            .err()
+            .unwrap_or_else(|| "The playlist page didn’t show any songs".into()));
     }
-    let songs = songs.into_values().map(|row| song_from(row, apple)).collect();
+    let songs = songs
+        .into_values()
+        .map(|row| song_from(row, apple))
+        .collect();
     // Ran out of time partway: what was read still counts, as part of the playlist.
     Ok((songs, outcome.unwrap_or(false)))
 }
@@ -366,9 +424,22 @@ pub fn smoke() {
                     match crate::playlists::music_playlist(handle.clone(), link.clone()).await {
                         Ok(p) => {
                             let ids = p.songs.iter().filter(|s| s.apple_id.is_some()).count();
-                            println!("{} · {} · {} songs (partial: {}) in {:.0}s · {ids} with store ids", p.source, p.name, p.songs.len(), p.partial, started.elapsed().as_secs_f64());
+                            println!(
+                                "{} · {} · {} songs (partial: {}) in {:.0}s · {ids} with store ids",
+                                p.source,
+                                p.name,
+                                p.songs.len(),
+                                p.partial,
+                                started.elapsed().as_secs_f64()
+                            );
                             for s in p.songs.iter().take(2).chain(p.songs.iter().rev().take(2)) {
-                                println!("   {} — {} [{:?}] {:?}", s.title, s.artists.join(", "), s.album, s.length_ms);
+                                println!(
+                                    "   {} — {} [{:?}] {:?}",
+                                    s.title,
+                                    s.artists.join(", "),
+                                    s.album,
+                                    s.length_ms
+                                );
                             }
                         }
                         Err(e) => println!("{link}: {e}"),
@@ -388,8 +459,13 @@ mod tests {
 
     #[test]
     fn only_our_made_up_address_is_a_reply() {
-        let url: Url = "https://truongflix-reader.invalid/songs?n=3&k=abc#%5B%7B%22at%22%3A1%7D%5D".parse().unwrap();
-        assert_eq!(parse_reply(&url, "abc"), Some(("songs".into(), 3, r#"[{"at":1}]"#.into())));
+        let url: Url = "https://truongflix-reader.invalid/songs?n=3&k=abc#%5B%7B%22at%22%3A1%7D%5D"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parse_reply(&url, "abc"),
+            Some(("songs".into(), 3, r#"[{"at":1}]"#.into()))
+        );
         // Without this reading's key, it's not from our script.
         assert_eq!(parse_reply(&url, "other"), None);
         for other in [
@@ -407,17 +483,38 @@ mod tests {
     #[test]
     fn songs_arrive_in_playlist_order_and_bounded() {
         let reading = Mutex::new(Reading::default());
-        take_reply(&reading, "songs", r#"[{"at":5,"id":"1","title":"Later","artists":["B"],"album":null,"lengthMs":1000,"explicit":false},{"at":2,"id":"2","title":"Earlier","artists":["A"],"album":"X","lengthMs":2000,"explicit":true},{"at":3,"title":""}]"#);
+        take_reply(
+            &reading,
+            "songs",
+            r#"[{"at":5,"id":"1","title":"Later","artists":["B"],"album":null,"lengthMs":1000,"explicit":false},{"at":2,"id":"2","title":"Earlier","artists":["A"],"album":"X","lengthMs":2000,"explicit":true},{"at":3,"title":""}]"#,
+        );
         take_reply(&reading, "songs", "not json");
         take_reply(&reading, "done", r#"{"count":2,"complete":true}"#);
         let mut reading = reading.into_inner().unwrap();
         assert!(matches!(reading.finished, Some(Ok(true))));
-        let songs: Vec<PlaylistSong> = std::mem::take(&mut reading.songs).into_values().map(|r| song_from(r, true)).collect();
-        assert_eq!(songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Earlier", "Later"]);
+        let songs: Vec<PlaylistSong> = std::mem::take(&mut reading.songs)
+            .into_values()
+            .map(|r| song_from(r, true))
+            .collect();
+        assert_eq!(
+            songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+            ["Earlier", "Later"]
+        );
         assert_eq!(songs[0].apple_id.as_deref(), Some("2"));
         assert!(songs[0].explicit);
         // Spotify ids aren't store ids.
-        let spotify = song_from(Row { at: 1, id: Some("0wbDgMuAoy7O7pL3a69uZx".into()), title: "x".into(), artists: vec![], album: None, length_ms: None, explicit: false }, false);
+        let spotify = song_from(
+            Row {
+                at: 1,
+                id: Some("0wbDgMuAoy7O7pL3a69uZx".into()),
+                title: "x".into(),
+                artists: vec![],
+                album: None,
+                length_ms: None,
+                explicit: false,
+            },
+            false,
+        );
         assert_eq!(spotify.apple_id, None);
         let failed = Mutex::new(Reading::default());
         take_reply(&failed, "error", r#"{"message":"Private"}"#);
@@ -426,10 +523,16 @@ mod tests {
         let lost = Mutex::new(Reading::default());
         take_reply(&lost, "songs", r#"[{"at":1,"title":"One"}]"#);
         take_reply(&lost, "done", r#"{"count":250,"complete":true}"#);
-        assert!(matches!(lost.into_inner().unwrap().finished, Some(Ok(false))));
+        assert!(matches!(
+            lost.into_inner().unwrap().finished,
+            Some(Ok(false))
+        ));
         let stopped = Mutex::new(Reading::default());
         take_reply(&stopped, "songs", r#"[{"at":1,"title":"One"}]"#);
         take_reply(&stopped, "done", r#"{"count":1,"complete":false}"#);
-        assert!(matches!(stopped.into_inner().unwrap().finished, Some(Ok(false))));
+        assert!(matches!(
+            stopped.into_inner().unwrap().finished,
+            Some(Ok(false))
+        ));
     }
 }

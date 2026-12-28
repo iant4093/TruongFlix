@@ -45,7 +45,8 @@ pub(crate) fn remove_on_uninstall() {
 #[cfg(not(target_os = "macos"))]
 impl Keychain {
     fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(&crate::portable::keyring_service(SERVICE)?, ACCOUNT).map_err(|e| e.to_string())
+        keyring::Entry::new(&crate::portable::keyring_service(SERVICE)?, ACCOUNT)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -77,7 +78,9 @@ impl Store for Keychain {
     }
 
     fn write(&self, value: &str) -> Result<(), String> {
-        Self::entry()?.set_password(value).map_err(|e| e.to_string())
+        Self::entry()?
+            .set_password(value)
+            .map_err(|e| e.to_string())
     }
 
     fn clear(&self) -> Result<(), String> {
@@ -97,18 +100,26 @@ struct Vault<S> {
 
 impl<S: Store> Vault<S> {
     const fn new(store: S) -> Self {
-        Self { store, cache: Mutex::new(None) }
+        Self {
+            store,
+            cache: Mutex::new(None),
+        }
     }
 
     fn parse(raw: Option<String>) -> Result<Map, String> {
         match raw {
-            Some(raw) => serde_json::from_str(&raw).map_err(|_| "The keychain item is damaged.".to_string()),
+            Some(raw) => {
+                serde_json::from_str(&raw).map_err(|_| "The keychain item is damaged.".to_string())
+            }
             None => Ok(Map::new()),
         }
     }
 
     /// Runs `f` on the stored values (read from the keychain once, then cached).
-    fn with<T>(&self, f: impl FnOnce(&S, &mut Option<Map>) -> Result<T, String>) -> Result<T, String> {
+    fn with<T>(
+        &self,
+        f: impl FnOnce(&S, &mut Option<Map>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.is_none() {
             *cache = Some(Self::parse(self.store.read()?)?);
@@ -147,7 +158,12 @@ impl<S: Store> Vault<S> {
 
     /// The secret settings with a value in the keychain.
     fn stored_keys(&self) -> Result<Vec<String>, String> {
-        self.with(|_, cache| Ok(cache.as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default()))
+        self.with(|_, cache| {
+            Ok(cache
+                .as_ref()
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default())
+        })
     }
 }
 
@@ -171,8 +187,12 @@ fn main_window(window: &WebviewWindow) -> Result<(), String> {
 }
 
 /// Keychain calls can block (macOS may show an access prompt), so they run off the IPC thread.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -231,7 +251,14 @@ mod tests {
         for key in KEYS {
             assert!(allowed(key).is_ok());
         }
-        for key in ["media_directories", "active_profile", "", "TMDB_API_KEY", "tmdb_api_key ", "../tmdb_api_key"] {
+        for key in [
+            "media_directories",
+            "active_profile",
+            "",
+            "TMDB_API_KEY",
+            "tmdb_api_key ",
+            "../tmdb_api_key",
+        ] {
             assert!(allowed(key).is_err(), "{key}");
         }
         let vault = Vault::new(Memory::default());
@@ -247,11 +274,20 @@ mod tests {
         vault.put("tmdb_api_key", Some("abc")).unwrap();
         vault.put("remote_code", Some("123456")).unwrap();
         assert_eq!(vault.get("tmdb_api_key").unwrap().as_deref(), Some("abc"));
-        assert_eq!(vault.stored_keys().unwrap(), ["remote_code", "tmdb_api_key"]);
+        assert_eq!(
+            vault.stored_keys().unwrap(),
+            ["remote_code", "tmdb_api_key"]
+        );
         // A fresh process reads the same item back.
         let raw = vault.store.value.lock().unwrap().clone();
-        let reopened = Vault::new(Memory { value: Mutex::new(raw), broken: false });
-        assert_eq!(reopened.get("remote_code").unwrap().as_deref(), Some("123456"));
+        let reopened = Vault::new(Memory {
+            value: Mutex::new(raw),
+            broken: false,
+        });
+        assert_eq!(
+            reopened.get("remote_code").unwrap().as_deref(),
+            Some("123456")
+        );
         vault.put("tmdb_api_key", None).unwrap();
         vault.put("remote_code", None).unwrap();
         assert_eq!(*vault.store.value.lock().unwrap(), None);
@@ -259,7 +295,10 @@ mod tests {
 
     #[test]
     fn reports_an_unavailable_keychain() {
-        let vault = Vault::new(Memory { broken: true, ..Default::default() });
+        let vault = Vault::new(Memory {
+            broken: true,
+            ..Default::default()
+        });
         assert!(vault.get("tmdb_api_key").is_err());
         assert!(vault.put("tmdb_api_key", Some("abc")).is_err());
     }
@@ -271,17 +310,26 @@ mod tests {
         struct Test;
         impl Store for Test {
             fn read(&self) -> Result<Option<String>, String> {
-                match keyring::Entry::new(SERVICE, "test").map_err(|e| e.to_string())?.get_password() {
+                match keyring::Entry::new(SERVICE, "test")
+                    .map_err(|e| e.to_string())?
+                    .get_password()
+                {
                     Ok(v) => Ok(Some(v)),
                     Err(keyring::Error::NoEntry) => Ok(None),
                     Err(e) => Err(e.to_string()),
                 }
             }
             fn write(&self, value: &str) -> Result<(), String> {
-                keyring::Entry::new(SERVICE, "test").map_err(|e| e.to_string())?.set_password(value).map_err(|e| e.to_string())
+                keyring::Entry::new(SERVICE, "test")
+                    .map_err(|e| e.to_string())?
+                    .set_password(value)
+                    .map_err(|e| e.to_string())
             }
             fn clear(&self) -> Result<(), String> {
-                match keyring::Entry::new(SERVICE, "test").map_err(|e| e.to_string())?.delete_credential() {
+                match keyring::Entry::new(SERVICE, "test")
+                    .map_err(|e| e.to_string())?
+                    .delete_credential()
+                {
                     Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                     Err(e) => Err(e.to_string()),
                 }
@@ -289,7 +337,10 @@ mod tests {
         }
         let vault = Vault::new(Test);
         vault.put("omdb_api_key", Some("round-trip")).unwrap();
-        assert_eq!(Vault::new(Test).get("omdb_api_key").unwrap().as_deref(), Some("round-trip"));
+        assert_eq!(
+            Vault::new(Test).get("omdb_api_key").unwrap().as_deref(),
+            Some("round-trip")
+        );
         vault.put("omdb_api_key", None).unwrap();
         assert_eq!(Test.read().unwrap(), None);
     }

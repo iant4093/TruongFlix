@@ -143,7 +143,14 @@ pub async fn player_multiview_open(
         ] {
             api.set_property(handle, name, value)?;
         }
-        for name in ["audio-device", "volume", "mute", "pause", "af", "audio-delay"] {
+        for name in [
+            "audio-device",
+            "volume",
+            "mute",
+            "pause",
+            "af",
+            "audio-delay",
+        ] {
             if let Some(value) = api.get_property(primary, name) {
                 let _ = api.set_property(handle, name, &value);
             }

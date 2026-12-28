@@ -32,17 +32,33 @@ fn service_port(kind: &str) -> u16 {
 }
 
 fn reachable(host: &str, port: u16, timeout: Duration) -> bool {
-    let Ok(addrs) = (host, port).to_socket_addrs() else { return false };
-    addrs.into_iter().any(|a| TcpStream::connect_timeout(&a, timeout).is_ok())
+    let Ok(addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    addrs
+        .into_iter()
+        .any(|a| TcpStream::connect_timeout(&a, timeout).is_ok())
 }
 
 /// MAC address of `host` from the ARP cache (it must be on the local network and reachable).
 fn mac_of(host: &str, port: u16) -> Option<String> {
-    let ip = (host, port).to_socket_addrs().ok()?.find(|a| a.is_ipv4())?.ip().to_string();
-    let _ = TcpStream::connect_timeout(&(ip.as_str(), port).to_socket_addrs().ok()?.next()?, Duration::from_secs(2));
+    let ip = (host, port)
+        .to_socket_addrs()
+        .ok()?
+        .find(|a| a.is_ipv4())?
+        .ip()
+        .to_string();
+    let _ = TcpStream::connect_timeout(
+        &(ip.as_str(), port).to_socket_addrs().ok()?.next()?,
+        Duration::from_secs(2),
+    );
     #[cfg(target_os = "linux")]
     if let Ok(entries) = std::fs::read_to_string("/proc/net/arp") {
-        if let Some(mac) = entries.lines().find(|line| line.split_whitespace().next() == Some(&ip)).and_then(parse_mac) {
+        if let Some(mac) = entries
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(&ip))
+            .and_then(parse_mac)
+        {
             return Some(mac);
         }
     }
@@ -67,16 +83,27 @@ fn mac_of(host: &str, port: u16) -> Option<String> {
 fn parse_mac(arp_output: &str) -> Option<String> {
     arp_output.split_whitespace().find_map(|token| {
         let parts: Vec<&str> = token.split([':', '-']).collect();
-        if parts.len() != 6 || !parts.iter().all(|p| (1..=2).contains(&p.len()) && p.chars().all(|c| c.is_ascii_hexdigit())) {
+        if parts.len() != 6
+            || !parts
+                .iter()
+                .all(|p| (1..=2).contains(&p.len()) && p.chars().all(|c| c.is_ascii_hexdigit()))
+        {
             return None;
         }
-        let mac = parts.iter().map(|p| format!("{:0>2}", p.to_lowercase())).collect::<Vec<_>>().join(":");
+        let mac = parts
+            .iter()
+            .map(|p| format!("{:0>2}", p.to_lowercase()))
+            .collect::<Vec<_>>()
+            .join(":");
         (mac != "ff:ff:ff:ff:ff:ff" && mac != "00:00:00:00:00:00").then_some(mac)
     })
 }
 
 fn mac_bytes(mac: &str) -> Option<[u8; 6]> {
-    let parts: Vec<u8> = mac.split([':', '-']).filter_map(|p| u8::from_str_radix(p, 16).ok()).collect();
+    let parts: Vec<u8> = mac
+        .split([':', '-'])
+        .filter_map(|p| u8::from_str_radix(p, 16).ok())
+        .collect();
     parts.try_into().ok()
 }
 
@@ -157,14 +184,21 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     let claim = Connecting(key);
-    let permit = tokio::time::timeout_at(deadline, CONNECT_SLOTS.acquire()).await
+    let permit = tokio::time::timeout_at(deadline, CONNECT_SLOTS.acquire())
+        .await
         .map_err(|_| "Timed out waiting to reconnect the network share.")?
         .map_err(|e| e.to_string())?;
     let task = tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let _claim = claim;
         let progress = |stage: &'static str| {
-            let _ = app.emit("nas-progress", NasProgress { host: share.host.clone(), stage });
+            let _ = app.emit(
+                "nas-progress",
+                NasProgress {
+                    host: share.host.clone(),
+                    stage,
+                },
+            );
         };
         if ready(&share) {
             return Ok("ready".into());
@@ -179,7 +213,8 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
                     let mut last_packet = Instant::now() - Duration::from_secs(10);
                     loop {
                         if last_packet.elapsed() >= Duration::from_secs(5) {
-                            send_magic_packet(mac).map_err(|e| format!("Couldn’t send Wake-on-LAN: {e}"))?;
+                            send_magic_packet(mac)
+                                .map_err(|e| format!("Couldn’t send Wake-on-LAN: {e}"))?;
                             last_packet = Instant::now();
                         }
                         if reachable(&share.host, port, Duration::from_secs(2)) {
@@ -191,7 +226,12 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
                         std::thread::sleep(Duration::from_millis(500));
                     }
                 }
-                (true, None) => return Err(format!("{} is offline and its Wake-on-LAN address isn’t known yet", share.host)),
+                (true, None) => {
+                    return Err(format!(
+                        "{} is offline and its Wake-on-LAN address isn’t known yet",
+                        share.host
+                    ))
+                }
                 (false, _) => return Err(format!("{} is offline", share.host)),
             }
         }
@@ -205,9 +245,13 @@ pub async fn connect_share(app: AppHandle, share: ShareInfo, wake: bool) -> Resu
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        Err(format!("{} is online but {} didn’t appear", share.host, share.mount_point))
+        Err(format!(
+            "{} is online but {} didn’t appear",
+            share.host, share.mount_point
+        ))
     });
-    tokio::time::timeout_at(deadline, task).await
+    tokio::time::timeout_at(deadline, task)
+        .await
         .map_err(|_| "The network share did not reconnect in time.")?
         .map_err(|e| e.to_string())?
 }
@@ -240,8 +284,16 @@ mod platform {
         if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
             return None;
         }
-        let field = |f: &[libc::c_char]| unsafe { CStr::from_ptr(f.as_ptr()) }.to_string_lossy().into_owned();
-        let (fstype, from, on) = (field(&st.f_fstypename), field(&st.f_mntfromname), field(&st.f_mntonname));
+        let field = |f: &[libc::c_char]| {
+            unsafe { CStr::from_ptr(f.as_ptr()) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (fstype, from, on) = (
+            field(&st.f_fstypename),
+            field(&st.f_mntfromname),
+            field(&st.f_mntonname),
+        );
         let (kind, url, host) = match fstype.as_str() {
             // "//user@host/share"
             "smbfs" | "afpfs" => {
@@ -257,7 +309,13 @@ mod platform {
             }
             _ => return None,
         };
-        Some(ShareInfo { mount_point: on, url, host, kind: kind.into(), mac: None })
+        Some(ShareInfo {
+            mount_point: on,
+            url,
+            host,
+            kind: kind.into(),
+            mac: None,
+        })
     }
 
     /// Mounts with NetFS, which uses saved Keychain credentials (and asks if there are none).
@@ -270,7 +328,15 @@ mod platform {
             }
             let mut points: *const c_void = std::ptr::null();
             let null = std::ptr::null();
-            let status = NetFSMountURLSync(url as *const c_void, null, null, null, null, null, &mut points);
+            let status = NetFSMountURLSync(
+                url as *const c_void,
+                null,
+                null,
+                null,
+                null,
+                null,
+                &mut points,
+            );
             match status {
                 0 | 17 => Ok(()), // 17 = EEXIST: already mounted
                 code => Err(format!("Couldn’t connect to {} (error {code})", share.url)),
@@ -283,14 +349,20 @@ mod platform {
 mod platform {
     use super::ShareInfo;
     use std::path::Path;
-    use windows_sys::Win32::NetworkManagement::WNet::{WNetAddConnection2W, WNetGetConnectionW, NETRESOURCEW, RESOURCETYPE_DISK};
+    use windows_sys::Win32::NetworkManagement::WNet::{
+        WNetAddConnection2W, WNetGetConnectionW, NETRESOURCEW, RESOURCETYPE_DISK,
+    };
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
     fn host_of(unc: &str) -> Option<String> {
-        unc.trim_start_matches('\\').split('\\').next().filter(|h| !h.is_empty()).map(str::to_owned)
+        unc.trim_start_matches('\\')
+            .split('\\')
+            .next()
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned)
     }
 
     pub fn share_for(path: &Path) -> Option<ShareInfo> {
@@ -300,7 +372,13 @@ mod platform {
             let mut parts = rest.split('\\');
             let (host, share) = (parts.next()?, parts.next()?);
             let root = format!(r"\\{host}\{share}");
-            return Some(ShareInfo { mount_point: root.clone(), url: root, host: host.into(), kind: "windows".into(), mac: None });
+            return Some(ShareInfo {
+                mount_point: root.clone(),
+                url: root,
+                host: host.into(),
+                kind: "windows".into(),
+                mac: None,
+            });
         }
         let drive: String = p.chars().take(2).collect();
         if drive.len() != 2 || !drive.ends_with(':') {
@@ -308,12 +386,20 @@ mod platform {
         }
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
-        let status = unsafe { WNetGetConnectionW(wide(&drive).as_ptr(), buf.as_mut_ptr(), &mut len) };
+        let status =
+            unsafe { WNetGetConnectionW(wide(&drive).as_ptr(), buf.as_mut_ptr(), &mut len) };
         if status != 0 {
             return None; // local drive
         }
-        let remote = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)]);
-        Some(ShareInfo { mount_point: format!("{drive}\\"), host: host_of(&remote)?, url: remote, kind: "windows".into(), mac: None })
+        let remote =
+            String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)]);
+        Some(ShareInfo {
+            mount_point: format!("{drive}\\"),
+            host: host_of(&remote)?,
+            url: remote,
+            kind: "windows".into(),
+            mac: None,
+        })
     }
 
     /// Reconnects the mapped drive (or the UNC share) with Windows' saved credentials.
@@ -327,7 +413,11 @@ mod platform {
             dwType: RESOURCETYPE_DISK,
             dwDisplayType: 0,
             dwUsage: 0,
-            lpLocalName: if is_drive { local_w.as_mut_ptr() } else { std::ptr::null_mut() },
+            lpLocalName: if is_drive {
+                local_w.as_mut_ptr()
+            } else {
+                std::ptr::null_mut()
+            },
             lpRemoteName: remote.as_mut_ptr(),
             lpComment: std::ptr::null_mut(),
             lpProvider: std::ptr::null_mut(),
@@ -343,11 +433,15 @@ mod platform {
 #[path = "nas/linux.rs"]
 mod platform;
 
-fn ready(share:&ShareInfo) -> bool {
+fn ready(share: &ShareInfo) -> bool {
     #[cfg(target_os = "linux")]
-    { platform::ready(share) }
+    {
+        platform::ready(share)
+    }
     #[cfg(not(target_os = "linux"))]
-    { Path::new(&share.mount_point).is_dir() }
+    {
+        Path::new(&share.mount_point).is_dir()
+    }
 }
 
 #[cfg(test)]
@@ -356,10 +450,19 @@ mod tests {
 
     #[test]
     fn parses_arp_output_from_both_platforms() {
-        assert_eq!(parse_mac("? (192.168.1.20) at 0:11:32:a:bb:cc on en0 ifscope [ethernet]").as_deref(), Some("00:11:32:0a:bb:cc"));
-        assert_eq!(parse_mac("  192.168.1.20          00-11-32-aa-bb-cc     dynamic").as_deref(), Some("00:11:32:aa:bb:cc"));
+        assert_eq!(
+            parse_mac("? (192.168.1.20) at 0:11:32:a:bb:cc on en0 ifscope [ethernet]").as_deref(),
+            Some("00:11:32:0a:bb:cc")
+        );
+        assert_eq!(
+            parse_mac("  192.168.1.20          00-11-32-aa-bb-cc     dynamic").as_deref(),
+            Some("00:11:32:aa:bb:cc")
+        );
         assert_eq!(parse_mac("? (192.168.1.20) at (incomplete) on en0"), None);
-        assert_eq!(mac_bytes("00:11:32:0a:bb:cc"), Some([0, 0x11, 0x32, 0x0a, 0xbb, 0xcc]));
+        assert_eq!(
+            mac_bytes("00:11:32:0a:bb:cc"),
+            Some([0, 0x11, 0x32, 0x0a, 0xbb, 0xcc])
+        );
     }
 
     #[test]

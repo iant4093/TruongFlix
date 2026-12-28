@@ -114,36 +114,47 @@ fn text(value: Option<&str>) -> String {
 }
 
 fn opt(value: Option<&str>) -> Option<String> {
-    value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 /// Repacks sometimes ship a corrected installer next to the original; prefer it.
 #[cfg(test)]
 pub fn find_setup(dir: &Path) -> Option<PathBuf> {
-    select_setup(std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file()))
+    select_setup(
+        std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file()),
+    )
 }
 
 pub fn select_setup(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    paths.into_iter().filter_map(|path| {
-        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-        let rank = match name.as_str() {
-            "setup-fixed-ost.exe" => 0,
-            "setup-fixed.exe" => 1,
-            "setup.exe" => 2,
-            name if name.starts_with("setup") && name.ends_with(".exe") => 3,
-            _ => return None,
-        };
-        Some((rank, path))
-    }).min().map(|(_, path)| path)
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+            let rank = match name.as_str() {
+                "setup-fixed-ost.exe" => 0,
+                "setup-fixed.exe" => 1,
+                "setup.exe" => 2,
+                name if name.starts_with("setup") && name.ends_with(".exe") => 3,
+                _ => return None,
+            };
+            Some((rank, path))
+        })
+        .min()
+        .map(|(_, path)| path)
 }
 
 pub fn read(setup: &Path) -> Result<InstallerInfo, String> {
-    let file = std::fs::File::open(setup).map_err(|e| format!("Could not open the installer: {e}"))?;
-    let inno = Inno::new(std::io::BufReader::new(file))
-        .map_err(|e| format!("This installer could not be read ({e}). Only Inno Setup installers are supported."))?;
+    let file =
+        std::fs::File::open(setup).map_err(|e| format!("Could not open the installer: {e}"))?;
+    let inno = Inno::new(std::io::BufReader::new(file)).map_err(|e| {
+        format!("This installer could not be read ({e}). Only Inno Setup installers are supported.")
+    })?;
     let header = inno.header();
     let languages = inno.languages();
 
@@ -154,7 +165,10 @@ pub fn read(setup: &Path) -> Result<InstallerInfo, String> {
         extra_disk_space: header.extra_disk_space_required(),
         languages: languages
             .iter()
-            .map(|l| LanguageInfo { name: l.name().to_string(), display: l.language_name().to_string() })
+            .map(|l| LanguageInfo {
+                name: l.name().to_string(),
+                display: l.language_name().to_string(),
+            })
             .collect(),
         types: inno
             .type_entries()
@@ -261,7 +275,10 @@ mod tests {
         std::fs::write(dir.path().join("setup.exe"), b"").unwrap();
         assert_eq!(find_setup(dir.path()), Some(dir.path().join("setup.exe")));
         std::fs::write(dir.path().join("setup-FIXED.exe"), b"").unwrap();
-        assert_eq!(find_setup(dir.path()), Some(dir.path().join("setup-FIXED.exe")));
+        assert_eq!(
+            find_setup(dir.path()),
+            Some(dir.path().join("setup-FIXED.exe"))
+        );
         assert!(find_setup(&dir.path().join("missing")).is_none());
     }
 }

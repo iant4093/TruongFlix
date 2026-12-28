@@ -9,7 +9,9 @@ use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
 pub async fn is_on_battery() -> bool {
-    tauri::async_runtime::spawn_blocking(battery_power).await.unwrap_or(false)
+    tauri::async_runtime::spawn_blocking(battery_power)
+        .await
+        .unwrap_or(false)
 }
 
 fn battery_power() -> bool {
@@ -40,17 +42,23 @@ fn battery_power() -> bool {
         false
     }
     #[cfg(target_os = "linux")]
-    { linux_battery(std::path::Path::new("/sys/class/power_supply")) }
+    {
+        linux_battery(std::path::Path::new("/sys/class/power_supply"))
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn linux_battery(dir: &std::path::Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
     let mut discharging = false;
     for item in entries.flatten() {
         let read = |key: &str| std::fs::read_to_string(item.path().join(key)).unwrap_or_default();
         match read("type").trim() {
-            "Battery" if read("scope").trim() != "Device" => discharging |= read("status").trim() == "Discharging",
+            "Battery" if read("scope").trim() != "Device" => {
+                discharging |= read("status").trim() == "Discharging"
+            }
             "Mains" | "USB" | "USB_C" | "USB_PD" if read("online").trim() == "1" => return false,
             _ => {}
         }
@@ -93,9 +101,12 @@ pub fn keep_awake(on: bool) -> Result<(), String> {
 mod awake {
     use std::sync::OnceLock;
     use windows_sys::Win32::System::Power::{
-        PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
+        PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
+        PowerRequestSystemRequired, PowerSetRequest,
     };
-    use windows_sys::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
+    use windows_sys::Win32::System::Threading::{
+        POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+    };
 
     /// One power request for the app's lifetime (shown by `powercfg /requests`). Unlike
     /// `SetThreadExecutionState` it isn't tied to the calling thread.
@@ -106,11 +117,18 @@ mod awake {
             return Ok(*handle);
         }
         // Leaked on purpose: Windows keeps a pointer to the reason for the request's lifetime.
-        let reason: &'static mut [u16] = Box::leak("Playing video in TruongFlix\0".encode_utf16().collect::<Vec<u16>>().into_boxed_slice());
+        let reason: &'static mut [u16] = Box::leak(
+            "Playing video in TruongFlix\0"
+                .encode_utf16()
+                .collect::<Vec<u16>>()
+                .into_boxed_slice(),
+        );
         let context = REASON_CONTEXT {
             Version: 0,
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
-            Reason: REASON_CONTEXT_0 { SimpleReasonString: reason.as_mut_ptr() },
+            Reason: REASON_CONTEXT_0 {
+                SimpleReasonString: reason.as_mut_ptr(),
+            },
         };
         let handle = unsafe { PowerCreateRequest(&context) };
         if handle.is_null() || handle as isize == -1 {
@@ -122,7 +140,13 @@ mod awake {
     pub fn set(on: bool) -> Result<(), String> {
         let handle = request()? as windows_sys::Win32::Foundation::HANDLE;
         for kind in [PowerRequestDisplayRequired, PowerRequestSystemRequired] {
-            let ok = unsafe { if on { PowerSetRequest(handle, kind) } else { PowerClearRequest(handle, kind) } };
+            let ok = unsafe {
+                if on {
+                    PowerSetRequest(handle, kind)
+                } else {
+                    PowerClearRequest(handle, kind)
+                }
+            };
             if ok == 0 {
                 return Err(std::io::Error::last_os_error().to_string());
             }
@@ -139,7 +163,12 @@ mod awake {
 
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
-        fn IOPMAssertionCreateWithName(kind: *const c_void, level: u32, name: *const c_void, id: *mut u32) -> i32;
+        fn IOPMAssertionCreateWithName(
+            kind: *const c_void,
+            level: u32,
+            name: *const c_void,
+            id: *mut u32,
+        ) -> i32;
         fn IOPMAssertionRelease(id: u32) -> i32;
     }
 
@@ -157,7 +186,12 @@ mod awake {
             let name = NSString::from_str("Playing video in TruongFlix");
             let mut id = 0u32;
             let status = unsafe {
-                IOPMAssertionCreateWithName(&*kind as *const NSString as *const c_void, LEVEL_ON, &*name as *const NSString as *const c_void, &mut id)
+                IOPMAssertionCreateWithName(
+                    &*kind as *const NSString as *const c_void,
+                    LEVEL_ON,
+                    &*name as *const NSString as *const c_void,
+                    &mut id,
+                )
             };
             if status != 0 {
                 return Err(format!("macOS refused the power assertion ({status})"));
@@ -217,7 +251,8 @@ mod platform {
             let center: *mut AnyObject = msg_send![workspace, notificationCenter];
             observe(center, "NSWorkspaceWillSleepNotification", "sleep");
             observe(center, "NSWorkspaceScreensDidSleepNotification", "display");
-            let distributed: *mut AnyObject = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
+            let distributed: *mut AnyObject =
+                msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
             observe(distributed, "com.apple.screenIsLocked", "lock");
         }
     }
@@ -228,13 +263,20 @@ mod platform {
     use super::emit;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, RegisterClassExW, PBT_APMSUSPEND, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-        WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
+        CreateWindowExW, DefWindowProcW, RegisterClassExW, PBT_APMSUSPEND, WM_POWERBROADCAST,
+        WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP, WTS_SESSION_LOCK,
     };
 
-    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         match msg {
             WM_WTSSESSION_CHANGE if wparam as u32 == WTS_SESSION_LOCK => emit("lock"),
             WM_POWERBROADCAST if wparam as u32 == PBT_APMSUSPEND => emit("sleep"),

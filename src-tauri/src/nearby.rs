@@ -94,7 +94,8 @@ fn local_peer(peer: IpAddr, nets: &[if_addrs::Ifv4Addr]) -> bool {
 pub(crate) async fn advertise() -> std::io::Result<tokio::task::JoinHandle<()>> {
     discovery::advertise(Ipv4Addr::UNSPECIFIED.into(), true, || {
         crate::stream::public_info(true).map(String::into_bytes)
-    }).await
+    })
+    .await
 }
 
 /// Run only while selecting a server. Broadcast once on each LAN, never enumerate IPs.

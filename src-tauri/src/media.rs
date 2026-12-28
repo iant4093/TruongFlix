@@ -147,23 +147,44 @@ pub struct MediaInfo {
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
-    v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()).map(str::to_owned)
+    v.get(k)
+        .and_then(Value::as_str)
+        .filter(|x| !x.is_empty())
+        .map(str::to_owned)
 }
 
 fn probe_one(core: &Core, path: &str) -> Option<MediaInfo> {
-    core.api.command(core.h, &["loadfile", path, "replace"]).ok()?;
+    core.api
+        .command(core.h, &["loadfile", path, "replace"])
+        .ok()?;
     // Paused playback still decodes the first audio/video frames (needed for codec profiles
     // and HDR parameters), then fires PLAYBACK_RESTART.
-    let ok = core.wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(20)).is_some();
+    let ok = core
+        .wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(20))
+        .is_some();
     let info = ok.then(|| {
-        let tracks: Vec<Value> = core.get("track-list").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-        let chapters: Vec<Value> = core.get("chapter-list").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-        let video = tracks.iter().find(|t| s(t, "type").as_deref() == Some("video") && !t["albumart"].as_bool().unwrap_or(false));
+        let tracks: Vec<Value> = core
+            .get("track-list")
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let chapters: Vec<Value> = core
+            .get("chapter-list")
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let video = tracks.iter().find(|t| {
+            s(t, "type").as_deref() == Some("video") && !t["albumart"].as_bool().unwrap_or(false)
+        });
         let num = |name: &str| core.get(name).and_then(|v| v.parse::<f64>().ok());
         let mut info = MediaInfo {
             duration: num("duration").unwrap_or(0.0),
-            width: num("video-params/w").map(|v| v as i64).or_else(|| video.and_then(|v| v["demux-w"].as_i64())).unwrap_or(0),
-            height: num("video-params/h").map(|v| v as i64).or_else(|| video.and_then(|v| v["demux-h"].as_i64())).unwrap_or(0),
+            width: num("video-params/w")
+                .map(|v| v as i64)
+                .or_else(|| video.and_then(|v| v["demux-w"].as_i64()))
+                .unwrap_or(0),
+            height: num("video-params/h")
+                .map(|v| v as i64)
+                .or_else(|| video.and_then(|v| v["demux-h"].as_i64()))
+                .unwrap_or(0),
             video_codec: video.and_then(|v| s(v, "codec")),
             video_profile: video.and_then(|v| s(v, "codec-profile")),
             gamma: core.get("video-params/gamma"),
@@ -178,8 +199,11 @@ fn probe_one(core: &Core, path: &str) -> Option<MediaInfo> {
                     title: s(t, "title"),
                     codec: s(t, "codec"),
                     profile: s(t, "codec-profile").or_else(|| s(t, "codec-desc")),
-                    channels: t["demux-channel-count"].as_i64().or_else(|| t["audio-channels"].as_i64()),
-                    default: t["default"].as_bool().unwrap_or(false) || t["selected"].as_bool().unwrap_or(false),
+                    channels: t["demux-channel-count"]
+                        .as_i64()
+                        .or_else(|| t["audio-channels"].as_i64()),
+                    default: t["default"].as_bool().unwrap_or(false)
+                        || t["selected"].as_bool().unwrap_or(false),
                 }),
                 Some("sub") => info.subs.push(SubTrack {
                     lang: s(t, "lang"),
@@ -192,7 +216,10 @@ fn probe_one(core: &Core, path: &str) -> Option<MediaInfo> {
         }
         info.chapters = chapters
             .iter()
-            .map(|c| Chapter { title: s(c, "title").unwrap_or_default(), time: c["time"].as_f64().unwrap_or(0.0) })
+            .map(|c| Chapter {
+                title: s(c, "title").unwrap_or_default(),
+                time: c["time"].as_f64().unwrap_or(0.0),
+            })
             .collect();
         info
     });
@@ -211,11 +238,19 @@ fn tail_decodes(core: &Core, duration: f64) -> Option<bool> {
         return None;
     }
     let target = format!("{:.3}", duration - 10.0);
-    core.api.command(core.h, &["seek", &target, "absolute"]).ok()?;
-    match core.wait_for(&[mpv::EVENT_PLAYBACK_RESTART, mpv::EVENT_END_FILE], Duration::from_secs(15))? {
+    core.api
+        .command(core.h, &["seek", &target, "absolute"])
+        .ok()?;
+    match core.wait_for(
+        &[mpv::EVENT_PLAYBACK_RESTART, mpv::EVENT_END_FILE],
+        Duration::from_secs(15),
+    )? {
         id if id == mpv::EVENT_PLAYBACK_RESTART => {
             // Some demuxers "restart" at the last packet they have; make sure we really got there.
-            let pos = core.get("time-pos").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            let pos = core
+                .get("time-pos")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
             Some(pos >= duration - 60.0)
         }
         _ => Some(false),
@@ -226,14 +261,24 @@ fn tail_decodes(core: &Core, duration: f64) -> Option<bool> {
 #[tauri::command]
 pub async fn media_probe(paths: Vec<String>) -> Result<Vec<Option<MediaInfo>>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let core = Core::new(&[("vo", "null"), ("ao", "null"), ("pause", "yes"), ("hwdec", "no"), ("sid", "no")])?;
+        let core = Core::new(&[
+            ("vo", "null"),
+            ("ao", "null"),
+            ("pause", "yes"),
+            ("hwdec", "no"),
+            ("sid", "no"),
+        ])?;
         Ok(paths
             .iter()
             .map(|p| {
                 // Missing files (offline drive) are None; unreadable ones carry an error.
                 let size = std::fs::metadata(p).ok().filter(|m| m.is_file())?.len();
                 let mut info = probe_one(&core, p).unwrap_or_else(|| MediaInfo {
-                    error: Some(if size == 0 { "empty file".into() } else { "couldn’t be opened or decoded".into() }),
+                    error: Some(if size == 0 {
+                        "empty file".into()
+                    } else {
+                        "couldn’t be opened or decoded".into()
+                    }),
                     ..Default::default()
                 });
                 info.size = Some(size);
@@ -254,13 +299,22 @@ static LANES: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 fn bump_lane(lane: &str) -> u64 {
     let mut map = LANES.lock().unwrap();
-    let entry = map.get_or_insert_with(HashMap::new).entry(lane.to_owned()).or_insert(0);
+    let entry = map
+        .get_or_insert_with(HashMap::new)
+        .entry(lane.to_owned())
+        .or_insert(0);
     *entry += 1;
     *entry
 }
 
 fn lane_is(lane: &str, generation: u64) -> bool {
-    LANES.lock().unwrap().as_ref().and_then(|m| m.get(lane)).copied() == Some(generation)
+    LANES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(lane))
+        .copied()
+        == Some(generation)
 }
 
 #[derive(Clone, Serialize)]
@@ -277,17 +331,31 @@ fn grab_frame(core: &Core, video: &str, time: f64, tmp: &Path, dest: &Path) -> b
     if std::fs::create_dir_all(tmp).is_err() {
         return false;
     }
-    let _ = core.api.set_property(core.h, "vo-image-outdir", &tmp.to_string_lossy());
-    let _ = core.api.set_property(core.h, "start", &format!("{time:.3}"));
-    if core.api.command(core.h, &["loadfile", video, "replace"]).is_err() {
+    let _ = core
+        .api
+        .set_property(core.h, "vo-image-outdir", &tmp.to_string_lossy());
+    let _ = core
+        .api
+        .set_property(core.h, "start", &format!("{time:.3}"));
+    if core
+        .api
+        .command(core.h, &["loadfile", video, "replace"])
+        .is_err()
+    {
         return false;
     }
     core.wait_for(&[mpv::EVENT_END_FILE], Duration::from_secs(20));
-    let written = std::fs::read_dir(tmp)
-        .ok()
-        .and_then(|mut d| d.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jpg"))));
+    let written = std::fs::read_dir(tmp).ok().and_then(|mut d| {
+        d.find_map(|e| {
+            e.ok()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "jpg"))
+        })
+    });
     match written {
-        Some(file) => std::fs::rename(&file, dest).or_else(|_| std::fs::copy(&file, dest).map(|_| ())).is_ok(),
+        Some(file) => std::fs::rename(&file, dest)
+            .or_else(|_| std::fs::copy(&file, dest).map(|_| ()))
+            .is_ok(),
         None => false,
     }
 }
@@ -327,8 +395,12 @@ fn reopen_options(vf: &str) -> [(&str, &str); 9] {
 /// repeats the container probe and decoder setup each time: about 10x slower, and much worse for
 /// slow-to-open files (MPEG-TS, large MP4s, network shares), so scrub previews took ages to appear.
 fn open_seeker(core: &Core, video: &str) -> bool {
-    core.api.command(core.h, &["loadfile", video, "replace"]).is_ok()
-        && core.wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(20)).is_some()
+    core.api
+        .command(core.h, &["loadfile", video, "replace"])
+        .is_ok()
+        && core
+            .wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(20))
+            .is_some()
 }
 
 /// Seeks the opened file to the keyframe at or before `time` and saves that frame as `dest`.
@@ -336,17 +408,32 @@ fn seek_frame(core: &Core, time: f64, tmp: &Path, dest: &Path) -> bool {
     if std::fs::create_dir_all(tmp).is_err() {
         return false;
     }
-    if core.api.command(core.h, &["seek", &format!("{time:.3}"), "absolute+keyframes"]).is_err()
-        || core.wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(10)).is_none()
+    if core
+        .api
+        .command(
+            core.h,
+            &["seek", &format!("{time:.3}"), "absolute+keyframes"],
+        )
+        .is_err()
+        || core
+            .wait_for(&[mpv::EVENT_PLAYBACK_RESTART], Duration::from_secs(10))
+            .is_none()
     {
         return false;
     }
     // Written beside the cache and moved in whole, so a half-written file is never taken as cached.
     let file = tmp.join("frame.jpg");
     let _ = std::fs::remove_file(&file);
-    core.api.command(core.h, &["screenshot-to-file", &file.to_string_lossy(), "video"]).is_ok()
+    core.api
+        .command(
+            core.h,
+            &["screenshot-to-file", &file.to_string_lossy(), "video"],
+        )
+        .is_ok()
         && std::fs::metadata(&file).is_ok_and(|m| m.len() > 0)
-        && std::fs::rename(&file, dest).or_else(|_| std::fs::copy(&file, dest).map(|_| ())).is_ok()
+        && std::fs::rename(&file, dest)
+            .or_else(|_| std::fs::copy(&file, dest).map(|_| ()))
+            .is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -389,7 +476,11 @@ impl FrameColour {
 
 /// Classifies a video from what mpv reports once a frame is decoded: `video-params/gamma` (the
 /// transfer function), `video-params/colormatrix`, and the track's `dolby-vision-profile`.
-pub(crate) fn frame_colour(gamma: Option<&str>, colormatrix: Option<&str>, dv_profile: Option<i64>) -> FrameColour {
+pub(crate) fn frame_colour(
+    gamma: Option<&str>,
+    colormatrix: Option<&str>,
+    dv_profile: Option<i64>,
+) -> FrameColour {
     // Profile 5 only looks right reshaped. mpv calls every picture with Dolby Vision metadata
     // "dolbyvision", also profiles 7 and 8, whose HDR10 base layer tone-maps fine without it; so
     // the matrix only decides when the profile is unknown.
@@ -399,7 +490,9 @@ pub(crate) fn frame_colour(gamma: Option<&str>, colormatrix: Option<&str>, dv_pr
         _ => {}
     }
     match gamma {
-        Some("pq" | "hlg" | "st2084" | "arib-std-b67" | "v-log" | "s-log1" | "s-log2") => FrameColour::Hdr,
+        Some("pq" | "hlg" | "st2084" | "arib-std-b67" | "v-log" | "s-log1" | "s-log2") => {
+            FrameColour::Hdr
+        }
         _ => FrameColour::Sdr,
     }
 }
@@ -411,10 +504,18 @@ pub(crate) fn hdr_filter(width: u32, height: i64) -> String {
     if cfg!(any(target_os = "macos", windows)) {
         // Keep the decoded 10-bit precision through the resize. A single
         // perceptual scale would tone-map the full 4K input on every frame.
-        let resize = if width > 0 { format!("scale=w={width}:h={height}:flags=bilinear,format=p010le,") } else { String::new() };
+        let resize = if width > 0 {
+            format!("scale=w={width}:h={height}:flags=bilinear,format=p010le,")
+        } else {
+            String::new()
+        };
         format!("lavfi=[{resize}scale=flags=bilinear:intent=perceptual:out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p]")
     } else {
-        let resize = if width > 0 { format!("w={width}:h={height}:f=bilinear:") } else { String::new() };
+        let resize = if width > 0 {
+            format!("w={width}:h={height}:f=bilinear:")
+        } else {
+            String::new()
+        };
         format!("lavfi=[zscale={resize}t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]")
     }
 }
@@ -481,13 +582,20 @@ pub(crate) fn placebo_available() -> bool {
 const COLOUR_FILE: &str = ".colour-v1";
 
 fn read_colour(dir: &Path) -> Option<FrameColour> {
-    std::fs::read_to_string(dir.join(COLOUR_FILE)).ok().and_then(|s| FrameColour::from_marker(&s))
+    std::fs::read_to_string(dir.join(COLOUR_FILE))
+        .ok()
+        .and_then(|s| FrameColour::from_marker(&s))
 }
 
 /// Reads the colour of the file an opened core is showing.
 fn colour_of(core: &Core) -> FrameColour {
-    let tracks: Vec<Value> = core.get("track-list").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-    let video = tracks.iter().find(|t| s(t, "type").as_deref() == Some("video") && t["selected"].as_bool().unwrap_or(true));
+    let tracks: Vec<Value> = core
+        .get("track-list")
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let video = tracks.iter().find(|t| {
+        s(t, "type").as_deref() == Some("video") && t["selected"].as_bool().unwrap_or(true)
+    });
     frame_colour(
         core.get("video-params/gamma").as_deref(),
         core.get("video-params/colormatrix").as_deref(),
@@ -518,7 +626,10 @@ fn check_colour(dir: &Path, path: &str, plain_vf: &str) -> (Option<FrameColour>,
     if let Some(colour) = read_colour(dir) {
         return (Some(colour), None);
     }
-    let Some(core) = Core::new(&seeker_options(plain_vf)).ok().filter(|core| open_seeker(core, path)) else {
+    let Some(core) = Core::new(&seeker_options(plain_vf))
+        .ok()
+        .filter(|core| open_seeker(core, path))
+    else {
         return (None, None);
     };
     let colour = colour_of(&core);
@@ -553,7 +664,9 @@ impl FrameAccess {
             let mut state = FRAME_CACHE.lock().unwrap();
             let state = state.get_or_insert_with(FrameCache::default);
             *state.active.entry(dir.clone()).or_default() += 1;
-            let due = state.swept.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+            let due = state
+                .swept
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
             if due {
                 state.swept = Some(Instant::now());
             }
@@ -584,27 +697,44 @@ impl Drop for FrameAccess {
 
 fn prune_frames(root: &Path) {
     let now = SystemTime::now();
-    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
     let mut total: u64 = 0;
     let mut folders = Vec::new();
-    for entry in entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+    for entry in entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+    {
         let folder = entry.path();
-        let last = std::fs::metadata(folder.join(".access")).or_else(|_| entry.metadata())
-            .and_then(|meta| meta.modified()).unwrap_or(now);
-        let size = std::fs::read_dir(&folder).into_iter().flatten().flatten()
-            .filter_map(|file| file.metadata().ok()).filter(|meta| meta.is_file()).map(|meta| meta.len()).sum::<u64>();
+        let last = std::fs::metadata(folder.join(".access"))
+            .or_else(|_| entry.metadata())
+            .and_then(|meta| meta.modified())
+            .unwrap_or(now);
+        let size = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|file| file.metadata().ok())
+            .filter(|meta| meta.is_file())
+            .map(|meta| meta.len())
+            .sum::<u64>();
         total = total.saturating_add(size);
         folders.push((last, size, folder));
     }
     folders.sort_by_key(|(last, _, _)| *last);
     for (last, size, folder) in folders {
-        if total <= FRAME_CACHE_BYTES && now.duration_since(last).unwrap_or_default() <= FRAME_CACHE_TTL {
+        if total <= FRAME_CACHE_BYTES
+            && now.duration_since(last).unwrap_or_default() <= FRAME_CACHE_TTL
+        {
             break;
         }
         let mut cache = FRAME_CACHE.lock().unwrap();
         let cache = cache.get_or_insert_with(FrameCache::default);
         if !cache.active.contains_key(&folder)
-            && !std::fs::metadata(folder.join(".access")).and_then(|meta| meta.modified()).is_ok_and(|accessed| accessed > last)
+            && !std::fs::metadata(folder.join(".access"))
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|accessed| accessed > last)
             && std::fs::remove_dir_all(&folder).is_ok()
         {
             total = total.saturating_sub(size);
@@ -633,9 +763,27 @@ pub async fn extract_frames(
     tauri::async_runtime::spawn_blocking(move || {
         let _access = FrameAccess::begin(&root, dir.clone()).map_err(|e| e.to_string())?;
         let emit = |index: usize, p: &str| {
-            let _ = app.emit("frame-ready", FrameReady { lane: lane.clone(), key: key.clone(), index, time: times[index], path: p.to_owned() });
+            let _ = app.emit(
+                "frame-ready",
+                FrameReady {
+                    lane: lane.clone(),
+                    key: key.clone(),
+                    index,
+                    time: times[index],
+                    path: p.to_owned(),
+                },
+            );
         };
-        Ok(frames_into(&dir, &path, &times, width, || lane_is(&lane, generation), &lane, generation, emit))
+        Ok(frames_into(
+            &dir,
+            &path,
+            &times,
+            width,
+            || lane_is(&lane, generation),
+            &lane,
+            generation,
+            emit,
+        ))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -671,7 +819,17 @@ fn preview_jpeg(root: &Path, path: &str, time: f64) -> Option<String> {
     let dir = root.join(format!("remote-{:x}", Sha256::digest(stamp)));
     let _access = FrameAccess::begin(root, dir.clone()).ok()?;
     let generation = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let frame = frames_into(&dir, path, &[time], 240, || true, "remote", generation, |_, _| {}).pop()??;
+    let frame = frames_into(
+        &dir,
+        path,
+        &[time],
+        240,
+        || true,
+        "remote",
+        generation,
+        |_, _| {},
+    )
+    .pop()??;
     let jpeg = std::fs::read(frame).ok()?;
     if !jpeg.starts_with(&[0xff, 0xd8]) || jpeg.len() > 160_000 {
         return None;
@@ -692,12 +850,22 @@ fn frames_into(
     generation: u64,
     emit: impl Fn(usize, &str),
 ) -> Vec<Option<String>> {
-    let dests: Vec<PathBuf> = times.iter().map(|t| dir.join(format!("{width}_{}.jpg", (t * 1000.0).round() as i64))).collect();
+    let dests: Vec<PathBuf> = times
+        .iter()
+        .map(|t| dir.join(format!("{width}_{}.jpg", (t * 1000.0).round() as i64)))
+        .collect();
     let file_ok = Path::new(path).is_file();
     let plain_vf = frame_filter(FrameTone::Plain, width);
     // HDR and Dolby Vision files are tone-mapped (stills cached before that are made again).
-    let (colour, mut opened) = if file_ok { check_colour(dir, path, &plain_vf) } else { (read_colour(dir), None) };
-    let mut out: Vec<Option<String>> = dests.iter().map(|d| d.is_file().then(|| d.to_string_lossy().into_owned())).collect();
+    let (colour, mut opened) = if file_ok {
+        check_colour(dir, path, &plain_vf)
+    } else {
+        (read_colour(dir), None)
+    };
+    let mut out: Vec<Option<String>> = dests
+        .iter()
+        .map(|d| d.is_file().then(|| d.to_string_lossy().into_owned()))
+        .collect();
     for (i, p) in out.iter().enumerate() {
         if let Some(p) = p {
             emit(i, p);
@@ -722,7 +890,9 @@ fn frames_into(
         // back to reopening it for each frame.
         let mut seeker = match opened.take() {
             Some(core) if tone == FrameTone::Plain => Some(core),
-            _ => Core::new(&seeker_options(&vf)).ok().filter(|core| open_seeker(core, path)),
+            _ => Core::new(&seeker_options(&vf))
+                .ok()
+                .filter(|core| open_seeker(core, path)),
         };
         let mut reopen: Option<Core> = None;
         let mut made = 0;
@@ -742,7 +912,9 @@ fn frames_into(
                 if reopen.is_none() {
                     reopen = Core::new(&reopen_options(&vf)).ok();
                 }
-                saved = reopen.as_ref().is_some_and(|core| grab_frame(core, path, times[i], &tmp, &dests[i]));
+                saved = reopen
+                    .as_ref()
+                    .is_some_and(|core| grab_frame(core, path, times[i], &tmp, &dests[i]));
             }
             if saved {
                 made += 1;
@@ -765,11 +937,23 @@ fn frames_into(
 }
 
 fn valid_lane(lane: &str) -> bool {
-    (1..=32).contains(&lane.len()) && lane.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    (1..=32).contains(&lane.len())
+        && lane
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn sanitize(key: &str) -> String {
-    key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(80).collect()
+    key.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -777,9 +961,9 @@ fn sanitize(key: &str) -> String {
 // ---------------------------------------------------------------------------
 
 pub(crate) use crate::intro::fft;
-use crate::intro::{fingerprint, pick_intros, shared_segments, Shared, SAMPLE_RATE};
 #[cfg(test)]
 use crate::intro::shared_segment;
+use crate::intro::{fingerprint, pick_intros, shared_segments, Shared, SAMPLE_RATE};
 
 /// Decodes the first `seconds` of audio to mono 16-bit PCM at `SAMPLE_RATE`.
 fn decode_audio(path: &str, seconds: f64, tmp: &Path) -> Option<Vec<i16>> {
@@ -802,12 +986,19 @@ fn decode_audio(path: &str, seconds: f64, tmp: &Path) -> Option<Vec<i16>> {
         ("keep-open", "no"),
     ])
     .ok()?;
-    core.api.command(core.h, &["loadfile", path, "replace"]).ok()?;
+    core.api
+        .command(core.h, &["loadfile", path, "replace"])
+        .ok()?;
     core.wait_for(&[mpv::EVENT_END_FILE], Duration::from_secs(300))?;
     drop(core); // flushes and closes the PCM file
     let bytes = std::fs::read(tmp).ok()?;
     let _ = std::fs::remove_file(tmp);
-    Some(bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
+    Some(
+        bytes
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect(),
+    )
 }
 
 #[derive(Clone, Serialize)]
@@ -826,7 +1017,11 @@ pub enum IntroResult {
 /// For a season's episodes (in order), returns each episode's intro as [start, end] seconds.
 /// Each episode is compared with its neighbours; see `pick_intros`.
 #[tauri::command]
-pub async fn detect_intros(app: AppHandle, paths: Vec<String>, window_seconds: f64) -> Result<Vec<IntroResult>, String> {
+pub async fn detect_intros(
+    app: AppHandle,
+    paths: Vec<String>,
+    window_seconds: f64,
+) -> Result<Vec<IntroResult>, String> {
     let tmp_dir = crate::storage::paths(&app).cache.join("intro-analysis");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -836,18 +1031,32 @@ pub async fn detect_intros(app: AppHandle, paths: Vec<String>, window_seconds: f
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let fp = decode_audio(p, window_seconds, &work.path().join(format!("{i}.pcm"))).map(|s| fingerprint(&s)).unwrap_or_default();
+                let fp = decode_audio(p, window_seconds, &work.path().join(format!("{i}.pcm")))
+                    .map(|s| fingerprint(&s))
+                    .unwrap_or_default();
                 let _ = app.emit("intro-progress", IntroProgress { done: i + 1, total });
                 fp
             })
             .collect();
-        let shared: Vec<Vec<Shared>> = prints.windows(2).map(|w| shared_segments(&w[0], &w[1])).collect();
-        Ok(pick_intros(&shared, total).into_iter().enumerate().map(|(i, intro)| {
-            let missing = prints[i].is_empty() || (intro.is_none() && (
-                i.checked_sub(1).is_some_and(|j| prints[j].is_empty()) || prints.get(i + 1).is_some_and(Vec::is_empty)
-            ));
-            if missing { IntroResult::Unavailable } else { IntroResult::Checked { intro } }
-        }).collect())
+        let shared: Vec<Vec<Shared>> = prints
+            .windows(2)
+            .map(|w| shared_segments(&w[0], &w[1]))
+            .collect();
+        Ok(pick_intros(&shared, total)
+            .into_iter()
+            .enumerate()
+            .map(|(i, intro)| {
+                let missing = prints[i].is_empty()
+                    || (intro.is_none()
+                        && (i.checked_sub(1).is_some_and(|j| prints[j].is_empty())
+                            || prints.get(i + 1).is_some_and(Vec::is_empty)));
+                if missing {
+                    IntroResult::Unavailable
+                } else {
+                    IntroResult::Checked { intro }
+                }
+            })
+            .collect())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -859,9 +1068,13 @@ mod tests {
 
     /// Deterministic pseudo-random "audio": a sequence of short notes with varying pitch.
     fn melody(seconds: f64, seed: u64) -> Vec<i16> {
-        let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut state = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let mut next = move || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (state >> 33) as f64 / (1u64 << 31) as f64
         };
         let n = (seconds * SAMPLE_RATE as f64) as usize;
@@ -875,7 +1088,9 @@ mod tests {
             }
             left -= 1;
             let t = i as f64 / SAMPLE_RATE as f64;
-            let v = 0.3 * (2.0 * std::f64::consts::PI * f1 * t).sin() + 0.2 * (2.0 * std::f64::consts::PI * f2 * t).sin() + 0.05 * (next() - 0.5);
+            let v = 0.3 * (2.0 * std::f64::consts::PI * f1 * t).sin()
+                + 0.2 * (2.0 * std::f64::consts::PI * f2 * t).sin()
+                + 0.05 * (next() - 0.5);
             out.push((v * 20000.0) as i16);
         }
         out
@@ -894,19 +1109,31 @@ mod tests {
         let a = fingerprint(&episode(25.0, &intro, 60.0, 1));
         let b = fingerprint(&episode(70.0, &intro, 40.0, 2));
         let (a0, a1, b0, b1) = shared_segment(&a, &b).expect("intro not found");
-        assert!((a0 - 25.0).abs() < 1.5 && (a1 - 65.0).abs() < 1.5, "a: {a0:.1}–{a1:.1}");
-        assert!((b0 - 70.0).abs() < 1.5 && (b1 - 110.0).abs() < 1.5, "b: {b0:.1}–{b1:.1}");
+        assert!(
+            (a0 - 25.0).abs() < 1.5 && (a1 - 65.0).abs() < 1.5,
+            "a: {a0:.1}–{a1:.1}"
+        );
+        assert!(
+            (b0 - 70.0).abs() < 1.5 && (b1 - 110.0).abs() < 1.5,
+            "b: {b0:.1}–{b1:.1}"
+        );
     }
 
     fn intros_of(episodes: &[Vec<i16>]) -> Vec<Option<[f64; 2]>> {
         let prints: Vec<Vec<u32>> = episodes.iter().map(|e| fingerprint(e)).collect();
-        let shared: Vec<Vec<Shared>> = prints.windows(2).map(|w| shared_segments(&w[0], &w[1])).collect();
+        let shared: Vec<Vec<Shared>> = prints
+            .windows(2)
+            .map(|w| shared_segments(&w[0], &w[1]))
+            .collect();
         pick_intros(&shared, prints.len())
     }
 
     fn assert_near(found: Option<[f64; 2]>, start: f64, end: f64, what: &str) {
         let [s, e] = found.unwrap_or_else(|| panic!("{what}: no intro"));
-        assert!((s - start).abs() < 1.5 && (e - end).abs() < 1.5, "{what}: {s:.1}–{e:.1}, expected {start}–{end}");
+        assert!(
+            (s - start).abs() < 1.5 && (e - end).abs() < 1.5,
+            "{what}: {s:.1}–{e:.1}, expected {start}–{end}"
+        );
     }
 
     fn concat(parts: &[&[i16]]) -> Vec<i16> {
@@ -916,7 +1143,9 @@ mod tests {
     #[test]
     fn intro_at_the_start_is_unchanged() {
         let intro = melody(30.0, 7);
-        let eps: Vec<Vec<i16>> = (0..3).map(|k| concat(&[&intro, &melody(90.0, 20 + k)])).collect();
+        let eps: Vec<Vec<i16>> = (0..3)
+            .map(|k| concat(&[&intro, &melody(90.0, 20 + k)]))
+            .collect();
         for (k, found) in intros_of(&eps).into_iter().enumerate() {
             assert_near(found, 0.0, 30.0, &format!("episode {}", k + 1));
         }
@@ -929,8 +1158,20 @@ mod tests {
         let intro = melody(30.0, 7);
         let scene = melody(45.0, 50);
         let eps = vec![
-            concat(&[&melody(20.0, 1), &scene, &melody(10.0, 2), &intro, &melody(60.0, 3)]),
-            concat(&[&melody(15.0, 4), &scene, &melody(40.0, 5), &intro, &melody(60.0, 6)]),
+            concat(&[
+                &melody(20.0, 1),
+                &scene,
+                &melody(10.0, 2),
+                &intro,
+                &melody(60.0, 3),
+            ]),
+            concat(&[
+                &melody(15.0, 4),
+                &scene,
+                &melody(40.0, 5),
+                &intro,
+                &melody(60.0, 6),
+            ]),
             concat(&[&melody(80.0, 8), &intro, &melody(60.0, 9)]),
             concat(&[&melody(35.0, 10), &intro, &melody(60.0, 11)]),
         ];
@@ -947,24 +1188,54 @@ mod tests {
         let b = fingerprint(&melody(120.0, 12));
         assert_eq!(shared_segment(&a, &b), None);
         let silence = vec![0i16; SAMPLE_RATE * 60];
-        assert_eq!(shared_segment(&fingerprint(&silence), &fingerprint(&silence)), None);
+        assert_eq!(
+            shared_segment(&fingerprint(&silence), &fingerprint(&silence)),
+            None
+        );
     }
 
     #[test]
     fn dolby_vision_and_hdr_are_told_apart() {
         // Profile 5: no compatible base layer, so it needs reshaping (however mpv labels it).
-        assert_eq!(frame_colour(Some("pq"), Some("bt.2020-ncl"), Some(5)), FrameColour::DolbyVision);
+        assert_eq!(
+            frame_colour(Some("pq"), Some("bt.2020-ncl"), Some(5)),
+            FrameColour::DolbyVision
+        );
         assert_eq!(frame_colour(None, None, Some(5)), FrameColour::DolbyVision);
-        assert_eq!(frame_colour(Some("pq"), Some("dolbyvision"), None), FrameColour::DolbyVision);
+        assert_eq!(
+            frame_colour(Some("pq"), Some("dolbyvision"), None),
+            FrameColour::DolbyVision
+        );
         // Profiles 7 and 8 carry an HDR10 base layer: tone mapping alone looks right.
-        assert_eq!(frame_colour(Some("pq"), Some("dolbyvision"), Some(8)), FrameColour::Hdr);
-        assert_eq!(frame_colour(Some("pq"), Some("bt.2020-ncl"), Some(8)), FrameColour::Hdr);
-        assert_eq!(frame_colour(Some("pq"), Some("bt.2020-ncl"), Some(7)), FrameColour::Hdr);
-        assert_eq!(frame_colour(Some("pq"), Some("bt.2020-ncl"), None), FrameColour::Hdr);
-        assert_eq!(frame_colour(Some("hlg"), Some("bt.2020-ncl"), None), FrameColour::Hdr);
+        assert_eq!(
+            frame_colour(Some("pq"), Some("dolbyvision"), Some(8)),
+            FrameColour::Hdr
+        );
+        assert_eq!(
+            frame_colour(Some("pq"), Some("bt.2020-ncl"), Some(8)),
+            FrameColour::Hdr
+        );
+        assert_eq!(
+            frame_colour(Some("pq"), Some("bt.2020-ncl"), Some(7)),
+            FrameColour::Hdr
+        );
+        assert_eq!(
+            frame_colour(Some("pq"), Some("bt.2020-ncl"), None),
+            FrameColour::Hdr
+        );
+        assert_eq!(
+            frame_colour(Some("hlg"), Some("bt.2020-ncl"), None),
+            FrameColour::Hdr
+        );
         // 8.2 (SDR base layer) and ordinary SDR.
-        assert_eq!(frame_colour(Some("bt.1886"), Some("bt.709"), Some(8)), FrameColour::Sdr);
-        assert_eq!(frame_colour(Some("bt.1886"), Some("bt.709"), None), FrameColour::Sdr);
+        assert_eq!(
+            frame_colour(Some("bt.1886"), Some("bt.709"), Some(8)),
+            FrameColour::Sdr
+        );
+        assert_eq!(
+            frame_colour(Some("bt.1886"), Some("bt.709"), None),
+            FrameColour::Sdr
+        );
         assert_eq!(frame_colour(None, None, None), FrameColour::Sdr);
         for c in [FrameColour::Sdr, FrameColour::Hdr, FrameColour::DolbyVision] {
             assert_eq!(FrameColour::from_marker(c.marker()), Some(c));
@@ -984,28 +1255,53 @@ mod tests {
 
         assert_eq!(frame_filter(Plain, 640), "scale=640:-2");
         let placebo = frame_filter(Placebo, 640);
-        for part in ["libplacebo=w=640:h=-2", "apply_dolbyvision=1", "tonemapping=auto", "color_primaries=bt709", "color_trc=bt709", "format=yuv420p"] {
+        for part in [
+            "libplacebo=w=640:h=-2",
+            "apply_dolbyvision=1",
+            "tonemapping=auto",
+            "color_primaries=bt709",
+            "color_trc=bt709",
+            "format=yuv420p",
+        ] {
             assert!(placebo.contains(part), "{placebo} lacks {part}");
         }
         let hdr = frame_filter(Cpu, 240);
         assert!(hdr.contains("w=240:h=-2"), "{hdr}");
         if cfg!(any(target_os = "macos", windows)) {
-            assert!(hdr.contains("intent=perceptual:out_primaries=bt709:out_transfer=bt709"), "{hdr}");
+            assert!(
+                hdr.contains("intent=perceptual:out_primaries=bt709:out_transfer=bt709"),
+                "{hdr}"
+            );
         } else {
-            assert!(hdr.starts_with("lavfi=[zscale=") && hdr.contains("tonemap=tonemap=hable"), "{hdr}");
+            assert!(
+                hdr.starts_with("lavfi=[zscale=") && hdr.contains("tonemap=tonemap=hable"),
+                "{hdr}"
+            );
         }
     }
 
     /// Average luma, chroma and saturation of a picture (FFmpeg's signalstats, through mpv).
     fn picture_stats(path: &Path) -> HashMap<String, f64> {
-        let core = Core::new(&[("vo", "null"), ("ao", "null"), ("pause", "yes"), ("vf", "@stats:lavfi=[format=yuv444p,signalstats]")]).unwrap();
-        assert!(open_seeker(&core, &path.to_string_lossy()), "couldn't open {}", path.display());
+        let core = Core::new(&[
+            ("vo", "null"),
+            ("ao", "null"),
+            ("pause", "yes"),
+            ("vf", "@stats:lavfi=[format=yuv444p,signalstats]"),
+        ])
+        .unwrap();
+        assert!(
+            open_seeker(&core, &path.to_string_lossy()),
+            "couldn't open {}",
+            path.display()
+        );
         let mut stats = HashMap::new();
         for _ in 0..20 {
             if let Some(json) = core.get("vf-metadata/stats") {
                 let map: HashMap<String, String> = serde_json::from_str(&json).unwrap_or_default();
                 for (k, v) in map {
-                    if let (Some(name), Ok(v)) = (k.strip_prefix("lavfi.signalstats."), v.parse::<f64>()) {
+                    if let (Some(name), Ok(v)) =
+                        (k.strip_prefix("lavfi.signalstats."), v.parse::<f64>())
+                    {
                         stats.insert(name.to_owned(), v);
                     }
                 }
@@ -1032,14 +1328,25 @@ mod tests {
             let path = dir.path().join(format!("{tone:?}.jpg"));
             let core = Core::new(&seeker_options(&frame_filter(tone, 320))).unwrap();
             assert!(open_seeker(&core, source));
-            core.api.command(core.h, &["screenshot-to-file", &path.to_string_lossy(), "video"]).unwrap();
+            core.api
+                .command(
+                    core.h,
+                    &["screenshot-to-file", &path.to_string_lossy(), "video"],
+                )
+                .unwrap();
             drop(core);
             picture_stats(&path)
         };
         let plain = capture(FrameTone::Plain);
         let mapped = capture(FrameTone::Cpu);
-        let change: f64 = ["YAVG", "UAVG", "VAVG"].iter().map(|k| (plain[*k] - mapped[*k]).abs()).sum();
-        assert!(change > 4.0 && mapped["YMAX"] > 25.0, "HDR conversion failed: {plain:?} -> {mapped:?}");
+        let change: f64 = ["YAVG", "UAVG", "VAVG"]
+            .iter()
+            .map(|k| (plain[*k] - mapped[*k]).abs())
+            .sum();
+        assert!(
+            change > 4.0 && mapped["YMAX"] > 25.0,
+            "HDR conversion failed: {plain:?} -> {mapped:?}"
+        );
     }
 
     /// Stills of a real Dolby Vision (or HDR) file come out with normal colours, and stills cached
@@ -1061,22 +1368,52 @@ mod tests {
             let plain = Core::new(&seeker_options(&frame_filter(FrameTone::Plain, 320))).unwrap();
             assert!(open_seeker(&plain, path));
             let colour = colour_of(&plain);
-            println!("{path}: {colour:?} (gamma {:?}, matrix {:?})", plain.get("video-params/gamma"), plain.get("video-params/colormatrix"));
+            println!(
+                "{path}: {colour:?} (gamma {:?}, matrix {:?})",
+                plain.get("video-params/gamma"),
+                plain.get("video-params/colormatrix")
+            );
             for t in times {
-                assert!(seek_frame(&plain, t, &dir.join("tmp"), &dir.join(format!("320_{}.jpg", (t * 1000.0) as i64))));
-                std::fs::copy(dir.join(format!("320_{}.jpg", (t * 1000.0) as i64)), old_dir.join(format!("as-is_{}.jpg", (t * 1000.0) as i64))).unwrap();
+                assert!(seek_frame(
+                    &plain,
+                    t,
+                    &dir.join("tmp"),
+                    &dir.join(format!("320_{}.jpg", (t * 1000.0) as i64))
+                ));
+                std::fs::copy(
+                    dir.join(format!("320_{}.jpg", (t * 1000.0) as i64)),
+                    old_dir.join(format!("as-is_{}.jpg", (t * 1000.0) as i64)),
+                )
+                .unwrap();
             }
             drop(plain);
             let _ = std::fs::remove_file(dir.join(COLOUR_FILE));
 
             let t0 = Instant::now();
             let emitted = Mutex::new(Vec::new());
-            let out = frames_into(&dir, path, &times, 320, || true, "test", 1, |i, p| emitted.lock().unwrap().push((i, p.to_owned())));
-            println!("  {} stills in {:?}; libplacebo {}", out.iter().flatten().count(), t0.elapsed(), placebo_available());
+            let out = frames_into(
+                &dir,
+                path,
+                &times,
+                320,
+                || true,
+                "test",
+                1,
+                |i, p| emitted.lock().unwrap().push((i, p.to_owned())),
+            );
+            println!(
+                "  {} stills in {:?}; libplacebo {}",
+                out.iter().flatten().count(),
+                t0.elapsed(),
+                placebo_available()
+            );
             assert_eq!(read_colour(&dir), Some(colour), "colour not recorded");
             if colour == FrameColour::DolbyVision && !placebo_available() {
                 // No Vulkan: no right-coloured way, so no stills, and the stale pink ones are gone.
-                assert!(out.iter().all(Option::is_none), "profile 5 stills without libplacebo: {out:?}");
+                assert!(
+                    out.iter().all(Option::is_none),
+                    "profile 5 stills without libplacebo: {out:?}"
+                );
                 continue;
             }
             assert!(out.iter().all(Option::is_some), "missing stills: {out:?}");
@@ -1091,8 +1428,13 @@ mod tests {
                 // The colours were converted (as-is, profile 5 is pink and green and HDR10 is grey);
                 // look at the stills too: the numbers alone can't tell a tint from a warm scene.
                 if colour != FrameColour::Sdr {
-                    let change = (new["YAVG"] - old["YAVG"]).abs() + (new["UAVG"] - old["UAVG"]).abs() + (new["VAVG"] - old["VAVG"]).abs();
-                    assert!(change > 4.0, "still at {t}s looks like the as-is one: {new:?}");
+                    let change = (new["YAVG"] - old["YAVG"]).abs()
+                        + (new["UAVG"] - old["UAVG"]).abs()
+                        + (new["VAVG"] - old["VAVG"]).abs();
+                    assert!(
+                        change > 4.0,
+                        "still at {t}s looks like the as-is one: {new:?}"
+                    );
                     assert!(new["YMAX"] > 25.0, "still at {t}s is black: {new:?}");
                 }
             }
@@ -1101,9 +1443,15 @@ mod tests {
                 let cpu = Core::new(&seeker_options(&frame_filter(FrameTone::Cpu, 320))).unwrap();
                 assert!(open_seeker(&cpu, path), "CPU tone mapping didn't open");
                 let dest = dir.join("cpu_300000.jpg");
-                assert!(seek_frame(&cpu, 300.0, &dir.join("tmp"), &dest), "CPU tone mapping made no still");
+                assert!(
+                    seek_frame(&cpu, 300.0, &dir.join("tmp"), &dest),
+                    "CPU tone mapping made no still"
+                );
                 let s = picture_stats(&dest);
-                println!("  CPU 300s: Y {:>5.1} U {:>5.1} V {:>5.1} sat {:>5.1}", s["YAVG"], s["UAVG"], s["VAVG"], s["SATAVG"]);
+                println!(
+                    "  CPU 300s: Y {:>5.1} U {:>5.1} V {:>5.1} sat {:>5.1}",
+                    s["YAVG"], s["UAVG"], s["VAVG"], s["SATAVG"]
+                );
             }
             // Cached now: a second request makes nothing new.
             let again = frames_into(&dir, path, &times, 320, || true, "test", 2, |_, _| {});
@@ -1117,7 +1465,16 @@ mod tests {
         for ok in ["scrub", "stills", "hover-2", "a_b"] {
             assert!(valid_lane(ok), "{ok}");
         }
-        for bad in ["", "..", "../x", "a/b", "a\\b", "C:", &"x".repeat(33), "lane name"] {
+        for bad in [
+            "",
+            "..",
+            "../x",
+            "a/b",
+            "a\\b",
+            "C:",
+            &"x".repeat(33),
+            "lane name",
+        ] {
             assert!(!valid_lane(bad), "{bad}");
         }
     }
@@ -1127,16 +1484,32 @@ mod tests {
     #[ignore]
     fn real_probe_and_frames() {
         let path = std::env::var("TRUONGFLIX_PROBE_TEST").expect("set TRUONGFLIX_PROBE_TEST");
-        let core = Core::new(&[("vo", "null"), ("ao", "null"), ("pause", "yes"), ("hwdec", "no"), ("sid", "no")]).unwrap();
+        let core = Core::new(&[
+            ("vo", "null"),
+            ("ao", "null"),
+            ("pause", "yes"),
+            ("hwdec", "no"),
+            ("sid", "no"),
+        ])
+        .unwrap();
         let t = Instant::now();
         let info = probe_one(&core, &path).expect("probe failed");
-        println!("probe {:?}: {}", t.elapsed(), serde_json::to_string(&info).unwrap());
+        println!(
+            "probe {:?}: {}",
+            t.elapsed(),
+            serde_json::to_string(&info).unwrap()
+        );
         let again = probe_one(&core, &path).expect("second probe on the same core failed");
         assert_eq!(again.width, info.width);
 
         let frames = Core::new(&[
-            ("vo", "image"), ("vo-image-format", "jpg"), ("audio", "no"), ("sid", "no"),
-            ("frames", "1"), ("hr-seek", "no"), ("vf", "scale=320:-2"),
+            ("vo", "image"),
+            ("vo-image-format", "jpg"),
+            ("audio", "no"),
+            ("sid", "no"),
+            ("frames", "1"),
+            ("hr-seek", "no"),
+            ("vf", "scale=320:-2"),
         ])
         .unwrap();
         let dir = std::env::temp_dir().join("truongflix-frames-test");
@@ -1144,7 +1517,10 @@ mod tests {
         let t = Instant::now();
         for (i, at) in [2.0, 8.0, 15.0].iter().enumerate() {
             let dest = dir.join(format!("{i}.jpg"));
-            assert!(grab_frame(&frames, &path, *at, &dir.join("tmp"), &dest), "frame {i} failed");
+            assert!(
+                grab_frame(&frames, &path, *at, &dir.join("tmp"), &dest),
+                "frame {i} failed"
+            );
             assert!(std::fs::metadata(&dest).unwrap().len() > 1000);
         }
         let preview = preview_jpeg(&dir, &path, 5.0).expect("remote preview");
@@ -1164,12 +1540,29 @@ mod tests {
         let tmp = std::env::temp_dir().join("truongflix-intro-test");
         std::fs::create_dir_all(&tmp).unwrap();
         let t = Instant::now();
-        let prints: Vec<Vec<u32>> =
-            paths.iter().enumerate().map(|(i, p)| fingerprint(&decode_audio(p, 600.0, &tmp.join(format!("{i}.pcm"))).unwrap())).collect();
-        println!("decoded + fingerprinted {} files in {:?}", paths.len(), t.elapsed());
-        let shared: Vec<Vec<Shared>> = prints.windows(2).map(|w| shared_segments(&w[0], &w[1])).collect();
+        let prints: Vec<Vec<u32>> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                fingerprint(&decode_audio(p, 600.0, &tmp.join(format!("{i}.pcm"))).unwrap())
+            })
+            .collect();
+        println!(
+            "decoded + fingerprinted {} files in {:?}",
+            paths.len(),
+            t.elapsed()
+        );
+        let shared: Vec<Vec<Shared>> = prints
+            .windows(2)
+            .map(|w| shared_segments(&w[0], &w[1]))
+            .collect();
         for list in &shared {
-            println!("shared: {:?}", list.iter().map(|(a, b, c, d)| format!("{a:.1}–{b:.1} / {c:.1}–{d:.1}")).collect::<Vec<_>>());
+            println!(
+                "shared: {:?}",
+                list.iter()
+                    .map(|(a, b, c, d)| format!("{a:.1}–{b:.1} / {c:.1}–{d:.1}"))
+                    .collect::<Vec<_>>()
+            );
         }
         println!("intros: {:?}", pick_intros(&shared, prints.len()));
     }

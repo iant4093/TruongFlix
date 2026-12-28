@@ -23,7 +23,12 @@ fn revision(path: &Path) -> Option<Revision> {
     }
     Some(Revision {
         size: meta.len(),
-        modified: meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos(),
+        modified: meta
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos(),
     })
 }
 
@@ -44,8 +49,15 @@ fn read(path: &Path) -> Option<Marker> {
 
 // Only touch a directory reserved by this installation. A marker is never used as evidence
 // of ownership, or as a list of files to move or delete.
-fn write(records: &Path, hash: &str, folder: &Path, pending: Option<Vec<PathBuf>>) -> std::io::Result<()> {
-    let Some(owner) = recorded_download_folder(records, hash) else { return Ok(()) };
+fn write(
+    records: &Path,
+    hash: &str,
+    folder: &Path,
+    pending: Option<Vec<PathBuf>>,
+) -> std::io::Result<()> {
+    let Some(owner) = recorded_download_folder(records, hash) else {
+        return Ok(());
+    };
     if owner.path != folder || download_folder_identity(folder).as_ref() != Some(&owner.identity) {
         return Ok(());
     }
@@ -86,7 +98,12 @@ fn write(records: &Path, hash: &str, folder: &Path, pending: Option<Vec<PathBuf>
     Ok(())
 }
 
-pub(super) async fn publish(data: &Path, handle: &ManagedTorrent, active: bool, deleting: bool) -> std::io::Result<()> {
+pub(super) async fn publish(
+    data: &Path,
+    handle: &ManagedTorrent,
+    active: bool,
+    deleting: bool,
+) -> std::io::Result<()> {
     let records = data.join("torrent-download-folders");
     let folder = handle.output_folder().to_path_buf();
     let hash = handle.info_hash().as_string();
@@ -94,14 +111,25 @@ pub(super) async fn publish(data: &Path, handle: &ManagedTorrent, active: bool, 
         None
     } else {
         let progress = handle.stats().file_progress;
-        let selected = handle.only_files().map(|files| files.into_iter().collect::<HashSet<_>>());
+        let selected = handle
+            .only_files()
+            .map(|files| files.into_iter().collect::<HashSet<_>>());
         let Ok(files) = handle.with_metadata(|meta| {
-            meta.file_infos.iter().enumerate().filter(|(i, f)| {
-                !f.attrs.padding && (!deleting || selected.as_ref().is_some_and(|s| !s.contains(i)))
-                    && progress.get(*i).copied().unwrap_or_default() < f.len
-                    && (crate::scanner::has_video_extension(&f.relative_filename) || crate::music::has_audio_extension(&f.relative_filename))
-            }).map(|(_, f)| f.relative_filename.to_path_buf()).collect()
-        }) else { return Ok(()) };
+            meta.file_infos
+                .iter()
+                .enumerate()
+                .filter(|(i, f)| {
+                    !f.attrs.padding
+                        && (!deleting || selected.as_ref().is_some_and(|s| !s.contains(i)))
+                        && progress.get(*i).copied().unwrap_or_default() < f.len
+                        && (crate::scanner::has_video_extension(&f.relative_filename)
+                            || crate::music::has_audio_extension(&f.relative_filename))
+                })
+                .map(|(_, f)| f.relative_filename.to_path_buf())
+                .collect()
+        }) else {
+            return Ok(());
+        };
         Some(files)
     };
     tokio::task::spawn_blocking(move || write(&records, &hash, &folder, pending)).await?
@@ -116,8 +144,11 @@ impl ScanMarkers {
     // Collect during the normal walk instead of adding a network request to every folder.
     pub(crate) fn visible(&mut self, entry: &walkdir::DirEntry) -> bool {
         let name = entry.file_name().to_string_lossy();
-        if entry.file_type().is_file() && name.strip_prefix(PREFIX).and_then(|n| n.strip_suffix(".json"))
-            .is_some_and(|hash| hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        if entry.file_type().is_file()
+            && name
+                .strip_prefix(PREFIX)
+                .and_then(|n| n.strip_suffix(".json"))
+                .is_some_and(|hash| hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             if let (Some(dir), Some(marker)) = (entry.path().parent(), read(entry.path())) {
                 self.folders.insert(dir.to_owned(), marker);
@@ -127,22 +158,34 @@ impl ScanMarkers {
     }
 
     pub(crate) fn blocked(&self, path: &Path) -> bool {
-        if self.folders.is_empty() { return false; }
-        path.ancestors().skip(1).any(|dir| match self.folders.get(dir) {
-            None => false,
-            Some(Marker::Active) => true,
-            Some(Marker::Partial(map)) => {
-                let key = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
-                map.get(&key).is_some_and(|stamp| revision(path).as_ref().is_none_or(|current| current == stamp))
-            }
-        })
+        if self.folders.is_empty() {
+            return false;
+        }
+        path.ancestors()
+            .skip(1)
+            .any(|dir| match self.folders.get(dir) {
+                None => false,
+                Some(Marker::Active) => true,
+                Some(Marker::Partial(map)) => {
+                    let key = path
+                        .strip_prefix(dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    map.get(&key).is_some_and(|stamp| {
+                        revision(path)
+                            .as_ref()
+                            .is_none_or(|current| current == stamp)
+                    })
+                }
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::claim_download_folder;
+    use super::*;
 
     #[tokio::test]
     async fn shared_scans_skip_active_downloads_and_sparse_neighbors_until_replaced() {
@@ -158,11 +201,20 @@ mod tests {
         let scan = || crate::scanner::scan_media_folders(vec![root.to_string_lossy().into_owned()]);
         write(&records, hash, &folder, None).unwrap();
         assert!(scan().await.unwrap().files.is_empty());
-        write(&records, hash, &folder, Some(vec![PathBuf::from("E01.mkv")])).unwrap();
+        write(
+            &records,
+            hash,
+            &folder,
+            Some(vec![PathBuf::from("E01.mkv")]),
+        )
+        .unwrap();
         let result = scan().await.unwrap();
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].filename, "E02.mkv");
-        assert_eq!(result.unreadable, vec![first.to_string_lossy().into_owned()]);
+        assert_eq!(
+            result.unreadable,
+            vec![first.to_string_lossy().into_owned()]
+        );
         fs::write(&first, b"replacement").unwrap();
         assert_eq!(scan().await.unwrap().files.len(), 2);
         write(&records, hash, &folder, Some(vec![])).unwrap();

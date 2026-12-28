@@ -123,7 +123,10 @@ fn runtime_dir(exe: &Path) -> Option<PathBuf> {
 
 fn helper(name: &str) -> Result<PathBuf, String> {
     let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| runtime_dir(&exe)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| runtime_dir(&exe))
+    {
         let path = dir.join(&executable);
         if path.is_file() {
             return Ok(path);
@@ -268,8 +271,11 @@ async fn extract(key: &str, progressive: bool) -> Result<(Resolved, Option<Resol
     ]);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-    let (child, _tree) = crate::process::spawn_async(&mut command).map_err(|_| "Could not start the trailer resolver")?;
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let (child, _tree) = crate::process::spawn_async(&mut command)
+        .map_err(|_| "Could not start the trailer resolver")?;
     let output = tokio::time::timeout(Duration::from_secs(35), child.wait_with_output())
         .await
         .map_err(|_| "The trailer provider took too long to respond")?
@@ -592,7 +598,8 @@ async fn fetch_track(
         if let Some(r) = range {
             request = request.header("Range", r);
         }
-        if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(8), request.send()).await {
+        if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(8), request.send()).await
+        {
             let status = response.status().as_u16();
             if status == 200 || status == 206 || status == 416 {
                 return Ok(response);
@@ -638,17 +645,33 @@ async fn serve(conn: &mut TcpStream) -> std::io::Result<()> {
         .filter_map(|l| l.split_once(':'))
         .find(|(k, _)| k.eq_ignore_ascii_case("range"))
         .map(|(_, v)| v.trim());
-    serve_track(conn, path.strip_prefix("/media/").unwrap_or_default(), range, method == "HEAD").await
+    serve_track(
+        conn,
+        path.strip_prefix("/media/").unwrap_or_default(),
+        range,
+        method == "HEAD",
+    )
+    .await
 }
 
-pub(crate) async fn serve_web(conn: &mut TcpStream, path: &str, range: Option<&str>, head: bool) -> std::io::Result<()> {
+pub(crate) async fn serve_web(
+    conn: &mut TcpStream,
+    path: &str,
+    range: Option<&str>,
+    head: bool,
+) -> std::io::Result<()> {
     let Ok(_permit) = REQUESTS.try_acquire() else {
         return reply(conn, 503).await;
     };
     serve_track(conn, path, range, head).await
 }
 
-async fn serve_track(conn: &mut TcpStream, path: &str, range: Option<&str>, head: bool) -> std::io::Result<()> {
+async fn serve_track(
+    conn: &mut TcpStream,
+    path: &str,
+    range: Option<&str>,
+    head: bool,
+) -> std::io::Result<()> {
     let mut parts = path.split('/');
     let token = parts.next().unwrap_or_default();
     let kind = parts.next().unwrap_or_default();
@@ -684,13 +707,22 @@ mod tests {
     #[test]
     fn locates_the_private_trailer_runtime_beside_the_installed_app() {
         let (exe, expected) = if cfg!(target_os = "linux") {
-            ("AppDir/usr/bin/truongflix", "AppDir/usr/libexec/TruongFlix/trailer-runtime")
+            (
+                "AppDir/usr/bin/truongflix",
+                "AppDir/usr/libexec/TruongFlix/trailer-runtime",
+            )
         } else if cfg!(target_os = "macos") {
-            ("Contents/MacOS/truongflix", "Contents/Resources/trailer-runtime")
+            (
+                "Contents/MacOS/truongflix",
+                "Contents/Resources/trailer-runtime",
+            )
         } else {
             ("TruongFlix/truongflix.exe", "TruongFlix/trailer-runtime")
         };
-        assert_eq!(runtime_dir(Path::new(exe)).as_deref(), Some(Path::new(expected)));
+        assert_eq!(
+            runtime_dir(Path::new(exe)).as_deref(),
+            Some(Path::new(expected))
+        );
     }
 
     #[test]

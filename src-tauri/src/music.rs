@@ -8,8 +8,8 @@
 
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFile};
-use lofty::prelude::*;
 use lofty::picture::{MimeType, PictureType};
+use lofty::prelude::*;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -17,14 +17,22 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle};
+use tauri::AppHandle;
 use walkdir::WalkDir;
 
-pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav"];
+pub(crate) const AUDIO_EXTENSIONS: &[&str] =
+    &["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav"];
 const FOLDER_COVERS: &[&str] = &["cover", "folder", "front", "album", "albumart"];
 pub(crate) fn is_folder_cover(path: &Path) -> bool {
-    path.file_stem().is_some_and(|stem| FOLDER_COVERS.iter().any(|name| stem.eq_ignore_ascii_case(name)))
-        && path.extension().is_some_and(|ext| ["jpg", "jpeg", "png", "webp"].iter().any(|name| ext.eq_ignore_ascii_case(name)))
+    path.file_stem().is_some_and(|stem| {
+        FOLDER_COVERS
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name))
+    }) && path.extension().is_some_and(|ext| {
+        ["jpg", "jpeg", "png", "webp"]
+            .iter()
+            .any(|name| ext.eq_ignore_ascii_case(name))
+    })
 }
 const MAX_LYRICS_BYTES: u64 = 256 * 1024;
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
@@ -81,21 +89,31 @@ pub(crate) fn has_audio_extension(path: &Path) -> bool {
 }
 
 fn clean(s: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
-    s.map(|v| v.trim().trim_matches('\0').to_string()).filter(|v| !v.is_empty())
+    s.map(|v| v.trim().trim_matches('\0').to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn clean_str(s: Option<&str>) -> Option<String> {
-    s.map(|v| v.trim().trim_matches('\0').to_string()).filter(|v| !v.is_empty())
+    s.map(|v| v.trim().trim_matches('\0').to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// LRC text has at least one `[mm:ss…]` line timestamp.
 pub(crate) fn looks_synced(text: &str) -> bool {
     text.lines().any(|l| {
         let l = l.trim_start();
-        let Some(rest) = l.strip_prefix('[') else { return false };
-        let Some((stamp, _)) = rest.split_once(']') else { return false };
-        let Some((m, s)) = stamp.split_once(':') else { return false };
-        !m.is_empty() && m.chars().all(|c| c.is_ascii_digit()) && s.chars().next().is_some_and(|c| c.is_ascii_digit())
+        let Some(rest) = l.strip_prefix('[') else {
+            return false;
+        };
+        let Some((stamp, _)) = rest.split_once(']') else {
+            return false;
+        };
+        let Some((m, s)) = stamp.split_once(':') else {
+            return false;
+        };
+        !m.is_empty()
+            && m.chars().all(|c| c.is_ascii_digit())
+            && s.chars().next().is_some_and(|c| c.is_ascii_digit())
     })
 }
 
@@ -147,8 +165,14 @@ fn keyed_name(key: &[u8; 16], data: &[u8], ext: &str) -> String {
 
 /// Cover names are 32 hex digits and an image extension; anything else is refused.
 pub(crate) fn valid_art_name(name: &str) -> bool {
-    let Some((stem, ext)) = name.split_once('.') else { return false };
-    stem.len() == 32 && stem.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) && matches!(ext, "jpg" | "png" | "webp" | "gif")
+    let Some((stem, ext)) = name.split_once('.') else {
+        return false;
+    };
+    stem.len() == 32
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        && matches!(ext, "jpg" | "png" | "webp" | "gif")
 }
 
 fn image_ext(data: &[u8], mime: Option<&MimeType>) -> Option<&'static str> {
@@ -211,7 +235,11 @@ fn save_art(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
 impl ArtCache {
     fn new(dir: PathBuf) -> Self {
         let key = art_key(&dir);
-        ArtCache { dir, key, folders: HashMap::new() }
+        ArtCache {
+            dir,
+            key,
+            folders: HashMap::new(),
+        }
     }
 
     fn store(&self, data: &[u8], mime: Option<&MimeType>) -> Option<String> {
@@ -239,12 +267,20 @@ impl ArtCache {
             return hit.clone();
         }
         let found = std::fs::read_dir(folder).ok().and_then(|entries| {
-            let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| is_folder_cover(p) && p.is_file()).collect();
+            let mut files: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| is_folder_cover(p) && p.is_file())
+                .collect();
             files.sort();
             FOLDER_COVERS.iter().find_map(|want| {
-                files.iter().find(|p| {
-                    p.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(want))
-                }).cloned()
+                files
+                    .iter()
+                    .find(|p| {
+                        p.file_stem()
+                            .is_some_and(|stem| stem.eq_ignore_ascii_case(want))
+                    })
+                    .cloned()
             })
         });
         let name = found
@@ -287,7 +323,9 @@ fn codec_name(file_type: lofty::file::FileType, mp4: Option<lofty::mp4::Mp4Codec
 }
 
 fn read_tagged(path: &Path) -> Result<(TaggedFile, Option<lofty::mp4::Mp4Codec>), String> {
-    let is_mp4 = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
+    let is_mp4 = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
     if is_mp4 {
         let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         if let Ok(mp4) = lofty::mp4::Mp4File::read_from(&mut file, ParseOptions::new()) {
@@ -307,19 +345,28 @@ fn read_tagged(path: &Path) -> Result<(TaggedFile, Option<lofty::mp4::Mp4Codec>)
 fn sidecar_lyrics(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().to_string();
     let dir = path.parent()?;
-    let candidates = [dir.join(format!("{stem}.lrc")), dir.join(format!("{stem}.LRC"))];
+    let candidates = [
+        dir.join(format!("{stem}.lrc")),
+        dir.join(format!("{stem}.LRC")),
+    ];
     let lrc = candidates.into_iter().find(|p| p.is_file())?;
     if std::fs::metadata(&lrc).ok()?.len() > MAX_LYRICS_BYTES {
         return None;
     }
     let bytes = std::fs::read(lrc).ok()?;
-    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).into_owned();
+    let text =
+        String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).into_owned();
     Some(text).filter(|t| !t.trim().is_empty())
 }
 
 /// Reads one audio file. Unreadable tags still give a playable entry (named after the file).
 fn read_music_file(path: &Path, size: u64, mtime: i64, art: &mut ArtCache) -> MusicFile {
-    let mut out = MusicFile { file_path: path.to_string_lossy().into_owned(), file_size: size, mtime, ..Default::default() };
+    let mut out = MusicFile {
+        file_path: path.to_string_lossy().into_owned(),
+        file_size: size,
+        mtime,
+        ..Default::default()
+    };
     let mut embedded_lyrics: Vec<String> = Vec::new();
     let mut cover = None;
     match read_tagged(path) {
@@ -333,19 +380,29 @@ fn read_music_file(path: &Path, size: u64, mtime: i64, art: &mut ArtCache) -> Mu
             out.codec = codec_name(tagged.file_type(), mp4_codec);
             // The primary tag first, then any other (e.g. ID3v1 or APE next to ID3v2).
             let mut tags: Vec<&lofty::tag::Tag> = tagged.primary_tag().into_iter().collect();
-            tags.extend(tagged.tags().iter().filter(|t| Some(t.tag_type()) != tagged.primary_tag().map(|p| p.tag_type())));
+            tags.extend(
+                tagged
+                    .tags()
+                    .iter()
+                    .filter(|t| Some(t.tag_type()) != tagged.primary_tag().map(|p| p.tag_type())),
+            );
             for tag in tags {
                 out.title = out.title.take().or_else(|| clean(tag.title()));
                 out.artist = out.artist.take().or_else(|| clean(tag.artist()));
                 out.album = out.album.take().or_else(|| clean(tag.album()));
                 out.genre = out.genre.take().or_else(|| clean(tag.genre()));
-                out.album_artist = out.album_artist.take().or_else(|| clean_str(tag.get_string(ItemKey::AlbumArtist)));
+                out.album_artist = out
+                    .album_artist
+                    .take()
+                    .or_else(|| clean_str(tag.get_string(ItemKey::AlbumArtist)));
                 out.track_no = out.track_no.or(tag.track()).filter(|n| *n > 0);
                 out.track_total = out.track_total.or(tag.track_total()).filter(|n| *n > 0);
                 out.disc_no = out.disc_no.or(tag.disk()).filter(|n| *n > 0);
                 out.disc_total = out.disc_total.or(tag.disk_total()).filter(|n| *n > 0);
                 out.year = out.year.or_else(|| tag.date().map(|d| d.year)).or_else(|| {
-                    tag.get_string(ItemKey::Year).and_then(|y| y.trim().get(..4)).and_then(|y| y.parse().ok())
+                    tag.get_string(ItemKey::Year)
+                        .and_then(|y| y.trim().get(..4))
+                        .and_then(|y| y.parse().ok())
                 });
                 out.year = out.year.filter(|y| (1000..=9999).contains(y));
                 for key in [ItemKey::Lyrics, ItemKey::UnsyncLyrics] {
@@ -356,7 +413,9 @@ fn read_music_file(path: &Path, size: u64, mtime: i64, art: &mut ArtCache) -> Mu
                     }
                 }
                 if cover.is_none() {
-                    let pic = tag.get_picture_type(PictureType::CoverFront).or_else(|| tag.pictures().first());
+                    let pic = tag
+                        .get_picture_type(PictureType::CoverFront)
+                        .or_else(|| tag.pictures().first());
                     cover = pic.and_then(|p| art.store(p.data(), p.mime_type()));
                 }
             }
@@ -364,7 +423,10 @@ fn read_music_file(path: &Path, size: u64, mtime: i64, art: &mut ArtCache) -> Mu
         Err(e) => out.error = Some(e),
     }
     if out.codec.is_empty() {
-        out.codec = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        out.codec = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
     }
     out.cover = cover.or_else(|| path.parent().and_then(|dir| art.folder_cover(dir)));
 
@@ -374,7 +436,10 @@ fn read_music_file(path: &Path, size: u64, mtime: i64, art: &mut ArtCache) -> Mu
         candidates.push((text, "sidecar"));
     }
     candidates.extend(embedded_lyrics.into_iter().map(|t| (t, "embedded")));
-    let pick = candidates.iter().position(|(t, _)| looks_synced(t)).or(if candidates.is_empty() { None } else { Some(0) });
+    let pick = candidates
+        .iter()
+        .position(|(t, _)| looks_synced(t))
+        .or(if candidates.is_empty() { None } else { Some(0) });
     if let Some(i) = pick {
         let (text, source) = candidates.swap_remove(i);
         out.lyrics = Some(text);
@@ -391,19 +456,32 @@ pub(crate) fn audio_path_key(path: &Path) -> PathBuf {
     }
 }
 
-fn walk(roots: &[String], known: &HashMap<String, (i64, u64)>, force: bool, art: &mut ArtCache, unfinished: &HashSet<PathBuf>) -> MusicScan {
+fn walk(
+    roots: &[String],
+    known: &HashMap<String, (i64, u64)>,
+    force: bool,
+    art: &mut ArtCache,
+    unfinished: &HashSet<PathBuf>,
+) -> MusicScan {
     let mut seen_set = HashSet::new();
     let mut seen = Vec::new();
     let mut changed = Vec::new();
     let mut unreadable = Vec::new();
     let mut markers = crate::torrent::markers::ScanMarkers::default();
     for root in roots {
-        let walker = WalkDir::new(root).follow_links(true).into_iter().filter_entry(|e| markers.visible(e));
+        let walker = WalkDir::new(root)
+            .follow_links(true)
+            .into_iter()
+            .filter_entry(|e| markers.visible(e));
         for entry in walker {
             let entry = match entry {
                 Ok(e) => e,
                 Err(err) => {
-                    unreadable.push(err.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone()));
+                    unreadable.push(
+                        err.path()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| root.clone()),
+                    );
                     continue;
                 }
             };
@@ -436,7 +514,9 @@ fn walk(roots: &[String], known: &HashMap<String, (i64, u64)>, force: bool, art:
                 .unwrap_or(0);
             if force || known.get(&path) != Some(&(mtime, meta.len())) {
                 // A file whose tags make the tag reader fail is skipped, not the whole scan (or the app).
-                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_music_file(entry.path(), meta.len(), mtime, art)));
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    read_music_file(entry.path(), meta.len(), mtime, art)
+                }));
                 match read {
                     Ok(file) => changed.push(file),
                     // Still counted as present: a song already in the library keeps its playlists.
@@ -447,19 +527,30 @@ fn walk(roots: &[String], known: &HashMap<String, (i64, u64)>, force: bool, art:
         }
     }
     seen.retain(|path| {
-        if !markers.blocked(Path::new(path)) { return true; }
+        if !markers.blocked(Path::new(path)) {
+            return true;
+        }
         unreadable.push(path.clone());
         seen_set.remove(path);
         false
     });
     changed.retain(|file| seen_set.contains(&file.file_path));
-    MusicScan { seen, changed, unreadable }
+    MusicScan {
+        seen,
+        changed,
+        unreadable,
+    }
 }
 
 /// Walks the music folders. `known` maps already-imported files to their mtime and size; only new or
 /// changed files (or all with `force`) are read.
 #[tauri::command]
-pub async fn music_scan(app: AppHandle, paths: Vec<String>, known: HashMap<String, (i64, u64)>, force: bool) -> Result<MusicScan, String> {
+pub async fn music_scan(
+    app: AppHandle,
+    paths: Vec<String>,
+    known: HashMap<String, (i64, u64)>,
+    force: bool,
+) -> Result<MusicScan, String> {
     let dir = art_dir(&app);
     let unfinished = match crate::torrent::running_manager() {
         Some(manager) => manager.unfinished_paths(true).await,
@@ -479,7 +570,9 @@ pub fn music_art_dir(app: AppHandle) -> String {
     art_dir(&app).to_string_lossy().into_owned()
 }
 
-async fn art_references(db: &mut sqlx::SqliteConnection) -> Result<HashMap<String, bool>, sqlx::Error> {
+async fn art_references(
+    db: &mut sqlx::SqliteConnection,
+) -> Result<HashMap<String, bool>, sqlx::Error> {
     let rows: Vec<(String, bool)> = sqlx::query_as(
         "SELECT name, MAX(protected) FROM (
             SELECT art AS name, 0 AS protected FROM music_tracks
@@ -504,10 +597,16 @@ fn trim_art(dir: &Path, references: &HashMap<String, bool>, budget: u64) -> std:
     let started = Instant::now();
     let now = SystemTime::now();
     for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        if !valid_art_name(&name) { continue; }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !valid_art_name(&name) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() { continue; }
+        if !meta.is_file() {
+            continue;
+        }
         total = total.saturating_add(meta.len());
         let Some(protected) = references.get(&name) else {
             if let Ok(modified) = meta.modified() {
@@ -515,13 +614,22 @@ fn trim_art(dir: &Path, references: &HashMap<String, bool>, budget: u64) -> std:
             }
             continue;
         };
-        if *protected || !(ALBUM_COVER_BYTES + 1..=MAX_COVER_BYTES).contains(&meta.len())
-            || started.elapsed() > Duration::from_secs(2) || private_cover_marker(dir, &name).exists() {
+        if *protected
+            || !(ALBUM_COVER_BYTES + 1..=MAX_COVER_BYTES).contains(&meta.len())
+            || started.elapsed() > Duration::from_secs(2)
+            || private_cover_marker(dir, &name).exists()
+        {
             continue;
         }
-        let Some((_, extension)) = name.split_once('.') else { continue };
-        let Ok(data) = std::fs::read(entry.path()) else { continue };
-        if keyed_name(&key, &data, extension) != name { continue; }
+        let Some((_, extension)) = name.split_once('.') else {
+            continue;
+        };
+        let Ok(data) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        if keyed_name(&key, &data, extension) != name {
+            continue;
+        }
         if let Some(cover) = album_thumbnail(&data, extension) {
             if save_art(dir, &name, &cover).is_ok() {
                 total -= meta.len() - cover.len() as u64;
@@ -531,13 +639,19 @@ fn trim_art(dir: &Path, references: &HashMap<String, bool>, budget: u64) -> std:
     unused.sort_unstable();
     for (modified, name, size) in unused {
         let age = now.duration_since(modified).unwrap_or_default();
-        if age < Duration::from_secs(3600) || (total <= budget && age < Duration::from_secs(7 * 86400)) {
+        if age < Duration::from_secs(3600)
+            || (total <= budget && age < Duration::from_secs(7 * 86400))
+        {
             break;
         }
-        let _guard = ART_WRITES.lock().map_err(|_| std::io::Error::other("Artwork cache unavailable"))?;
+        let _guard = ART_WRITES
+            .lock()
+            .map_err(|_| std::io::Error::other("Artwork cache unavailable"))?;
         let path = dir.join(&name);
-        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.modified().ok() == Some(modified))
-            && std::fs::remove_file(path).is_ok() {
+        if std::fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.is_file() && meta.modified().ok() == Some(modified))
+            && std::fs::remove_file(path).is_ok()
+        {
             total -= size;
             let _ = std::fs::remove_file(private_cover_marker(dir, &name));
         }
@@ -552,10 +666,14 @@ pub async fn music_trim_art(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let mut db = crate::backup::writable_library_db(&app).await?;
-    let references = art_references(&mut db).await.map_err(|error| error.to_string())?;
+    let references = art_references(&mut db)
+        .await
+        .map_err(|error| error.to_string())?;
     drop(db);
     tauri::async_runtime::spawn_blocking(move || trim_art(&dir, &references, ART_BUDGET))
-        .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -587,10 +705,15 @@ pub(crate) fn private_cover_marker(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn mark_private_covers(dir: &Path, names: &[String]) -> std::io::Result<()> {
-    if names.is_empty() { return Ok(()) }
+    if names.is_empty() {
+        return Ok(());
+    }
     std::fs::create_dir_all(dir.join(".private"))?;
     for name in names.iter().filter(|name| valid_art_name(name)) {
-        std::fs::OpenOptions::new().create(true).append(true).open(private_cover_marker(dir, name))?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(private_cover_marker(dir, name))?;
     }
     Ok(())
 }
@@ -599,17 +722,25 @@ fn mark_private_covers(dir: &Path, names: &[String]) -> std::io::Result<()> {
 pub async fn music_mark_private_covers(app: AppHandle, names: Vec<String>) -> Result<(), String> {
     let dir = art_dir(&app);
     tauri::async_runtime::spawn_blocking(move || mark_private_covers(&dir, &names))
-        .await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 /// Artwork a playlist reader returned: a public https address (never this computer or the local
 /// network).
 fn cover_url_ok(url: &reqwest::Url) -> bool {
     use std::net::IpAddr;
-    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return false;
     }
-    let Some(host) = url.host_str() else { return false };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     // IPv6 addresses (written in brackets) aren't used by any of the readers' image hosts.
     if host.starts_with('[') {
@@ -617,11 +748,21 @@ fn cover_url_ok(url: &reqwest::Url) -> bool {
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return match ip {
-            IpAddr::V4(v) => !(v.is_loopback() || v.is_unspecified() || v.is_private() || v.is_link_local() || v.is_broadcast() || (v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]))),
+            IpAddr::V4(v) => {
+                !(v.is_loopback()
+                    || v.is_unspecified()
+                    || v.is_private()
+                    || v.is_link_local()
+                    || v.is_broadcast()
+                    || (v.octets()[0] == 100 && (64..128).contains(&v.octets()[1])))
+            }
             IpAddr::V6(_) => false,
         };
     }
-    host.contains('.') && !["localhost", "local", "internal", "lan", "home", "ts.net"].iter().any(|s| host == *s || host.ends_with(&format!(".{s}")))
+    host.contains('.')
+        && !["localhost", "local", "internal", "lan", "home", "ts.net"]
+            .iter()
+            .any(|s| host == *s || host.ends_with(&format!(".{s}")))
 }
 
 /// Downloads a playlist's artwork (from its Spotify, Apple Music or YouTube page) into the
@@ -643,26 +784,38 @@ pub async fn music_cover_download(app: AppHandle, url: String) -> Result<String,
         }))
         .build()
         .map_err(|e| e.to_string())?;
-    let mut response = client.get(parsed).send().await.map_err(|_| "Artwork unavailable".to_string())?;
+    let mut response = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|_| "Artwork unavailable".to_string())?;
     if !response.status().is_success() {
         return Err("Artwork unavailable".into());
     }
     let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Artwork unavailable".to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Artwork unavailable".to_string())?
+    {
         data.extend_from_slice(&chunk);
         if data.len() > MAX_PLAYLIST_COVER_BYTES {
             return Err("Artwork too big".into());
         }
     }
     let dir = art_dir(&app);
-    tauri::async_runtime::spawn_blocking(move || store_playlist_cover(dir, &data)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || store_playlist_cover(dir, &data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Keeps a picture the user picked as a playlist's cover. Returns the cached file name.
 #[tauri::command]
 pub async fn music_cover_store(app: AppHandle, data: Vec<u8>) -> Result<String, String> {
     let dir = art_dir(&app);
-    tauri::async_runtime::spawn_blocking(move || store_playlist_cover(dir, &data)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || store_playlist_cover(dir, &data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -679,17 +832,42 @@ pub struct OnlineLyrics {
 }
 
 fn parse_lrclib(v: &serde_json::Value) -> OnlineLyrics {
-    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned).filter(|s| !s.trim().is_empty());
-    OnlineLyrics { synced: text("syncedLyrics"), plain: text("plainLyrics"), instrumental: v.get("instrumental").and_then(|x| x.as_bool()).unwrap_or(false), provider: "lrclib" }
+    let text = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(str::to_owned)
+            .filter(|s| !s.trim().is_empty())
+    };
+    OnlineLyrics {
+        synced: text("syncedLyrics"),
+        plain: text("plainLyrics"),
+        instrumental: v
+            .get("instrumental")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        provider: "lrclib",
+    }
 }
 
 /// Best search hit: closest duration (within 5 s), synced lyrics preferred.
 fn best_search_hit(list: &[serde_json::Value], duration: f64) -> Option<&serde_json::Value> {
     list.iter()
-        .filter(|v| duration <= 0.0 || v.get("duration").and_then(|d| d.as_f64()).is_some_and(|d| (d - duration).abs() <= 5.0))
+        .filter(|v| {
+            duration <= 0.0
+                || v.get("duration")
+                    .and_then(|d| d.as_f64())
+                    .is_some_and(|d| (d - duration).abs() <= 5.0)
+        })
         .min_by_key(|v| {
-            let synced = v.get("syncedLyrics").and_then(|s| s.as_str()).is_some_and(|s| !s.is_empty());
-            let diff = v.get("duration").and_then(|d| d.as_f64()).map(|d| (d - duration).abs()).unwrap_or(5.0);
+            let synced = v
+                .get("syncedLyrics")
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| !s.is_empty());
+            let diff = v
+                .get("duration")
+                .and_then(|d| d.as_f64())
+                .map(|d| (d - duration).abs())
+                .unwrap_or(5.0);
             (!synced as u8, (diff * 10.0) as u64)
         })
 }
@@ -698,13 +876,21 @@ fn best_search_hit(list: &[serde_json::Value], duration: f64) -> Option<&serde_j
 /// most popular songs, many timed word by word), then LRCLIB (free, crowd-sourced). `None` = none
 /// of them has the song.
 #[tauri::command]
-pub async fn music_lyrics_fetch(artist: String, title: String, album: Option<String>, duration: f64) -> Result<Option<OnlineLyrics>, String> {
+pub async fn music_lyrics_fetch(
+    artist: String,
+    title: String,
+    album: Option<String>,
+    duration: f64,
+) -> Result<Option<OnlineLyrics>, String> {
     if artist.trim().is_empty() || title.trim().is_empty() {
         return Ok(None);
     }
     // Both asked at once. Kugou's word timing comes first, then NetEase's (word by word when it has
     // it). Either one being down or blocked isn't fatal: the other, or LRCLIB, may have the song.
-    let (kugou, netease) = tokio::join!(kugou_lookup(&artist, &title, duration), netease_lookup(&artist, &title, duration));
+    let (kugou, netease) = tokio::join!(
+        kugou_lookup(&artist, &title, duration),
+        netease_lookup(&artist, &title, duration)
+    );
     for (name, found) in [("Kugou", kugou), ("NetEase", netease)] {
         match found {
             Ok(Some(found)) => return Ok(Some(found)),
@@ -715,24 +901,39 @@ pub async fn music_lyrics_fetch(artist: String, title: String, album: Option<Str
     lrclib_lookup(&artist, &title, album, duration).await
 }
 
-async fn lrclib_lookup(artist: &str, title: &str, album: Option<String>, duration: f64) -> Result<Option<OnlineLyrics>, String> {
+async fn lrclib_lookup(
+    artist: &str,
+    title: &str,
+    album: Option<String>,
+    duration: f64,
+) -> Result<Option<OnlineLyrics>, String> {
     let (artist, title) = (artist.to_string(), title.to_string());
     let client = reqwest::Client::builder()
-        .user_agent(concat!("TruongFlix/", env!("CARGO_PKG_VERSION"), " (https://github.com/iant4093/TruongFlix)"))
+        .user_agent(concat!(
+            "TruongFlix/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/iant4093/TruongFlix)"
+        ))
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
-    let mut params = vec![("artist_name", artist.clone()), ("track_name", title.clone())];
+    let mut params = vec![
+        ("artist_name", artist.clone()),
+        ("track_name", title.clone()),
+    ];
     if let Some(a) = album.filter(|a| !a.trim().is_empty()) {
         params.push(("album_name", a));
     }
     if duration > 0.0 {
         params.push(("duration", format!("{}", duration.round() as u64)));
     }
-    let url = reqwest::Url::parse_with_params("https://lrclib.net/api/get", &params).map_err(|e| e.to_string())?;
+    let url = reqwest::Url::parse_with_params("https://lrclib.net/api/get", &params)
+        .map_err(|e| e.to_string())?;
     let res = client.get(url).send().await.map_err(|e| e.to_string())?;
     if res.status().is_success() {
-        let v: serde_json::Value = serde_json::from_str(&res.text().await.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let v: serde_json::Value =
+            serde_json::from_str(&res.text().await.map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         return Ok(Some(parse_lrclib(&v)));
     }
     if res.status().as_u16() != 404 {
@@ -747,12 +948,20 @@ async fn lrclib_lookup(artist: &str, title: &str, album: Option<String>, duratio
         titles.push(bare);
     }
     for name in titles {
-        let url = reqwest::Url::parse_with_params("https://lrclib.net/api/search", &[("artist_name", artist.as_str()), ("track_name", name.as_str())]).map_err(|e| e.to_string())?;
+        let url = reqwest::Url::parse_with_params(
+            "https://lrclib.net/api/search",
+            &[
+                ("artist_name", artist.as_str()),
+                ("track_name", name.as_str()),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         let res = client.get(url).send().await.map_err(|e| e.to_string())?;
         if !res.status().is_success() {
             return Err(format!("LRCLIB search answered HTTP {}", res.status()));
         }
-        let list: Vec<serde_json::Value> = serde_json::from_str(&res.text().await.map_err(|e| e.to_string())?).unwrap_or_default();
+        let list: Vec<serde_json::Value> =
+            serde_json::from_str(&res.text().await.map_err(|e| e.to_string())?).unwrap_or_default();
         if let Some(hit) = best_search_hit(&list, duration) {
             return Ok(Some(parse_lrclib(hit)));
         }
@@ -767,12 +976,20 @@ const NETEASE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 /// Lowercased letters and digits only, for comparing titles and artists ("Don't" == "Dont").
 fn simplify(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The search hit for this song: same title (ignoring version tags) by one of the artists, with the
 /// closest length (within 4 s when the length is known). An exact title beats a bare-title match.
-fn netease_pick(songs: &[serde_json::Value], artist: &str, title: &str, duration: f64) -> Option<u64> {
+fn netease_pick(
+    songs: &[serde_json::Value],
+    artist: &str,
+    title: &str,
+    duration: f64,
+) -> Option<u64> {
     let want_exact = simplify(title);
     let want_bare = simplify(&bare_title(title));
     let our_artist = simplify(artist);
@@ -786,12 +1003,20 @@ fn netease_pick(songs: &[serde_json::Value], artist: &str, title: &str, duration
                 return None;
             }
             let artists = s.get("ar").and_then(|a| a.as_array())?;
-            let by = artists.iter().filter_map(|a| a.get("name")?.as_str()).map(simplify).any(|a| !a.is_empty() && (our_artist.contains(&a) || a.contains(&our_artist)));
+            let by = artists
+                .iter()
+                .filter_map(|a| a.get("name")?.as_str())
+                .map(simplify)
+                .any(|a| !a.is_empty() && (our_artist.contains(&a) || a.contains(&our_artist)));
             if !by {
                 return None;
             }
             let len = s.get("dt").and_then(|d| d.as_f64()).unwrap_or(0.0) / 1000.0;
-            let diff = if duration > 0.0 && len > 0.0 { (len - duration).abs() } else { 0.0 };
+            let diff = if duration > 0.0 && len > 0.0 {
+                (len - duration).abs()
+            } else {
+                0.0
+            };
             if diff > 4.0 {
                 return None;
             }
@@ -802,16 +1027,45 @@ fn netease_pick(songs: &[serde_json::Value], artist: &str, title: &str, duration
 }
 
 fn lrc_stamp(ms: u64) -> String {
-    format!("{:02}:{:02}.{:02}", ms / 60_000, (ms / 1000) % 60, (ms % 1000) / 10)
+    format!(
+        "{:02}:{:02}.{:02}",
+        ms / 60_000,
+        (ms / 1000) % 60,
+        (ms % 1000) / 10
+    )
 }
 
 /// Song credits NetEase puts at the top of its lyrics ("作词 : Someone", "Producer: …").
 fn is_credit(text: &str) -> bool {
     let t = text.trim();
-    let Some(i) = t.find([':', '：']) else { return false };
+    let Some(i) = t.find([':', '：']) else {
+        return false;
+    };
     let label = t[..i].trim();
     let lower = label.to_lowercase();
-    !label.is_empty() && label.chars().count() <= 14 && (label.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) || lower.ends_with(" by") || ["producer", "producers", "writer", "writers", "composer", "lyricist", "lyrics", "music", "arranger", "mixed by", "mastered by", "recorded by", "vocals", "vocal producer"].contains(&lower.as_str()))
+    !label.is_empty()
+        && label.chars().count() <= 14
+        && (label
+            .chars()
+            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            || lower.ends_with(" by")
+            || [
+                "producer",
+                "producers",
+                "writer",
+                "writers",
+                "composer",
+                "lyricist",
+                "lyrics",
+                "music",
+                "arranger",
+                "mixed by",
+                "mastered by",
+                "recorded by",
+                "vocals",
+                "vocal producer",
+            ]
+            .contains(&lower.as_str()))
 }
 
 /// One sung line as enhanced LRC: `[line]<word>text<word>text<end>`. Whitespace-only words are
@@ -841,9 +1095,17 @@ fn words_to_lrc(start: u64, words: &[(u64, u64, &str)]) -> Option<String> {
 fn timed_words(mut body: &str, open: char, close: char) -> Vec<(u64, u64, &str)> {
     let mut words = Vec::new();
     while let Some(o) = body.find(open) {
-        let Some(c) = body[o..].find(close).map(|c| o + c) else { break };
-        let nums: Vec<u64> = body[o + 1..c].split(',').filter_map(|v| v.trim().parse().ok()).collect();
-        let next = body[c + 1..].find(open).map(|n| c + 1 + n).unwrap_or(body.len());
+        let Some(c) = body[o..].find(close).map(|c| o + c) else {
+            break;
+        };
+        let nums: Vec<u64> = body[o + 1..c]
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        let next = body[c + 1..]
+            .find(open)
+            .map(|n| c + 1 + n)
+            .unwrap_or(body.len());
         let text = &body[c + 1..next];
         if nums.len() >= 2 && !text.is_empty() {
             words.push((nums[0], nums[1], text));
@@ -866,7 +1128,11 @@ fn timed_line(line: &str) -> Option<(u64, &str)> {
 
 /// Word-timed YRC (`[start,dur](start,dur,0)word(start,dur,0)word`, ms) as enhanced LRC.
 fn yrc_to_lrc(yrc: &str) -> Option<String> {
-    let out: Vec<String> = yrc.lines().filter_map(timed_line).filter_map(|(start, body)| words_to_lrc(start, &timed_words(body, '(', ')'))).collect();
+    let out: Vec<String> = yrc
+        .lines()
+        .filter_map(timed_line)
+        .filter_map(|(start, body)| words_to_lrc(start, &timed_words(body, '(', ')')))
+        .collect();
     (!out.is_empty()).then(|| out.join("\n"))
 }
 
@@ -877,16 +1143,23 @@ fn krc_to_lrc(krc: &str, artist: &str, title: &str) -> Option<String> {
     let by = simplify(artist);
     // "Title - Artist" or "Artist - Title", with or without a tag like "(Explicit)".
     let is_heading = |line: &str| {
-        let Some((a, b)) = line.split_once(" - ") else { return false };
+        let Some((a, b)) = line.split_once(" - ") else {
+            return false;
+        };
         let (a, b) = (a.trim(), b.trim());
-        let names = |t: &str, n: &str| simplify(&bare_title(t)) == want && !by.is_empty() && simplify(n).contains(&by);
+        let names = |t: &str, n: &str| {
+            simplify(&bare_title(t)) == want && !by.is_empty() && simplify(n).contains(&by)
+        };
         names(a, b) || names(b, a)
     };
     let out: Vec<String> = krc
         .lines()
         .filter_map(timed_line)
         .filter_map(|(start, body)| {
-            let words: Vec<(u64, u64, &str)> = timed_words(body, '<', '>').into_iter().map(|(off, len, text)| (start + off, len, text)).collect();
+            let words: Vec<(u64, u64, &str)> = timed_words(body, '<', '>')
+                .into_iter()
+                .map(|(off, len, text)| (start + off, len, text))
+                .collect();
             if is_heading(&words.iter().map(|w| w.2).collect::<String>()) {
                 return None;
             }
@@ -908,13 +1181,23 @@ fn clean_netease_lrc(lrc: &str) -> Option<String> {
             !is_credit(text) && !text.contains("暂无歌词") && !text.contains("纯音乐")
         })
         .collect();
-    let sung = kept.iter().any(|l| !l.rsplit(']').next().unwrap_or("").trim().is_empty());
+    let sung = kept
+        .iter()
+        .any(|l| !l.rsplit(']').next().unwrap_or("").trim().is_empty());
     sung.then(|| kept.join("\n"))
 }
 
 /// NetEase's lyrics for the song. `Ok(None)` = not found there (or no synced lyrics).
-async fn netease_lookup(artist: &str, title: &str, duration: f64) -> Result<Option<OnlineLyrics>, String> {
-    let client = reqwest::Client::builder().user_agent(NETEASE_UA).timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+async fn netease_lookup(
+    artist: &str,
+    title: &str,
+    duration: f64,
+) -> Result<Option<OnlineLyrics>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(NETEASE_UA)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
     let get = |url: reqwest::Url| {
         let req = client.get(url).header("Referer", "https://music.163.com/");
         async move {
@@ -922,7 +1205,8 @@ async fn netease_lookup(artist: &str, title: &str, duration: f64) -> Result<Opti
             if !res.status().is_success() {
                 return Err(format!("NetEase answered HTTP {}", res.status()));
             }
-            serde_json::from_str::<serde_json::Value>(&res.text().await.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+            serde_json::from_str::<serde_json::Value>(&res.text().await.map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
         }
     };
     let mut queries = vec![format!("{title} {artist}")];
@@ -932,26 +1216,62 @@ async fn netease_lookup(artist: &str, title: &str, duration: f64) -> Result<Opti
     }
     let mut id = None;
     for q in queries {
-        let url = reqwest::Url::parse_with_params("https://music.163.com/api/cloudsearch/pc", &[("s", q.as_str()), ("type", "1"), ("limit", "20")]).map_err(|e| e.to_string())?;
+        let url = reqwest::Url::parse_with_params(
+            "https://music.163.com/api/cloudsearch/pc",
+            &[("s", q.as_str()), ("type", "1"), ("limit", "20")],
+        )
+        .map_err(|e| e.to_string())?;
         let v = get(url).await?;
-        let songs = v.pointer("/result/songs").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+        let songs = v
+            .pointer("/result/songs")
+            .and_then(|s| s.as_array())
+            .cloned()
+            .unwrap_or_default();
         id = netease_pick(&songs, artist, title, duration);
         if id.is_some() {
             break;
         }
     }
     let Some(id) = id else { return Ok(None) };
-    let url = reqwest::Url::parse_with_params("https://music.163.com/api/song/lyric/v1", &[("id", id.to_string().as_str()), ("lv", "-1"), ("kv", "-1"), ("tv", "-1"), ("yv", "-1")]).map_err(|e| e.to_string())?;
+    let url = reqwest::Url::parse_with_params(
+        "https://music.163.com/api/song/lyric/v1",
+        &[
+            ("id", id.to_string().as_str()),
+            ("lv", "-1"),
+            ("kv", "-1"),
+            ("tv", "-1"),
+            ("yv", "-1"),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
     let v = get(url).await?;
-    if v.get("pureMusic").and_then(|p| p.as_bool()).unwrap_or(false) {
-        return Ok(Some(OnlineLyrics { synced: None, plain: None, instrumental: true, provider: "netease" }));
+    if v.get("pureMusic")
+        .and_then(|p| p.as_bool())
+        .unwrap_or(false)
+    {
+        return Ok(Some(OnlineLyrics {
+            synced: None,
+            plain: None,
+            instrumental: true,
+            provider: "netease",
+        }));
     }
     let text = |p: &str| v.pointer(p).and_then(|s| s.as_str()).unwrap_or("");
     if text("/lrc/lyric").contains("纯音乐，请欣赏") {
-        return Ok(Some(OnlineLyrics { synced: None, plain: None, instrumental: true, provider: "netease" }));
+        return Ok(Some(OnlineLyrics {
+            synced: None,
+            plain: None,
+            instrumental: true,
+            provider: "netease",
+        }));
     }
     let synced = yrc_to_lrc(text("/yrc/lyric")).or_else(|| clean_netease_lrc(text("/lrc/lyric")));
-    Ok(synced.map(|s| OnlineLyrics { synced: Some(s), plain: None, instrumental: false, provider: "netease" }))
+    Ok(synced.map(|s| OnlineLyrics {
+        synced: Some(s),
+        plain: None,
+        instrumental: false,
+        provider: "netease",
+    }))
 }
 
 // Kugou Music (no key): a karaoke-first service whose lyrics ("KRC") are timed word by word for
@@ -982,17 +1302,31 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 /// KRC files are "krc1" + zlib data XORed with a fixed key.
 fn decode_krc(content: &str) -> Option<String> {
     use std::io::Read;
-    const KEY: [u8; 16] = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105];
+    const KEY: [u8; 16] = [
+        64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105,
+    ];
     let raw = base64_decode(content)?;
-    let body: Vec<u8> = raw.get(4..)?.iter().enumerate().map(|(i, b)| b ^ KEY[i % KEY.len()]).collect();
+    let body: Vec<u8> = raw
+        .get(4..)?
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ KEY[i % KEY.len()])
+        .collect();
     let mut text = String::new();
-    flate2::read::ZlibDecoder::new(&body[..]).read_to_string(&mut text).ok()?;
+    flate2::read::ZlibDecoder::new(&body[..])
+        .read_to_string(&mut text)
+        .ok()?;
     Some(text)
 }
 
 /// The best Kugou candidate: same title (or bare title) by one of the artists, closest in length
 /// (within 3 s when known), then Kugou's own score.
-fn kugou_pick<'a>(list: &'a [serde_json::Value], artist: &str, title: &str, duration: f64) -> Option<&'a serde_json::Value> {
+fn kugou_pick<'a>(
+    list: &'a [serde_json::Value],
+    artist: &str,
+    title: &str,
+    duration: f64,
+) -> Option<&'a serde_json::Value> {
     let want_exact = simplify(title);
     let want_bare = simplify(&bare_title(title));
     let our_artist = simplify(artist);
@@ -1004,12 +1338,19 @@ fn kugou_pick<'a>(list: &'a [serde_json::Value], artist: &str, title: &str, dura
                 return None;
             }
             let singer = c.get("singer").and_then(|s| s.as_str()).unwrap_or("");
-            let by = singer.split(['、', ',', '&', '/']).map(simplify).any(|a| !a.is_empty() && (our_artist.contains(&a) || a.contains(&our_artist)));
+            let by = singer
+                .split(['、', ',', '&', '/'])
+                .map(simplify)
+                .any(|a| !a.is_empty() && (our_artist.contains(&a) || a.contains(&our_artist)));
             if !by {
                 return None;
             }
             let len = c.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) / 1000.0;
-            let diff = if duration > 0.0 && len > 0.0 { (len - duration).abs() } else { 0.0 };
+            let diff = if duration > 0.0 && len > 0.0 {
+                (len - duration).abs()
+            } else {
+                0.0
+            };
             if diff > 3.0 {
                 return None;
             }
@@ -1024,7 +1365,11 @@ fn kugou_pick<'a>(list: &'a [serde_json::Value], artist: &str, title: &str, dura
 fn kugou_songs(v: &serde_json::Value) -> Vec<serde_json::Value> {
     // The full name ("Anti-Hero (Acoustic Version)"), not the original one, so versions stay apart.
     let clean = |s: &str| s.replace("<em>", "").replace("</em>", "");
-    let list = v.pointer("/data/info").and_then(|i| i.as_array()).cloned().unwrap_or_default();
+    let list = v
+        .pointer("/data/info")
+        .and_then(|i| i.as_array())
+        .cloned()
+        .unwrap_or_default();
     list.iter()
         .filter_map(|s| {
             let song = clean(s.get("songname")?.as_str()?);
@@ -1041,8 +1386,16 @@ fn kugou_songs(v: &serde_json::Value) -> Vec<serde_json::Value> {
 /// Kugou's lyric search only matches titles exactly as Kugou spells them ("BIRDS OF A FEATHER", not
 /// "Birds Of A Feather"), so the song is found with the (forgiving) song search first, and its
 /// lyrics are then looked up by Kugou's own song hash.
-async fn kugou_lookup(artist: &str, title: &str, duration: f64) -> Result<Option<OnlineLyrics>, String> {
-    let client = reqwest::Client::builder().user_agent(NETEASE_UA).timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+async fn kugou_lookup(
+    artist: &str,
+    title: &str,
+    duration: f64,
+) -> Result<Option<OnlineLyrics>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(NETEASE_UA)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
     let get = |url: reqwest::Url| {
         let req = client.get(url);
         async move {
@@ -1050,10 +1403,15 @@ async fn kugou_lookup(artist: &str, title: &str, duration: f64) -> Result<Option
             if !res.status().is_success() {
                 return Err(format!("Kugou answered HTTP {}", res.status()));
             }
-            serde_json::from_str::<serde_json::Value>(&res.text().await.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+            serde_json::from_str::<serde_json::Value>(&res.text().await.map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
         }
     };
-    let ms = if duration > 0.0 { format!("{}", (duration * 1000.0).round() as u64) } else { String::new() };
+    let ms = if duration > 0.0 {
+        format!("{}", (duration * 1000.0).round() as u64)
+    } else {
+        String::new()
+    };
     let mut titles = vec![title.to_string()];
     let bare = bare_title(title);
     if !bare.eq_ignore_ascii_case(title) {
@@ -1061,30 +1419,92 @@ async fn kugou_lookup(artist: &str, title: &str, duration: f64) -> Result<Option
     }
     // "Title Artist" finds the original far more often than "Artist Title", which Kugou's search
     // ranks covers named "Artist - Title" above.
-    let queries: Vec<(&String, String)> = titles.iter().flat_map(|n| [(n, format!("{n} {artist}")), (n, format!("{artist} {n}"))]).collect();
+    let queries: Vec<(&String, String)> = titles
+        .iter()
+        .flat_map(|n| [(n, format!("{n} {artist}")), (n, format!("{artist} {n}"))])
+        .collect();
     for (name, query) in queries {
-        let url = reqwest::Url::parse_with_params("https://mobileservice.kugou.com/api/v3/search/song", &[("format", "json"), ("page", "1"), ("pagesize", "20"), ("showtype", "1"), ("keyword", query.as_str())]).map_err(|e| e.to_string())?;
+        let url = reqwest::Url::parse_with_params(
+            "https://mobileservice.kugou.com/api/v3/search/song",
+            &[
+                ("format", "json"),
+                ("page", "1"),
+                ("pagesize", "20"),
+                ("showtype", "1"),
+                ("keyword", query.as_str()),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         let songs = kugou_songs(&get(url).await?);
         // Not in the song search: the lyric search may still know the title as it's spelled here.
         let fallback = serde_json::json!({ "song": name.as_str(), "singer": artist, "hash": "" });
         let song = kugou_pick(&songs, artist, title, duration).unwrap_or(&fallback);
-        let (Some(hash), Some(kg_title), Some(kg_artist)) = (song["hash"].as_str(), song["song"].as_str(), song["singer"].as_str()) else { continue };
+        let (Some(hash), Some(kg_title), Some(kg_artist)) = (
+            song["hash"].as_str(),
+            song["song"].as_str(),
+            song["singer"].as_str(),
+        ) else {
+            continue;
+        };
         let keyword = format!("{kg_artist} - {kg_title}");
-        let url = reqwest::Url::parse_with_params("https://krcs.kugou.com/search", &[("ver", "1"), ("man", "yes"), ("client", "mobi"), ("keyword", keyword.as_str()), ("duration", ms.as_str()), ("hash", hash)]).map_err(|e| e.to_string())?;
+        let url = reqwest::Url::parse_with_params(
+            "https://krcs.kugou.com/search",
+            &[
+                ("ver", "1"),
+                ("man", "yes"),
+                ("client", "mobi"),
+                ("keyword", keyword.as_str()),
+                ("duration", ms.as_str()),
+                ("hash", hash),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         let v = get(url).await?;
-        let list = v.get("candidates").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        let list = v
+            .get("candidates")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
         // The candidates are for Kugou's copy of the song, so they're matched against its names.
-        let Some(hit) = kugou_pick(&list, kg_artist, kg_title, duration).or(if hash.is_empty() { None } else { list.first() }) else { continue };
+        let Some(hit) = kugou_pick(&list, kg_artist, kg_title, duration).or(if hash.is_empty() {
+            None
+        } else {
+            list.first()
+        }) else {
+            continue;
+        };
         let id = match hit.get("id") {
             Some(serde_json::Value::String(s)) => s.clone(),
             Some(n) => n.to_string(),
             None => continue,
         };
-        let Some(key) = hit.get("accesskey").and_then(|k| k.as_str()) else { continue };
-        let url = reqwest::Url::parse_with_params("https://lyrics.kugou.com/download", &[("ver", "1"), ("client", "pc"), ("id", id.as_str()), ("accesskey", key), ("fmt", "krc"), ("charset", "utf8")]).map_err(|e| e.to_string())?;
+        let Some(key) = hit.get("accesskey").and_then(|k| k.as_str()) else {
+            continue;
+        };
+        let url = reqwest::Url::parse_with_params(
+            "https://lyrics.kugou.com/download",
+            &[
+                ("ver", "1"),
+                ("client", "pc"),
+                ("id", id.as_str()),
+                ("accesskey", key),
+                ("fmt", "krc"),
+                ("charset", "utf8"),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         let v = get(url).await?;
-        let synced = v.get("content").and_then(|c| c.as_str()).and_then(decode_krc).and_then(|krc| krc_to_lrc(&krc, artist, title));
-        return Ok(synced.map(|s| OnlineLyrics { synced: Some(s), plain: None, instrumental: false, provider: "kugou" }));
+        let synced = v
+            .get("content")
+            .and_then(|c| c.as_str())
+            .and_then(decode_krc)
+            .and_then(|krc| krc_to_lrc(&krc, artist, title));
+        return Ok(synced.map(|s| OnlineLyrics {
+            synced: Some(s),
+            plain: None,
+            instrumental: false,
+            provider: "kugou",
+        }));
     }
     Ok(None)
 }
@@ -1149,7 +1569,8 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82";
 
     fn temp_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("truongflix-music-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("truongflix-music-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
@@ -1157,7 +1578,10 @@ mod tests {
 
     #[test]
     fn strips_version_tags_for_lyrics_search() {
-        assert_eq!(bare_title("Birds Of A Feather (Isolated Vocals)"), "Birds Of A Feather");
+        assert_eq!(
+            bare_title("Birds Of A Feather (Isolated Vocals)"),
+            "Birds Of A Feather"
+        );
         assert_eq!(bare_title("Song [Live] (Remastered 2011)"), "Song");
         assert_eq!(bare_title("Song - Radio Edit"), "Song");
         assert_eq!(bare_title("Song feat. Someone"), "Song");
@@ -1181,14 +1605,26 @@ mod tests {
         tag.set_track(3);
         tag.set_track_total(10);
         tag.set_disk(1);
-        tag.set_date(lofty::tag::items::Timestamp { year: 2021, ..Default::default() });
+        tag.set_date(lofty::tag::items::Timestamp {
+            year: 2021,
+            ..Default::default()
+        });
         tag.insert_text(ItemKey::AlbumArtist, "Various Examples".into());
         tag.insert_text(ItemKey::UnsyncLyrics, "Just plain words".into());
-        tag.push_picture(Picture::unchecked(PNG.to_vec()).pic_type(PictureType::CoverFront).mime_type(MimeType::Png).build());
+        tag.push_picture(
+            Picture::unchecked(PNG.to_vec())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
         tagged.insert_tag(tag);
         tagged.save_to_path(&song, WriteOptions::default()).unwrap();
         // A sidecar .lrc with timestamps beats the embedded plain lyrics.
-        fs::write(root.join("Album/01 Song.lrc"), "\u{feff}[00:01.00]Hello\n[00:02.50]World\n").unwrap();
+        fs::write(
+            root.join("Album/01 Song.lrc"),
+            "\u{feff}[00:01.00]Hello\n[00:02.50]World\n",
+        )
+        .unwrap();
 
         let mut art = ArtCache::new(root.join("art"));
         let f = read_music_file(&song, 1, 7, &mut art);
@@ -1198,7 +1634,10 @@ mod tests {
         assert_eq!(f.album_artist.as_deref(), Some("Various Examples"));
         assert_eq!(f.album.as_deref(), Some("First Album"));
         assert_eq!(f.genre.as_deref(), Some("Indie"));
-        assert_eq!((f.track_no, f.track_total, f.disc_no), (Some(3), Some(10), Some(1)));
+        assert_eq!(
+            (f.track_no, f.track_total, f.disc_no),
+            (Some(3), Some(10), Some(1))
+        );
         assert_eq!(f.year, Some(2021));
         assert_eq!(f.codec, "wav");
         assert!((f.duration - 1.0).abs() < 0.05, "duration {}", f.duration);
@@ -1237,19 +1676,38 @@ mod tests {
         assert_eq!(partial.changed.len(), 1);
         assert!(partial.changed[0].file_path.ends_with("one.wav"));
         assert_eq!(partial.unreadable.len(), 1);
-        assert_eq!(Path::new(&partial.unreadable[0]), root.join("lib/A/two.wav"));
+        assert_eq!(
+            Path::new(&partial.unreadable[0]),
+            root.join("lib/A/two.wav")
+        );
         let scan = walk(&roots, &HashMap::new(), false, &mut art, &HashSet::new());
         assert_eq!(scan.seen.len(), 2);
         assert_eq!(scan.changed.len(), 2);
-        let one = scan.changed.iter().find(|f| f.file_path.ends_with("one.wav")).unwrap();
+        let one = scan
+            .changed
+            .iter()
+            .find(|f| f.file_path.ends_with("one.wav"))
+            .unwrap();
         assert!(one.title.is_none(), "untagged file keeps no title");
-        assert!(one.cover.as_deref().is_some_and(valid_art_name), "folder cover used");
+        assert!(
+            one.cover.as_deref().is_some_and(valid_art_name),
+            "folder cover used"
+        );
 
-        let known: HashMap<String, (i64, u64)> = scan.changed.iter().map(|f| (f.file_path.clone(), (f.mtime, f.file_size))).collect();
+        let known: HashMap<String, (i64, u64)> = scan
+            .changed
+            .iter()
+            .map(|f| (f.file_path.clone(), (f.mtime, f.file_size)))
+            .collect();
         let again = walk(&roots, &known, false, &mut art, &HashSet::new());
         assert_eq!(again.seen.len(), 2);
         assert!(again.changed.is_empty(), "unchanged files are skipped");
-        assert_eq!(walk(&roots, &known, true, &mut art, &HashSet::new()).changed.len(), 2);
+        assert_eq!(
+            walk(&roots, &known, true, &mut art, &HashSet::new())
+                .changed
+                .len(),
+            2
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1292,8 +1750,11 @@ mod tests {
 [9520,1350](9520,210,0)If (9730,120,0)you (9850,300,0)wanna
 [12000,500](12000,500,0)Run";
         let lrc = yrc_to_lrc(yrc).unwrap();
-        assert_eq!(lrc, "[00:09.52]<00:09.52>If <00:09.73>you <00:09.85>wanna<00:10.15>
-[00:12.00]<00:12.00>Run<00:12.50>");
+        assert_eq!(
+            lrc,
+            "[00:09.52]<00:09.52>If <00:09.73>you <00:09.85>wanna<00:10.15>
+[00:12.00]<00:12.00>Run<00:12.50>"
+        );
     }
 
     #[test]
@@ -1303,8 +1764,11 @@ mod tests {
 [00:01.00] Producer: X
 [00:05.10]Hello there
 [00:07.00]";
-        assert_eq!(clean_netease_lrc(lrc).unwrap(), "[00:05.10]Hello there
-[00:07.00]");
+        assert_eq!(
+            clean_netease_lrc(lrc).unwrap(),
+            "[00:05.10]Hello there
+[00:07.00]"
+        );
         assert!(clean_netease_lrc("[00:00.00]暂无歌词").is_none());
         assert!(!is_credit("Baby: I love you so much right now"));
     }
@@ -1318,31 +1782,57 @@ mod tests {
                 {"id":4,"name":"Blinding Lights","ar":[{"name":"The Weeknd"}],"dt":215000}]"#,
         )
         .unwrap();
-        assert_eq!(netease_pick(&songs, "The Weeknd", "Blinding Lights", 201.0), Some(3));
-        assert_eq!(netease_pick(&songs, "The Weeknd", "Blinding Lights (Remastered)", 200.0), Some(3));
-        assert_eq!(netease_pick(&songs, "Someone Else", "Blinding Lights", 200.0), None);
+        assert_eq!(
+            netease_pick(&songs, "The Weeknd", "Blinding Lights", 201.0),
+            Some(3)
+        );
+        assert_eq!(
+            netease_pick(&songs, "The Weeknd", "Blinding Lights (Remastered)", 200.0),
+            Some(3)
+        );
+        assert_eq!(
+            netease_pick(&songs, "Someone Else", "Blinding Lights", 200.0),
+            None
+        );
     }
 
     #[test]
     fn converts_kugou_word_timing() {
         let krc = "[ti:Anti-Hero]\n[0,1370]<0,152,0>Anti<152,152,0>-<304,152,0>Hero<456,152,0> <608,152,0>-<760,152,0> <912,152,0>Taylor<1064,152,0> <1216,152,0>Swift\n[1370,1370]<0,124,0>Lyrics<124,124,0> <248,124,0>by<372,124,0>：<496,124,0>Jack\n[5499,1000]<0,307,0>I <307,258,0>have<565,100,0> <665,272,0>this";
-        assert_eq!(krc_to_lrc(krc, "Taylor Swift", "Anti-Hero").unwrap(), "[00:05.49]<00:05.49>I <00:05.80>have <00:06.16>this<00:06.43>");
+        assert_eq!(
+            krc_to_lrc(krc, "Taylor Swift", "Anti-Hero").unwrap(),
+            "[00:05.49]<00:05.49>I <00:05.80>have <00:06.16>this<00:06.43>"
+        );
     }
 
     #[test]
     fn decodes_krc_files() {
         use std::io::Write;
-        const KEY: [u8; 16] = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105];
+        const KEY: [u8; 16] = [
+            64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105,
+        ];
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all("[0,500]<0,500,0>Hi".as_bytes()).unwrap();
         let mut raw = b"krc1".to_vec();
-        raw.extend(z.finish().unwrap().iter().enumerate().map(|(i, b)| b ^ KEY[i % 16]));
+        raw.extend(
+            z.finish()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, b)| b ^ KEY[i % 16]),
+        );
         const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut b64 = String::new();
         for chunk in raw.chunks(3) {
-            let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+            let n = (u32::from(chunk[0]) << 16)
+                | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
             for k in 0..4 {
-                b64.push(if k <= chunk.len() { ABC[((n >> (18 - 6 * k)) & 63) as usize] as char } else { '=' });
+                b64.push(if k <= chunk.len() {
+                    ABC[((n >> (18 - 6 * k)) & 63) as usize] as char
+                } else {
+                    '='
+                });
             }
         }
         assert_eq!(decode_krc(&b64).as_deref(), Some("[0,500]<0,500,0>Hi"));
@@ -1357,7 +1847,10 @@ mod tests {
                 {"id":"4","accesskey":"d","song":"Anti-Hero","singer":"Someone Else","duration":200724,"score":99}]"#,
         )
         .unwrap();
-        assert_eq!(kugou_pick(&list, "Taylor Swift", "Anti-Hero", 200.6).unwrap()["id"], "3");
+        assert_eq!(
+            kugou_pick(&list, "Taylor Swift", "Anti-Hero", 200.6).unwrap()["id"],
+            "3"
+        );
         assert!(kugou_pick(&list, "Taylor Swift", "Anti-Hero", 230.0).is_none());
     }
 
@@ -1368,7 +1861,9 @@ mod tests {
         let dir = root.path();
         let cache = ArtCache::new(dir.to_owned());
         let mut cover = Cursor::new(Vec::new());
-        image::RgbImage::new(1024, 1024).write_to(&mut cover, image::ImageFormat::Png).unwrap();
+        image::RgbImage::new(1024, 1024)
+            .write_to(&mut cover, image::ImageFormat::Png)
+            .unwrap();
         let mut original = cover.into_inner();
         original.resize(ALBUM_COVER_BYTES as usize + 1, 0);
         let name = cache.store(&original, None).unwrap();
@@ -1379,18 +1874,40 @@ mod tests {
         let trashed = cache.store(b"GIF89a-trash", None).unwrap();
         fs::write(dir.join(&name), &original).unwrap();
         for art in [&name, &private, &unused, &trashed] {
-            fs::File::options().write(true).open(dir.join(art)).unwrap()
-                .set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(dir.join(art))
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(7200))
+                .unwrap();
         }
-        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        sqlx::raw_sql("CREATE TABLE music_tracks(art TEXT);
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE music_tracks(art TEXT);
             CREATE TABLE music_playlists(cover TEXT, import_cover TEXT);
-            CREATE TABLE trash(kind TEXT, poster_path TEXT, snapshot TEXT);")
-            .execute(&mut db).await.unwrap();
-        sqlx::query("INSERT INTO music_tracks VALUES (?)").bind(&name).execute(&mut db).await.unwrap();
-        sqlx::query("INSERT INTO music_playlists VALUES (NULL, ?)").bind(&private).execute(&mut db).await.unwrap();
+            CREATE TABLE trash(kind TEXT, poster_path TEXT, snapshot TEXT);",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO music_tracks VALUES (?)")
+            .bind(&name)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO music_playlists VALUES (NULL, ?)")
+            .bind(&private)
+            .execute(&mut db)
+            .await
+            .unwrap();
         let snapshot = serde_json::json!({"songs": [{"row": {"art": trashed}}]}).to_string();
-        sqlx::query("INSERT INTO trash VALUES ('album', NULL, ?)").bind(snapshot).execute(&mut db).await.unwrap();
+        sqlx::query("INSERT INTO trash VALUES ('album', NULL, ?)")
+            .bind(snapshot)
+            .execute(&mut db)
+            .await
+            .unwrap();
         let refs = art_references(&mut db).await.unwrap();
         trim_art(dir, &refs, 1).unwrap();
         assert!(!dir.join(unused).exists());
@@ -1412,7 +1929,9 @@ mod tests {
         // The same picture again is the same file.
         assert_eq!(store_playlist_cover(dir.clone(), &jpeg).unwrap(), name);
         assert!(store_playlist_cover(dir.clone(), b"<html>not a picture</html>").is_err());
-        assert!(store_playlist_cover(dir.clone(), &vec![0xFF; MAX_PLAYLIST_COVER_BYTES + 1]).is_err());
+        assert!(
+            store_playlist_cover(dir.clone(), &vec![0xFF; MAX_PLAYLIST_COVER_BYTES + 1]).is_err()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1420,7 +1939,9 @@ mod tests {
     fn playlist_artwork_comes_only_from_public_https_addresses() {
         let ok = |u: &str| cover_url_ok(&reqwest::Url::parse(u).unwrap());
         assert!(ok("https://i.scdn.co/image/ab67706c0000da84"));
-        assert!(ok("https://is1-ssl.mzstatic.com/image/thumb/a/600x600SC.jpg"));
+        assert!(ok(
+            "https://is1-ssl.mzstatic.com/image/thumb/a/600x600SC.jpg"
+        ));
         assert!(ok("https://i.ytimg.com/vi/abc/hqdefault.jpg"));
         for bad in [
             "http://i.scdn.co/image/a",
@@ -1446,11 +1967,35 @@ mod online_tests {
     #[test]
     #[ignore]
     fn online_lyrics() {
-        for (artist, title, dur) in [("The Weeknd", "Blinding Lights", 200.0), ("Taylor Swift", "Anti-Hero", 200.0), ("Dua Lipa", "Levitating", 203.0), ("Queen", "Bohemian Rhapsody (Remastered 2011)", 355.0), ("Billie Eilish", "BIRDS OF A FEATHER", 210.0), ("Sabrina Carpenter", "Espresso", 175.0), ("Billie Eilish", "Birds Of A Feather", 210.373), ("Billie Eilish", "Birds Of A Feather (Isolated Vocals)", 210.373)] {
-            let r = tauri::async_runtime::block_on(super::music_lyrics_fetch(artist.into(), title.into(), None, dur)).unwrap();
+        for (artist, title, dur) in [
+            ("The Weeknd", "Blinding Lights", 200.0),
+            ("Taylor Swift", "Anti-Hero", 200.0),
+            ("Dua Lipa", "Levitating", 203.0),
+            ("Queen", "Bohemian Rhapsody (Remastered 2011)", 355.0),
+            ("Billie Eilish", "BIRDS OF A FEATHER", 210.0),
+            ("Sabrina Carpenter", "Espresso", 175.0),
+            ("Billie Eilish", "Birds Of A Feather", 210.373),
+            (
+                "Billie Eilish",
+                "Birds Of A Feather (Isolated Vocals)",
+                210.373,
+            ),
+        ] {
+            let r = tauri::async_runtime::block_on(super::music_lyrics_fetch(
+                artist.into(),
+                title.into(),
+                None,
+                dur,
+            ))
+            .unwrap();
             let r = r.expect(title);
             let s = r.synced.unwrap_or_default();
-            println!("{title}: {} words={} {:?}", r.provider, s.contains('<'), s.lines().take(2).collect::<Vec<_>>());
+            println!(
+                "{title}: {} words={} {:?}",
+                r.provider,
+                s.contains('<'),
+                s.lines().take(2).collect::<Vec<_>>()
+            );
         }
     }
 }

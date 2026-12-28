@@ -1,23 +1,23 @@
-mod auto_update;
-mod updater;
-mod data_home;
-mod error_log;
-mod storage;
-mod portable;
-mod uninstall;
-mod server_tools;
-mod server_client;
-mod nearby;
 mod audio;
+mod auto_update;
 mod background;
 mod backup;
 mod cast;
+mod data_home;
+mod error_log;
 mod files;
 #[cfg(windows)]
 mod games;
 mod imdb;
-mod ratings;
 mod live;
+mod nearby;
+mod portable;
+mod ratings;
+mod server_client;
+mod server_tools;
+mod storage;
+mod uninstall;
+mod updater;
 use truongflix_server::intro;
 mod media;
 mod music;
@@ -29,6 +29,9 @@ mod playlist_reader;
 mod playlists;
 mod power;
 use truongflix_server::process;
+mod disk;
+#[cfg(target_os = "linux")]
+mod linux;
 mod remote_guard;
 mod scanner;
 mod secrets;
@@ -36,10 +39,9 @@ mod soulseek;
 mod source_blocker;
 mod source_browser;
 mod stream;
-mod disk;
 mod subsync;
-mod subtitles;
 mod subtitle_fonts;
+mod subtitles;
 mod tailscale;
 mod torrent;
 mod trailer;
@@ -47,8 +49,6 @@ mod vlc;
 mod watcher;
 #[cfg(target_os = "macos")]
 mod window;
-#[cfg(target_os = "linux")]
-mod linux;
 
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
@@ -58,10 +58,10 @@ pub use player::smoke_test as player_smoke_test;
 pub use playlist_reader::smoke as playlist_reader_smoke;
 #[cfg(feature = "source-browser-smoke")]
 #[doc(hidden)]
-pub use source_browser::smoke::run as source_browser_smoke;
+pub use server_client::smoke::run as server_client_smoke;
 #[cfg(feature = "source-browser-smoke")]
 #[doc(hidden)]
-pub use server_client::smoke::run as server_client_smoke;
+pub use source_browser::smoke::run as source_browser_smoke;
 #[cfg(feature = "source-browser-smoke")]
 pub use stream::desktop::smoke::run as desktop_host_smoke;
 
@@ -139,18 +139,21 @@ async fn update_feed_status(app: tauri::AppHandle) -> String {
     }
 }
 
-
 fn stop_external_services(app: &tauri::AppHandle) {
     vlc::close_on_exit(app);
     soulseek::close_on_exit();
 }
 
-const WINDOW_STATE: tauri_plugin_window_state::StateFlags = tauri_plugin_window_state::StateFlags::SIZE
-    .union(tauri_plugin_window_state::StateFlags::POSITION)
-    .union(tauri_plugin_window_state::StateFlags::MAXIMIZED);
+const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
+    tauri_plugin_window_state::StateFlags::SIZE
+        .union(tauri_plugin_window_state::StateFlags::POSITION)
+        .union(tauri_plugin_window_state::StateFlags::MAXIMIZED);
 
 fn save_window(app: &tauri::AppHandle) {
-    if app.get_webview_window("main").is_some_and(|w| !w.is_fullscreen().unwrap_or(false) && !w.is_minimized().unwrap_or(false)) {
+    if app
+        .get_webview_window("main")
+        .is_some_and(|w| !w.is_fullscreen().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+    {
         let _ = tauri_plugin_window_state::AppHandleExt::save_window_state(app, WINDOW_STATE);
     }
 }
@@ -161,7 +164,9 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if uninstall::requested() { return; }
+    if uninstall::requested() {
+        return;
+    }
     // The elevated game-installer helper is this same executable started with `--games-helper`.
     #[cfg(windows)]
     if let Some(code) = games::helper::run_from_args() {
@@ -170,13 +175,19 @@ pub fn run() {
     backup::install_sql_guard();
     let mut context = app_context();
     let mut state = tauri_plugin_window_state::Builder::default()
-        .with_state_flags(WINDOW_STATE).with_filter(|label| label == "main");
+        .with_state_flags(WINDOW_STATE)
+        .with_filter(|label| label == "main");
     if let Some(root) = portable::root() {
         let config = context.config_mut();
         config.identifier.push_str(".portable");
         // WebviewWindowBuilder accepts an absolute profile directory. The
         // JSON window option only accepts a relative app-local subfolder.
-        let main = config.app.windows.iter_mut().find(|w| w.label == "main").expect("Main window configuration");
+        let main = config
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+            .expect("Main window configuration");
         main.create = false;
         state = state.with_filename(root.join("data/window-state.json").to_string_lossy());
     }
@@ -209,7 +220,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::Builder::new().args(["--background"]).build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args(["--background"])
+                .build(),
+        )
         .plugin(state.build())
         .manage(source_browser::SourceState::default())
         .manage(backup::BackupState::default())
@@ -217,7 +232,13 @@ pub fn run() {
         .manage(subtitles::SubtitleState::default())
         .setup(|app| {
             if let Some(root) = portable::root() {
-                let main = app.config().app.windows.iter().find(|w| w.label == "main").expect("Main window configuration");
+                let main = app
+                    .config()
+                    .app
+                    .windows
+                    .iter()
+                    .find(|w| w.label == "main")
+                    .expect("Main window configuration");
                 tauri::WebviewWindowBuilder::from_config(app, main)?
                     .data_directory(root.join("data/webview"))
                     .initialization_script("window.__TRUONGFLIX_PORTABLE__ = true;")
@@ -241,222 +262,238 @@ pub fn run() {
         })
         .invoke_handler({
             let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
-            startup_autoplay,
-            storage::library_db_url,
-            error_log::log_error,
-            torrent::torrent_stream_cache,
-            background::login_start,
-            disk::stream_free_bytes,
-            background::background_mode_set,
-            background::background_paused_magnets,
-            backup::backup_export,
-            backup::backup_inspect,
-            backup::backup_stage_restore,
-            backup::backup_restore_result,
-            backup::backup_ack_restore,
-            backup::backup_recovery_path,
-            secrets::secret_get,
-            secrets::secret_set,
-            secrets::secret_delete,
-            source_browser::source_browser_open,
-            source_browser::verification::source_verification,
-            source_browser::source_browser_control,
-            source_browser::pane::source_browser_place,
-            live::live_import,
-            live::live_check_begin,
-            live::live_check,
-            live::live_sports,
-            live::live_artwork,
-            trailer::trailer_resolve,
-            update_feed_status,
-            updater::check_update_feed,
-            updater::install_native_update,
-            auto_update::get_auto_update,
-            auto_update::set_auto_update,
-            power::keep_awake,
-            power::is_on_battery,
-            cast::cast_discover,
-            cast::cast_start,
-            cast::cast_server_video,
-            cast::cast_control,
-            stream::stream_probe,
-            stream::stream_video_plan,
-            stream::stream_encoder,
-            stream::stream_register,
-            stream::stream_live,
-            stream::stream_url,
-            stream::stream_release,
-            stream::stream_touch,
-            stream::stream_download_status,
-            stream::remote_access_set,
-            stream::web_trailer_grant,
-            stream::music_private_cover_grant,
-            stream::music_revoke_private_cover_grants,
-            stream::server_info,
-            stream::desktop::desktop_action_complete,
-            stream::desktop::library_collections_changed,
-            stream::desktop::configure_library_host,
-            stream::desktop::library_request,
-            stream::desktop::disconnect_local_player,
-            stream::remote_sessions,
-            stream::remote_session_revoke,
-            tailscale::tailscale_status,
-            tailscale::tailscale_serve,
-            audio::audio_devices,
-            audio::default_audio_device,
-            nas::share_info,
-            nas::connect_share,
-            nowplaying::media_session_update,
-            nowplaying::media_session_clear,
-            scanner::scan_media_folders,
-            server_tools::clean_optimized,
-            server_tools::server_usage,
-            server_tools::companions, server_tools::local_metadata, server_tools::notify_hook, stream::optimize_video,
-            scanner::check_paths,
-            disk::download_free_bytes,
-            scanner::check_path_status,
-            scanner::completed_file_stats,
-            scanner::folder_ids,
-            scanner::scan_file_identities,
-            scanner::migrate_recovery_checkpoints,
-            scanner::rematch_series,
-            music::music_scan,
-            music::music_art_dir,
-            music::music_lyrics_fetch,
-            music::music_cover_download,
-            music::music_cover_store,
-            music::music_mark_private_covers,
-            music::music_trim_art,
-            vlc::detect_vlc,
-            vlc::install_vlc,
-            vlc::launch_vlc,
-            vlc::launch_server_vlc,
-            vlc::stop_vlc,
-            vlc::pause_vlc,
-            vlc::control_vlc,
-            subtitle_fonts::subtitle_fonts,
-            subtitle_fonts::import_subtitle_font,
-            subtitle_fonts::preview_subtitle_font,
-            subtitle_fonts::remove_subtitle_font,
-            subtitles::subtitle_hash,
-            subtitles::opensubtitles_verify,
-            subtitles::opensubtitles_search,
-            subtitles::opensubtitles_download,
-            subtitles::list_local_subtitles,
-            subtitles::sidecar_subtitle_languages,
-            subsync::sync_subtitle,
-            subsync::undo_subtitle_sync,
-            subsync::subtitle_sync_backup_exists,
-            subtitles::subtitle_download_hashes,
-            subtitles::delete_subtitle_file,
-            files::organize_loose_files,
-            files::trash_media,
-            files::trash_music,
-            files::restore_trash,
-            files::reconcile_trash,
-            files::purge_trash,
-            files::reveal_in_file_manager,
-            imdb::imdb_lookup,
-            ratings::public_scores,
-            player::player_status,
-            player::player_open,
-            player::player_command,
-            player::player_set,
-            player::player_reload_subtitle,
-            player::player_close,
-            player::player_layout,
-            music_catalog::music_catalog,
-            music_catalog::music_artist_photo,
-            playlists::music_playlist,
-            playlists::music_spotify_songs,
-            soulseek::slsk_status,
-            soulseek::slsk_connect,
-            soulseek::slsk_set_sharing,
-            soulseek::slsk_disconnect,
-            soulseek::slsk_download_album,
-            soulseek::slsk_jobs,
-            soulseek::slsk_cancel,
-            soulseek::slsk_dismiss,
-            soulseek::slsk_download_folder,
-            soulseek::slsk_download_song,
-            soulseek::slsk_download_album_songs,
-            soulseek::slsk_activity,
-            soulseek::slsk_search,
-            soulseek::slsk_search_stop,
-            player::multiview::player_multiview_open,
-            player::multiview::player_multiview_layout,
-            player::multiview::player_multiview_audio,
-            media::media_probe,
-            media::extract_frames,
-            media::remote_preview,
-            server_client::connect_server,
-            server_client::native::server_video_event,
-            nearby::nearby_servers,
-            stream::link_device,
-            stream::revoke_device_links,
-            media::detect_intros,
-            watcher::watch_folders,
-            files::apply_moves,
-            files::confirm_file_moves,
-            torrent::torrent_configure,
-            torrent::torrent_start,
-            torrent::torrent_inspect,
-            torrent::torrent_inspect_files,
-            torrent::torrent_add,
-            torrent::torrent_list,
-            torrent::torrent_action,
-            torrent::torrent_set_only_files,
-            torrent::torrent_stream_url,
-            torrent::torrent_prime,
-            torrent::torrent_take_pending_links,
-            torrent::torrent_check_os_handler,
-            torrent::torrent_register_os_handler,
-            #[cfg(windows)]
-            games::games_source_get,
-            #[cfg(windows)]
-            games::games_cache_image,
-            #[cfg(windows)]
-            games::games_inspect_installer,
-            #[cfg(windows)]
-            games::games_pin_installer,
-            #[cfg(windows)]
-            games::games_previous_job,
-            #[cfg(windows)]
-            games::games_forget_job,
-            #[cfg(windows)]
-            games::games_install,
-            #[cfg(windows)]
-            games::games_uninstall,
-            #[cfg(windows)]
-            games::games_cancel,
-            #[cfg(windows)]
-            games::games_verify,
-            #[cfg(windows)]
-            games::games_launch,
-            #[cfg(windows)]
-            games::games_is_running,
-            #[cfg(windows)]
-            games::games_running_since,
-            #[cfg(windows)]
-            games::games_find_executables,
-            #[cfg(windows)]
-            games::games_disk_free,
-            #[cfg(windows)]
-            games::games_folder_size,
-            #[cfg(windows)]
-            games::games_delete_folder,
-            #[cfg(windows)]
-            games::games_known_folders,
-            #[cfg(windows)]
-            games::games_total_memory_gb,
+                startup_autoplay,
+                storage::library_db_url,
+                error_log::log_error,
+                torrent::torrent_stream_cache,
+                background::login_start,
+                disk::stream_free_bytes,
+                background::background_mode_set,
+                background::background_paused_magnets,
+                backup::backup_export,
+                backup::backup_inspect,
+                backup::backup_stage_restore,
+                backup::backup_restore_result,
+                backup::backup_ack_restore,
+                backup::backup_recovery_path,
+                secrets::secret_get,
+                secrets::secret_set,
+                secrets::secret_delete,
+                source_browser::source_browser_open,
+                source_browser::verification::source_verification,
+                source_browser::source_browser_control,
+                source_browser::pane::source_browser_place,
+                live::live_import,
+                live::live_check_begin,
+                live::live_check,
+                live::live_sports,
+                live::live_artwork,
+                trailer::trailer_resolve,
+                update_feed_status,
+                updater::check_update_feed,
+                updater::install_native_update,
+                auto_update::get_auto_update,
+                auto_update::set_auto_update,
+                power::keep_awake,
+                power::is_on_battery,
+                cast::cast_discover,
+                cast::cast_start,
+                cast::cast_server_video,
+                cast::cast_control,
+                stream::stream_probe,
+                stream::stream_video_plan,
+                stream::stream_encoder,
+                stream::stream_register,
+                stream::stream_live,
+                stream::stream_url,
+                stream::stream_release,
+                stream::stream_touch,
+                stream::stream_download_status,
+                stream::remote_access_set,
+                stream::web_trailer_grant,
+                stream::music_private_cover_grant,
+                stream::music_revoke_private_cover_grants,
+                stream::server_info,
+                stream::desktop::desktop_action_complete,
+                stream::desktop::library_collections_changed,
+                stream::desktop::configure_library_host,
+                stream::desktop::library_request,
+                stream::desktop::disconnect_local_player,
+                stream::remote_sessions,
+                stream::remote_session_revoke,
+                tailscale::tailscale_status,
+                tailscale::tailscale_serve,
+                audio::audio_devices,
+                audio::default_audio_device,
+                nas::share_info,
+                nas::connect_share,
+                nowplaying::media_session_update,
+                nowplaying::media_session_clear,
+                scanner::scan_media_folders,
+                server_tools::clean_optimized,
+                server_tools::server_usage,
+                server_tools::companions,
+                server_tools::local_metadata,
+                server_tools::notify_hook,
+                stream::optimize_video,
+                scanner::check_paths,
+                disk::download_free_bytes,
+                scanner::check_path_status,
+                scanner::completed_file_stats,
+                scanner::folder_ids,
+                scanner::scan_file_identities,
+                scanner::migrate_recovery_checkpoints,
+                scanner::rematch_series,
+                music::music_scan,
+                music::music_art_dir,
+                music::music_lyrics_fetch,
+                music::music_cover_download,
+                music::music_cover_store,
+                music::music_mark_private_covers,
+                music::music_trim_art,
+                vlc::detect_vlc,
+                vlc::install_vlc,
+                vlc::launch_vlc,
+                vlc::launch_server_vlc,
+                vlc::stop_vlc,
+                vlc::pause_vlc,
+                vlc::control_vlc,
+                subtitle_fonts::subtitle_fonts,
+                subtitle_fonts::import_subtitle_font,
+                subtitle_fonts::preview_subtitle_font,
+                subtitle_fonts::remove_subtitle_font,
+                subtitles::subtitle_hash,
+                subtitles::opensubtitles_verify,
+                subtitles::opensubtitles_search,
+                subtitles::opensubtitles_download,
+                subtitles::list_local_subtitles,
+                subtitles::sidecar_subtitle_languages,
+                subsync::sync_subtitle,
+                subsync::undo_subtitle_sync,
+                subsync::subtitle_sync_backup_exists,
+                subtitles::subtitle_download_hashes,
+                subtitles::delete_subtitle_file,
+                files::organize_loose_files,
+                files::trash_media,
+                files::trash_music,
+                files::restore_trash,
+                files::reconcile_trash,
+                files::purge_trash,
+                files::reveal_in_file_manager,
+                imdb::imdb_lookup,
+                ratings::public_scores,
+                player::player_status,
+                player::player_open,
+                player::player_command,
+                player::player_set,
+                player::player_reload_subtitle,
+                player::player_close,
+                player::player_layout,
+                music_catalog::music_catalog,
+                music_catalog::music_artist_photo,
+                playlists::music_playlist,
+                playlists::music_spotify_songs,
+                soulseek::slsk_status,
+                soulseek::slsk_connect,
+                soulseek::slsk_set_sharing,
+                soulseek::slsk_disconnect,
+                soulseek::slsk_download_album,
+                soulseek::slsk_jobs,
+                soulseek::slsk_cancel,
+                soulseek::slsk_dismiss,
+                soulseek::slsk_download_folder,
+                soulseek::slsk_download_song,
+                soulseek::slsk_download_album_songs,
+                soulseek::slsk_activity,
+                soulseek::slsk_search,
+                soulseek::slsk_search_stop,
+                player::multiview::player_multiview_open,
+                player::multiview::player_multiview_layout,
+                player::multiview::player_multiview_audio,
+                media::media_probe,
+                media::extract_frames,
+                media::remote_preview,
+                server_client::connect_server,
+                server_client::native::server_video_event,
+                nearby::nearby_servers,
+                stream::link_device,
+                stream::revoke_device_links,
+                media::detect_intros,
+                watcher::watch_folders,
+                files::apply_moves,
+                files::confirm_file_moves,
+                torrent::torrent_configure,
+                torrent::torrent_start,
+                torrent::torrent_inspect,
+                torrent::torrent_inspect_files,
+                torrent::torrent_add,
+                torrent::torrent_list,
+                torrent::torrent_action,
+                torrent::torrent_set_only_files,
+                torrent::torrent_stream_url,
+                torrent::torrent_prime,
+                torrent::torrent_take_pending_links,
+                torrent::torrent_check_os_handler,
+                torrent::torrent_register_os_handler,
+                #[cfg(windows)]
+                games::games_source_get,
+                #[cfg(windows)]
+                games::games_cache_image,
+                #[cfg(windows)]
+                games::games_inspect_installer,
+                #[cfg(windows)]
+                games::games_pin_installer,
+                #[cfg(windows)]
+                games::games_previous_job,
+                #[cfg(windows)]
+                games::games_forget_job,
+                #[cfg(windows)]
+                games::games_install,
+                #[cfg(windows)]
+                games::games_uninstall,
+                #[cfg(windows)]
+                games::games_cancel,
+                #[cfg(windows)]
+                games::games_verify,
+                #[cfg(windows)]
+                games::games_launch,
+                #[cfg(windows)]
+                games::games_is_running,
+                #[cfg(windows)]
+                games::games_running_since,
+                #[cfg(windows)]
+                games::games_find_executables,
+                #[cfg(windows)]
+                games::games_disk_free,
+                #[cfg(windows)]
+                games::games_folder_size,
+                #[cfg(windows)]
+                games::games_delete_folder,
+                #[cfg(windows)]
+                games::games_known_folders,
+                #[cfg(windows)]
+                games::games_total_memory_gb,
             ];
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 if invoke.message.webview_ref().label() == server_client::LABEL {
-                    invoke.resolver.reject("Desktop commands are restricted to the local library.");
+                    invoke
+                        .resolver
+                        .reject("Desktop commands are restricted to the local library.");
                     return true;
                 }
-                if updater::stopping() && !matches!(invoke.message.command(), "desktop_action_complete" | "set_auto_update" | "stream_release" | "player_close" | "stop_vlc") {
-                    invoke.resolver.reject("An update is finishing. Please try again shortly.");
+                if updater::stopping()
+                    && !matches!(
+                        invoke.message.command(),
+                        "desktop_action_complete"
+                            | "set_auto_update"
+                            | "stream_release"
+                            | "player_close"
+                            | "stop_vlc"
+                    )
+                {
+                    invoke
+                        .resolver
+                        .reject("An update is finishing. Please try again shortly.");
                     return true;
                 }
                 dispatch(invoke)
@@ -471,7 +508,9 @@ pub fn run() {
                 ..
             } = &event
             {
-                if label == "main" { save_window(app); }
+                if label == "main" {
+                    save_window(app);
+                }
                 match background::close_action_now(app, label) {
                     background::CloseAction::Quit => {
                         source_browser::close_with_library(app);

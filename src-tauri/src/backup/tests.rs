@@ -50,15 +50,28 @@ async fn scheduled_backups_must_record_publication_and_finish_rotation() {
     let folder = tempfile::tempdir().unwrap();
     fixture(data.path()).await.close().await.unwrap();
     let db = data.path().join(DB);
-    let file = |i| folder.path().join(format!("TruongFlix Auto {i}.truongflix-backup"));
+    let file = |i| {
+        folder
+            .path()
+            .join(format!("TruongFlix Auto {i}.truongflix-backup"))
+    };
     let manifest = data.path().join("scheduled-backups.json");
-    let scheduled = Extras { scheduled: true, ..no_extras() };
+    let scheduled = Extras {
+        scheduled: true,
+        ..no_extras()
+    };
     fs::write(&manifest, "[").unwrap();
     for i in 0..3 {
         assert!(snapshot(&db, &file(i), &scheduled).await.is_err());
     }
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
-    snapshot(&db, &data.path().join("manual.truongflix-backup"), &no_extras()).await.unwrap();
+    snapshot(
+        &db,
+        &data.path().join("manual.truongflix-backup"),
+        &no_extras(),
+    )
+    .await
+    .unwrap();
     fs::remove_file(manifest).unwrap();
     for i in 0..7 {
         snapshot(&db, &file(i), &scheduled).await.unwrap();
@@ -67,7 +80,11 @@ async fn scheduled_backups_must_record_publication_and_finish_rotation() {
     {
         use std::os::windows::fs::OpenOptionsExt;
         // Another app has the oldest copy open with read/write but no delete sharing.
-        let handle = fs::OpenOptions::new().read(true).share_mode(3).open(file(0)).unwrap();
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(file(0))
+            .unwrap();
         for i in 7..10 {
             assert!(snapshot(&db, &file(i), &scheduled).await.is_err());
         }
@@ -90,20 +107,40 @@ async fn restores_downloaded_captions_and_sync_originals_on_a_new_machine() {
     fs::write(&caption, b"synced captions").unwrap();
     fs::write(caption_original(&caption), b"original captions").unwrap();
     sqlx::query("INSERT INTO subtitles VALUES (1, ?)")
-        .bind(caption.to_string_lossy().as_ref()).execute(&mut db).await.unwrap();
+        .bind(caption.to_string_lossy().as_ref())
+        .execute(&mut db)
+        .await
+        .unwrap();
     db.close().await.unwrap();
     let backup = original.path().join("portable.truongflix-backup");
-    snapshot(&original.path().join(DB), &backup, &no_extras()).await.unwrap();
+    snapshot(&original.path().join(DB), &backup, &no_extras())
+        .await
+        .unwrap();
     fixture(restored.path()).await.close().await.unwrap();
     stage(restored.path(), &backup, Vec::new()).await.unwrap();
-    apply_restore(restored.path(), &restored.path().join(PENDING), &[], None, None).await.unwrap();
-    let mut db = connect(&restored.path().join(DB), true, false).await.unwrap();
+    apply_restore(
+        restored.path(),
+        &restored.path().join(PENDING),
+        &[],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let mut db = connect(&restored.path().join(DB), true, false)
+        .await
+        .unwrap();
     let path: String = sqlx::query_scalar("SELECT file_path FROM subtitles WHERE id = 1")
-        .fetch_one(&mut db).await.unwrap();
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
     let target = PathBuf::from(path);
     assert!(target.starts_with(restored.path().join(SUBTITLE_FOLDER)));
     assert_eq!(fs::read(&target).unwrap(), b"synced captions");
-    assert_eq!(fs::read(caption_original(&target)).unwrap(), b"original captions");
+    assert_eq!(
+        fs::read(caption_original(&target)).unwrap(),
+        b"original captions"
+    );
 }
 
 #[tokio::test]
@@ -111,14 +148,20 @@ async fn snapshot_discards_pages_freed_by_local_history() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = fixture(dir.path()).await;
     sqlx::query("INSERT INTO trash VALUES ('/trash', '[]', hex(zeroblob(4000000)))")
-        .execute(&mut db).await.unwrap();
+        .execute(&mut db)
+        .await
+        .unwrap();
     let file = dir.path().join("portable.truongflix-backup");
-    snapshot(&dir.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&dir.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
     assert!(fs::metadata(&file).unwrap().len() < 1_000_000);
 
     let mut saved = connect(&file, true, false).await.unwrap();
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM profiles")
-        .fetch_all(&mut saved).await.unwrap();
+        .fetch_all(&mut saved)
+        .await
+        .unwrap();
     assert_eq!(names, ["Saved profile"]);
 }
 
@@ -132,9 +175,14 @@ async fn restored_preferences_survive_startup_until_the_webview_acknowledges_the
     extras.local.insert("tf-music-volume".into(), "0.4".into());
     snapshot(&path, &file, &extras).await.unwrap();
     stage(dir.path(), &file, Vec::new()).await.unwrap();
-    let applied = apply_restore(dir.path(), &dir.path().join(PENDING), &[], None, None).await.unwrap();
+    let applied = apply_restore(dir.path(), &dir.path().join(PENDING), &[], None, None)
+        .await
+        .unwrap();
     let pending = read_restore_receipt(&path).await.unwrap().unwrap();
-    assert_eq!(pending.local.get("tf-music-volume").map(String::as_str), Some("0.4"));
+    assert_eq!(
+        pending.local.get("tf-music-volume").map(String::as_str),
+        Some("0.4")
+    );
     assert_eq!(pending.receipt, applied.receipt);
     acknowledge_restore(&path, "an-old-receipt").await.unwrap();
     assert!(read_restore_receipt(&path).await.unwrap().is_some());
@@ -169,7 +217,9 @@ async fn restores_a_live_snapshot_with_relinked_paths_and_preserves_recovery() {
     )
     .await
     .unwrap();
-    apply_restore(path, &path.join(PENDING), &[], None, None).await.unwrap();
+    apply_restore(path, &path.join(PENDING), &[], None, None)
+        .await
+        .unwrap();
     let mut restored = connect(&path.join(DB), true, false).await.unwrap();
     let library: (i64, String, i64) = sqlx::query_as("SELECT id, file_path, progress_seconds FROM movies JOIN profile_state ON movies.id = media_id")
         .fetch_one(&mut restored).await.unwrap();
@@ -210,8 +260,16 @@ async fn ui_connections_cannot_reach_other_files() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("app.db");
     let other = dir.path().join("other.db");
-    let mut db = SqliteConnectOptions::new().filename(&file).create_if_missing(true).connect().await.unwrap();
-    sqlx::raw_sql("CREATE TABLE t(x); INSERT INTO t VALUES (1);").execute(&mut db).await.unwrap();
+    let mut db = SqliteConnectOptions::new()
+        .filename(&file)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+        .execute(&mut db)
+        .await
+        .unwrap();
     let other_uri = other.to_string_lossy().replace('\'', "''");
     for sql in [
         format!("ATTACH DATABASE '{other_uri}' AS x"),
@@ -219,14 +277,31 @@ async fn ui_connections_cannot_reach_other_files() {
         "DETACH DATABASE main".to_string(),
         "SELECT load_extension('evil')".to_string(),
     ] {
-        assert!(sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut db).await.is_err(), "{sql}");
+        assert!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
+                .execute(&mut db)
+                .await
+                .is_err(),
+            "{sql}"
+        );
     }
     assert!(!other.exists());
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT x FROM t").fetch_one(&mut db).await.unwrap(), 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT x FROM t")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        1
+    );
     // Backups lift the guard on their own connections.
     fs::File::create(&other).unwrap();
     let mut trusted = connect(&file, false, false).await.unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ATTACH DATABASE '{other_uri}' AS x; DETACH DATABASE x;"))).execute(&mut trusted).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ATTACH DATABASE '{other_uri}' AS x; DETACH DATABASE x;"
+    )))
+    .execute(&mut trusted)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -241,7 +316,10 @@ async fn backups_leave_secrets_out_and_restores_keep_local_ones() {
     let file = path.join("saved.truongflix-backup");
     snapshot(&path.join(DB), &file, &no_extras()).await.unwrap();
     let mut saved = connect(&file, true, true).await.unwrap();
-    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM settings ORDER BY key").fetch_all(&mut saved).await.unwrap();
+    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM settings ORDER BY key")
+        .fetch_all(&mut saved)
+        .await
+        .unwrap();
     assert_eq!(keys, ["media_directories", "subtitle_language"]);
     assert!(!inspect(&mut saved).await.unwrap().secrets);
     saved.close().await.unwrap();
@@ -252,10 +330,21 @@ async fn backups_leave_secrets_out_and_restores_keep_local_ones() {
         .unwrap();
     db.close().await.unwrap();
     stage(path, &file, Vec::new()).await.unwrap();
-    apply_restore(path, &path.join(PENDING), &[], None, None).await.unwrap();
+    apply_restore(path, &path.join(PENDING), &[], None, None)
+        .await
+        .unwrap();
     let mut restored = connect(&path.join(DB), true, false).await.unwrap();
-    let settings: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings ORDER BY key").fetch_all(&mut restored).await.unwrap();
-    let get = |k: &str| settings.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+    let settings: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM settings ORDER BY key")
+            .fetch_all(&mut restored)
+            .await
+            .unwrap();
+    let get = |k: &str| {
+        settings
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.as_str())
+    };
     assert_eq!(get("tmdb_api_key"), Some("new-key"));
     assert_eq!(get("remote_code"), Some("123456"));
     assert_eq!(get("subtitle_language"), Some("fr"));
@@ -278,13 +367,25 @@ async fn old_backups_do_not_override_keychain_secrets() {
     old.close().await.unwrap();
 
     stage(path, &file, Vec::new()).await.unwrap();
-    apply_restore(path, &path.join(PENDING), &["tmdb_api_key".to_string()], None, None).await.unwrap();
+    apply_restore(
+        path,
+        &path.join(PENDING),
+        &["tmdb_api_key".to_string()],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let mut restored = connect(&path.join(DB), true, false).await.unwrap();
-    let keys: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE '%api_key' ORDER BY key")
-        .fetch_all(&mut restored)
-        .await
-        .unwrap();
-    assert_eq!(keys, [("omdb_api_key".to_string(), "omdb-from-backup".to_string())]);
+    let keys: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE '%api_key' ORDER BY key")
+            .fetch_all(&mut restored)
+            .await
+            .unwrap();
+    assert_eq!(
+        keys,
+        [("omdb_api_key".to_string(), "omdb-from-backup".to_string())]
+    );
 }
 
 #[tokio::test]
@@ -308,7 +409,9 @@ async fn rejects_missing_columns_before_touching_the_library() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = fixture(dir.path()).await;
     let backup = dir.path().join(PENDING);
-    snapshot(&dir.path().join(DB), &backup, &no_extras()).await.unwrap();
+    snapshot(&dir.path().join(DB), &backup, &no_extras())
+        .await
+        .unwrap();
     let mut damaged = connect(&backup, false, false).await.unwrap();
     sqlx::raw_sql("DROP TABLE movies; CREATE TABLE movies(id INTEGER PRIMARY KEY)")
         .execute(&mut damaged)
@@ -334,13 +437,26 @@ async fn restores_a_backup_made_before_a_column_was_added() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = fixture(dir.path()).await;
     let backup = dir.path().join(PENDING);
-    snapshot(&dir.path().join(DB), &backup, &no_extras()).await.unwrap();
+    snapshot(&dir.path().join(DB), &backup, &no_extras())
+        .await
+        .unwrap();
     // This computer has since gained a column the backup doesn't have.
-    sqlx::raw_sql("ALTER TABLE movies ADD COLUMN stinger TEXT").execute(&mut db).await.unwrap();
+    sqlx::raw_sql("ALTER TABLE movies ADD COLUMN stinger TEXT")
+        .execute(&mut db)
+        .await
+        .unwrap();
     db.close().await.unwrap();
-    apply_restore(dir.path(), &backup, &[], None, None).await.unwrap();
+    apply_restore(dir.path(), &backup, &[], None, None)
+        .await
+        .unwrap();
     let mut db = connect(&dir.path().join(DB), false, false).await.unwrap();
-    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT id FROM movies").fetch_one(&mut db).await.unwrap(), 42);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT id FROM movies")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        42
+    );
 }
 
 #[test]
@@ -373,14 +489,31 @@ fn relinks_windows_roots_without_matching_sibling_directories() {
 
 async fn two_video_roots(dir: &Path, second: &str, name: &str, movie: &str) -> SqliteConnection {
     let mut db = fixture(dir).await;
-    sqlx::raw_sql("
+    sqlx::raw_sql(
+        "
         CREATE TABLE video_libraries(root TEXT PRIMARY KEY, name TEXT NOT NULL);
         INSERT INTO video_libraries VALUES ('/old/Movies', 'Family');
-    ").execute(&mut db).await.unwrap();
-    sqlx::query("INSERT INTO video_libraries VALUES (?, ?)").bind(second).bind(name).execute(&mut db).await.unwrap();
+    ",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO video_libraries VALUES (?, ?)")
+        .bind(second)
+        .bind(name)
+        .execute(&mut db)
+        .await
+        .unwrap();
     sqlx::query("UPDATE settings SET value = ? WHERE key = 'media_directories'")
-        .bind(serde_json::json!(["/old/Movies", second]).to_string()).execute(&mut db).await.unwrap();
-    sqlx::query("INSERT INTO movies VALUES (43, ?)").bind(movie).execute(&mut db).await.unwrap();
+        .bind(serde_json::json!(["/old/Movies", second]).to_string())
+        .execute(&mut db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO movies VALUES (43, ?)")
+        .bind(movie)
+        .execute(&mut db)
+        .await
+        .unwrap();
     db
 }
 
@@ -392,47 +525,86 @@ async fn relinking_combines_same_named_libraries_even_when_one_root_stays_put() 
         let target = path.join("Combined");
         fs::create_dir(&target).unwrap();
         let destination = target.to_string_lossy().into_owned();
-        let second = if keep_second { destination.as_str() } else { "/old/More" };
+        let second = if keep_second {
+            destination.as_str()
+        } else {
+            "/old/More"
+        };
         let other = if keep_second {
             target.join("Other.mkv").to_string_lossy().into_owned()
         } else {
             "/old/More/Other.mkv".into()
         };
-        two_video_roots(path, second, "Family", &other).await.close().await.unwrap();
+        two_video_roots(path, second, "Family", &other)
+            .await
+            .close()
+            .await
+            .unwrap();
         let backup = path.join("Saved.truongflix-backup");
-        snapshot(&path.join(DB), &backup, &no_extras()).await.unwrap();
-        let mut mappings = vec![FolderMapping { from: "/old/Movies".into(), to: destination.clone() }];
+        snapshot(&path.join(DB), &backup, &no_extras())
+            .await
+            .unwrap();
+        let mut mappings = vec![FolderMapping {
+            from: "/old/Movies".into(),
+            to: destination.clone(),
+        }];
         if !keep_second {
-            mappings.push(FolderMapping { from: second.into(), to: destination.clone() });
+            mappings.push(FolderMapping {
+                from: second.into(),
+                to: destination.clone(),
+            });
         }
         stage(path, &backup, mappings).await.unwrap();
-        apply_restore(path, &path.join(PENDING), &[], None, None).await.unwrap();
+        apply_restore(path, &path.join(PENDING), &[], None, None)
+            .await
+            .unwrap();
         let mut restored = connect(&path.join(DB), true, false).await.unwrap();
         let names: Vec<(String, String)> = sqlx::query_as("SELECT root,name FROM video_libraries")
-            .fetch_all(&mut restored).await.unwrap();
+            .fetch_all(&mut restored)
+            .await
+            .unwrap();
         assert_eq!(names, [(destination.clone(), "Family".to_owned())]);
-        assert_eq!(settings_of(&mut restored).await["media_directories"], serde_json::json!([destination]).to_string());
+        assert_eq!(
+            settings_of(&mut restored).await["media_directories"],
+            serde_json::json!([destination]).to_string()
+        );
         let files: Vec<String> = sqlx::query_scalar("SELECT file_path FROM movies ORDER BY id")
-            .fetch_all(&mut restored).await.unwrap();
-        assert_eq!(files, [
-            target.join("Favorites").join("Film.mkv").to_string_lossy().into_owned(),
-            target.join("Other.mkv").to_string_lossy().into_owned(),
-        ]);
+            .fetch_all(&mut restored)
+            .await
+            .unwrap();
+        assert_eq!(
+            files,
+            [
+                target
+                    .join("Favorites")
+                    .join("Film.mkv")
+                    .to_string_lossy()
+                    .into_owned(),
+                target.join("Other.mkv").to_string_lossy().into_owned(),
+            ]
+        );
     }
 }
 
 #[tokio::test]
 async fn relinking_rolls_back_conflicting_library_names_or_media_paths() {
-    for (name, movie) in [("Classics", "/old/More/Other.mkv"), ("Family", "/old/More/Favorites/Film.mkv")] {
+    for (name, movie) in [
+        ("Classics", "/old/More/Other.mkv"),
+        ("Family", "/old/More/Favorites/Film.mkv"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut db = two_video_roots(dir.path(), "/old/More", name, movie).await;
         let movies = dump(&mut db, "movies").await;
         let names = dump(&mut db, "video_libraries").await;
         let mappings = ["/old/Movies", "/old/More"].map(|from| FolderMapping {
-            from: from.into(), to: dir.path().to_string_lossy().into_owned(),
+            from: from.into(),
+            to: dir.path().to_string_lossy().into_owned(),
         });
         let error = remap_folders(&mut db, &mappings).await.unwrap_err();
-        assert!(error.to_string().contains("UNIQUE constraint failed"), "{error}");
+        assert!(
+            error.to_string().contains("UNIQUE constraint failed"),
+            "{error}"
+        );
         assert_eq!(dump(&mut db, "movies").await, movies);
         assert_eq!(dump(&mut db, "video_libraries").await, names);
     }
@@ -443,19 +615,41 @@ async fn relinks_paths_in_durable_music_playlist_imports() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = fixture(dir.path()).await;
     sqlx::query("CREATE TABLE music_playlist_imports (id TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        .execute(&mut db).await.unwrap();
+        .execute(&mut db)
+        .await
+        .unwrap();
     let import = serde_json::json!({"songs": [
         {"path": "/old/music/Album/01.flac", "trackId": null, "state": "done"},
         {"path": "/old/music-archive/02.flac", "trackId": 42},
         {"path": null},
     ]});
     sqlx::query("INSERT INTO music_playlist_imports VALUES ('import-a', ?)")
-        .bind(import.to_string()).execute(&mut db).await.unwrap();
-    remap_folders(&mut db, &[FolderMapping { from: "/old/music".into(), to: dir.path().to_string_lossy().into_owned() }]).await.unwrap();
-    let value: String = sqlx::query_scalar("SELECT value FROM music_playlist_imports WHERE id = 'import-a'")
-        .fetch_one(&mut db).await.unwrap();
+        .bind(import.to_string())
+        .execute(&mut db)
+        .await
+        .unwrap();
+    remap_folders(
+        &mut db,
+        &[FolderMapping {
+            from: "/old/music".into(),
+            to: dir.path().to_string_lossy().into_owned(),
+        }],
+    )
+    .await
+    .unwrap();
+    let value: String =
+        sqlx::query_scalar("SELECT value FROM music_playlist_imports WHERE id = 'import-a'")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
     let mut expected = import;
-    expected["songs"][0]["path"] = Value::String(dir.path().join("Album").join("01.flac").to_string_lossy().into_owned());
+    expected["songs"][0]["path"] = Value::String(
+        dir.path()
+            .join("Album")
+            .join("01.flac")
+            .to_string_lossy()
+            .into_owned(),
+    );
     assert_eq!(serde_json::from_str::<Value>(&value).unwrap(), expected);
 }
 
@@ -525,11 +719,24 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
     ").execute(&mut db).await.unwrap();
     // The rest of the manifest's tables, whatever they hold (the ones that stay on this computer
     // too, so the test sees they do).
-    for table in portable_tables().into_iter().chain(manifest().tables.local.iter().map(String::as_str)) {
+    for table in portable_tables()
+        .into_iter()
+        .chain(manifest().tables.local.iter().map(String::as_str))
+    {
         if !has_table(&mut db, "main", table).await.unwrap() {
-            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table}(id INTEGER PRIMARY KEY, note TEXT)"))).execute(&mut db).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table}(id INTEGER PRIMARY KEY, note TEXT)"
+            )))
+            .execute(&mut db)
+            .await
+            .unwrap();
             if let Some(tag) = tag {
-                sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} VALUES (1, '{table}-{tag}')"))).execute(&mut db).await.unwrap();
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "INSERT INTO {table} VALUES (1, '{table}-{tag}')"
+                )))
+                .execute(&mut db)
+                .await
+                .unwrap();
             }
         }
     }
@@ -537,7 +744,12 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
     for (kind, key) in every_setting() {
         // Secrets are in the keychain, not the database.
         if kind != "secret" {
-            sqlx::query("INSERT INTO settings VALUES (?, ?)").bind(key).bind(value(kind, key, tag)).execute(&mut db).await.unwrap();
+            sqlx::query("INSERT INTO settings VALUES (?, ?)")
+                .bind(key)
+                .bind(value(kind, key, tag))
+                .execute(&mut db)
+                .await
+                .unwrap();
         }
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("
@@ -560,27 +772,47 @@ async fn full_fixture(dir: &Path, tag: Option<&str>) -> SqliteConnection {
 }
 
 fn keychain(tag: &str) -> BTreeMap<String, String> {
-    every_setting().into_iter().filter(|(kind, _)| *kind == "secret").map(|(kind, key)| (key.to_string(), value(kind, key, tag))).collect()
+    every_setting()
+        .into_iter()
+        .filter(|(kind, _)| *kind == "secret")
+        .map(|(kind, key)| (key.to_string(), value(kind, key, tag)))
+        .collect()
 }
 
 async fn settings_of(db: &mut SqliteConnection) -> BTreeMap<String, String> {
     sqlx::query_as::<_, (String, String)>("SELECT key, value FROM settings WHERE key != ?")
-        .bind(RESTORE_RECEIPT).fetch_all(db).await.unwrap().into_iter().collect()
+        .bind(RESTORE_RECEIPT)
+        .fetch_all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
 }
 
 /// A table's rows, in a form that compares.
 async fn dump(db: &mut SqliteConnection, table: &str) -> String {
     let cols = columns(db, table).await.unwrap();
-    let row = cols.iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join(" || ',' || ");
-    sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!("SELECT group_concat(r, ' | ') FROM (SELECT {row} AS r FROM {table} ORDER BY rowid)")))
-        .fetch_one(db)
-        .await
-        .unwrap()
-        .unwrap_or_default()
+    let row = cols
+        .iter()
+        .map(|c| format!("quote(\"{c}\")"))
+        .collect::<Vec<_>>()
+        .join(" || ',' || ");
+    sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+        "SELECT group_concat(r, ' | ') FROM (SELECT {row} AS r FROM {table} ORDER BY rowid)"
+    )))
+    .fetch_one(db)
+    .await
+    .unwrap()
+    .unwrap_or_default()
 }
 
 fn local_storage(tag: &str) -> BTreeMap<String, String> {
-    let mut out: BTreeMap<String, String> = manifest().local_storage.carry.iter().map(|key| (key.clone(), format!("{key}-{tag}"))).collect();
+    let mut out: BTreeMap<String, String> = manifest()
+        .local_storage
+        .carry
+        .iter()
+        .map(|key| (key.clone(), format!("{key}-{tag}")))
+        .collect();
     out.insert("tf-pin-lockouts".into(), "{}".into()); // stays on its computer
     out
 }
@@ -603,9 +835,21 @@ impl Computer {
         self.dir.path()
     }
 
-    async fn restore(&self, file: &Path, mappings: Vec<FolderMapping>, keychain: &[String]) -> Result<Restored, String> {
+    async fn restore(
+        &self,
+        file: &Path,
+        mappings: Vec<FolderMapping>,
+        keychain: &[String],
+    ) -> Result<Restored, String> {
         stage(self.path(), file, mappings).await?;
-        apply_restore(self.path(), &self.path().join(PENDING), keychain, Some(&self.art), None).await
+        apply_restore(
+            self.path(),
+            &self.path().join(PENDING),
+            keychain,
+            Some(&self.art),
+            None,
+        )
+        .await
     }
 
     async fn db(&self) -> SqliteConnection {
@@ -622,11 +866,20 @@ fn manifest_secrets_are_the_keychain_settings_and_no_key_has_two_kinds() {
     assert_eq!(secret, keys);
     let mut seen = HashSet::new();
     for (_, key) in every_setting() {
-        assert!(seen.insert(key), "{key} is listed twice in the backup manifest");
+        assert!(
+            seen.insert(key),
+            "{key} is listed twice in the backup manifest"
+        );
     }
     let mut tables = HashSet::new();
-    for table in portable_tables().into_iter().chain(manifest().tables.local.iter().map(String::as_str)) {
-        assert!(tables.insert(table), "{table} is listed twice in the backup manifest");
+    for table in portable_tables()
+        .into_iter()
+        .chain(manifest().tables.local.iter().map(String::as_str))
+    {
+        assert!(
+            tables.insert(table),
+            "{table} is listed twice in the backup manifest"
+        );
     }
 }
 
@@ -642,8 +895,15 @@ async fn a_whole_setup_moves_to_a_new_computer_with_passwords_and_keys() {
     }
     db.close().await.unwrap();
     let file = old.path().join("Setup.truongflix-backup");
-    let extras = Extras { secrets: Some(keychain("a")), local: local_storage("a"), art_dir: Some(old.art.clone()), ..Default::default() };
-    snapshot(&old.path().join(DB), &file, &extras).await.unwrap();
+    let extras = Extras {
+        secrets: Some(keychain("a")),
+        local: local_storage("a"),
+        art_dir: Some(old.art.clone()),
+        ..Default::default()
+    };
+    snapshot(&old.path().join(DB), &file, &extras)
+        .await
+        .unwrap();
 
     // A computer TruongFlix was just installed on: nothing set up, an empty keychain.
     let (new, db) = Computer::new(None).await;
@@ -653,26 +913,53 @@ async fn a_whole_setup_moves_to_a_new_computer_with_passwords_and_keys() {
 
     let after = settings_of(&mut db).await;
     for (kind, key) in every_setting() {
-        let expected = if kind == "secret" { keychain("a")[key].clone() } else { before[key].clone() };
-        assert_eq!(after.get(key), Some(&expected), "setting {key} ({kind}) didn't come back");
+        let expected = if kind == "secret" {
+            keychain("a")[key].clone()
+        } else {
+            before[key].clone()
+        };
+        assert_eq!(
+            after.get(key),
+            Some(&expected),
+            "setting {key} ({kind}) didn't come back"
+        );
     }
-    assert_eq!(after.len(), every_setting().len(), "only the setup's own settings: {after:?}");
+    assert_eq!(
+        after.len(),
+        every_setting().len(),
+        "only the setup's own settings: {after:?}"
+    );
     for table in portable_tables() {
         if table == "settings" || table == "music_tracks" {
             continue;
         }
-        assert_eq!(dump(&mut db, table).await, tables[table], "table {table} didn't come back");
+        assert_eq!(
+            dump(&mut db, table).await,
+            tables[table],
+            "table {table} didn't come back"
+        );
     }
     for table in &manifest().tables.local {
         if table == "local_recovery_generation" {
-            assert!(!dump(&mut db, table).await.is_empty(), "restore creates a new local generation");
+            assert!(
+                !dump(&mut db, table).await.is_empty(),
+                "restore creates a new local generation"
+            );
             continue;
         }
-        assert_eq!(dump(&mut db, table).await, "", "{table} stays on the old computer");
+        assert_eq!(
+            dump(&mut db, table).await,
+            "",
+            "{table} stays on the old computer"
+        );
     }
     // Playlist covers came along; songs whose cover didn't are read again at the next scan.
     assert_eq!(fs::read(new.art.join(ART)).unwrap(), b"playlist cover");
-    let song: (Option<String>, i64) = sqlx::query_as("SELECT art, file_mtime FROM music_tracks WHERE id = 9").fetch_one(&mut db).await.unwrap();
+    let song: (Option<String>, i64) =
+        sqlx::query_as("SELECT art, file_mtime FROM music_tracks WHERE id = 9")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
     assert_eq!(song, (None, 0));
     // Window-storage preferences come back to the UI; local-only ones don't travel.
     let mut carried = local_storage("a");
@@ -698,28 +985,51 @@ async fn local_recovery_history_is_bound_to_the_profile_namespace_and_its_undo()
     let (other, db) = Computer::new(Some("a")).await;
     db.close().await.unwrap();
     let file = other.path().join("Other.truongflix-backup");
-    snapshot(&other.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&other.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
 
     let (local, mut db) = Computer::new(Some("b")).await;
     sqlx::query("INSERT INTO local_recovery_generation VALUES (1, 'local-before-import')")
-        .execute(&mut db).await.unwrap();
+        .execute(&mut db)
+        .await
+        .unwrap();
     db.close().await.unwrap();
     local.restore(&file, Vec::new(), &[]).await.unwrap();
     let mut db = local.db().await;
-    let mut generation = sqlx::query_scalar::<_, String>("SELECT generation FROM local_recovery_generation")
-        .fetch_one(&mut db).await.unwrap();
-    let tag: String = sqlx::query_scalar("SELECT json_extract(snapshot, '$.recoveryGeneration') FROM trash")
-        .fetch_one(&mut db).await.unwrap();
+    let mut generation =
+        sqlx::query_scalar::<_, String>("SELECT generation FROM local_recovery_generation")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+    let tag: String =
+        sqlx::query_scalar("SELECT json_extract(snapshot, '$.recoveryGeneration') FROM trash")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
     assert_eq!(tag, "local-before-import");
     assert_ne!(generation, tag);
     db.close().await.unwrap();
 
-    stage_with_context(local.path(), &local.path().join(RECOVERY), vec![], RestoreContext {
-        recovery: true, preferences: BTreeMap::new(),
-    }).await.unwrap();
-    apply_restore(local.path(), &local.path().join(PENDING), &[], None, None).await.unwrap();
+    stage_with_context(
+        local.path(),
+        &local.path().join(RECOVERY),
+        vec![],
+        RestoreContext {
+            recovery: true,
+            preferences: BTreeMap::new(),
+        },
+    )
+    .await
+    .unwrap();
+    apply_restore(local.path(), &local.path().join(PENDING), &[], None, None)
+        .await
+        .unwrap();
     let mut db = local.db().await;
-    generation = sqlx::query_scalar("SELECT generation FROM local_recovery_generation").fetch_one(&mut db).await.unwrap();
+    generation = sqlx::query_scalar("SELECT generation FROM local_recovery_generation")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
     assert_eq!(generation, tag);
 }
 
@@ -728,14 +1038,26 @@ async fn without_passwords_and_keys_a_restore_keeps_this_computers_account() {
     let (old, db) = Computer::new(Some("a")).await;
     db.close().await.unwrap();
     let file = old.path().join("Setup.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &Extras { local: local_storage("a"), ..Default::default() }).await.unwrap();
+    snapshot(
+        &old.path().join(DB),
+        &file,
+        &Extras {
+            local: local_storage("a"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let mut saved = connect(&file, true, true).await.unwrap();
     let info = inspect(&mut saved).await.unwrap();
     assert!(!info.secrets);
     assert_eq!(info.version, VERSION);
     let saved_keys = settings_of(&mut saved).await;
     for key in crate::secrets::KEYS {
-        assert!(!saved_keys.contains_key(*key), "{key} is in a backup made without passwords and keys");
+        assert!(
+            !saved_keys.contains_key(*key),
+            "{key} is in a backup made without passwords and keys"
+        );
     }
     saved.close().await.unwrap();
 
@@ -748,7 +1070,14 @@ async fn without_passwords_and_keys_a_restore_keeps_this_computers_account() {
     fs::create_dir(&relinked).unwrap();
     let keychain: Vec<String> = crate::secrets::KEYS.iter().map(|k| k.to_string()).collect();
     let restored = other
-        .restore(&file, vec![FolderMapping { from: "/a/media_directories".into(), to: relinked.to_string_lossy().into_owned() }], &keychain)
+        .restore(
+            &file,
+            vec![FolderMapping {
+                from: "/a/media_directories".into(),
+                to: relinked.to_string_lossy().into_owned(),
+            }],
+            &keychain,
+        )
         .await
         .unwrap();
     let mut db = other.db().await;
@@ -756,25 +1085,65 @@ async fn without_passwords_and_keys_a_restore_keeps_this_computers_account() {
     let theirs = settings_of(&mut connect(&file, true, true).await.unwrap()).await;
     for (kind, key) in every_setting() {
         match kind {
-            "secret" => assert_eq!(after.get(key), None, "{key} stays in this computer's keychain"),
-            "account" => assert_eq!(after.get(key), mine.get(key), "{key} belongs with this computer's account"),
+            "secret" => assert_eq!(
+                after.get(key),
+                None,
+                "{key} stays in this computer's keychain"
+            ),
+            "account" => assert_eq!(
+                after.get(key),
+                mine.get(key),
+                "{key} belongs with this computer's account"
+            ),
             "folders" if key == "media_directories" => {
                 let folders: Vec<String> = serde_json::from_str(&after[key]).unwrap();
-                assert_eq!(folders, [relinked.to_string_lossy().into_owned(), "/a/media_directories-2".to_string()]);
+                assert_eq!(
+                    folders,
+                    [
+                        relinked.to_string_lossy().into_owned(),
+                        "/a/media_directories-2".to_string()
+                    ]
+                );
             }
-            _ => assert_eq!(after.get(key), theirs.get(key), "setting {key} ({kind}) didn't come back"),
+            _ => assert_eq!(
+                after.get(key),
+                theirs.get(key),
+                "setting {key} ({kind}) didn't come back"
+            ),
         }
     }
-    let film: String = sqlx::query_scalar("SELECT file_path FROM movies").fetch_one(&mut db).await.unwrap();
-    assert_eq!(film, relinked.join("Film").join("Film.mkv").to_string_lossy());
+    let film: String = sqlx::query_scalar("SELECT file_path FROM movies")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(
+        film,
+        relinked.join("Film").join("Film.mkv").to_string_lossy()
+    );
     let library: (String, String) = sqlx::query_as("SELECT root, name FROM video_libraries")
-        .fetch_one(&mut db).await.unwrap();
-    assert_eq!(library, (relinked.to_string_lossy().into_owned(), "Family a".into()));
-    let mut recovery = connect(&other.path().join(RECOVERY), true, true).await.unwrap();
-    assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM video_libraries")
-        .fetch_one(&mut recovery).await.unwrap(), "Family b");
-    assert!(!restored.missing.contains(&relinked.to_string_lossy().into_owned()));
-    assert!(restored.missing.contains(&"/a/media_directories-2".to_string()));
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(
+        library,
+        (relinked.to_string_lossy().into_owned(), "Family a".into())
+    );
+    let mut recovery = connect(&other.path().join(RECOVERY), true, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT name FROM video_libraries")
+            .fetch_one(&mut recovery)
+            .await
+            .unwrap(),
+        "Family b"
+    );
+    assert!(!restored
+        .missing
+        .contains(&relinked.to_string_lossy().into_owned()));
+    assert!(restored
+        .missing
+        .contains(&"/a/media_directories-2".to_string()));
 }
 
 #[tokio::test]
@@ -782,7 +1151,9 @@ async fn recovery_restores_the_previous_credentials_and_webview_preferences() {
     let original = tempfile::tempdir().unwrap();
     let mut db = fixture(original.path()).await;
     sqlx::query("INSERT INTO settings VALUES ('soulseek_username', 'local-account')")
-        .execute(&mut db).await.unwrap();
+        .execute(&mut db)
+        .await
+        .unwrap();
     db.close().await.unwrap();
 
     let other = tempfile::tempdir().unwrap();
@@ -791,19 +1162,34 @@ async fn recovery_restores_the_previous_credentials_and_webview_preferences() {
         .execute(&mut db).await.unwrap();
     db.close().await.unwrap();
     let import = other.path().join("Imported.truongflix-backup");
-    snapshot(&other.path().join(DB), &import, &Extras {
-        secrets: Some(BTreeMap::new()),
-        local: BTreeMap::from([("tf-music-volume".into(), "20".into())]),
-        ..Default::default()
-    }).await.unwrap();
+    snapshot(
+        &other.path().join(DB),
+        &import,
+        &Extras {
+            secrets: Some(BTreeMap::new()),
+            local: BTreeMap::from([("tf-music-volume".into(), "20".into())]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
 
     let prefs = BTreeMap::from([("tf-mini-corner".into(), "left".into())]);
-    stage_with_context(original.path(), &import, vec![], RestoreContext {
-        recovery: false,
-        preferences: prefs.clone(),
-    }).await.unwrap();
+    stage_with_context(
+        original.path(),
+        &import,
+        vec![],
+        RestoreContext {
+            recovery: false,
+            preferences: prefs.clone(),
+        },
+    )
+    .await
+    .unwrap();
     let pending = original.path().join(PENDING);
-    apply_restore(original.path(), &pending, &[], None, None).await.unwrap();
+    apply_restore(original.path(), &pending, &[], None, None)
+        .await
+        .unwrap();
     let recovery = original.path().join(RECOVERY);
     #[cfg(windows)]
     {
@@ -814,22 +1200,48 @@ async fn recovery_restores_the_previous_credentials_and_webview_preferences() {
         ]);
         let protected = recovery_credentials::seal(&credentials).unwrap();
         sqlx::query("UPDATE backup_meta SET value = ? WHERE key = 'recovery_credentials'")
-            .bind(protected).execute(&mut db).await.unwrap();
+            .bind(protected)
+            .execute(&mut db)
+            .await
+            .unwrap();
         db.close().await.unwrap();
     }
-    stage_with_context(original.path(), &recovery, vec![], RestoreContext { recovery: true, preferences: BTreeMap::new() }).await.unwrap();
-    let restored = apply_restore(original.path(), &pending, &[], None, None).await.unwrap();
+    stage_with_context(
+        original.path(),
+        &recovery,
+        vec![],
+        RestoreContext {
+            recovery: true,
+            preferences: BTreeMap::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let restored = apply_restore(original.path(), &pending, &[], None, None)
+        .await
+        .unwrap();
     assert!(restored.clear_local);
     assert_eq!(restored.local, prefs);
-    let mut db = connect(&original.path().join(DB), true, false).await.unwrap();
+    let mut db = connect(&original.path().join(DB), true, false)
+        .await
+        .unwrap();
     let credentials = settings_of(&mut db).await;
-    assert_eq!(credentials.get("soulseek_username").map(String::as_str), Some("local-account"));
+    assert_eq!(
+        credentials.get("soulseek_username").map(String::as_str),
+        Some("local-account")
+    );
     #[cfg(not(windows))]
     assert!(!credentials.contains_key("soulseek_password"));
     #[cfg(windows)]
     {
-        assert_eq!(credentials.get("soulseek_password").map(String::as_str), Some(""));
-        assert_eq!(credentials.get("omdb_api_key").map(String::as_str), Some("previous-vault-value"));
+        assert_eq!(
+            credentials.get("soulseek_password").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            credentials.get("omdb_api_key").map(String::as_str),
+            Some("previous-vault-value")
+        );
     }
 }
 
@@ -838,7 +1250,9 @@ async fn restores_a_version_1_backup() {
     let (old, db) = Computer::new(Some("a")).await;
     db.close().await.unwrap();
     let file = old.path().join("Old.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&old.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
     // What version 1 wrote: the tables only.
     let mut v1 = connect(&file, false, false).await.unwrap();
     sqlx::raw_sql("DROP TABLE backup_meta; DROP TABLE backup_local; DROP TABLE backup_files; PRAGMA user_version = 1;")
@@ -852,28 +1266,50 @@ async fn restores_a_version_1_backup() {
     let restored = other.restore(&file, Vec::new(), &[]).await.unwrap();
     assert!(restored.local.is_empty());
     let mut db = other.db().await;
-    assert_eq!(settings_of(&mut db).await.get("subtitle_language").map(String::as_str), Some("subtitle_language-a"));
-    assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM music_playlists").fetch_one(&mut db).await.unwrap(), "Road trip a");
+    assert_eq!(
+        settings_of(&mut db)
+            .await
+            .get("subtitle_language")
+            .map(String::as_str),
+        Some("subtitle_language-a")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT name FROM music_playlists")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        "Road trip a"
+    );
 }
 
 #[tokio::test]
 async fn only_new_backups_with_no_library_names_clear_the_existing_names() {
     let (source, mut db) = Computer::new(Some("a")).await;
-    sqlx::query("DELETE FROM video_libraries").execute(&mut db).await.unwrap();
+    sqlx::query("DELETE FROM video_libraries")
+        .execute(&mut db)
+        .await
+        .unwrap();
     db.close().await.unwrap();
     let file = source.path().join("Setup.truongflix-backup");
-    snapshot(&source.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&source.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
     for legacy in [false, true] {
         if legacy {
             let mut old = connect(&file, false, false).await.unwrap();
-            sqlx::query("DELETE FROM backup_meta WHERE key = 'library_names'").execute(&mut old).await.unwrap();
+            sqlx::query("DELETE FROM backup_meta WHERE key = 'library_names'")
+                .execute(&mut old)
+                .await
+                .unwrap();
             old.close().await.unwrap();
         }
         let (other, db) = Computer::new(Some("b")).await;
         db.close().await.unwrap();
         other.restore(&file, Vec::new(), &[]).await.unwrap();
         let name = sqlx::query_scalar::<_, String>("SELECT name FROM video_libraries")
-            .fetch_optional(&mut other.db().await).await.unwrap();
+            .fetch_optional(&mut other.db().await)
+            .await
+            .unwrap();
         assert_eq!(name.as_deref(), legacy.then_some("Family b"));
     }
 }
@@ -885,11 +1321,16 @@ async fn restores_a_partial_backup_and_ignores_what_it_doesnt_know() {
     // An early setup: a few settings, no Music or Games, a column this version dropped and a
     // table it never had.
     let mut db = fixture(path).await;
-    sqlx::raw_sql("
+    sqlx::raw_sql(
+        "
         INSERT INTO settings VALUES ('subtitle_language', 'fr'), ('some_future_setting', 'x');
         ALTER TABLE profiles ADD COLUMN mood TEXT;
         CREATE TABLE future_feature(id INTEGER PRIMARY KEY);
-    ").execute(&mut db).await.unwrap();
+    ",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
     db.close().await.unwrap();
     let file = path.join("Partial.truongflix-backup");
     snapshot(&path.join(DB), &file, &no_extras()).await.unwrap();
@@ -902,21 +1343,41 @@ async fn restores_a_partial_backup_and_ignores_what_it_doesnt_know() {
     other.restore(&file, Vec::new(), &[]).await.unwrap();
     let mut db = other.db().await;
     let after = settings_of(&mut db).await;
-    assert_eq!(after.get("subtitle_language").map(String::as_str), Some("fr"));
+    assert_eq!(
+        after.get("subtitle_language").map(String::as_str),
+        Some("fr")
+    );
     // Settings the backup doesn't have take their defaults (no row)...
     assert_eq!(after.get("torrent_movies_dir"), None);
     // ...except those of Music and Games, whose data the backup doesn't have: their songs and games
     // stay here, and so do their folders (without them the next scan would remove every song).
-    assert_eq!(after.get("music_directories"), mine.get("music_directories"));
-    assert_eq!(after.get("music_download_dir"), mine.get("music_download_dir"));
-    assert_eq!(after.get("games_install_dir"), mine.get("games_install_dir"));
-    assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM profiles").fetch_one(&mut db).await.unwrap(), "Saved profile");
+    assert_eq!(
+        after.get("music_directories"),
+        mine.get("music_directories")
+    );
+    assert_eq!(
+        after.get("music_download_dir"),
+        mine.get("music_download_dir")
+    );
+    assert_eq!(
+        after.get("games_install_dir"),
+        mine.get("games_install_dir")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT name FROM profiles")
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        "Saved profile"
+    );
     // Shared files stay on this computer. Personal data is only in the undo backup.
     assert_eq!(dump(&mut db, "music_tracks").await, tracks);
     assert!(dump(&mut db, "music_playlists").await.is_empty());
     assert!(dump(&mut db, "music_playlist_imports").await.is_empty());
     assert!(dump(&mut db, "browse_feedback").await.is_empty());
-    let mut undo = connect(&other.path().join(RECOVERY), true, true).await.unwrap();
+    let mut undo = connect(&other.path().join(RECOVERY), true, true)
+        .await
+        .unwrap();
     assert_eq!(dump(&mut undo, "music_playlists").await, playlists);
     assert!(!has_table(&mut db, "main", "future_feature").await.unwrap());
 }
@@ -930,7 +1391,9 @@ async fn a_backup_with_music_and_games_restores_onto_a_computer_that_never_opene
     }
     db.close().await.unwrap();
     let file = old.path().join("Setup.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&old.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
 
     // A fresh install restored from the welcome step: Music and Games haven't made their tables yet.
     let dir = tempfile::tempdir().unwrap();
@@ -938,13 +1401,25 @@ async fn a_backup_with_music_and_games_restores_onto_a_computer_that_never_opene
     let db = fixture(path).await;
     db.close().await.unwrap();
     stage(path, &file, Vec::new()).await.unwrap();
-    apply_restore(path, &path.join(PENDING), &[], None, None).await.unwrap();
+    apply_restore(path, &path.join(PENDING), &[], None, None)
+        .await
+        .unwrap();
     let mut db = connect(&path.join(DB), false, false).await.unwrap();
     for (table, rows) in &tables {
-        assert!(has_table(&mut db, "main", table).await.unwrap(), "{table} wasn't made");
-        assert_eq!(&dump(&mut db, table).await, rows, "table {table} didn't come back");
+        assert!(
+            has_table(&mut db, "main", table).await.unwrap(),
+            "{table} wasn't made"
+        );
+        assert_eq!(
+            &dump(&mut db, table).await,
+            rows,
+            "table {table} didn't come back"
+        );
     }
-    assert_eq!(settings_of(&mut db).await.get("music_directories"), Some(&value("folders", "music_directories", "a")));
+    assert_eq!(
+        settings_of(&mut db).await.get("music_directories"),
+        Some(&value("folders", "music_directories", "a"))
+    );
     // Made as the backup had them, constraints included (the app relies on them).
     let duplicate = sqlx::query("INSERT INTO music_tracks (file_path, file_mtime) VALUES ('/a/music_directories/Album/01.flac', 1)")
         .execute(&mut db)
@@ -957,13 +1432,25 @@ async fn refuses_a_backup_from_a_newer_version_without_staging_it() {
     let (old, db) = Computer::new(Some("a")).await;
     db.close().await.unwrap();
     let file = old.path().join("Newer.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&old.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
     let mut newer = connect(&file, false, false).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {}", VERSION + 1))).execute(&mut newer).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {}",
+        VERSION + 1
+    )))
+    .execute(&mut newer)
+    .await
+    .unwrap();
     newer.close().await.unwrap();
     let (other, db) = Computer::new(Some("b")).await;
     db.close().await.unwrap();
-    assert!(other.restore(&file, Vec::new(), &[]).await.unwrap_err().contains("newer"));
+    assert!(other
+        .restore(&file, Vec::new(), &[])
+        .await
+        .unwrap_err()
+        .contains("newer"));
     assert!(!other.path().join(PENDING).exists());
 }
 
@@ -972,7 +1459,9 @@ async fn a_restore_that_fails_part_way_changes_nothing() {
     let (old, db) = Computer::new(Some("a")).await;
     db.close().await.unwrap();
     let file = old.path().join("Setup.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&old.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
 
     let (other, mut db) = Computer::new(Some("b")).await;
     // This computer refuses one of the backup's rows, after settings and profiles were replaced.
@@ -990,9 +1479,16 @@ async fn a_restore_that_fails_part_way_changes_nothing() {
     db.close().await.unwrap();
     fs::copy(&file, other.path().join(RECOVERY)).unwrap();
     let previous_recovery = fs::read(other.path().join(RECOVERY)).unwrap();
-    assert!(other.restore(&file, Vec::new(), &[]).await.unwrap_err().contains("movies"));
+    assert!(other
+        .restore(&file, Vec::new(), &[])
+        .await
+        .unwrap_err()
+        .contains("movies"));
     publish_recovery(other.path()).await.unwrap();
-    assert_eq!(fs::read(other.path().join(RECOVERY)).unwrap(), previous_recovery);
+    assert_eq!(
+        fs::read(other.path().join(RECOVERY)).unwrap(),
+        previous_recovery
+    );
     let mut db = other.db().await;
     assert_eq!(settings_of(&mut db).await, before);
     for table in portable_tables() {
@@ -1005,18 +1501,34 @@ async fn startup_publishes_a_recovery_snapshot_left_by_a_committed_restore() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let mut live = fixture(path).await;
-    snapshot(&path.join(DB), &path.join(RECOVERY), &no_extras()).await.unwrap();
-    sqlx::query("UPDATE profiles SET name = 'The next recovery'").execute(&mut live).await.unwrap();
-    snapshot(&path.join(DB), &path.join(RECOVERY_NEXT), &no_extras()).await.unwrap();
-    sqlx::query("INSERT INTO settings (key, value) VALUES (?, '1')").bind(RECOVERY_PUBLISH)
-        .execute(&mut live).await.unwrap();
+    snapshot(&path.join(DB), &path.join(RECOVERY), &no_extras())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE profiles SET name = 'The next recovery'")
+        .execute(&mut live)
+        .await
+        .unwrap();
+    snapshot(&path.join(DB), &path.join(RECOVERY_NEXT), &no_extras())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES (?, '1')")
+        .bind(RECOVERY_PUBLISH)
+        .execute(&mut live)
+        .await
+        .unwrap();
     live.close().await.unwrap();
 
     publish_recovery(path).await.unwrap();
     publish_recovery(path).await.unwrap();
     assert!(!path.join(RECOVERY_NEXT).exists());
     let mut saved = connect(&path.join(RECOVERY), true, true).await.unwrap();
-    assert_eq!(sqlx::query_scalar::<_, String>("SELECT name FROM profiles").fetch_one(&mut saved).await.unwrap(), "The next recovery");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT name FROM profiles")
+            .fetch_one(&mut saved)
+            .await
+            .unwrap(),
+        "The next recovery"
+    );
 }
 
 /// The games play history table as the app makes it (src/games/library.ts).
@@ -1025,7 +1537,12 @@ const GAME_SESSIONS: &str = "CREATE TABLE games_play_sessions (id INTEGER PRIMAR
     profile_id INTEGER, game_key TEXT)";
 
 async fn replace_game_sessions(db: &mut SqliteConnection, schema: &str, rows: &str) {
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE games_play_sessions; {schema}; {rows}"))).execute(db).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TABLE games_play_sessions; {schema}; {rows}"
+    )))
+    .execute(db)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1041,7 +1558,9 @@ async fn game_play_stats_move_to_a_new_computer() {
     assert!(before.contains("'rocks'"));
     db.close().await.unwrap();
     let file = old.path().join("Setup.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&old.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
 
     let (new, mut db) = Computer::new(None).await;
     replace_game_sessions(&mut db, GAME_SESSIONS, "").await;
@@ -1060,7 +1579,9 @@ async fn game_play_stats_come_back_from_a_backup_made_before_sessions_noted_the_
     ").await;
     db.close().await.unwrap();
     let file = old.path().join("Old.truongflix-backup");
-    snapshot(&old.path().join(DB), &file, &no_extras()).await.unwrap();
+    snapshot(&old.path().join(DB), &file, &no_extras())
+        .await
+        .unwrap();
 
     let (new, mut db) = Computer::new(None).await;
     replace_game_sessions(&mut db, GAME_SESSIONS, "").await;
@@ -1078,17 +1599,24 @@ async fn game_play_stats_come_back_from_a_backup_made_before_sessions_noted_the_
 async fn portable_backups_flag_incomplete_files_without_exporting_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = fixture(dir.path()).await;
-    sqlx::raw_sql(r#"
+    sqlx::raw_sql(
+        r#"
         ALTER TABLE movies ADD COLUMN awaiting_download INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE episodes ADD COLUMN awaiting_download INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE torrents ADD COLUMN completed_at TEXT;
         INSERT INTO episodes(id,file_path) VALUES (2,'/nas/Episode.mkv');
         INSERT INTO torrents(file_paths,completed_at) VALUES
           ('["/old/Movies/Favorites/Film.mkv"]', NULL), ('["/nas/Episode.mkv"]','2026-12-10');
-    "#).execute(&mut db).await.unwrap();
+    "#,
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
     db.close().await.unwrap();
     let backup = dir.path().join("saved.truongflix-backup");
-    snapshot(&dir.path().join(DB), &backup, &no_extras()).await.unwrap();
+    snapshot(&dir.path().join(DB), &backup, &no_extras())
+        .await
+        .unwrap();
     let mut copy = connect(&backup, true, false).await.unwrap();
     let flags: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT awaiting_download FROM movies), (SELECT awaiting_download FROM episodes), (SELECT count(*) FROM torrents)"

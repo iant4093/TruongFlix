@@ -7,14 +7,14 @@ use tauri::{
     Emitter, Manager, WebviewUrl, WebviewWindow,
 };
 
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 pub(crate) mod pane;
-pub(crate) mod verification;
 #[cfg(feature = "source-browser-smoke")]
 pub mod smoke;
+pub(crate) mod verification;
 #[cfg(target_os = "windows")]
 mod windows;
 const LABEL: &str = "source-browser";
@@ -167,7 +167,12 @@ fn handle_message(app: &tauri::AppHandle, id: &str, origin: &str, data: &str) {
             if inline {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let current = app.state::<SourceState>().0.lock().unwrap().as_ref()
+                    let current = app
+                        .state::<SourceState>()
+                        .0
+                        .lock()
+                        .unwrap()
+                        .as_ref()
                         .is_some_and(|s| s.request_id == e.request_id);
                     if current {
                         if let Some(browser) = app.get_webview_window(LABEL) {
@@ -328,7 +333,10 @@ pub async fn source_browser_open(
         .title("Source browser · Ad blocking on")
         .visible(false)
         .focused(false)
-        .inner_size(if remote == Some(true) { 800.0 } else { 1180.0 }, if remote == Some(true) { 600.0 } else { 800.0 })
+        .inner_size(
+            if remote == Some(true) { 800.0 } else { 1180.0 },
+            if remote == Some(true) { 600.0 } else { 800.0 },
+        )
         .min_inner_size(800.0, 550.0)
         .initialization_script(script)
         .on_navigation(move |url| handle_navigation(&nav_app, &nav_id, url))
@@ -342,7 +350,7 @@ pub async fn source_browser_open(
         .on_download(|_, _| false);
         #[cfg(target_os = "macos")]
         let result = result.profile_identifier(*b"TruongFlixBrows1");
-        #[cfg(any(target_os = "windows",target_os = "linux"))]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         let result = result.data_directory(cache.join("source-browser"));
         let open = || -> Result<(), String> {
             let browser = result.build().map_err(|e| e.to_string())?;
@@ -392,7 +400,11 @@ pub fn source_browser_control(
         let state = app.state::<SourceState>();
         let mut guard = state.0.lock().unwrap();
         let Some(session) = guard.as_mut().filter(|s| s.request_id == request_id) else {
-            return if action == "capture" { Err("The source browser is closed".into()) } else { Ok(()) };
+            return if action == "capture" {
+                Err("The source browser is closed".into())
+            } else {
+                Ok(())
+            };
         };
         match action.as_str() {
             "close" => *guard = None,
@@ -420,7 +432,14 @@ pub fn source_browser_control(
                 destination = Some(url);
             }
             "back" | "forward" if session.manual => {
-                script = Some(if action == "back" { "history.back()" } else { "history.forward()" }.into());
+                script = Some(
+                    if action == "back" {
+                        "history.back()"
+                    } else {
+                        "history.forward()"
+                    }
+                    .into(),
+                );
             }
             "show" | "hide" | "reload" => (),
             _ => return Err("Unknown source browser action".into()),
@@ -461,9 +480,16 @@ pub fn source_browser_control(
 
 fn finish_open(browser: &WebviewWindow, url: tauri::Url, id: &str) {
     let app = browser.app_handle();
-    let current = app.state::<SourceState>().0.lock().unwrap().as_ref()
+    let current = app
+        .state::<SourceState>()
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
         .is_some_and(|session| session.request_id == id);
-    if !current || browser.navigate(url).is_err() { return; }
+    if !current || browser.navigate(url).is_err() {
+        return;
+    }
     publish(app, event(id, "ready"));
 }
 
@@ -483,7 +509,7 @@ fn install(
     }
     #[cfg(target_os = "linux")]
     {
-        linux::install(browser,rules,url,id)
+        linux::install(browser, rules, url, id)
     }
 }
 
@@ -492,7 +518,14 @@ fn install(
 /// waiting on a view that's gone when the window comes back.
 pub fn close_for_hidden_library(app: &tauri::AppHandle) {
     // The isolated remote view has no desktop panel to dismiss.
-    if app.state::<SourceState>().0.lock().unwrap().as_ref().is_some_and(|s| s.remote) {
+    if app
+        .state::<SourceState>()
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.remote)
+    {
         return;
     }
     if let Some(browser) = app.get_webview_window(LABEL) {

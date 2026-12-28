@@ -36,7 +36,9 @@ fn host_name(host: &str) -> &str {
         return rest.split(']').next().unwrap_or_default();
     }
     match host.rsplit_once(':') {
-        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) && !name.contains(':') => name,
+        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) && !name.contains(':') => {
+            name
+        }
         _ => host,
     }
 }
@@ -52,7 +54,9 @@ pub fn host_allowed(host: Option<&str>) -> bool {
     if name.parse::<IpAddr>().is_ok() || name == "localhost" || !name.contains('.') {
         return true;
     }
-    [".local", ".ts.net", ".home.arpa", ".lan", ".localhost"].iter().any(|s| name.ends_with(s))
+    [".local", ".ts.net", ".home.arpa", ".lan", ".localhost"]
+        .iter()
+        .any(|s| name.ends_with(s))
 }
 
 /// API requests from a browser must come from the TruongFlix page itself. Behind Tailscale Serve
@@ -65,7 +69,10 @@ pub fn origin_allowed(
     tailnet_name: Option<&str>,
 ) -> bool {
     let Some(origin) = origin else { return true };
-    let Some(rest) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else {
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
         return false;
     };
     let origin_host = rest.trim_end_matches('/');
@@ -73,7 +80,11 @@ pub fn origin_allowed(
     let own_tailnet = tailnet_name
         .map(|n| n.trim().trim_end_matches('.'))
         .filter(|n| !n.is_empty())
-        .is_some_and(|n| host_name(origin_host).trim_end_matches('.').eq_ignore_ascii_case(n));
+        .is_some_and(|n| {
+            host_name(origin_host)
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(n)
+        });
     same(host) || (via_loopback && (same(forwarded_host) || own_tailnet))
 }
 
@@ -88,7 +99,11 @@ pub fn forwarded_ip(peer: IpAddr, forwarded_for: Option<&str>) -> Option<IpAddr>
 
 /// Who wrong-code lockouts apply to: the device behind Tailscale Serve (its tailnet address, or
 /// the signed-in Tailscale user), otherwise the connecting address.
-pub fn client_key(peer: IpAddr, tailscale_login: Option<&str>, forwarded_for: Option<&str>) -> String {
+pub fn client_key(
+    peer: IpAddr,
+    tailscale_login: Option<&str>,
+    forwarded_for: Option<&str>,
+) -> String {
     if let Some(ip) = forwarded_ip(peer, forwarded_for) {
         return ip.to_string();
     }
@@ -119,7 +134,8 @@ pub fn describe_device(user_agent: &str) -> String {
             "Fire TV"
         } else {
             "Android TV"
-        }.into();
+        }
+        .into();
     }
     for name in ["Android TV", "Fire TV", "Roku"] {
         if ua == format!("TruongFlix {name}") {
@@ -131,7 +147,11 @@ pub fn describe_device(user_agent: &str) -> String {
     } else if ua.contains("iPad") {
         "iPad"
     } else if ua.contains("Android") {
-        if ua.contains("Mobile") { "Android phone" } else { "Android tablet" }
+        if ua.contains("Mobile") {
+            "Android phone"
+        } else {
+            "Android tablet"
+        }
     } else if ua.contains("CrOS") {
         "Chromebook"
     } else if ua.contains("Macintosh") {
@@ -154,7 +174,11 @@ pub fn describe_device(user_agent: &str) -> String {
     } else {
         ""
     };
-    if browser.is_empty() { device.into() } else { format!("{device} · {browser}") }
+    if browser.is_empty() {
+        device.into()
+    } else {
+        format!("{device} · {browser}")
+    }
 }
 
 pub const MAX_FAILURES_PER_DEVICE: usize = 5;
@@ -194,8 +218,13 @@ impl LoginGuard {
         if self.paused {
             return LoginCheck::Paused;
         }
-        self.per_device.retain(|_, f| f.last().is_some_and(|t| now.duration_since(*t) < DEVICE_LOCKOUT));
-        let Some(failures) = self.per_device.get_mut(key) else { return LoginCheck::Allowed };
+        self.per_device.retain(|_, f| {
+            f.last()
+                .is_some_and(|t| now.duration_since(*t) < DEVICE_LOCKOUT)
+        });
+        let Some(failures) = self.per_device.get_mut(key) else {
+            return LoginCheck::Allowed;
+        };
         failures.retain(|t| now.duration_since(*t) < DEVICE_LOCKOUT);
         if failures.len() >= MAX_FAILURES_PER_DEVICE {
             let oldest = failures[0];
@@ -206,7 +235,8 @@ impl LoginGuard {
 
     /// Records a wrong code; returns how many tries this device has left.
     pub fn failed(&mut self, key: &str, now: Instant) -> usize {
-        self.recent.retain(|t| now.duration_since(*t) < FAILURE_WINDOW);
+        self.recent
+            .retain(|t| now.duration_since(*t) < FAILURE_WINDOW);
         self.recent.push(now);
         if self.recent.len() >= MAX_FAILURES_TOTAL {
             self.paused = true;
@@ -232,20 +262,51 @@ mod tests {
 
     #[test]
     fn only_home_network_and_tailscale_peers_are_allowed() {
-        for ok in ["127.0.0.1", "192.168.1.20", "10.0.0.5", "172.20.1.1", "169.254.3.4", "100.101.102.103", "::1", "fe80::1", "fd7a:115c:a1e0::1", "::ffff:192.168.1.2"] {
+        for ok in [
+            "127.0.0.1",
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.20.1.1",
+            "169.254.3.4",
+            "100.101.102.103",
+            "::1",
+            "fe80::1",
+            "fd7a:115c:a1e0::1",
+            "::ffff:192.168.1.2",
+        ] {
             assert!(peer_allowed(ip(ok)), "{ok}");
         }
-        for bad in ["75.164.77.206", "8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:4860::1", "::ffff:8.8.8.8"] {
+        for bad in [
+            "75.164.77.206",
+            "8.8.8.8",
+            "100.128.0.1",
+            "172.32.0.1",
+            "2001:4860::1",
+            "::ffff:8.8.8.8",
+        ] {
             assert!(!peer_allowed(ip(bad)), "{bad}");
         }
     }
 
     #[test]
     fn rebinding_hosts_are_rejected() {
-        for ok in ["192.168.1.5:8732", "[fe80::1]:8732", "localhost:8732", "my-pc:8732", "my-pc.local", "pc.tailnet-123.ts.net", "nas.home.arpa"] {
+        for ok in [
+            "192.168.1.5:8732",
+            "[fe80::1]:8732",
+            "localhost:8732",
+            "my-pc:8732",
+            "my-pc.local",
+            "pc.tailnet-123.ts.net",
+            "nas.home.arpa",
+        ] {
             assert!(host_allowed(Some(ok)), "{ok}");
         }
-        for bad in ["evil.example:8732", "attacker.com", "", "truongflix.example.com"] {
+        for bad in [
+            "evil.example:8732",
+            "attacker.com",
+            "",
+            "truongflix.example.com",
+        ] {
             assert!(!host_allowed(Some(bad)), "{bad}");
         }
         assert!(host_allowed(None));
@@ -256,31 +317,113 @@ mod tests {
         let lan = Some("192.168.1.5:8732");
         let me = Some("pc.tail1.ts.net");
         assert!(origin_allowed(None, lan, None, false, None));
-        assert!(origin_allowed(Some("http://192.168.1.5:8732"), lan, None, false, None));
-        assert!(origin_allowed(Some("https://pc.tail1.ts.net"), Some("pc.tail1.ts.net"), None, true, None));
-        assert!(origin_allowed(Some("https://pc.tail1.ts.net"), Some("127.0.0.1:8732"), Some("pc.tail1.ts.net"), true, None));
-        assert!(origin_allowed(Some("https://pc.tail1.ts.net"), Some("127.0.0.1:8732"), None, true, me));
-        assert!(origin_allowed(Some("https://PC.tail1.ts.net"), Some("127.0.0.1:8732"), None, true, Some("pc.tail1.ts.net.")));
+        assert!(origin_allowed(
+            Some("http://192.168.1.5:8732"),
+            lan,
+            None,
+            false,
+            None
+        ));
+        assert!(origin_allowed(
+            Some("https://pc.tail1.ts.net"),
+            Some("pc.tail1.ts.net"),
+            None,
+            true,
+            None
+        ));
+        assert!(origin_allowed(
+            Some("https://pc.tail1.ts.net"),
+            Some("127.0.0.1:8732"),
+            Some("pc.tail1.ts.net"),
+            true,
+            None
+        ));
+        assert!(origin_allowed(
+            Some("https://pc.tail1.ts.net"),
+            Some("127.0.0.1:8732"),
+            None,
+            true,
+            me
+        ));
+        assert!(origin_allowed(
+            Some("https://PC.tail1.ts.net"),
+            Some("127.0.0.1:8732"),
+            None,
+            true,
+            Some("pc.tail1.ts.net.")
+        ));
         // Another tailnet's device, or ours before its name is known.
-        assert!(!origin_allowed(Some("https://other.tail9.ts.net"), Some("127.0.0.1:8732"), None, true, me));
-        assert!(!origin_allowed(Some("https://pc.tail1.ts.net"), Some("127.0.0.1:8732"), None, true, None));
-        assert!(!origin_allowed(Some("https://pc.tail1.ts.net"), lan, None, false, me));
+        assert!(!origin_allowed(
+            Some("https://other.tail9.ts.net"),
+            Some("127.0.0.1:8732"),
+            None,
+            true,
+            me
+        ));
+        assert!(!origin_allowed(
+            Some("https://pc.tail1.ts.net"),
+            Some("127.0.0.1:8732"),
+            None,
+            true,
+            None
+        ));
+        assert!(!origin_allowed(
+            Some("https://pc.tail1.ts.net"),
+            lan,
+            None,
+            false,
+            me
+        ));
         // Forwarding headers only count when Serve (loopback) sent them.
-        assert!(!origin_allowed(Some("https://evil.example"), lan, Some("evil.example"), false, me));
-        assert!(!origin_allowed(Some("https://evil.example"), lan, None, false, me));
-        assert!(!origin_allowed(Some("https://evil.example"), Some("127.0.0.1:8732"), None, true, me));
+        assert!(!origin_allowed(
+            Some("https://evil.example"),
+            lan,
+            Some("evil.example"),
+            false,
+            me
+        ));
+        assert!(!origin_allowed(
+            Some("https://evil.example"),
+            lan,
+            None,
+            false,
+            me
+        ));
+        assert!(!origin_allowed(
+            Some("https://evil.example"),
+            Some("127.0.0.1:8732"),
+            None,
+            true,
+            me
+        ));
         assert!(!origin_allowed(Some("null"), lan, None, false, me));
     }
 
     #[test]
     fn lockouts_follow_the_tailscale_client_behind_serve() {
         let lo = ip("127.0.0.1");
-        assert_eq!(client_key(lo, Some("Ann@example.com"), Some("100.70.1.2")), "100.70.1.2");
-        assert_eq!(client_key(lo, None, Some("1.2.3.4, 100.70.1.3")), "100.70.1.3");
-        assert_eq!(client_key(lo, Some("Ann@example.com"), None), "tailscale:ann@example.com");
+        assert_eq!(
+            client_key(lo, Some("Ann@example.com"), Some("100.70.1.2")),
+            "100.70.1.2"
+        );
+        assert_eq!(
+            client_key(lo, None, Some("1.2.3.4, 100.70.1.3")),
+            "100.70.1.3"
+        );
+        assert_eq!(
+            client_key(lo, Some("Ann@example.com"), None),
+            "tailscale:ann@example.com"
+        );
         assert_eq!(client_key(lo, None, None), "127.0.0.1");
         // Headers from anyone but Serve are ignored.
-        assert_eq!(client_key(ip("192.168.1.30"), Some("ann@example.com"), Some("100.70.1.2")), "192.168.1.30");
+        assert_eq!(
+            client_key(
+                ip("192.168.1.30"),
+                Some("ann@example.com"),
+                Some("100.70.1.2")
+            ),
+            "192.168.1.30"
+        );
         assert_eq!(forwarded_ip(ip("192.168.1.30"), Some("100.70.1.2")), None);
 
         let mut guard = LoginGuard::default();
@@ -288,9 +431,18 @@ mod tests {
         for _ in 0..MAX_FAILURES_PER_DEVICE {
             guard.failed(&client_key(lo, None, Some("100.70.1.2")), t);
         }
-        assert!(matches!(guard.check("100.70.1.2", t), LoginCheck::Locked(_)));
-        assert_eq!(guard.check(&client_key(lo, None, Some("100.70.1.3")), t), LoginCheck::Allowed);
-        assert_eq!(guard.check(&client_key(lo, None, None), t), LoginCheck::Allowed);
+        assert!(matches!(
+            guard.check("100.70.1.2", t),
+            LoginCheck::Locked(_)
+        ));
+        assert_eq!(
+            guard.check(&client_key(lo, None, Some("100.70.1.3")), t),
+            LoginCheck::Allowed
+        );
+        assert_eq!(
+            guard.check(&client_key(lo, None, None), t),
+            LoginCheck::Allowed
+        );
     }
 
     #[test]
@@ -329,7 +481,10 @@ mod tests {
         assert_eq!(describe_device("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36"), "Android phone · Chrome");
         assert_eq!(describe_device("Android TV TruongFlixTV/1"), "Android TV");
         assert_eq!(describe_device("Fire TV TruongFlixTV/1"), "Fire TV");
-        assert_eq!(describe_device("VegaTV/2 TruongFlixTV/1"), "Fire TV · Vega OS");
+        assert_eq!(
+            describe_device("VegaTV/2 TruongFlixTV/1"),
+            "Fire TV · Vega OS"
+        );
         assert_eq!(describe_device("TruongFlix Roku"), "Roku");
         assert_eq!(describe_device(""), "Browser");
     }

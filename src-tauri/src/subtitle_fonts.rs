@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle};
+use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 use ttf_parser::{name_id, Face};
 

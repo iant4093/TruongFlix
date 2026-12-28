@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle};
+use tauri::AppHandle;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::Instant;
 
@@ -36,8 +36,12 @@ fn classify(url: &Url) -> Result<(Service, Duration), String> {
     let hour = Duration::from_secs(3600);
     match url.host_str() {
         // `/api/v2/<country>/music/most-played/<n>/<albums|songs>.json`: refreshed through the day.
-        Some("rss.marketingtools.apple.com") if is_chart_path(path) => Ok((Service::Charts, hour * 3)),
-        Some("itunes.apple.com") if path == "/search" || path == "/lookup" => Ok((Service::Store, hour * 24)),
+        Some("rss.marketingtools.apple.com") if is_chart_path(path) => {
+            Ok((Service::Charts, hour * 3))
+        }
+        Some("itunes.apple.com") if path == "/search" || path == "/lookup" => {
+            Ok((Service::Store, hour * 24))
+        }
         _ => Err("Not a music catalogue address".into()),
     }
 }
@@ -76,7 +80,11 @@ async fn wait_turn(service: Service, background: bool) {
     }
     static LAST: Mutex<Option<Instant>> = Mutex::const_new(None);
     static LAST_BACKGROUND: Mutex<Option<Instant>> = Mutex::const_new(None);
-    let (lane, gap) = if background { (&LAST_BACKGROUND, Duration::from_millis(1200)) } else { (&LAST, Duration::from_millis(350)) };
+    let (lane, gap) = if background {
+        (&LAST_BACKGROUND, Duration::from_millis(1200))
+    } else {
+        (&LAST, Duration::from_millis(350))
+    };
     let mut last = lane.lock().await;
     if let Some(at) = *last {
         let next = at + gap;
@@ -88,12 +96,22 @@ async fn wait_turn(service: Service, background: bool) {
 }
 
 fn cache_path(app: &AppHandle, key: &str) -> Option<PathBuf> {
-    let h = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    Some(crate::storage::paths(app).cache.join("music-catalog").join(format!("{h:016x}.json")))
+    let h = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    });
+    Some(
+        crate::storage::paths(app)
+            .cache
+            .join("music-catalog")
+            .join(format!("{h:016x}.json")),
+    )
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// A cached answer and how old it is.
@@ -113,7 +131,9 @@ fn write_cache(path: &PathBuf, body: &Value) {
     let entry = serde_json::json!({ "at": now_ms(), "body": body });
     // Local playlist matching and paired browsers can finish the same lookup
     // concurrently. Publish only a complete response, with a unique staging file.
-    let Ok(mut partial) = tempfile::NamedTempFile::new_in(dir) else { return };
+    let Ok(mut partial) = tempfile::NamedTempFile::new_in(dir) else {
+        return;
+    };
     if partial.write_all(entry.to_string().as_bytes()).is_ok() {
         let _ = partial.persist(path);
     }
@@ -121,7 +141,11 @@ fn write_cache(path: &PathBuf, body: &Value) {
 
 async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Could not read the catalogue's answer".to_string())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Could not read the catalogue's answer".to_string())?
+    {
         if body.len() + chunk.len() > limit {
             return Err("The catalogue's answer was too large".into());
         }
@@ -137,8 +161,17 @@ async fn fetch(url: &Url, service: Service, background: bool) -> Result<Value, S
         wait_turn(service, background).await;
         // Chart feeds come from a CDN that now and then stalls: give up on them quickly (the
         // page shows what the other feeds had) rather than waiting.
-        let timeout = if service == Service::Charts { Duration::from_secs(4) } else { Duration::from_secs(12) };
-        let sent = client.get(url.clone()).header("Accept", "application/json").timeout(timeout).send().await;
+        let timeout = if service == Service::Charts {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_secs(12)
+        };
+        let sent = client
+            .get(url.clone())
+            .header("Accept", "application/json")
+            .timeout(timeout)
+            .send()
+            .await;
         let response = match sent {
             Ok(r) => r,
             // A dropped search or lookup connection is retried once before giving up.
@@ -163,18 +196,28 @@ async fn fetch(url: &Url, service: Service, background: bool) -> Result<Value, S
             return Err(format!("The music catalogue answered {status}"));
         }
         let body = read_body(response, MAX_BYTES).await?;
-        return serde_json::from_slice(&body).map_err(|_| "The catalogue sent something unreadable".into());
+        return serde_json::from_slice(&body)
+            .map_err(|_| "The catalogue sent something unreadable".into());
     }
 }
 
 /// GETs a chart, search or lookup URL and returns its JSON. A fresh cached answer is used as is;
 /// an expired one is used when the store can't be reached.
 #[tauri::command]
-pub async fn music_catalog(app: AppHandle, url: String, background: Option<bool>) -> Result<Value, String> {
+pub async fn music_catalog(
+    app: AppHandle,
+    url: String,
+    background: Option<bool>,
+) -> Result<Value, String> {
     cached_request(app, &url, background.unwrap_or(false), None).await
 }
 
-async fn cached_request(app: AppHandle, url: &str, background: bool, budget: Option<Duration>) -> Result<Value, String> {
+async fn cached_request(
+    app: AppHandle,
+    url: &str,
+    background: bool,
+    budget: Option<Duration>,
+) -> Result<Value, String> {
     let parsed = Url::parse(url).map_err(|_| "Not a music catalogue address".to_string())?;
     let (service, ttl) = classify(&parsed)?;
     let path = cache_path(&app, parsed.as_str());
@@ -182,7 +225,9 @@ async fn cached_request(app: AppHandle, url: &str, background: bool, budget: Opt
 }
 
 async fn with_cache(
-    path: Option<PathBuf>, ttl: Duration, budget: Option<Duration>,
+    path: Option<PathBuf>,
+    ttl: Duration,
+    budget: Option<Duration>,
     request: impl std::future::Future<Output = Result<Value, String>>,
 ) -> Result<Value, String> {
     let cached = path.as_ref().and_then(read_cache);
@@ -192,7 +237,8 @@ async fn with_cache(
         }
     }
     let answer = match budget {
-        Some(limit) => tokio::time::timeout(limit, request).await
+        Some(limit) => tokio::time::timeout(limit, request)
+            .await
             .unwrap_or_else(|_| Err("The music catalogue timed out".into())),
         None => request.await,
     };
@@ -209,16 +255,23 @@ async fn with_cache(
 
 /// Called on blocking host worker threads, including the per-market chart workers.
 /// Use the same disk cache and provider pacing as the main desktop window.
-pub(crate) fn desktop_request(app: AppHandle, url: &str, seconds: u64) -> truongflix_server::Result {
+pub(crate) fn desktop_request(
+    app: AppHandle,
+    url: &str,
+    seconds: u64,
+) -> truongflix_server::Result {
     use truongflix_server::Error;
     let unavailable = || Error::new(503, "Could not reach the music catalog.");
     let budget = Duration::from_secs(seconds);
-    if let Some((market, artist)) = url.strip_prefix("https://music.apple.com/")
+    if let Some((market, artist)) = url
+        .strip_prefix("https://music.apple.com/")
         .and_then(|path| path.split_once("/artist/"))
     {
         return tauri::async_runtime::block_on(async {
             let request = music_artist_photo(app, artist.into(), market.into());
-            tokio::time::timeout(budget, request).await.map_err(|_| unavailable())?
+            tokio::time::timeout(budget, request)
+                .await
+                .map_err(|_| unavailable())?
                 .map(|value| value.map(Value::String).unwrap_or(Value::Null))
                 .map_err(|_| unavailable())
         });
@@ -238,15 +291,26 @@ fn photo_in(html: &str) -> Option<String> {
     let host = url.host_str()?;
     // Pages without a photo share the album art or Apple's generic artwork instead.
     let path = url.path();
-    (url.scheme() == "https" && host.ends_with(".mzstatic.com") && (path.contains("ArtistImages") || path.contains("/Features"))).then(|| content.to_string())
+    (url.scheme() == "https"
+        && host.ends_with(".mzstatic.com")
+        && (path.contains("ArtistImages") || path.contains("/Features")))
+    .then(|| content.to_string())
 }
 
 /// An artist's photo from their public Apple Music page, or null when they have none. Only the
 /// start of the page is read (the photo is named in its `<head>`); answers are kept for a week.
 #[tauri::command]
-pub async fn music_artist_photo(app: AppHandle, id: String, country: String) -> Result<Option<String>, String> {
+pub async fn music_artist_photo(
+    app: AppHandle,
+    id: String,
+    country: String,
+) -> Result<Option<String>, String> {
     static SLOTS: Semaphore = Semaphore::const_new(4);
-    if id.is_empty() || id.len() > 20 || !id.chars().all(|c| c.is_ascii_digit()) || !self::country(&country) {
+    if id.is_empty()
+        || id.len() > 20
+        || !id.chars().all(|c| c.is_ascii_digit())
+        || !self::country(&country)
+    {
         return Err("Invalid artist".into());
     }
     let path = cache_path(&app, &format!("artist-photo:{country}:{id}"));
@@ -288,7 +352,10 @@ pub async fn music_artist_photo(app: AppHandle, id: String, country: String) -> 
         None
     };
     if let Some(path) = &path {
-        write_cache(path, &photo.clone().map(Value::String).unwrap_or(Value::Null));
+        write_cache(
+            path,
+            &photo.clone().map(Value::String).unwrap_or(Value::Null),
+        );
     }
     Ok(photo)
 }
@@ -303,10 +370,32 @@ mod tests {
 
     #[test]
     fn only_the_catalogue_apis_are_reachable() {
-        assert_eq!(class("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json").unwrap().0, Service::Charts);
-        assert_eq!(class("https://rss.marketingtools.apple.com/api/v2/gb/music/most-played/50/songs.json").unwrap().0, Service::Charts);
-        assert_eq!(class("https://itunes.apple.com/search?term=ok+computer&entity=album").unwrap().0, Service::Store);
-        assert_eq!(class("https://itunes.apple.com/lookup?id=1097861387&entity=song").unwrap().0, Service::Store);
+        assert_eq!(
+            class(
+                "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json"
+            )
+            .unwrap()
+            .0,
+            Service::Charts
+        );
+        assert_eq!(
+            class("https://rss.marketingtools.apple.com/api/v2/gb/music/most-played/50/songs.json")
+                .unwrap()
+                .0,
+            Service::Charts
+        );
+        assert_eq!(
+            class("https://itunes.apple.com/search?term=ok+computer&entity=album")
+                .unwrap()
+                .0,
+            Service::Store
+        );
+        assert_eq!(
+            class("https://itunes.apple.com/lookup?id=1097861387&entity=song")
+                .unwrap()
+                .0,
+            Service::Store
+        );
         for bad in [
             "http://itunes.apple.com/search?term=x",
             "https://itunes.apple.com:8443/search?term=x",
@@ -326,7 +415,11 @@ mod tests {
 
     #[test]
     fn charts_refresh_sooner_than_lookups() {
-        let chart = class("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json").unwrap().1;
+        let chart = class(
+            "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json",
+        )
+        .unwrap()
+        .1;
         let lookup = class("https://itunes.apple.com/lookup?id=1").unwrap().1;
         assert!(chart < lookup);
     }
@@ -339,14 +432,21 @@ mod tests {
         let fresh = Duration::from_secs(86400);
         let expired = Duration::ZERO;
         let timeout = Some(Duration::from_millis(1));
-        with_cache(path.clone(), fresh, None, async { Ok(album.clone()) }).await.unwrap();
-        let hit = with_cache(path.clone(), fresh, timeout, async { panic!("fresh cache hit a provider") }).await;
+        with_cache(path.clone(), fresh, None, async { Ok(album.clone()) })
+            .await
+            .unwrap();
+        let hit = with_cache(path.clone(), fresh, timeout, async {
+            panic!("fresh cache hit a provider")
+        })
+        .await;
         assert_eq!(hit.unwrap(), album);
         let stale = with_cache(path.clone(), expired, timeout, std::future::pending()).await;
         assert_eq!(stale.unwrap(), album);
         let offline = with_cache(path, expired, None, async { Err("offline".into()) }).await;
         assert_eq!(offline.unwrap(), album);
-        assert!(with_cache(None, fresh, timeout, std::future::pending()).await.is_err());
+        assert!(with_cache(None, fresh, timeout, std::future::pending())
+            .await
+            .is_err());
     }
 
     #[test]
@@ -354,8 +454,18 @@ mod tests {
         let page = r#"<head><meta property="og:title" content="Radiohead"><meta property="og:image" content="https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/x.png/1200x630cw.png"></head>"#;
         assert_eq!(photo_in(page).as_deref(), Some("https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/x.png/1200x630cw.png"));
         // Album art or a generic image isn't an artist photo; nor is a link elsewhere.
-        assert_eq!(photo_in(r#"<meta property="og:image" content="https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/a.jpg/1200x630bf.jpg">"#), None);
-        assert_eq!(photo_in(r#"<meta property="og:image" content="https://evil.example/ArtistImages/a.png">"#), None);
+        assert_eq!(
+            photo_in(
+                r#"<meta property="og:image" content="https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/a.jpg/1200x630bf.jpg">"#
+            ),
+            None
+        );
+        assert_eq!(
+            photo_in(
+                r#"<meta property="og:image" content="https://evil.example/ArtistImages/a.png">"#
+            ),
+            None
+        );
         assert_eq!(photo_in("<head></head>"), None);
     }
 }

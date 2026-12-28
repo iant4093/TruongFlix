@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
-    CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 
 type Credentials = BTreeMap<String, String>;
@@ -19,19 +19,42 @@ pub(super) fn open(data: Vec<u8>) -> Result<Credentials, String> {
 
 fn protect(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>, String> {
     let input = CRYPT_INTEGER_BLOB {
-        cbData: u32::try_from(data.len()).map_err(|_| "The recovery credential record is too large.")?,
+        cbData: u32::try_from(data.len())
+            .map_err(|_| "The recovery credential record is too large.")?,
         pbData: data.as_mut_ptr(),
     };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
     let ok = unsafe {
         if encrypt {
-            CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         } else {
-            CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         }
     };
     if ok == 0 {
-        return Err(format!("Could not access the protected recovery credentials: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "Could not access the protected recovery credentials: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     let result = unsafe {
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
@@ -52,7 +75,9 @@ mod tests {
             Credentials::from([("soulseek_password".into(), "original password".into())]),
         ] {
             let sealed = seal(&values).unwrap();
-            assert!(!sealed.windows(b"original password".len()).any(|part| part == b"original password"));
+            assert!(!sealed
+                .windows(b"original password".len())
+                .any(|part| part == b"original password"));
             assert_eq!(open(sealed).unwrap(), values);
         }
     }

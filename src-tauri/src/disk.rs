@@ -4,7 +4,11 @@ use std::path::Path;
 /// Only report capacity for an existing library destination. An offline mount
 /// must not accidentally display the capacity of its parent volume.
 #[tauri::command]
-pub async fn download_free_bytes(app: tauri::AppHandle, window: tauri::WebviewWindow, path: String) -> Option<u64> {
+pub async fn download_free_bytes(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Option<u64> {
     if window.label() != "main" {
         return None;
     }
@@ -12,20 +16,38 @@ pub async fn download_free_bytes(app: tauri::AppHandle, window: tauri::WebviewWi
     if !crate::backup::library_folders(&app).await.contains(&folder) {
         return None;
     }
-    crate::scanner::check_files(vec![folder.to_string_lossy().into_owned()], || None, |p| {
-        if p.is_dir() { available_on(p).ok() } else { None }
-    }).await.pop().flatten()
+    crate::scanner::check_files(
+        vec![folder.to_string_lossy().into_owned()],
+        || None,
+        |p| {
+            if p.is_dir() {
+                available_on(p).ok()
+            } else {
+                None
+            }
+        },
+    )
+    .await
+    .pop()
+    .flatten()
 }
 
 #[tauri::command]
 pub async fn stream_free_bytes(window: tauri::WebviewWindow) -> Option<u64> {
-    if window.label() != "main" { return None; }
+    if window.label() != "main" {
+        return None;
+    }
     let folder = crate::torrent::running_manager()?.stream_cache_root().await;
-    tauri::async_runtime::spawn_blocking(move || available(&folder).ok()).await.ok().flatten()
+    tauri::async_runtime::spawn_blocking(move || available(&folder).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 pub fn available(path: &Path) -> io::Result<u64> {
-    let folder = path.ancestors().find(|p| p.is_dir())
+    let folder = path
+        .ancestors()
+        .find(|p| p.is_dir())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No available parent folder"))?;
     available_on(folder)
 }
@@ -52,6 +74,17 @@ fn available_on(folder: &Path) -> io::Result<u64> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let folder: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
     let mut bytes = 0;
-    let ok = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut bytes, std::ptr::null_mut(), std::ptr::null_mut()) };
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(bytes) }
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            folder.as_ptr(),
+            &mut bytes,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(bytes)
+    }
 }

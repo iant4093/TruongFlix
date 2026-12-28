@@ -67,8 +67,10 @@ impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.filter(|a| is_public(a.ip())).collect();
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|a| is_public(a.ip()))
+                .collect();
             if addrs.is_empty() {
                 return Err(format!("{host} is not a public address").into());
             }
@@ -122,7 +124,11 @@ fn push_capped(body: &mut Vec<u8>, chunk: &[u8], max: usize) -> bool {
 }
 
 /// Reads a response body, giving up as soon as it grows past `max` bytes.
-async fn read_capped(mut response: reqwest::Response, max: usize, too_large: &str) -> Result<Vec<u8>, String> {
+async fn read_capped(
+    mut response: reqwest::Response,
+    max: usize,
+    too_large: &str,
+) -> Result<Vec<u8>, String> {
     if response.content_length().is_some_and(|n| n > max as u64) {
         return Err(too_large.into());
     }
@@ -138,7 +144,11 @@ async fn read_capped(mut response: reqwest::Response, max: usize, too_large: &st
 /// `path` must be a path on the source itself (e.g. `/wp-json/wp/v2/posts?page=2`).
 pub fn source_url(origin: &str, path: &str) -> Result<String, String> {
     let origin = crate::source_browser::source_origin(origin)?;
-    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') || path.contains("://") {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.contains("://")
+    {
         return Err("Invalid source path".into());
     }
     Ok(format!("{origin}{path}"))
@@ -159,8 +169,17 @@ pub async fn get(origin: &str, path: &str) -> Result<SourceResponse, String> {
         .get("x-wp-totalpages")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok());
-    let bytes = read_capped(response, MAX_PAGE_BYTES, "The game source sent an unexpectedly large page.").await?;
-    Ok(SourceResponse { status, body: String::from_utf8_lossy(&bytes).into_owned(), total_pages })
+    let bytes = read_capped(
+        response,
+        MAX_PAGE_BYTES,
+        "The game source sent an unexpectedly large page.",
+    )
+    .await?;
+    Ok(SourceResponse {
+        status,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+        total_pages,
+    })
 }
 
 fn image_url(raw: &str) -> Result<Url, String> {
@@ -179,7 +198,9 @@ fn image_url(raw: &str) -> Result<Url, String> {
 
 fn cache_name(url: &str) -> String {
     // FNV-1a: a stable file name per image URL.
-    let hash = url.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let hash = url.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    });
     let ext = url
         .split(['?', '#'])
         .next()
@@ -200,7 +221,11 @@ pub async fn cache_image(cache_dir: PathBuf, raw: &str) -> Result<String, String
     if path.is_file() {
         return Ok(path.to_string_lossy().into_owned());
     }
-    let response = client()?.get(url.as_str()).send().await.map_err(|e| e.to_string())?;
+    let response = client()?
+        .get(url.as_str())
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(format!("Image request failed: HTTP {}", response.status()));
     }
@@ -213,10 +238,16 @@ pub async fn cache_image(cache_dir: PathBuf, raw: &str) -> Result<String, String
         return Err("The address is not an image".into());
     }
     let bytes = read_capped(response, MAX_IMAGE_BYTES, "Image is too large").await?;
-    tokio::fs::create_dir_all(&cache_dir).await.map_err(|e| e.to_string())?;
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| e.to_string())?;
     let partial = path.with_extension("part");
-    tokio::fs::write(&partial, &bytes).await.map_err(|e| e.to_string())?;
-    tokio::fs::rename(&partial, &path).await.map_err(|e| e.to_string())?;
+    tokio::fs::write(&partial, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::fs::rename(&partial, &path)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -248,7 +279,19 @@ mod tests {
 
     #[test]
     fn only_public_addresses_are_reachable() {
-        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.2", "169.254.169.254", "0.0.0.0", "100.64.0.1", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1"] {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.2",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:192.168.1.1",
+        ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
@@ -259,12 +302,30 @@ mod tests {
     #[test]
     fn redirects_stay_on_the_same_https_host() {
         let url = |s: &str| Url::parse(s).unwrap();
-        assert!(redirect_allowed(&url("https://games.example/a"), &url("https://games.example/b")));
-        assert!(redirect_allowed(&url("http://img.example/a.jpg"), &url("https://img.example/a.jpg")));
-        assert!(!redirect_allowed(&url("https://games.example/a"), &url("http://games.example/b")));
-        assert!(!redirect_allowed(&url("https://games.example/a"), &url("https://evil.example/b")));
-        assert!(!redirect_allowed(&url("https://games.example/a"), &url("https://games.example:8443/b")));
-        assert!(!redirect_allowed(&url("https://games.example/a"), &url("https://user@games.example/b")));
+        assert!(redirect_allowed(
+            &url("https://games.example/a"),
+            &url("https://games.example/b")
+        ));
+        assert!(redirect_allowed(
+            &url("http://img.example/a.jpg"),
+            &url("https://img.example/a.jpg")
+        ));
+        assert!(!redirect_allowed(
+            &url("https://games.example/a"),
+            &url("http://games.example/b")
+        ));
+        assert!(!redirect_allowed(
+            &url("https://games.example/a"),
+            &url("https://evil.example/b")
+        ));
+        assert!(!redirect_allowed(
+            &url("https://games.example/a"),
+            &url("https://games.example:8443/b")
+        ));
+        assert!(!redirect_allowed(
+            &url("https://games.example/a"),
+            &url("https://user@games.example/b")
+        ));
     }
 
     #[test]

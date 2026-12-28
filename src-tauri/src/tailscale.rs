@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle};
+use tauri::AppHandle;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -28,12 +28,22 @@ fn candidates() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        list.push(PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"));
+        list.push(PathBuf::from(
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ));
         list.push(PathBuf::from("/opt/homebrew/bin/tailscale"));
         list.push(PathBuf::from("/usr/local/bin/tailscale"));
     }
     #[cfg(target_os = "linux")]
-    list.extend(["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/snap/bin/tailscale"].into_iter().map(PathBuf::from));
+    list.extend(
+        [
+            "/usr/bin/tailscale",
+            "/usr/local/bin/tailscale",
+            "/snap/bin/tailscale",
+        ]
+        .into_iter()
+        .map(PathBuf::from),
+    );
     list
 }
 
@@ -52,12 +62,26 @@ fn command(exe: &PathBuf, args: &[&str]) -> Command {
 /// Runs the CLI with a time limit, returning stdout and stderr combined. A "visit this URL"
 /// prompt (Tailscale asking the account owner to approve a feature) ends the wait early.
 fn run(exe: &PathBuf, args: &[&str], timeout: Duration) -> Result<(bool, String), String> {
-    let (mut child, _guard) = crate::process::spawn(command(exe, args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped()))
-        .map_err(|e| format!("Couldn't run Tailscale: {e}"))?;
+    let (mut child, _guard) = crate::process::spawn(
+        command(exe, args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| format!("Couldn't run Tailscale: {e}"))?;
     let (tx, rx) = mpsc::channel::<String>();
-    for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)].into_iter().flatten() {
+    for stream in [
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let tx = tx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
@@ -123,16 +147,34 @@ fn parse_status(json: &Value) -> TailscaleStatus {
     let me = &json["Self"];
     TailscaleStatus {
         installed: true,
-        state: json["BackendState"].as_str().unwrap_or_default().to_string(),
-        ipv4: me["TailscaleIPs"].as_array().and_then(|ips| ips.iter().filter_map(Value::as_str).find(|ip| ip.contains('.')).map(str::to_string)),
-        dns_name: me["DNSName"].as_str().map(|s| s.trim_end_matches('.').to_string()).filter(|s| !s.is_empty()),
-        https_enabled: json["CertDomains"].as_array().is_some_and(|d| !d.is_empty()),
+        state: json["BackendState"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        ipv4: me["TailscaleIPs"].as_array().and_then(|ips| {
+            ips.iter()
+                .filter_map(Value::as_str)
+                .find(|ip| ip.contains('.'))
+                .map(str::to_string)
+        }),
+        dns_name: me["DNSName"]
+            .as_str()
+            .map(|s| s.trim_end_matches('.').to_string())
+            .filter(|s| !s.is_empty()),
+        https_enabled: json["CertDomains"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty()),
         ..Default::default()
     }
 }
 
 /// The port behind the exact HTTPS root proxy. Other Tailscale paths can serve other apps.
-fn apply_serve_status(status: &mut TailscaleStatus, json: &Value, port: u16, owned_port: Option<u16>) -> Option<u16> {
+fn apply_serve_status(
+    status: &mut TailscaleStatus,
+    json: &Value,
+    port: u16,
+    owned_port: Option<u16>,
+) -> Option<u16> {
     let name = status.dns_name.as_deref()?;
     let host = format!("{name}:443");
     let handlers = &json["Web"][&host]["Handlers"];
@@ -141,21 +183,30 @@ fn apply_serve_status(status: &mut TailscaleStatus, json: &Value, port: u16, own
         (url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
             && url.path() == "/"
-            && url.username().is_empty() && url.password().is_none()
-            && url.query().is_none() && url.fragment().is_none())
-            .then(|| url.port_or_known_default()).flatten()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then(|| url.port_or_known_default())
+        .flatten()
     });
     status.funnel = json["AllowFunnel"][&host].as_bool().unwrap_or(false);
     status.serving = target_port == Some(port) && !status.funnel;
-    let owned = target_port.filter(|target| !status.funnel && (*target == port || Some(*target) == owned_port));
-    status.port_in_use = owned.is_none() && (json["TCP"]["443"].is_object() || handlers.is_object());
+    let owned = target_port
+        .filter(|target| !status.funnel && (*target == port || Some(*target) == owned_port));
+    status.port_in_use =
+        owned.is_none() && (json["TCP"]["443"].is_object() || handlers.is_object());
     owned
 }
 
 static SERVE_LOCK: Mutex<()> = Mutex::new(());
 
 fn serve_record(app: &AppHandle) -> Option<PathBuf> {
-    Some(crate::storage::paths(app).config.join("tailscale-serve-port"))
+    Some(
+        crate::storage::paths(app)
+            .config
+            .join("tailscale-serve-port"),
+    )
 }
 
 fn read_serve_port(file: Option<&Path>) -> Option<u16> {
@@ -164,8 +215,11 @@ fn read_serve_port(file: Option<&Path>) -> Option<u16> {
 
 fn save_serve_port(file: Option<&Path>, port: u16) -> std::io::Result<()> {
     use std::io::Write;
-    let file = file.ok_or_else(|| std::io::Error::other("Tailscale settings folder is unavailable"))?;
-    let parent = file.parent().ok_or_else(|| std::io::Error::other("Tailscale settings folder is unavailable"))?;
+    let file =
+        file.ok_or_else(|| std::io::Error::other("Tailscale settings folder is unavailable"))?;
+    let parent = file
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Tailscale settings folder is unavailable"))?;
     std::fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     write!(temp, "{port}")?;
@@ -184,8 +238,16 @@ pub fn own_dns_name() -> Option<String> {
 
 fn base_status(exe: &PathBuf) -> TailscaleStatus {
     let status = match run(exe, &["status", "--json"], Duration::from_secs(8)) {
-        Ok((_, out)) => serde_json::from_str::<Value>(&out).map(|j| parse_status(&j)).unwrap_or(TailscaleStatus { installed: true, ..Default::default() }),
-        Err(_) => TailscaleStatus { installed: true, ..Default::default() },
+        Ok((_, out)) => serde_json::from_str::<Value>(&out)
+            .map(|j| parse_status(&j))
+            .unwrap_or(TailscaleStatus {
+                installed: true,
+                ..Default::default()
+            }),
+        Err(_) => TailscaleStatus {
+            installed: true,
+            ..Default::default()
+        },
     };
     if status.dns_name.is_some() {
         *OWN_DNS_NAME.lock().unwrap() = status.dns_name.clone();
@@ -202,7 +264,11 @@ pub fn refresh_dns_name() {
     });
 }
 
-fn status_blocking(exe: &PathBuf, port: u16, owned: Option<u16>) -> (TailscaleStatus, Option<u16>, bool) {
+fn status_blocking(
+    exe: &PathBuf,
+    port: u16,
+    owned: Option<u16>,
+) -> (TailscaleStatus, Option<u16>, bool) {
     let mut status = base_status(exe);
     if status.state == "Running" {
         if let Ok((true, out)) = run(exe, &["serve", "status", "--json"], Duration::from_secs(8)) {
@@ -218,11 +284,22 @@ fn status_blocking(exe: &PathBuf, port: u16, owned: Option<u16>) -> (TailscaleSt
 // Disable only the exact private root proxy for the port we recorded. Preserve
 // other paths, a changed target, Funnel and the user's Tailscale service.
 pub(crate) fn uninstall(file: &Path) {
-    let Some(port) = read_serve_port(Some(file)) else { return };
+    let Some(port) = read_serve_port(Some(file)) else {
+        return;
+    };
     let Some(exe) = cli() else { return };
     let (_, owned, inspected) = status_blocking(&exe, port, Some(port));
-    if inspected && owned == Some(port)
-        && matches!(run(&exe, &["serve", "--bg", "--https=443", "--set-path=/", "off"], Duration::from_secs(8)), Ok((true, _))) {
+    if inspected
+        && owned == Some(port)
+        && matches!(
+            run(
+                &exe,
+                &["serve", "--bg", "--https=443", "--set-path=/", "off"],
+                Duration::from_secs(8)
+            ),
+            Ok((true, _))
+        )
+    {
         let _ = std::fs::remove_file(file);
     }
 }
@@ -230,11 +307,15 @@ pub(crate) fn uninstall(file: &Path) {
 #[tauri::command]
 pub async fn tailscale_status(app: AppHandle, port: u16) -> TailscaleStatus {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(exe) = cli() else { return TailscaleStatus::default() };
+        let Some(exe) = cli() else {
+            return TailscaleStatus::default();
+        };
         let _guard = SERVE_LOCK.lock().unwrap();
         let file = serve_record(&app);
         status_blocking(&exe, port, read_serve_port(file.as_deref())).0
-    }).await.unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Retargets only a private HTTPS root that was recorded by TruongFlix, or that matches the
@@ -243,8 +324,12 @@ pub async fn reconcile_browser_port(app: AppHandle, previous: Option<u16>, port:
     let _ = tauri::async_runtime::spawn_blocking(move || {
         let _guard = SERVE_LOCK.lock().unwrap();
         let file = serve_record(&app);
-        let old = read_serve_port(file.as_deref()).or(previous).filter(|old| *old != port);
-        let (Some(old), Some(exe)) = (old, cli()) else { return };
+        let old = read_serve_port(file.as_deref())
+            .or(previous)
+            .filter(|old| *old != port);
+        let (Some(old), Some(exe)) = (old, cli()) else {
+            return;
+        };
         let (before, owned, inspected) = status_blocking(&exe, port, Some(old));
         if !inspected || owned != Some(old) || before.serving {
             if before.serving {
@@ -255,11 +340,16 @@ pub async fn reconcile_browser_port(app: AppHandle, previous: Option<u16>, port:
         // Keep the proven previous target if the daemon denies or cannot complete the update.
         let _ = save_serve_port(file.as_deref(), old);
         let target = format!("http://127.0.0.1:{port}");
-        let _ = run(&exe, &["serve", "--bg", "--https=443", &target], Duration::from_secs(30));
+        let _ = run(
+            &exe,
+            &["serve", "--bg", "--https=443", &target],
+            Duration::from_secs(30),
+        );
         if status_blocking(&exe, port, Some(old)).0.serving {
             let _ = save_serve_port(file.as_deref(), port);
         }
-    }).await;
+    })
+    .await;
 }
 
 #[derive(Debug, Serialize)]
@@ -272,7 +362,11 @@ pub struct ServeResult {
 
 /// Turns the private `https://<device>.ts.net` address for TruongFlix on or off.
 #[tauri::command]
-pub async fn tailscale_serve(app: AppHandle, enable: bool, port: u16) -> Result<ServeResult, String> {
+pub async fn tailscale_serve(
+    app: AppHandle,
+    enable: bool,
+    port: u16,
+) -> Result<ServeResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let exe = cli().ok_or("Tailscale isn't installed")?;
         let _guard = SERVE_LOCK.lock().unwrap();
@@ -333,14 +427,22 @@ mod tests {
 
     #[test]
     fn recognises_our_serve_config_and_funnel() {
-        let mut s = TailscaleStatus { dns_name: Some("pc.t.ts.net".into()), state: "Running".into(), installed: true, ..Default::default() };
+        let mut s = TailscaleStatus {
+            dns_name: Some("pc.t.ts.net".into()),
+            state: "Running".into(),
+            installed: true,
+            ..Default::default()
+        };
         let ours: Value = serde_json::from_str(
             r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.t.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8732"}}}}}"#,
         )
         .unwrap();
         assert_eq!(apply_serve_status(&mut s, &ours, 8732, None), Some(8732));
         assert!(s.serving && !s.port_in_use && !s.funnel);
-        assert_eq!(apply_serve_status(&mut s, &ours, 8765, Some(8732)), Some(8732));
+        assert_eq!(
+            apply_serve_status(&mut s, &ours, 8765, Some(8732)),
+            Some(8732)
+        );
         assert!(!s.serving && !s.port_in_use);
         apply_serve_status(&mut s, &ours, 8732, None);
         assert!(s.serving && !s.port_in_use && !s.funnel);
@@ -359,7 +461,10 @@ mod tests {
     #[test]
     fn finds_the_approval_link() {
         let out = "Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=abc123\n";
-        assert_eq!(approval_url(out).as_deref(), Some("https://login.tailscale.com/f/serve?node=abc123"));
+        assert_eq!(
+            approval_url(out).as_deref(),
+            Some("https://login.tailscale.com/f/serve?node=abc123")
+        );
         assert_eq!(approval_url("all good"), None);
     }
 }

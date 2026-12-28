@@ -34,7 +34,11 @@ pub struct VerifyResult {
 
 /// Finds the checksum list: `{app}\_Redist\*.md5` in current repacks, or `*.md5` in the game folder.
 pub fn find_checksum_list(install_dir: &Path) -> Option<PathBuf> {
-    let candidates = [install_dir.join("_Redist"), install_dir.join("MD5"), install_dir.to_path_buf()];
+    let candidates = [
+        install_dir.join("_Redist"),
+        install_dir.join("MD5"),
+        install_dir.to_path_buf(),
+    ];
     candidates.iter().find_map(|dir| {
         let mut lists: Vec<PathBuf> = std::fs::read_dir(dir)
             .ok()?
@@ -61,7 +65,10 @@ pub fn parse_checksum_list(text: &str, list_dir: &Path, install_dir: &Path) -> V
             }
             let relative = rest.trim().trim_start_matches('*').replace('/', "\\");
             let path = normalize(&list_dir.join(relative))?;
-            path.starts_with(install_dir).then(|| Entry { hash: hash.to_ascii_lowercase(), path })
+            path.starts_with(install_dir).then(|| Entry {
+                hash: hash.to_ascii_lowercase(),
+                path,
+            })
         })
         .collect()
 }
@@ -94,19 +101,41 @@ fn md5_file(path: &Path, mut on_bytes: impl FnMut(u64)) -> std::io::Result<Strin
         hasher.update(&buf[..n]);
         on_bytes(n as u64);
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
-pub fn verify(install_dir: &Path, mut on_progress: impl FnMut(&VerifyProgress)) -> Result<VerifyResult, String> {
-    let unavailable_folder = || format!("The installed game folder ‘{}’ is unavailable. Reconnect its drive and check again.", install_dir.display());
-    let check_folder = || std::fs::read_dir(install_dir).map(|_| ()).map_err(|_| unavailable_folder());
+pub fn verify(
+    install_dir: &Path,
+    mut on_progress: impl FnMut(&VerifyProgress),
+) -> Result<VerifyResult, String> {
+    let unavailable_folder = || {
+        format!(
+            "The installed game folder ‘{}’ is unavailable. Reconnect its drive and check again.",
+            install_dir.display()
+        )
+    };
+    let check_folder = || {
+        std::fs::read_dir(install_dir)
+            .map(|_| ())
+            .map_err(|_| unavailable_folder())
+    };
     check_folder()?;
-    let unavailable = VerifyResult { available: false, files_checked: 0, mismatched: vec![], missing: vec![] };
+    let unavailable = VerifyResult {
+        available: false,
+        files_checked: 0,
+        mismatched: vec![],
+        missing: vec![],
+    };
     let Some(list) = find_checksum_list(install_dir) else {
         check_folder()?;
         return Ok(unavailable);
     };
-    let bytes = std::fs::read(&list).map_err(|e| format!("Couldn’t read the game’s checksums: {e}"))?;
+    let bytes =
+        std::fs::read(&list).map_err(|e| format!("Couldn’t read the game’s checksums: {e}"))?;
     let list_dir = list.parent().unwrap_or(install_dir);
     let install_dir = normalize(install_dir).unwrap_or_else(|| install_dir.to_path_buf());
     let entries = parse_checksum_list(&String::from_utf8_lossy(&bytes), list_dir, &install_dir);
@@ -115,8 +144,17 @@ pub fn verify(install_dir: &Path, mut on_progress: impl FnMut(&VerifyProgress)) 
         return Ok(unavailable);
     }
 
-    let display = |p: &Path| p.strip_prefix(&install_dir).unwrap_or(p).to_string_lossy().into_owned();
-    let total_bytes = entries.iter().filter_map(|e| std::fs::metadata(&e.path).ok()).map(|m| m.len()).sum();
+    let display = |p: &Path| {
+        p.strip_prefix(&install_dir)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let total_bytes = entries
+        .iter()
+        .filter_map(|e| std::fs::metadata(&e.path).ok())
+        .map(|m| m.len())
+        .sum();
     let mut progress = VerifyProgress {
         done_bytes: 0,
         total_bytes,
@@ -124,7 +162,12 @@ pub fn verify(install_dir: &Path, mut on_progress: impl FnMut(&VerifyProgress)) 
         files_total: entries.len(),
         current: String::new(),
     };
-    let mut result = VerifyResult { available: true, files_checked: 0, mismatched: vec![], missing: vec![] };
+    let mut result = VerifyResult {
+        available: true,
+        files_checked: 0,
+        mismatched: vec![],
+        missing: vec![],
+    };
     let mut last_report = Instant::now() - Duration::from_secs(1);
     on_progress(&progress);
 
@@ -161,7 +204,8 @@ mod tests {
     fn parses_relative_entries_and_rejects_escapes() {
         let install = Path::new(r"D:\Games\Trees");
         let list_dir = install.join("_Redist");
-        let text = "; comment\r\n\u{feff}1e0c8a7f2bb0e6c957a8d7d975a6d5df *..\\Game\\Binaries\\a.dll\r\n\
+        let text =
+            "; comment\r\n\u{feff}1e0c8a7f2bb0e6c957a8d7d975a6d5df *..\\Game\\Binaries\\a.dll\r\n\
                     nothex *..\\x\r\n\
                     0123456789abcdef0123456789ABCDEF *..\\..\\outside.txt\r\n";
         let entries = parse_checksum_list(text, &list_dir, install);
@@ -195,7 +239,10 @@ mod tests {
         assert_eq!(result.mismatched, vec!["bad.bin".to_string()]);
         assert_eq!(result.missing, vec!["gone.bin".to_string()]);
         let last = last.unwrap();
-        assert_eq!((last.files_done, last.files_total, last.done_bytes), (3, 3, 13));
+        assert_eq!(
+            (last.files_done, last.files_total, last.done_bytes),
+            (3, 3, 13)
+        );
     }
 
     /// Set `TRUONGFLIX_TEST_VERIFY_DIR` to an installed repack's folder to verify it for real.

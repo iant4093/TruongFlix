@@ -59,7 +59,9 @@ fn hash(value: &str) -> String {
 /// Home-network targets: private, loopback, link-local and Tailscale addresses, and local-only
 /// names (`localhost`, `*.local`, single-label hosts, …).
 fn local_target(url: &Url) -> bool {
-    let Some(host) = url.host_str() else { return true };
+    let Some(host) = url.host_str() else {
+        return true;
+    };
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return ip.is_unspecified() || crate::remote_guard::peer_allowed(ip);
@@ -67,17 +69,23 @@ fn local_target(url: &Url) -> bool {
     let name = host.trim_end_matches('.').to_ascii_lowercase();
     name == "localhost"
         || !name.contains('.')
-        || [".localhost", ".local", ".lan", ".home.arpa", ".internal"].iter().any(|s| name.ends_with(s))
+        || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
+            .iter()
+            .any(|s| name.ends_with(s))
 }
 
 fn same_origin(a: &Url, b: &Url) -> bool {
-    a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 /// At most 5 redirects, each to the same origin or to HTTPS. A source on the internet can't send
 /// requests into the home network (a playlist that is itself on the LAN may).
 fn redirect_allowed(next: &Url, previous: &[Url]) -> bool {
-    let (Some(first), Some(last)) = (previous.first(), previous.last()) else { return false };
+    let (Some(first), Some(last)) = (previous.first(), previous.last()) else {
+        return false;
+    };
     previous.len() <= 5
         && (same_origin(next, last) || next.scheme() == "https")
         && (local_target(first) || !local_target(next))
@@ -486,9 +494,10 @@ async fn probe(transport: &Transport) -> Result<Check, Check> {
     let mut alternatives = false;
     let outcome = probe_chain(transport, &mut alternatives).await;
     match outcome {
-        Err(check) if alternatives && check.state == "failed" => {
-            Err(result("variant_unknown", "One rendition failed. Play this channel to verify it."))
-        }
+        Err(check) if alternatives && check.state == "failed" => Err(result(
+            "variant_unknown",
+            "One rendition failed. Play this channel to verify it.",
+        )),
         other => other,
     }
 }
@@ -628,8 +637,7 @@ pub async fn live_artwork(app: tauri::AppHandle, url: String) -> Result<String, 
     static SLOTS: Semaphore = Semaphore::const_new(6);
     static WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     http_url(&url)?;
-    let dir = crate::storage::paths(&app).cache
-        .join("live-artwork");
+    let dir = crate::storage::paths(&app).cache.join("live-artwork");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|_| "Could not create artwork cache")?;
@@ -666,7 +674,10 @@ pub async fn live_artwork(app: tauri::AppHandle, url: String) -> Result<String, 
     tokio::fs::rename(&partial, &path)
         .await
         .map_err(|_| "Could not cache artwork")?;
-    if WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(32) {
+    if WRITES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(32)
+    {
         tokio::task::spawn_blocking(move || {
             let mut files: Vec<_> = std::fs::read_dir(dir)
                 .into_iter()
@@ -756,7 +767,11 @@ mod tests {
         .is_err());
         assert!(http_url("javascript:alert(1)").is_err());
         assert!(http_url("rtsp://example.org/live").is_err());
-        assert!(parse_playlist("#EXTM3U\n#EXTINF:-1,Unsafe\nhttps://example.org/live|User-Agent=Agent%0D%0AInjected", None).is_err());
+        assert!(parse_playlist(
+            "#EXTM3U\n#EXTINF:-1,Unsafe\nhttps://example.org/live|User-Agent=Agent%0D%0AInjected",
+            None
+        )
+        .is_err());
     }
 
     #[test]
@@ -784,19 +799,52 @@ mod tests {
     fn redirects_stay_safe() {
         let u = |s: &str| Url::parse(s).unwrap();
         let public = u("http://iptv.example.com/list.m3u");
-        assert!(redirect_allowed(&u("http://iptv.example.com/other.m3u"), std::slice::from_ref(&public)));
-        assert!(redirect_allowed(&u("https://cdn.example.net/list.m3u"), std::slice::from_ref(&public)));
-        assert!(!redirect_allowed(&u("http://cdn.example.net/list.m3u"), std::slice::from_ref(&public)));
-        assert!(!redirect_allowed(&u("https://192.168.1.1/admin"), std::slice::from_ref(&public)));
-        assert!(!redirect_allowed(&u("https://localhost:8080/"), std::slice::from_ref(&public)));
-        assert!(!redirect_allowed(&u("https://[::1]/"), std::slice::from_ref(&public)));
-        assert!(!redirect_allowed(&u("https://router.lan/"), std::slice::from_ref(&public)));
-        assert!(!redirect_allowed(&u("https://169.254.169.254/latest"), std::slice::from_ref(&public)));
+        assert!(redirect_allowed(
+            &u("http://iptv.example.com/other.m3u"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(redirect_allowed(
+            &u("https://cdn.example.net/list.m3u"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(!redirect_allowed(
+            &u("http://cdn.example.net/list.m3u"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(!redirect_allowed(
+            &u("https://192.168.1.1/admin"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(!redirect_allowed(
+            &u("https://localhost:8080/"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(!redirect_allowed(
+            &u("https://[::1]/"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(!redirect_allowed(
+            &u("https://router.lan/"),
+            std::slice::from_ref(&public)
+        ));
+        assert!(!redirect_allowed(
+            &u("https://169.254.169.254/latest"),
+            std::slice::from_ref(&public)
+        ));
         // A LAN tuner may redirect within the LAN.
         let tuner = u("http://192.168.1.50:5004/lineup.m3u");
-        assert!(redirect_allowed(&u("http://192.168.1.50:5004/auto/v1"), std::slice::from_ref(&tuner)));
-        assert!(redirect_allowed(&u("https://10.0.0.2/x"), std::slice::from_ref(&tuner)));
-        assert!(!redirect_allowed(&u("https://cdn.example.net/x"), &vec![public.clone(); 6]));
+        assert!(redirect_allowed(
+            &u("http://192.168.1.50:5004/auto/v1"),
+            std::slice::from_ref(&tuner)
+        ));
+        assert!(redirect_allowed(
+            &u("https://10.0.0.2/x"),
+            std::slice::from_ref(&tuner)
+        ));
+        assert!(!redirect_allowed(
+            &u("https://cdn.example.net/x"),
+            &vec![public.clone(); 6]
+        ));
     }
 
     async fn server() -> String {

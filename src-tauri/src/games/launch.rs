@@ -11,8 +11,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, INFINITE,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -45,16 +45,37 @@ fn running_processes() -> Vec<Running> {
                 if !handle.is_null() {
                     let mut buf = [0u16; 1024];
                     let mut len = buf.len() as u32;
-                    if QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
+                    if QueryFullProcessImageNameW(
+                        handle,
+                        PROCESS_NAME_WIN32,
+                        buf.as_mut_ptr(),
+                        &mut len,
+                    ) != 0
+                    {
                         let image = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-                        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-                        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-                        let started_ms = if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                        let zero = FILETIME {
+                            dwLowDateTime: 0,
+                            dwHighDateTime: 0,
+                        };
+                        let (mut created, mut exited, mut kernel, mut user) =
+                            (zero, zero, zero, zero);
+                        let started_ms = if GetProcessTimes(
+                            handle,
+                            &mut created,
+                            &mut exited,
+                            &mut kernel,
+                            &mut user,
+                        ) != 0
+                        {
                             filetime_ms(created)
                         } else {
                             None
                         };
-                        out.push(Running { id: entry.th32ProcessID, image, started_ms });
+                        out.push(Running {
+                            id: entry.th32ProcessID,
+                            image,
+                            started_ms,
+                        });
                     }
                     CloseHandle(handle);
                 }
@@ -76,13 +97,18 @@ fn filetime_ms(t: FILETIME) -> Option<u64> {
 }
 
 pub fn is_running(dir: &Path) -> bool {
-    running_processes().iter().any(|p| super::guard::strictly_inside(&p.image, dir))
+    running_processes()
+        .iter()
+        .any(|p| super::guard::strictly_inside(&p.image, dir))
 }
 
 /// Whether a program in a game's folder is the game (or its launcher) rather than its
 /// uninstaller, installer, redistributable or crash reporter.
 fn is_game_program(image: &Path) -> bool {
-    let name = image.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let name = image
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     !NOT_THE_GAME.iter().any(|w| name.contains(w)) || name.contains("launcher")
 }
 
@@ -94,17 +120,28 @@ fn earliest_in(processes: &[Running], dirs: &[PathBuf], now_ms: u64) -> Vec<Opti
         .map(|dir| {
             processes
                 .iter()
-                .filter(|p| super::guard::strictly_inside(&p.image, dir) && is_game_program(&p.image))
+                .filter(|p| {
+                    super::guard::strictly_inside(&p.image, dir) && is_game_program(&p.image)
+                })
                 .map(|p| p.started_ms.unwrap_or(now_ms).min(now_ms))
                 .min()
         })
         .collect()
 }
 
-fn has_launched_game(processes: &[Running], dir: &Path, started_ms: u64, previous: &HashSet<u32>) -> bool {
+fn has_launched_game(
+    processes: &[Running],
+    dir: &Path,
+    started_ms: u64,
+    previous: &HashSet<u32>,
+) -> bool {
     processes.iter().any(|process| {
-        super::guard::strictly_inside(&process.image, dir) && is_game_program(&process.image)
-            && process.started_ms.map_or_else(|| !previous.contains(&process.id), |time| time >= started_ms)
+        super::guard::strictly_inside(&process.image, dir)
+            && is_game_program(&process.image)
+            && process.started_ms.map_or_else(
+                || !previous.contains(&process.id),
+                |time| time >= started_ms,
+            )
     })
 }
 
@@ -113,7 +150,10 @@ pub fn running_since(dirs: &[PathBuf]) -> Vec<Option<u64>> {
     if dirs.is_empty() {
         return Vec::new();
     }
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     earliest_in(&running_processes(), dirs, now_ms)
 }
 
@@ -131,10 +171,15 @@ pub fn launch_and_wait(exe: &Path, install_dir: &Path) -> Result<Duration, Strin
     info.lpFile = file.as_ptr();
     info.lpDirectory = dir.as_ptr();
     info.nShow = SW_SHOWNORMAL;
-    let previous: HashSet<_> = running_processes().into_iter()
+    let previous: HashSet<_> = running_processes()
+        .into_iter()
         .filter(|process| super::guard::strictly_inside(&process.image, install_dir))
-        .map(|process| process.id).collect();
-    let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        .map(|process| process.id)
+        .collect();
+    let started_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(format!("Couldn't start {}", exe.display()));
     }
@@ -171,9 +216,32 @@ pub struct ExeCandidate {
 }
 
 const NOT_THE_GAME: &[&str] = &[
-    "unins", "uninst", "setup", "install", "update", "patch", "config", "crash", "report", "redist",
-    "vc_redist", "vcredist", "dxsetup", "dxwebsetup", "dotnet", "physx", "oalinst", "ue4prereq",
-    "ueprereq", "prereq", "quicksfv", "7z", "winrar", "unitycrashhandler", "cefsharp", "helper",
+    "unins",
+    "uninst",
+    "setup",
+    "install",
+    "update",
+    "patch",
+    "config",
+    "crash",
+    "report",
+    "redist",
+    "vc_redist",
+    "vcredist",
+    "dxsetup",
+    "dxwebsetup",
+    "dotnet",
+    "physx",
+    "oalinst",
+    "ue4prereq",
+    "ueprereq",
+    "prereq",
+    "quicksfv",
+    "7z",
+    "winrar",
+    "unitycrashhandler",
+    "cefsharp",
+    "helper",
 ];
 
 /// Executables in the game folder (two levels deep), most likely game first.
@@ -181,7 +249,9 @@ pub fn find_executables(install_dir: &Path) -> Vec<ExeCandidate> {
     let mut found = Vec::new();
     let mut stack = vec![(install_dir.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -191,12 +261,20 @@ pub fn find_executables(install_dir: &Path) -> Vec<ExeCandidate> {
                 }
             } else if name.ends_with(".exe") && !NOT_THE_GAME.iter().any(|w| name.contains(w)) {
                 let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                found.push(ExeCandidate { path: path.to_string_lossy().into_owned(), size });
+                found.push(ExeCandidate {
+                    path: path.to_string_lossy().into_owned(),
+                    size,
+                });
             }
         }
     }
     // Prefer shallow paths, then larger files.
-    found.sort_by_key(|c| (Path::new(&c.path).components().count(), std::cmp::Reverse(c.size)));
+    found.sort_by_key(|c| {
+        (
+            Path::new(&c.path).components().count(),
+            std::cmp::Reverse(c.size),
+        )
+    });
     found
 }
 
@@ -213,16 +291,32 @@ mod tests {
         std::fs::write(root.join("unins000.exe"), b"x").unwrap();
         std::fs::write(root.join("_Redist").join("dxwebsetup.exe"), b"x").unwrap();
         std::fs::write(root.join("Trees.exe"), vec![0u8; 10]).unwrap();
-        std::fs::write(root.join("Game").join("Binaries").join("Trees-Shipping.exe"), vec![0u8; 100]).unwrap();
+        std::fs::write(
+            root.join("Game")
+                .join("Binaries")
+                .join("Trees-Shipping.exe"),
+            vec![0u8; 100],
+        )
+        .unwrap();
         let names: Vec<String> = find_executables(root)
             .into_iter()
-            .map(|c| Path::new(&c.path).file_name().unwrap().to_string_lossy().into_owned())
+            .map(|c| {
+                Path::new(&c.path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         assert_eq!(names, vec!["Trees.exe", "Trees-Shipping.exe"]);
     }
 
     fn process(image: &str, started_ms: Option<u64>) -> Running {
-        Running { id: 1, image: PathBuf::from(image), started_ms }
+        Running {
+            id: 1,
+            image: PathBuf::from(image),
+            started_ms,
+        }
     }
 
     #[test]
@@ -233,9 +327,18 @@ mod tests {
             process(r"C:\Games\Trees\Bin\Trees.exe", Some(9_000)),
             process(r"C:\Games\Rocks\Rocks.exe", None),
         ];
-        let dirs = [r"C:\Games\Trees", r"c:\games\rocks\", r"C:\Games\Water", r"C:\Games"].map(PathBuf::from);
+        let dirs = [
+            r"C:\Games\Trees",
+            r"c:\games\rocks\",
+            r"C:\Games\Water",
+            r"C:\Games",
+        ]
+        .map(PathBuf::from);
         // Matched by folder (any case), never by name; no start time: counted from now.
-        assert_eq!(earliest_in(&processes, &dirs, 20_000), vec![Some(5_000), Some(20_000), None, Some(5_000)]);
+        assert_eq!(
+            earliest_in(&processes, &dirs, 20_000),
+            vec![Some(5_000), Some(20_000), None, Some(5_000)]
+        );
     }
 
     #[test]
@@ -262,13 +365,30 @@ mod tests {
         ];
         let previous = HashSet::from([1]);
         assert!(!has_launched_game(&stopped, dir, 5_000, &previous));
-        assert!(has_launched_game(&[process(r"C:\Games\Trees\Bin\Trees.exe", Some(7_000))], dir, 5_000, &previous));
+        assert!(has_launched_game(
+            &[process(r"C:\Games\Trees\Bin\Trees.exe", Some(7_000))],
+            dir,
+            5_000,
+            &previous
+        ));
     }
 
     #[test]
     fn filetimes_become_unix_milliseconds() {
         let t = 116_444_736_000_000_000u64 + 12_345 * 10_000;
-        assert_eq!(filetime_ms(FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }), Some(12_345));
-        assert_eq!(filetime_ms(FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }), None);
+        assert_eq!(
+            filetime_ms(FILETIME {
+                dwLowDateTime: t as u32,
+                dwHighDateTime: (t >> 32) as u32
+            }),
+            Some(12_345)
+        );
+        assert_eq!(
+            filetime_ms(FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0
+            }),
+            None
+        );
     }
 }

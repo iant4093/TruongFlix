@@ -33,13 +33,15 @@ fn emit(app: &AppHandle, action: &'static str, value: f64) {
 #[tauri::command]
 pub fn media_session_update(app: AppHandle, update: SessionUpdate) -> Result<(), String> {
     let handle = app.clone();
-    app.run_on_main_thread(move || platform::update(&handle, update)).map_err(|e| e.to_string())
+    app.run_on_main_thread(move || platform::update(&handle, update))
+        .map_err(|e| e.to_string())
 }
 
 /// Hands the media keys back to other apps (playback ended).
 #[tauri::command]
 pub fn media_session_clear(app: AppHandle) -> Result<(), String> {
-    app.run_on_main_thread(platform::clear).map_err(|e| e.to_string())
+    app.run_on_main_thread(platform::clear)
+        .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -109,26 +111,51 @@ mod platform {
             return;
         }
         let center: *mut AnyObject = msg_send![class!(MPRemoteCommandCenter), sharedCommandCenter];
-        let Some(center) = center.as_ref() else { return };
-        for name in ["play", "pause", "toggle", "next", "previous", "stop", "skip_forward", "skip_backward", "position"] {
+        let Some(center) = center.as_ref() else {
+            return;
+        };
+        for name in [
+            "play",
+            "pause",
+            "toggle",
+            "next",
+            "previous",
+            "stop",
+            "skip_forward",
+            "skip_backward",
+            "position",
+        ] {
             let cmd = command(center, name);
             if name == "next" {
                 state.next_cmd = Some(cmd.clone());
             }
             if name.starts_with("skip") {
                 let interval = NSNumber::new_f64(SKIP_SECONDS);
-                let intervals: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*interval];
+                let intervals: *mut AnyObject =
+                    msg_send![class!(NSArray), arrayWithObject: &*interval];
                 let _: () = msg_send![&*cmd, setPreferredIntervals: intervals];
             }
             let app = app.clone();
             let block = RcBlock::new(move |event: *mut AnyObject| -> isize {
                 match name {
                     "skip_forward" | "skip_backward" => {
-                        let mut interval: f64 = if event.is_null() { SKIP_SECONDS } else { unsafe { msg_send![event, interval] } };
+                        let mut interval: f64 = if event.is_null() {
+                            SKIP_SECONDS
+                        } else {
+                            unsafe { msg_send![event, interval] }
+                        };
                         if interval <= 0.0 {
                             interval = SKIP_SECONDS;
                         }
-                        emit(&app, "seek_by", if name == "skip_forward" { interval } else { -interval });
+                        emit(
+                            &app,
+                            "seek_by",
+                            if name == "skip_forward" {
+                                interval
+                            } else {
+                                -interval
+                            },
+                        );
                     }
                     "position" => {
                         if !event.is_null() {
@@ -160,7 +187,11 @@ mod platform {
     unsafe fn apply(state: &State, u: &SessionUpdate) {
         let dict: *mut AnyObject = msg_send![class!(NSMutableDictionary), dictionary];
         let Some(dict) = dict.as_ref() else { return };
-        set(dict, MPMediaItemPropertyTitle, &NSString::from_str(&u.title));
+        set(
+            dict,
+            MPMediaItemPropertyTitle,
+            &NSString::from_str(&u.title),
+        );
         if let Some(a) = &u.artist {
             set(dict, MPMediaItemPropertyArtist, &NSString::from_str(a));
         }
@@ -168,10 +199,26 @@ mod platform {
             set(dict, MPMediaItemPropertyAlbumTitle, &NSString::from_str(a));
         }
         let playing = u.state == "playing";
-        set(dict, MPMediaItemPropertyPlaybackDuration, &NSNumber::new_f64(u.duration.max(0.0)));
-        set(dict, MPNowPlayingInfoPropertyElapsedPlaybackTime, &NSNumber::new_f64(u.position.max(0.0)));
-        set(dict, MPNowPlayingInfoPropertyPlaybackRate, &NSNumber::new_f64(if playing { u.rate.max(0.1) } else { 0.0 }));
-        set(dict, MPNowPlayingInfoPropertyMediaType, &NSNumber::new_usize(MEDIA_TYPE_VIDEO));
+        set(
+            dict,
+            MPMediaItemPropertyPlaybackDuration,
+            &NSNumber::new_f64(u.duration.max(0.0)),
+        );
+        set(
+            dict,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime,
+            &NSNumber::new_f64(u.position.max(0.0)),
+        );
+        set(
+            dict,
+            MPNowPlayingInfoPropertyPlaybackRate,
+            &NSNumber::new_f64(if playing { u.rate.max(0.1) } else { 0.0 }),
+        );
+        set(
+            dict,
+            MPNowPlayingInfoPropertyMediaType,
+            &NSNumber::new_usize(MEDIA_TYPE_VIDEO),
+        );
         if let (Some(url), Some((art_url, art))) = (&u.cover_url, &state.artwork) {
             if url == art_url {
                 set(dict, MPMediaItemPropertyArtwork, art);
@@ -179,17 +226,29 @@ mod platform {
         }
         let info: *mut AnyObject = msg_send![class!(MPNowPlayingInfoCenter), defaultCenter];
         let _: () = msg_send![info, setNowPlayingInfo: dict];
-        let _: () = msg_send![info, setPlaybackState: if playing { STATE_PLAYING } else { STATE_PAUSED }];
+        let _: () =
+            msg_send![info, setPlaybackState: if playing { STATE_PLAYING } else { STATE_PAUSED }];
 
         if let Some(next) = &state.next_cmd {
             let _: () = msg_send![&**next, setEnabled: u.can_next];
         }
         if std::env::var_os("TRUONGFLIX_PLAYER_DEBUG").is_some() {
             let current: *mut AnyObject = msg_send![info, nowPlayingInfo];
-            let desc: *mut NSString = if current.is_null() { std::ptr::null_mut() } else { msg_send![current, description] };
+            let desc: *mut NSString = if current.is_null() {
+                std::ptr::null_mut()
+            } else {
+                msg_send![current, description]
+            };
             let st: usize = msg_send![info, playbackState];
-            let text = desc.as_ref().map(|d| d.to_string()).unwrap_or_default().replace('\n', " ");
-            eprintln!("[nowplaying] state={st} commands={} info={text}", state.targets.len());
+            let text = desc
+                .as_ref()
+                .map(|d| d.to_string())
+                .unwrap_or_default()
+                .replace('\n', " ");
+            eprintln!(
+                "[nowplaying] state={st} commands={} info={text}",
+                state.targets.len()
+            );
         }
     }
 
@@ -201,9 +260,12 @@ mod platform {
         let image = Retained::from_raw(image)?;
         let size: NSSize = msg_send![&*image, size];
         let handler_image = image.clone();
-        let handler = RcBlock::new(move |_size: NSSize| -> *mut AnyObject { Retained::as_ptr(&handler_image) as *mut AnyObject });
+        let handler = RcBlock::new(move |_size: NSSize| -> *mut AnyObject {
+            Retained::as_ptr(&handler_image) as *mut AnyObject
+        });
         let art: *mut AnyObject = msg_send![class!(MPMediaItemArtwork), alloc];
-        let art: *mut AnyObject = msg_send![art, initWithBoundsSize: size, requestHandler: &*handler];
+        let art: *mut AnyObject =
+            msg_send![art, initWithBoundsSize: size, requestHandler: &*handler];
         Retained::from_raw(art)
     }
 
@@ -272,7 +334,10 @@ mod platform {
 #[cfg(any(windows, target_os = "linux"))]
 mod platform {
     use super::{emit, SessionUpdate};
-    use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
+    use souvlaki::{
+        MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
+        PlatformConfig, SeekDirection,
+    };
     use std::cell::RefCell;
     use std::time::Duration;
     use tauri::AppHandle;
@@ -288,7 +353,12 @@ mod platform {
         let hwnd = Some(app.get_webview_window("main")?.hwnd().ok()?.0 as *mut std::ffi::c_void);
         #[cfg(target_os = "linux")]
         let hwnd = None;
-        let mut controls = MediaControls::new(PlatformConfig { display_name: "TruongFlix", dbus_name: "truongflix", hwnd }).ok()?;
+        let mut controls = MediaControls::new(PlatformConfig {
+            display_name: "TruongFlix",
+            dbus_name: "truongflix",
+            hwnd,
+        })
+        .ok()?;
         let app = app.clone();
         controls
             .attach(move |event| match event {
@@ -298,11 +368,27 @@ mod platform {
                 MediaControlEvent::Next => emit(&app, "next", 0.0),
                 MediaControlEvent::Previous => emit(&app, "previous", 0.0),
                 MediaControlEvent::Stop => emit(&app, "stop", 0.0),
-                MediaControlEvent::Seek(dir) => emit(&app, "seek_by", if dir == SeekDirection::Forward { 10.0 } else { -10.0 }),
-                MediaControlEvent::SeekBy(dir, d) => {
-                    emit(&app, "seek_by", if dir == SeekDirection::Forward { d.as_secs_f64() } else { -d.as_secs_f64() })
+                MediaControlEvent::Seek(dir) => emit(
+                    &app,
+                    "seek_by",
+                    if dir == SeekDirection::Forward {
+                        10.0
+                    } else {
+                        -10.0
+                    },
+                ),
+                MediaControlEvent::SeekBy(dir, d) => emit(
+                    &app,
+                    "seek_by",
+                    if dir == SeekDirection::Forward {
+                        d.as_secs_f64()
+                    } else {
+                        -d.as_secs_f64()
+                    },
+                ),
+                MediaControlEvent::SetPosition(MediaPosition(d)) => {
+                    emit(&app, "set_position", d.as_secs_f64())
                 }
-                MediaControlEvent::SetPosition(MediaPosition(d)) => emit(&app, "set_position", d.as_secs_f64()),
                 _ => {}
             })
             .ok()?;
@@ -315,8 +401,12 @@ mod platform {
             if c.is_none() {
                 *c = create(app).map(|m| (m, None));
             }
-            let Some((controls, last)) = c.as_mut() else { return };
-            let metadata_changed = last.as_ref().is_none_or(|l| l.title != u.title || l.artist != u.artist || l.cover_url != u.cover_url);
+            let Some((controls, last)) = c.as_mut() else {
+                return;
+            };
+            let metadata_changed = last.as_ref().is_none_or(|l| {
+                l.title != u.title || l.artist != u.artist || l.cover_url != u.cover_url
+            });
             if metadata_changed {
                 let _ = controls.set_metadata(MediaMetadata {
                     title: Some(&u.title),
@@ -327,7 +417,11 @@ mod platform {
                 });
             }
             let progress = Some(MediaPosition(Duration::from_secs_f64(u.position.max(0.0))));
-            let _ = controls.set_playback(if u.state == "playing" { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
+            let _ = controls.set_playback(if u.state == "playing" {
+                MediaPlayback::Playing { progress }
+            } else {
+                MediaPlayback::Paused { progress }
+            });
             *last = Some(u);
         });
     }

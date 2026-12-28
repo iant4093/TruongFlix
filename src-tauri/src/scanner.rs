@@ -1,12 +1,12 @@
-use truongflix_server::index::content_sample as fingerprint;
-#[cfg(windows)]
-use truongflix_server::index::windows_file_identity;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use tokio::sync::Semaphore;
 use std::time::UNIX_EPOCH;
+use tokio::sync::Semaphore;
+use truongflix_server::index::content_sample as fingerprint;
+#[cfg(windows)]
+use truongflix_server::index::windows_file_identity;
 use walkdir::{DirEntry, WalkDir};
 
 #[tauri::command]
@@ -18,7 +18,9 @@ pub async fn rematch_series(
     episodes: Vec<serde_json::Value>,
 ) -> Result<i64, String> {
     let mut conn = crate::backup::writable_library_db(&app).await?;
-    apply_series_match(&mut conn, series_id, prior_tmdb_id, series, episodes).await.map_err(|error| error.to_string())
+    apply_series_match(&mut conn, series_id, prior_tmdb_id, series, episodes)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn apply_series_match(
@@ -29,20 +31,34 @@ async fn apply_series_match(
     episodes: Vec<serde_json::Value>,
 ) -> Result<i64, sqlx::Error> {
     use sqlx::Connection;
-    let changed = || sqlx::Error::Protocol("The library entry changed. Reopen its details to match it again.".into());
-    let tmdb_id = series["tmdb_id"].as_i64().filter(|id| *id > 0).ok_or_else(changed)?;
+    let changed = || {
+        sqlx::Error::Protocol(
+            "The library entry changed. Reopen its details to match it again.".into(),
+        )
+    };
+    let tmdb_id = series["tmdb_id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or_else(changed)?;
     let count = episodes.len() as i64;
     let episodes = serde_json::Value::Array(episodes).to_string();
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
     let current: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM episodes e JOIN tv_series s ON e.series_id=s.id
          WHERE s.id=? AND (CASE WHEN s.tmdb_id>0 THEN s.tmdb_id END) IS ?",
-    ).bind(series_id).bind(prior_tmdb_id).fetch_one(&mut *tx).await?;
+    )
+    .bind(series_id)
+    .bind(prior_tmdb_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if count == 0 || current != count {
         return Err(changed());
     }
     let target: i64 = sqlx::query_scalar("SELECT id FROM tv_series WHERE tmdb_id=?")
-        .bind(tmdb_id).fetch_optional(&mut *tx).await?.unwrap_or(series_id);
+        .bind(tmdb_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(series_id);
     let updated = sqlx::query(
         "UPDATE episodes SET pending_match=0, series_id=?1, tmdb_episode_id=value->>'tmdb_episode_id',
             title=value->>'title', overview=value->>'overview', still_path=value->>'still_path',
@@ -76,7 +92,11 @@ async fn apply_series_match(
          WHERE id=?3",
     ).bind(tmdb_id).bind(series.to_string()).bind(target).bind(target != series_id).execute(&mut *tx).await?;
     sqlx::query("UPDATE torrents SET series_id=?, tmdb_id=? WHERE series_id=?")
-        .bind(target).bind(tmdb_id).bind(series_id).execute(&mut *tx).await?;
+        .bind(target)
+        .bind(tmdb_id)
+        .bind(series_id)
+        .execute(&mut *tx)
+        .await?;
     if target != series_id {
         sqlx::query(
             "INSERT INTO profile_state (profile_id, media_type, media_id, progress_seconds, duration_seconds,
@@ -91,8 +111,13 @@ async fn apply_series_match(
                 watch_changed_at=NULLIF(MAX(COALESCE(profile_state.watch_changed_at,''), COALESCE(excluded.watch_changed_at,'')), '')",
         ).bind(target).bind(series_id).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM profile_state WHERE media_type='tv' AND media_id=?")
-            .bind(series_id).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM tv_series WHERE id=?").bind(series_id).execute(&mut *tx).await?;
+            .bind(series_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM tv_series WHERE id=?")
+            .bind(series_id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(target)
@@ -101,27 +126,52 @@ async fn apply_series_match(
 /// Older libraries kept only one recovery record per path. Replace the primary key atomically,
 /// including checkpoints being replayed after an interrupted scan.
 #[tauri::command]
-pub async fn migrate_recovery_checkpoints(app: tauri::AppHandle, music: bool) -> Result<(), String> {
+pub async fn migrate_recovery_checkpoints(
+    app: tauri::AppHandle,
+    music: bool,
+) -> Result<(), String> {
     let mut conn = crate::backup::writable_library_db(&app).await?;
-    migrate_checkpoint_table(&mut conn, music).await.map_err(|error| error.to_string())
+    migrate_checkpoint_table(&mut conn, music)
+        .await
+        .map_err(|error| error.to_string())
 }
 
-async fn migrate_checkpoint_table(conn: &mut sqlx::SqliteConnection, music: bool) -> Result<(), sqlx::Error> {
+async fn migrate_checkpoint_table(
+    conn: &mut sqlx::SqliteConnection,
+    music: bool,
+) -> Result<(), sqlx::Error> {
     use sqlx::Connection;
-    let (table, value) = if music { ("music_missing", "state") } else { ("missing_media", "snapshot") };
+    let (table, value) = if music {
+        ("music_missing", "state")
+    } else {
+        ("missing_media", "snapshot")
+    };
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-    let updated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'fingerprint' AND pk > 0")
-        .bind(table).fetch_one(&mut *tx).await?;
+    let updated: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'fingerprint' AND pk > 0",
+    )
+    .bind(table)
+    .fetch_one(&mut *tx)
+    .await?;
     if updated == 0 {
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table}_upgrade (
             file_path TEXT NOT NULL, file_size INTEGER, removed_at INTEGER NOT NULL, {value} TEXT NOT NULL,
             restore_path TEXT, restore_size INTEGER, restore_mtime INTEGER, fingerprint TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (file_path, fingerprint))"))).execute(&mut *tx).await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table}_upgrade SELECT file_path, file_size, removed_at, {value},
-            restore_path, restore_size, restore_mtime, COALESCE(fingerprint, '') FROM {table}")))
-            .execute(&mut *tx).await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))).execute(&mut *tx).await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {table}_upgrade RENAME TO {table}"))).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}_upgrade SELECT file_path, file_size, removed_at, {value},
+            restore_path, restore_size, restore_mtime, COALESCE(fingerprint, '') FROM {table}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table}_upgrade RENAME TO {table}"
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }
@@ -135,7 +185,15 @@ const EXTRA_MAX_BYTES: u64 = 60 * 1024 * 1024;
 const EXTRAS_FOLDERS: &[&str] = &["featurettes", "behind the scenes", "deleted scenes"];
 /// These also name real things ("Shorts" of short films, the show "Extras"): bonus material only
 /// inside a title's own folder, "Inception (2010)/Extras".
-const EXTRAS_FOLDERS_IN_TITLE: &[&str] = &["extras", "extra", "interviews", "scenes", "shorts", "trailers", "bonus"];
+const EXTRAS_FOLDERS_IN_TITLE: &[&str] = &[
+    "extras",
+    "extra",
+    "interviews",
+    "scenes",
+    "shorts",
+    "trailers",
+    "bonus",
+];
 /// Plex's file-name form of the same: "Inception (2010)-deleted.mkv" ("-short" or "-interview"
 /// would also catch "The-Big-Short.mkv" and "The-Interview.mkv").
 const EXTRAS_SUFFIXES: &[&str] = &["-behindthescenes", "-deleted", "-featurette", "-trailer"];
@@ -144,9 +202,11 @@ const EXTRAS_SUFFIXES_IN_TITLE: &[&str] = &["-interview", "-scene", "-short", "-
 
 /// "Inception (2010)", "Severance [2022]".
 fn has_year(name: &str) -> bool {
-    name.as_bytes()
-        .windows(6)
-        .any(|w| (w[0] == b'(' || w[0] == b'[') && w[1..5].iter().all(u8::is_ascii_digit) && (w[5] == b')' || w[5] == b']'))
+    name.as_bytes().windows(6).any(|w| {
+        (w[0] == b'(' || w[0] == b'[')
+            && w[1..5].iter().all(u8::is_ascii_digit)
+            && (w[5] == b')' || w[5] == b']')
+    })
 }
 
 /// "Season 1", "Series 02", "Staffel 3", "Season 2024", "S01", "Specials": exactly, so a movie
@@ -160,16 +220,27 @@ fn is_season_folder(name: &str) -> bool {
     if n.len() <= 3 && n.starts_with('s') && digits(&n[1..]) {
         return true;
     }
-    ["season", "series", "staffel", "saison", "temporada"].iter().any(|p| n.strip_prefix(p).is_some_and(|rest| digits(rest.trim_start_matches([' ', '.', '_', '-']))))
+    ["season", "series", "staffel", "saison", "temporada"]
+        .iter()
+        .any(|p| {
+            n.strip_prefix(p)
+                .is_some_and(|rest| digits(rest.trim_start_matches([' ', '.', '_', '-'])))
+        })
 }
 
 /// A movie's or show's own folder: it has a year, is a season folder, or holds season folders.
 fn is_title_folder(dir: &Path) -> bool {
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     has_year(&name)
         || is_season_folder(&name)
         || std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && is_season_folder(&e.file_name().to_string_lossy()))
+            entries.flatten().any(|e| {
+                e.file_type().is_ok_and(|t| t.is_dir())
+                    && is_season_folder(&e.file_name().to_string_lossy())
+            })
         })
 }
 /// `.ts` is also TypeScript; real MPEG transport streams are never this small.
@@ -207,11 +278,18 @@ pub(crate) fn is_library_video(path: &Path, size: u64) -> bool {
     if size == 0 {
         return false;
     }
-    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else { return false };
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
     if name.starts_with("._") {
         return false;
     }
-    let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) else { return false };
+    let Some(ext) = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+    else {
+        return false;
+    };
     if !VIDEO_EXTENSIONS.contains(&ext.as_str()) || (ext == "ts" && size < MIN_TS_BYTES) {
         return false;
     }
@@ -221,16 +299,28 @@ pub(crate) fn is_library_video(path: &Path, size: u64) -> bool {
         return false;
     }
     // Plex's "Title (Year)-interview" form only: "The Big Short (2015)/The-Big-Short.mkv" is the film.
-    if EXTRAS_SUFFIXES_IN_TITLE.iter().any(|s| stem.strip_suffix(s).is_some_and(has_year)) {
+    if EXTRAS_SUFFIXES_IN_TITLE
+        .iter()
+        .any(|s| stem.strip_suffix(s).is_some_and(has_year))
+    {
         return false;
     }
-    let parent = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let parent = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     if EXTRAS_FOLDERS.contains(&parent.as_str()) {
         return false;
     }
     // "Breaking Bad/Extras", "Show (2008)/Season 01/Extras", "Inception (2010)/Trailers"; not
     // "Movies/Shorts" (short films) or the show "Extras".
-    if EXTRAS_FOLDERS_IN_TITLE.contains(&parent.as_str()) && path.parent().and_then(|p| p.parent()).is_some_and(is_title_folder) {
+    if EXTRAS_FOLDERS_IN_TITLE.contains(&parent.as_str())
+        && path
+            .parent()
+            .and_then(|p| p.parent())
+            .is_some_and(is_title_folder)
+    {
         return false;
     }
     !(size < EXTRA_MAX_BYTES && EXTRA_KEYWORDS.iter().any(|k| lower.contains(k)))
@@ -245,7 +335,12 @@ fn folder_name(path: Option<&Path>) -> String {
 /// Walks one media folder. Folders (or files) that couldn't be read are added to `unreadable`: the
 /// app must not take their videos for deleted (a network share dropping out mid-scan used to erase
 /// the watch history of everything it hadn't reached yet).
-fn walk_root(root: &str, seen: &mut HashSet<String>, out: &mut Vec<RawVideoFile>, unreadable: &mut Vec<String>) {
+fn walk_root(
+    root: &str,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<RawVideoFile>,
+    unreadable: &mut Vec<String>,
+) {
     let mut markers = crate::torrent::markers::ScanMarkers::default();
     let walker = WalkDir::new(root)
         .follow_links(true)
@@ -256,7 +351,11 @@ fn walk_root(root: &str, seen: &mut HashSet<String>, out: &mut Vec<RawVideoFile>
         let entry = match entry {
             Ok(e) => e,
             Err(err) => {
-                unreadable.push(err.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string()));
+                unreadable.push(
+                    err.path()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| root.to_string()),
+                );
                 continue;
             }
         };
@@ -300,7 +399,9 @@ fn walk_root(root: &str, seen: &mut HashSet<String>, out: &mut Vec<RawVideoFile>
         });
     }
     out.retain(|f| {
-        if !markers.blocked(Path::new(&f.file_path)) { return true; }
+        if !markers.blocked(Path::new(&f.file_path)) {
+            return true;
+        }
         unreadable.push(f.file_path.clone());
         false
     });
@@ -330,7 +431,9 @@ pub async fn scan_media_folders(paths: Vec<String>) -> Result<ScanResult, String
         }
         if !partial.is_empty() {
             files.retain(|file| {
-                if !partial.contains(&crate::music::audio_path_key(Path::new(&file.file_path))) { return true; }
+                if !partial.contains(&crate::music::audio_path_key(Path::new(&file.file_path))) {
+                    return true;
+                }
                 unreadable.push(file.file_path.clone());
                 false
             });
@@ -349,7 +452,9 @@ mod tests {
     async fn series_match_rolls_back_failed_merges_and_rejects_stale_episodes() {
         use serde_json::json;
         use sqlx::Connection;
-        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        let mut db = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE tv_series(id INTEGER PRIMARY KEY, tmdb_id INTEGER UNIQUE, title, year, overview, vote_average,
                 genres, cast_crew, poster_path, backdrop_path, logo_path, number_of_seasons, imdb_id, imdb_rating,
@@ -373,32 +478,63 @@ mod tests {
             json!({"id":3, "season_number":1, "episode_number":1, "title":"First"}),
             json!({"id":4, "season_number":1, "episode_number":2, "title":"Second"}),
         ];
-        let error = apply_series_match(&mut db, 1, Some(10), series.clone(), episodes.clone()).await.unwrap_err();
+        let error = apply_series_match(&mut db, 1, Some(10), series.clone(), episodes.clone())
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("interrupted"), "{error}");
         let original: (String, String, i64, i64) = sqlx::query_as(
             "SELECT s.title, e.title, t.tmdb_id, p.my_list FROM tv_series s, episodes e, torrents t, profile_state p
              WHERE s.id=2 AND e.id=3 AND e.series_id=1 AND p.media_id=1",
         ).fetch_one(&mut db).await.unwrap();
         assert_eq!(original, ("Other".into(), "Pilot".into(), 10, 1));
-        sqlx::query("DROP TRIGGER interrupt").execute(&mut db).await.unwrap();
+        sqlx::query("DROP TRIGGER interrupt")
+            .execute(&mut db)
+            .await
+            .unwrap();
         let mut stale = episodes.clone();
         stale[1]["id"] = json!(9);
-        assert!(apply_series_match(&mut db, 1, Some(10), series.clone(), stale).await.is_err());
-        assert_eq!(apply_series_match(&mut db, 1, Some(10), series, episodes).await.unwrap(), 2);
+        assert!(
+            apply_series_match(&mut db, 1, Some(10), series.clone(), stale)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            apply_series_match(&mut db, 1, Some(10), series, episodes)
+                .await
+                .unwrap(),
+            2
+        );
         let merged: (String, String, i64, String, String) = sqlx::query_as(
             "SELECT s.title, s.genres, p.my_list, p.last_watched_at, (SELECT group_concat(title) FROM
                 (SELECT title FROM episodes WHERE series_id=2 ORDER BY id))
              FROM tv_series s JOIN profile_state p ON p.media_id=s.id JOIN torrents t ON t.series_id=s.id AND t.tmdb_id=s.tmdb_id",
         ).fetch_one(&mut db).await.unwrap();
-        assert_eq!(merged, ("Correct".into(), r#"["Drama"]"#.into(), 1, "2026".into(), "First,Second,Existing".into()));
-        let retry: i64 = sqlx::query_scalar("SELECT SUM(pending_match) FROM episodes WHERE id IN (3,4)")
-            .fetch_one(&mut db).await.unwrap();
+        assert_eq!(
+            merged,
+            (
+                "Correct".into(),
+                r#"["Drama"]"#.into(),
+                1,
+                "2026".into(),
+                "First,Second,Existing".into()
+            )
+        );
+        let retry: i64 =
+            sqlx::query_scalar("SELECT SUM(pending_match) FROM episodes WHERE id IN (3,4)")
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
         assert_eq!(retry, 0);
         let new_series = json!({"tmdb_id":30,"title":"In place","extras":{"certification":"TV-G"}});
         let new_episodes = (1..=3).map(|number| json!({
             "id":number + 2, "season_number":1, "episode_number":number, "title":format!("Episode {number}")
         })).collect();
-        assert_eq!(apply_series_match(&mut db, 2, Some(20), new_series, new_episodes).await.unwrap(), 2);
+        assert_eq!(
+            apply_series_match(&mut db, 2, Some(20), new_series, new_episodes)
+                .await
+                .unwrap(),
+            2
+        );
         let updated: (i64, String, String) = sqlx::query_as(
             "SELECT s.tmdb_id, s.certification, e.title FROM tv_series s JOIN episodes e ON s.id=e.series_id WHERE e.id=5",
         ).fetch_one(&mut db).await.unwrap();
@@ -408,20 +544,45 @@ mod tests {
     #[tokio::test]
     async fn checkpoint_upgrade_keeps_pending_restores_and_allows_replacements() {
         use sqlx::Connection;
-        let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        for (table, column, music) in [("music_missing", "state", true), ("missing_media", "snapshot", false)] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table} (file_path TEXT PRIMARY KEY, file_size INTEGER,
+        let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for (table, column, music) in [
+            ("music_missing", "state", true),
+            ("missing_media", "snapshot", false),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table} (file_path TEXT PRIMARY KEY, file_size INTEGER,
                 removed_at INTEGER, {column} TEXT, restore_path TEXT, restore_size INTEGER,
-                restore_mtime INTEGER, fingerprint TEXT)")))
-                .execute(&mut connection).await.unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} VALUES ('a',1,2,'old','b',1,3,'first')")))
-                .execute(&mut connection).await.unwrap();
-            migrate_checkpoint_table(&mut connection, music).await.unwrap();
-            migrate_checkpoint_table(&mut connection, music).await.unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} VALUES ('a',1,4,'new',NULL,NULL,NULL,'second')")))
-                .execute(&mut connection).await.unwrap();
-            let restored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {column} FROM {table} WHERE restore_path='b'")))
-                .fetch_one(&mut connection).await.unwrap();
+                restore_mtime INTEGER, fingerprint TEXT)"
+            )))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {table} VALUES ('a',1,2,'old','b',1,3,'first')"
+            )))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            migrate_checkpoint_table(&mut connection, music)
+                .await
+                .unwrap();
+            migrate_checkpoint_table(&mut connection, music)
+                .await
+                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {table} VALUES ('a',1,4,'new',NULL,NULL,NULL,'second')"
+            )))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            let restored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT {column} FROM {table} WHERE restore_path='b'"
+            )))
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
             assert_eq!(restored, "old");
         }
     }
@@ -442,7 +603,10 @@ mod tests {
         fs::copy(&original, &copy).unwrap();
         let observed = observe_file(&original).unwrap();
         assert!(observed.fingerprint.is_some());
-        assert_eq!(observed.fingerprint, observe_file(&copy).unwrap().fingerprint);
+        assert_eq!(
+            observed.fingerprint,
+            observe_file(&copy).unwrap().fingerprint
+        );
         fs::write(&copy, vec![2; 128 * 1024]).unwrap();
         let replacement = observe_file(&copy).unwrap();
         assert_eq!(observed.size, replacement.size);
@@ -459,8 +623,14 @@ mod tests {
         let root = std::env::temp_dir().join(format!("truongflix-scan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let big = 100 * 1024 * 1024;
-        touch(&root.join("Movies/Dune Part Two (2024)/d-dune2-2160p.mkv"), big);
-        touch(&root.join("Shows/Severance (2022)/Season 01/S01E01.mkv"), big);
+        touch(
+            &root.join("Movies/Dune Part Two (2024)/d-dune2-2160p.mkv"),
+            big,
+        );
+        touch(
+            &root.join("Shows/Severance (2022)/Season 01/S01E01.mkv"),
+            big,
+        );
         touch(&root.join("Movies/The.Matrix.1999.sample.mkv"), 1024);
         touch(&root.join("Movies/Big.Trailer.Cut.2020.mkv"), big); // large "trailer" files are kept
         touch(&root.join("Movies/._The.Matrix.mkv"), 4096);
@@ -468,14 +638,35 @@ mod tests {
         touch(&root.join("Movies/notes.txt"), 10);
         touch(&root.join("Movies/code.ts"), 500);
         // Bonus material, whatever its size.
-        touch(&root.join("Movies/Inception (2010)/Featurettes/Making Of.mkv"), big);
-        touch(&root.join("Movies/Inception (2010)/Inception (2010)-deleted.mkv"), big);
-        touch(&root.join("Movies/Inception (2010)/Extras/Interview.mkv"), big);
-        touch(&root.join("Shows/Breaking Bad/Season 1/Breaking.Bad.S01E01.mkv"), big);
+        touch(
+            &root.join("Movies/Inception (2010)/Featurettes/Making Of.mkv"),
+            big,
+        );
+        touch(
+            &root.join("Movies/Inception (2010)/Inception (2010)-deleted.mkv"),
+            big,
+        );
+        touch(
+            &root.join("Movies/Inception (2010)/Extras/Interview.mkv"),
+            big,
+        );
+        touch(
+            &root.join("Shows/Breaking Bad/Season 1/Breaking.Bad.S01E01.mkv"),
+            big,
+        );
         touch(&root.join("Shows/Breaking Bad/Extras/Making Of.mkv"), big);
-        touch(&root.join("Movies/Inception (2010)/Inception (2010)-interview.mkv"), big);
-        touch(&root.join("Movies/The Big Short (2015)/The-Big-Short.mkv"), big);
-        touch(&root.join("Movies/Season of the Witch (2011)/Season of the Witch.mkv"), big);
+        touch(
+            &root.join("Movies/Inception (2010)/Inception (2010)-interview.mkv"),
+            big,
+        );
+        touch(
+            &root.join("Movies/The Big Short (2015)/The-Big-Short.mkv"),
+            big,
+        );
+        touch(
+            &root.join("Movies/Season of the Witch (2011)/Season of the Witch.mkv"),
+            big,
+        );
         // ...but real titles in folders with those names stay.
         touch(&root.join("Movies/Shorts/Piper (2016).mkv"), big);
         touch(&root.join("Shows/Extras/Extras.S01E01.mkv"), big);
@@ -488,7 +679,20 @@ mod tests {
         assert!(unreadable.is_empty());
         let mut names: Vec<_> = out.iter().map(|f| f.filename.as_str()).collect();
         names.sort();
-        assert_eq!(names, ["Big.Trailer.Cut.2020.mkv", "Breaking.Bad.S01E01.mkv", "Extras.S01E01.mkv", "Piper (2016).mkv", "S01E01.mkv", "Season of the Witch.mkv", "The-Big-Short.mkv", "The-Interview.mkv", "d-dune2-2160p.mkv"]);
+        assert_eq!(
+            names,
+            [
+                "Big.Trailer.Cut.2020.mkv",
+                "Breaking.Bad.S01E01.mkv",
+                "Extras.S01E01.mkv",
+                "Piper (2016).mkv",
+                "S01E01.mkv",
+                "Season of the Witch.mkv",
+                "The-Big-Short.mkv",
+                "The-Interview.mkv",
+                "d-dune2-2160p.mkv"
+            ]
+        );
 
         let ep = out.iter().find(|f| f.filename == "S01E01.mkv").unwrap();
         assert_eq!(ep.parent_folder_name, "Season 01");
@@ -503,7 +707,8 @@ mod tests {
 /// An offline network share can block a folder check for a long time; it counts as unreachable.
 const PATH_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 static PATH_CHECK_SLOTS: Semaphore = Semaphore::const_new(16);
-static PATH_MOUNTS: LazyLock<Mutex<HashMap<String, Weak<Semaphore>>>> = LazyLock::new(Mutex::default);
+static PATH_MOUNTS: LazyLock<Mutex<HashMap<String, Weak<Semaphore>>>> =
+    LazyLock::new(Mutex::default);
 
 fn mount_slots(path: &str) -> Option<Arc<Semaphore>> {
     let normalized = path.replace('\\', "/");
@@ -543,10 +748,18 @@ where
     for (index, path) in paths.into_iter().enumerate() {
         checks.spawn(async move {
             let mount = match mount_slots(&path) {
-                Some(slots) => Some(tokio::time::timeout_at(deadline, slots.acquire_owned()).await.ok()?.ok()?),
+                Some(slots) => Some(
+                    tokio::time::timeout_at(deadline, slots.acquire_owned())
+                        .await
+                        .ok()?
+                        .ok()?,
+                ),
                 None => None,
             };
-            let slot = tokio::time::timeout_at(deadline, PATH_CHECK_SLOTS.acquire()).await.ok()?.ok()?;
+            let slot = tokio::time::timeout_at(deadline, PATH_CHECK_SLOTS.acquire())
+                .await
+                .ok()?
+                .ok()?;
             if tokio::time::Instant::now() >= deadline {
                 return None;
             }
@@ -555,7 +768,9 @@ where
             tokio::task::spawn_blocking(move || {
                 let _permits = (mount, slot);
                 (index, probe(Path::new(&path)))
-            }).await.ok()
+            })
+            .await
+            .ok()
         });
     }
     while let Ok(Some(result)) = tokio::time::timeout_at(deadline, checks.join_next()).await {
@@ -573,20 +788,32 @@ pub async fn check_paths(paths: Vec<String>) -> Vec<bool> {
 
 #[tauri::command]
 pub async fn completed_file_stats(paths: Vec<String>) -> Vec<Option<(u64, u64)>> {
-    check_files(paths, || None, |path| {
-        let metadata = path.metadata().ok()?;
-        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        metadata.is_file().then_some((metadata.len(), modified.as_secs()))
-    }).await
+    check_files(
+        paths,
+        || None,
+        |path| {
+            let metadata = path.metadata().ok()?;
+            let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+            metadata
+                .is_file()
+                .then_some((metadata.len(), modified.as_secs()))
+        },
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn check_path_status(paths: Vec<String>) -> Vec<Option<bool>> {
-    check_files(paths, || None, |path| match path.metadata() {
-        Ok(_) => Some(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
-    }).await
+    check_files(
+        paths,
+        || None,
+        |path| match path.metadata() {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        },
+    )
+    .await
 }
 
 pub(crate) async fn check_directories(paths: Vec<String>) -> Vec<bool> {
@@ -623,7 +850,9 @@ fn unix_file_identity(metadata: &std::fs::Metadata) -> (u64, u128) {
 #[cfg(windows)]
 pub(crate) fn filesystem_identity(path: &Path) -> Option<(u64, u128)> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+    };
     // Folders open only with backup semantics; reading attributes is all that's needed.
     let file = std::fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
@@ -679,7 +908,9 @@ fn observe_file(path: &Path) -> Option<FileIdentity> {
     let number = windows_file_identity(&file);
     #[cfg(not(any(unix, windows)))]
     let number = filesystem_identity(path);
-    let identity = meta.created().ok()
+    let identity = meta
+        .created()
+        .ok()
         .and_then(|birth| birth.duration_since(UNIX_EPOCH).ok())
         .zip(number)
         .filter(|(_, (_, file))| *file != 0)
@@ -687,8 +918,13 @@ fn observe_file(path: &Path) -> Option<FileIdentity> {
     let fingerprint = fingerprint(&mut file, size).ok();
     let recording = truongflix_server::index::recording_sample(&mut file, path, size);
     let checked = file.metadata().ok()?;
-    (size == checked.len() && checked.modified().ok() == Some(modified))
-        .then_some(FileIdentity { identity, fingerprint, recording, size, mtime })
+    (size == checked.len() && checked.modified().ok() == Some(modified)).then_some(FileIdentity {
+        identity,
+        fingerprint,
+        recording,
+        size,
+        mtime,
+    })
 }
 
 /// Observes a file's local identity and a bounded content fingerprint for recovery after deletion.
@@ -700,18 +936,36 @@ pub async fn scan_file_identities(paths: Vec<String>) -> Result<Vec<Option<FileI
     tauri::async_runtime::spawn_blocking(move || {
         std::thread::scope(|scope| {
             let stripes = paths.chunks(paths.len().div_ceil(4).max(1));
-            let workers: Vec<_> = stripes.map(|stripe| {
-                scope.spawn(move || stripe.iter().map(|path| observe_file(Path::new(path))).collect::<Vec<_>>())
-            }).collect();
-            workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+            let workers: Vec<_> = stripes
+                .map(|stripe| {
+                    scope.spawn(move || {
+                        stripe
+                            .iter()
+                            .map(|path| observe_file(Path::new(path)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect()
         })
-    }).await.map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 fn folder_id(path: &Path, home_volume: Option<u64>) -> FolderId {
     match folder_identity(path) {
-        Some((volume, file)) => FolderId { id: Some(format!("{volume:x}-{file:x}")), home: Some(volume) == home_volume },
-        None => FolderId { id: None, home: false },
+        Some((volume, file)) => FolderId {
+            id: Some(format!("{volume:x}-{file:x}")),
+            home: Some(volume) == home_volume,
+        },
+        None => FolderId {
+            id: None,
+            home: false,
+        },
     }
 }
 
@@ -721,8 +975,21 @@ fn folder_id(path: &Path, home_volume: Option<u64>) -> FolderId {
 #[tauri::command]
 pub async fn folder_ids(app: tauri::AppHandle, paths: Vec<String>) -> Vec<FolderId> {
     let data = Some(crate::storage::paths(&app).data.clone());
-    let home = tauri::async_runtime::spawn_blocking(move || data.and_then(|d| folder_identity(&d)).map(|(v, _)| v)).await.ok().flatten();
-    check_files(paths, || FolderId { id: None, home: false }, move |path| folder_id(path, home)).await
+    let home = tauri::async_runtime::spawn_blocking(move || {
+        data.and_then(|d| folder_identity(&d)).map(|(v, _)| v)
+    })
+    .await
+    .ok()
+    .flatten();
+    check_files(
+        paths,
+        || FolderId {
+            id: None,
+            home: false,
+        },
+        move |path| folder_id(path, home),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -748,7 +1015,13 @@ mod folder_id_tests {
         assert!(folder_id(&music, Some(volume)).home);
         // A folder made again at the same path is a different folder.
         fs::remove_dir_all(&music).unwrap();
-        assert_eq!(folder_id(&music, None), FolderId { id: None, home: false });
+        assert_eq!(
+            folder_id(&music, None),
+            FolderId {
+                id: None,
+                home: false
+            }
+        );
         fs::create_dir_all(&music).unwrap();
         let again = folder_id(&music, None);
         assert!(again.id.is_some());

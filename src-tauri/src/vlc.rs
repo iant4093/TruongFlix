@@ -57,7 +57,9 @@ fn candidate_paths() -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         paths.push(PathBuf::from(r"C:\Program Files\VideoLAN\VLC\vlc.exe"));
-        paths.push(PathBuf::from(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"));
+        paths.push(PathBuf::from(
+            r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+        ));
         for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
             if let Some(base) = std::env::var_os(var) {
                 paths.push(Path::new(&base).join(r"VideoLAN\VLC\vlc.exe"));
@@ -87,14 +89,22 @@ pub fn detect_vlc() -> Option<String> {
 pub async fn install_vlc() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let mut cmd = install_command()?;
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let (child, _guard) = crate::process::spawn(&mut cmd)
             .map_err(|e| format!("Failed to start installer: {e}"))?;
-        let output = child.wait_with_output().map_err(|e| format!("Installer failed: {e}"))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Installer failed: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let msg = if stderr.trim().is_empty() { stdout } else { stderr };
+            let msg = if stderr.trim().is_empty() {
+                stdout
+            } else {
+                stderr
+            };
             return Err(format!("Installer failed: {}", msg.trim()));
         }
         Ok(detect_vlc())
@@ -175,12 +185,24 @@ fn base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         out.push(TABLE[(n >> 18) as usize & 63] as char);
         out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -202,7 +224,9 @@ async fn status_request(port: u16, auth: &str, query: &str) -> Option<(f64, f64,
         stream.read_to_end(&mut buf).await.ok()?;
         Some(buf)
     };
-    let buf = tokio::time::timeout(Duration::from_secs(2), request).await.ok()??;
+    let buf = tokio::time::timeout(Duration::from_secs(2), request)
+        .await
+        .ok()??;
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n")?;
     if !head.lines().next().unwrap_or_default().contains(" 200") {
@@ -221,7 +245,9 @@ async fn status_request(port: u16, auth: &str, query: &str) -> Option<(f64, f64,
 /// where it got to).
 pub fn close_on_exit(app: &AppHandle) {
     if let Some(state) = app.try_state::<VlcState>() {
-        let Ok(mut intent) = state.intent.lock() else { return };
+        let Ok(mut intent) = state.intent.lock() else {
+            return;
+        };
         *intent = u64::MAX;
         if let Some(child) = state.current.lock().ok().and_then(|mut c| c.take()) {
             if let Ok(mut child) = child.lock() {
@@ -245,12 +271,18 @@ fn looks_like_vlc(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     if cfg!(windows) {
         return name == "vlc.exe";
     }
     if cfg!(target_os = "macos") {
-        let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+        let parts: Vec<String> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
         return name == "vlc"
             && parts.len() >= 4
             && parts[parts.len() - 2] == "macos"
@@ -304,8 +336,11 @@ impl ServerTracks {
         let prefix = format!("sub-{}.", self.sid);
         // VLC's --sub-file is a filesystem path. Supply the selected HTTP
         // track as an extra input, after the container's subtitle streams.
-        if let Some(url) = tracks.iter().find(|url|
-            url.rsplit('/').next().is_some_and(|name| name.starts_with(&prefix))) {
+        if let Some(url) = tracks.iter().find(|url| {
+            url.rsplit('/')
+                .next()
+                .is_some_and(|name| name.starts_with(&prefix))
+        }) {
             command.arg(format!("--input-slave={url}"));
             command.arg(format!("--sub-track={}", self.embedded));
         } else if self.sid <= self.embedded {
@@ -337,20 +372,35 @@ pub async fn launch_server_vlc(
     let path = crate::server_client::native::playback_path(&request)
         .ok_or("The server playback session has ended.")?;
     start_vlc(
-        window.app_handle().clone(), state, launch_id, path, start_time,
-        "movie".into(), -2, vlc_path, None, false, Some(tracks),
-    ).await
+        window.app_handle().clone(),
+        state,
+        launch_id,
+        path,
+        start_time,
+        "movie".into(),
+        -2,
+        vlc_path,
+        None,
+        false,
+        Some(tracks),
+    )
+    .await
 }
 
 fn restrict_stream(command: &mut Command, direct: bool) {
     command.args([
-        "--no-sub-autodetect-file", "--no-metadata-network-access",
-        "--no-auto-preparse", "--no-media-library",
+        "--no-sub-autodetect-file",
+        "--no-metadata-network-access",
+        "--no-auto-preparse",
+        "--no-media-library",
     ]);
     if direct {
         // The AVFormat demuxer receives the byte stream from VLC. Disallow
         // opening linked network or filesystem resources from that input.
-        command.args(["--demux=avformat", "--avformat-options={protocol_whitelist=pipe}"]);
+        command.args([
+            "--demux=avformat",
+            "--avformat-options={protocol_whitelist=pipe}",
+        ]);
     }
 }
 
@@ -368,7 +418,20 @@ pub async fn launch_vlc(
     subtitle_path: Option<String>,
     subtitles_off: Option<bool>,
 ) -> Result<(), String> {
-    start_vlc(app, state, launch_id, file_path, start_time, media_type, media_id, vlc_path, subtitle_path, subtitles_off.unwrap_or(false), None).await
+    start_vlc(
+        app,
+        state,
+        launch_id,
+        file_path,
+        start_time,
+        media_type,
+        media_id,
+        vlc_path,
+        subtitle_path,
+        subtitles_off.unwrap_or(false),
+        None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -389,7 +452,9 @@ async fn start_vlc(
     let vlc = match vlc_path.filter(|p| Path::new(p).is_file()) {
         Some(p) if allowed_vlc(Path::new(&p)) => p,
         Some(_) => return Err("The VLC path in Settings doesn't point to VLC.".into()),
-        None => detect_vlc().ok_or("VLC was not found. Install VLC or set its path in Settings.")?,
+        None => {
+            detect_vlc().ok_or("VLC was not found. Install VLC or set its path in Settings.")?
+        }
     };
     let is_local_stream = file_path.starts_with("http://127.0.0.1:");
     // Absolute paths only, so a file name can never be read as a VLC option.
@@ -419,11 +484,15 @@ async fn start_vlc(
     } else if let Some(sub) = subtitle_path.filter(|p| Path::new(p).is_file()) {
         cmd.arg(format!("--sub-file={sub}"));
     }
-    let (child, guard) = crate::process::spawn(&mut cmd)
-        .map_err(|e| format!("Failed to launch VLC: {e}"))?;
+    let (child, guard) =
+        crate::process::spawn(&mut cmd).map_err(|e| format!("Failed to launch VLC: {e}"))?;
 
     let child = Arc::new(Mutex::new(child));
-    let prev = state.current.lock().map_err(|e| e.to_string())?.replace(child.clone());
+    let prev = state
+        .current
+        .lock()
+        .map_err(|e| e.to_string())?
+        .replace(child.clone());
 
     let auth = base64(format!(":{password}").as_bytes());
     *state.http.lock().map_err(|e| e.to_string())? = Some((port, auth.clone()));
@@ -474,7 +543,11 @@ async fn start_vlc(
             .current
             .lock()
             .map(|mut cur| {
-                if (connected && cur.is_none()) || cur.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &child)) { return true; }
+                if (connected && cur.is_none())
+                    || cur.as_ref().is_some_and(|c| !Arc::ptr_eq(c, &child))
+                {
+                    return true;
+                }
                 *cur = None;
                 false
             })
@@ -493,7 +566,11 @@ async fn start_vlc(
             },
         );
         let state = app.state::<VlcState>();
-        if state.intent.lock().is_ok_and(|current| *current == launch_id) {
+        if state
+            .intent
+            .lock()
+            .is_ok_and(|current| *current == launch_id)
+        {
             restore_main_window(&app);
         }
     });
@@ -508,7 +585,10 @@ mod tests {
     #[test]
     fn vlc_only_gets_the_single_instance_override_on_windows() {
         let command = playback_command("vlc", "fixture.mp4", 0, 1234, "test");
-        assert_eq!(command.get_args().any(|arg| arg == "--no-one-instance"), cfg!(windows));
+        assert_eq!(
+            command.get_args().any(|arg| arg == "--no-one-instance"),
+            cfg!(windows)
+        );
     }
 
     #[test]
@@ -522,29 +602,58 @@ mod tests {
             assert_eq!(args[0], path);
             assert_eq!(args.iter().filter(|a| !a.starts_with("--")).count(), 1);
             for flag in [
-                "--start-time=32", "--http-host=127.0.0.1", "--no-sub-autodetect-file",
-                "--no-metadata-network-access", "--no-auto-preparse", "--no-media-library",
+                "--start-time=32",
+                "--http-host=127.0.0.1",
+                "--no-sub-autodetect-file",
+                "--no-metadata-network-access",
+                "--no-auto-preparse",
+                "--no-media-library",
             ] {
                 assert!(args.iter().any(|a| a == flag));
             }
             assert_eq!(args.iter().any(|a| a == "--demux=avformat"), direct);
-            assert_eq!(args.iter().any(|a| a == "--avformat-options={protocol_whitelist=pipe}"), direct);
+            assert_eq!(
+                args.iter()
+                    .any(|a| a == "--avformat-options={protocol_whitelist=pipe}"),
+                direct
+            );
         }
     }
 
     #[test]
     fn connected_vlc_uses_granted_subtitles_and_keeps_audio_and_timing() {
-        let mut choice = ServerTracks { aid: Some(2), sid: 4, embedded: 2, delay: 0.74 };
-        let urls = ["http://127.0.0.1:39212/_play/active/sub-40.srt".to_owned(),
-                    "http://127.0.0.1:39212/_play/active/sub-4.vtt".to_owned()];
+        let mut choice = ServerTracks {
+            aid: Some(2),
+            sid: 4,
+            embedded: 2,
+            delay: 0.74,
+        };
+        let urls = [
+            "http://127.0.0.1:39212/_play/active/sub-40.srt".to_owned(),
+            "http://127.0.0.1:39212/_play/active/sub-4.vtt".to_owned(),
+        ];
         let args = |selection: &ServerTracks| {
             let mut command = Command::new("vlc");
             selection.apply(&mut command, &urls);
-            command.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+            command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
         };
-        assert_eq!(args(&choice), ["--audio-track=1", "--input-slave=http://127.0.0.1:39212/_play/active/sub-4.vtt", "--sub-track=2", "--sub-delay=7"]);
+        assert_eq!(
+            args(&choice),
+            [
+                "--audio-track=1",
+                "--input-slave=http://127.0.0.1:39212/_play/active/sub-4.vtt",
+                "--sub-track=2",
+                "--sub-delay=7"
+            ]
+        );
         choice.sid = 2;
-        assert_eq!(args(&choice), ["--audio-track=1", "--sub-track=1", "--sub-delay=7"]);
+        assert_eq!(
+            args(&choice),
+            ["--audio-track=1", "--sub-track=1", "--sub-delay=7"]
+        );
         for id in [0, 3] {
             choice.sid = id;
             assert_eq!(args(&choice), ["--audio-track=1", "--no-spu"]);
@@ -561,7 +670,9 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            assert!(looks_like_vlc(Path::new("/Users/me/Apps/VLC.app/Contents/MacOS/VLC")));
+            assert!(looks_like_vlc(Path::new(
+                "/Users/me/Apps/VLC.app/Contents/MacOS/VLC"
+            )));
             assert!(!looks_like_vlc(Path::new("/tmp/VLC")));
         }
         assert!(!looks_like_vlc(Path::new("/bin/sh")));
@@ -587,7 +698,10 @@ mod tests {
             .spawn()
             .unwrap();
         let auth = base64(format!(":{password}").as_bytes());
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let mut seen = None;
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(700));
@@ -617,7 +731,12 @@ pub async fn pause_vlc(state: State<'_, VlcState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn control_vlc(state: State<'_, VlcState>, launch_id: u64, action: String, seconds: Option<u64>) -> Result<(f64, bool), String> {
+pub async fn control_vlc(
+    state: State<'_, VlcState>,
+    launch_id: u64,
+    action: String,
+    seconds: Option<u64>,
+) -> Result<(f64, bool), String> {
     let target = {
         let latest = state.intent.lock().map_err(|e| e.to_string())?;
         if *latest != launch_id {
@@ -630,10 +749,15 @@ pub async fn control_vlc(state: State<'_, VlcState>, launch_id: u64, action: Str
         "position" => String::new(),
         "play" => "?command=pl_forceresume".to_string(),
         "pause" => "?command=pl_forcepause".to_string(),
-        "seek" => format!("?command=seek&val={}", seconds.ok_or("Missing seek position.")?),
+        "seek" => format!(
+            "?command=seek&val={}",
+            seconds.ok_or("Missing seek position.")?
+        ),
         _ => return Err("This control is unavailable in VLC.".into()),
     };
-    let (time, _, paused) = status_request(port, &auth, &query).await.ok_or("Could not control VLC.")?;
+    let (time, _, paused) = status_request(port, &auth, &query)
+        .await
+        .ok_or("Could not control VLC.")?;
     Ok((time, paused))
 }
 

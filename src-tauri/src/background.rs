@@ -64,7 +64,11 @@ pub fn close_action(label: &str, keep_running: bool, icon_shown: bool) -> CloseA
 
 /// [`close_action`] for this app right now.
 pub fn close_action_now(app: &AppHandle, label: &str) -> CloseAction {
-    close_action(label, ENABLED.load(Ordering::SeqCst), app.tray_by_id(TRAY).is_some())
+    close_action(
+        label,
+        ENABLED.load(Ordering::SeqCst),
+        app.tray_by_id(TRAY).is_some(),
+    )
 }
 
 /// What's running in the background, for the menu.
@@ -140,7 +144,11 @@ pub fn status_lines(a: &Activity) -> [String; 3] {
     if a.paused > 0 {
         torrents.push(format!("{} paused", a.paused));
     }
-    let torrents = if torrents.is_empty() { "Torrents: none".to_string() } else { format!("Torrents: {}", torrents.join(", ")) };
+    let torrents = if torrents.is_empty() {
+        "Torrents: none".to_string()
+    } else {
+        format!("Torrents: {}", torrents.join(", "))
+    };
 
     let connection = match a.soulseek {
         "online" => "connected",
@@ -148,12 +156,18 @@ pub fn status_lines(a: &Activity) -> [String; 3] {
         _ => "off",
     };
     let soulseek = if a.music_downloads > 0 {
-        format!("Soulseek: {connection}, {}", plural(a.music_downloads, "music download", "music downloads"))
+        format!(
+            "Soulseek: {connection}, {}",
+            plural(a.music_downloads, "music download", "music downloads")
+        )
     } else {
         format!("Soulseek: {connection}")
     };
 
-    let server = format!("Media server: {}", if a.media_server { "on" } else { "off" });
+    let server = format!(
+        "Media server: {}",
+        if a.media_server { "on" } else { "off" }
+    );
     [torrents, soulseek, server]
 }
 
@@ -169,7 +183,11 @@ pub fn login_start(app: AppHandle, enabled: Option<bool>) -> Result<bool, String
     }
     let manager = app.autolaunch();
     if let Some(on) = enabled {
-        let result = if on { manager.enable() } else { manager.disable() };
+        let result = if on {
+            manager.enable()
+        } else {
+            manager.disable()
+        };
         result.map_err(|e| e.to_string())?;
     }
     manager.is_enabled().map_err(|e| e.to_string())
@@ -206,9 +224,16 @@ pub fn background_mode_set(app: AppHandle, enabled: bool) -> Result<(), String> 
 
 fn build_icon(app: &AppHandle) -> tauri::Result<()> {
     let start = status_lines(&Activity::default());
-    let line = |i: usize| MenuItem::with_id(app, format!("status-{i}"), &start[i], false, None::<&str>);
+    let line =
+        |i: usize| MenuItem::with_id(app, format!("status-{i}"), &start[i], false, None::<&str>);
     let status = [line(0)?, line(1)?, line(2)?];
-    let torrents = MenuItem::with_id(app, "torrents", TorrentToggle::Nothing.label(), false, None::<&str>)?;
+    let torrents = MenuItem::with_id(
+        app,
+        "torrents",
+        TorrentToggle::Nothing.label(),
+        false,
+        None::<&str>,
+    )?;
     let open = MenuItem::with_id(app, "open", "Open TruongFlix", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit TruongFlix", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -244,20 +269,39 @@ fn build_icon(app: &AppHandle) -> tauri::Result<()> {
                 return;
             }
             match event {
-                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
-                | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => show_main(tray.app_handle()),
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => show_main(tray.app_handle()),
                 _ => {}
             }
         });
     #[cfg(target_os = "macos")]
-    let builder = builder.icon_templated(tauri::image::Image::new_owned(template_icon(MENU_BAR_ICON), MENU_BAR_ICON, MENU_BAR_ICON));
+    let builder = builder.icon_templated(tauri::image::Image::new_owned(
+        template_icon(MENU_BAR_ICON),
+        MENU_BAR_ICON,
+        MENU_BAR_ICON,
+    ));
     #[cfg(not(target_os = "macos"))]
     let builder = match app.default_window_icon() {
         Some(icon) => builder.icon(icon.clone()),
-        None => builder.icon(tauri::image::Image::new_owned(template_icon(MENU_BAR_ICON), MENU_BAR_ICON, MENU_BAR_ICON)),
+        None => builder.icon(tauri::image::Image::new_owned(
+            template_icon(MENU_BAR_ICON),
+            MENU_BAR_ICON,
+            MENU_BAR_ICON,
+        )),
     };
     builder.build(app)?;
-    *CONTROLS.lock().unwrap() = Some(Controls { status, torrents, shown: None });
+    *CONTROLS.lock().unwrap() = Some(Controls {
+        status,
+        torrents,
+        shown: None,
+    });
     Ok(())
 }
 
@@ -280,7 +324,8 @@ pub fn template_icon(size: u32) -> Vec<u8> {
         let cx = x.clamp(lo + RADIUS, hi - RADIUS);
         let cy = y.clamp(lo + RADIUS, hi - RADIUS);
         let in_square = (x - cx).powi(2) + (y - cy).powi(2) <= RADIUS * RADIUS;
-        let in_rect = |(l, t, r, b): (f64, f64, f64, f64)| (l..r).contains(&x) && (t..b).contains(&y);
+        let in_rect =
+            |(l, t, r, b): (f64, f64, f64, f64)| (l..r).contains(&x) && (t..b).contains(&y);
         in_square && !in_rect(BAR) && !in_rect(STEM)
     };
     // 4×4 samples a pixel for smooth edges.
@@ -321,7 +366,9 @@ pub(crate) fn restore_library(app: &AppHandle) {
 
 /// Shows the window if it's hidden in the background (opening a link or a .torrent file).
 pub fn show_if_hidden(app: &AppHandle) {
-    let hidden = app.get_webview_window(MAIN).is_some_and(|w| !w.is_visible().unwrap_or(true));
+    let hidden = app
+        .get_webview_window(MAIN)
+        .is_some_and(|w| !w.is_visible().unwrap_or(true));
     if hidden {
         show_main(app);
     }
@@ -363,7 +410,12 @@ fn start_refresh() {
             let activity = activity().await;
             let idle = activity.downloading + activity.seeding + activity.music_downloads == 0;
             refresh(&activity);
-            tokio::time::sleep(if idle { Duration::from_secs(8) } else { REFRESH }).await;
+            tokio::time::sleep(if idle {
+                Duration::from_secs(8)
+            } else {
+                REFRESH
+            })
+            .await;
         }
     });
 }
@@ -425,7 +477,8 @@ pub(crate) mod nap {
             let reason = NSString::from_str(reason);
             unsafe {
                 let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
-                let token: Retained<AnyObject> = msg_send![&*info, beginActivityWithOptions: OPTIONS, reason: &*reason];
+                let token: Retained<AnyObject> =
+                    msg_send![&*info, beginActivityWithOptions: OPTIONS, reason: &*reason];
                 Self(token)
             }
         }
@@ -499,21 +552,51 @@ mod tests {
         assert_eq!(torrent_toggle(&a), TorrentToggle::Resume);
         a.seeding = 1;
         assert_eq!(torrent_toggle(&a), TorrentToggle::Pause);
-        a = Activity { downloading: 1, ..Activity::default() };
+        a = Activity {
+            downloading: 1,
+            ..Activity::default()
+        };
         assert_eq!(torrent_toggle(&a), TorrentToggle::Pause);
     }
 
     #[test]
     fn status_lines_are_short_and_plain() {
-        assert_eq!(status_lines(&Activity::default()), ["Torrents: none", "Soulseek: off", "Media server: off"]);
-        let busy = Activity { downloading: 2, seeding: 5, paused: 1, soulseek: "online", music_downloads: 1, media_server: true };
+        assert_eq!(
+            status_lines(&Activity::default()),
+            ["Torrents: none", "Soulseek: off", "Media server: off"]
+        );
+        let busy = Activity {
+            downloading: 2,
+            seeding: 5,
+            paused: 1,
+            soulseek: "online",
+            music_downloads: 1,
+            media_server: true,
+        };
         assert_eq!(
             status_lines(&busy),
-            ["Torrents: 2 downloading, 5 seeding, 1 paused", "Soulseek: connected, 1 music download", "Media server: on"],
+            [
+                "Torrents: 2 downloading, 5 seeding, 1 paused",
+                "Soulseek: connected, 1 music download",
+                "Media server: on"
+            ],
         );
-        let connecting = Activity { soulseek: "connecting", music_downloads: 3, ..Activity::default() };
-        assert_eq!(status_lines(&connecting)[1], "Soulseek: connecting, 3 music downloads");
-        assert_eq!(status_lines(&Activity { soulseek: "error", ..Activity::default() })[1], "Soulseek: off");
+        let connecting = Activity {
+            soulseek: "connecting",
+            music_downloads: 3,
+            ..Activity::default()
+        };
+        assert_eq!(
+            status_lines(&connecting)[1],
+            "Soulseek: connecting, 3 music downloads"
+        );
+        assert_eq!(
+            status_lines(&Activity {
+                soulseek: "error",
+                ..Activity::default()
+            })[1],
+            "Soulseek: off"
+        );
     }
 
     #[test]
@@ -527,6 +610,10 @@ mod tests {
         assert_eq!(alpha(0, 0), 0, "corners are rounded off");
         assert_eq!(alpha(size / 2, size * 3 / 4), 0, "the T's stem is cut out");
         assert_eq!(alpha(size / 2, size / 4), 0, "the T's bar is cut out");
-        assert_eq!(alpha(size / 5, size / 2), 255, "the square around it is solid");
+        assert_eq!(
+            alpha(size / 5, size / 2),
+            255,
+            "the square around it is solid"
+        );
     }
 }

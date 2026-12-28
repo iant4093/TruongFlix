@@ -3,7 +3,9 @@
 
 #[cfg(target_os = "macos")]
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: player_smoke <video>");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: player_smoke <video>");
     match truongflix_lib::player_smoke_test(&path, 5.0) {
         Ok(report) => println!("OK: {report}"),
         Err(e) => {

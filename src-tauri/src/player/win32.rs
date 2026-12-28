@@ -18,10 +18,11 @@ use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetStockObject, BLACK_BR
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
-    IsIconic, IsWindowVisible, RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HTTRANSPARENT, MA_NOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PARENTNOTIFY, WNDCLASSEXW,
-    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic,
+    IsWindowVisible, RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    GWLP_HWNDPARENT, GWL_EXSTYLE, HTTRANSPARENT, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PARENTNOTIFY,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The video popup and the main window it is attached to (as integers so they're `Send`).
@@ -80,11 +81,21 @@ fn class_name() -> &'static [u16] {
 
 /// Client area of the main window in screen coordinates (physical pixels).
 unsafe fn client_rect_on_screen(main: HWND) -> RECT {
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     GetClientRect(main, &mut rect);
     let mut origin = POINT { x: 0, y: 0 };
     ClientToScreen(main, &mut origin);
-    RECT { left: origin.x, top: origin.y, right: origin.x + rect.right, bottom: origin.y + rect.bottom }
+    RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + rect.right,
+        bottom: origin.y + rect.bottom,
+    }
 }
 
 unsafe fn disable_window_transitions(window: HWND, disabled: bool) {
@@ -157,7 +168,11 @@ pub fn attach_secondary() -> Result<isize, String> {
             return Err("No active video window".into());
         }
         let client = client_rect_on_screen(main);
-        let pane = create_popup(RECT { right: client.left + 1, bottom: client.top + 1, ..client })?;
+        let pane = create_popup(RECT {
+            right: client.left + 1,
+            bottom: client.top + 1,
+            ..client
+        })?;
         SECONDARY.store(pane as isize, Ordering::Release);
         apply_ownership(false);
         Ok(pane as isize)
@@ -177,27 +192,36 @@ pub fn release_secondary() {
 
 pub fn destroy_secondary(pane: isize) {
     if pane != 0 {
-        unsafe { DestroyWindow(pane as HWND); }
+        unsafe {
+            DestroyWindow(pane as HWND);
+        }
     }
 }
 
 pub fn set_multiview(primary: super::MiniRect, secondary: super::MiniRect) {
     *MULTIVIEW.lock().unwrap() = Some((primary, secondary));
     *MINI.lock().unwrap() = None;
-    unsafe { apply_ownership(false); }
+    unsafe {
+        apply_ownership(false);
+    }
     sync();
 }
 
 /// Full-window: the popup owns the main window (UI above video).
 /// Mini: the main window owns the popup (video above UI).
 unsafe fn apply_ownership(mini: bool) {
-    let (video, main) = (VIDEO.load(Ordering::Acquire) as HWND, MAIN.load(Ordering::Acquire) as HWND);
+    let (video, main) = (
+        VIDEO.load(Ordering::Acquire) as HWND,
+        MAIN.load(Ordering::Acquire) as HWND,
+    );
     if video.is_null() || main.is_null() {
         return;
     }
     if mini {
         // Dragging the mini player moves it every frame: only flip ownership when it changes.
-        if GetWindowLongPtrW(video, GWLP_HWNDPARENT) == main as isize && GetWindowLongPtrW(main, GWLP_HWNDPARENT) == 0 {
+        if GetWindowLongPtrW(video, GWLP_HWNDPARENT) == main as isize
+            && GetWindowLongPtrW(main, GWLP_HWNDPARENT) == 0
+        {
             return;
         }
         SetWindowLongPtrW(main, GWLP_HWNDPARENT, 0);
@@ -250,7 +274,10 @@ pub fn video_started() {
 /// Keeps the popup glued to the main window (move/resize/fullscreen/minimize, and hidden while
 /// TruongFlix runs in the background).
 pub fn sync() {
-    let (video, main) = (VIDEO.load(Ordering::Acquire) as HWND, MAIN.load(Ordering::Acquire) as HWND);
+    let (video, main) = (
+        VIDEO.load(Ordering::Acquire) as HWND,
+        MAIN.load(Ordering::Acquire) as HWND,
+    );
     if video.is_null() || main.is_null() {
         return;
     }
@@ -286,21 +313,41 @@ pub fn sync() {
                     std::ptr::null_mut(), // HWND_TOP
                 )
             }
-            None => (client.left, client.top, client.right - client.left, client.bottom - client.top, main),
+            None => (
+                client.left,
+                client.top,
+                client.right - client.left,
+                client.bottom - client.top,
+                main,
+            ),
         };
-        SetWindowPos(video, insert_after, x, y, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(
+            video,
+            insert_after,
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 }
 
 unsafe fn position_pane(pane: HWND, after: HWND, main: HWND, client: RECT, rect: super::MiniRect) {
     let dpi = GetDpiForWindow(main).max(96) as f64 / 96.0;
-    let (sx, sy) = rect.viewport().map(|(vw, vh)| (
-        (client.right - client.left) as f64 / vw,
-        (client.bottom - client.top) as f64 / vh,
-    )).unwrap_or((dpi, dpi));
+    let (sx, sy) = rect
+        .viewport()
+        .map(|(vw, vh)| {
+            (
+                (client.right - client.left) as f64 / vw,
+                (client.bottom - client.top) as f64 / vh,
+            )
+        })
+        .unwrap_or((dpi, dpi));
     let (x, y, w, h) = rect.coords();
     SetWindowPos(
-        pane, after,
+        pane,
+        after,
         client.left + (x * sx).round() as i32,
         client.top + (y * sy).round() as i32,
         (w * sx).round().max(1.0) as i32,
@@ -352,7 +399,9 @@ mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WindowFromPoint, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WindowFromPoint, WS_CHILD, WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
 
     /// With real windows: a child inside the video popup that takes clicks (as mpv's own window
     /// does) gets the mouse until it's disabled; then a point over the picture reaches the window
@@ -365,16 +414,51 @@ mod tests {
             let instance = GetModuleHandleW(std::ptr::null());
             // Windows that take clicks, standing in for the page and for mpv's window.
             let button = wide("Button");
-            let main = CreateWindowExW(0, button.as_ptr(), wide("page").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 200, 600, 400, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+            let main = CreateWindowExW(
+                0,
+                button.as_ptr(),
+                wide("page").as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                200,
+                200,
+                600,
+                400,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
             assert!(!main.is_null());
             let mut origin = POINT { x: 0, y: 0 };
             ClientToScreen(main, &mut origin);
-            let video = create_popup(RECT { left: origin.x + 50, top: origin.y + 50, right: origin.x + 350, bottom: origin.y + 250 }).unwrap();
+            let video = create_popup(RECT {
+                left: origin.x + 50,
+                top: origin.y + 50,
+                right: origin.x + 350,
+                bottom: origin.y + 250,
+            })
+            .unwrap();
             SetWindowLongPtrW(video, GWLP_HWNDPARENT, main as isize);
             ShowWindow(video, SW_SHOWNOACTIVATE);
             // Made without telling the popup (else the popup disables it at once).
-            let mpv = CreateWindowExW(WS_EX_NOPARENTNOTIFY, button.as_ptr(), wide("mpv").as_ptr(), WS_CHILD | WS_VISIBLE, 0, 0, 300, 200, video, std::ptr::null_mut(), instance, std::ptr::null());
-            let over_picture = POINT { x: origin.x + 200, y: origin.y + 150 };
+            let mpv = CreateWindowExW(
+                WS_EX_NOPARENTNOTIFY,
+                button.as_ptr(),
+                wide("mpv").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                300,
+                200,
+                video,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            let over_picture = POINT {
+                x: origin.x + 200,
+                y: origin.y + 150,
+            };
             let before = WindowFromPoint(over_picture);
             pass_mouse_through(video);
             let after = WindowFromPoint(over_picture);
@@ -387,8 +471,27 @@ mod tests {
 
     /// A hidden popup with a child window in it, as mpv makes when video starts.
     unsafe fn popup_with_child(ex_style: u32) -> (HWND, HWND) {
-        let video = create_popup(RECT { left: 0, top: 0, right: 300, bottom: 200 }).unwrap();
-        let child = CreateWindowExW(ex_style, wide("Button").as_ptr(), wide("mpv").as_ptr(), WS_CHILD, 0, 0, 300, 200, video, std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
+        let video = create_popup(RECT {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 200,
+        })
+        .unwrap();
+        let child = CreateWindowExW(
+            ex_style,
+            wide("Button").as_ptr(),
+            wide("mpv").as_ptr(),
+            WS_CHILD,
+            0,
+            0,
+            300,
+            200,
+            video,
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
         assert!(!child.is_null());
         (video, child)
     }
@@ -411,7 +514,12 @@ mod tests {
             let previous = VIDEO.swap(video as isize, Ordering::AcqRel);
             video_started();
             let enabled = IsWindowEnabled(child);
-            let _ = VIDEO.compare_exchange(video as isize, previous, Ordering::AcqRel, Ordering::Acquire);
+            let _ = VIDEO.compare_exchange(
+                video as isize,
+                previous,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
             DestroyWindow(video);
             assert_eq!(enabled, 0);
         }

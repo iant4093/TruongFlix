@@ -24,7 +24,15 @@ const STEPS_PER_SEC: f64 = 100.0;
 /// Largest shift considered (subtitles from a release with a different intro, etc.).
 const MAX_OFFSET_S: f64 = 600.0;
 /// Common frame-rate mixups: subtitles timed for 25 fps (PAL) on a 23.976 fps video and so on.
-const RATIOS: &[f64] = &[1.0, 25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0, 24.0 / 23.976, 23.976 / 24.0];
+const RATIOS: &[f64] = &[
+    1.0,
+    25.0 / 23.976,
+    23.976 / 25.0,
+    25.0 / 24.0,
+    24.0 / 25.0,
+    24.0 / 23.976,
+    23.976 / 24.0,
+];
 /// How far the best peak must stand out from the rest of the correlation (in standard deviations).
 const MIN_CONFIDENCE: f64 = 6.0;
 
@@ -57,11 +65,19 @@ fn parse_time(s: &str) -> Option<f64> {
     };
     let parts: Vec<&str> = hms.split(':').collect();
     let (h, m, sec) = match parts.as_slice() {
-        [h, m, s] => (h.parse::<f64>().ok()?, m.parse::<f64>().ok()?, s.parse::<f64>().ok()?),
+        [h, m, s] => (
+            h.parse::<f64>().ok()?,
+            m.parse::<f64>().ok()?,
+            s.parse::<f64>().ok()?,
+        ),
         [m, s] => (0.0, m.parse::<f64>().ok()?, s.parse::<f64>().ok()?),
         _ => return None,
     };
-    let frac = if frac.is_empty() { 0.0 } else { frac.parse::<f64>().ok()? / 10f64.powi(frac.len() as i32) };
+    let frac = if frac.is_empty() {
+        0.0
+    } else {
+        frac.parse::<f64>().ok()? / 10f64.powi(frac.len() as i32)
+    };
     Some(h * 3600.0 + m * 60.0 + sec + frac)
 }
 
@@ -70,16 +86,34 @@ fn format_time(t: f64, format: Format, template: &str) -> String {
     match format {
         Format::Ass => {
             let cs = (t * 100.0).round() as u64;
-            format!("{}:{:02}:{:02}.{:02}", cs / 360_000, (cs / 6000) % 60, (cs / 100) % 60, cs % 100)
+            format!(
+                "{}:{:02}:{:02}.{:02}",
+                cs / 360_000,
+                (cs / 6000) % 60,
+                (cs / 100) % 60,
+                cs % 100
+            )
         }
         _ => {
             let ms = (t * 1000.0).round() as u64;
             let sep = if format == Format::Srt { ',' } else { '.' };
             // VTT allows "MM:SS.mmm"; keep the short form when the original used it and it fits.
-            if format == Format::Vtt && template.trim().matches(':').count() == 1 && ms < 3_600_000 {
-                format!("{:02}:{:02}.{:03}", ms / 60_000, (ms / 1000) % 60, ms % 1000)
+            if format == Format::Vtt && template.trim().matches(':').count() == 1 && ms < 3_600_000
+            {
+                format!(
+                    "{:02}:{:02}.{:03}",
+                    ms / 60_000,
+                    (ms / 1000) % 60,
+                    ms % 1000
+                )
             } else {
-                format!("{:02}:{:02}:{:02}{sep}{:03}", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+                format!(
+                    "{:02}:{:02}:{:02}{sep}{:03}",
+                    ms / 3_600_000,
+                    (ms / 60_000) % 60,
+                    (ms / 1000) % 60,
+                    ms % 1000
+                )
             }
         }
     }
@@ -90,11 +124,25 @@ fn timing_ranges(line: &[u8], format: Format) -> Option<[(usize, usize); 2]> {
     match format {
         Format::Srt | Format::Vtt => {
             let arrow = line.windows(3).position(|w| w == b"-->")?;
-            let start_begin = line[..arrow].iter().position(|b| !b.is_ascii_whitespace())?;
-            let start_end = arrow - line[..arrow].iter().rev().take_while(|b| b.is_ascii_whitespace()).count();
+            let start_begin = line[..arrow]
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())?;
+            let start_end = arrow
+                - line[..arrow]
+                    .iter()
+                    .rev()
+                    .take_while(|b| b.is_ascii_whitespace())
+                    .count();
             let after = arrow + 3;
-            let end_begin = after + line[after..].iter().position(|b| !b.is_ascii_whitespace())?;
-            let end_end = end_begin + line[end_begin..].iter().position(|b| b.is_ascii_whitespace()).unwrap_or(line.len() - end_begin);
+            let end_begin = after
+                + line[after..]
+                    .iter()
+                    .position(|b| !b.is_ascii_whitespace())?;
+            let end_end = end_begin
+                + line[end_begin..]
+                    .iter()
+                    .position(|b| b.is_ascii_whitespace())
+                    .unwrap_or(line.len() - end_begin);
             Some([(start_begin, start_end), (end_begin, end_end)])
         }
         Format::Ass => {
@@ -102,7 +150,13 @@ fn timing_ranges(line: &[u8], format: Format) -> Option<[(usize, usize); 2]> {
                 return None;
             }
             // Dialogue: Layer,Start,End,...
-            let commas: Vec<usize> = line.iter().enumerate().filter(|(_, b)| **b == b',').map(|(i, _)| i).take(3).collect();
+            let commas: Vec<usize> = line
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b',')
+                .map(|(i, _)| i)
+                .take(3)
+                .collect();
             if commas.len() < 3 {
                 return None;
             }
@@ -143,7 +197,9 @@ fn retime(bytes: &[u8], format: Format, ratio: f64, offset: f64) -> Vec<u8> {
                     out.extend_from_slice(&line[cursor..a]);
                     let original = text(line, (a, b));
                     match parse_time(&original) {
-                        Some(t) => out.extend_from_slice(format_time(t * ratio + offset, format, &original).as_bytes()),
+                        Some(t) => out.extend_from_slice(
+                            format_time(t * ratio + offset, format, &original).as_bytes(),
+                        ),
                         None => out.extend_from_slice(&line[a..b]),
                     }
                     cursor = b;
@@ -199,12 +255,19 @@ fn speech_activity(mut pcm: impl Read) -> Vec<f32> {
     let pct = |p: f64| sorted[((sorted.len() - 1) as f64 * p) as usize];
     let threshold = pct(0.25) + 0.45 * (pct(0.92) - pct(0.25));
     // Smooth over ~150 ms so short pauses between words don't break up a line.
-    let raw: Vec<f32> = energies.iter().map(|e| if *e > threshold { 1.0 } else { 0.0 }).collect();
+    let raw: Vec<f32> = energies
+        .iter()
+        .map(|e| if *e > threshold { 1.0 } else { 0.0 })
+        .collect();
     let w = 7;
     (0..raw.len())
         .map(|i| {
             let (a, b) = (i.saturating_sub(w), (i + w + 1).min(raw.len()));
-            if raw[a..b].iter().sum::<f32>() >= 3.0 { 1.0 } else { 0.0 }
+            if raw[a..b].iter().sum::<f32>() >= 3.0 {
+                1.0
+            } else {
+                0.0
+            }
         })
         .collect()
 }
@@ -212,7 +275,10 @@ fn speech_activity(mut pcm: impl Read) -> Vec<f32> {
 fn cue_activity(cues: &[(f64, f64)], ratio: f64, len: usize) -> Vec<f32> {
     let mut v = vec![0f32; len];
     for &(s, e) in cues {
-        let (a, b) = ((s * ratio * STEPS_PER_SEC) as usize, ((e * ratio * STEPS_PER_SEC) as usize).min(len));
+        let (a, b) = (
+            (s * ratio * STEPS_PER_SEC) as usize,
+            ((e * ratio * STEPS_PER_SEC) as usize).min(len),
+        );
         for x in v.iter_mut().take(b).skip(a.min(b)) {
             *x = 1.0;
         }
@@ -240,15 +306,21 @@ pub fn align(speech: &[f32], cues: &[(f64, f64)]) -> Option<Alignment> {
     // Cues past the end of the audio can't be matched anyway; one broken timestamp
     // (99:59:59) used to size the buffers for it: gigabytes, or a failed allocation and a crash.
     let limit = speech.len() as f64 / STEPS_PER_SEC + MAX_OFFSET_S;
-    let cues: Vec<(f64, f64)> = cues.iter().copied().filter(|c| c.0.is_finite() && c.1.is_finite() && c.0 <= limit).map(|(s, e)| (s, e.min(limit))).collect();
+    let cues: Vec<(f64, f64)> = cues
+        .iter()
+        .copied()
+        .filter(|c| c.0.is_finite() && c.1.is_finite() && c.0 <= limit)
+        .map(|(s, e)| (s, e.min(limit)))
+        .collect();
     if cues.len() < 5 {
         return None;
     }
     let cues = cues.as_slice();
     let last_cue = cues.iter().map(|c| c.1).fold(0.0, f64::max);
-    let sub_len = ((last_cue * RATIOS.iter().cloned().fold(1.0, f64::max) * STEPS_PER_SEC) as usize + 100)
-        .max(speech.len())
-        .min(speech.len() + 2 * max_shift as usize + 100);
+    let sub_len =
+        ((last_cue * RATIOS.iter().cloned().fold(1.0, f64::max) * STEPS_PER_SEC) as usize + 100)
+            .max(speech.len())
+            .min(speech.len() + 2 * max_shift as usize + 100);
     let n = (speech.len() + sub_len).next_power_of_two();
     // Only these lags overlap in a linear correlation. On short clips the
     // ten-minute search could otherwise wrap around the FFT several times
@@ -282,12 +354,28 @@ pub fn align(speech: &[f32], cues: &[(f64, f64)]) -> Option<Alignment> {
         let corr = |k: isize| cre[k.rem_euclid(n as isize) as usize] / n as f32;
         let values: Vec<(isize, f64)> = (first..=last).map(|k| (k, corr(k) as f64)).collect();
         let m = values.iter().map(|v| v.1).sum::<f64>() / values.len() as f64;
-        let sd = (values.iter().map(|v| (v.1 - m).powi(2)).sum::<f64>() / values.len() as f64).sqrt().max(1e-12);
-        let (k, peak) = values.iter().cloned().fold((0, f64::MIN), |acc, v| if v.1 > acc.1 { v } else { acc });
-        let candidate = Alignment { offset: k as f64 / STEPS_PER_SEC, ratio, confidence: (peak - m) / sd };
+        let sd = (values.iter().map(|v| (v.1 - m).powi(2)).sum::<f64>() / values.len() as f64)
+            .sqrt()
+            .max(1e-12);
+        let (k, peak) =
+            values
+                .iter()
+                .cloned()
+                .fold((0, f64::MIN), |acc, v| if v.1 > acc.1 { v } else { acc });
+        let candidate = Alignment {
+            offset: k as f64 / STEPS_PER_SEC,
+            ratio,
+            confidence: (peak - m) / sd,
+        };
         // Prefer no rescaling: a frame-rate fix must fit clearly better (on short clips the
         // ratios are nearly indistinguishable).
-        let score = |a: &Alignment| if a.ratio == 1.0 { a.confidence } else { a.confidence / 1.08 };
+        let score = |a: &Alignment| {
+            if a.ratio == 1.0 {
+                a.confidence
+            } else {
+                a.confidence / 1.08
+            }
+        };
         if best.is_none_or(|b| score(&candidate) > score(&b)) {
             best = Some(candidate);
         }
@@ -328,7 +416,10 @@ fn decode(app: Option<&AppHandle>, video: &str, out: &Path) -> Result<(), String
     loop {
         let ev = unsafe { &*(core.api.wait_event)(core.h, 0.25) };
         if ev.event_id == mpv::EVENT_END_FILE {
-            if !ev.data.is_null() && unsafe { &*(ev.data as *const mpv::EventEndFile) }.reason == mpv::END_FILE_REASON_ERROR {
+            if !ev.data.is_null()
+                && unsafe { &*(ev.data as *const mpv::EventEndFile) }.reason
+                    == mpv::END_FILE_REASON_ERROR
+            {
                 return Err("The video’s audio couldn’t be read".into());
             }
             break;
@@ -340,7 +431,12 @@ fn decode(app: Option<&AppHandle>, video: &str, out: &Path) -> Result<(), String
             last_report = Instant::now();
             let num = |n: &str| core.get(n).and_then(|v| v.parse::<f64>().ok());
             if let (Some(app), Some(pos), Some(dur)) = (app, num("time-pos"), num("duration")) {
-                let _ = app.emit("subsync-progress", Progress { fraction: (pos / dur.max(1.0)).clamp(0.0, 1.0) * 0.9 });
+                let _ = app.emit(
+                    "subsync-progress",
+                    Progress {
+                        fraction: (pos / dur.max(1.0)).clamp(0.0, 1.0) * 0.9,
+                    },
+                );
             }
         }
     }
@@ -364,17 +460,23 @@ const BACKUP_HEADER: &[u8] = b"TruongFlix subtitle sync v1\n";
 fn verified_original<'a>(sub: &Path, saved: &'a [u8], current: &[u8]) -> Option<&'a [u8]> {
     if let Some(record) = saved.strip_prefix(BACKUP_HEADER) {
         let (proof, original) = record.split_at_checked(64)?;
-        return (proof[..32] == Sha256::digest(current)[..] && proof[32..] == Sha256::digest(original)[..]).then_some(original);
+        return (proof[..32] == Sha256::digest(current)[..]
+            && proof[32..] == Sha256::digest(original)[..])
+            .then_some(original);
     }
     // Pre-receipt originals are plain text. Accept only timing changes to
     // the same subtitle cues, never unrelated text at a reused filename.
     let format = format_of(sub)?;
-    (!read_cues(saved, format).is_empty() && retime(saved, format, 0., 0.) == retime(current, format, 0., 0.)).then_some(saved)
+    (!read_cues(saved, format).is_empty()
+        && retime(saved, format, 0., 0.) == retime(current, format, 0., 0.))
+    .then_some(saved)
 }
 
 fn checked_backup(sub: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     let backup = backup_path(sub);
-    if !backup.symlink_metadata().ok()?.is_file() || !sub.symlink_metadata().ok()?.is_file() { return None; }
+    if !backup.symlink_metadata().ok()?.is_file() || !sub.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
     let saved = std::fs::read(backup).ok()?;
     let current = std::fs::read(sub).ok()?;
     verified_original(sub, &saved, &current)?;
@@ -386,13 +488,18 @@ fn checked_backup(sub: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
 pub(super) fn download_hash(sub: &Path) -> Option<String> {
     let read = |path: &Path| {
         let info = path.symlink_metadata().ok()?;
-        if !info.is_file() || info.len() > 32 * 1024 * 1024 { return None; }
+        if !info.is_file() || info.len() > 32 * 1024 * 1024 {
+            return None;
+        }
         std::fs::read(path).ok()
     };
     let current = read(sub)?;
     let backup = read(&backup_path(sub));
-    let original = backup.as_deref().filter(|bytes| bytes.starts_with(BACKUP_HEADER))
-        .and_then(|bytes| verified_original(sub, bytes, &current)).unwrap_or(&current);
+    let original = backup
+        .as_deref()
+        .filter(|bytes| bytes.starts_with(BACKUP_HEADER))
+        .and_then(|bytes| verified_original(sub, bytes, &current))
+        .unwrap_or(&current);
     Some(format!("{:x}", Sha256::digest(original)))
 }
 
@@ -405,7 +512,9 @@ pub(super) fn delete_download(sub: &Path, expected: Option<&str>) -> std::io::Re
     }
     let ours = checked_backup(sub).is_some_and(|(saved, _)| saved.starts_with(BACKUP_HEADER));
     std::fs::remove_file(sub)?;
-    if ours { let _ = std::fs::remove_file(backup_path(sub)); }
+    if ours {
+        let _ = std::fs::remove_file(backup_path(sub));
+    }
     Ok(())
 }
 
@@ -418,7 +527,12 @@ pub struct SyncResult {
     message: String,
 }
 
-fn sync_inner(app: Option<&AppHandle>, video: &str, sub: &Path, tmp: &Path) -> Result<SyncResult, String> {
+fn sync_inner(
+    app: Option<&AppHandle>,
+    video: &str,
+    sub: &Path,
+    tmp: &Path,
+) -> Result<SyncResult, String> {
     let format = format_of(sub).ok_or("Only SRT, VTT and ASS subtitle files can be synced")?;
     let bytes = std::fs::read(sub).map_err(|e| e.to_string())?;
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
@@ -429,18 +543,49 @@ fn sync_inner(app: Option<&AppHandle>, video: &str, sub: &Path, tmp: &Path) -> R
         return Err("The subtitle file has too few lines to sync".into());
     }
     decode(app, video, tmp)?;
-    let speech = speech_activity(BufReader::new(std::fs::File::open(tmp).map_err(|e| e.to_string())?));
+    let speech = speech_activity(BufReader::new(
+        std::fs::File::open(tmp).map_err(|e| e.to_string())?,
+    ));
     let _ = std::fs::remove_file(tmp);
     let best = align(&speech, &cues).ok_or("Not enough dialogue to compare")?;
-    apply_alignment(sub, &bytes, format, &cues, speech.len() as f64 / STEPS_PER_SEC, best)
+    apply_alignment(
+        sub,
+        &bytes,
+        format,
+        &cues,
+        speech.len() as f64 / STEPS_PER_SEC,
+        best,
+    )
 }
 
-fn apply_alignment(sub: &Path, bytes: &[u8], format: Format, cues: &[(f64, f64)], duration: f64, best: Alignment) -> Result<SyncResult, String> {
+fn apply_alignment(
+    sub: &Path,
+    bytes: &[u8],
+    format: Format,
+    cues: &[(f64, f64)],
+    duration: f64,
+    best: Alignment,
+) -> Result<SyncResult, String> {
     let rescaled = (best.ratio - 1.0).abs() > 1e-6;
-    let mut result = SyncResult { offset: best.offset, ratio: best.ratio, confidence: best.confidence, applied: false, message: String::new() };
-    let visible = cues.iter().filter(|&&(s, e)| s * best.ratio + best.offset < duration && e * best.ratio + best.offset > 0.0).count();
-    if !best.confidence.is_finite() || best.confidence < MIN_CONFIDENCE || visible < cues.len().div_ceil(2) {
-        result.message = "Couldn’t find a confident match between the subtitles and the dialogue".into();
+    let mut result = SyncResult {
+        offset: best.offset,
+        ratio: best.ratio,
+        confidence: best.confidence,
+        applied: false,
+        message: String::new(),
+    };
+    let visible = cues
+        .iter()
+        .filter(|&&(s, e)| {
+            s * best.ratio + best.offset < duration && e * best.ratio + best.offset > 0.0
+        })
+        .count();
+    if !best.confidence.is_finite()
+        || best.confidence < MIN_CONFIDENCE
+        || visible < cues.len().div_ceil(2)
+    {
+        result.message =
+            "Couldn’t find a confident match between the subtitles and the dialogue".into();
     } else if best.offset.abs() < 0.08 && !rescaled {
         result.message = "Subtitles are already in sync".into();
     } else {
@@ -454,39 +599,74 @@ fn apply_alignment(sub: &Path, bytes: &[u8], format: Format, cues: &[(f64, f64)]
         if permissions.readonly() || std::fs::read(&target).map_err(|e| e.to_string())? != bytes {
             return Err("The subtitle file changed or is read-only".into());
         }
-        output.as_file().set_permissions(permissions.clone()).map_err(|e| e.to_string())?;
+        output
+            .as_file()
+            .set_permissions(permissions.clone())
+            .map_err(|e| e.to_string())?;
         let backup = backup_path(sub);
         let previous = if backup.try_exists().map_err(|e| e.to_string())? {
-            Some(checked_backup(sub).ok_or("The subtitle no longer matches its sync backup")?.0)
-        } else { None };
+            Some(
+                checked_backup(sub)
+                    .ok_or("The subtitle no longer matches its sync backup")?
+                    .0,
+            )
+        } else {
+            None
+        };
         let first = match previous.as_deref() {
             Some(saved) => verified_original(sub, saved, bytes).ok_or("The subtitle changed")?,
             None => bytes,
         };
         let mut original = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        for data in [BACKUP_HEADER, &Sha256::digest(&synced)[..], &Sha256::digest(first)[..], first] {
+        for data in [
+            BACKUP_HEADER,
+            &Sha256::digest(&synced)[..],
+            &Sha256::digest(first)[..],
+            first,
+        ] {
             original.write_all(data).map_err(|e| e.to_string())?;
         }
-        original.as_file().set_permissions(permissions).map_err(|e| e.to_string())?;
+        original
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(|e| e.to_string())?;
         if previous.is_some() {
             original.persist(&backup).map_err(|e| e.to_string())?;
         } else {
-            original.persist_noclobber(&backup).map_err(|e| e.to_string())?;
+            original
+                .persist_noclobber(&backup)
+                .map_err(|e| e.to_string())?;
         }
         output.persist(target).map_err(|e| e.to_string())?;
         result.applied = true;
-        result.message = if rescaled { format!("Retimed for a different frame rate and shifted {:+.1} s", best.offset) } else { format!("Shifted {:+.1} s", best.offset) };
+        result.message = if rescaled {
+            format!(
+                "Retimed for a different frame rate and shifted {:+.1} s",
+                best.offset
+            )
+        } else {
+            format!("Shifted {:+.1} s", best.offset)
+        };
     }
     Ok(result)
 }
 
 /// Lines a subtitle file up with the video's dialogue (rewriting it in place, with a backup).
 #[tauri::command]
-pub async fn sync_subtitle(app: AppHandle, video_path: String, subtitle_path: String) -> Result<SyncResult, String> {
+pub async fn sync_subtitle(
+    app: AppHandle,
+    video_path: String,
+    subtitle_path: String,
+) -> Result<SyncResult, String> {
     // One file per run: an automatic sync and one started in the player used to share (and
     // truncate) the same decoded audio.
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let tmp = crate::storage::paths(&app).cache.join(format!("subsync-{stamp}.pcm"));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = crate::storage::paths(&app)
+        .cache
+        .join(format!("subsync-{stamp}.pcm"));
     if let Some(dir) = tmp.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -513,13 +693,24 @@ pub async fn undo_subtitle_sync(subtitle_path: String) -> Result<bool, String> {
 fn undo_sync_blocking(subtitle_path: String) -> Result<bool, String> {
     let sub = Path::new(&subtitle_path);
     let _write = CAPTION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((saved, current)) = checked_backup(sub) else { return Ok(false); };
-    let Some(original) = verified_original(sub, &saved, &current) else { return Ok(false); };
-    let mut output = tempfile::NamedTempFile::new_in(sub.parent().ok_or("Missing subtitle folder")?).map_err(|e| e.to_string())?;
+    let Some((saved, current)) = checked_backup(sub) else {
+        return Ok(false);
+    };
+    let Some(original) = verified_original(sub, &saved, &current) else {
+        return Ok(false);
+    };
+    let mut output =
+        tempfile::NamedTempFile::new_in(sub.parent().ok_or("Missing subtitle folder")?)
+            .map_err(|e| e.to_string())?;
     output.write_all(original).map_err(|e| e.to_string())?;
     let permissions = sub.metadata().map_err(|e| e.to_string())?.permissions();
-    if permissions.readonly() || std::fs::read(sub).map_err(|e| e.to_string())? != current { return Ok(false); }
-    output.as_file().set_permissions(permissions).map_err(|e| e.to_string())?;
+    if permissions.readonly() || std::fs::read(sub).map_err(|e| e.to_string())? != current {
+        return Ok(false);
+    }
+    output
+        .as_file()
+        .set_permissions(permissions)
+        .map_err(|e| e.to_string())?;
     output.persist(sub).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(backup_path(sub));
     Ok(true)
@@ -553,7 +744,17 @@ mod tests {
         let cues = read_cues(SRT.as_bytes(), Format::Srt);
         assert_eq!(cues, vec![(1.0, 2.5), (62.25, 64.0)]);
         let out = String::from_utf8(retime(SRT.as_bytes(), Format::Srt, 1.0, 1.5)).unwrap();
-        assert_eq!(out, SRT.replace("00:00:01,000 --> 00:00:02,500", "00:00:02,500 --> 00:00:04,000").replace("00:01:02,250 --> 00:01:04,000", "00:01:03,750 --> 00:01:05,500"));
+        assert_eq!(
+            out,
+            SRT.replace(
+                "00:00:01,000 --> 00:00:02,500",
+                "00:00:02,500 --> 00:00:04,000"
+            )
+            .replace(
+                "00:01:02,250 --> 00:01:04,000",
+                "00:01:03,750 --> 00:01:05,500"
+            )
+        );
 
         let vtt = "WEBVTT\n\n01:02.500 --> 01:04.000 align:start\nHi\n";
         assert_eq!(read_cues(vtt.as_bytes(), Format::Vtt), vec![(62.5, 64.0)]);
@@ -563,7 +764,10 @@ mod tests {
         let ass = "[Events]\nDialogue: 0,0:00:10.50,0:00:12.00,Default,,0,0,0,,Text, with comma\n";
         assert_eq!(read_cues(ass.as_bytes(), Format::Ass), vec![(10.5, 12.0)]);
         let out = String::from_utf8(retime(ass.as_bytes(), Format::Ass, 1.0, 0.25)).unwrap();
-        assert_eq!(out, "[Events]\nDialogue: 0,0:00:10.75,0:00:12.25,Default,,0,0,0,,Text, with comma\n");
+        assert_eq!(
+            out,
+            "[Events]\nDialogue: 0,0:00:10.75,0:00:12.25,Default,,0,0,0,,Text, with comma\n"
+        );
 
         // Non-UTF-8 text (Windows-1252 "é") survives untouched.
         let mut latin = b"1\n00:00:01,000 --> 00:00:02,000\nCaf".to_vec();
@@ -576,7 +780,9 @@ mod tests {
     fn dialogue(seconds: f64, seed: u64) -> Vec<(f64, f64)> {
         let mut state = seed;
         let mut rnd = move || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (state >> 33) as f64 / (1u64 << 31) as f64
         };
         let (mut t, mut out) = (5.0, Vec::new());
@@ -596,7 +802,10 @@ mod tests {
             for delay in [0.0, 2.8, -2.8] {
                 let shifted: Vec<_> = truth.iter().map(|(s, e)| (s + delay, e + delay)).collect();
                 let a = align(&speech, &shifted).unwrap();
-                assert!((a.offset + delay).abs() < 0.05 && a.ratio == 1.0, "{seconds}s {delay}: {a:?}");
+                assert!(
+                    (a.offset + delay).abs() < 0.05 && a.ratio == 1.0,
+                    "{seconds}s {delay}: {a:?}"
+                );
                 assert!(a.confidence >= MIN_CONFIDENCE, "{a:?}");
             }
         }
@@ -609,15 +818,30 @@ mod tests {
         let bytes = SRT.repeat(3).into_bytes();
         let cues = read_cues(&bytes, Format::Srt);
         std::fs::write(&sub, &bytes).unwrap();
-        let apply = |offset| apply_alignment(&sub, &bytes, Format::Srt, &cues, 120.0,
-            Alignment { offset, ratio: 1.0, confidence: 12.0 });
+        let apply = |offset| {
+            apply_alignment(
+                &sub,
+                &bytes,
+                Format::Srt,
+                &cues,
+                120.0,
+                Alignment {
+                    offset,
+                    ratio: 1.0,
+                    confidence: 12.0,
+                },
+            )
+        };
         for bad in [-330.56, 327.68, 0.0] {
             assert!(!apply(bad).unwrap().applied);
             assert_eq!(std::fs::read(&sub).unwrap(), bytes);
             assert!(!backup_path(&sub).exists());
         }
         assert!(apply(2.8).unwrap().applied);
-        assert_eq!(std::fs::read(&sub).unwrap(), retime(&bytes, Format::Srt, 1.0, 2.8));
+        assert_eq!(
+            std::fs::read(&sub).unwrap(),
+            retime(&bytes, Format::Srt, 1.0, 2.8)
+        );
         assert!(apply(4.0).is_err());
         assert!(undo_sync_blocking(sub.to_string_lossy().into_owned()).unwrap());
         assert_eq!(std::fs::read(&sub).unwrap(), bytes);
@@ -629,8 +853,21 @@ mod tests {
         let sub = dir.path().join("clip.srt");
         let name = || sub.to_string_lossy().into_owned();
         let bytes = SRT.repeat(3).into_bytes();
-        let sync = |input: &[u8]| apply_alignment(&sub, input, Format::Srt, &read_cues(input, Format::Srt), 120.,
-            Alignment { offset: 1.2, ratio: 1., confidence: 12. }).unwrap();
+        let sync = |input: &[u8]| {
+            apply_alignment(
+                &sub,
+                input,
+                Format::Srt,
+                &read_cues(input, Format::Srt),
+                120.,
+                Alignment {
+                    offset: 1.2,
+                    ratio: 1.,
+                    confidence: 12.,
+                },
+            )
+            .unwrap()
+        };
         std::fs::write(&sub, &bytes).unwrap();
         sync(&bytes);
         sync(&std::fs::read(&sub).unwrap());
@@ -673,7 +910,10 @@ mod tests {
         assert!((a.offset + 4.3).abs() < 0.05 && a.ratio == 1.0, "{a:?}");
         assert!(a.confidence > MIN_CONFIDENCE, "{a:?}");
         // Timed for 25 fps on a 23.976 fps video, plus 2 s early.
-        let pal: Vec<(f64, f64)> = truth.iter().map(|(s, e)| (s * 23.976 / 25.0 - 2.0, e * 23.976 / 25.0 - 2.0)).collect();
+        let pal: Vec<(f64, f64)> = truth
+            .iter()
+            .map(|(s, e)| (s * 23.976 / 25.0 - 2.0, e * 23.976 / 25.0 - 2.0))
+            .collect();
         let a = align(&speech, &pal).unwrap();
         assert!((a.ratio - 25.0 / 23.976).abs() < 1e-9, "{a:?}");
         assert!((a.offset - 2.0 * 25.0 / 23.976).abs() < 0.1, "{a:?}");
@@ -690,7 +930,10 @@ mod tests {
         let spec = std::env::var("TRUONGFLIX_SUBSYNC_TEST").expect("set TRUONGFLIX_SUBSYNC_TEST");
         let (video, sub) = spec.split_once('|').unwrap();
         let tmp = std::env::temp_dir().join("truongflix-subsync.pcm");
-        let copy = std::env::temp_dir().join(format!("truongflix-subsync-test.{}", Path::new(sub).extension().unwrap().to_string_lossy()));
+        let copy = std::env::temp_dir().join(format!(
+            "truongflix-subsync-test.{}",
+            Path::new(sub).extension().unwrap().to_string_lossy()
+        ));
         std::fs::copy(sub, &copy).unwrap();
         let t = Instant::now();
         let res = sync_inner(None, video, &copy, &tmp).unwrap();

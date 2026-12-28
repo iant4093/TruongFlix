@@ -63,7 +63,8 @@ pub struct RenderParam {
 
 #[repr(C)]
 pub struct OpenGlInitParams {
-    pub get_proc_address: unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void,
+    pub get_proc_address:
+        unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void,
     pub get_proc_address_ctx: *mut c_void,
 }
 
@@ -89,12 +90,15 @@ pub struct Api {
     pub terminate_destroy: unsafe extern "C" fn(*mut Handle),
     pub set_option_string: unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int,
     pub command: unsafe extern "C" fn(*mut Handle, *mut *const c_char) -> c_int,
-    pub set_property_string: unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int,
+    pub set_property_string:
+        unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int,
     pub get_property_string: unsafe extern "C" fn(*mut Handle, *const c_char) -> *mut c_char,
     pub observe_property: unsafe extern "C" fn(*mut Handle, u64, *const c_char, c_int) -> c_int,
     pub wait_event: unsafe extern "C" fn(*mut Handle, c_double) -> *mut Event,
-    pub render_context_create: unsafe extern "C" fn(*mut *mut RenderContext, *mut Handle, *mut RenderParam) -> c_int,
-    pub render_context_set_update_callback: unsafe extern "C" fn(*mut RenderContext, Option<UpdateFn>, *mut c_void),
+    pub render_context_create:
+        unsafe extern "C" fn(*mut *mut RenderContext, *mut Handle, *mut RenderParam) -> c_int,
+    pub render_context_set_update_callback:
+        unsafe extern "C" fn(*mut RenderContext, Option<UpdateFn>, *mut c_void),
     pub render_context_update: unsafe extern "C" fn(*mut RenderContext) -> u64,
     pub render_context_render: unsafe extern "C" fn(*mut RenderContext, *mut RenderParam) -> c_int,
     pub render_context_free: unsafe extern "C" fn(*mut RenderContext),
@@ -111,7 +115,10 @@ fn candidate_paths() -> Vec<PathBuf> {
         paths.push(PathBuf::from(p));
     }
     // Bundled copy inside the app (Contents/Frameworks on macOS, next to the exe on Windows).
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+    {
         #[cfg(target_os = "macos")]
         paths.push(exe_dir.join("../Frameworks/libmpv.2.dylib"));
         #[cfg(target_os = "windows")]
@@ -122,7 +129,12 @@ fn candidate_paths() -> Vec<PathBuf> {
     #[cfg(all(target_os = "windows", debug_assertions))]
     paths.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("libmpv/libmpv-2.dll"));
     #[cfg(target_os = "macos")]
-    for p in ["/opt/homebrew/lib/libmpv.2.dylib", "/usr/local/lib/libmpv.2.dylib", "/opt/homebrew/lib/libmpv.dylib", "/usr/local/lib/libmpv.dylib"] {
+    for p in [
+        "/opt/homebrew/lib/libmpv.2.dylib",
+        "/usr/local/lib/libmpv.2.dylib",
+        "/opt/homebrew/lib/libmpv.dylib",
+        "/usr/local/lib/libmpv.dylib",
+    ] {
         paths.push(PathBuf::from(p));
     }
     #[cfg(target_os = "linux")]
@@ -132,7 +144,9 @@ fn candidate_paths() -> Vec<PathBuf> {
 
 macro_rules! sym {
     ($lib:expr, $name:literal) => {
-        *$lib.get(concat!($name, "\0").as_bytes()).map_err(|e| format!("libmpv is missing {}: {e}", $name))?
+        *$lib
+            .get(concat!($name, "\0").as_bytes())
+            .map_err(|e| format!("libmpv is missing {}: {e}", $name))?
     };
 }
 
@@ -140,11 +154,15 @@ macro_rules! sym {
 // linuxdeploy copy the complete runtime into the AppImage (including codecs).
 #[cfg(target_os = "linux")]
 #[link(name = "mpv")]
-extern "C" { fn mpv_client_api_version() -> std::ffi::c_ulong; }
+extern "C" {
+    fn mpv_client_api_version() -> std::ffi::c_ulong;
+}
 
 fn load() -> Result<Api, String> {
     #[cfg(target_os = "linux")]
-    if unsafe { mpv_client_api_version() } >> 16 != 2 { return Err("libmpv 2 is required".into()); }
+    if unsafe { mpv_client_api_version() } >> 16 != 2 {
+        return Err("libmpv 2 is required".into());
+    }
     let mut errors = Vec::new();
     for path in candidate_paths() {
         if path.is_absolute() && !path.exists() {
@@ -172,7 +190,10 @@ fn load() -> Result<Api, String> {
                 observe_property: sym!(lib, "mpv_observe_property"),
                 wait_event: sym!(lib, "mpv_wait_event"),
                 render_context_create: sym!(lib, "mpv_render_context_create"),
-                render_context_set_update_callback: sym!(lib, "mpv_render_context_set_update_callback"),
+                render_context_set_update_callback: sym!(
+                    lib,
+                    "mpv_render_context_set_update_callback"
+                ),
                 render_context_update: sym!(lib, "mpv_render_context_update"),
                 render_context_render: sym!(lib, "mpv_render_context_render"),
                 render_context_free: sym!(lib, "mpv_render_context_free"),
@@ -196,7 +217,9 @@ pub fn api() -> Result<&'static Api, String> {
 
 impl Api {
     pub fn err(&self, code: c_int) -> String {
-        unsafe { CStr::from_ptr((self.error_string)(code)) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr((self.error_string)(code)) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn check(&self, code: c_int, what: &str) -> Result<(), String> {
@@ -211,9 +234,14 @@ impl Api {
         let (n, v) = (cstr(name), cstr(value));
         let result = unsafe { (self.set_option_string)(h, n.as_ptr(), v.as_ptr()) };
         #[cfg(target_os = "linux")]
-        if result == -5 { // MPV_ERROR_OPTION_NOT_FOUND, e.g. Ubuntu 24.04's mpv 0.37
-            if name == "sub-outline-size" { return self.set_option(h, "sub-border-size", value); }
-            if name.starts_with("load-") && value == "no" && name != "load-scripts" { return Ok(()); }
+        if result == -5 {
+            // MPV_ERROR_OPTION_NOT_FOUND, e.g. Ubuntu 24.04's mpv 0.37
+            if name == "sub-outline-size" {
+                return self.set_option(h, "sub-border-size", value);
+            }
+            if name.starts_with("load-") && value == "no" && name != "load-scripts" {
+                return Ok(());
+            }
         }
         self.check(result, &format!("option {name}"))
     }
@@ -222,11 +250,22 @@ impl Api {
         let (n, v) = (cstr(name), cstr(value));
         let result = unsafe { (self.set_property_string)(h, n.as_ptr(), v.as_ptr()) };
         #[cfg(target_os = "linux")]
-        if result == -8 { // MPV_ERROR_PROPERTY_NOT_FOUND before mpv 0.39
+        if result == -8 {
+            // MPV_ERROR_PROPERTY_NOT_FOUND before mpv 0.39
             match name {
                 "sub-outline-size" => return self.set_property(h, "sub-border-size", value),
                 "sub-outline-color" => return self.set_property(h, "sub-border-color", value),
-                "sub-border-style" => return self.set_property(h, "sub-back-color", if value == "opaque-box" { "#A0000000" } else { "#00000000" }),
+                "sub-border-style" => {
+                    return self.set_property(
+                        h,
+                        "sub-back-color",
+                        if value == "opaque-box" {
+                            "#A0000000"
+                        } else {
+                            "#00000000"
+                        },
+                    )
+                }
                 _ => {}
             }
         }
@@ -248,7 +287,10 @@ impl Api {
         let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
-        self.check(unsafe { (self.command)(h, ptrs.as_mut_ptr()) }, &format!("command {}", args.first().unwrap_or(&"")))
+        self.check(
+            unsafe { (self.command)(h, ptrs.as_mut_ptr()) },
+            &format!("command {}", args.first().unwrap_or(&"")),
+        )
     }
 
     pub fn observe(&self, h: *mut Handle, id: u64, name: &str, format: c_int) {

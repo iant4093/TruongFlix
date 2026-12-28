@@ -4,14 +4,14 @@
 //! callback. Playback commands run separately from rendering.
 
 pub(crate) mod connected;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 pub(crate) mod mpv;
 pub(crate) mod multiview;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod render;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "linux")]
-mod linux;
 #[cfg(windows)]
 mod win32;
 
@@ -51,7 +51,10 @@ static LIFECYCLE: Mutex<()> = Mutex::new(());
 
 fn debug_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("TRUONGFLIX_PLAYER_DEBUG").is_some() || std::env::var_os("TRUONGFLIX_PLAYER_PROBE").is_some())
+    *ON.get_or_init(|| {
+        std::env::var_os("TRUONGFLIX_PLAYER_DEBUG").is_some()
+            || std::env::var_os("TRUONGFLIX_PLAYER_PROBE").is_some()
+    })
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -80,7 +83,10 @@ struct PlayerState {
 }
 
 #[derive(Clone, Default, serde::Deserialize, Serialize)]
-struct SeekRange { start: f64, end: f64 }
+struct SeekRange {
+    start: f64,
+    end: f64,
+}
 
 #[derive(Clone, Serialize)]
 struct ErrorPayload {
@@ -136,7 +142,10 @@ pub fn on_main_window_event(_event: &tauri::WindowEvent) {
     #[cfg(windows)]
     if matches!(
         _event,
-        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } | tauri::WindowEvent::Focused(_)
+        tauri::WindowEvent::Moved(_)
+            | tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::ScaleFactorChanged { .. }
+            | tauri::WindowEvent::Focused(_)
     ) {
         win32::sync();
     }
@@ -165,7 +174,10 @@ fn video_started(_app: &AppHandle) {
 
 /// Cancels work that misses its start deadline. Once it starts, its caller must wait for the
 /// result before releasing any native objects the operation depends on.
-fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
     let (tx, rx) = mpsc::channel();
     let pending = Arc::new(Mutex::new(Some(f)));
     let work = pending.clone();
@@ -178,9 +190,9 @@ fn on_main<T: Send + 'static>(app: &AppHandle, f: impl FnOnce() -> T + Send + 's
     .map_err(|e| e.to_string())?;
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(value) => Ok(value),
-        Err(mpsc::RecvTimeoutError::Timeout) if pending.lock().unwrap().take().is_none() => {
-            rx.recv().map_err(|_| "Main thread did not respond".to_string())
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) if pending.lock().unwrap().take().is_none() => rx
+            .recv()
+            .map_err(|_| "Main thread did not respond".to_string()),
         Err(_) => Err("Main thread did not respond".into()),
     }
 }
@@ -195,7 +207,8 @@ fn detach_on_main(app: &AppHandle, handle: usize) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         linux::detach_for(handle);
         let _ = tx.send(());
-    }).map_err(|error| error.to_string())?;
+    })
+    .map_err(|error| error.to_string())?;
     rx.recv().map_err(|error| error.to_string())
 }
 
@@ -204,7 +217,14 @@ fn detach_on_main(app: &AppHandle, handle: usize) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn probe() -> EngineStatus {
-    let fail = |reason: String| EngineStatus { available: false, reason: Some(reason), mpv_version: None, embedded_gpu_next: false, ffmpeg_version: None, library: None };
+    let fail = |reason: String| EngineStatus {
+        available: false,
+        reason: Some(reason),
+        mpv_version: None,
+        embedded_gpu_next: false,
+        ffmpeg_version: None,
+        library: None,
+    };
     if let Some(reason) = unavailable_reason() {
         return fail(reason);
     }
@@ -217,7 +237,16 @@ fn probe() -> EngineStatus {
         if h.is_null() {
             return fail("libmpv could not be initialized".into());
         }
-        for (k, v) in [("vo", "null"), ("ao", "null"), ("idle", "yes"), ("config", "no"), ("terminal", "no")].iter().chain(NO_SCRIPTS) {
+        for (k, v) in [
+            ("vo", "null"),
+            ("ao", "null"),
+            ("idle", "yes"),
+            ("config", "no"),
+            ("terminal", "no"),
+        ]
+        .iter()
+        .chain(NO_SCRIPTS)
+        {
             let _ = api.set_option(h, k, v);
         }
         let ok = (api.initialize)(h) >= 0;
@@ -240,14 +269,16 @@ pub async fn player_status() -> EngineStatus {
     if let Some(s) = STATUS.get() {
         return s.clone();
     }
-    let status = tauri::async_runtime::spawn_blocking(probe).await.unwrap_or_else(|e| EngineStatus {
-        available: false,
-        reason: Some(e.to_string()),
-        mpv_version: None,
-        embedded_gpu_next: false,
-        ffmpeg_version: None,
-        library: None,
-    });
+    let status = tauri::async_runtime::spawn_blocking(probe)
+        .await
+        .unwrap_or_else(|e| EngineStatus {
+            available: false,
+            reason: Some(e.to_string()),
+            mpv_version: None,
+            embedded_gpu_next: false,
+            ffmpeg_version: None,
+            library: None,
+        });
     STATUS.get_or_init(|| status).clone()
 }
 
@@ -257,13 +288,21 @@ pub async fn player_status() -> EngineStatus {
 
 /// Creates and initializes an mpv core. `video_window` is the HWND mpv renders into on Windows
 /// (`--wid`); on macOS video goes through the render API instead.
-fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_lang: &str, video_window: Option<isize>) -> Result<*mut mpv::Handle, String> {
+fn create_core(
+    app: Option<&AppHandle>,
+    api: &mpv::Api,
+    audio_lang: &str,
+    sub_lang: &str,
+    video_window: Option<isize>,
+) -> Result<*mut mpv::Handle, String> {
     let h = unsafe { (api.create)() };
     if h.is_null() {
         return Err("libmpv could not be initialized".into());
     }
     // mpv expects the HWND as an unsigned 32-bit value (all Windows handles fit in 32 bits).
-    let wid = video_window.map(|w| (w as usize as u32).to_string()).unwrap_or_default();
+    let wid = video_window
+        .map(|w| (w as usize as u32).to_string())
+        .unwrap_or_default();
     let platform: &[(&str, &str)] = if cfg!(windows) {
         &[
             ("vo", "gpu-next"),
@@ -274,11 +313,22 @@ fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_la
         ]
     } else if cfg!(target_os = "linux") {
         // GTK must draw without blocking its event loop, so ask for frames at their presentation time.
-        &[("vo", "libmpv"), ("sub-font", "sans-serif"), ("cscale", "bilinear"), ("blend-subtitles", "yes"), ("video-timing-offset", "0")]
+        &[
+            ("vo", "libmpv"),
+            ("sub-font", "sans-serif"),
+            ("cscale", "bilinear"),
+            ("blend-subtitles", "yes"),
+            ("video-timing-offset", "0"),
+        ]
     } else {
         // The embedded OpenGL renderer clips or drops glyphs in its separate overlay pass.
         // Composite subtitles with the video while keeping output-resolution text and Dolby Vision.
-        &[("vo", "libmpv"), ("sub-font", "Helvetica Neue"), ("cscale", "bilinear"), ("blend-subtitles", "yes")]
+        &[
+            ("vo", "libmpv"),
+            ("sub-font", "Helvetica Neue"),
+            ("cscale", "bilinear"),
+            ("blend-subtitles", "yes"),
+        ]
     };
     let options: &[(&str, &str)] = &[
         ("hwdec", "auto-safe"),
@@ -300,7 +350,10 @@ fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_la
         ("sub-shadow-offset", "1"),
         ("sub-margin-y", "54"),
     ];
-    if let Some(dir) = app.and_then(|a| crate::subtitle_fonts::directory(a).ok()).filter(|path| path.is_dir()) {
+    if let Some(dir) = app
+        .and_then(|a| crate::subtitle_fonts::directory(a).ok())
+        .filter(|path| path.is_dir())
+    {
         if let Err(e) = api.set_option(h, "sub-fonts-dir", &dir.to_string_lossy()) {
             eprintln!("[player] {e}");
         }
@@ -323,18 +376,32 @@ fn create_core(app: Option<&AppHandle>, api: &mpv::Api, audio_lang: &str, sub_la
 }
 
 fn read_double(p: &mpv::EventProperty) -> Option<f64> {
-    (p.format == mpv::FORMAT_DOUBLE && !p.data.is_null()).then(|| unsafe { *(p.data as *const f64) })
+    (p.format == mpv::FORMAT_DOUBLE && !p.data.is_null())
+        .then(|| unsafe { *(p.data as *const f64) })
 }
 
 fn source_matches(actual: &str, expected: &str) -> bool {
-    if actual == expected { return true; }
-    if expected.starts_with("http://") || expected.starts_with("https://") { return false; }
-    let normalize = |path: &str| path.strip_prefix("\\\\?\\").unwrap_or(path).replace('\\', "/");
+    if actual == expected {
+        return true;
+    }
+    if expected.starts_with("http://") || expected.starts_with("https://") {
+        return false;
+    }
+    let normalize = |path: &str| {
+        path.strip_prefix("\\\\?\\")
+            .unwrap_or(path)
+            .replace('\\', "/")
+    };
     let (actual, expected) = (normalize(actual), normalize(expected));
-    if cfg!(windows) { actual.eq_ignore_ascii_case(&expected) } else { actual == expected }
+    if cfg!(windows) {
+        actual.eq_ignore_ascii_case(&expected)
+    } else {
+        actual == expected
+    }
 }
 fn read_flag(p: &mpv::EventProperty) -> Option<bool> {
-    (p.format == mpv::FORMAT_FLAG && !p.data.is_null()).then(|| unsafe { *(p.data as *const c_int) != 0 })
+    (p.format == mpv::FORMAT_FLAG && !p.data.is_null())
+        .then(|| unsafe { *(p.data as *const c_int) != 0 })
 }
 fn read_string(p: &mpv::EventProperty) -> Option<String> {
     if p.format != mpv::FORMAT_STRING || p.data.is_null() {
@@ -347,7 +414,10 @@ fn read_string(p: &mpv::EventProperty) -> Option<String> {
 // A locally saved subtitle may have been downloaded automatically. Keep it
 // available in the track picker without overriding the series preference.
 fn pending_subtitle(path: String, remote: bool, options: &[(String, String)]) -> (String, bool) {
-    let off = options.iter().rev().find(|(name, _)| name == "sid")
+    let off = options
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "sid")
         .is_some_and(|(_, value)| value == "no");
     (path, remote || !off)
 }
@@ -381,7 +451,11 @@ fn attach_subtitles(
 fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
     let Ok(api) = mpv::api() else { return };
     let h = handle_addr as *mut mpv::Handle;
-    let mut state = PlayerState { volume: 100.0, speed: 1.0, ..Default::default() };
+    let mut state = PlayerState {
+        volume: 100.0,
+        speed: 1.0,
+        ..Default::default()
+    };
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut dirty = false;
     let debug = debug_enabled();
@@ -416,7 +490,15 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 state.duration = 0.0;
                 state.seekable_ranges.clear();
                 state.cache_updated_at = 0.0;
-                if let Some(id) = SESSION.lock().unwrap().as_ref().filter(|s| s.handle == handle_addr).map(|s| s.load_id.clone()) { state.load_id = id; }
+                if let Some(id) = SESSION
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|s| s.handle == handle_addr)
+                    .map(|s| s.load_id.clone())
+                {
+                    state.load_id = id;
+                }
                 dirty = true;
             }
             mpv::EVENT_FILE_LOADED => {
@@ -428,25 +510,49 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 // An earlier load can finish while a quality switch is already queued.
                 // Its event must not consume the replacement's selected subtitle.
                 let actual = api.get_property(h, "path");
-                let (pending, path) = SESSION.lock().unwrap().as_mut()
-                    .filter(|s| !connected::is_proxy(&s.expected_path) ||
-                        (s.load_id == state.load_id && actual.as_ref() == Some(&s.expected_path)))
-                    .map(|s| (s.pending_subtitle.take(), s.expected_path.clone())).unwrap_or_default();
+                let (pending, path) = SESSION
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .filter(|s| {
+                        !connected::is_proxy(&s.expected_path)
+                            || (s.load_id == state.load_id
+                                && actual.as_ref() == Some(&s.expected_path))
+                    })
+                    .map(|s| (s.pending_subtitle.take(), s.expected_path.clone()))
+                    .unwrap_or_default();
                 let tracks = crate::server_client::native::tracks(&path);
-                if let Err(message) = attach_subtitles(pending.as_ref().map(|(p, select)| (p.as_str(), *select)), &tracks, |path, mode| {
-                    api.command(h, &["sub-add", path, mode])
-                }) {
-                    let _ = app.emit("player-error", ErrorPayload { message, load_id: state.load_id.clone() });
+                if let Err(message) = attach_subtitles(
+                    pending.as_ref().map(|(p, select)| (p.as_str(), *select)),
+                    &tracks,
+                    |path, mode| api.command(h, &["sub-add", path, mode]),
+                ) {
+                    let _ = app.emit(
+                        "player-error",
+                        ErrorPayload {
+                            message,
+                            load_id: state.load_id.clone(),
+                        },
+                    );
                 }
                 dirty = true;
             }
             // mpv's own window exists once video is configured: keep it from taking the mouse.
             mpv::EVENT_VIDEO_RECONFIG => video_started(&app),
             mpv::EVENT_PLAYBACK_RESTART if state.loaded && !state.rendered => {
-                if let Some(path) = api.get_property(h, "path").filter(|path| connected::is_proxy(path)) {
-                    let matches = SESSION.lock().unwrap().as_ref().is_some_and(|s|
-                        s.handle == handle_addr && !s.closing && s.load_id == state.load_id && s.expected_path == path);
-                    if !matches { continue; }
+                if let Some(path) = api
+                    .get_property(h, "path")
+                    .filter(|path| connected::is_proxy(path))
+                {
+                    let matches = SESSION.lock().unwrap().as_ref().is_some_and(|s| {
+                        s.handle == handle_addr
+                            && !s.closing
+                            && s.load_id == state.load_id
+                            && s.expected_path == path
+                    });
+                    if !matches {
+                        continue;
+                    }
                     // Property notifications may arrive after RESTART. The first rendered
                     // state is also the commit signal, so read the new clock from mpv now.
                     connected::first_frame(api, h, &mut state);
@@ -460,7 +566,13 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
             mpv::EVENT_END_FILE if !ev.data.is_null() => {
                 let end = unsafe { &*(ev.data as *const mpv::EventEndFile) };
                 if end.reason == mpv::END_FILE_REASON_ERROR {
-                    let _ = app.emit("player-error", ErrorPayload { message: api.err(end.error), load_id: state.load_id.clone() });
+                    let _ = app.emit(
+                        "player-error",
+                        ErrorPayload {
+                            message: api.err(end.error),
+                            load_id: state.load_id.clone(),
+                        },
+                    );
                 }
             }
             mpv::EVENT_PROPERTY_CHANGE if !ev.data.is_null() => {
@@ -486,14 +598,25 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                     13 => state.gamma = read_string(p),
                     14 => state.idle = read_flag(p).unwrap_or(false),
                     15 => {
-                        let _ = app.emit("player-chapters", read_string(p).unwrap_or_else(|| "[]".into()));
+                        let _ = app.emit(
+                            "player-chapters",
+                            read_string(p).unwrap_or_else(|| "[]".into()),
+                        );
                     }
                     16 => {
                         let old_end = state.seekable_ranges.last().map(|r| r.end);
-                        state.seekable_ranges = read_string(p).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                            .and_then(|v| serde_json::from_value(v.get("seekable-ranges")?.clone()).ok()).unwrap_or_default();
+                        state.seekable_ranges = read_string(p)
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                            .and_then(|v| {
+                                serde_json::from_value(v.get("seekable-ranges")?.clone()).ok()
+                            })
+                            .unwrap_or_default();
                         if state.seekable_ranges.last().map(|r| r.end) != old_end {
-                            state.cache_updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as f64;
+                            state.cache_updated_at = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis()
+                                as f64;
                         }
                     }
                     _ => {}
@@ -507,7 +630,12 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
         }
         // Position updates arrive every frame; send at most ~5/s, other changes immediately.
         if dirty && last_emit.elapsed() >= Duration::from_millis(200) {
-            let expected = SESSION.lock().unwrap().as_ref().filter(|s| s.handle == handle_addr).map(|s| (s.load_id.clone(), s.expected_path.clone()));
+            let expected = SESSION
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|s| s.handle == handle_addr)
+                .map(|s| (s.load_id.clone(), s.expected_path.clone()));
             if let Some((id, path)) = expected {
                 // loadfile can already expose the replacement URL while queued events
                 // still belong to the previous file. Only START_FILE can adopt its ID.
@@ -517,14 +645,30 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
                 }
                 state.load_id = id;
                 let mut payload = state.clone();
-                if !api.get_property(h, "path").is_some_and(|actual| source_matches(&actual, &path)) { payload.loaded = false; payload.rendered = false; payload.eof = false; payload.seekable_ranges.clear(); }
+                if !api
+                    .get_property(h, "path")
+                    .is_some_and(|actual| source_matches(&actual, &path))
+                {
+                    payload.loaded = false;
+                    payload.rendered = false;
+                    payload.eof = false;
+                    payload.seekable_ranges.clear();
+                }
                 #[cfg(windows)]
                 if let Some((dir, video)) = &playback_probe {
                     let thresholds = [0.6, 2.0];
-                    if payload.rendered && path == *video && thresholds.get(probe_frame).is_some_and(|time| payload.time >= *time) {
+                    if payload.rendered
+                        && path == *video
+                        && thresholds
+                            .get(probe_frame)
+                            .is_some_and(|time| payload.time >= *time)
+                    {
                         let frame = dir.join(format!("frame-{probe_frame}.png"));
                         if let Some(output) = frame.to_str() {
-                            if api.command(h, &["screenshot-to-file", output, "video"]).is_ok() {
+                            if api
+                                .command(h, &["screenshot-to-file", output, "video"])
+                                .is_ok()
+                            {
                                 probe_frame += 1;
                             }
                         }
@@ -544,7 +688,9 @@ fn event_loop(app: AppHandle, handle_addr: usize, video_window: Option<isize>) {
         unsafe { (api.terminate_destroy)(h) };
     }
     #[cfg(windows)]
-    unsafe { (api.terminate_destroy)(h) };
+    unsafe {
+        (api.terminate_destroy)(h)
+    };
     // Windows: this player's own window goes once mpv no longer renders into it (a newer player
     // has its own window, so it's never the one destroyed here).
     #[cfg(windows)]
@@ -580,9 +726,22 @@ pub async fn player_open(
 ) -> Result<(), String> {
     // The lifecycle lock blocks (and opening waits on the UI thread): kept off the async runtime's
     // few worker threads, so a slow open can't stall the media server or torrents.
-    tauri::async_runtime::spawn_blocking(move || open_blocking(app, window, file_path, start_time, subtitle_path, audio_lang, sub_lang, options, live_source, load_id))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        open_blocking(
+            app,
+            window,
+            file_path,
+            start_time,
+            subtitle_path,
+            audio_lang,
+            sub_lang,
+            options,
+            live_source,
+            load_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -605,7 +764,9 @@ fn open_blocking(
     let is_local_stream = file_path.starts_with("http://127.0.0.1:");
     if let Some(ref source) = live_source {
         source.validate()?;
-        if source.url != file_path { return Err("Stream source does not match".into()); }
+        if source.url != file_path {
+            return Err("Stream source does not match".into());
+        }
     }
     if live_source.is_none() && !is_local_stream && !std::path::Path::new(&file_path).is_file() {
         return Err(format!("File not found: {file_path}"));
@@ -613,15 +774,22 @@ fn open_blocking(
     let _lifecycle = LIFECYCLE.lock().unwrap();
     let native = if live_source.is_none() {
         crate::server_client::native::player_source(&file_path, subtitle_path.as_deref())?
-    } else { None };
+    } else {
+        None
+    };
     let options = options.as_deref().unwrap_or_default();
-    let subtitle = subtitle_path.filter(|p| native.is_some() || std::path::Path::new(p).is_file())
+    let subtitle = subtitle_path
+        .filter(|p| native.is_some() || std::path::Path::new(p).is_file())
         .map(|path| pending_subtitle(path, native.is_some(), options));
     // Hold back the automatically selected track until FILE_LOADED attaches
     // the explicitly selected sidecar, so its first cue cannot flash onscreen.
     let sid = if subtitle.is_some() { "no" } else { "auto" };
 
-    let (existing, previous_remote) = SESSION.lock().unwrap().as_ref().filter(|s| !s.closing)
+    let (existing, previous_remote) = SESSION
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|s| !s.closing)
         .map(|s| (Some(s.handle), connected::is_proxy(&s.expected_path)))
         .unwrap_or_default();
     multiview::stop(&app, existing);
@@ -646,7 +814,13 @@ fn open_blocking(
             #[cfg(not(windows))]
             let video_window = None;
 
-            let h = match create_core(Some(&app), api, audio_lang.as_deref().unwrap_or(""), sub_lang.as_deref().unwrap_or(""), video_window) {
+            let h = match create_core(
+                Some(&app),
+                api,
+                audio_lang.as_deref().unwrap_or(""),
+                sub_lang.as_deref().unwrap_or(""),
+                video_window,
+            ) {
                 Ok(h) => h,
                 Err(e) => {
                     #[cfg(windows)]
@@ -658,14 +832,26 @@ fn open_blocking(
                 }
             };
             let addr = h as usize;
-            *SESSION.lock().unwrap() = Some(Session { handle: addr, closing: false, pending_subtitle: subtitle.clone(), load_id: load_id.unwrap_or_default(), expected_path: file_path.clone(), live: live_source.is_some() });
+            *SESSION.lock().unwrap() = Some(Session {
+                handle: addr,
+                closing: false,
+                pending_subtitle: subtitle.clone(),
+                load_id: load_id.unwrap_or_default(),
+                expected_path: file_path.clone(),
+                live: live_source.is_some(),
+            });
 
             #[cfg(target_os = "macos")]
             {
-                let attached = window.ns_window().map_err(|e| e.to_string()).and_then(|window| {
-                    let ns_window = window as usize;
-                    on_main(&app, move || macos::attach(ns_window as *mut _, addr as *mut _))?
-                });
+                let attached = window
+                    .ns_window()
+                    .map_err(|e| e.to_string())
+                    .and_then(|window| {
+                        let ns_window = window as usize;
+                        on_main(&app, move || {
+                            macos::attach(ns_window as *mut _, addr as *mut _)
+                        })?
+                    });
                 if let Err(e) = attached {
                     *SESSION.lock().unwrap() = None;
                     unsafe { (api.terminate_destroy)(h) };
@@ -697,30 +883,61 @@ fn open_blocking(
 
     // Per-play settings (subtitle style, audio filters, preferred tracks) applied before loading.
     // The core is reused: a live provider's headers/cache/offset must never leak into the next file.
-    for (name, value) in [("http-header-fields", ""), ("referrer", ""), ("user-agent", "mpv"), ("speed", "1"),
-        ("start", "none"), ("cache", "auto"), ("cache-on-disk", "no"), ("demuxer-max-bytes", "150MiB"), ("demuxer-max-back-bytes", "50MiB"),
+    for (name, value) in [
+        ("http-header-fields", ""),
+        ("referrer", ""),
+        ("user-agent", "mpv"),
+        ("speed", "1"),
+        ("start", "none"),
+        ("cache", "auto"),
+        ("cache-on-disk", "no"),
+        ("demuxer-max-bytes", "150MiB"),
+        ("demuxer-max-back-bytes", "50MiB"),
         // Track choice starts fresh for each file ("subtitles off" for one file mustn't stick).
-        ("aid", "auto"), ("sid", sid),
+        ("aid", "auto"),
+        ("sid", sid),
         // A subtitle timing fix belongs to that file: the next episode starts in sync.
-        ("sub-delay", "0")] {
-        if native.is_some() && matches!(name, "aid" | "sid") { continue; }
+        ("sub-delay", "0"),
+    ] {
+        if native.is_some() && matches!(name, "aid" | "sid") {
+            continue;
+        }
         let _ = api.set_property(h, name, value);
     }
     // Preferred languages apply to every file, not only the one that created the core.
-    let lang_ok = |l: &str| l.len() <= 32 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '-');
-    for (name, lang) in [("alang", audio_lang.as_deref().unwrap_or("")), ("slang", sub_lang.as_deref().unwrap_or(""))] {
+    let lang_ok = |l: &str| {
+        l.len() <= 32
+            && l.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '-')
+    };
+    for (name, lang) in [
+        ("alang", audio_lang.as_deref().unwrap_or("")),
+        ("slang", sub_lang.as_deref().unwrap_or("")),
+    ] {
         if lang_ok(lang) {
             let _ = api.set_property(h, name, lang);
         }
     }
     if let Some(ref source) = live_source {
-        if !source.referrer.is_empty() { api.set_property(h, "referrer", &source.referrer)?; }
-        if !source.user_agent.is_empty() { api.set_property(h, "user-agent", &source.user_agent)?; }
-        for (k, v) in [("cache", "yes"), ("demuxer-max-bytes", "128MiB"), ("demuxer-max-back-bytes", "64MiB")] { api.set_property(h, k, v)?; }
+        if !source.referrer.is_empty() {
+            api.set_property(h, "referrer", &source.referrer)?;
+        }
+        if !source.user_agent.is_empty() {
+            api.set_property(h, "user-agent", &source.user_agent)?;
+        }
+        for (k, v) in [
+            ("cache", "yes"),
+            ("demuxer-max-bytes", "128MiB"),
+            ("demuxer-max-back-bytes", "64MiB"),
+        ] {
+            api.set_property(h, k, v)?;
+        }
     }
     let pause = connected::initial_pause(native, options);
     for (name, value) in options {
-        if native.is_some() && matches!(name.as_str(), "pause" | "aid" | "sid") { continue; }
+        if native.is_some() && matches!(name.as_str(), "pause" | "aid" | "sid") {
+            continue;
+        }
         if !property_allowed(name, value) {
             eprintln!("[player] ignored option {name}");
             continue;
@@ -729,7 +946,9 @@ fn open_blocking(
             eprintln!("[player] {e}");
         }
     }
-    if live_source.is_none() { api.set_property(h, "start", &format!("{:.3}", start_time.max(0.0)))?; }
+    if live_source.is_none() {
+        api.set_property(h, "start", &format!("{:.3}", start_time.max(0.0)))?;
+    }
     api.set_property(h, "pause", pause)?;
     if native.is_some() {
         return connected::load_file(api, h, &file_path, options);
@@ -762,7 +981,10 @@ pub fn smoke_test(video: &str, seconds: f64) -> Result<String, String> {
         let mut error = None;
         while !stop2.load(Ordering::Acquire) {
             let ev = unsafe { &*(api.wait_event)(h, 0.1) };
-            if ev.event_id == mpv::EVENT_PROPERTY_CHANGE && ev.reply_userdata == 1 && !ev.data.is_null() {
+            if ev.event_id == mpv::EVENT_PROPERTY_CHANGE
+                && ev.reply_userdata == 1
+                && !ev.data.is_null()
+            {
                 if let Some(t) = read_double(unsafe { &*(ev.data as *const mpv::EventProperty) }) {
                     max_time = max_time.max(t);
                 }
@@ -774,11 +996,26 @@ pub fn smoke_test(video: &str, seconds: f64) -> Result<String, String> {
                 }
             }
         }
-        let info = ["video-codec", "hwdec-current", "width", "height", "current-vo", "video-params/gamma", "container-fps", "frame-drop-count", "vo-delayed-frame-count"]
-            .iter()
-            .map(|p| format!("{p}={}", api.get_property(h, p).unwrap_or_else(|| "-".into())))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let info = [
+            "video-codec",
+            "hwdec-current",
+            "width",
+            "height",
+            "current-vo",
+            "video-params/gamma",
+            "container-fps",
+            "frame-drop-count",
+            "vo-delayed-frame-count",
+        ]
+        .iter()
+        .map(|p| {
+            format!(
+                "{p}={}",
+                api.get_property(h, p).unwrap_or_else(|| "-".into())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
         match error {
             Some(e) => Err(format!("playback error: {e}")),
             None => Ok(format!("played to t={max_time:.2}s · {info}")),
@@ -789,13 +1026,19 @@ pub fn smoke_test(video: &str, seconds: f64) -> Result<String, String> {
     stop.store(true, Ordering::Release);
     let report = worker.join().map_err(|_| "worker panicked".to_string())?;
     macos::detach_for(addr);
-    std::thread::spawn(move || unsafe { (mpv::api().unwrap().terminate_destroy)(addr as *mut mpv::Handle) })
-        .join()
-        .ok();
+    std::thread::spawn(move || unsafe {
+        (mpv::api().unwrap().terminate_destroy)(addr as *mut mpv::Handle)
+    })
+    .join()
+    .ok();
 
     let load = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
     let frames = load(&macos::probe::FRAMES);
-    let colors = macos::probe::COLORS.lock().unwrap().as_ref().map_or(0, |c| c.len());
+    let colors = macos::probe::COLORS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(0, |c| c.len());
     Ok(format!(
         "{} · {window_state} · mpv updates={} · draws={} · frames rendered={frames} · distinct images={colors}",
         report?,
@@ -822,7 +1065,8 @@ impl MiniRect {
     }
 
     fn viewport(self) -> Option<(f64, f64)> {
-        self.viewport_width.zip(self.viewport_height)
+        self.viewport_width
+            .zip(self.viewport_height)
             .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
     }
 }
@@ -832,7 +1076,9 @@ impl MiniRect {
 pub async fn player_layout(app: AppHandle, rect: Option<MiniRect>) -> Result<(), String> {
     current_handle()?;
     #[cfg(target_os = "macos")]
-    let viewport = rect.as_ref().and_then(|r| r.viewport_width.zip(r.viewport_height));
+    let viewport = rect
+        .as_ref()
+        .and_then(|r| r.viewport_width.zip(r.viewport_height));
     #[cfg(not(target_os = "linux"))]
     let mini = rect.map(|r| (r.x, r.y, r.w, r.h));
     #[cfg(target_os = "macos")]
@@ -845,7 +1091,11 @@ pub async fn player_layout(app: AppHandle, rect: Option<MiniRect>) -> Result<(),
 }
 
 fn number_in(value: &str, min: f64, max: f64) -> bool {
-    value.len() <= 32 && value.trim().parse::<f64>().is_ok_and(|n| n.is_finite() && n >= min && n <= max)
+    value.len() <= 32
+        && value
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && n >= min && n <= max)
 }
 
 fn yes_no(value: &str) -> bool {
@@ -861,7 +1111,9 @@ const AUDIO_FILTERS: &[&str] = &[
 
 fn audio_filters_allowed(mut value: &str) -> bool {
     while !value.is_empty() {
-        let Some(rest) = AUDIO_FILTERS.iter().find_map(|f| value.strip_prefix(f)) else { return false };
+        let Some(rest) = AUDIO_FILTERS.iter().find_map(|f| value.strip_prefix(f)) else {
+            return false;
+        };
         value = rest.strip_prefix(',').unwrap_or(rest);
     }
     true
@@ -875,21 +1127,36 @@ fn property_allowed(name: &str, value: &str) -> bool {
         "volume" => number_in(value, 0.0, 200.0),
         "speed" => number_in(value, 0.05, 10.0),
         "sub-delay" | "audio-delay" => number_in(value, -600.0, 600.0),
-        "aid" | "sid" => matches!(value, "no" | "auto") || (value.len() <= 4 && value.parse::<u32>().is_ok_and(|n| n > 0)),
-        "audio-device" => !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control),
-        "audio-spdif" => value.split(',').all(|c| c.is_empty() || (c.len() <= 16 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'))),
+        "aid" | "sid" => {
+            matches!(value, "no" | "auto")
+                || (value.len() <= 4 && value.parse::<u32>().is_ok_and(|n| n > 0))
+        }
+        "audio-device" => {
+            !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+        }
+        "audio-spdif" => value.split(',').all(|c| {
+            c.is_empty()
+                || (c.len() <= 16 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'))
+        }),
         "af" => audio_filters_allowed(value),
         _ => crate::stream::sub_style_allowed(name, value),
     }
 }
 
 fn command_allowed(args: &[&str]) -> bool {
-    let seek_mode = |m: &str| matches!(m, "relative" | "absolute" | "absolute+exact" | "relative+exact" | "exact" | "keyframes");
+    let seek_mode = |m: &str| {
+        matches!(
+            m,
+            "relative" | "absolute" | "absolute+exact" | "relative+exact" | "exact" | "keyframes"
+        )
+    };
     match args {
         ["cycle", "pause" | "mute"] => true,
         ["seek", t] => number_in(t, -1e7, 1e7),
         ["seek", t, mode] => number_in(t, -1e7, 1e7) && seek_mode(mode),
-        ["add", "volume" | "speed" | "sub-delay" | "audio-delay", n] => number_in(n, -1000.0, 1000.0),
+        ["add", "volume" | "speed" | "sub-delay" | "audio-delay", n] => {
+            number_in(n, -1000.0, 1000.0)
+        }
         ["sub-reload"] => true,
         ["sub-reload", id] => id.len() <= 4 && id.parse::<u32>().is_ok(),
         _ => false,
@@ -902,20 +1169,20 @@ pub async fn player_command(args: Vec<String>) -> Result<(), String> {
     // The lifecycle lock blocks (and opening waits on the UI thread): kept off the async runtime's
     // few worker threads, so a slow open can't stall the media server or torrents.
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-    if !command_allowed(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
-        return Err("This player command isn't allowed".into());
-    }
-    let api = mpv::api()?;
-    let _lifecycle = LIFECYCLE.lock().unwrap();
-    let h = current_handle()?;
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    api.command(h, &refs)?;
-    if refs.as_slice() == ["cycle", "pause"] {
-        if let Some(pause) = api.get_property(h, "pause") {
-            multiview::mirror(api, "pause", &pause);
+        if !command_allowed(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+            return Err("This player command isn't allowed".into());
         }
-    }
-    Ok(())
+        let api = mpv::api()?;
+        let _lifecycle = LIFECYCLE.lock().unwrap();
+        let h = current_handle()?;
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        api.command(h, &refs)?;
+        if refs.as_slice() == ["cycle", "pause"] {
+            if let Some(pause) = api.get_property(h, "pause") {
+                multiview::mirror(api, "pause", &pause);
+            }
+        }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -927,29 +1194,34 @@ pub async fn player_set(name: String, value: String) -> Result<(), String> {
     // The lifecycle lock blocks (and opening waits on the UI thread): kept off the async runtime's
     // few worker threads, so a slow open can't stall the media server or torrents.
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-    if !property_allowed(&name, &value) {
-        return Err(format!("The player setting “{name}” can't be changed"));
-    }
-    let api = mpv::api()?;
-    let _lifecycle = LIFECYCLE.lock().unwrap();
-    let h = current_handle()?;
-    api.set_property(h, &name, &value)?;
-    multiview::mirror(api, &name, &value);
-    Ok(())
+        if !property_allowed(&name, &value) {
+            return Err(format!("The player setting “{name}” can't be changed"));
+        }
+        let api = mpv::api()?;
+        let _lifecycle = LIFECYCLE.lock().unwrap();
+        let h = current_handle()?;
+        api.set_property(h, &name, &value)?;
+        multiview::mirror(api, &name, &value);
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 fn subtitle_session(session: Option<&Session>, load_id: &str) -> Option<usize> {
-    session.filter(|s| !s.closing && !s.live && !load_id.is_empty() && s.load_id == load_id)
+    session
+        .filter(|s| !s.closing && !s.live && !load_id.is_empty() && s.load_id == load_id)
         .map(|s| s.handle)
 }
 
 /// Synchronization can finish after the player has opened a different file.
 /// Check ownership under the same lock as open and reload only that track.
 #[tauri::command]
-pub async fn player_reload_subtitle(load_id: String, track_id: u32, reset_delay: bool) -> Result<bool, String> {
+pub async fn player_reload_subtitle(
+    load_id: String,
+    track_id: u32,
+    reset_delay: bool,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _lifecycle = LIFECYCLE.lock().unwrap();
         let Some(handle) = subtitle_session(SESSION.lock().unwrap().as_ref(), &load_id) else {
@@ -977,30 +1249,30 @@ pub async fn player_close(app: AppHandle) -> Result<(), String> {
     // The lifecycle lock blocks (and opening waits on the UI thread): kept off the async runtime's
     // few worker threads, so a slow open can't stall the media server or torrents.
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-    let api = mpv::api()?;
-    let _lifecycle = LIFECYCLE.lock().unwrap();
-    let addr = {
-        let mut s = SESSION.lock().unwrap();
-        match s.as_mut() {
-            Some(sess) if !sess.closing => {
-                sess.closing = true;
-                sess.handle
+        let api = mpv::api()?;
+        let _lifecycle = LIFECYCLE.lock().unwrap();
+        let addr = {
+            let mut s = SESSION.lock().unwrap();
+            match s.as_mut() {
+                Some(sess) if !sess.closing => {
+                    sess.closing = true;
+                    sess.handle
+                }
+                _ => return Ok(()),
             }
-            _ => return Ok(()),
+        };
+        multiview::stop(&app, None);
+        // A running decoder can try to paint again after its render context is removed.
+        // End the load first so closing a video does not signal a spurious playback error.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let _ = api.command(addr as *mut mpv::Handle, &["stop"]);
+            detach_on_main(&app, addr)?;
         }
-    };
-    multiview::stop(&app, None);
-    // A running decoder can try to paint again after its render context is removed.
-    // End the load first so closing a video does not signal a spurious playback error.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let _ = api.command(addr as *mut mpv::Handle, &["stop"]);
-        detach_on_main(&app, addr)?;
-    }
-    // Windows: give the UI back immediately; the window itself is destroyed after mpv quits.
-    #[cfg(windows)]
-    on_main(&app, win32::release)?;
-    api.command(addr as *mut mpv::Handle, &["quit"])
+        // Windows: give the UI back immediately; the window itself is destroyed after mpv quits.
+        #[cfg(windows)]
+        on_main(&app, win32::release)?;
+        api.command(addr as *mut mpv::Handle, &["quit"])
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1012,8 +1284,14 @@ mod tests {
 
     #[test]
     fn synced_subtitles_belong_to_one_open_video_load() {
-        let mut session = Session { handle: 3, closing: false, pending_subtitle: None,
-            load_id: "a".into(), expected_path: "film.mp4".into(), live: false };
+        let mut session = Session {
+            handle: 3,
+            closing: false,
+            pending_subtitle: None,
+            load_id: "a".into(),
+            expected_path: "film.mp4".into(),
+            live: false,
+        };
         assert_eq!(subtitle_session(Some(&session), "a"), Some(3));
         assert_eq!(subtitle_session(Some(&session), "b"), None);
         session.closing = true;
@@ -1025,14 +1303,17 @@ mod tests {
     fn series_off_keeps_the_downloaded_track_available_without_selecting_it() {
         let off = [("sid".to_owned(), "no".to_owned())];
         for (remote, options, expected) in [
-            (false, off.as_slice(), "auto"), (false, &[][..], "select"), (true, &off[..], "select"),
+            (false, off.as_slice(), "auto"),
+            (false, &[][..], "select"),
+            (true, &off[..], "select"),
         ] {
             let (path, select) = pending_subtitle("next.en.srt".into(), remote, options);
             let mut calls = Vec::new();
             attach_subtitles(Some((&path, select)), &[], |name, mode| {
                 calls.push(format!("{name} {mode}"));
                 Ok(())
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(calls, [format!("next.en.srt {expected}")]);
         }
     }
@@ -1043,8 +1324,13 @@ mod tests {
         let mut calls = Vec::new();
         attach_subtitles(Some((&tracks[1], true)), &tracks, |path, mode| {
             calls.push(format!("{path} {mode}"));
-            if mode == "auto" { Err("Missing".into()) } else { Ok(()) }
-        }).unwrap();
+            if mode == "auto" {
+                Err("Missing".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
         assert_eq!(calls, ["chosen.ass select", "optional.srt auto"]);
         let failed = |_: &str, _: &str| Err("private path".into());
         let error = attach_subtitles(Some((&tracks[1], true)), &tracks, failed).unwrap_err();

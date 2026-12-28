@@ -58,7 +58,16 @@ fn reporter(app: AppHandle, cast_id: u32) -> Reporter {
     let mine = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     std::sync::Arc::new(move |state, time, duration, message| {
         if GENERATION.load(Ordering::SeqCst) == mine {
-            let _ = app.emit("cast-status", Status { cast_id, state: state.into(), time, duration, message });
+            let _ = app.emit(
+                "cast-status",
+                Status {
+                    cast_id,
+                    state: state.into(),
+                    time,
+                    duration,
+                    message,
+                },
+            );
         }
     })
 }
@@ -102,10 +111,23 @@ fn discover_chromecasts(timeout: Duration) -> Vec<CastDevice> {
     dnssd::browse("_googlecast._tcp", timeout)
         .into_iter()
         .filter_map(|svc| {
-            let host = (svc.host.trim_end_matches('.'), svc.port).to_socket_addrs().ok()?.find(|a| a.is_ipv4())?.ip().to_string();
+            let host = (svc.host.trim_end_matches('.'), svc.port)
+                .to_socket_addrs()
+                .ok()?
+                .find(|a| a.is_ipv4())?
+                .ip()
+                .to_string();
             Some(CastDevice {
-                id: svc.txt.get("id").cloned().unwrap_or_else(|| svc.name.clone()),
-                name: svc.txt.get("fn").cloned().unwrap_or_else(|| svc.name.clone()),
+                id: svc
+                    .txt
+                    .get("id")
+                    .cloned()
+                    .unwrap_or_else(|| svc.name.clone()),
+                name: svc
+                    .txt
+                    .get("fn")
+                    .cloned()
+                    .unwrap_or_else(|| svc.name.clone()),
                 kind: "chromecast".into(),
                 host,
                 port: svc.port,
@@ -129,12 +151,41 @@ mod dnssd {
     use std::time::{Duration, Instant};
 
     type Ref = *mut c_void;
-    type BrowseReply = extern "C" fn(Ref, u32, u32, i32, *const c_char, *const c_char, *const c_char, *mut c_void);
-    type ResolveReply = extern "C" fn(Ref, u32, u32, i32, *const c_char, *const c_char, u16, u16, *const u8, *mut c_void);
+    type BrowseReply =
+        extern "C" fn(Ref, u32, u32, i32, *const c_char, *const c_char, *const c_char, *mut c_void);
+    type ResolveReply = extern "C" fn(
+        Ref,
+        u32,
+        u32,
+        i32,
+        *const c_char,
+        *const c_char,
+        u16,
+        u16,
+        *const u8,
+        *mut c_void,
+    );
 
     extern "C" {
-        fn DNSServiceBrowse(sd: *mut Ref, flags: u32, iface: u32, regtype: *const c_char, domain: *const c_char, cb: BrowseReply, ctx: *mut c_void) -> i32;
-        fn DNSServiceResolve(sd: *mut Ref, flags: u32, iface: u32, name: *const c_char, regtype: *const c_char, domain: *const c_char, cb: ResolveReply, ctx: *mut c_void) -> i32;
+        fn DNSServiceBrowse(
+            sd: *mut Ref,
+            flags: u32,
+            iface: u32,
+            regtype: *const c_char,
+            domain: *const c_char,
+            cb: BrowseReply,
+            ctx: *mut c_void,
+        ) -> i32;
+        fn DNSServiceResolve(
+            sd: *mut Ref,
+            flags: u32,
+            iface: u32,
+            name: *const c_char,
+            regtype: *const c_char,
+            domain: *const c_char,
+            cb: ResolveReply,
+            ctx: *mut c_void,
+        ) -> i32;
         fn DNSServiceRefSockFD(sd: Ref) -> c_int;
         fn DNSServiceProcessResult(sd: Ref) -> i32;
         fn DNSServiceRefDeallocate(sd: Ref);
@@ -154,25 +205,60 @@ mod dnssd {
         iface: u32,
     }
 
-    extern "C" fn on_browse(_: Ref, _flags: u32, iface: u32, err: i32, name: *const c_char, regtype: *const c_char, domain: *const c_char, ctx: *mut c_void) {
+    extern "C" fn on_browse(
+        _: Ref,
+        _flags: u32,
+        iface: u32,
+        err: i32,
+        name: *const c_char,
+        regtype: *const c_char,
+        domain: *const c_char,
+        ctx: *mut c_void,
+    ) {
         if err != 0 || name.is_null() {
             return;
         }
         let list = unsafe { &mut *(ctx as *mut Vec<Found>) };
         let s = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
-        let found = Found { name: s(name), regtype: s(regtype), domain: s(domain), iface };
+        let found = Found {
+            name: s(name),
+            regtype: s(regtype),
+            domain: s(domain),
+            iface,
+        };
         if !list.iter().any(|f| f.name == found.name) {
             list.push(found);
         }
     }
 
-    extern "C" fn on_resolve(_: Ref, _flags: u32, _iface: u32, err: i32, _full: *const c_char, host: *const c_char, port_be: u16, txt_len: u16, txt: *const u8, ctx: *mut c_void) {
+    extern "C" fn on_resolve(
+        _: Ref,
+        _flags: u32,
+        _iface: u32,
+        err: i32,
+        _full: *const c_char,
+        host: *const c_char,
+        port_be: u16,
+        txt_len: u16,
+        txt: *const u8,
+        ctx: *mut c_void,
+    ) {
         let out = unsafe { &mut *(ctx as *mut Option<(String, u16, HashMap<String, String>)>) };
         if err != 0 || host.is_null() {
             return;
         }
-        let bytes = if txt.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(txt, txt_len as usize) } };
-        *out = Some((unsafe { CStr::from_ptr(host) }.to_string_lossy().into_owned(), u16::from_be(port_be), parse_txt(bytes)));
+        let bytes = if txt.is_null() {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(txt, txt_len as usize) }
+        };
+        *out = Some((
+            unsafe { CStr::from_ptr(host) }
+                .to_string_lossy()
+                .into_owned(),
+            u16::from_be(port_be),
+            parse_txt(bytes),
+        ));
     }
 
     /// TXT records are length-prefixed "key=value" strings.
@@ -193,8 +279,14 @@ mod dnssd {
     fn pump(sd: Ref, deadline: Instant, done: &dyn Fn() -> bool) {
         let fd = unsafe { DNSServiceRefSockFD(sd) };
         while !done() {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
-            let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
             let ready = unsafe { libc::poll(&mut pfd, 1, left.as_millis().min(250) as c_int) };
             if ready > 0 && unsafe { DNSServiceProcessResult(sd) } != 0 {
                 break;
@@ -206,7 +298,17 @@ mod dnssd {
         let mut found: Vec<Found> = Vec::new();
         let rt = CString::new(regtype).unwrap();
         let mut sd: Ref = std::ptr::null_mut();
-        let err = unsafe { DNSServiceBrowse(&mut sd, 0, 0, rt.as_ptr(), std::ptr::null(), on_browse, &mut found as *mut _ as *mut c_void) };
+        let err = unsafe {
+            DNSServiceBrowse(
+                &mut sd,
+                0,
+                0,
+                rt.as_ptr(),
+                std::ptr::null(),
+                on_browse,
+                &mut found as *mut _ as *mut c_void,
+            )
+        };
         if err != 0 {
             return Vec::new();
         }
@@ -216,18 +318,41 @@ mod dnssd {
         found
             .into_iter()
             .filter_map(|f| {
-                let (name, rt, dom) = (CString::new(f.name.clone()).ok()?, CString::new(f.regtype).ok()?, CString::new(f.domain).ok()?);
+                let (name, rt, dom) = (
+                    CString::new(f.name.clone()).ok()?,
+                    CString::new(f.regtype).ok()?,
+                    CString::new(f.domain).ok()?,
+                );
                 let mut result: Option<(String, u16, HashMap<String, String>)> = None;
                 let mut sd: Ref = std::ptr::null_mut();
                 let ptr = &mut result as *mut _ as *mut c_void;
-                if unsafe { DNSServiceResolve(&mut sd, 0, f.iface, name.as_ptr(), rt.as_ptr(), dom.as_ptr(), on_resolve, ptr) } != 0 {
+                if unsafe {
+                    DNSServiceResolve(
+                        &mut sd,
+                        0,
+                        f.iface,
+                        name.as_ptr(),
+                        rt.as_ptr(),
+                        dom.as_ptr(),
+                        on_resolve,
+                        ptr,
+                    )
+                } != 0
+                {
                     return None;
                 }
                 let flag = &result as *const Option<(String, u16, HashMap<String, String>)>;
-                pump(sd, Instant::now() + Duration::from_secs(2), &|| unsafe { (*flag).is_some() });
+                pump(sd, Instant::now() + Duration::from_secs(2), &|| unsafe {
+                    (*flag).is_some()
+                });
                 unsafe { DNSServiceRefDeallocate(sd) };
                 let (host, port, txt) = result?;
-                Some(Service { name: f.name, host, port, txt })
+                Some(Service {
+                    name: f.name,
+                    host,
+                    port,
+                    txt,
+                })
             })
             .collect()
     }
@@ -235,21 +360,38 @@ mod dnssd {
 
 #[cfg(not(target_os = "macos"))]
 fn discover_chromecasts(timeout: Duration) -> Vec<CastDevice> {
-    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else { return Vec::new() };
-    let Ok(rx) = daemon.browse("_googlecast._tcp.local.") else { return Vec::new() };
+    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        return Vec::new();
+    };
+    let Ok(rx) = daemon.browse("_googlecast._tcp.local.") else {
+        return Vec::new();
+    };
     let deadline = Instant::now() + timeout;
     let mut out: Vec<CastDevice> = Vec::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(left) {
             Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
-                let Some(addr) = info.get_addresses().iter().find(|a| a.is_ipv4()).or_else(|| info.get_addresses().iter().next()) else { continue };
-                let id = info.get_property_val_str("id").unwrap_or(info.get_fullname()).to_string();
+                let Some(addr) = info
+                    .get_addresses()
+                    .iter()
+                    .find(|a| a.is_ipv4())
+                    .or_else(|| info.get_addresses().iter().next())
+                else {
+                    continue;
+                };
+                let id = info
+                    .get_property_val_str("id")
+                    .unwrap_or(info.get_fullname())
+                    .to_string();
                 if out.iter().any(|d| d.id == id) {
                     continue;
                 }
                 out.push(CastDevice {
                     id,
-                    name: info.get_property_val_str("fn").unwrap_or("Chromecast").to_string(),
+                    name: info
+                        .get_property_val_str("fn")
+                        .unwrap_or("Chromecast")
+                        .to_string(),
                     kind: "chromecast".into(),
                     host: addr.to_string(),
                     port: info.get_port(),
@@ -274,11 +416,19 @@ fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn xml_unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 /// Resolves a (possibly relative) control URL against the device description's location.
@@ -295,17 +445,27 @@ fn absolute(base: &str, path: &str) -> String {
 }
 
 async fn dlna_describe(location: String) -> Option<CastDevice> {
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(4)).build().ok()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()
+        .ok()?;
     let xml = client.get(&location).send().await.ok()?.text().await.ok()?;
     if !xml.contains("MediaRenderer") {
         return None;
     }
-    let base = tag(&xml, "URLBase").map(str::to_owned).unwrap_or_else(|| location.clone());
+    let base = tag(&xml, "URLBase")
+        .map(str::to_owned)
+        .unwrap_or_else(|| location.clone());
     let mut av = None;
     let mut rendering = None;
     for block in xml.split("<service>").skip(1) {
         let block = block.split("</service>").next().unwrap_or_default();
-        let (Some(kind), Some(control)) = (tag(block, "serviceType"), tag(block, "controlURL")) else { continue };
+        let (Some(kind), Some(control)) = (tag(block, "serviceType"), tag(block, "controlURL"))
+        else {
+            continue;
+        };
         if kind.contains(":AVTransport:") {
             av = Some(absolute(&base, &xml_unescape(control)));
         } else if kind.contains(":RenderingControl:") {
@@ -314,10 +474,17 @@ async fn dlna_describe(location: String) -> Option<CastDevice> {
     }
     let av = av?;
     let host = location.split('/').nth(2)?.to_string();
-    let (h, p) = host.rsplit_once(':').map(|(h, p)| (h.to_string(), p.parse().unwrap_or(80))).unwrap_or((host.clone(), 80));
+    let (h, p) = host
+        .rsplit_once(':')
+        .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(80)))
+        .unwrap_or((host.clone(), 80));
     Some(CastDevice {
-        id: tag(&xml, "UDN").map(str::to_owned).unwrap_or_else(|| location.clone()),
-        name: tag(&xml, "friendlyName").map(xml_unescape).unwrap_or_else(|| "TV".into()),
+        id: tag(&xml, "UDN")
+            .map(str::to_owned)
+            .unwrap_or_else(|| location.clone()),
+        name: tag(&xml, "friendlyName")
+            .map(xml_unescape)
+            .unwrap_or_else(|| "TV".into()),
         kind: "dlna".into(),
         host: h,
         port: p,
@@ -328,7 +495,9 @@ async fn dlna_describe(location: String) -> Option<CastDevice> {
 }
 
 fn ssdp_locations(timeout: Duration) -> Vec<String> {
-    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return Vec::new() };
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+        return Vec::new();
+    };
     let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
     let search = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n";
     let deadline = Instant::now() + timeout;
@@ -342,8 +511,15 @@ fn ssdp_locations(timeout: Duration) -> Vec<String> {
         }
         if let Ok((n, peer)) = socket.recv_from(&mut buf) {
             let text = String::from_utf8_lossy(&buf[..n]);
-            if let Some(loc) = text.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.trim().to_string())) {
-                if out.len() < 128 && handoff::local_endpoint(&loc, peer.ip()) && !out.contains(&loc) {
+            if let Some(loc) = text.lines().find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("location"))
+                    .map(|(_, v)| v.trim().to_string())
+            }) {
+                if out.len() < 128
+                    && handoff::local_endpoint(&loc, peer.ip())
+                    && !out.contains(&loc)
+                {
                     out.push(loc);
                 }
             }
@@ -366,7 +542,10 @@ pub async fn cast_discover() -> Vec<CastDevice> {
     let described = futures_join(locations.into_iter().map(dlna_describe).collect()).await;
     for d in described.into_iter().flatten() {
         // Chromecast-capable TVs often announce both; keep one entry per name.
-        if !devices.iter().any(|x| x.id == d.id || (x.name == d.name && x.host == d.host)) {
+        if !devices
+            .iter()
+            .any(|x| x.id == d.id || (x.name == d.name && x.host == d.host))
+        {
             devices.push(d);
         }
     }
@@ -375,7 +554,9 @@ pub async fn cast_discover() -> Vec<CastDevice> {
     devices
 }
 
-async fn futures_join<T: Send + 'static>(futs: Vec<impl std::future::Future<Output = T> + Send + 'static>) -> Vec<T> {
+async fn futures_join<T: Send + 'static>(
+    futs: Vec<impl std::future::Future<Output = T> + Send + 'static>,
+) -> Vec<T> {
     let handles: Vec<_> = futs.into_iter().map(tauri::async_runtime::spawn).collect();
     let mut out = Vec::new();
     for h in handles {
@@ -429,7 +610,8 @@ pub fn encode_message(source: &str, destination: &str, namespace: &str, payload:
 
 /// Decodes a CastMessage into (source, namespace, payload).
 pub fn decode_message(buf: &[u8]) -> Option<(String, String, String)> {
-    let (mut i, mut source, mut namespace, mut payload) = (0, String::new(), String::new(), String::new());
+    let (mut i, mut source, mut namespace, mut payload) =
+        (0, String::new(), String::new(), String::new());
     let read_varint = |i: &mut usize| -> Option<u64> {
         let (mut v, mut shift) = (0u64, 0);
         loop {
@@ -474,8 +656,13 @@ struct CastConn {
 
 impl CastConn {
     fn open(host: &str, port: u16) -> Result<Self, String> {
-        let addr = (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("No address")?;
-        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("Couldn’t reach the Chromecast: {e}"))?;
+        let addr = (host, port)
+            .to_socket_addrs()
+            .map_err(|e| e.to_string())?
+            .next()
+            .ok_or("No address")?;
+        let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| format!("Couldn’t reach the Chromecast: {e}"))?;
         tcp.set_read_timeout(Some(Duration::from_millis(200))).ok();
         // Chromecasts use self-signed certificates.
         let connector = native_tls::TlsConnector::builder()
@@ -483,12 +670,24 @@ impl CastConn {
             .danger_accept_invalid_hostnames(true)
             .build()
             .map_err(|e| e.to_string())?;
-        let tls = connector.connect(host, tcp).map_err(|e| format!("Chromecast connection failed: {e}"))?;
-        Ok(CastConn { tls, pending: Vec::new() })
+        let tls = connector
+            .connect(host, tcp)
+            .map_err(|e| format!("Chromecast connection failed: {e}"))?;
+        Ok(CastConn {
+            tls,
+            pending: Vec::new(),
+        })
     }
 
     fn send(&mut self, destination: &str, namespace: &str, payload: Value) -> Result<(), String> {
-        self.tls.write_all(&encode_message("sender-0", destination, namespace, &payload.to_string())).map_err(|e| e.to_string())
+        self.tls
+            .write_all(&encode_message(
+                "sender-0",
+                destination,
+                namespace,
+                &payload.to_string(),
+            ))
+            .map_err(|e| e.to_string())
     }
 
     /// Next complete message, or None if nothing arrived within the read timeout.
@@ -498,15 +697,27 @@ impl CastConn {
                 let len = u32::from_be_bytes(self.pending[..4].try_into().unwrap()) as usize;
                 if self.pending.len() >= 4 + len {
                     let frame: Vec<u8> = self.pending.drain(..4 + len).skip(4).collect();
-                    let (source, ns, payload) = decode_message(&frame).ok_or("Bad message from the Chromecast")?;
-                    return Ok(Some((source, ns, serde_json::from_str(&payload).unwrap_or(Value::Null))));
+                    let (source, ns, payload) =
+                        decode_message(&frame).ok_or("Bad message from the Chromecast")?;
+                    return Ok(Some((
+                        source,
+                        ns,
+                        serde_json::from_str(&payload).unwrap_or(Value::Null),
+                    )));
                 }
             }
             let mut buf = [0u8; 8192];
             match self.tls.read(&mut buf) {
                 Ok(0) => return Err("The Chromecast closed the connection".into()),
                 Ok(n) => self.pending.extend_from_slice(&buf[..n]),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None)
+                }
                 Err(e) => return Err(e.to_string()),
             }
         }
@@ -514,10 +725,16 @@ impl CastConn {
 }
 
 fn cancelled_before_play(rx: &mpsc::Receiver<Command>) -> bool {
-    rx.try_iter().any(|cmd| matches!(cmd, Command::Stop | Command::Replaced))
+    rx.try_iter()
+        .any(|cmd| matches!(cmd, Command::Stop | Command::Replaced))
 }
 
-fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: mpsc::Receiver<Command>) {
+fn chromecast_session(
+    app: Reporter,
+    device: CastDevice,
+    media: CastMedia,
+    rx: mpsc::Receiver<Command>,
+) {
     let fail = |app: &Reporter, m: String| emit(app, "error", 0.0, 0.0, Some(m));
     let mut conn = match CastConn::open(&device.host, device.port) {
         Ok(c) => c,
@@ -532,7 +749,11 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
         request
     };
     let _ = conn.send("receiver-0", NS_CONNECTION, json!({ "type": "CONNECT" }));
-    let _ = conn.send("receiver-0", NS_RECEIVER, json!({ "type": "LAUNCH", "appId": APP_ID, "requestId": next_id() }));
+    let _ = conn.send(
+        "receiver-0",
+        NS_RECEIVER,
+        json!({ "type": "LAUNCH", "appId": APP_ID, "requestId": next_id() }),
+    );
 
     // Wait for the receiver app to start and give us its transport id.
     let started = Instant::now();
@@ -549,8 +770,13 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                     let _ = conn.send("receiver-0", NS_HEARTBEAT, json!({ "type": "PONG" }));
                 }
                 if msg["type"] == "RECEIVER_STATUS" {
-                    if let Some(a) = msg["status"]["applications"].as_array().and_then(|apps| apps.iter().find(|a| a["appId"] == APP_ID)) {
-                        if let (Some(t), Some(s)) = (a["transportId"].as_str(), a["sessionId"].as_str()) {
+                    if let Some(a) = msg["status"]["applications"]
+                        .as_array()
+                        .and_then(|apps| apps.iter().find(|a| a["appId"] == APP_ID))
+                    {
+                        if let (Some(t), Some(s)) =
+                            (a["transportId"].as_str(), a["sessionId"].as_str())
+                        {
                             break (t.to_string(), s.to_string());
                         }
                     }
@@ -597,7 +823,10 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
     loop {
         let status_deadline = if media_session.is_some() { 15 } else { 30 };
         if last_status.elapsed() > Duration::from_secs(status_deadline) {
-            return fail(&app, "The Chromecast stopped reporting playback status".into());
+            return fail(
+                &app,
+                "The Chromecast stopped reporting playback status".into(),
+            );
         }
         // Commands from the app.
         match rx.try_recv() {
@@ -628,7 +857,11 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
             last_ping = Instant::now();
         }
         if last_poll.elapsed() > Duration::from_secs(1) {
-            let _ = conn.send(&transport, NS_MEDIA, json!({ "type": "GET_STATUS", "requestId": next_id() }));
+            let _ = conn.send(
+                &transport,
+                NS_MEDIA,
+                json!({ "type": "GET_STATUS", "requestId": next_id() }),
+            );
             last_poll = Instant::now();
         }
         match conn.recv() {
@@ -638,18 +871,34 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                 }
                 match msg["type"].as_str() {
                     Some("MEDIA_STATUS") => {
-                        if let Some(st) = msg["status"].as_array().and_then(|entries| entries.iter()
-                            .find(|st| st["mediaSessionId"].as_i64().is_some_and(|id| media_session.is_none_or(|current| current == id))))
-                        {
-                            if let Some(content) = st["media"]["contentId"].as_str().filter(|value| !value.is_empty()) {
+                        if let Some(st) = msg["status"].as_array().and_then(|entries| {
+                            entries.iter().find(|st| {
+                                st["mediaSessionId"].as_i64().is_some_and(|id| {
+                                    media_session.is_none_or(|current| current == id)
+                                })
+                            })
+                        }) {
+                            if let Some(content) = st["media"]["contentId"]
+                                .as_str()
+                                .filter(|value| !value.is_empty())
+                            {
                                 if content != media.url {
-                                    emit(&app, "idle", last_time, media.duration, Some("Another video started on the TV".into()));
+                                    emit(
+                                        &app,
+                                        "idle",
+                                        last_time,
+                                        media.duration,
+                                        Some("Another video started on the TV".into()),
+                                    );
                                     return;
                                 }
                             }
                             media_session = st["mediaSessionId"].as_i64();
                             last_time = st["currentTime"].as_f64().unwrap_or(last_time);
-                            let duration = st["media"]["duration"].as_f64().filter(|d| *d > 0.0).unwrap_or(media.duration);
+                            let duration = st["media"]["duration"]
+                                .as_f64()
+                                .filter(|d| *d > 0.0)
+                                .unwrap_or(media.duration);
                             let state = match st["playerState"].as_str() {
                                 Some("PLAYING") => "playing",
                                 Some("PAUSED") => "paused",
@@ -660,16 +909,25 @@ fn chromecast_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                                 _ => continue,
                             };
                             last_status = Instant::now();
-                            let message = (state == "error").then(|| "The Chromecast couldn’t play this video".to_string());
+                            let message = (state == "error")
+                                .then(|| "The Chromecast couldn’t play this video".to_string());
                             emit(&app, state, last_time, duration, message);
                             if matches!(state, "ended" | "error" | "idle") {
                                 return;
                             }
                         }
                     }
-                    Some("LOAD_FAILED") | Some("LOAD_CANCELLED") => return fail(&app, "The Chromecast couldn’t load this video".into()),
+                    Some("LOAD_FAILED") | Some("LOAD_CANCELLED") => {
+                        return fail(&app, "The Chromecast couldn’t load this video".into())
+                    }
                     Some("CLOSE") => {
-                        emit(&app, "idle", last_time, media.duration, Some("Casting ended on the TV".into()));
+                        emit(
+                            &app,
+                            "idle",
+                            last_time,
+                            media.duration,
+                            Some("Casting ended on the TV".into()),
+                        );
                         return;
                     }
                     _ => {}
@@ -689,11 +947,19 @@ async fn soap(url: &str, service: &str, action: &str, args: &str) -> Result<Stri
     let body = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="urn:schemas-upnp-org:service:{service}:1">{args}</u:{action}></s:Body></s:Envelope>"#
     );
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
     let res = client
         .post(url)
         .header("Content-Type", r#"text/xml; charset="utf-8""#)
-        .header("SOAPAction", format!(r#""urn:schemas-upnp-org:service:{service}:1#{action}""#))
+        .header(
+            "SOAPAction",
+            format!(r#""urn:schemas-upnp-org:service:{service}:1#{action}""#),
+        )
         .body(body)
         .send()
         .await
@@ -701,7 +967,9 @@ async fn soap(url: &str, service: &str, action: &str, args: &str) -> Result<Stri
     let status = res.status();
     let text = res.text().await.unwrap_or_default();
     if !status.is_success() {
-        let reason = tag(&text, "errorDescription").map(str::to_owned).unwrap_or_else(|| status.to_string());
+        let reason = tag(&text, "errorDescription")
+            .map(str::to_owned)
+            .unwrap_or_else(|| status.to_string());
         return Err(format!("The TV refused {action}: {reason}"));
     }
     Ok(text)
@@ -722,13 +990,27 @@ fn parse_hms(s: &str) -> f64 {
 }
 
 fn owns_dlna_track(position: Option<&str>, expected: &str) -> bool {
-    position.and_then(|body| tag(body, "TrackURI"))
+    position
+        .and_then(|body| tag(body, "TrackURI"))
         .filter(|url| !url.is_empty() && !url.eq_ignore_ascii_case("NOT_IMPLEMENTED"))
         .is_none_or(|url| url == expected || url == xml_escape(expected))
 }
 
-async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: mpsc::Receiver<Command>) {
-    let Some(av) = device.av_transport.clone() else { return emit(&app, "error", 0.0, 0.0, Some("This TV can’t be controlled".into())) };
+async fn dlna_session(
+    app: Reporter,
+    device: CastDevice,
+    media: CastMedia,
+    rx: mpsc::Receiver<Command>,
+) {
+    let Some(av) = device.av_transport.clone() else {
+        return emit(
+            &app,
+            "error",
+            0.0,
+            0.0,
+            Some("This TV can’t be controlled".into()),
+        );
+    };
     let didl = format!(
         r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>{}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:{}:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000">{}</res></item></DIDL-Lite>"#,
         xml_escape(&media.title),
@@ -749,7 +1031,14 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
     if cancelled_before_play(&rx) {
         return;
     }
-    if let Err(e) = soap(&av, "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>").await {
+    if let Err(e) = soap(
+        &av,
+        "AVTransport",
+        "Play",
+        "<InstanceID>0</InstanceID><Speed>1</Speed>",
+    )
+    .await
+    {
         return emit(&app, "error", 0.0, 0.0, Some(e));
     }
     emit(&app, "buffering", media.start, media.duration, None);
@@ -761,9 +1050,22 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
     let mut unanswered = 0u32;
     let mut duration = media.duration;
     loop {
-        let position = soap(&av, "AVTransport", "GetPositionInfo", "<InstanceID>0</InstanceID>").await.ok();
+        let position = soap(
+            &av,
+            "AVTransport",
+            "GetPositionInfo",
+            "<InstanceID>0</InstanceID>",
+        )
+        .await
+        .ok();
         if !owns_dlna_track(position.as_deref(), &media.url) {
-            return emit(&app, "idle", last_time, duration, Some("Another video started on the TV".into()));
+            return emit(
+                &app,
+                "idle",
+                last_time,
+                duration,
+                Some("Another video started on the TV".into()),
+            );
         }
         // Commands.
         loop {
@@ -788,38 +1090,78 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
                 Command::Replaced => return,
             };
             if let Err(e) = res {
-                emit(&app, if played { "paused" } else { "buffering" }, last_time, duration, Some(e));
+                emit(
+                    &app,
+                    if played { "paused" } else { "buffering" },
+                    last_time,
+                    duration,
+                    Some(e),
+                );
             }
         }
         // Status.
-        let transport = soap(&av, "AVTransport", "GetTransportInfo", "<InstanceID>0</InstanceID>").await.ok();
-        let state = transport.as_deref().and_then(|x| tag(x, "CurrentTransportState")).unwrap_or("").to_string();
+        let transport = soap(
+            &av,
+            "AVTransport",
+            "GetTransportInfo",
+            "<InstanceID>0</InstanceID>",
+        )
+        .await
+        .ok();
+        let state = transport
+            .as_deref()
+            .and_then(|x| tag(x, "CurrentTransportState"))
+            .unwrap_or("")
+            .to_string();
         // The TV turned off or left the network mid-film: it stops answering, which used to keep
         // the cast "playing" (and this loop running) until Stop was pressed.
         if transport.is_none() && position.is_none() {
             unanswered += 1;
             if played && unanswered >= 5 {
-                return emit(&app, "idle", last_time, duration, Some("Lost connection to the TV".into()));
+                return emit(
+                    &app,
+                    "idle",
+                    last_time,
+                    duration,
+                    Some("Lost connection to the TV".into()),
+                );
             }
         } else {
             unanswered = 0;
         }
-        let current_time = position.as_deref().and_then(|p| tag(p, "RelTime")).map(parse_hms);
-        if !sought && current_time.is_some_and(|time| time >= media.start - 2.0) { sought = true; }
+        let current_time = position
+            .as_deref()
+            .and_then(|p| tag(p, "RelTime"))
+            .map(parse_hms);
+        if !sought && current_time.is_some_and(|time| time >= media.start - 2.0) {
+            sought = true;
+        }
         // Some receivers zero both clocks when they release the file.
         let stopped = matches!(state.as_str(), "STOPPED" | "NO_MEDIA_PRESENT");
         if sought {
-            last_time = current_time.filter(|t| t.is_finite() && (!stopped || *t > 0.0)).unwrap_or(last_time);
+            last_time = current_time
+                .filter(|t| t.is_finite() && (!stopped || *t > 0.0))
+                .unwrap_or(last_time);
         }
-        duration = position.as_deref().and_then(|p| tag(p, "TrackDuration")).map(parse_hms)
-            .filter(|d| d.is_finite() && *d > 0.0).unwrap_or(duration);
+        duration = position
+            .as_deref()
+            .and_then(|p| tag(p, "TrackDuration"))
+            .map(parse_hms)
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(duration);
         match state.as_str() {
             "PLAYING" => {
                 played = true;
                 if !sought {
                     if seek_sent.is_none_or(|sent| sent.elapsed() >= Duration::from_secs(3)) {
                         if seeks >= 2 {
-                            return emit(&app, "error", media.start, duration, Some("The TV couldn’t resume at the saved position".into()));
+                            return emit(
+                                &app,
+                                "error",
+                                media.start,
+                                duration,
+                                Some("The TV couldn’t resume at the saved position".into()),
+                            );
                         }
                         seeks += 1;
                         seek_sent = Some(Instant::now());
@@ -834,12 +1176,24 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
             "TRANSITIONING" => emit(&app, "buffering", last_time, duration, None),
             "STOPPED" | "NO_MEDIA_PRESENT" if played => {
                 let ended = duration > 0.0 && last_time >= duration - (duration * 0.1).min(30.0);
-                emit(&app, if ended { "ended" } else { "idle" }, last_time, duration, (!ended).then(|| "Playback stopped on the TV".to_string()));
+                emit(
+                    &app,
+                    if ended { "ended" } else { "idle" },
+                    last_time,
+                    duration,
+                    (!ended).then(|| "Playback stopped on the TV".to_string()),
+                );
                 return;
             }
             _ => {
                 if !played && started.elapsed() > Duration::from_secs(15) {
-                    return emit(&app, "error", 0.0, duration, Some("The TV didn’t start playing this file".into()));
+                    return emit(
+                        &app,
+                        "error",
+                        0.0,
+                        duration,
+                        Some("The TV didn’t start playing this file".into()),
+                    );
                 }
             }
         }
@@ -853,7 +1207,12 @@ async fn dlna_session(app: Reporter, device: CastDevice, media: CastMedia, rx: m
 
 /// Starts casting `media` to `device` (replacing any current cast).
 #[tauri::command]
-pub fn cast_start(app: AppHandle, cast_id: u32, device: CastDevice, media: CastMedia) -> Result<(), String> {
+pub fn cast_start(
+    app: AppHandle,
+    cast_id: u32,
+    device: CastDevice,
+    media: CastMedia,
+) -> Result<(), String> {
     let rx = replace(cast_id, None);
     launch(reporter(app, cast_id), device, media, rx);
     Ok(())
@@ -861,7 +1220,11 @@ pub fn cast_start(app: AppHandle, cast_id: u32, device: CastDevice, media: CastM
 
 fn replace(id: u32, relay: Option<tokio::sync::watch::Sender<()>>) -> mpsc::Receiver<Command> {
     let (tx, rx) = mpsc::channel();
-    if let Some(old) = SESSION.lock().unwrap().replace(Session { id, commands: tx, relay }) {
+    if let Some(old) = SESSION.lock().unwrap().replace(Session {
+        id,
+        commands: tx,
+        relay,
+    }) {
         let _ = old.commands.send(Command::Replaced);
     }
     rx
@@ -890,11 +1253,22 @@ pub async fn cast_server_video(
     if window.label() != "main" || !crate::player::active() {
         return Err("Open the desktop player first.".into());
     }
-    handoff::start(window.app_handle().clone(), cast_id, &request, &device_id, media).await
+    handoff::start(
+        window.app_handle().clone(),
+        cast_id,
+        &request,
+        &device_id,
+        media,
+    )
+    .await
 }
 
 #[tauri::command]
-pub fn cast_control(action: String, value: Option<f64>, cast_id: Option<u32>) -> Result<(), String> {
+pub fn cast_control(
+    action: String,
+    value: Option<f64>,
+    cast_id: Option<u32>,
+) -> Result<(), String> {
     let cmd = match action.as_str() {
         "play" => Command::Play,
         "pause" => Command::Pause,
@@ -904,11 +1278,17 @@ pub fn cast_control(action: String, value: Option<f64>, cast_id: Option<u32>) ->
         other => return Err(format!("Unknown action {other}")),
     };
     let mut session = SESSION.lock().unwrap();
-    let current = session.as_ref().filter(|s| match cast_id {
-        Some(id) => id == s.id,
-        None => s.relay.is_none(),
-    }).ok_or("Not casting")?;
-    let result = current.commands.send(cmd).map_err(|_| "Casting has ended".to_string());
+    let current = session
+        .as_ref()
+        .filter(|s| match cast_id {
+            Some(id) => id == s.id,
+            None => s.relay.is_none(),
+        })
+        .ok_or("Not casting")?;
+    let result = current
+        .commands
+        .send(cmd)
+        .map_err(|_| "Casting has ended".to_string());
     if action == "stop" {
         session.take();
     }
@@ -926,7 +1306,10 @@ mod tests {
         let len = u32::from_be_bytes(framed[..4].try_into().unwrap()) as usize;
         assert_eq!(len, framed.len() - 4);
         let (source, ns, body) = decode_message(&framed[4..]).unwrap();
-        assert_eq!((source.as_str(), ns.as_str(), body.as_str()), ("sender-0", NS_MEDIA, payload.as_str()));
+        assert_eq!(
+            (source.as_str(), ns.as_str(), body.as_str()),
+            ("sender-0", NS_MEDIA, payload.as_str())
+        );
         // Long payloads need multi-byte varints.
         let big = "x".repeat(1000);
         let framed = encode_message("a", "b", "c", &big);
@@ -951,7 +1334,12 @@ mod tests {
                 let body = if req.starts_with("GET /desc.xml") {
                     "<?xml version=\"1.0\"?><root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>Fake TV</friendlyName><modelName>Test</modelName><UDN>uuid:fake</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/avt</controlURL></service></serviceList></device></root>".to_string()
                 } else {
-                    let action = req.split("#").nth(1).and_then(|a| a.split('"').next()).unwrap_or("").to_string();
+                    let action = req
+                        .split("#")
+                        .nth(1)
+                        .and_then(|a| a.split('"').next())
+                        .unwrap_or("")
+                        .to_string();
                     log.lock().unwrap().push(action.clone());
                     if action == "Play" {
                         playing_since.get_or_insert(Instant::now());
@@ -959,8 +1347,14 @@ mod tests {
                     if action == "Seek" {
                         seeked = true;
                     }
-                    let state = if playing_since.is_some() { "PLAYING" } else { "STOPPED" };
-                    let rel = playing_since.map(|t| t.elapsed().as_secs() + if seeked { 600 } else { 0 }).unwrap_or(0);
+                    let state = if playing_since.is_some() {
+                        "PLAYING"
+                    } else {
+                        "STOPPED"
+                    };
+                    let rel = playing_since
+                        .map(|t| t.elapsed().as_secs() + if seeked { 600 } else { 0 })
+                        .unwrap_or(0);
                     let _ = started;
                     format!("<s:Envelope><s:Body><u:{action}Response><CurrentTransportState>{state}</CurrentTransportState><RelTime>0:{:02}:{:02}</RelTime><TrackDuration>0:20:00</TrackDuration></u:{action}Response></s:Body></s:Envelope>", rel / 60, rel % 60)
                 };
@@ -974,26 +1368,58 @@ mod tests {
     fn controls_a_dlna_tv() {
         let (location, actions) = fake_tv();
         let device = tauri::async_runtime::block_on(dlna_describe(location)).expect("description");
-        assert_eq!((device.name.as_str(), device.kind.as_str()), ("Fake TV", "dlna"));
+        assert_eq!(
+            (device.name.as_str(), device.kind.as_str()),
+            ("Fake TV", "dlna")
+        );
         assert!(device.av_transport.as_deref().unwrap().ends_with("/avt"));
 
         let events = std::sync::Arc::new(Mutex::new(Vec::<(String, f64, f64)>::new()));
         let rec = events.clone();
-        let report: Reporter = std::sync::Arc::new(move |state, time, duration, _m| rec.lock().unwrap().push((state.to_string(), time, duration)));
+        let report: Reporter = std::sync::Arc::new(move |state, time, duration, _m| {
+            rec.lock()
+                .unwrap()
+                .push((state.to_string(), time, duration))
+        });
         let (tx, rx) = mpsc::channel();
-        let media = CastMedia { url: "http://10.0.0.2:8000/stream/abc/file".into(), content_type: "video/x-matroska".into(), title: "Dune & Co".into(), subtitle: None, image: None, start: 600.0, duration: 0.0 };
-        let handle = std::thread::spawn(move || tauri::async_runtime::block_on(dlna_session(report, device, media, rx)));
+        let media = CastMedia {
+            url: "http://10.0.0.2:8000/stream/abc/file".into(),
+            content_type: "video/x-matroska".into(),
+            title: "Dune & Co".into(),
+            subtitle: None,
+            image: None,
+            start: 600.0,
+            duration: 0.0,
+        };
+        let handle = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(dlna_session(report, device, media, rx))
+        });
         std::thread::sleep(Duration::from_millis(2500));
         tx.send(Command::Pause).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         tx.send(Command::Stop).unwrap();
         handle.join().unwrap();
         let log = actions.lock().unwrap().clone();
-        for expected in ["SetAVTransportURI", "Play", "GetTransportInfo", "GetPositionInfo", "Seek", "Pause", "Stop"] {
-            assert!(log.iter().any(|a| a == expected), "missing {expected} in {log:?}");
+        for expected in [
+            "SetAVTransportURI",
+            "Play",
+            "GetTransportInfo",
+            "GetPositionInfo",
+            "Seek",
+            "Pause",
+            "Stop",
+        ] {
+            assert!(
+                log.iter().any(|a| a == expected),
+                "missing {expected} in {log:?}"
+            );
         }
         let ev = events.lock().unwrap().clone();
-        assert!(ev.iter().any(|(s, t, d)| s == "playing" && *t >= 600.0 && *d == 1200.0), "{ev:?}");
+        assert!(
+            ev.iter()
+                .any(|(s, t, d)| s == "playing" && *t >= 600.0 && *d == 1200.0),
+            "{ev:?}"
+        );
         assert_eq!(ev.last().unwrap().0, "idle");
     }
 
@@ -1004,11 +1430,22 @@ mod tests {
         let dir = std::env::temp_dir().join("truongflix-fake-cc");
         std::fs::create_dir_all(&dir).unwrap();
         let ok = std::process::Command::new("openssl")
-            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=fake"])
-            .arg("-keyout").arg(dir.join("key.pem")).arg("-out").arg(dir.join("cert.pem"))
-            .output().map(|o| o.status.success()).unwrap_or(false);
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=fake",
+            ])
+            .arg("-keyout")
+            .arg(dir.join("key.pem"))
+            .arg("-out")
+            .arg(dir.join("cert.pem"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
         assert!(ok, "openssl failed");
-        let identity = native_tls::Identity::from_pkcs8(&std::fs::read(dir.join("cert.pem")).unwrap(), &std::fs::read(dir.join("key.pem")).unwrap()).unwrap();
+        let identity = native_tls::Identity::from_pkcs8(
+            &std::fs::read(dir.join("cert.pem")).unwrap(),
+            &std::fs::read(dir.join("key.pem")).unwrap(),
+        )
+        .unwrap();
         let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1022,21 +1459,35 @@ mod tests {
             let mut state = "BUFFERING";
             loop {
                 let mut buf = [0u8; 4096];
-                let n = match tls.read(&mut buf) { Ok(0) | Err(_) => return, Ok(n) => n };
+                let n = match tls.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
                 pending.extend_from_slice(&buf[..n]);
                 while pending.len() >= 4 {
                     let len = u32::from_be_bytes(pending[..4].try_into().unwrap()) as usize;
-                    if pending.len() < 4 + len { break; }
+                    if pending.len() < 4 + len {
+                        break;
+                    }
                     let frame: Vec<u8> = pending.drain(..4 + len).skip(4).collect();
                     let (_, ns, payload) = decode_message(&frame).unwrap();
                     let msg: Value = serde_json::from_str(&payload).unwrap();
                     let kind = msg["type"].as_str().unwrap_or("").to_string();
                     log.lock().unwrap().push(kind.clone());
-                    let reply = |tls: &mut native_tls::TlsStream<std::net::TcpStream>, src: &str, ns: &str, v: Value| {
-                        tls.write_all(&encode_message(src, "sender-0", ns, &v.to_string())).unwrap();
+                    let reply = |tls: &mut native_tls::TlsStream<std::net::TcpStream>,
+                                 src: &str,
+                                 ns: &str,
+                                 v: Value| {
+                        tls.write_all(&encode_message(src, "sender-0", ns, &v.to_string()))
+                            .unwrap();
                     };
                     match kind.as_str() {
-                        "LAUNCH" => reply(&mut tls, "receiver-0", NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": APP_ID, "transportId": "web-5", "sessionId": "s-1" }] } })),
+                        "LAUNCH" => reply(
+                            &mut tls,
+                            "receiver-0",
+                            NS_RECEIVER,
+                            json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": APP_ID, "transportId": "web-5", "sessionId": "s-1" }] } }),
+                        ),
                         "LOAD" => {
                             time = msg["currentTime"].as_f64().unwrap_or(0.0);
                             state = "PLAYING";
@@ -1044,8 +1495,15 @@ mod tests {
                         "PAUSE" => state = "PAUSED",
                         "SEEK" => time = msg["currentTime"].as_f64().unwrap_or(time),
                         "GET_STATUS" => {
-                            if state == "PLAYING" { time += 1.0; }
-                            reply(&mut tls, "web-5", NS_MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": state, "currentTime": time, "media": { "duration": 1200.0 } }] }));
+                            if state == "PLAYING" {
+                                time += 1.0;
+                            }
+                            reply(
+                                &mut tls,
+                                "web-5",
+                                NS_MEDIA,
+                                json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": state, "currentTime": time, "media": { "duration": 1200.0 } }] }),
+                            );
                         }
                         "PING" => reply(&mut tls, "receiver-0", &ns, json!({ "type": "PONG" })),
                         _ => {}
@@ -1055,9 +1513,28 @@ mod tests {
         });
         let events = std::sync::Arc::new(Mutex::new(Vec::<(String, f64)>::new()));
         let rec = events.clone();
-        let report: Reporter = std::sync::Arc::new(move |state, time, _d, _m| rec.lock().unwrap().push((state.to_string(), time)));
-        let device = CastDevice { id: "cc".into(), name: "Fake CC".into(), kind: "chromecast".into(), host: "127.0.0.1".into(), port, model: None, av_transport: None, rendering: None };
-        let media = CastMedia { url: "http://10.0.0.2:8000/stream/abc/j/index.m3u8".into(), content_type: "application/x-mpegurl".into(), title: "Test".into(), subtitle: None, image: None, start: 300.0, duration: 1200.0 };
+        let report: Reporter = std::sync::Arc::new(move |state, time, _d, _m| {
+            rec.lock().unwrap().push((state.to_string(), time))
+        });
+        let device = CastDevice {
+            id: "cc".into(),
+            name: "Fake CC".into(),
+            kind: "chromecast".into(),
+            host: "127.0.0.1".into(),
+            port,
+            model: None,
+            av_transport: None,
+            rendering: None,
+        };
+        let media = CastMedia {
+            url: "http://10.0.0.2:8000/stream/abc/j/index.m3u8".into(),
+            content_type: "application/x-mpegurl".into(),
+            title: "Test".into(),
+            subtitle: None,
+            image: None,
+            start: 300.0,
+            duration: 1200.0,
+        };
         let (tx, rx) = mpsc::channel();
         let handle = std::thread::spawn(move || chromecast_session(report, device, media, rx));
         std::thread::sleep(Duration::from_millis(2500));
@@ -1068,12 +1545,29 @@ mod tests {
         tx.send(Command::Stop).unwrap();
         handle.join().unwrap();
         let log = seen.lock().unwrap().clone();
-        for expected in ["CONNECT", "LAUNCH", "LOAD", "GET_STATUS", "SEEK", "PAUSE", "STOP"] {
-            assert!(log.iter().any(|a| a == expected), "missing {expected} in {log:?}");
+        for expected in [
+            "CONNECT",
+            "LAUNCH",
+            "LOAD",
+            "GET_STATUS",
+            "SEEK",
+            "PAUSE",
+            "STOP",
+        ] {
+            assert!(
+                log.iter().any(|a| a == expected),
+                "missing {expected} in {log:?}"
+            );
         }
         let ev = events.lock().unwrap().clone();
-        assert!(ev.iter().any(|(s, t)| s == "playing" && *t >= 300.0), "{ev:?}");
-        assert!(ev.iter().any(|(s, t)| s == "playing" && *t >= 900.0), "seek not reflected: {ev:?}");
+        assert!(
+            ev.iter().any(|(s, t)| s == "playing" && *t >= 300.0),
+            "{ev:?}"
+        );
+        assert!(
+            ev.iter().any(|(s, t)| s == "playing" && *t >= 900.0),
+            "seek not reflected: {ev:?}"
+        );
         assert!(ev.iter().any(|(s, _)| s == "paused"), "{ev:?}");
         println!("events: {ev:?}");
     }
@@ -1084,15 +1578,31 @@ mod tests {
     #[ignore]
     fn discovers_an_announced_chromecast() {
         let daemon = mdns_sd::ServiceDaemon::new().unwrap();
-        let host_ip = crate::stream::local_ip_for("192.168.0.1").map(|i| i.to_string()).unwrap_or_else(|| "127.0.0.1".into());
-        let props = [("id", "fake-cc-123"), ("fn", "Test Living Room"), ("md", "Chromecast Ultra")];
-        let info = mdns_sd::ServiceInfo::new("_googlecast._tcp.local.", "Chromecast-fake", "fake-cc.local.", host_ip.as_str(), 8009, &props[..]).unwrap();
+        let host_ip = crate::stream::local_ip_for("192.168.0.1")
+            .map(|i| i.to_string())
+            .unwrap_or_else(|| "127.0.0.1".into());
+        let props = [
+            ("id", "fake-cc-123"),
+            ("fn", "Test Living Room"),
+            ("md", "Chromecast Ultra"),
+        ];
+        let info = mdns_sd::ServiceInfo::new(
+            "_googlecast._tcp.local.",
+            "Chromecast-fake",
+            "fake-cc.local.",
+            host_ip.as_str(),
+            8009,
+            &props[..],
+        )
+        .unwrap();
         daemon.register(info).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let found = discover_chromecasts(Duration::from_secs(3));
         let _ = daemon.shutdown();
         println!("found: {found:?}");
-        assert!(found.iter().any(|d| d.name == "Test Living Room" && d.port == 8009 && d.model.as_deref() == Some("Chromecast Ultra")));
+        assert!(found.iter().any(|d| d.name == "Test Living Room"
+            && d.port == 8009
+            && d.model.as_deref() == Some("Chromecast Ultra")));
     }
 
     /// macOS: a device announced with `dns-sd -R` is found.
@@ -1101,7 +1611,16 @@ mod tests {
     #[ignore]
     fn discovers_a_bonjour_chromecast() {
         let mut child = std::process::Command::new("dns-sd")
-            .args(["-R", "Chromecast-test", "_googlecast._tcp", "local", "8009", "id=t1", "fn=Bonjour Test TV", "md=Chromecast Ultra"])
+            .args([
+                "-R",
+                "Chromecast-test",
+                "_googlecast._tcp",
+                "local",
+                "8009",
+                "id=t1",
+                "fn=Bonjour Test TV",
+                "md=Chromecast Ultra",
+            ])
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
@@ -1110,7 +1629,10 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         println!("found: {found:?}");
-        assert!(found.iter().any(|d| d.name == "Bonjour Test TV" && d.port == 8009 && d.model.as_deref() == Some("Chromecast Ultra") && !d.host.is_empty()));
+        assert!(found.iter().any(|d| d.name == "Bonjour Test TV"
+            && d.port == 8009
+            && d.model.as_deref() == Some("Chromecast Ultra")
+            && !d.host.is_empty()));
     }
 
     /// Lists what's on the network: `cargo test -- --ignored real_discovery --nocapture`
@@ -1121,7 +1643,10 @@ mod tests {
         let devices = tauri::async_runtime::block_on(cast_discover());
         println!("{} device(s) in {:?}", devices.len(), t.elapsed());
         for d in devices {
-            println!("  {} · {} · {}:{} · {:?}", d.kind, d.name, d.host, d.port, d.model);
+            println!(
+                "  {} · {} · {}:{} · {:?}",
+                d.kind, d.name, d.host, d.port, d.model
+            );
         }
     }
 
@@ -1130,9 +1655,21 @@ mod tests {
         assert_eq!(parse_hms("1:02:03"), 3723.0);
         assert_eq!(parse_hms("0:00:07.500"), 7.5);
         assert_eq!(hms(3723.9), "1:02:03");
-        assert_eq!(absolute("http://10.0.0.5:1400/xml/desc.xml", "/MediaRenderer/AVTransport/Control"), "http://10.0.0.5:1400/MediaRenderer/AVTransport/Control");
-        assert_eq!(absolute("http://10.0.0.5:1400/xml/desc.xml", "AVT/ctrl"), "http://10.0.0.5:1400/AVT/ctrl");
+        assert_eq!(
+            absolute(
+                "http://10.0.0.5:1400/xml/desc.xml",
+                "/MediaRenderer/AVTransport/Control"
+            ),
+            "http://10.0.0.5:1400/MediaRenderer/AVTransport/Control"
+        );
+        assert_eq!(
+            absolute("http://10.0.0.5:1400/xml/desc.xml", "AVT/ctrl"),
+            "http://10.0.0.5:1400/AVT/ctrl"
+        );
         let xml = "<root><device><friendlyName>Living Room &amp; TV</friendlyName><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/avt</controlURL></service></serviceList></device></root>";
-        assert_eq!(tag(xml, "friendlyName").map(xml_unescape).as_deref(), Some("Living Room & TV"));
+        assert_eq!(
+            tag(xml, "friendlyName").map(xml_unescape).as_deref(),
+            Some("Living Room & TV")
+        );
     }
 }

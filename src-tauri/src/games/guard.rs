@@ -7,10 +7,10 @@ use std::path::{Component, Path, PathBuf};
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
-    FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Programs,
-    FOLDERID_Public, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_System, FOLDERID_SystemX86,
-    FOLDERID_Windows,
+    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
+    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+    FOLDERID_ProgramFilesX86, FOLDERID_Programs, FOLDERID_Public, FOLDERID_PublicDesktop,
+    FOLDERID_RoamingAppData, FOLDERID_System, FOLDERID_SystemX86, FOLDERID_Windows,
 };
 
 use super::installer::InstallerInfo;
@@ -63,7 +63,9 @@ pub fn strictly_inside(path: &Path, root: &Path) -> bool {
 pub fn clean_absolute(path: &Path) -> Result<PathBuf, String> {
     let bad_part = path.components().any(|c| match c {
         Component::ParentDir | Component::CurDir => true,
-        Component::Normal(part) => part.to_string_lossy().contains([':', '"', '*', '?', '<', '>', '|']),
+        Component::Normal(part) => part
+            .to_string_lossy()
+            .contains([':', '"', '*', '?', '<', '>', '|']),
         _ => false,
     });
     if !path.is_absolute() || bad_part || path.to_string_lossy().contains(['"', '\0']) {
@@ -111,13 +113,21 @@ fn keys(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 
 impl Protected {
     pub fn new(within: Vec<PathBuf>, core: Vec<PathBuf>, personal: Vec<PathBuf>) -> Self {
-        Protected { within: keys(within), core: keys(core), personal: keys(personal) }
+        Protected {
+            within: keys(within),
+            core: keys(core),
+            personal: keys(personal),
+        }
     }
 
     pub fn system() -> Self {
         let folder = |id: &GUID| PathBuf::from(known_folder(id));
         Protected::new(
-            vec![folder(&FOLDERID_Windows), folder(&FOLDERID_System), folder(&FOLDERID_SystemX86)],
+            vec![
+                folder(&FOLDERID_Windows),
+                folder(&FOLDERID_System),
+                folder(&FOLDERID_SystemX86),
+            ],
             [
                 &FOLDERID_ProgramFiles,
                 &FOLDERID_ProgramFilesX86,
@@ -130,10 +140,17 @@ impl Protected {
             .into_iter()
             .map(folder)
             .collect(),
-            [&FOLDERID_Desktop, &FOLDERID_PublicDesktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Programs, &FOLDERID_CommonPrograms]
-                .into_iter()
-                .map(folder)
-                .collect(),
+            [
+                &FOLDERID_Desktop,
+                &FOLDERID_PublicDesktop,
+                &FOLDERID_Documents,
+                &FOLDERID_Downloads,
+                &FOLDERID_Programs,
+                &FOLDERID_CommonPrograms,
+            ]
+            .into_iter()
+            .map(folder)
+            .collect(),
         )
     }
 
@@ -172,9 +189,13 @@ pub fn download_root(root: &Path, protected: &Protected) -> Result<PathBuf, Stri
 
 /// A folder (or file) that must already exist strictly inside `root`, resolved through links.
 pub fn existing_inside(path: &Path, root: &Path) -> Result<PathBuf, String> {
-    let real = std::fs::canonicalize(clean_absolute(path)?).map_err(|e| format!("Couldn't find '{}': {e}", path.display()))?;
+    let real = std::fs::canonicalize(clean_absolute(path)?)
+        .map_err(|e| format!("Couldn't find '{}': {e}", path.display()))?;
     if !strictly_inside(&real, root) {
-        return Err(format!("'{}' is not inside the games download folder.", path.display()));
+        return Err(format!(
+            "'{}' is not inside the games download folder.",
+            path.display()
+        ));
     }
     Ok(plain(&real))
 }
@@ -183,7 +204,10 @@ pub fn existing_inside(path: &Path, root: &Path) -> Result<PathBuf, String> {
 pub fn install_dir(path: &Path, protected: &Protected) -> Result<PathBuf, String> {
     let real = resolve(path)?;
     if protected.covers(&real) || real.is_file() {
-        return Err(format!("Games can't be installed to '{}'. Choose another folder.", path.display()));
+        return Err(format!(
+            "Games can't be installed to '{}'. Choose another folder.",
+            path.display()
+        ));
     }
     Ok(plain(&real))
 }
@@ -200,48 +224,70 @@ fn is_uninstaller_name(name: &str) -> bool {
 /// installed into the same folder, whose files must not be deleted with this one's.
 pub fn has_uninstaller(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .any(|p| p.is_file() && p.file_name().is_some_and(|n| is_uninstaller_name(&n.to_string_lossy())) && p.with_extension("dat").is_file())
+        entries.filter_map(|e| e.ok()).map(|e| e.path()).any(|p| {
+            p.is_file()
+                && p.file_name()
+                    .is_some_and(|n| is_uninstaller_name(&n.to_string_lossy()))
+                && p.with_extension("dat").is_file()
+        })
     })
 }
 
 /// An installed game's folder and its Inno uninstaller (`unins###.exe` with its `.dat`).
 pub fn uninstall_target(dir: &Path, protected: &Protected) -> Result<(PathBuf, PathBuf), String> {
-    let dir = std::fs::canonicalize(clean_absolute(dir)?).map_err(|_| "The game's folder is missing.".to_string())?;
+    let dir = std::fs::canonicalize(clean_absolute(dir)?)
+        .map_err(|_| "The game's folder is missing.".to_string())?;
     let dir = plain(&dir);
     if !dir.is_dir() || protected.covers(&dir) {
-        return Err(format!("'{}' can't be uninstalled by TruongFlix.", dir.display()));
+        return Err(format!(
+            "'{}' can't be uninstalled by TruongFlix.",
+            dir.display()
+        ));
     }
     let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| is_uninstaller_name(&n.to_string_lossy())))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| is_uninstaller_name(&n.to_string_lossy()))
+        })
         .filter(|p| p.with_extension("dat").is_file())
         .collect();
     if found.len() > 1 {
         return Err("This folder has multiple uninstallers. Use Installed apps in Windows Settings to remove the game.".into());
     }
-    let uninstaller = found
-        .pop()
-        .ok_or_else(|| format!("No uninstaller was found in '{}'. Delete the folder yourself.", dir.display()))?;
+    let uninstaller = found.pop().ok_or_else(|| {
+        format!(
+            "No uninstaller was found in '{}'. Delete the folder yourself.",
+            dir.display()
+        )
+    })?;
     Ok((dir, uninstaller))
 }
 
 /// Desktop and Start Menu folders, where the shortcuts an installer creates live.
 pub fn shortcut_roots() -> Vec<PathBuf> {
-    [&FOLDERID_Desktop, &FOLDERID_PublicDesktop, &FOLDERID_Programs, &FOLDERID_CommonPrograms]
-        .into_iter()
-        .filter_map(|id| std::fs::canonicalize(known_folder(id)).ok())
-        .collect()
+    [
+        &FOLDERID_Desktop,
+        &FOLDERID_PublicDesktop,
+        &FOLDERID_Programs,
+        &FOLDERID_CommonPrograms,
+    ]
+    .into_iter()
+    .filter_map(|id| std::fs::canonicalize(known_folder(id)).ok())
+    .collect()
 }
 
 /// A `.lnk` file inside a Desktop or Start Menu folder, resolved through links.
 pub fn shortcut(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
-    let invalid = || format!("'{}' is not a desktop or Start menu shortcut.", path.display());
+    let invalid = || {
+        format!(
+            "'{}' is not a desktop or Start menu shortcut.",
+            path.display()
+        )
+    };
     let is_lnk = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
     let real = resolve(path).map_err(|_| invalid())?;
     if !is_lnk(path) || !is_lnk(&real) || !roots.iter().any(|r| strictly_inside(&real, r)) {
@@ -253,13 +299,19 @@ pub fn shortcut(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
 fn is_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
-        && value.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '\\'))
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '\\'))
         && !value.starts_with(['-', '\\', '.'])
 }
 
 fn pick(value: &str, allowed: &[&str], what: &str) -> Result<String, String> {
-    let found = is_name(value).then(|| allowed.iter().find(|a| a.eq_ignore_ascii_case(value))).flatten();
-    found.map(|a| a.to_string()).ok_or_else(|| format!("The installer has no {what} called '{value}'."))
+    let found = is_name(value)
+        .then(|| allowed.iter().find(|a| a.eq_ignore_ascii_case(value)))
+        .flatten();
+    found
+        .map(|a| a.to_string())
+        .ok_or_else(|| format!("The installer has no {what} called '{value}'."))
 }
 
 /// The installer's own spelling of the chosen language.
@@ -305,7 +357,10 @@ pub struct Constants(pub Vec<(&'static str, PathBuf)>);
 impl Constants {
     pub fn new(app: &Path, src: &Path) -> Self {
         let folder = |id: &GUID| PathBuf::from(known_folder(id));
-        let (pf, pf32) = (folder(&FOLDERID_ProgramFiles), folder(&FOLDERID_ProgramFilesX86));
+        let (pf, pf32) = (
+            folder(&FOLDERID_ProgramFiles),
+            folder(&FOLDERID_ProgramFilesX86),
+        );
         Constants(vec![
             ("app", app.to_path_buf()),
             ("src", src.to_path_buf()),
@@ -322,7 +377,10 @@ impl Constants {
     }
 
     fn get(&self, name: &str) -> Option<&Path> {
-        self.0.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_path())
+        self.0
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_path())
     }
 
     fn sys(&self) -> Option<&Path> {
@@ -357,7 +415,9 @@ impl Constants {
 
 fn languages_match(languages: Option<&str>, language: Option<&str>) -> bool {
     match (languages.map(str::trim).filter(|l| !l.is_empty()), language) {
-        (Some(list), Some(lang)) => list.split_whitespace().any(|l| l.eq_ignore_ascii_case(lang)),
+        (Some(list), Some(lang)) => list
+            .split_whitespace()
+            .any(|l| l.eq_ignore_ascii_case(lang)),
         _ => true,
     }
 }
@@ -374,34 +434,64 @@ pub fn post_actions(
     chosen
         .into_iter()
         .map(|index| {
-            let entry = info.run_entries.get(index).ok_or("Unknown after-install action")?;
-            let fail = |why: String| format!("The after-install action '{}' can't be run: {why}", entry.description);
+            let entry = info
+                .run_entries
+                .get(index)
+                .ok_or("Unknown after-install action")?;
+            let fail = |why: String| {
+                format!(
+                    "The after-install action '{}' can't be run: {why}",
+                    entry.description
+                )
+            };
             let name = entry.filename.trim();
-            if !entry.post_install || entry.shell_exec || name.contains("://") || !languages_match(entry.languages.as_deref(), language) {
+            if !entry.post_install
+                || entry.shell_exec
+                || name.contains("://")
+                || !languages_match(entry.languages.as_deref(), language)
+            {
                 return Err(fail("it is not an installer action".into()));
             }
             let expanded = constants.expand(name).map_err(fail)?;
             let filename = if expanded.contains(['\\', '/', ':']) {
                 clean_absolute(Path::new(&expanded)).map_err(fail)?
             } else {
-                let sys = constants.sys().ok_or_else(|| fail("Windows folder not found".into()))?;
-                Some(sys.join(&expanded)).filter(|p| p.is_file()).ok_or_else(|| fail(format!("{expanded} was not found")))?
+                let sys = constants
+                    .sys()
+                    .ok_or_else(|| fail("Windows folder not found".into()))?;
+                Some(sys.join(&expanded))
+                    .filter(|p| p.is_file())
+                    .ok_or_else(|| fail(format!("{expanded} was not found")))?
             };
-            if filename.extension().is_none_or(|e| !e.eq_ignore_ascii_case("exe") && !e.eq_ignore_ascii_case("msi")) {
+            if filename
+                .extension()
+                .is_none_or(|e| !e.eq_ignore_ascii_case("exe") && !e.eq_ignore_ascii_case("msi"))
+            {
                 return Err(fail("only programs can be run".into()));
             }
             let parameters = constants.expand(&entry.parameters).map_err(fail)?;
             let working_dir = match &entry.working_dir {
-                Some(dir) => Some(clean_absolute(Path::new(&constants.expand(dir).map_err(fail)?)).map_err(fail)?),
+                Some(dir) => Some(
+                    clean_absolute(Path::new(&constants.expand(dir).map_err(fail)?))
+                        .map_err(fail)?,
+                ),
                 None => None,
             };
             let description = entry.description.replace('&', "");
             let label = if description.trim().is_empty() || description.contains('{') {
-                filename.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                filename
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
             } else {
                 description.trim().to_string()
             };
-            Ok(PostAction { label, filename, parameters, working_dir })
+            Ok(PostAction {
+                label,
+                filename,
+                parameters,
+                working_dir,
+            })
         })
         .collect()
 }
@@ -449,8 +539,14 @@ mod tests {
             default_dir_name: String::new(),
             extra_disk_space: 0,
             languages: vec![
-                LanguageInfo { name: "en".into(), display: "English".into() },
-                LanguageInfo { name: "russian".into(), display: "Русский".into() },
+                LanguageInfo {
+                    name: "en".into(),
+                    display: "English".into(),
+                },
+                LanguageInfo {
+                    name: "russian".into(),
+                    display: "Русский".into(),
+                },
             ],
             types: vec![],
             components: vec![],
@@ -460,8 +556,14 @@ mod tests {
                 run("cmd.exe", r#"/c "{tmp}\host.cmd""#),
                 run("http://site.example", ""),
                 run(r"{app}\_Redist\vc_redist.x64.exe", "/q"),
-                RunInfo { languages: Some("russian".into()), ..run(r"{app}\x.exe", "") },
-                RunInfo { post_install: false, ..run(r"{app}\y.exe", "") },
+                RunInfo {
+                    languages: Some("russian".into()),
+                    ..run(r"{app}\x.exe", "")
+                },
+                RunInfo {
+                    post_install: false,
+                    ..run(r"{app}\y.exe", "")
+                },
                 run(r"{app}\_Redist\{code:Evil}.exe", ""),
             ],
             icons: vec![],
@@ -505,7 +607,10 @@ mod tests {
             .is_ok_and(|o| o.status.success());
         if made {
             assert!(existing_inside(&link, &real_root).is_err());
-            assert!(!strictly_inside(&resolve(&link.join("new")).unwrap(), &real_root));
+            assert!(!strictly_inside(
+                &resolve(&link.join("new")).unwrap(),
+                &real_root
+            ));
         }
     }
 
@@ -513,7 +618,10 @@ mod tests {
     fn resolves_folders_that_do_not_exist_yet() {
         let dir = tempfile::tempdir().unwrap();
         let real = std::fs::canonicalize(dir.path()).unwrap();
-        assert_eq!(resolve(&dir.path().join("a").join("b")).unwrap(), real.join("a").join("b"));
+        assert_eq!(
+            resolve(&dir.path().join("a").join("b")).unwrap(),
+            real.join("a").join("b")
+        );
     }
 
     #[test]
@@ -523,7 +631,11 @@ mod tests {
         let windows = base.join("Windows");
         let profile = base.join("Users").join("me");
         let downloads = profile.join("Downloads");
-        let protected = Protected::new(vec![windows.clone()], vec![profile.clone()], vec![downloads.clone()]);
+        let protected = Protected::new(
+            vec![windows.clone()],
+            vec![profile.clone()],
+            vec![downloads.clone()],
+        );
         assert!(protected.covers(Path::new(r"C:\")));
         assert!(protected.covers(Path::new(r"\\?\D:\")));
         assert!(protected.covers(&windows));
@@ -538,11 +650,23 @@ mod tests {
         assert!(protected.covers_root(&profile));
 
         let system = Protected::system();
-        for id in [&FOLDERID_Windows, &FOLDERID_ProgramFiles, &FOLDERID_Profile, &FOLDERID_ProgramData, &FOLDERID_Desktop] {
-            assert!(system.covers(Path::new(&known_folder(id))), "{}", known_folder(id));
+        for id in [
+            &FOLDERID_Windows,
+            &FOLDERID_ProgramFiles,
+            &FOLDERID_Profile,
+            &FOLDERID_ProgramData,
+            &FOLDERID_Desktop,
+        ] {
+            assert!(
+                system.covers(Path::new(&known_folder(id))),
+                "{}",
+                known_folder(id)
+            );
         }
         assert!(system.covers(&PathBuf::from(known_folder(&FOLDERID_System)).join("drivers")));
-        assert!(!system.covers(&PathBuf::from(known_folder(&FOLDERID_ProgramFiles)).join("Some Game")));
+        assert!(
+            !system.covers(&PathBuf::from(known_folder(&FOLDERID_ProgramFiles)).join("Some Game"))
+        );
     }
 
     #[test]
@@ -564,16 +688,28 @@ mod tests {
         let none = Protected::new(vec![], vec![], vec![]);
         assert!(uninstall_target(&game, &none).is_err());
         std::fs::write(game.join("unins000.exe"), b"").unwrap();
-        assert!(uninstall_target(&game, &none).is_err(), "needs the .dat too");
+        assert!(
+            uninstall_target(&game, &none).is_err(),
+            "needs the .dat too"
+        );
         std::fs::write(game.join("unins000.dat"), b"").unwrap();
         std::fs::write(game.join("uninstall-helper.exe"), b"").unwrap();
         let (real, uninstaller) = uninstall_target(&game, &none).unwrap();
         assert_eq!(uninstaller, real.join("unins000.exe"));
         std::fs::write(game.join("unins001.exe"), b"").unwrap();
         std::fs::write(game.join("unins001.dat"), b"").unwrap();
-        assert!(uninstall_target(&game, &none).is_err(), "must not choose between a game and an add-on");
-        assert!(uninstall_target(&game, &Protected::new(vec![], vec![game.join("x")], vec![])).is_err());
-        assert!(uninstall_target(Path::new(&known_folder(&FOLDERID_Windows)), &Protected::system()).is_err());
+        assert!(
+            uninstall_target(&game, &none).is_err(),
+            "must not choose between a game and an add-on"
+        );
+        assert!(
+            uninstall_target(&game, &Protected::new(vec![], vec![game.join("x")], vec![])).is_err()
+        );
+        assert!(uninstall_target(
+            Path::new(&known_folder(&FOLDERID_Windows)),
+            &Protected::system()
+        )
+        .is_err());
         assert!(uninstall_target(Path::new(r"C:\"), &Protected::system()).is_err());
         assert!(is_uninstaller_name("UNINS001.EXE"));
         assert!(!is_uninstaller_name("unins.exe"));
@@ -603,7 +739,10 @@ mod tests {
         assert!(language("de", &info).is_err());
         assert!(language("en /DIR=C:\\", &info).is_err());
         assert!(language("\"en\"", &info).is_err());
-        info.languages.push(LanguageInfo { name: "en\" /x".into(), display: String::new() });
+        info.languages.push(LanguageInfo {
+            name: "en\" /x".into(),
+            display: String::new(),
+        });
         assert!(language("en\" /x", &info).is_err());
 
         let comp = |name: &str| super::super::installer::ComponentInfo {
@@ -618,7 +757,10 @@ mod tests {
             dont_inherit_check: false,
         };
         info.components = vec![comp("text"), comp("lang\\de")];
-        assert_eq!(components(&["TEXT".into(), "lang\\de".into(), "text".into()], &info).unwrap(), vec!["text", "lang\\de"]);
+        assert_eq!(
+            components(&["TEXT".into(), "lang\\de".into(), "text".into()], &info).unwrap(),
+            vec!["text", "lang\\de"]
+        );
         assert!(components(&["text,evil".into()], &info).is_err());
         assert!(components(&["!text".into()], &info).is_err());
         assert!(tasks(&["desktopicon".into()], &info).is_err());
@@ -651,11 +793,26 @@ mod tests {
                 },
             ]
         );
-        assert!(post_actions(&[1], &info, Some("en"), &constants).is_err(), "{{tmp}} is refused");
-        assert!(post_actions(&[2], &info, Some("en"), &constants).is_err(), "URLs are refused");
-        assert!(post_actions(&[4], &info, Some("en"), &constants).is_err(), "other languages are refused");
-        assert!(post_actions(&[5], &info, Some("en"), &constants).is_err(), "only after-install entries");
-        assert!(post_actions(&[6], &info, Some("en"), &constants).is_err(), "unknown constants are refused");
+        assert!(
+            post_actions(&[1], &info, Some("en"), &constants).is_err(),
+            "{{tmp}} is refused"
+        );
+        assert!(
+            post_actions(&[2], &info, Some("en"), &constants).is_err(),
+            "URLs are refused"
+        );
+        assert!(
+            post_actions(&[4], &info, Some("en"), &constants).is_err(),
+            "other languages are refused"
+        );
+        assert!(
+            post_actions(&[5], &info, Some("en"), &constants).is_err(),
+            "only after-install entries"
+        );
+        assert!(
+            post_actions(&[6], &info, Some("en"), &constants).is_err(),
+            "unknown constants are refused"
+        );
         assert!(post_actions(&[99], &info, Some("en"), &constants).is_err());
         assert_eq!(constants.expand("{{x}").unwrap(), "{x}");
     }
@@ -671,7 +828,10 @@ mod tests {
         assert!(!is_installer_temp_dir(&temp.join("is-.tmp"), temp));
         assert!(!is_installer_temp_dir(&temp.join("other.tmp"), temp));
         assert!(!is_installer_temp_dir(&temp.join("is-x y.tmp"), temp));
-        assert!(!is_installer_temp_dir(&temp.join("is-AB12C.tmp").join("is-QQ.tmp"), temp));
+        assert!(!is_installer_temp_dir(
+            &temp.join("is-AB12C.tmp").join("is-QQ.tmp"),
+            temp
+        ));
         assert!(!is_installer_temp_dir(&temp.join("is-MISSING.tmp"), temp));
     }
 }

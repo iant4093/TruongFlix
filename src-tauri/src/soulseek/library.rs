@@ -151,7 +151,12 @@ impl SongRequest {
 
     /// Who the song is filed under: the album's artist, else its main artist.
     pub fn filed_artist(&self) -> String {
-        self.album_artist.clone().filter(|a| !a.trim().is_empty()).or_else(|| self.want.artists.first().cloned()).filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "Unknown Artist".into())
+        self.album_artist
+            .clone()
+            .filter(|a| !a.trim().is_empty())
+            .or_else(|| self.want.artists.first().cloned())
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "Unknown Artist".into())
     }
 
     /// Where the song goes: `Artist/Album (Year)/01 - Title.flac`, or `Artist/Singles/Title.flac`
@@ -179,17 +184,26 @@ fn open_audio(path: &Path) -> Result<lofty::file::TaggedFile, lofty::error::File
     // Neither verification nor retagging needs a peer's embedded artwork.
     // A release with a large cover in every track otherwise reads it twice.
     let options = ParseOptions::new().read_cover_art(false);
-    lofty::probe::Probe::open(path)?.options(options).guess_file_type()?.read()
+    lofty::probe::Probe::open(path)?
+        .options(options)
+        .guess_file_type()?
+        .read()
 }
 
 /// Writes `tag` as the file's only tag: every other kind it had (an old ID3v1 or APE tag on an
 /// MP3, say) is taken off the file too, so players can't disagree about the song.
 fn replace_tags(path: &Path, mut file: lofty::file::TaggedFile, tag: Tag) -> Result<(), String> {
     let kind = tag.tag_type();
-    let others: Vec<lofty::tag::TagType> = file.tags().iter().map(|t| t.tag_type()).filter(|t| *t != kind).collect();
+    let others: Vec<lofty::tag::TagType> = file
+        .tags()
+        .iter()
+        .map(|t| t.tag_type())
+        .filter(|t| *t != kind)
+        .collect();
     file.clear();
     file.insert_tag(tag);
-    file.save_to_path(path, WriteOptions::default()).map_err(|e| format!("Couldn’t write the tags: {e}"))?;
+    file.save_to_path(path, WriteOptions::default())
+        .map_err(|e| format!("Couldn’t write the tags: {e}"))?;
     for other in others {
         let _ = other.remove_from_path(path, WriteOptions::default());
     }
@@ -213,8 +227,19 @@ pub fn tag_song(path: &Path, req: &SongRequest, cover: Option<&[u8]>) -> Result<
         tag.set_disk(d);
     }
     if let Some(year) = req.year() {
-        let mut parts = req.date.as_deref().unwrap_or("").split('-').skip(1).filter_map(|p| p.parse::<u8>().ok());
-        tag.set_date(lofty::tag::items::Timestamp { year, month: parts.next(), day: parts.next(), ..Default::default() });
+        let mut parts = req
+            .date
+            .as_deref()
+            .unwrap_or("")
+            .split('-')
+            .skip(1)
+            .filter_map(|p| p.parse::<u8>().ok());
+        tag.set_date(lofty::tag::items::Timestamp {
+            year,
+            month: parts.next(),
+            day: parts.next(),
+            ..Default::default()
+        });
     }
     if let Some(genre) = req.genre.as_ref().filter(|g| !g.is_empty()) {
         tag.set_genre(genre.clone());
@@ -249,12 +274,20 @@ fn expected_type(ext: &str) -> Option<&'static [FileType]> {
 /// Checks a finished download: whole, really audio of the kind its name says, and as long as the
 /// track. Anything else (a renamed program, a broken or truncated file, another recording) fails.
 pub fn verify(path: &Path, ext: &str, size: u64, length_ms: Option<u32>) -> Result<(), String> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actual = std::fs::metadata(path).map_err(|_| format!("{name} is missing"))?.len();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let actual = std::fs::metadata(path)
+        .map_err(|_| format!("{name} is missing"))?
+        .len();
     if actual != size {
-        return Err(format!("{name} arrived incomplete ({actual} of {size} bytes)"));
+        return Err(format!(
+            "{name} arrived incomplete ({actual} of {size} bytes)"
+        ));
     }
-    let kinds = expected_type(ext).ok_or_else(|| format!("{name} isn't an audio format TruongFlix downloads"))?;
+    let kinds = expected_type(ext)
+        .ok_or_else(|| format!("{name} isn't an audio format TruongFlix downloads"))?;
     let file = open_audio(path).map_err(|_| format!("{name} isn't a readable audio file"))?;
     if !kinds.contains(&file.file_type()) {
         return Err(format!("{name} isn't really a .{ext} file"));
@@ -266,14 +299,21 @@ pub fn verify(path: &Path, ext: &str, size: u64, length_ms: Option<u32>) -> Resu
     if let Some(ms) = length_ms {
         let want = ms as f64 / 1000.0;
         if (secs - want).abs() > duration_tolerance(ms) {
-            return Err(format!("{name} is {secs:.0}s long, but the track is {want:.0}s"));
+            return Err(format!(
+                "{name} is {secs:.0}s long, but the track is {want:.0}s"
+            ));
         }
     }
     Ok(())
 }
 
 /// Replaces the file's tags with the release's own details and its cover.
-pub fn tag(path: &Path, req: &AlbumRequest, index: usize, cover: Option<&[u8]>) -> Result<(), String> {
+pub fn tag(
+    path: &Path,
+    req: &AlbumRequest,
+    index: usize,
+    cover: Option<&[u8]>,
+) -> Result<(), String> {
     let track = &req.tracks[index];
     let file = open_audio(path).map_err(|e| format!("Couldn’t open the file to tag it: {e}"))?;
     let mut tag = Tag::new(file.primary_tag_type());
@@ -282,13 +322,29 @@ pub fn tag(path: &Path, req: &AlbumRequest, index: usize, cover: Option<&[u8]>) 
     tag.set_album(req.album.clone());
     tag.insert_text(ItemKey::AlbumArtist, req.album_artist.clone());
     tag.set_track(track.want.position);
-    tag.set_track_total(req.tracks.iter().filter(|t| t.want.disc == track.want.disc).count() as u32);
+    tag.set_track_total(
+        req.tracks
+            .iter()
+            .filter(|t| t.want.disc == track.want.disc)
+            .count() as u32,
+    );
     let discs = req.tracks.iter().map(|t| t.want.disc).max().unwrap_or(1);
     tag.set_disk(track.want.disc);
     tag.set_disk_total(discs);
     if let Some(year) = req.year() {
-        let mut parts = req.date.as_deref().unwrap_or("").split('-').skip(1).filter_map(|p| p.parse::<u8>().ok());
-        tag.set_date(lofty::tag::items::Timestamp { year, month: parts.next(), day: parts.next(), ..Default::default() });
+        let mut parts = req
+            .date
+            .as_deref()
+            .unwrap_or("")
+            .split('-')
+            .skip(1)
+            .filter_map(|p| p.parse::<u8>().ok());
+        tag.set_date(lofty::tag::items::Timestamp {
+            year,
+            month: parts.next(),
+            day: parts.next(),
+            ..Default::default()
+        });
     }
     if let Some(genre) = req.genre.as_ref().filter(|g| !g.is_empty()) {
         tag.set_genre(genre.clone());
@@ -329,12 +385,21 @@ pub fn safe_name(text: &str) -> String {
         .collect();
     let mut name = bounded_name(&cleaned, 0);
     // Windows refuses these names, with or without an extension ("CON", "nul.txt", "COM1").
-    let first = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    let first = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_lowercase();
     let port = |prefix: &str| {
         let mut rest = first.strip_prefix(prefix).unwrap_or("x!").chars();
         matches!((rest.next(), rest.next()), (Some(d), None) if d.is_ascii_digit() || "¹²³".contains(d))
     };
-    let reserved = matches!(first.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$") || port("com") || port("lpt");
+    let reserved = matches!(
+        first.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || port("com")
+        || port("lpt");
     if name.is_empty() || name.chars().all(|c| c == '.') || reserved {
         name = format!("_{name}");
     }
@@ -344,7 +409,8 @@ pub fn safe_name(text: &str) -> String {
 /// Leaves room for a suffix within the filesystem's length limits.
 fn bounded_name(text: &str, suffix_len: usize) -> String {
     let text = text.trim();
-    let end = text.char_indices()
+    let end = text
+        .char_indices()
         .take(120usize.saturating_sub(suffix_len))
         .take_while(|(i, c)| i + c.len_utf8() <= 240usize.saturating_sub(suffix_len))
         .last()
@@ -355,10 +421,18 @@ fn bounded_name(text: &str, suffix_len: usize) -> String {
 /// Reserves a new album folder without overwriting another download.
 pub fn album_dir(req: &AlbumRequest, format: &str) -> Result<PathBuf, String> {
     let base = Path::new(&req.destination).join(safe_name(&req.album_artist));
-    std::fs::create_dir_all(&base).map_err(|e| format!("Couldn’t create {}: {e}", base.display()))?;
+    std::fs::create_dir_all(&base)
+        .map_err(|e| format!("Couldn’t create {}: {e}", base.display()))?;
     let title = safe_name(&req.album);
-    let year = req.year().map(|year| format!(" ({year})")).unwrap_or_default();
-    let format: String = safe_name(format).to_ascii_uppercase().chars().take(12).collect();
+    let year = req
+        .year()
+        .map(|year| format!(" ({year})"))
+        .unwrap_or_default();
+    let format: String = safe_name(format)
+        .to_ascii_uppercase()
+        .chars()
+        .take(12)
+        .collect();
     for index in 0..100 {
         let suffix = match index {
             0 => year.clone(),
@@ -373,14 +447,21 @@ pub fn album_dir(req: &AlbumRequest, format: &str) -> Result<PathBuf, String> {
             Err(e) => return Err(format!("Couldn’t create {}: {e}", dir.display())),
         }
     }
-    Err(format!("No unused album folder is available in {}.", base.display()))
+    Err(format!(
+        "No unused album folder is available in {}.",
+        base.display()
+    ))
 }
 
 /// "01 - Title.flac", or "2-01 - Title.flac" on multi-disc releases.
 pub fn track_file_name(req: &AlbumRequest, index: usize, ext: &str) -> String {
     let track = &req.tracks[index].want;
     let multi = req.tracks.iter().any(|t| t.want.disc > 1);
-    let number = if multi { format!("{}-{:02}", track.disc, track.position) } else { format!("{:02}", track.position) };
+    let number = if multi {
+        format!("{}-{:02}", track.disc, track.position)
+    } else {
+        format!("{:02}", track.position)
+    };
     file_name(&format!("{number} - {}", track.title), ext)
 }
 
@@ -396,8 +477,14 @@ pub fn move_into(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Keeps the selected recording even when a different download used the same name.
 pub fn move_to_available(from: &Path, target: &Path) -> Result<PathBuf, String> {
-    let stem = target.file_stem().and_then(|name| name.to_str()).ok_or("No name for the song")?;
-    let ext = target.extension().and_then(|name| name.to_str()).unwrap_or("");
+    let stem = target
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or("No name for the song")?;
+    let ext = target
+        .extension()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     for attempt in 1..=100 {
         let path = if attempt == 1 {
             target.to_path_buf()
@@ -412,13 +499,21 @@ pub fn move_to_available(from: &Path, target: &Path) -> Result<PathBuf, String> 
             Err(e) => return Err(format!("Couldn’t file {}: {e}", path.display())),
         }
     }
-    Err(format!("No unused file name is available for {}.", target.display()))
+    Err(format!(
+        "No unused file name is available for {}.",
+        target.display()
+    ))
 }
 
 pub fn reserve_folder(base: &Path, name: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(base).map_err(|e| format!("Couldn’t create {}: {e}", base.display()))?;
+    std::fs::create_dir_all(base)
+        .map_err(|e| format!("Couldn’t create {}: {e}", base.display()))?;
     for attempt in 1..=100 {
-        let suffix = if attempt == 1 { String::new() } else { format!(" ({attempt})") };
+        let suffix = if attempt == 1 {
+            String::new()
+        } else {
+            format!(" ({attempt})")
+        };
         let dir = base.join(format!("{}{suffix}", bounded_name(name, suffix.len())));
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
@@ -426,7 +521,10 @@ pub fn reserve_folder(base: &Path, name: &str) -> Result<PathBuf, String> {
             Err(e) => return Err(format!("Couldn’t create {}: {e}", dir.display())),
         }
     }
-    Err(format!("No unused folder is available in {}.", base.display()))
+    Err(format!(
+        "No unused folder is available in {}.",
+        base.display()
+    ))
 }
 
 #[cfg(test)]
@@ -449,7 +547,12 @@ mod tests {
             tracks: tracks
                 .into_iter()
                 .map(|(title, disc, position)| RequestTrack {
-                    want: WantTrack { title: title.into(), position, disc, length_ms: None },
+                    want: WantTrack {
+                        title: title.into(),
+                        position,
+                        disc,
+                        length_ms: None,
+                    },
                     artist: "Radiohead".into(),
                     recording_mbid: None,
                     track_mbid: None,
@@ -490,9 +593,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let req = request(&dir.to_string_lossy(), vec![("Airbag", 1, 1)]);
         let first = album_dir(&req, "flac").unwrap();
-        assert!(first.ends_with("Radiohead/OK Computer (1997)") || first.ends_with(r"Radiohead\OK Computer (1997)"));
+        assert!(
+            first.ends_with("Radiohead/OK Computer (1997)")
+                || first.ends_with(r"Radiohead\OK Computer (1997)")
+        );
         std::fs::create_dir_all(&first).unwrap();
-        assert_eq!(album_dir(&req, "flac").unwrap().file_name().unwrap(), "OK Computer (1997) [FLAC]");
+        assert_eq!(
+            album_dir(&req, "flac").unwrap().file_name().unwrap(),
+            "OK Computer (1997) [FLAC]"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -505,8 +614,16 @@ mod tests {
         let second = album_dir(&req, "flac").unwrap();
         let third = album_dir(&req, "flac").unwrap();
         assert_ne!(first, second);
-        assert!(second.file_name().unwrap().to_string_lossy().ends_with("[FLAC]"));
-        assert!(third.file_name().unwrap().to_string_lossy().ends_with("[FLAC] (2)"));
+        assert!(second
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("[FLAC]"));
+        assert!(third
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("[FLAC] (2)"));
     }
 
     #[test]
@@ -517,7 +634,9 @@ mod tests {
         std::fs::write(&fake, b"MZ this is really a program").unwrap();
         let err = verify(&fake, "flac", 27, Some(200_000)).unwrap_err();
         assert!(err.contains("isn't a readable audio file"), "{err}");
-        assert!(verify(&fake, "flac", 99, None).unwrap_err().contains("incomplete"));
+        assert!(verify(&fake, "flac", 99, None)
+            .unwrap_err()
+            .contains("incomplete"));
         assert!(verify(&fake, "exe", 27, None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

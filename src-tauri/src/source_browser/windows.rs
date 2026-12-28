@@ -1,14 +1,14 @@
 use super::*;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{take_pwstr, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler};
-use windows_webview::core::{w, PWSTR};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::MapWindowPoints,
     UI::WindowsAndMessaging::{
-        GetParent, SetParent, SetWindowPos, ShowWindow, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        GetParent, SetParent, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
     },
 };
+use windows_webview::core::{w, PWSTR};
 
 pub fn install(
     browser: &WebviewWindow,
@@ -96,7 +96,10 @@ pub fn pane_parent(parent: &tauri::webview::PlatformWebview) -> Result<PaneParen
         }
         let mut bounds = RECT::default();
         controller.Bounds(&mut bounds).map_err(|e| e.to_string())?;
-        let mut origin = POINT { x: bounds.left, y: bounds.top };
+        let mut origin = POINT {
+            x: bounds.left,
+            y: bounds.top,
+        };
         MapWindowPoints(container, window, &mut origin, 1);
         Ok(PaneParent {
             window: window as usize,
@@ -140,9 +143,15 @@ pub fn place_pane(
             })
             .map_err(|e| e.to_string())?;
         if SetWindowPos(
-            container, std::ptr::null_mut(), left, top, width, height,
+            container,
+            std::ptr::null_mut(),
+            left,
+            top,
+            width,
+            height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        ) == 0 {
+        ) == 0
+        {
             return Err(std::io::Error::last_os_error().to_string());
         }
         controller
@@ -152,7 +161,10 @@ pub fn place_pane(
     }
     Ok(())
 }
-pub fn hide_pane(view: &tauri::webview::PlatformWebview, host: Option<usize>) -> Result<(), String> {
+pub fn hide_pane(
+    view: &tauri::webview::PlatformWebview,
+    host: Option<usize>,
+) -> Result<(), String> {
     unsafe {
         let controller = view.controller();
         let container = container(&controller)?;
