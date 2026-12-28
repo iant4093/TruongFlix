@@ -1,12 +1,10 @@
 name: Dependency audit
 
-# Weekly check of the Rust and npm libraries the app ships against the public advisory databases.
-# Dependabot only watches the GitHub Actions; this catches known-vulnerable app libraries between reviews.
+# Run the same checks in CI and between releases, even when there are no updates.
 on:
   schedule:
-    - cron: "23 15 * * 1" # Mondays, 7:23 AM Pacific
-  pull_request:
-    paths: ["**/Cargo.lock", "**/package-lock.json", ".github/workflows/audit.yml"]
+    - cron: "23 15 * * 1"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -21,6 +19,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
@@ -30,12 +31,16 @@ jobs:
         working-directory: src-tauri
         run: |
           command -v cargo-audit >/dev/null || cargo install cargo-audit --locked --version 0.23.0
-          cargo audit
-          cargo audit --file ../server/Cargo.lock
-      - name: npm advisories (shipped packages)
+          result=0
+          cargo audit || result=1
+          cargo audit --file ../server/Cargo.lock || result=1
+          exit "$result"
+      - name: npm advisories (web and TV)
         if: ${{ !cancelled() }}
         working-directory: .
         run: |
-          npm audit --omit=dev --audit-level=high
-          npm audit --prefix tv/vega --audit-level=high
-          npm audit --prefix tv/tests --audit-level=high
+          result=0
+          npm audit --omit=dev --audit-level=high || result=1
+          npm audit --prefix tv/vega --audit-level=high || result=1
+          npm audit --prefix tv/tests --audit-level=high || result=1
+          exit "$result"
