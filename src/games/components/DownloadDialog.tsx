@@ -246,14 +246,14 @@ export default function DownloadDialog({ detail, onClose, onStarted }: { detail:
             <div className="flex items-center gap-4 px-4 py-3.5">
               <div className="flex-1">
                 <div className="text-sm font-semibold">Delete the installer after installing</div>
-                <div className="mt-0.5 text-xs leading-relaxed text-nf-muted">Seeding stops when the installer is deleted.</div>
+                <div className="mt-0.5 text-xs leading-relaxed text-nf-muted">Turn this off to keep the installer for later.</div>
               </div>
               <Switch checked={deleteInstaller} onChange={setDeleteInstaller} label="Delete the installer after installing" />
             </div>
             <div className="flex items-center gap-4 px-4 py-3.5">
               <div className="flex-1">
                 <div className="text-sm font-semibold">Stop seeding when the download finishes</div>
-                {limits && <div className="mt-0.5 text-xs leading-relaxed text-nf-muted">Otherwise seeding stops at {limits} (your torrent settings).</div>}
+                <div className="mt-0.5 text-xs leading-relaxed text-nf-muted">Otherwise seeding stops when installation starts{limits && ` or at ${limits}, whichever comes first`}.</div>
               </div>
               <Switch checked={stopSeeding} onChange={setStopSeeding} label="Stop seeding when the download finishes" />
             </div>
