@@ -35,9 +35,7 @@ A personal media server and player for your movies, shows and music.
 
 </div>
 
-Point TruongFlix at your media folders. It groups episodes by season, matches movies with posters and cast, and builds a music library from your album tags and covers. Start an episode on your computer and pick up where you left off on the TV.
-
-Host your library in the desktop app or run the [standalone server](server/README.md) on macOS, Windows, Linux or a compatible NAS. Connect from another computer, a browser or a [TV](tv/README.md). Profiles, watch history, playlists and queues stay with the server.
+Point TruongFlix at your media folders. It groups episodes by season, finds posters and cast, and builds a music library from your tags. Host from the desktop app or a [standalone server](server/README.md), then watch in the app, a browser or on a [TV](tv/README.md) and pick up where you left off.
 
 ## Screenshots
 
@@ -60,109 +58,70 @@ Host your library in the desktop app or run the [standalone server](server/READM
 
 ## Features
 
-- **Find something to watch.** Browse by genre, actor or release year. Save titles to My List, build collections or let Surprise me pick from your library.
-- **Continue watching.** Movies and TV each show their own unfinished titles. The Library brings both together. Use the same profile on two screens to move playback or control the other player.
-- **Give everyone a profile.** Keep separate watch histories and recommendations. Set PINs and choose which folders each viewer can see.
-- **Stream from one library.** Play compatible files directly. If a screen only needs a different container or audio track, the server can keep the original H.264 picture. Choose a lower quality for slower connections.
-- **Control playback.** Preview scenes, switch audio tracks, find subtitles and skip intros. Open Settings for chapters, speed, a sleep timer and quality. Queue stays one button away.
-- **Watch together.** Start a party from the player and share the code with another viewer on your server. Play, pause and seek together.
-- **Listen to your music.** Browse albums and artists, make playlists, rearrange the queue and follow synced lyrics.
-- **Follow new releases.** Save upcoming movies and series from the online catalog. If the host allows downloads, request a movie or have new episodes added as they arrive.
+- **Browse:** genres, actors, release years, My List, collections and **Surprise me**.
+- **Keep watching:** progress follows each profile between screens, and you can move playback from one to another.
+- **Profiles:** separate history and recommendations, PINs, and a choice of folders for each viewer.
+- **Streaming:** compatible files play directly; others keep the original H.264 picture where possible or convert with FFmpeg.
+- **Player:** scene previews, audio tracks, subtitle search, skip intro, chapters, speed and a sleep timer.
+- **Watch Together:** share a code and play, pause and seek in step.
+- **Music:** albums, artists, playlists, a queue you can rearrange and synced lyrics.
+- **New releases:** follow upcoming titles and, if the host allows downloads, request movies or add new episodes as they arrive.
 
 ## Install
 
-### Full desktop app
+- **macOS** (Apple Silicon, macOS 15+): open the DMG and drag TruongFlix to Applications. The first time, open it from **System Settings › Privacy & Security › Open Anyway** (builds are ad-hoc signed, not notarized).
+- **Windows** (x64, Windows 10 or 11): run the setup EXE. If SmartScreen appears, choose **More info › Run anyway**.
+- **Linux** (x64 or ARM64): allow the AppImage to run as a program and open it. Debian 13 and Ubuntu 24.04 can use the [x64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.deb) or [ARM64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.deb).
+- **Server only:** follow the steps for [macOS](server/README.md#macos-on-apple-silicon), [Windows](server/README.md#windows-x64), [Linux or NAS](server/README.md#linux-or-nas) or [Docker](server/README.md#docker). You can [bring your desktop library along](server/README.md#move-from-the-desktop-app).
+- **TV:** Android TV, Google TV and Fire OS use the APK, Vega OS the VPKG and Roku the ZIP. See the [TV guide](tv/README.md).
 
-Choose the desktop app to watch on this computer, host your library, or connect to another server. Add your media folders during setup. If you used the v3 desktop app, update normally, even if you enabled browser access.
+Check any download against [SHA256SUMS](https://github.com/iant4093/TruongFlix/releases/latest/download/SHA256SUMS). Turn on **Settings › About › Install updates automatically** for desktop updates.
 
-- **On macOS** (Apple silicon, macOS 15+), open the DMG and drag TruongFlix to Applications. The app uses an ad hoc signature without Apple notarization. If macOS blocks the first launch, verify the download before choosing **System Settings → Privacy & Security → Open Anyway**.
-- **On Windows** (x64, Windows 10 or 11), run the setup EXE. If SmartScreen appears, compare the file’s hash with [SHA256SUMS](https://github.com/iant4093/TruongFlix/releases/latest/download/SHA256SUMS) before continuing.
-- **On Linux**, allow the AppImage to run as a program in its file properties, then open it. On Debian 13 or Ubuntu 24.04 you can also install the [x64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-x64.deb) or [ARM64 DEB](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Linux-arm64.deb) with `sudo apt install ./TruongFlix-Linux-x64.deb`, using the matching filename.
+### Portable desktop
 
-For automatic desktop updates, enable **Settings → About → Install updates automatically**. On Linux, automatic installation requires a writable AppImage. DEB upgrades need administrator approval.
+- **Windows:** extract the whole ZIP to a writable folder and keep `TruongFlix.portable` next to `TruongFlix.exe`. It needs the WebView2 Runtime.
+- **Linux:** make an empty folder beside the AppImage with the same name plus `.home`, such as `TruongFlix-Linux-x64.AppImage.home`.
 
-#### Portable desktop
-
-- **Windows x64** — Extract the entire [portable ZIP](https://github.com/iant4093/TruongFlix/releases/latest/download/TruongFlix-Windows-Portable-x64.zip) to a writable folder and open `TruongFlix.exe`. Keep `TruongFlix.portable` next to the executable. Windows needs the WebView2 Runtime.
-- **Linux x64 or ARM64** — Create an empty directory beside the AppImage with the same filename followed by `.home`, such as `TruongFlix-Linux-x64.AppImage.home`. Keep the two together. An adjacent `.config` directory also enables portable storage.
-
-Profiles, settings, the library database and cache stay with the portable copy. Passwords and API keys use this computer’s credential store. Enter them again on a new computer. Keep the drive private and quit before unplugging it. On Windows, keep the same folder layout when the drive letter changes.
-
-For updates, quit first. Extract a new ZIP over the Windows program files, keeping your data and downloads, or replace the Linux AppImage under its original name. Portable copies leave the installed app’s library, startup preferences and file associations alone.
-
-### Server only
-
-Use the standalone server to host a library without keeping a desktop app open. It serves the web player and shares the same library with desktop and TV clients.
-
-- **[macOS 15+ on Apple silicon](server/README.md#macos-on-apple-silicon)** — Extract the ZIP and open `Start.command`. For automatic startup, use `Install Service.command`.
-- **[Windows x64](server/README.md#windows-x64)** — Extract the ZIP and open `Start.cmd`, or install it as a Windows service for automatic startup.
-- **[Linux or NAS](server/README.md#linux-or-nas)** — The archive includes both x64 and ARM64 builds. Install FFmpeg and run `start.sh`, or use [Docker](server/README.md#docker).
-
-**Already using the desktop app?** Update it normally. If you want to move hosting to a dedicated server, [import a desktop backup](server/README.md#move-from-the-desktop-app) before starting the new library. The [v3 upgrade steps](server/README.md#back-up-or-upgrade) apply only to existing standalone servers and Docker installations.
+The library, profiles and settings travel with it. Passwords and API keys stay in each computer's credential store. To update, quit and replace the program files, keeping your data.
 
 ### Connect another screen
 
-Keep the host running. On a desktop host, enable **Settings → Devices → Browser access** to see the address and six-digit access code. For a standalone server, use its network address and the code you set at startup.
+1. On the host, turn on **Settings › Devices › Browser access** to see the address and access code. A standalone server uses the code you set.
+2. In the desktop or TV app, pick the nearby server or enter its address (port `8732` by default). In a browser, open the address or scan its QR code.
+3. Enter the access code, or choose **Sign in with your phone** on a TV, then pick a profile.
 
-- **Desktop** — Choose **Connect to a server** during setup or **Settings → Devices → Connect to another server** later. Select a nearby or saved server. **Connect on startup** opens it automatically. Videos use the built-in desktop player by default. From the profile menu, choose **Switch server** or **This computer** to change libraries.
-- **TV** — Install the app using the [TV setup and remote guide](tv/README.md), then select your server. Android TV, Google TV and Fire OS use the APK. Vega OS uses the VPKG and Roku uses the ZIP.
-- **Web** — Open the full server address in a browser or scan the address QR code in **Devices**.
-
-Nearby servers appear on the same local network. If yours is missing, enter the hostname or IP address in the desktop or TV app. Include the port if it differs from `8732`. Use the full URL for HTTPS.
-
-Sign in with the access code and choose a profile. To avoid typing the access code on a TV, choose **Sign in with your phone**. Scan the QR code or enter the temporary code under **Link a device** on an already signed-in owner profile. Check the screen and code before approving.
+With the owner PIN, **Manage Profiles › Server settings** changes the server from any connected screen.
 
 ### Add TruongFlix to your phone
 
-On your home Wi-Fi, scan the QR code under **Settings → Devices → Browser access**, or open the web address printed by your standalone server. No Tailscale account is needed on your LAN. A `truongflix-….local` name can follow the computer when its IP changes. If your network blocks local names, choose **Use IP address** to display another QR code or use the server’s numeric address.
+Open the address on your phone. On iPhone, choose **Share › Add to Home Screen** in Safari. On Android, choose **Add to Home screen › Install** in Chrome. Sign in from the new icon before saving anything offline, and keep using the same address.
 
-- **iPhone** — In Safari, choose **Share → Add to Home Screen**, turn on **Open as Web App** if shown, then tap **Add**.
-- **Android** — In Chrome, open the menu and choose **Add to Home screen → Install**. If Chrome offers a shortcut, it opens the site in your browser.
-
-Open the new icon and sign in there before saving movies or episodes. Keep using the same address and app. Switching between an IP, a hostname and HTTPS can put you in a separate browser library.
-
-Use a trusted **HTTPS** address for full installation and offline reopening. The desktop app supports optional Tailscale HTTPS. On a trusted LAN, **HTTP** supports streaming and saved videos in the open tab, but sends codes and streams unencrypted. If the server goes offline, TruongFlix retries automatically. Eligible profiles can open completed downloads while disconnected.
-
-### Play from another computer
-
-Update both the host and the desktop app for the full set of controls. In the built-in player, open **Settings → Quality** to change the stream, use the subtitle menu to search and adjust captions, or start **Watch Together**. You can also cast to a compatible Chromecast or DLNA device on your network. **Open in VLC** uses VLC installed on the computer you’re watching from.
-
-**Mini player** lets you browse the connected library using the server’s web player. Expand the video to return to the built-in player. Leave a watch party before using Mini, casting or switching players.
-
-### Manage a server remotely
-
-From the profile picker on a connected desktop, web browser or TV, choose **Manage Profiles**, enter the owner PIN and open **Server settings**. Change the server name, nearby discovery, automatic scans, playback defaults and download permissions. Choose **Save changes** to apply them. Media folders, network addresses and service credentials stay on the host.
+Reopening downloads while offline needs a trusted **HTTPS** address, which the desktop app can set up through Tailscale. Plain **HTTP** is fine for streaming on a home network you trust, but it isn't encrypted.
 
 ## Tech
 
 | Area | Stack |
 |---|---|
-| Shared server | Rust, SQLite and FFmpeg, embedded in the desktop app or run separately on macOS, Windows or Linux |
-| Desktop | Tauri 2, libmpv, native file and device access |
-| Shared frontend | React 18, TypeScript, Vite, Zustand and Tailwind CSS for desktop, web, Android TV, Google TV and Fire TV |
-| TV clients | Android WebView, React Native for Vega, native Roku SceneGraph with server-provided menus |
+| Server | Rust, SQLite and FFmpeg, built into the desktop app or run on its own |
+| Desktop | Tauri 2, libmpv |
+| Interface | React 18, TypeScript, Vite, Zustand, Tailwind CSS for desktop, web, Android TV, Google TV and Fire TV |
+| TV clients | Android WebView, React Native for Vega, native Roku SceneGraph |
 | Delivery | GitHub Actions, signed desktop updates (`latest.json`), `tv-latest.json`, `SHA256SUMS` |
 
 ## Build and test
 
-Use Node.js 22.18+, Rust 1.94, FFmpeg with `ffprobe` and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Install mpv with Homebrew on macOS, 7-Zip on Windows or the [Linux build dependencies](.github/workflows/ci.yml) including `libmpv-dev`. Local builds may ask for a [TMDB API key](https://developer.themoviedb.org/docs/getting-started) during setup.
+Needs Node 22.18+, Rust 1.94, FFmpeg with `ffprobe` and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/), plus mpv from Homebrew on macOS, 7-Zip on Windows or the [Linux packages CI installs](.github/workflows/ci.yml).
 
 ```bash
 npm ci
-npm run bundle:libmpv
-npm run bundle:trailers
-npm test
-npm run test:server
-npm run build
-(cd src-tauri && cargo test --locked)
-npm run app:dev
+npm run bundle:libmpv && npm run bundle:trailers
+npm run app:dev          # desktop app with hot reload
+npm test                 # interface tests
+npm run test:server      # server tests
+npm run generate:api     # after changing server routes or models
 ```
 
-The desktop and standalone servers share the [Rust API](server/src/protocol.rs). After changing its routes or models, run `npm run generate:api` and commit the generated [TypeScript types](src/lib/serverTypes.ts). CI checks that they match.
-
-For local testing of H.264 remuxing, run `node scripts/bundle-remux.mjs`. This builds the bundled FFmpeg helper from pinned source. The [release workflow](.github/workflows/ci.yml) shows the required compiler and build tools for each platform.
-
-[CI](https://github.com/iant4093/TruongFlix/actions/workflows/ci.yml) builds the installers and runs the browser, TV and desktop checks on `main`. It also tests the extracted servers, Windows and macOS service upgrades and recovery, and a Windows library restored on macOS. Run **CI** on the same commit with **publish** enabled to release the tested `4.0.x` build.
+CI builds every installer and runs the browser, TV, server and desktop checks. Releases are published by running **CI** on `main` with **publish** on; installed apps update from that release.
 
 TruongFlix is licensed under the [MIT License](LICENSE).
 
