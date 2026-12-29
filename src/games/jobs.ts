@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import * as db from '../services/db';
-import { onTorrentCompleted, pollTorrents, syncTorrentEngineConfig } from '../services/torrents';
+import { onTorrentCompleted, pollTorrents, stopSeedingTorrent, syncTorrentEngineConfig } from '../services/torrents';
 import { useLibraryStore } from '../store/useLibraryStore';
 import type { TorrentAddOptions, TorrentItem, TorrentStatus } from '../types/media';
 import { buildInstallJob, buildOptions, chooseLanguage, defaultChoices, resolvePath } from './installerOptions';
@@ -412,6 +412,13 @@ export async function installGame(gameId: number, chosen?: InstallChoices, inspe
     if (!choices.installDir) throw new Error('Choose a folder for installed games in Games › Games settings.');
     const options = buildOptions(info, choices.language, missingOptionalFor(game));
     const job = buildInstallJob(info, options, choices, { folders: await folders() });
+    // Windows cannot launch setup.exe while the torrent holds it open for writing.
+    // Build the job first, while the transfer still lists the optional files we skipped.
+    const transfer = useLibraryStore.getState().torrents.find((t) => t.infoHash === game.infoHash);
+    if (transfer?.purpose === 'game' && transfer.inSession) {
+      if (!transfer.finished) throw new Error('Wait for the game download to finish before installing.');
+      await stopSeedingTorrent(transfer.infoHash);
+    }
     rememberInstallerJob(gameId, jobId);
     await patchGame(gameId, { status: 'installing', choices, installDir: choices.installDir, error: null });
 
