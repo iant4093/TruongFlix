@@ -18,7 +18,7 @@ RUN npm ci
 COPY src ./src
 COPY public ./public
 COPY index.html remote.html postcss.config.js tailwind.config.js tsconfig.json vite.config.ts ./
-RUN npm run build
+RUN TF_SERVER_ONLY=1 npm run build
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg fonts-dejavu-core libssl3 \

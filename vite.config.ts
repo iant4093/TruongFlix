@@ -29,8 +29,10 @@ export default defineConfig({
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     rollupOptions: {
-      // The desktop app, plus the browser app served to phones/tablets on the home network.
-      input: { main: 'index.html', remote: 'remote.html', tray: 'tray.html' },
+      // Standalone servers only serve the browser app. Desktop also embeds it for LAN clients.
+      input: process.env.TF_SERVER_ONLY === '1'
+        ? { remote: 'remote.html' }
+        : { main: 'index.html', remote: 'remote.html', tray: 'tray.html' },
     },
   },
 });
