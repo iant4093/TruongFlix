@@ -15,8 +15,8 @@ export default function QueuePanel({ className = '' }: { className?: string }) {
   const next = queue.items.slice(queue.index + 1, queue.index + 1 + shown).map((item, i) => ({ item, index: queue.index + 1 + i }));
   const reduce = useReducedMotion() ?? false;
   return (
-    <div className={`flex min-h-0 flex-col ${className}`}>
-      <div className="flex items-center gap-2 px-5 pb-3 pt-1">
+    <div className={`tfm-queue flex min-h-0 flex-col ${className}`}>
+      <div className="tfm-queue-header flex items-center gap-2 px-5 pb-3 pt-1">
         <h2 className="flex-1 text-lg font-bold">Playing Next</h2>
         <button
           type="button"
@@ -26,7 +26,7 @@ export default function QueuePanel({ className = '' }: { className?: string }) {
           title="Shuffle"
           className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${queue.shuffle ? 'bg-white text-black' : 'bg-white/10 text-white/80 hover:bg-white/15'}`}
         >
-          <Shuffle className="h-3.5 w-3.5" /> Shuffle
+          <Shuffle className="h-3.5 w-3.5" /> <span>Shuffle</span>
         </button>
         <button
           type="button"
@@ -36,7 +36,7 @@ export default function QueuePanel({ className = '' }: { className?: string }) {
           title={queue.repeat === 'one' ? 'Repeat one' : queue.repeat === 'all' ? 'Repeat all' : 'Repeat off'}
           className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${queue.repeat !== 'off' ? 'bg-white text-black' : 'bg-white/10 text-white/80 hover:bg-white/15'}`}
         >
-          {queue.repeat === 'one' ? <Repeat1 className="h-3.5 w-3.5" /> : <Repeat className="h-3.5 w-3.5" />} Repeat
+          {queue.repeat === 'one' ? <Repeat1 className="h-3.5 w-3.5" /> : <Repeat className="h-3.5 w-3.5" />} <span>Repeat</span>
         </button>
       </div>
       {next.length > 0 && (
@@ -85,7 +85,7 @@ export default function QueuePanel({ className = '' }: { className?: string }) {
                   <div className="truncate text-xs text-white/55">{t.artist}</div>
                 </div>
               </button>
-              <div className="flex shrink-0 items-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+              <div className="flex shrink-0 items-center [@media(hover:hover)]:opacity-0 group-hover:!opacity-100 group-focus-within:!opacity-100">
                 <button type="button" aria-label={`Move ${t.title} up`} disabled={n === 0} onClick={() => moveInQueue(index, index - 1)} className="flex h-8 w-8 items-center justify-center rounded-full text-white/60 hover:bg-white/10 disabled:opacity-30">
                   <ArrowUp className="h-4 w-4" />
                 </button>

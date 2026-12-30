@@ -80,6 +80,14 @@
 .tfm-scroll { scrollbar-width: none; }
 .tfm-scroll::-webkit-scrollbar { display: none; }
 
+/* Also applies to the half-width queue on landscape phones. */
+.tfm-queue { container: queue / inline-size; }
+@container queue (max-width: 22rem) {
+  .tfm-queue-header { padding-inline: .75rem; }
+  .tfm-queue-header button span { display: none; }
+  .tfm-queue-header button { padding-inline: .625rem; }
+}
+
 .tfm-range { -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; }
 .tfm-range::-webkit-slider-thumb { -webkit-appearance: none; width: 0; height: 0; }
 .tfm-range::-moz-range-thumb { width: 0; height: 0; border: 0; }

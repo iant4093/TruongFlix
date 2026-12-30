@@ -85,7 +85,7 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   useBackToClose(downloads, () => showDownloads(false));
   const nested = !!artist || !!collection;
   const content = useRef<HTMLDivElement>(null);
-  const origins = useRef(new Map<string, { label: string; y: number }>());
+  const origins = useRef(new Map<string, { label?: string | null; y: number }>());
   useEffect(() => {
     // Keep focus in search when replacing the previous results.
     origins.current.clear();
@@ -95,21 +95,27 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   const route = artist ? 'artist' : collection || 'home';
   function remember() {
     const active = document.activeElement;
-    if (!active || !content.current?.contains(active) || !document.documentElement.classList.contains('tv-focus')) return;
-    const label = active.getAttribute('aria-label') || active.textContent;
-    if (label) origins.current.set(route, { label, y: window.scrollY });
+    const label = active && content.current?.contains(active) && document.documentElement.classList.contains('tv-focus')
+      ? active.getAttribute('aria-label') || active.textContent : undefined;
+    origins.current.set(route, { label, y: window.scrollY });
   }
   useLayoutEffect(() => {
+    // Touch taps don't necessarily focus the card. Wait for the Back entry
+    // and cached shelves before restoring position, with or without focus.
     const origin = origins.current.get(route);
     origins.current.delete(route);
-    if (!origin || !document.documentElement.classList.contains('tv-focus')) return;
-    const target = Array.from(content.current?.querySelectorAll('button') ?? [])
-      .find(button => (button.getAttribute('aria-label') || button.textContent) === origin.label);
-    if (target) {
-      window.scrollTo({ top: origin.y, behavior: 'instant' });
-      target.focus({ preventScroll: true });
-      ensureVisible(target);
-    }
+    if (!origin && route === 'home') return;
+    const frame = requestAnimationFrame(() => {
+      window.scrollTo({ top: origin?.y ?? 0, behavior: 'instant' });
+      if (!origin?.label || !document.documentElement.classList.contains('tv-focus')) return;
+      const target = Array.from(content.current?.querySelectorAll('button') ?? [])
+        .find(button => (button.getAttribute('aria-label') || button.textContent) === origin.label);
+      if (target) {
+        target.focus({ preventScroll: true });
+        ensureVisible(target);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   }, [route]);
   const choice = quality ?? status?.quality ?? 'lossless';
   const start = async (id: string, track?: string) => {
@@ -141,11 +147,12 @@ export default function RemoteMusicBrowse({ who, query, toLibrary }: { who: Remo
   return <SectionMemory key={who.id} section={'remote:music:' + who.id} active={false}>
     <MusicCatalogClient.Provider value={client}>
     <div ref={content} className="px-[4%] pb-12">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 max-sm:mb-4 max-sm:pt-3">
+        {!nested && !query.trim() && <h1 className="text-3xl font-bold tracking-tight sm:hidden">Music</h1>}
         {nested ? <button className="nf-btn-ghost" onClick={() => artist ? setArtist(undefined) : setCollection('')}>
           <ChevronLeft size={18} />Back to music</button> :
           query.trim() ? <h2 className="text-xl font-semibold">Music results</h2> :
-            <div className="no-scrollbar min-w-0 max-w-full overflow-x-auto px-2.5">
+            <div className="no-scrollbar min-w-0 max-w-full overflow-x-auto px-2.5 max-sm:order-last max-sm:basis-full max-sm:[&>div]:justify-between max-[380px]:[&_button]:text-xs">
               <BrowseTabs ariaLabel="Browse music" value={tab} options={tabs} onChange={setTab} />
             </div>}
         {(enabled || jobs.length > 0) && <button className="nf-btn-ghost" aria-label="Music downloads" onClick={() => showDownloads(true)}>

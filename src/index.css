@@ -546,7 +546,9 @@ html.player-mode [data-hover-card] {
   }
   [data-browser-app] .app-wordmark { margin-right: .5rem; }
   [data-browser-app] .app-wordmark .nf-wordmark { font-size: 1.55rem; }
-  [data-browser-app] [data-nav-tabs] {
+  /* Music and other in-page tabs share the navigation hooks. Only the
+     main links belong to the fixed header on phones. */
+  [data-browser-app] .app-nav > [data-nav-tabs] {
     position: absolute;
     inset: 100% 0 auto;
     height: var(--primary-row);

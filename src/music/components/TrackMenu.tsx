@@ -86,23 +86,33 @@ function Menu({ anchor, point, tracks, context, close, closing = false, linksOnl
   const stableClose = useCallback(close, [close]);
   const ref = useDismiss(!closing, stableClose, anchor);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  const sheet = typeof window !== 'undefined' && window.innerWidth < 640;
+  const [[width, height], setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
+  const sheet = width < 640;
   const ids = tracks.map((t) => t.id);
   const single = tracks.length === 1 ? byId.get(tracks[0].id) ?? tracks[0] : null;
 
+  // An open popover can otherwise be stranded offscreen after rotation.
   useLayoutEffect(() => {
-    if (sheet || (!anchor && !point) || !ref.current) return;
+    const resize = () => setViewport([window.innerWidth, window.innerHeight]);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (sheet || !ref.current) return;
     const h = ref.current.offsetHeight;
     const w = ref.current.offsetWidth;
+    const position = (top: number, left: number) => setPos({
+      top: Math.max(8, Math.min(height - h - 8, top)),
+      left: Math.max(8, Math.min(width - w - 8, left)),
+    });
     if (point) {
-      const top = point.y + h > window.innerHeight - 8 ? Math.max(8, point.y - h) : point.y;
-      const left = point.x + w > window.innerWidth - 8 ? Math.max(8, point.x - w) : point.x;
-      return setPos({ top, left });
+      position(point.y + h > height - 8 ? point.y - h : point.y, point.x + w > width - 8 ? point.x - w : point.x);
+    } else if (anchor) {
+      const r = anchor.getBoundingClientRect();
+      position(r.bottom + 6 + h > height - 8 ? r.top - h - 6 : r.bottom + 6, linksOnly ? r.left : r.right - w);
     }
-    const r = anchor!.getBoundingClientRect();
-    const top = r.bottom + 6 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6;
-    setPos({ top, left: Math.max(8, Math.min(window.innerWidth - w - 8, (linksOnly ? r.left : r.right - w))) });
-  }, [anchor, point, sheet, page, ref, linksOnly]);
+  }, [anchor, point, sheet, width, height, page, ref, linksOnly]);
 
   useLayoutEffect(() => {
     const menu = ref.current;
@@ -269,7 +279,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false, linksOnl
   return createPortal(
     sheet ? (
       <div className={`nf-fade fixed inset-0 z-[250] bg-black/50 ${leavingClass(closing)}`} onClick={(e) => e.stopPropagation()}>
-        <div ref={ref} aria-hidden={closing || undefined} role="menu" className="nf-sheet-up absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden rounded-2xl border border-white/10 bg-[#2c2c2e]/95 py-2 shadow-2xl backdrop-blur-xl">
+        <div ref={ref} aria-hidden={closing || undefined} role="menu" className="nf-sheet-up absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#2c2c2e]/95 py-2 shadow-2xl backdrop-blur-xl">
           {body}
           <div className="mt-1 border-t border-white/10 px-2 pt-2">
             <button onClick={close} className="h-11 w-full rounded-xl text-[15px] font-semibold text-white/80 active:bg-white/10">
@@ -284,7 +294,7 @@ function Menu({ anchor, point, tracks, context, close, closing = false, linksOnl
         role="menu" aria-hidden={closing || undefined}
         onClick={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.preventDefault()}
-        className={`nf-pop-in fixed z-[250] w-60 overflow-hidden rounded-xl border border-white/10 bg-[#2c2c2e]/95 py-1.5 shadow-2xl backdrop-blur-xl ${leavingClass(closing)}`}
+        className={`nf-pop-in fixed z-[250] max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#2c2c2e]/95 py-1.5 shadow-2xl backdrop-blur-xl ${leavingClass(closing)}`}
         style={pos ? { top: pos.top, left: pos.left } : { visibility: 'hidden', top: 0, left: 0 }}
       >
         {body}

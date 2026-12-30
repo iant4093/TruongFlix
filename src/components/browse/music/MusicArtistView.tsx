@@ -64,7 +64,8 @@ export default function MusicArtistView({ artist, onAlbum, tileState }: { artist
             <section>
               <div className="mb-4 flex flex-wrap items-center gap-4">
                 <h3 className="text-xl font-bold tracking-tight">Discography</h3>
-                {sections.length > 1 && <SegmentedControl ariaLabel="Discography" size="sm" value={current} options={sections} onChange={setSection} />}
+                {sections.length > 1 && <SegmentedControl ariaLabel="Discography" size="sm" value={current} options={sections} onChange={setSection}
+                  className="max-w-full overflow-x-auto whitespace-nowrap max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs" />}
               </div>
               <MusicGrid key={current} name={artist.id + current} items={page[current].map(album =>
                 <AlbumTile key={album.id} album={album} state={tileState(album)} onOpen={onAlbum} />)} />

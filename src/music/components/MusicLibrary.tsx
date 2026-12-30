@@ -38,6 +38,8 @@ export default function MusicLibrary({ variant, browser, emptyAction, emptyHint,
   const depth = useMusicNav((s) => s.stack.length);
   const hasTrack = useMusicPlayer((s) => !!s.track);
   const phone = variant === 'phone';
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searching = phone && (searchOpen || !!query);
   const tabRow = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -47,6 +49,7 @@ export default function MusicLibrary({ variant, browser, emptyAction, emptyHint,
   // Music restores the section's own position.
   const mounted = useRef(false);
   useLayoutEffect(() => {
+    setSearchOpen(false);
     if (!mounted.current) {
       mounted.current = true;
       return;
@@ -55,6 +58,16 @@ export default function MusicLibrary({ variant, browser, emptyAction, emptyHint,
   }, [route]);
 
   const tab = 'id' in route ? null : route.page;
+  // "See All" can select a tab outside the horizontal viewport. Move just
+  // this row, leaving the page's saved vertical scroll position intact.
+  useLayoutEffect(() => {
+    const row = tabRow.current;
+    const active = row?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!row || !active || !phone) return;
+    if (active.offsetLeft < row.scrollLeft || active.offsetLeft + active.offsetWidth > row.scrollLeft + row.clientWidth - 40) {
+      row.scrollLeft = active.offsetLeft - (row.clientWidth - active.offsetWidth) / 2;
+    }
+  }, [tab, phone, searching]);
   // Pages slide in from the right when opened and from the left on Back; tabs and search fade.
   const stack = useMusicNav((s) => s.stack);
   const page = useRef<HTMLDivElement>(null);
@@ -99,17 +112,20 @@ export default function MusicLibrary({ variant, browser, emptyAction, emptyHint,
         if (control && document.documentElement.classList.contains('tv-focus')) origins.current.set(depth, [...e.currentTarget.querySelectorAll('button')].indexOf(control));
       }}
       className={phone ? `min-h-[100dvh] ${hasTrack ? 'pb-36' : 'pb-16'}` : `min-h-screen px-[4%] pt-24 ${hasTrack ? 'pb-36' : 'pb-20'}`}>
-      <header className={phone ? 'relative px-4 pb-4 pt-1' : 'mb-6'}>
+      <header className={phone ? 'px-4 pb-4 pt-3' : 'mb-6'}>
         <div className="flex items-center gap-3">
-          {depth > 1 && !query ? (
+          {!searching && depth > 1 && !query ? (
             <button type="button" onClick={goBack} aria-label="Back" className="-ml-2 flex h-10 w-10 items-center justify-center rounded-full text-[#fa2d48] hover:bg-white/10">
               <ChevronLeft className="h-7 w-7" />
             </button>
           ) : null}
-          <h1 className={`font-bold tracking-tight ${phone ? 'text-3xl' : 'text-4xl'}`}>Music</h1>
-          <div className="flex-1" />
-          {(browser || phone || !!query) && <SearchBox phone={phone} />}
-          {headerExtra}
+          {!searching && <h1 className={`flex-1 font-bold tracking-tight ${phone ? 'text-3xl' : 'text-4xl'}`}>Music</h1>}
+          {phone && !searching ? (
+            <button type="button" aria-label="Search music" onClick={() => setSearchOpen(true)} className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/10">
+              <Search className="h-6 w-6" />
+            </button>
+          ) : (browser || phone || !!query) && <SearchBox phone={phone} close={() => setSearchOpen(false)} />}
+          {!searching && headerExtra}
         </div>
         {/* On narrow screens the row scrolls; its right edge fades so the hidden tabs read as more. */}
         <nav data-nav-row="" data-nav-tabs="" ref={tabRow} aria-label="Music sections" className="tfm-scroll relative -mx-1 mt-4 flex gap-2 overflow-x-auto px-1 max-sm:-mr-4 max-sm:pr-8 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)]">
@@ -135,36 +151,28 @@ export default function MusicLibrary({ variant, browser, emptyAction, emptyHint,
   );
 }
 
-function SearchBox({ phone }: { phone: boolean }) {
+function SearchBox({ phone, close }: { phone: boolean; close: () => void }) {
   const query = useMusicNav((s) => s.query);
-  const [open, setOpen] = useState(!phone || !!query);
-  const input = useRef<HTMLInputElement>(null);
-  if (phone && !open)
-    return (
-      <button type="button" aria-label="Search music" onClick={() => { setOpen(true); setTimeout(() => input.current?.focus(), 0); }} className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/10">
-        <Search className="h-6 w-6" />
-      </button>
-    );
+  const clear = () => { setMusicQuery(''); close(); };
   return (
-    <div className={`flex h-10 items-center gap-2 rounded-xl bg-white/10 px-3 ${phone ? 'nf-fade absolute inset-x-4 top-1 z-10 bg-[#2c2c2e]' : 'w-72'}`}>
+    <div className={`flex h-10 min-w-0 items-center gap-2 rounded-xl bg-white/10 px-3 ${phone ? 'flex-1' : 'w-72'}`}>
       <Search className="h-4 w-4 shrink-0 text-white/50" />
       <input
-        ref={input}
+        autoFocus={phone}
         value={query}
         onChange={(e) => setMusicQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation();
-            setMusicQuery('');
-            if (phone) setOpen(false);
+            clear();
           }
         }}
         aria-label="Search music"
         placeholder="Songs, albums, artists"
-        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-white/40"
+        className={`min-w-0 flex-1 bg-transparent outline-none placeholder:text-white/40 ${phone ? 'text-base' : 'text-sm'}`}
       />
       {(query || phone) && (
-        <button type="button" aria-label="Clear search" onClick={() => { setMusicQuery(''); if (phone) setOpen(false); }} className="text-white/60 hover:text-white">
+        <button type="button" aria-label="Clear search" onClick={clear} className="-mr-3 p-3 text-white/60 hover:text-white">
           <X className="h-4 w-4" />
         </button>
       )}
@@ -254,7 +262,7 @@ function PinBadge({ kind, id, name }: { kind: MusicPinKind; id: number; name: st
       title={pinned ? 'Unpin' : 'Pin to Listen Now'}
       aria-pressed={pinned}
       onClick={() => togglePin(kind, id, pinned)}
-      data-nav-skip="" className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100"
+      data-nav-skip="" className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition [@media(hover:none)]:hidden hover:scale-105 hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100"
     >
       <Pin className={`h-4 w-4 ${pinned ? 'fill-[#fa2d48] text-[#fa2d48]' : ''}`} />
     </button>
@@ -289,7 +297,7 @@ export function AlbumCard({ album, className = 'w-40 sm:w-44 shrink-0' }: { albu
           type="button"
           aria-label={`Play ${album.title}`}
           onClick={() => playTracks(album.trackIds, 0)}
-          data-nav-skip="" className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
+          data-nav-skip="" className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition [@media(hover:none)]:hidden hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
         >
           <Play className="ml-0.5 h-5 w-5 fill-current" strokeWidth={0} />
         </button>
@@ -318,7 +326,7 @@ export function PlaylistCard({ playlist, className = 'w-40 sm:w-44 shrink-0' }: 
             type="button"
             aria-label={`Play ${playlist.name}`}
             onClick={() => playTracks(ids, 0)}
-            data-nav-skip="" className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
+            data-nav-skip="" className="absolute bottom-2 left-2 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white opacity-0 shadow-lg backdrop-blur transition [@media(hover:none)]:hidden hover:scale-105 hover:bg-[#fa2d48] focus-visible:opacity-100 group-hover:opacity-100"
           >
             <Play className="ml-0.5 h-5 w-5 fill-current" strokeWidth={0} />
           </button>
@@ -336,12 +344,13 @@ export function PlaylistCard({ playlist, className = 'w-40 sm:w-44 shrink-0' }: 
 }
 
 function PlayButtons({ ids, className = '' }: { ids: number[]; className?: string }) {
+  const button = 'flex h-11 min-w-0 items-center justify-center gap-2 rounded-full px-2 font-semibold text-white disabled:opacity-40 max-sm:flex-1 max-sm:text-sm sm:min-w-[8.5rem] sm:px-5';
   return (
-    <div className={`flex gap-3 ${className}`}>
-      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, 0, { shuffle: false })} className={`flex h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-full px-5 font-semibold text-white disabled:opacity-40 ${ACCENT}`}>
+    <div className={`flex gap-2 sm:gap-3 ${className}`}>
+      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, 0, { shuffle: false })} className={`${button} ${ACCENT}`}>
         <Play className="h-4 w-4 fill-current" strokeWidth={0} /> Play
       </button>
-      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })} className="flex h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-full bg-white/10 px-5 font-semibold text-white hover:bg-white/15 disabled:opacity-40">
+      <button type="button" disabled={!ids.length} onClick={() => playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })} className={`${button} bg-white/10 hover:bg-white/15`}>
         <Shuffle className="h-4 w-4" /> Shuffle
       </button>
     </div>
@@ -463,7 +472,7 @@ function Songs({ tracks }: { tracks: MusicTrack[] }) {
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <span className="text-sm text-white/50">{tracks.length} songs</span>
-        <PlayButtons ids={ids} />
+        <PlayButtons ids={ids} className="max-sm:flex-1" />
       </div>
       <TrackList tracks={shown} queueIds={ids} />
       {sentinel}
@@ -477,11 +486,11 @@ function Favourites({ tracks }: { tracks: MusicTrack[] }) {
   const ids = useMemo(() => favs.map(t => t.id), [favs]);
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-center gap-5">
+      <div className="mb-5 flex flex-wrap items-center gap-5 max-sm:flex-col max-sm:text-center">
         <div className="flex h-28 w-28 items-center justify-center rounded-xl bg-gradient-to-br from-[#fa2d48] to-[#7a1530] shadow-lg">
           <Heart className="h-12 w-12 fill-white" />
         </div>
-        <div>
+        <div className="max-sm:w-full max-sm:max-w-sm">
           <h2 className="text-2xl font-bold">Favourite Songs</h2>
           <p className="text-sm text-white/55">{favs.length} songs</p>
           <PlayButtons ids={ids} className="mt-3" />
@@ -520,7 +529,7 @@ function Playlists({ library }: { library: Library }) {
 
 function SearchResults({ library, query }: { library: Library; query: string }) {
   const r = useMemo(() => searchMusic(library, query), [library, query]);
-  if (!r.tracks.length && !r.albums.length && !r.artists.length) return <p className="py-16 text-center text-white/50">No results for “{query}”.</p>;
+  if (!r.tracks.length && !r.albums.length && !r.artists.length) return <p className="break-words py-16 text-center text-white/50">No results for “{query}”.</p>;
   return (
     <>
       {r.artists.length > 0 && (
@@ -545,7 +554,7 @@ function SearchResults({ library, query }: { library: Library; query: string }) 
 }
 
 function DetailHeader({ art, mosaic, title, subtitle, description, meta, ids, actions, phone, round = false, onSubtitle, onCover }: { art?: string | null; mosaic?: string[]; title: string; subtitle?: string; description?: string; meta?: string; ids: number[]; actions?: ReactNode; phone: boolean; round?: boolean; onSubtitle?: () => void; onCover?: () => void }) {
-  const size = `${phone ? 'w-60' : 'w-56'} shrink-0 shadow-2xl`;
+  const size = `${phone ? 'w-[min(60vw,42svh,15rem)]' : 'w-56'} shrink-0 shadow-2xl`;
   const cover = mosaic ? <Mosaic arts={mosaic} className={onCover ? 'w-full' : size} /> : <Cover art={art ?? null} className={onCover ? 'w-full' : size} rounded={round ? 'rounded-full' : 'rounded-xl'} />;
   return (
     <div className={`mb-6 flex gap-6 ${phone ? 'flex-col items-center text-center' : 'items-end'}`}>
@@ -559,7 +568,7 @@ function DetailHeader({ art, mosaic, title, subtitle, description, meta, ids, ac
       ) : (
         cover
       )}
-      <div className="min-w-0">
+      <div className={`min-w-0 [overflow-wrap:anywhere] ${phone ? 'w-full max-w-md' : ''}`}>
         <h2 className={`font-bold leading-tight ${phone ? 'text-2xl' : 'text-4xl'}`}>{title}</h2>
         {subtitle &&
           (onSubtitle ? (
@@ -571,8 +580,8 @@ function DetailHeader({ art, mosaic, title, subtitle, description, meta, ids, ac
           ))}
         {description && <p className="mt-2 max-w-2xl break-words text-[15px] text-white/70">{description}</p>}
         {meta && <div className="mt-1 text-sm uppercase tracking-wide text-white/50">{meta}</div>}
-        <div className={`mt-5 flex flex-wrap items-center gap-3 ${phone ? 'justify-center' : ''}`}>
-          <PlayButtons ids={ids} />
+        <div className={`mt-5 flex flex-wrap items-center gap-3 ${phone ? 'justify-center max-sm:gap-2' : ''}`}>
+          <PlayButtons ids={ids} className={phone ? (mosaic ? 'basis-full justify-center' : 'min-w-0 flex-1') : ''} />
           {actions}
         </div>
       </div>
@@ -621,10 +630,10 @@ function ArtistPage({ library, id }: { library: Library; id: number }) {
   const albums = artist.albumIds.map((a) => library.albums.find((x) => x.id === a)).filter((a): a is MusicAlbum => !!a);
   return (
     <div>
-      <div className="mb-8 flex flex-wrap items-end gap-6">
+      <div className="mb-8 flex flex-wrap items-end gap-6 max-sm:flex-col max-sm:items-center max-sm:text-center">
         <Cover art={artist.art} rounded="rounded-full" className="w-40 shrink-0 shadow-2xl sm:w-48" />
-        <div>
-          <h2 className="text-4xl font-bold">{artist.name}</h2>
+        <div className="min-w-0 max-sm:w-full max-sm:max-w-sm">
+          <h2 className="break-words text-4xl font-bold max-sm:text-2xl">{artist.name}</h2>
           <PlayButtons ids={songs.map((t) => t.id)} className="mt-4" />
         </div>
       </div>

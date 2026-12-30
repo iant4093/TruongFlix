@@ -53,6 +53,25 @@ afterEach(() => {
   useMusicPlayer.setState({ library: null, byId: new Map(), api: null });
 });
 
+it('gives mobile search the title row and restores Back when a result opens', () => {
+  load([], []);
+  render(<MusicLibrary browser variant="phone" />);
+  const search = () => screen.getByRole('button', { name: 'Search music' });
+  fireEvent.click(search());
+  const input = screen.getByRole('textbox', { name: 'Search music' });
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole('heading', { name: 'Music' })).toBeNull();
+  fireEvent.change(input, { target: { value: 'Neon' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Neon Harbour by Luma Vale' }));
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
+  fireEvent.click(search());
+  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+  expect(screen.getByRole('heading', { name: 'Music' })).toBeTruthy();
+  expect(currentRoute(useMusicNav.getState())).toEqual({ page: 'album', id: 1 });
+});
+
 it.each([
   ['Go to Album', { page: 'album', id: 2 }],
   ['Go to Artist', { page: 'artist', id: 1 }],

@@ -5,6 +5,9 @@ import LibraryBrowser from '../src/components/library/Browser';
 import { sendKey } from '../src/components/common/TvNavigation';
 import { runTvAction } from '../src/remote/tvActions';
 import FullPlayer from '../src/music/components/FullPlayer';
+import MusicLibrary from '../src/music/components/MusicLibrary';
+import Navigation from '../src/components/layout/Navigation';
+import { musicTabs } from '../src/components/browse/music/CatalogPage';
 import CatalogDialog from '../src/components/browse/CatalogDialog';
 import MiniBar from '../src/music/components/MiniBar';
 import { useMusicPlayer } from '../src/music/player';
@@ -44,6 +47,38 @@ const arrow = (key: string) => document.activeElement!.dispatchEvent(
 );
 
 try {
+  // Reuse the real styles in a phone viewport. The fixed main navigation and
+  // both Music tab strips share a controller hook, but only the first is fixed.
+  const phone = document.createElement('iframe');
+  phone.width = '402';
+  phone.height = '860';
+  document.body.append(phone);
+  const mobile = phone.contentDocument!;
+  for (const style of document.querySelectorAll('style')) mobile.head.append(style.cloneNode(true));
+  const host = mobile.body.appendChild(mobile.createElement('div'));
+  const mobileRoot = createRoot(host);
+  for (const library of [false, true]) {
+    flushSync(() => mobileRoot.render(<div data-browser-app="">
+      <Navigation view={library ? 'music' : 'browse'} kind="music" unrestricted setView={() => {}} setKind={() => {}}
+        search="" setSearch={() => {}} returnHome={() => {}}>{null}</Navigation>
+      <main className="tf-browser-main">
+        {library ? <MusicLibrary browser variant="phone" /> : <>
+          <BrowseTabs value="discover" ariaLabel="Browse music" options={musicTabs} onChange={() => {}} />
+          <section>Featured</section>
+        </>}
+      </main>
+    </div>));
+    const box = (selector: string) => mobile.querySelector(selector)!.getBoundingClientRect();
+    const main = box('.app-nav > [data-nav-tabs]');
+    const media = box('[data-media-tabs]');
+    const tabs = box('main [data-nav-tabs]');
+    if (!tabs.height || main.top < box('.app-nav').bottom || media.top < main.bottom || tabs.top < media.bottom ||
+        tabs.bottom > box(library ? '[data-music-page]' : 'section').top)
+      throw Error('Mobile Music tabs overlap ' + (library ? 'the library' : 'the catalog'));
+  }
+  mobileRoot.unmount();
+  phone.remove();
+
   const title = { title: 'Featured', kind: 'movie' as const, id: 0, year: null, poster: null, backdrop: null, overview: 'Featured on TV', voteAverage: 0 };
   for (const web of [true, false]) {
     const dispose = web ? installArrowNavigation() : null;

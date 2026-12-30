@@ -53,13 +53,13 @@ export function AlbumView({ album, onClose, onArtist, active = true, hidden, onT
               </p>
               <h2
                 title={release?.title ?? album.title}
-                className={`mt-2 line-clamp-2 font-extrabold leading-tight tracking-tight ${(release?.title ?? album.title).length > 36 ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'}`}
+                className={`mt-2 line-clamp-2 break-words font-extrabold leading-tight tracking-tight ${(release?.title ?? album.title).length > 36 ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'}`}
               >
                 {release?.title ?? album.title}
               </h2>
               <button
                 type="button"
-                className="-ml-2 mt-1 rounded-lg px-2 py-1.5 text-lg font-semibold text-[#ff6378] hover:underline disabled:no-underline"
+                className="-ml-2 mt-1 max-w-full break-words rounded-lg px-2 py-1.5 text-left text-lg font-semibold text-[#ff6378] hover:underline disabled:no-underline"
                 disabled={!artistId}
                 onClick={() => artistId && onArtist({ id: artistId, name: release?.artist ?? album.artist })}
               >
@@ -82,7 +82,7 @@ export function AlbumView({ album, onClose, onArtist, active = true, hidden, onT
                   {[`${release.tracks.length} ${release.tracks.length === 1 ? 'song' : 'songs'}`, minutes(release.tracks.reduce((n, t) => n + (t.lengthMs ?? 0), 0)), release.genres[0], release.label].filter(Boolean).join(' · ')}
                 </p>
               )}
-              {release ? actions(release) : !detail.error && <Bone className="mt-6 h-11 w-64 rounded" tone="soft" />}
+              {release ? actions(release) : !detail.error && <Bone className="mt-6 h-11 w-64 max-w-full rounded" tone="soft" />}
             </div>
           </div>
         </div>

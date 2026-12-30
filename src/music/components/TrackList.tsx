@@ -84,7 +84,7 @@ export default function TrackList({ tracks, lead = 'art', showAlbum = true, show
                   e.stopPropagation();
                   void toggleFavourite(t).catch((err) => musicToast(String(err)));
                 }}
-                className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-full sm:flex ${t.favourite ? 'text-[#fa2d48]' : 'text-white/40 opacity-0 hover:text-white group-hover:opacity-100'}`}
+                className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-full sm:flex ${t.favourite ? 'text-[#fa2d48]' : 'text-white/40 [@media(hover:hover)]:opacity-0 hover:text-white group-hover:!opacity-100 focus-visible:!opacity-100'}`}
               >
                 <Heart className={`h-4 w-4 ${t.favourite ? 'fill-current' : ''}`} />
               </button>

@@ -14,18 +14,21 @@ import TrackMenu, { openTrackMenuAt } from './TrackMenu';
 import { Cover, PlayPauseIcon, RoundButton, Scrubber, VolumeSlider } from './ui';
 import { errorMessage } from '../../lib/errors';
 
-/** Wide enough for artwork and lyrics side by side. */
-export function useWide() {
-  const query = '(min-width: 900px)';
-  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(query).matches);
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(query).matches);
   useEffect(() => {
     const mq = window.matchMedia?.(query);
     if (!mq) return;
-    const on = () => setWide(mq.matches);
+    const on = () => setMatches(mq.matches);
     mq.addEventListener('change', on);
     return () => mq.removeEventListener('change', on);
-  }, []);
-  return wide;
+  }, [query]);
+  return matches;
+}
+
+/** Wide enough for artwork and lyrics side by side. */
+export function useWide() {
+  return useMedia('(min-width: 900px)');
 }
 
 function useSoftArt(url: string | null) {
@@ -134,6 +137,8 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
   const error = useMusicPlayer((s) => s.error);
   const reduce = useReducedMotion() ?? false;
   const wide = useWide();
+  const short = useMedia('(min-width: 520px) and (max-height: 580px)');
+  const largeButtons = useMedia('(min-width: 380px)');
   const drag = useDragControls();
   const sheet = useRef<HTMLDivElement>(null);
   const browsing = useRef(false);
@@ -220,7 +225,7 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
   const trackMenu = (event: React.MouseEvent) => openTrackMenuAt(event, [track], { onBrowse: browse });
   const info = (
     <div data-music-row="info" data-context-card="" onContextMenu={trackMenu} className="flex items-center gap-3">
-      {title(false)}
+      {title(short)}
       <RoundButton label={track.favourite ? 'Remove from Favourites' : 'Favourite'} active={track.favourite} onClick={fav} className="h-10 w-10">
         <Heart className={`h-5 w-5 ${track.favourite ? 'fill-[#ff5270] text-[#ff5270]' : ''}`} />
       </RoundButton>
@@ -236,17 +241,17 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
   );
 
   const volumeRow = (
-    <div data-music-row="volume" className="flex items-center gap-3 text-white/60">
+    <div data-music-row="volume" className={`flex items-center gap-3 text-white/60 ${short ? 'min-w-0 flex-1' : ''}`}>
       <button type="button" aria-label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute} className="nf-circle-btn h-9 w-9">
         <VolumeIcon className="h-4 w-4" />
       </button>
-      <VolumeSlider className="flex-1" />
-      <Volume2 className="h-4 w-4 shrink-0" aria-hidden />
+      <VolumeSlider className="min-w-0 flex-1" />
+      {!short && <Volume2 className="h-4 w-4 shrink-0" aria-hidden />}
     </div>
   );
 
   const panelButtons = (
-    <div data-music-row="panels" className="flex items-center justify-center gap-10 text-white/70">
+    <div data-music-row="panels" className={`flex items-center justify-center text-white/70 ${short ? 'gap-2' : 'gap-10'}`}>
       <RoundButton label="Lyrics" active={panel === 'lyrics'} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} className={`h-10 w-10 ${panel === 'lyrics' ? 'bg-white/25 text-white' : 'hover:bg-white/10'}`}>
         <MessageSquareQuote className="h-5 w-5" />
       </RoundButton>
@@ -276,10 +281,11 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
   );
 
   const side = panel === 'lyrics' ? (
-    <Lyrics trackId={track.id} duration={duration} onSeek={seek} compact={!wide} className="h-full" />
+    <Lyrics trackId={track.id} duration={duration} onSeek={seek} compact={!wide || short} className="h-full" />
   ) : panel === 'queue' ? (
     <QueuePanel className="h-full pt-2" />
   ) : null;
+  const message = error && <div role="alert" className="mx-auto max-h-12 overflow-y-auto rounded-full bg-black/40 px-4 py-1.5 text-sm text-white/85">{error}</div>;
 
   return (
     <motion.div
@@ -306,14 +312,27 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
           <button type="button" aria-label="Close Now Playing" title="Close" onClick={() => setFull(false)} className="nf-circle-btn h-10 w-10">
             <ChevronDown className="h-7 w-7" />
           </button>
-          {!wide && <div className="mx-auto h-1.5 w-10 rounded-full bg-white/40" aria-hidden />}
+          {short && message ? message : !wide && <div className="mx-auto h-1.5 w-10 rounded-full bg-white/40" aria-hidden />}
           {!wide && <div className="w-10" />}
         </div>
 
-        {error && <div className="mx-auto mb-2 rounded-full bg-black/40 px-4 py-1.5 text-sm text-white/85">{error}</div>}
+        {!short && message}
 
         <LayoutGroup>
-        {wide ? (
+        {short ? (
+          // A landscape phone can't stack transport controls and a readable
+          // queue. Keep controls on the left, and swap the cover for the panel.
+          <div className="mx-auto grid w-full max-w-5xl min-h-0 flex-1 grid-cols-2 grid-rows-1 gap-4 px-4">
+            <div className="tfm-scroll mx-auto flex w-full max-w-sm flex-col justify-evenly overflow-y-auto px-1 [&>*]:shrink-0">
+              {info}
+              {scrubber}
+              {controls(false)}
+              <div className="flex items-center gap-3">{volumeRow}{panelButtons}</div>
+            </div>
+            {showPanel ? <div data-music-side="" className="min-h-0">{side}</div> :
+              <div className="flex items-center justify-center [container-type:size]">{artwork('aspect-square w-[min(100cqw,100cqh)]')}</div>}
+          </div>
+        ) : wide ? (
           <div className={`mx-auto grid min-h-0 w-full max-w-[1500px] flex-1 items-center gap-[5vw] px-[5vw] ${showPanel ? 'grid-cols-[minmax(320px,0.9fr)_1.1fr]' : 'grid-cols-1 justify-items-center'}`}>
             {/* The artwork gets what's left after the controls, so nothing drops off the bottom of a short window. */}
             <motion.div layout="position" transition={layoutSpring} className="flex w-full max-w-[min(520px,max(340px,calc(100vh-27rem)))] flex-col gap-[min(1.25rem,2.2vh)]">
@@ -373,7 +392,7 @@ function Sheet({ track, onBrowse }: { track: MusicTrack; onBrowse?: () => void }
                 )}
               </AnimatePresence>
               <div className="pb-3">{scrubber}</div>
-              <div className="pb-3">{controls(true)}</div>
+              <div className="pb-3">{controls(largeButtons)}</div>
               <AnimatePresence initial={false}>
                 {!panel && (
                   <motion.div key="volume" className="overflow-hidden" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: reduce ? 0 : 0.28 }}>

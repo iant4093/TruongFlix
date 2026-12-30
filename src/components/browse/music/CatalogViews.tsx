@@ -20,7 +20,7 @@ export function Chip({ active, onClick, children }: { active: boolean; onClick: 
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`shrink-0 rounded-full px-4 py-1.5 text-sm font-semibold transition-colors ${active ? 'bg-white text-black' : 'bg-white/10 text-white/80 hover:bg-white/15'}`}
+      className={`max-w-full shrink-0 truncate rounded-full px-4 py-1.5 text-sm font-semibold transition-colors ${active ? 'bg-white text-black' : 'bg-white/10 text-white/80 hover:bg-white/15'}`}
     >
       {children}
     </button>
@@ -245,7 +245,7 @@ function FeatureCard({ album, label, onOpen }: { album: CatalogAlbum; label: str
       <CoverArt url={album.cover} px={300} eager className="relative w-28 shrink-0 shadow-xl 2xl:w-32 transition duration-200 motion-safe:group-hover:scale-[1.03]" />
       <div className="relative min-w-0">
         <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/70">{label}</p>
-        <p className="mt-1 line-clamp-2 text-lg font-bold leading-tight">{album.title}</p>
+        <p className="mt-1 line-clamp-2 break-words text-lg font-bold leading-tight">{album.title}</p>
         <p className="mt-0.5 truncate text-sm text-white/70">{album.artist}</p>
       </div>
     </button>
@@ -333,7 +333,7 @@ function SearchPage({ data, onAlbum, onArtist, tileState, more }: SearchProps & 
         ) : data.songs.length ? (
           <ul className="grid gap-x-8 md:grid-cols-2">
             {data.songs.map((s) => (
-              <li key={s.id}>
+              <li key={s.id} className="min-w-0">
                 <button
                   type="button"
                   disabled={!s.album}
