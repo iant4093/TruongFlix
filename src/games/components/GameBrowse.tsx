@@ -2,12 +2,16 @@ import { useGamesStore } from '../jobs';
 import { libraryCard } from './LibraryViews';
 import { isAdmin } from '../../services/profilelock';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { useReducedMotion } from 'framer-motion';
-import { Gamepad2, Info, Loader2, RefreshCw, Settings2 } from 'lucide-react';
+import { Gamepad2, Info, Loader2, RefreshCw, Settings2, Shuffle } from 'lucide-react';
 import { errorMessage } from '../../lib/errors';
-import { fetchGame, fetchNewest, fetchPopular, searchGames } from '../source';
-import type { GameCard, GameDetail, GameRow as Row, LibraryGame } from '../types';
+import { fetchGame, fetchGenreGames, fetchNewest, searchGames } from '../source';
+import { discoverGames, distinctPosts, type BrowseRow } from '../discovery';
+import Dropdown from '../../components/common/Dropdown';
+import useGameCatalog from './useGameCatalog';
+import type { GameCard, GameDetail, LibraryGame } from '../types';
 import { PrimaryAction } from './actions';
 import FeaturedControls from '../../components/home/FeaturedControls';
 import { useBannerVisibility } from '../../components/home/useBannerTrailer';
@@ -17,16 +21,13 @@ import { GameCategory, GameGrid, GameRow, GameRowSkeleton, POSTER_GRID } from '.
 import { PosterGridSkeleton, SkeletonStatus } from '../../components/common/Skeleton';
 
 const ROTATE_MS = 12_000;
-const ROWS_FRESH_MS = 10 * 60_000;
-interface BrowseRow extends Row { page?: number; pages?: number }
-const rowCache = new Map<string, { rows: BrowseRow[]; time: number }>();
 export interface GameOpeners {
   onOpen: (game: GameCard) => void;
   onDownload: (detail: GameDetail) => void;
   onInstall: (game: LibraryGame) => void;
 }
 
-/** Rotating billboard of the month's most popular games, like Browse's featured titles. */
+/** Daily mix of popular and recently added games. */
 function FeaturedGames({ origin, games, label, blocked, onOpen, onDownload, onInstall }: GameOpeners & {
   origin: string;
   games: GameCard[];
@@ -43,15 +44,15 @@ function FeaturedGames({ origin, games, label, blocked, onOpen, onDownload, onIn
   const count = games.length;
   const position = index % count;
   const game = games[position];
-  const detail = details[game.slug] ?? null;
+  const detail = 'magnet' in game ? game as GameDetail : details[game.slug] ?? null;
   const move = useCallback((step: number) => setIndex((i) => (i + step + count) % count), [count]);
 
   useEffect(() => {
-    if (details[game.slug]) return;
+    if (detail) return;
     let active = true;
     void fetchGame(origin, game.slug).then((d) => { if (active && d) setDetails((m) => ({ ...m, [game.slug]: d })); }).catch(() => {});
     return () => { active = false; };
-  }, [origin, game.slug, details]);
+  }, [origin, game.slug, detail]);
 
   useEffect(() => {
     if (!rotating || count < 2 || !visible) return;
@@ -103,17 +104,18 @@ function ErrorBar({ error, onRetry }: { error: string; onRetry: () => void }) {
   );
 }
 
-export default function GameBrowse({ origin, query, blocked, onOpenSettings, onSearching, ...openers }: GameOpeners & {
+export default function GameBrowse({ origin, query, blocked, toolbar, onOpenSettings, onSearching, ...openers }: GameOpeners & {
+  toolbar?: HTMLDivElement | null;
   origin: string;
   query: string;
   blocked: boolean;
   onOpenSettings: () => void;
   onSearching: (searching: boolean) => void;
 }) {
-  const cached = rowCache.get(origin);
-  const [rows, setRows] = useState<BrowseRow[] | null>(cached?.rows ?? null);
-  const [error, setError] = useState('');
-  const [reload, setReload] = useState(0);
+  const games = useGamesStore(s => s.games);
+  const { catalog, seed, loading, shuffle, error, retry } = useGameCatalog(origin, !!query.trim());
+  const discovery = useMemo(() => catalog && discoverGames(catalog, games, seed), [catalog, games, seed]);
+  const rows = discovery?.rows ?? null;
   const [results, setResults] = useState<{ query: string; games: GameDetail[]; page: number; pages: number } | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -121,32 +123,6 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
   const generation = useRef(0);
 
   useEffect(() => { onSearching(searching); }, [searching, onSearching]);
-
-  useEffect(() => {
-    if (!origin) return;
-    let active = true;
-    // Coming back to Games shows the last rows at once; they refresh quietly after a while.
-    const saved = rowCache.get(origin);
-    if (saved && !reload && Date.now() - saved.time < ROWS_FRESH_MS) {
-      setRows(saved.rows);
-      return;
-    }
-    if (!saved) setRows(null);
-    setError('');
-    void Promise.allSettled([fetchPopular(origin), fetchNewest(origin, 1)]).then(([popular, newest]) => {
-      if (!active) return;
-      const out: BrowseRow[] = [];
-      if (popular.status === 'fulfilled') out.push(...popular.value.filter((r) => r.games.length));
-      if (newest.status === 'fulfilled' && newest.value.games.length) out.splice(Math.min(1, out.length), 0, { title: 'Newly added', games: newest.value.games, page: 1, pages: newest.value.totalPages });
-      if (!out.length) {
-        const failure = [popular, newest].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-        setError(failure ? errorMessage(failure.reason) : 'The game source returned no games.');
-        if (saved) return;
-      } else rowCache.set(origin, { rows: out, time: Date.now() });
-      setRows(out);
-    });
-    return () => { active = false; };
-  }, [origin, reload]);
 
   useEffect(() => {
     const q = query.trim();
@@ -157,7 +133,7 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     const timer = window.setTimeout(() => {
       setSearching(true);
       searchGames(origin, q, 1)
-        .then(r => { if (current === generation.current) setResults({ query: q, games: r.games, page: 1, pages: r.totalPages }); })
+        .then(r => { if (current === generation.current) setResults({ query: q, games: distinctPosts(r.games), page: 1, pages: r.totalPages }); })
         .catch(e => { if (current === generation.current) setSearchError(errorMessage(e)); })
         .finally(() => { if (current === generation.current) setSearching(false); });
     }, 400);
@@ -172,8 +148,7 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     try {
       const next = await searchGames(origin, results.query, results.page + 1);
       if (current !== generation.current) return;
-      const seen = new Set(results.games.map(g => g.slug));
-      const games = [...results.games, ...next.games.filter(g => !seen.has(g.slug) && seen.add(g.slug))];
+      const games = distinctPosts([...results.games, ...next.games]);
       setResults({ ...results, games, page: results.page + 1, pages: next.totalPages });
     } catch (e) {
       if (current === generation.current) setSearchError(errorMessage(e));
@@ -183,48 +158,16 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
   };
 
   const { selected, showAll, back, goBack } = useRowCategory('games', rows, useCategoryLocation('browseCategory:' + origin), blocked || !!query.trim());
-  const [loadingPage, setLoadingPage] = useState(false);
-  const [pageError, setPageError] = useState('');
-  const pending = useRef(false);
-  const more = useRef<HTMLDivElement>(null);
-  const nextPage = useCallback(async (row: BrowseRow) => {
-    if (!row.page || !row.pages || row.page >= row.pages || pending.current) return;
-    pending.current = true;
-    setLoadingPage(true);
-    setPageError('');
-    try {
-      const page = row.page + 1;
-      const next = await fetchNewest(origin, page);
-      const seen = new Set(row.games.map(g => g.slug));
-      const games = [...row.games];
-      for (const game of next.games) {
-        if (seen.has(game.slug)) continue;
-        seen.add(game.slug);
-        games.push(game);
-      }
-      setRows(current => current?.map(r => r === row ? { ...row, games, page, pages: next.totalPages } : r) ?? null);
-    } catch (e) {
-      setPageError(errorMessage(e));
-    } finally {
-      setLoadingPage(false);
-      pending.current = false;
+  const openedFromMenu = useRef(false);
+  useLayoutEffect(() => {
+    if (!selected && openedFromMenu.current) {
+      openedFromMenu.current = false;
+      toolbar?.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')?.focus({ preventScroll: true });
     }
-  }, [origin]);
-  useEffect(() => {
-    const target = more.current;
-    if (!selected || !target || blocked || loadingPage || pageError || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) void nextPage(selected);
-    }, { rootMargin: '500px' });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [selected, nextPage, blocked, loadingPage, pageError, query]);
-
-  const games = useGamesStore(s => s.games);
+  }, [selected, toolbar]);
   const admin = useLibraryStore(s => isAdmin(s.activeProfile));
   if (!origin && !query.trim() && !admin) return <p className="px-[4%] pt-48">Ask an admin to connect a games source.</p>;
   if (!origin && !query.trim()) return <NoSource onOpenSettings={onOpenSettings} />;
-  const retry = () => { setError(''); setReload((n) => n + 1); };
 
   if (query.trim()) {
     const matches = games.filter(g => g.title.toLowerCase().includes(query.trim().toLowerCase())).map(libraryCard);
@@ -252,46 +195,95 @@ export default function GameBrowse({ origin, query, blocked, onOpenSettings, onS
     );
   }
 
-  if (selected) return (
-    <GameCategory title={rowTitle(selected.title)} games={selected.games} openers={openers} back={back} goBack={goBack}>
-      {selected.page && selected.pages && selected.page < selected.pages && (
-        <div className="mt-8 flex flex-col items-center gap-3" ref={more}>
-          {pageError && <p role="alert" className="text-sm text-nf-secondary">{pageError}</p>}
-          <button className="nf-btn-ghost" disabled={loadingPage} onClick={() => void nextPage(selected)}>
-            {loadingPage ? 'Loading…' : pageError ? 'Retry' : 'Load more'}
-          </button>
-        </div>
-      )}
-    </GameCategory>
-  );
+  if (selected) return <BrowseCategory key={selected.title} origin={origin} row={selected} blocked={blocked}
+    openers={openers} back={back} goBack={goBack} />;
 
-  const featuredRow = rows?.find((r) => r.title !== 'Newly added') ?? rows?.[0];
-  const featured = featuredRow?.games.slice(0, 6) ?? [];
-  const label = featuredRow?.title ?? 'Featured game';
+  const featured = discovery?.featured ?? [];
+  const skeleton = !rows && !error;
+  const tools = rows?.length ? <>
+    <Dropdown ariaLabel="Browse games by category or genre" value="" align="right"
+      onChange={title => { if (title) { openedFromMenu.current = true; showAll(title); } }}
+      options={[{ value: '', label: 'Browse games' }, ...rows.map(row => ({ value: row.title, label: row.title }))]} />
+    {discovery?.canShuffle &&
+      <button type="button" className="nf-circle-btn h-10 w-10" aria-label="Shuffle game picks" title="Shuffle game picks"
+        aria-disabled={loading} onClick={() => void shuffle()}>
+        {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Shuffle className="h-5 w-5" />}
+      </button>}
+  </> : null;
 
   return (
     <div>
-      {rows === null ? <GameBillboardSkeleton />
-        : featured.length > 0 ? <FeaturedGames origin={origin} games={featured} label={label} blocked={blocked} {...openers} />
+      {toolbar && createPortal(tools, toolbar)}
+      {skeleton ? <GameBillboardSkeleton />
+        : featured.length > 0 ? <FeaturedGames key={seed} origin={origin} games={featured} label="Featured games" blocked={blocked} {...openers} />
           : <div className="pt-[148px]" />}
-      <div className={`relative z-10 flow-root pb-16 ${rows === null || featured.length ? '-mt-32' : ''}`}>
+      <div className={'relative z-10 flow-root pb-16 ' + (skeleton || featured.length ? '-mt-32' : '')}>
         {error && <ErrorBar error={error} onRetry={retry} />}
-        {rows === null
+        {skeleton
           ? <><GameRowSkeleton /><GameRowSkeleton /></>
-          : rows.map((row) => <GameRow key={row.title} title={rowTitle(row.title)}
-              games={row.games.slice(0, 24)} openers={openers} onSeeAll={() => showAll(row.title)}
-              onNearEnd={row.page === 1 && (row.pages ?? 1) > 1 ? () => void nextPage(row) : undefined} />)}
+          : rows?.filter(row => row.preview.length).map(row => <GameRow key={row.title} title={row.title}
+              games={row.preview} openers={openers} onSeeAll={() => showAll(row.title)}
+              hasMore={row.games.length > row.preview.length || (row.page ?? 0) < (row.pages ?? 0)} />)}
       </div>
     </div>
   );
 }
 
-/** Source widget titles read like section headings ("Most Popular Repacks of the Month"); match the app's row names. */
-function rowTitle(title: string) {
-  const t = title.toLowerCase();
-  if (t.includes('popular') && t.includes('month')) return 'Popular This Month';
-  if (t.includes('popular') && t.includes('year')) return 'Popular This Year';
-  if (t.includes('popular') && t.includes('week')) return 'Popular This Week';
-  if (t === 'newly added') return 'Newly Added';
-  return title;
+/** Category paging is isolated from the homepage, even when a different grid opens mid-request. */
+function BrowseCategory({ origin, row, blocked, openers, back, goBack }: {
+  origin: string; row: BrowseRow; blocked: boolean; openers: GameOpeners;
+  back: RefObject<HTMLButtonElement>; goBack: () => void;
+}) {
+  const [results, setResults] = useState(row);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const autoLoad = useRef(true);
+  const more = useRef<HTMLDivElement>(null);
+  const nextPage = useCallback(async () => {
+    if (results.page == null || !results.pages || results.page >= results.pages || pending.current) return;
+    pending.current = true;
+    setLoading(true);
+    setError('');
+    try {
+      const page = results.page + 1;
+      const next = results.tag ? await fetchGenreGames(origin, results.tag, page) : await fetchNewest(origin, page);
+      const games = distinctPosts([...results.games, ...next.games]);
+      // Some sources repeat the first page. Keep manual paging available without a request loop.
+      autoLoad.current = games.length > results.games.length;
+      setResults({ ...results, games, page, pages: next.totalPages });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+      pending.current = false;
+    }
+  }, [origin, results]);
+
+  const hasMore = (results.page ?? 0) < (results.pages ?? 0);
+  useEffect(() => {
+    if (!hasMore || blocked || loading || error) return;
+    if (results.page === 0) { void nextPage(); return; }
+    const target = more.current;
+    if (!target || !autoLoad.current || !results.games.length || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void nextPage();
+    }, { rootMargin: '500px' });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, nextPage, results, blocked, loading, error]);
+
+  return (
+    <GameCategory title={row.title} games={results.games} openers={openers} back={back} goBack={goBack}>
+      {!hasMore && !results.games.length && <p className="text-nf-secondary">No games in this category.</p>}
+      {hasMore && (
+        <div className="mt-8 flex flex-col items-center gap-3" ref={more}>
+          {error && <p role="alert" className="text-sm text-nf-secondary">{error}</p>}
+          <button className="nf-btn-ghost" disabled={loading} onClick={() => void nextPage()}>
+            {loading ? 'Loading…' : error ? 'Retry' : 'Load more'}
+          </button>
+        </div>
+      )}
+    </GameCategory>
+  );
 }

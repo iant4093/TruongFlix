@@ -77,6 +77,21 @@ async function listPosts(origin: string, page: number, perPage: number, extra = 
 
 export const fetchNewest = (origin: string, page = 1, perPage = 24) => listPosts(origin, page, perPage);
 
+export interface GameGenre { id: number; name: string }
+
+/** A small index for browsing beyond the latest posts. Some sources don't expose tags. */
+export async function fetchGameGenres(origin: string): Promise<GameGenre[]> {
+  const tags = json<GameGenre[]>(await get(origin,
+    '/wp-json/wp/v2/tags?orderby=count&order=desc&hide_empty=true&per_page=100&_fields=id,name',
+  ));
+  return (Array.isArray(tags) ? tags : [])
+    .filter(tag => Number.isSafeInteger(tag?.id) && tag.id > 0 && typeof tag.name === 'string')
+    .map(tag => ({ id: tag.id, name: decode(tag.name) }));
+}
+
+export const fetchGenreGames = (origin: string, id: number, page: number) =>
+  listPosts(origin, page, 24, `&tags=${id}`);
+
 export const searchGames = (origin: string, query: string, page = 1, perPage = 24) =>
   listPosts(origin, page, perPage, `&search=${encodeURIComponent(query)}`);
 

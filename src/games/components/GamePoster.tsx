@@ -64,8 +64,8 @@ const usePosterCount = () => {
 };
 
 /** A Netflix row of portrait posters, using the app's paging slider. */
-export function GameRow({ title, games, openers, onSeeAll, onNearEnd }: {
-  title: string; games: GameCard[]; openers: GameOpeners; onSeeAll?: () => void; onNearEnd?: () => void;
+export function GameRow({ title, games, openers, onSeeAll, hasMore }: {
+  title: string; games: GameCard[]; openers: GameOpeners; onSeeAll?: () => void; hasMore?: boolean;
 }) {
   const perPage = usePosterCount();
   if (!games.length) return null;
@@ -73,8 +73,7 @@ export function GameRow({ title, games, openers, onSeeAll, onNearEnd }: {
     <Slider
       title={title}
       count={games.length}
-      onSeeAll={games.length > perPage || onNearEnd ? onSeeAll : undefined}
-      onNearEnd={onNearEnd}
+      onSeeAll={games.length > perPage || hasMore ? onSeeAll : undefined}
       perPage={perPage}
       itemKey={(i) => games[i].slug}
       renderItem={(i) => <GamePoster game={games[i]} openers={openers} />}

@@ -95,7 +95,7 @@ export function GameSettingsDialog({ onClose }: { onClose: () => void }) {
         <Section title="Defaults" id="game-defaults">
           <div className={CARD_ROWS}>
             <ToggleRow label="Install automatically after downloading" checked={draft.autoInstall} onChange={(v) => set('autoInstall', v)} />
-            <ToggleRow label="Delete installers after installing" hint="Seeding stops when an installer is deleted." checked={draft.deleteInstaller} onChange={(v) => set('deleteInstaller', v)} />
+            <ToggleRow label="Delete installers after installing" hint="Seeding stops when installation starts, even if you keep the installer." checked={draft.deleteInstaller} onChange={(v) => set('deleteInstaller', v)} />
             <ToggleRow label="Install DirectX, Visual C++ and other system components" hint="Off by default — most PCs already have them." checked={draft.installRedists} onChange={(v) => set('installRedists', v)} />
             <ToggleRow label="Create desktop shortcuts" checked={draft.desktopShortcut} onChange={(v) => set('desktopShortcut', v)} />
           </div>
@@ -116,6 +116,7 @@ export default function GamesView({ library = false, searchQuery }: { library?: 
   const tab: Tab = library ? 'library' : 'browse';
   const query = searchQuery ?? '';
   const [searching, setSearching] = useState(false);
+  const [browseTools, setBrowseTools] = useState<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selected, setSelected] = useState<GameCard | null>(null);
   const [downloading, setDownloading] = useState<GameDetail | null>(null);
@@ -140,6 +141,7 @@ export default function GamesView({ library = false, searchQuery }: { library?: 
     <div className="games-page relative min-h-screen">
       {!query && <div className="games-toolbar absolute inset-x-0 top-[68px] z-20 flex items-center justify-end gap-3 px-[4%] py-4">
         <h1 className="text-shadow mr-auto text-3xl font-bold tracking-tight md:text-4xl">{library ? 'Your games' : 'Games'}</h1>
+        {!library && <div ref={setBrowseTools} className="contents" />}
         {library && <LibraryLayoutToggle />}
         {admin && <button onClick={() => setSettingsOpen(true)} aria-label="Games settings" className="nf-circle-btn h-10 w-10" title="Games settings"><Settings2 className="h-5 w-5" /></button>}
       </div>}
@@ -155,7 +157,7 @@ export default function GamesView({ library = false, searchQuery }: { library?: 
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={tab} variants={fade} initial="initial" animate="animate" exit="exit" className="w-full">
                 {tab === 'browse'
-                  ? <GameBrowse key={source} origin={source} query={query} blocked={!!selected || !!downloading || !!installing || settingsOpen}
+                  ? <GameBrowse key={source} origin={source} query={query} toolbar={browseTools} blocked={!!selected || !!downloading || !!installing || settingsOpen}
                     onOpenSettings={() => setSettingsOpen(true)} onSearching={setSearching} {...openers} />
                   : <GameLibrary query={query} onBrowse={() => switchTab('browse')} {...openers} />}
               </motion.div>

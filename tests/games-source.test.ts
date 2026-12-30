@@ -6,6 +6,8 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   SourceError,
   fetchGame,
+  fetchGameGenres,
+  fetchGenreGames,
   fetchNewest,
   fetchPopular,
   mainCategory,
@@ -159,6 +161,22 @@ describe('mainCategory', () => {
 });
 
 describe('post lists', () => {
+  it('uses the source tag index and keeps genre pages in the main games category', async () => {
+    route({
+      '/wp-json/wp/v2/categories': ok(CATEGORIES),
+      '/wp-json/wp/v2/tags?orderby=count': ok([{ id: 15, name: 'Hack &amp; slash' }, { id: -1, name: 'invalid' }, null]),
+      '/wp-json/wp/v2/posts': ok([POST, UPCOMING], 9),
+    });
+    expect(await fetchGameGenres(ORIGIN)).toEqual([{ id: 15, name: 'Hack & slash' }]);
+    const result = await fetchGenreGames(ORIGIN, 15, 2);
+    expect(result.games.map(g => g.slug)).toEqual(['arma-reforger']);
+    expect(result.totalPages).toBe(9);
+    expect(mockInvoke).toHaveBeenLastCalledWith('games_source_get', {
+      origin: ORIGIN,
+      path: '/wp-json/wp/v2/posts?categories=7&per_page=24&page=2&tags=15&_fields=id,slug,link,title,date,content',
+    });
+  });
+
   it('fetchNewest builds the path and drops non-game posts', async () => {
     route({ '/wp-json/wp/v2/categories': ok(CATEGORIES), '/wp-json/wp/v2/posts': ok([POST, UPCOMING], 42) });
     const res = await fetchNewest(ORIGIN, 2);
