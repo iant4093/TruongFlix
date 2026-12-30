@@ -57,7 +57,16 @@ describe('known movies and quality', () => {
     expect(check(target, chosen)).toEqual({ ok: true, reason: 'movie', indices: [1] });
     expect(check({ ...target, title: 'Example Film Part 1: The Return' }, chosen).ok).toBe(false);
     expect(check({ ...target, title: 'Example Film Part 2: The Journey' }, chosen).ok).toBe(false);
-    expect(check({ ...target, year: 2023 }, chosen).ok).toBe(false);
+    expect(check({ ...target, year: 2023 }, chosen).ok).toBe(true);
+    expect(check({ ...target, year: 2023 }, { ...chosen, imdbId: 'tt9999999' }).ok).toBe(false);
+  });
+  it('requires a real IMDb association and matching film name even if the release year differs', () => {
+    const target = { ...movie, year: 2025 };
+    expect(check(target, film).ok).toBe(true);
+    expect(check({ ...target, title: 'Another Film' }, film).reason).toBe('movie-identity-mismatch');
+    for (const imdbId of ['', 'unknown', 'tt']) {
+      expect(check({ ...target, imdbId }, { ...film, imdbId }).reason).toBe('wrong-title-id');
+    }
   });
   it('requires a single unambiguous main feature', () => expect(check(movie, { ...film, files: [...film.files, { index: 3, path: 'Example.Film.2024.1080p.mp4', video: true }] }).ok).toBe(false));
   it.each(['720p', '1080i', 'unknown'])('rejects %s for an exact 1080p request', (q) => expect(check(episode, { ...ep, title: ep.title.replace('1080p', q) }).ok).toBe(false));

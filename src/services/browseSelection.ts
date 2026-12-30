@@ -32,7 +32,7 @@ const extra = /(?:^|[/. _-])(?:extras?|samples?|trailers?|featurettes?|interview
 
 export function check(target: Target, release: Release, skipEpisodes?: ReadonlySet<number>) {
   const reject = (reason: string) => ({ ok: false, reason, indices: [] as number[] });
-  if (release.imdbId !== target.imdbId) return reject('wrong-title-id');
+  if (!/^tt\d{5,12}$/.test(target.imdbId) || release.imdbId !== target.imdbId) return reject('wrong-title-id');
   if (release.seeders == null || !Number.isFinite(release.seeders) || release.seeders <= 0) return reject('no-reported-seeders');
   if (!release.metadataReady) return reject('metadata-required');
   const releaseQuality = advertisedQuality(release.title);
@@ -46,7 +46,10 @@ export function check(target: Target, release: Release, skipEpisodes?: ReadonlyS
   if (target.kind === 'movie') {
     if (parsed.length !== 1) return reject('ambiguous-movie-files');
     const p = parsed[0].parsed;
-    if (p.kind !== 'movie' || movieKey(p.title) !== movieKey(target.title) || (p.year != null && p.year !== target.year)) return reject('movie-identity-mismatch');
+    // A festival premiere and a wide release can fall in different years. The source
+    // is scoped to the exact IMDb ID. Still verify the feature's title and part number.
+    const expected = movieKey(target.title);
+    if (p.kind !== 'movie' || !expected || movieKey(p.title) !== expected) return reject('movie-identity-mismatch');
     return { ok: true, reason: 'movie', indices: [files[0].index] };
   }
   if (/\bComplete[ ._-]*(?:Series|Collection)\b|\bS\d{1,2}[ ._-]*-[ ._-]*S?\d{1,2}\b/i.test(release.title)) return reject('multi-season-or-series-pack');

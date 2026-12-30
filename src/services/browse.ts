@@ -435,7 +435,7 @@ function mismatchMessage(reason: string, target: BrowseTarget) {
     case 'no-main-video': return 'No main video was found in this release.';
     case 'mixed-or-wrong-file-quality': return `The video quality in the files conflicts with the ${target.quality} listing.`;
     case 'ambiguous-movie-files': return 'This release contains several possible main videos.';
-    case 'movie-identity-mismatch':
+    case 'movie-identity-mismatch': return `The movie file name doesn’t match “${target.title}”.`;
     case 'show-identity-mismatch':
       return `The file name or year doesn’t match “${target.title}”${target.year ? ' (' + target.year + ')' : ''}.`;
     case 'combined-or-ambiguous-episodes':

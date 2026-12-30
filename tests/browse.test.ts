@@ -47,6 +47,19 @@ afterEach(() => { vi.useRealTimers(); });
 const run = (signal = new AbortController().signal) => quickTorrent({ item, target, mode: 'stream', sourceUrl: 'https://source.example', signal, progress: vi.fn() });
 
 describe('Browse transfer lifecycle', () => {
+  it.each(['download', 'stream'] as const)('starts a %s for the IMDb match while preserving the catalog year', async mode => {
+    const film = { ...item, id: 1340206, title: 'Tuner', year: 2026 };
+    const wanted = { ...target, title: film.title, year: film.year, imdbId: 'tt33296751', quality: '4K' as const };
+    const listing = { ...row, title: 'Tuner.2025.2160p.WEB-DL.DV.HDR10+[Group]', imdbId: wanted.imdbId };
+    sourceRows = [listing];
+    const path = listing.title + '.mp4';
+    vi.mocked(inspectTorrentFilesLive).mockResolvedValueOnce({ info_hash: 'abc', name: listing.title, total_bytes: 100,
+      is_magnet: true, metadata_ready: true, trackers: [], files: [{ index: 0, name: path, relative_path: path, size: 100, is_video: true }] });
+    useLibraryStore.setState(s => ({ settings: { ...s.settings, always_confirm_downloads: false } }));
+    await quickTorrent({ item: film, target: wanted, mode, release: mode === 'download' ? listing : undefined,
+      sourceUrl: 'https://source.example', signal: new AbortController().signal, progress: vi.fn() });
+    expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ mode, match: film, fallbackYear: 2026, onlyFiles: [0] }));
+  });
   it('preserves catalog identity and verified file selection when starting', async () => {
     await run();
     expect(initiateTorrent).toHaveBeenCalledWith(expect.objectContaining({ match: item, onlyFiles: [0], mode: 'stream', playImmediately: true }));
