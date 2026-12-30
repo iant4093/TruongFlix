@@ -1,4 +1,6 @@
+import io
 import json
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +11,18 @@ import update_media as media
 
 
 class MediaUpdates(unittest.TestCase):
+    def test_renderer_drift_requires_review_before_an_upgrade(self):
+        archive = io.BytesIO()
+        revision = "a" * 40
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            member = tarfile.TarInfo(f"mpv-{revision}/video/out/gpu_next/video.c")
+            content = b"// The overlay implementation was replaced.\n"
+            member.size = len(content)
+            tar.addfile(member, io.BytesIO(content))
+        with patch.object(media, "fetch", return_value=archive.getvalue()):
+            with self.assertRaisesRegex(ValueError, "subtitle patch"):
+                media.source("mpv-player/mpv", revision)
+
     def test_numeric_versions(self):
         self.assertTrue(common.newer("9.1", "9.0.3"))
         self.assertTrue(common.newer("v2.9.10", "v2.9.9"))

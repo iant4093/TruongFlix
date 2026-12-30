@@ -16,6 +16,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod captions;
+
 pub(super) const TONE_MAP:&str="zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
 const HLS: &[&str] = &[
     // With sparse tracks, the default 10s interleave window can flush audio
@@ -75,7 +77,7 @@ fn appearance(style: &Value) -> String {
     format!("Fontsize={size},{look}")
 }
 
-fn caption_alias(file: &Path, dir: &Path, track: Option<u64>) -> Result<String> {
+fn caption_alias(file: &Path, dir: &Path, track: Option<u64>, codec: &str) -> Result<String> {
     // User-controlled paths must never be interpolated in a filter expression.
     require(
         index::current_file(file, None),
@@ -87,6 +89,9 @@ fn caption_alias(file: &Path, dir: &Path, track: Option<u64>) -> Result<String> 
         .and_then(|s| s.to_str())
         .filter(|s| s.len() <= 16 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
         .ok_or_else(|| Error::new(404, "Subtitle unavailable."))?;
+    if let Some(alias) = captions::playback_copy(file, dir, track, codec) {
+        return Ok(alias.into());
+    }
     let alias = format!("caption.{}", extension.to_ascii_lowercase());
     let path = dir.join(&alias);
     #[cfg(unix)]
@@ -284,6 +289,7 @@ fn command(
             Path::new(external.unwrap_or_else(|| text(&source["full"]))),
             dir,
             external.is_none().then_some(sid),
+            text(&plan.sub["codec"]),
         )?;
         let offset = start - plan.sub_delay;
         video.push(format!("setpts=PTS+({offset})/TB"));

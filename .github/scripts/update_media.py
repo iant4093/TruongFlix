@@ -1,10 +1,12 @@
 """Propose verified media helper upgrades. A normal invocation only reports changes."""
 import argparse
 import copy
+import io
 import json
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -25,7 +27,25 @@ def commit(repo, tag):
 
 
 def source(repo, revision):
-    return digest(fetch(f"https://codeload.github.com/{repo}/tar.gz/{revision}"))
+    data = fetch(f"https://codeload.github.com/{repo}/tar.gz/{revision}")
+    if repo == "mpv-player/mpv":
+        # Recheck our macOS overlay change before proposing a new renderer.
+        # Read only the affected file. Never unpack arbitrary archive paths.
+        name = "video/out/gpu_next/video.c"
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive, tempfile.TemporaryDirectory() as tmp:
+            try:
+                member = archive.getmember(f"mpv-{revision}/{name}")
+            except KeyError as error:
+                raise ValueError("Review the macOS subtitle patch. The mpv renderer moved.") from error
+            if not member.isfile() or member.size > 2 * 1024 * 1024:
+                raise ValueError("Unexpected mpv renderer source")
+            dest = Path(tmp) / name
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(archive.extractfile(member).read())
+            patch = Path(__file__).with_name("mpv-macos-subtitles.patch").resolve()
+            if subprocess.run(["git", "apply", "--check", patch], cwd=tmp, capture_output=True).returncode:
+                raise ValueError("Review the macOS subtitle patch before upgrading mpv.")
+    return digest(data)
 
 
 def mac_player(pins):

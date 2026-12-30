@@ -1,0 +1,19 @@
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -366,14 +366,10 @@ static bool upload_overlay_tex(struct mppl_video *p, struct osd_entry *entry,
+         .row_pitch  = item->packed->stride[0],
+         .ptr        = item->packed->planes[0],
+     };
+-    // Keep the image alive until it's fully read.
+-    if (p->gpu->limits.callbacks) {
+-        upload_params.callback = talloc_free;
+-        upload_params.priv = mp_image_new_ref(item->packed);
+-    }
++    // macOS OpenGL can draw the preceding glyph atlas on the first frame
++    // of a new cue. Upload the changed overlay directly, without a PBO.
+     if (!pl_tex_upload(p->gpu, &upload_params)) {
+         MP_ERR(p, "Failed uploading OSD texture!\n");
+-        talloc_free(upload_params.priv);
+         entry->change_id = 0;
+         return false;
+     }

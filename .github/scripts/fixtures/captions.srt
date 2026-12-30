@@ -1,0 +1,26 @@
+1
+00:00:00,200 --> 00:00:01,276
+Single caption.
+
+2
+00:00:01,300 --> 00:00:02,376
+First line.
+Second on two lines.
+
+3
+00:00:02,400 --> 00:00:03,476
+Single caption.
+
+4
+00:00:03,500 --> 00:00:04,576
+First line.
+Second on two lines.
+
+5
+00:00:04,600 --> 00:00:05,676
+Single caption.
+
+6
+00:00:05,700 --> 00:00:06,776
+First line.
+Second on two lines.

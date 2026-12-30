@@ -547,6 +547,7 @@ jobs:
           curl --retry 3 -fsSL "https://codeload.github.com/mpv-player/mpv/tar.gz/$revision" -o mpv.tar.gz
           echo "$(jq -er .mpvMac.sha256 "$pins")  mpv.tar.gz" | shasum -a 256 -c -
           tar -xzf mpv.tar.gz
+          git -C "mpv-$revision" apply "$GITHUB_WORKSPACE/.github/scripts/mpv-macos-subtitles.patch"
           ffmpeg_prefix=$(brew --prefix ffmpeg)
           export PKG_CONFIG_PATH="$RUNNER_TEMP/local/lib/pkgconfig:$ffmpeg_prefix/lib/pkgconfig"
           meson setup player "mpv-$revision" -Dbuildtype=release -Dlibmpv=true \
@@ -559,6 +560,17 @@ jobs:
       - name: Bundle player engine
         shell: bash
         run: node scripts/bundle-libmpv.mjs ${BUNDLED_MPV:+"$BUNDLED_MPV"}
+
+      - name: Check subtitle transitions with the bundled macOS renderer
+        if: runner.os == 'macOS'
+        run: |
+          revision=$(jq -er .mpvMac.revision scripts/media-versions.json)
+          clang -O2 -I"$RUNNER_TEMP/mpv-$revision/include" .github/scripts/mpv-subtitles.c \
+            -framework OpenGL -L"$RUNNER_TEMP/player" -lmpv -Wl,-rpath,"$PWD/src-tauri/libmpv" -o "$RUNNER_TEMP/captions"
+          ffmpeg -v error -f lavfi -i color=c=black:size=640x360:rate=24000/1001:duration=7 \
+            -i .github/scripts/fixtures/captions.srt -map 0:v -map 1:s -c:v libx264 -preset ultrafast \
+            -c:s mov_text "$RUNNER_TEMP/captions.mp4"
+          "$RUNNER_TEMP/captions" "$RUNNER_TEMP/captions.mp4"
 
       - name: Bundle trailer helpers
         # Sidecars must exist before tauri-build validates the bundle configuration.
