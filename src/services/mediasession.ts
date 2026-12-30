@@ -65,7 +65,7 @@ function describeMusic(): SessionUpdate | null {
   };
 }
 
-function describeNowPlaying(): SessionUpdate | null {
+export function describeNowPlaying(): SessionUpdate | null {
   const { playerSession: session, playerState: state, allItems, episodes } = useLibraryStore.getState();
   if (!session) return describeMusic();
   if (!state?.loaded) return null;
@@ -130,7 +130,7 @@ function sync() {
   void invoke('media_session_update', { update: next }).catch((e) => console.warn('[media session]', e));
 }
 
-async function handle(action: string, value: number) {
+export async function handleMediaControl(action: string, value: number) {
   const store = useLibraryStore.getState();
   const { playerSession: session, playerState: state } = store;
   if (!session) {
@@ -192,7 +192,7 @@ let started = false;
 export async function initMediaSession() {
   if (started) return;
   started = true;
-  await listen<{ action: string; value: number }>('media-control', ({ payload }) => void handle(payload.action, payload.value));
+  await listen<{ action: string; value: number }>('media-control', ({ payload }) => void handleMediaControl(payload.action, payload.value));
   useServerHandoff.subscribe(sync);
   useLibraryStore.subscribe((s, prev) => {
     if (s.playerSession !== prev.playerSession || (s.playerState !== prev.playerState && !isHandedOff())) sync();

@@ -16,6 +16,36 @@ fn fixture_file(state: State<'_, Fixture>) -> String {
     state.media.clone()
 }
 
+/// Exercise the real secondary webview, IPC and the hidden host without
+/// depending on the CI runner's taskbar position or moving the system cursor.
+#[tauri::command]
+async fn fixture_tray(app: AppHandle, open: bool) -> Result<bool, String> {
+    use crate::tray_popover::{toggle_tray_popover, POPOVER_LABEL};
+    // The Linux CI session has no desktop indicator host.
+    if cfg!(target_os = "linux") {
+        return Ok(false);
+    }
+    if open {
+        crate::background::background_mode_set(app.clone(), true)?;
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let icon = tauri::Rect {
+                position: tauri::PhysicalPosition::new(600, 0).into(),
+                size: tauri::PhysicalSize::new(24_u32, 24_u32).into(),
+            };
+            toggle_tray_popover(&handle, icon);
+        })
+        .map_err(|e| e.to_string())?;
+    } else if let Some(panel) = app.get_webview_window(POPOVER_LABEL) {
+        if panel.is_visible().unwrap_or(false) {
+            panel
+                .eval("document.querySelector('button[aria-label=Downloads]')?.click()")
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(true)
+}
+
 #[tauri::command]
 async fn fixture_request(
     state: State<'_, Fixture>,
@@ -132,12 +162,16 @@ pub fn run() {
             super::library_request,
             super::desktop_action_complete,
             super::disconnect_local_player,
+            crate::background::tray_command,
+            crate::background::background_mode_set,
+            fixture_tray,
             fixture_file,
             fixture_request,
             fixture_stream,
             fixture_done,
         ])
         .setup(move |app| {
+            crate::updater::init(app.handle(), &root);
             app.manage(storage::Paths {
                 config: root.clone(),
                 data: root.clone(),

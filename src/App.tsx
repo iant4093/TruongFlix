@@ -35,6 +35,7 @@ import { startBackgroundAnalysis } from './services/enrich';
 import { startFolderWatch } from './services/watch';
 import { reportFailure } from './services/diagnostics';
 import { initMediaSession } from './services/mediasession';
+import { listenForTray } from './services/tray';
 import { initCastEvents } from './services/cast';
 import { applyRemoteAccess, initRemoteApi } from './services/remoteapi';
 import { CastBar, CastPicker } from './components/cast/CastUI';
@@ -260,6 +261,9 @@ export default function App() {
 
   // Settings → Devices → Keep running when closed: the tray / menu bar icon, and what closing does.
   const keepRunning = useLibraryStore((s) => s.settings.keep_running_in_background);
+  useEffect(() => {
+    if (ready && keepRunning) return listenForTray();
+  }, [ready, keepRunning]);
   useEffect(() => {
     if (!ready) return;
     invoke('background_mode_set', { enabled: keepRunning }).catch((e) => {

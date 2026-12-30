@@ -30,7 +30,7 @@ export default defineConfig({
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     rollupOptions: {
       // The desktop app, plus the browser app served to phones/tablets on the home network.
-      input: { main: 'index.html', remote: 'remote.html' },
+      input: { main: 'index.html', remote: 'remote.html', tray: 'tray.html' },
     },
   },
 });

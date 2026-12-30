@@ -45,6 +45,7 @@ mod subtitles;
 mod tailscale;
 mod torrent;
 mod trailer;
+mod tray_popover;
 mod vlc;
 mod watcher;
 #[cfg(target_os = "macos")]
@@ -269,6 +270,7 @@ pub fn run() {
                 background::login_start,
                 disk::stream_free_bytes,
                 background::background_mode_set,
+                background::tray_command,
                 background::background_paused_magnets,
                 backup::backup_export,
                 backup::backup_inspect,
@@ -475,7 +477,11 @@ pub fn run() {
                 games::games_total_memory_gb,
             ];
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
-                if invoke.message.webview_ref().label() == server_client::LABEL {
+                let label = invoke.message.webview_ref().label();
+                if label == server_client::LABEL
+                    || (label == tray_popover::POPOVER_LABEL)
+                        != (invoke.message.command() == "tray_command")
+                {
                     invoke
                         .resolver
                         .reject("Desktop commands are restricted to the local library.");
@@ -513,6 +519,7 @@ pub fn run() {
                 }
                 match background::close_action_now(app, label) {
                     background::CloseAction::Quit => {
+                        tray_popover::remove(app);
                         source_browser::close_with_library(app);
                         // A playlist being read in its off-screen window would keep the app running.
                         playlist_reader::close(app);

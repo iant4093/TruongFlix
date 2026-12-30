@@ -93,6 +93,20 @@ async function exercise() {
   await checkSharedHost(request, (path: string) => invoke('fixture_stream', { path }));
   await request('/logout', {});
   await request('/profiles', undefined, 401);
+
+  const { listenForTray } = await import('../src/services/tray');
+  useLibraryStore.setState({ ready: true, downloadsOpen: false });
+  const stop = listenForTray();
+  try {
+    if (await invoke<boolean>('fixture_tray', { open: true })) {
+      for (let i = 0; i < 100 && !useLibraryStore.getState().downloadsOpen; i++) {
+        await new Promise(resolve => setTimeout(resolve, 125));
+        await invoke('fixture_tray', { open: false });
+      }
+      assert(useLibraryStore.getState().downloadsOpen, 'The native mini menu did not open Downloads');
+      await invoke('background_mode_set', { enabled: false });
+    }
+  } finally { stop(); }
 }
 
 exercise().then(() => invoke('fixture_done')).catch(e => invoke('fixture_done', {

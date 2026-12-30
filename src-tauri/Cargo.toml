@@ -24,7 +24,8 @@ truongflix-server = { path = "../server" }
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 base64 = "0.22"
 # tray-icon: the notification area / menu bar icon when TruongFlix keeps running in the background.
-tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon", "macos-private-api"] }
+parking_lot = "0.12"
 tauri-plugin-sql = { version = "2.7", features = ["sqlite"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite", "runtime-tokio"] }
 libsqlite3-sys = "=0.40.0"
@@ -124,6 +125,7 @@ windows-webview = { version = "0.62", package = "windows", features = ["Win32_Sy
 # Native video with a Core Graphics fallback on displays without accelerated OpenGL.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWindow"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSValue"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKFrameInfo"] }

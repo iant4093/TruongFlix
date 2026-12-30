@@ -72,7 +72,8 @@ pub fn close_action_now(app: &AppHandle, label: &str) -> CloseAction {
 }
 
 /// What's running in the background, for the menu.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Activity {
     pub downloading: usize,
     pub seeding: usize,
@@ -213,11 +214,94 @@ pub fn background_mode_set(app: AppHandle, enabled: bool) -> Result<(), String> 
         ENABLED.store(false, Ordering::SeqCst);
         GENERATION.fetch_add(1, Ordering::SeqCst);
         *CONTROLS.lock().unwrap() = None;
+        crate::tray_popover::remove(&app);
         // Dropping the last handle takes the icon away.
         drop(app.remove_tray_by_id(TRAY));
         nap::prevent(false);
         // Never leave the app running with no window and no icon.
         show_if_hidden(&app);
+    }
+    Ok(())
+}
+
+/// Only the bundled popover may invoke this command. The main webview owns the
+/// active profile, playback and transfers, and rechecks access for each action.
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayAction {
+    Refresh,
+    Open,
+    Hide,
+    Quit,
+    Downloads,
+    Devices,
+    Movies,
+    Tv,
+    Music,
+    ContinueWatching,
+    Toggle,
+    Previous,
+    Next,
+    Back,
+    Forward,
+    PauseTorrents,
+    ResumeTorrents,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct TrayRequest {
+    action: TrayAction,
+    key: Option<String>,
+    remote: bool,
+    activity: Activity,
+}
+
+#[tauri::command]
+pub async fn tray_command(
+    app: AppHandle,
+    action: TrayAction,
+    key: Option<String>,
+) -> Result<(), String> {
+    use crate::tray_popover::{dismiss, POPOVER_LABEL};
+    use TrayAction::*;
+
+    if !ENABLED.load(Ordering::Acquire)
+        || !app
+            .get_webview_window(POPOVER_LABEL)
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    {
+        return Ok(());
+    }
+    match action {
+        Hide => dismiss(&app),
+        Open => {
+            dismiss(&app);
+            show_main(&app);
+        }
+        Quit => app.exit(0),
+        _ => {
+            let remote = app
+                .get_webview_window(crate::server_client::LABEL)
+                .is_some();
+            if matches!(
+                action,
+                Downloads | Devices | ContinueWatching | Movies | Tv | Music
+            ) {
+                dismiss(&app);
+                show_main(&app);
+                if remote {
+                    return Ok(());
+                }
+            }
+            let request = TrayRequest {
+                action,
+                key,
+                remote,
+                activity: activity().await,
+            };
+            app.emit_to(MAIN, "tray-command", request)
+                .map_err(|err| err.to_string())?;
+        }
     }
     Ok(())
 }
@@ -235,11 +319,16 @@ fn build_icon(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let open = MenuItem::with_id(app, "open", "Open TruongFlix", true, None::<&str>)?;
+    // Linux indicators expose the menu but generally don't send a left-click event.
+    #[cfg(target_os = "linux")]
+    let quick = MenuItem::with_id(app, "quick-controls", "Quick controls", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit TruongFlix", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &open,
+            #[cfg(target_os = "linux")]
+            &quick,
             &PredefinedMenuItem::separator(app)?,
             &status[0],
             &status[1],
@@ -254,31 +343,35 @@ fn build_icon(app: &AppHandle) -> tauri::Result<()> {
     let builder = TrayIconBuilder::with_id(TRAY)
         .tooltip("TruongFlix")
         .menu(&menu)
-        // Menu bar icons open their menu on click; on Windows a click opens the window and a
-        // right-click the menu.
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().0.as_str() {
             "open" => show_main(app),
+            #[cfg(target_os = "linux")]
+            "quick-controls" => {
+                let rect = app
+                    .cursor_position()
+                    .map(|point| tauri::Rect {
+                        position: tauri::PhysicalPosition::new(point.x as i32, point.y as i32)
+                            .into(),
+                        size: tauri::PhysicalSize::new(1_u32, 1_u32).into(),
+                    })
+                    .unwrap_or_default();
+                crate::tray_popover::toggle_tray_popover(app, rect);
+            }
             "torrents" => toggle_torrents(app.clone()),
             // The normal exit: the exit cleanup runs (`RunEvent::Exit`).
             "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if cfg!(target_os = "macos") {
-                return;
-            }
-            match event {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-                | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => show_main(tray.app_handle()),
-                _ => {}
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                crate::tray_popover::toggle_tray_popover(tray.app_handle(), rect);
             }
         });
     #[cfg(target_os = "macos")]
