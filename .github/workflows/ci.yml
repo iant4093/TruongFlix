@@ -835,6 +835,14 @@ jobs:
           echo "${{ needs.checks.outputs.version }}" > "release-assets/version-${{ matrix.name }}.txt"
           ls -la release-assets
 
+      - name: Mac installer window
+        # Replaces Tauri's plain disk image with the designed one, around the same signed app.
+        if: runner.os == 'macOS'
+        uses: iant4093/TruongTemplate/.github/actions/mac-dmg@22b3e57903af12bf95220ca626a59cd6793047b1 # 2026-12-31
+        with:
+          app: src-tauri/target/release/bundle/macos/TruongFlix.app
+          out: release-assets/TruongFlix-macOS.dmg
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-${{ matrix.name }}
