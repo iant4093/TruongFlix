@@ -19,7 +19,7 @@
     "app:build": "node scripts/release.mjs"
   },
   "dependencies": {
-    "@ctrl/video-filename-parser": "^5.14.5",
+    "@ctrl/video-filename-parser": "^5.14.11",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-deep-link": "^2.6.3",
     "@tauri-apps/plugin-dialog": "^2.9.0",
